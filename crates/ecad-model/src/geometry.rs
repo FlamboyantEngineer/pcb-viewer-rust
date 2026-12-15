@@ -344,6 +344,44 @@ impl Contour {
         }
     }
 
+    /// Makes an axis-aligned rectangle with corners rounded to `radius`, clamped to half the
+    /// shorter side.
+    pub fn rounded_rect(min: Point, max: Point, radius: Coord) -> Self {
+        let r = radius
+            .min((max.x - min.x) / 2)
+            .min((max.y - min.y) / 2)
+            .max(0);
+        if r == 0 {
+            return Self::rect(min, max);
+        }
+        let arc = |cx: Coord, cy: Coord, to: Point| PathSegment::Arc {
+            center: Point::new(cx, cy),
+            to,
+            sweep: 90.0,
+        };
+        Self {
+            start: Point::new(min.x + r, min.y),
+            segments: vec![
+                PathSegment::Line {
+                    to: Point::new(max.x - r, min.y),
+                },
+                arc(max.x - r, min.y + r, Point::new(max.x, min.y + r)),
+                PathSegment::Line {
+                    to: Point::new(max.x, max.y - r),
+                },
+                arc(max.x - r, max.y - r, Point::new(max.x - r, max.y)),
+                PathSegment::Line {
+                    to: Point::new(min.x + r, max.y),
+                },
+                arc(min.x + r, max.y - r, Point::new(min.x, max.y - r)),
+                PathSegment::Line {
+                    to: Point::new(min.x, min.y + r),
+                },
+                arc(min.x + r, min.y + r, Point::new(min.x + r, min.y)),
+            ],
+        }
+    }
+
     /// Whether the contour has no segments.
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()

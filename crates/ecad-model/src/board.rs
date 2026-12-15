@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
-    BBox, Color, Contour, Coord, Point, Point3, Polygon, Shape, Size, Stroke, Text,
+    BBox, Color, Contour, Coord, PathSegment, Point, Point3, Polygon, Shape, Size, Stroke, Text,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -182,7 +182,8 @@ pub enum ModelSource {
     },
     /// A model generated from parameters, such as an extruded Altium body.
     Extruded {
-        /// Footprint of the body.
+        /// Footprint of the body, in board coordinates. Heights grow away from the board on
+        /// the component's side.
         outline: Contour,
         /// Height above the board where the body starts.
         standoff: Coord,
@@ -231,6 +232,12 @@ impl ModelFormat {
 }
 
 /// A 3D model placed with a component.
+///
+/// The model is placed in the component frame: origin at the component position on the surface
+/// of its side, X and Y turned by the component rotation, Z pointing away from the board. A
+/// bottom-side component's frame is the top-side frame turned 180 degrees about its own Y axis,
+/// so X and Z flip. Model units are millimetres before `scale`; the model's own transform is
+/// `translate(offset) * rotate_z * rotate_y * rotate_x * scale`, all angles counter-clockwise.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Model3d {
@@ -315,6 +322,123 @@ pub struct PadCopper {
     pub size: Size,
     /// Offset of the copper from the pad origin, in the pad frame.
     pub offset: Point,
+}
+
+impl PadCopper {
+    /// The copper as polygons in the pad's own frame (origin at the pad center, unrotated),
+    /// with `offset` applied.
+    pub fn polygons(&self) -> Vec<Polygon> {
+        let (w, h) = (self.size.width, self.size.height);
+        let o = self.offset;
+        let min = Point::new(-w / 2 + o.x, -h / 2 + o.y);
+        let max = Point::new(w / 2 + o.x, h / 2 + o.y);
+        let contour = match &self.shape {
+            PadShape::Circle => Contour::circle(o, w.max(h) / 2),
+            PadShape::Rect => Contour::rect(min, max),
+            PadShape::Oval => Contour::rounded_rect(min, max, w.min(h) / 2),
+            PadShape::RoundRect { corner_radius } => {
+                Contour::rounded_rect(min, max, *corner_radius)
+            }
+            PadShape::Chamfered { chamfer, corners } => {
+                let k = *chamfer;
+                let [tl, tr, bl, br] = *corners;
+                let mut pts = Vec::new();
+                let mut corner = |p: Point, cut: bool, a: Point, b: Point| {
+                    if cut {
+                        pts.push(a);
+                        pts.push(b);
+                    } else {
+                        pts.push(p);
+                    }
+                };
+                corner(
+                    min,
+                    bl,
+                    Point::new(min.x, min.y + k),
+                    Point::new(min.x + k, min.y),
+                );
+                corner(
+                    Point::new(max.x, min.y),
+                    br,
+                    Point::new(max.x - k, min.y),
+                    Point::new(max.x, min.y + k),
+                );
+                corner(
+                    max,
+                    tr,
+                    Point::new(max.x, max.y - k),
+                    Point::new(max.x - k, max.y),
+                );
+                corner(
+                    Point::new(min.x, max.y),
+                    tl,
+                    Point::new(min.x + k, max.y),
+                    Point::new(min.x, max.y - k),
+                );
+                Contour::from_points(&pts)
+            }
+            PadShape::Octagon => {
+                let k = (w.min(h) as f64 * 0.2929).round() as Coord;
+                Contour::from_points(&[
+                    Point::new(min.x + k, min.y),
+                    Point::new(max.x - k, min.y),
+                    Point::new(max.x, min.y + k),
+                    Point::new(max.x, max.y - k),
+                    Point::new(max.x - k, max.y),
+                    Point::new(min.x + k, max.y),
+                    Point::new(min.x, max.y - k),
+                    Point::new(min.x, min.y + k),
+                ])
+            }
+            PadShape::Trapezoid { delta } => {
+                let (dx, dy) = (delta.width / 2, delta.height / 2);
+                Contour::from_points(&[
+                    Point::new(min.x - dy, min.y + dx),
+                    Point::new(max.x + dy, min.y - dx),
+                    Point::new(max.x - dy, max.y + dx),
+                    Point::new(min.x + dy, max.y - dx),
+                ])
+            }
+            PadShape::Custom { polygons } => return polygons.clone(),
+        };
+        vec![Polygon::simple(contour)]
+    }
+}
+
+impl Drill {
+    /// The hole outline in board coordinates, for a hole whose parent (pad or hole) sits at
+    /// `position` rotated by `rotation` degrees.
+    pub fn contour(&self, position: Point, rotation: f64) -> Contour {
+        let center = position + self.offset.rotated(Point::ZERO, rotation);
+        let r = self.diameter / 2;
+        match self.slot_length {
+            Some(len) if len > self.diameter => {
+                let half = (len - self.diameter) / 2;
+                let angle = rotation + self.slot_rotation;
+                let a = Point::new(center.x - half, center.y).rotated(center, angle);
+                let b = Point::new(center.x + half, center.y).rotated(center, angle);
+                let n = Point::new(0, r).rotated(Point::ZERO, angle);
+                Contour {
+                    start: a - n,
+                    segments: vec![
+                        PathSegment::Line { to: b - n },
+                        PathSegment::Arc {
+                            center: b,
+                            to: b + n,
+                            sweep: 180.0,
+                        },
+                        PathSegment::Line { to: a + n },
+                        PathSegment::Arc {
+                            center: a,
+                            to: a - n,
+                            sweep: 180.0,
+                        },
+                    ],
+                }
+            }
+            _ => Contour::circle(center, r),
+        }
+    }
 }
 
 /// What kind of pad this is.
