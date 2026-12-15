@@ -334,7 +334,7 @@ pub enum PadKind {
 }
 
 /// A drilled or milled hole.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Drill {
     /// Hole diameter (the slot width for slots).
@@ -484,6 +484,8 @@ pub struct Graphic {
     pub component: Option<ComponentId>,
     /// Net, for copper graphics.
     pub net: Option<NetId>,
+    /// Gerber clear polarity: the shape erases what was drawn before it on the same layer.
+    pub clear: bool,
 }
 
 /// What a text on the board represents.

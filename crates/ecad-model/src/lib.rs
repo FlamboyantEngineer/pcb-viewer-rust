@@ -34,6 +34,8 @@ pub enum SourceFormat {
     KiCad,
     /// Altium Designer.
     Altium,
+    /// Gerber and Excellon fabrication files.
+    Gerber,
     /// Anything else.
     #[default]
     Other,

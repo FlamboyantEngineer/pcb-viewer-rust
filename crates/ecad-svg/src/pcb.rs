@@ -198,6 +198,7 @@ fn draw_order(board: &Board, options: &PcbOptions, front: Side) -> Vec<Layer> {
 }
 
 fn draw_layer(svg: &mut Svg, board: &Board, layer: Layer, color: &str) {
+    let start = svg.body.len();
     for z in board
         .zones
         .iter()
@@ -222,7 +223,19 @@ fn draw_layer(svg: &mut Svg, board: &Board, layer: Layer, color: &str) {
             n(u(t.width))
         );
     }
-    for g in board.graphics.iter().filter(|g| g.layer == layer) {
+    for (gi, g) in board.graphics.iter().enumerate().filter(|(_, g)| g.layer == layer) {
+        if g.clear {
+            // Clear polarity erases everything drawn so far on this layer.
+            let before = svg.body.split_off(start);
+            let w = n(u(g.stroke.width.max(0)));
+            let fill = if g.filled && writer::is_closed(&g.shape) { "black" } else { "none" };
+            let _ = write!(
+                svg.body,
+                r#"<mask id="clear{gi}" maskUnits="userSpaceOnUse" x="-100000" y="-100000" width="200000" height="200000"><rect x="-100000" y="-100000" width="200000" height="200000" fill="white"/><path d="{}" fill="{fill}" fill-rule="evenodd" stroke="black" stroke-width="{w}" stroke-linecap="round" stroke-linejoin="round"/></mask><g mask="url(#clear{gi})">{before}</g>"#,
+                shape_d(&g.shape)
+            );
+            continue;
+        }
         let width = if g.stroke.width > 0 {
             u(g.stroke.width)
         } else {
