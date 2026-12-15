@@ -11,6 +11,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecad-project"
+version = "0.1.0"
+dependencies = [
+ "ecad-model",
+ "serde",
+]
+
+[[package]]
 name = "ecad-svg"
 version = "0.1.0"
 dependencies = [

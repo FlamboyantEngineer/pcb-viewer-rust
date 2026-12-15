@@ -146,6 +146,13 @@ pub struct LayerSpan {
     pub to: Layer,
 }
 
+impl Default for LayerSpan {
+    /// All copper, top to bottom.
+    fn default() -> Self {
+        Self::THROUGH
+    }
+}
+
 impl LayerSpan {
     /// All copper, top to bottom.
     pub const THROUGH: LayerSpan = LayerSpan {

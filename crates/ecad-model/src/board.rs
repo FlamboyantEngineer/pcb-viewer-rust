@@ -268,11 +268,12 @@ impl Model3d {
 }
 
 /// Copper shape of a pad.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
 pub enum PadShape {
     /// Circle of diameter `size.width`.
+    #[default]
     Circle,
     /// Rectangle.
     Rect,
@@ -349,7 +350,7 @@ pub struct Drill {
 }
 
 /// A pad.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Pad {
     /// Owning component.

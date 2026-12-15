@@ -14,8 +14,114 @@ use crate::geometry::{BBox, Color, Coord, Fill, Point, Shape, Size, Stroke, Text
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Schematic {
-    /// Sheets; the root sheet first.
+    /// Sheets, one per source file; the root sheet first.
     pub sheets: Vec<Sheet>,
+    /// Where each sheet is used in the hierarchy. A sheet placed twice has two instances.
+    /// Empty until [`Schematic::build_instances`] runs.
+    pub instances: Vec<SheetInstance>,
+}
+
+/// One use of a sheet in the hierarchy.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SheetInstance {
+    /// Hierarchical path, `/` for the root, then one segment per sheet symbol. The segment is
+    /// the sheet symbol's uid when it has one, otherwise its name. Further top-level sheets of a
+    /// flat design are roots named `/<sheet name>`.
+    pub path: String,
+    /// Display name: the sheet symbol's name, or the root sheet's name.
+    pub name: String,
+    /// Index into [`Schematic::sheets`].
+    pub sheet: usize,
+    /// Index of the parent instance.
+    pub parent: Option<usize>,
+    /// Index of the sheet symbol in the parent sheet that places this instance.
+    pub symbol: Option<usize>,
+}
+
+impl Schematic {
+    /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
+    /// symbol's file name against [`Sheet::file_name`]. Cycles and missing files are skipped.
+    pub fn build_instances(&mut self) {
+        self.instances.clear();
+        if self.sheets.is_empty() {
+            return;
+        }
+        let norm = |f: &str| f.replace('\\', "/").to_ascii_lowercase();
+        let by_file: BTreeMap<String, usize> = self
+            .sheets
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (norm(&s.file_name), i))
+            .collect();
+        let find = |file: &str| {
+            let f = norm(file);
+            by_file.get(&f).copied().or_else(|| {
+                // Match on the bare file name when paths differ.
+                let base = f.rsplit('/').next().unwrap_or(&f).to_owned();
+                by_file
+                    .iter()
+                    .find(|(k, _)| k.rsplit('/').next() == Some(base.as_str()))
+                    .map(|(_, &v)| v)
+            })
+        };
+        self.instances.push(SheetInstance {
+            path: "/".to_owned(),
+            name: self.sheets[0].name.clone(),
+            sheet: 0,
+            parent: None,
+            symbol: None,
+        });
+        let mut next = 0;
+        while next < self.instances.len() {
+            let inst = self.instances[next].clone();
+            for (si, sym) in self.sheets[inst.sheet].sheet_symbols.iter().enumerate() {
+                let Some(child) = find(&sym.file_name) else {
+                    continue;
+                };
+                // Refuse a sheet that already appears among this instance's ancestors.
+                let mut anc = Some(next);
+                let mut cyclic = false;
+                while let Some(a) = anc {
+                    if self.instances[a].sheet == child {
+                        cyclic = true;
+                        break;
+                    }
+                    anc = self.instances[a].parent;
+                }
+                if cyclic {
+                    continue;
+                }
+                let seg = sym.uid.clone().unwrap_or_else(|| sym.name.clone());
+                let path = if inst.path == "/" {
+                    format!("/{seg}")
+                } else {
+                    format!("{}/{seg}", inst.path)
+                };
+                self.instances.push(SheetInstance {
+                    path,
+                    name: sym.name.clone(),
+                    sheet: child,
+                    parent: Some(next),
+                    symbol: Some(si),
+                });
+            }
+            next += 1;
+            // Flat designs have several top sheets: any sheet nothing placed becomes a root too.
+            if next == self.instances.len()
+                && let Some(orphan) =
+                    (0..self.sheets.len()).find(|&i| !self.instances.iter().any(|x| x.sheet == i))
+            {
+                self.instances.push(SheetInstance {
+                    path: format!("/{}", self.sheets[orphan].name),
+                    name: self.sheets[orphan].name.clone(),
+                    sheet: orphan,
+                    parent: None,
+                    symbol: None,
+                });
+            }
+        }
+    }
 }
 
 /// One schematic page.
@@ -164,6 +270,18 @@ pub struct SchSymbol {
     pub do_not_populate: bool,
     /// Stable identifier from the source file, if any.
     pub uid: Option<String>,
+    /// Designators by sheet instance path, for sheets used more than once. Instances not listed
+    /// use [`SchSymbol::designator`].
+    pub instance_designators: BTreeMap<String, String>,
+}
+
+impl SchSymbol {
+    /// The designator in sheet instance `path`.
+    pub fn designator_in(&self, path: &str) -> &str {
+        self.instance_designators
+            .get(path)
+            .map_or(self.designator.as_str(), String::as_str)
+    }
 }
 
 /// A symbol field such as the designator or value.
@@ -233,7 +351,7 @@ pub enum PinDecoration {
 }
 
 /// A symbol pin.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Pin {
     /// Pin number.
@@ -384,6 +502,8 @@ pub struct SheetSymbol {
     pub name: String,
     /// Child file name.
     pub file_name: String,
+    /// Stable identifier from the source file, if any.
+    pub uid: Option<String>,
     /// Sheet entries, as labels of kind [`LabelKind::SheetPin`].
     pub pins: Vec<NetLabel>,
     /// Outline stroke.

@@ -1,0 +1,423 @@
+//! Design-level queries over a format-neutral [`Design`]: schematic connectivity, components
+//! matched between schematic and board, pins, nets, a bill of materials and consistency checks.
+//!
+//! Nothing here depends on the source format. A reader fills one [`Design`] with a board, a
+//! schematic, or both (from a project), and [`Project::analyze`] answers the questions a design
+//! review asks.
+
+pub mod connectivity;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ecad_model::{Design, Severity};
+
+#[cfg(feature = "serde")]
+use serde::Serialize;
+
+pub use connectivity::{PinRef, SchNet, natural_cmp, schematic_nets};
+
+/// Whether a component was found in the schematic, the board, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
+pub enum Reconciliation {
+    /// Found in both, with the same designator.
+    Matched,
+    /// Only in the schematic.
+    SchematicOnly,
+    /// Only on the board.
+    PcbOnly,
+}
+
+/// A symbol placement in one sheet instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct SymbolRef {
+    /// Index into the schematic's instances.
+    pub instance: usize,
+    /// Index into that instance sheet's symbols.
+    pub symbol: usize,
+}
+
+/// A component, matched across schematic and board by designator.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct ComponentRow {
+    /// Reference designator.
+    pub designator: String,
+    /// Value (schematic first, then board).
+    pub value: String,
+    /// Footprint name.
+    pub footprint: String,
+    /// Library reference of the schematic symbol.
+    pub lib_id: String,
+    /// Every symbol unit placed for this designator.
+    pub symbols: Vec<SymbolRef>,
+    /// Index into the board's components.
+    pub board: Option<usize>,
+    /// Match state.
+    pub reconciliation: Reconciliation,
+    /// Not fitted, in the source or in the selected variant.
+    pub dnp: bool,
+    /// Excluded from the bill of materials.
+    pub exclude_from_bom: bool,
+    /// Placed in the schematic but not meant for the board.
+    pub exclude_from_board: bool,
+    /// Properties from the schematic, with variant overrides applied.
+    pub properties: BTreeMap<String, String>,
+}
+
+/// A pin of a component, with its schematic and board nets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct PinRow {
+    /// Owning component's designator.
+    pub designator: String,
+    /// Pin or pad number.
+    pub number: String,
+    /// Pin name, when the schematic has one.
+    pub name: String,
+    /// Schematic net name.
+    pub schematic_net: Option<String>,
+    /// Board net name of the pad with the same number.
+    pub board_net: Option<String>,
+}
+
+/// One line of the bill of materials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct BomRow {
+    /// Value.
+    pub value: String,
+    /// Footprint.
+    pub footprint: String,
+    /// Designators in natural order.
+    pub designators: Vec<String>,
+    /// Number of parts.
+    pub quantity: usize,
+}
+
+/// A consistency finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct Check {
+    /// How serious it is.
+    pub severity: Severity,
+    /// Stable code such as `UNMATCHED_REFERENCE`.
+    pub code: String,
+    /// Human-readable message.
+    pub message: String,
+    /// The designator involved, when there is one.
+    pub designator: Option<String>,
+}
+
+/// The answers for one design and variant.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct Project {
+    /// Components in natural designator order.
+    pub components: Vec<ComponentRow>,
+    /// Pins of every component.
+    pub pins: Vec<PinRow>,
+    /// Schematic nets.
+    pub nets: Vec<SchNet>,
+    /// Bill of materials for the selected variant.
+    pub bom: Vec<BomRow>,
+    /// Findings, including the reader's diagnostics.
+    pub checks: Vec<Check>,
+}
+
+impl Project {
+    /// Analyses `design`, applying the variant named `variant` when it exists.
+    pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
+        let mut out = Self::default();
+        let variant = variant.and_then(|v| {
+            design
+                .variants
+                .iter()
+                .find(|x| x.name.eq_ignore_ascii_case(v))
+        });
+        let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
+        let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+
+        if let Some(sch) = &design.schematic {
+            let mut sch = sch.clone();
+            if sch.instances.is_empty() {
+                sch.build_instances();
+            }
+            for (ii, inst) in sch.instances.iter().enumerate() {
+                for (si, sym) in sch.sheets[inst.sheet].symbols.iter().enumerate() {
+                    let des = sym.designator_in(&inst.path).to_owned();
+                    // Power and other virtual symbols carry a leading '#'.
+                    if des.is_empty() || des.starts_with('#') {
+                        continue;
+                    }
+                    identities
+                        .entry(des.clone())
+                        .or_default()
+                        .insert((sym.lib_id.clone(), sym.value.clone()));
+                    let row = rows.entry(des.clone()).or_insert_with(|| ComponentRow {
+                        designator: des.clone(),
+                        value: sym.value.clone(),
+                        footprint: sym.footprint.clone().unwrap_or_default(),
+                        lib_id: sym.lib_id.clone(),
+                        symbols: Vec::new(),
+                        board: None,
+                        reconciliation: Reconciliation::SchematicOnly,
+                        dnp: false,
+                        exclude_from_bom: false,
+                        exclude_from_board: false,
+                        properties: sym.properties.clone(),
+                    });
+                    row.symbols.push(SymbolRef {
+                        instance: ii,
+                        symbol: si,
+                    });
+                    row.dnp |= sym.do_not_populate;
+                    row.exclude_from_bom |= sym.exclude_from_bom;
+                    row.exclude_from_board |= sym.exclude_from_board;
+                }
+            }
+            out.nets = schematic_nets(&sch);
+            for (des, ids) in &identities {
+                if ids.len() > 1 {
+                    out.checks.push(check(
+                        Severity::Warning,
+                        "AMBIGUOUS_REFERENCE",
+                        format!("{des} is used by more than one different part in the schematic."),
+                        Some(des),
+                    ));
+                }
+            }
+        }
+
+        let has_schematic = !rows.is_empty();
+        let mut board_seen: BTreeMap<String, usize> = BTreeMap::new();
+        if let Some(board) = &design.board {
+            for (bi, c) in board.components.iter().enumerate() {
+                if c.designator.is_empty() {
+                    continue;
+                }
+                *board_seen.entry(c.designator.clone()).or_default() += 1;
+                match rows.get_mut(&c.designator) {
+                    Some(row) => {
+                        row.board = Some(bi);
+                        row.reconciliation = Reconciliation::Matched;
+                        if row.footprint.is_empty() {
+                            row.footprint.clone_from(&c.footprint);
+                        }
+                        if !row.value.is_empty() && !c.value.is_empty() && row.value != c.value {
+                            out.checks.push(check(
+                                Severity::Warning,
+                                "VALUE_MISMATCH",
+                                format!(
+                                    "{} has different saved schematic and PCB values.",
+                                    c.designator
+                                ),
+                                Some(&c.designator),
+                            ));
+                        }
+                        row.dnp |= c.do_not_populate;
+                        row.exclude_from_bom |= c.exclude_from_bom;
+                    }
+                    None => {
+                        rows.insert(
+                            c.designator.clone(),
+                            ComponentRow {
+                                designator: c.designator.clone(),
+                                value: c.value.clone(),
+                                footprint: c.footprint.clone(),
+                                lib_id: String::new(),
+                                symbols: Vec::new(),
+                                board: Some(bi),
+                                reconciliation: Reconciliation::PcbOnly,
+                                dnp: c.do_not_populate,
+                                exclude_from_bom: c.exclude_from_bom,
+                                exclude_from_board: false,
+                                properties: c.properties.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            for (des, n) in &board_seen {
+                if *n > 1 {
+                    out.checks.push(check(
+                        Severity::Warning,
+                        "AMBIGUOUS_REFERENCE",
+                        format!("{n} board components use reference {des}."),
+                        Some(des),
+                    ));
+                }
+            }
+        }
+
+        if has_schematic && design.board.is_some() {
+            for row in rows.values() {
+                let unmatched = match row.reconciliation {
+                    Reconciliation::SchematicOnly => !row.exclude_from_board,
+                    Reconciliation::PcbOnly => true,
+                    Reconciliation::Matched => false,
+                };
+                if unmatched {
+                    let place = if row.reconciliation == Reconciliation::PcbOnly {
+                        "PCB"
+                    } else {
+                        "schematic"
+                    };
+                    out.checks.push(check(
+                        Severity::Info,
+                        "UNMATCHED_REFERENCE",
+                        format!("{} appears only in the {place}.", row.designator),
+                        Some(&row.designator),
+                    ));
+                }
+            }
+        }
+
+        if let Some(v) = variant {
+            for row in rows.values_mut() {
+                if v.not_fitted.contains(&row.designator) {
+                    row.dnp = true;
+                }
+                if let Some(over) = v.overrides.get(&row.designator) {
+                    for (k, val) in over {
+                        if k.eq_ignore_ascii_case("value") || k.eq_ignore_ascii_case("comment") {
+                            row.value.clone_from(val);
+                        }
+                        row.properties.insert(k.clone(), val.clone());
+                    }
+                }
+            }
+        }
+
+        out.components = rows.into_values().collect();
+        out.components
+            .sort_by(|a, b| natural_cmp(&a.designator, &b.designator));
+        out.pins = pins(design, &out.components, &out.nets);
+        out.bom = bom(&out.components);
+        out.checks.extend(design.diagnostics.iter().map(|d| Check {
+            severity: d.severity,
+            code: d.code.clone(),
+            message: d.message.clone(),
+            designator: None,
+        }));
+        out
+    }
+
+    /// The component with `designator`.
+    pub fn component(&self, designator: &str) -> Option<&ComponentRow> {
+        self.components.iter().find(|c| c.designator == designator)
+    }
+
+    /// Nets that touch `designator`.
+    pub fn nets_of(&self, designator: &str) -> BTreeSet<&str> {
+        self.pins
+            .iter()
+            .filter(|p| p.designator == designator)
+            .filter_map(|p| p.schematic_net.as_deref().or(p.board_net.as_deref()))
+            .collect()
+    }
+}
+
+fn check(severity: Severity, code: &str, message: String, designator: Option<&String>) -> Check {
+    Check {
+        severity,
+        code: code.to_owned(),
+        message,
+        designator: designator.cloned(),
+    }
+}
+
+fn pins(design: &Design, components: &[ComponentRow], nets: &[SchNet]) -> Vec<PinRow> {
+    let mut net_of: BTreeMap<PinRef, &str> = BTreeMap::new();
+    for n in nets {
+        for p in &n.pins {
+            net_of.insert(*p, &n.name);
+        }
+    }
+    let sch = design.schematic.as_ref().map(|s| {
+        let mut s = s.clone();
+        if s.instances.is_empty() {
+            s.build_instances();
+        }
+        s
+    });
+    let mut out = Vec::new();
+    for c in components {
+        let mut rows: BTreeMap<String, PinRow> = BTreeMap::new();
+        if let Some(sch) = &sch {
+            for r in &c.symbols {
+                let inst = &sch.instances[r.instance];
+                let sym = &sch.sheets[inst.sheet].symbols[r.symbol];
+                for (pi, pin) in sym.pins.iter().enumerate() {
+                    let net = net_of.get(&PinRef {
+                        instance: r.instance,
+                        symbol: r.symbol,
+                        pin: pi,
+                    });
+                    let row = rows.entry(pin.number.clone()).or_insert_with(|| PinRow {
+                        designator: c.designator.clone(),
+                        number: pin.number.clone(),
+                        name: pin.name.clone(),
+                        schematic_net: None,
+                        board_net: None,
+                    });
+                    if row.schematic_net.is_none() {
+                        row.schematic_net = net.map(|n| (*n).to_owned());
+                    }
+                }
+            }
+        }
+        if let (Some(board), Some(bi)) = (&design.board, c.board) {
+            for pad in board
+                .pads
+                .iter()
+                .filter(|p| p.component == Some(bi) && !p.number.is_empty())
+            {
+                let net = pad
+                    .net
+                    .and_then(|n| board.nets.get(n))
+                    .map(|n| n.name.clone());
+                let row = rows.entry(pad.number.clone()).or_insert_with(|| PinRow {
+                    designator: c.designator.clone(),
+                    number: pad.number.clone(),
+                    name: String::new(),
+                    schematic_net: None,
+                    board_net: None,
+                });
+                if row.board_net.is_none() {
+                    row.board_net = net.filter(|n| !n.is_empty());
+                }
+            }
+        }
+        let mut list: Vec<PinRow> = rows.into_values().collect();
+        list.sort_by(|a, b| natural_cmp(&a.number, &b.number));
+        out.extend(list);
+    }
+    out
+}
+
+fn bom(components: &[ComponentRow]) -> Vec<BomRow> {
+    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for c in components.iter().filter(|c| !c.dnp && !c.exclude_from_bom) {
+        groups
+            .entry((c.value.clone(), c.footprint.clone()))
+            .or_default()
+            .push(c.designator.clone());
+    }
+    let mut rows: Vec<BomRow> = groups
+        .into_iter()
+        .map(|((value, footprint), mut designators)| {
+            designators.sort_by(|a, b| natural_cmp(a, b));
+            BomRow {
+                quantity: designators.len(),
+                value,
+                footprint,
+                designators,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| natural_cmp(&a.designators[0], &b.designators[0]));
+    rows
+}

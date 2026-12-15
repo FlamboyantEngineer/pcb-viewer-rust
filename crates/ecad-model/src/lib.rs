@@ -53,6 +53,20 @@ pub struct SourceInfo {
     pub generator: Option<String>,
 }
 
+/// An assembly variant: parts left off or changed for one build.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Variant {
+    /// Variant name.
+    pub name: String,
+    /// Description, when the source has one.
+    pub description: Option<String>,
+    /// Designators that are not fitted in this variant.
+    pub not_fitted: std::collections::BTreeSet<String>,
+    /// Field overrides by designator, such as a different value or part number.
+    pub overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
 /// How serious a [`Diagnostic`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -121,6 +135,8 @@ pub struct Design {
     pub footprints: Vec<Board>,
     /// Symbols, when a symbol library was read. Each sheet holds one symbol at the origin.
     pub symbols: Vec<schematic::SchSymbol>,
+    /// Assembly variants defined by the project.
+    pub variants: Vec<Variant>,
     /// Notes from the reader.
     pub diagnostics: Vec<Diagnostic>,
 }

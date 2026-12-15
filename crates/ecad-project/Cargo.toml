@@ -1,0 +1,19 @@
+[package]
+name = "ecad-project"
+description = "Connectivity, component matching, BOM and checks over a format-neutral design"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["serde"]
+serde = ["dep:serde", "ecad-model/serde"]
+
+[dependencies]
+ecad-model = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[lints]
+workspace = true
