@@ -365,8 +365,11 @@ pub struct NetLabel {
     /// outline (ports, global, hierarchical and sheet pins), `text.rotation` is the direction the
     /// label extends from the connection point.
     pub text: Text,
-    /// Extra graphics already in sheet coordinates (KiCad power symbols, Altium port bodies).
+    /// Extra graphics already in sheet coordinates (KiCad power symbols, Altium power ports).
     pub graphics: Vec<SchGraphic>,
+    /// Length of the outline from the connection point, when the source fixes it (Altium
+    /// ports). `None` sizes the outline to the text.
+    pub length: Option<Coord>,
 }
 
 /// A hierarchical sheet symbol.

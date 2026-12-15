@@ -428,7 +428,9 @@ fn label(svg: &mut Svg, l: &NetLabel, theme: &SchTheme) {
     // arrow nose on the input or output side.
     let h = l.text.style.height;
     let chars = l.text.text.chars().count() as f64;
-    let len = (chars * h as f64 * 0.95).round() as Coord + h;
+    let len = l
+        .length
+        .unwrap_or_else(|| (chars * h as f64 * 0.95).round() as Coord + h);
     let half = (h as f64 * 0.75).round() as Coord;
     let nose = half;
     let base = l.text.position;
@@ -442,7 +444,11 @@ fn label(svg: &mut Svg, l: &NetLabel, theme: &SchTheme) {
         _ => (false, false),
     };
     let x0 = 0;
-    let x1 = len + if start_nose { nose } else { 0 };
+    let x1 = if l.length.is_some() {
+        len - if end_nose { nose } else { 0 }
+    } else {
+        len + if start_nose { nose } else { 0 }
+    };
     let mut pts = Vec::new();
     if start_nose {
         pts.push(local(x0, 0));
