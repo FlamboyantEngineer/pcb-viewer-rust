@@ -171,7 +171,7 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
                 }
             }
         }
-        for t in verts.chunks_exact(3) {
+        for t in verts.as_chunks::<3>().0 {
             mesh.triangle(t[0], t[1], t[2]);
         }
     } else {

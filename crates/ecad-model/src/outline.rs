@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn open_chain_is_reported() {
         let o = assemble(&[line(0.0, 0.0, 1.0, 0.0), line(1.0, 0.0, 1.0, 1.0)], 1000);
-        assert!(o.outlines.is_empty());
+        assert_eq!(o.outlines.len(), 0);
         assert_eq!(o.open_segments, 2);
     }
 }

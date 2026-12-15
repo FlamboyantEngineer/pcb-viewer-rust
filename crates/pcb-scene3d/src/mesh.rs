@@ -86,7 +86,7 @@ impl Mesh {
         for p in data {
             self.vertex([p[0], p[1], z], n);
         }
-        for t in tris.chunks_exact(3) {
+        for t in tris.as_chunks::<3>().0 {
             let (a, b, c) = (
                 data[t[0] as usize],
                 data[t[1] as usize],
@@ -170,7 +170,7 @@ impl Mesh {
             *n = [q[0] as f32, q[1] as f32, q[2] as f32];
         }
         if det < 0.0 {
-            for t in self.indices.chunks_exact_mut(3) {
+            for t in self.indices.as_chunks_mut::<3>().0 {
                 t.swap(1, 2);
             }
         }
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(lo, [0.0, 0.0, 0.0]);
         assert!((hi[2] - 1.6).abs() < 1e-6);
         // Top-face triangles wind counter-clockwise seen from +Z.
-        for t in m.indices.chunks_exact(3).take(20) {
+        for t in m.indices.as_chunks::<3>().0.iter().take(20) {
             let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.positions[i as usize]);
             let z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             assert!(z > 0.0);
