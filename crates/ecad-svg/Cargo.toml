@@ -1,0 +1,14 @@
+[package]
+name = "ecad-svg"
+description = "Renders ecad-model boards and schematic sheets to SVG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ecad-model = { workspace = true }
+
+[lints]
+workspace = true

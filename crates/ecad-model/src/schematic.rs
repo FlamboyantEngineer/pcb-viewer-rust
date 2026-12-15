@@ -361,7 +361,9 @@ pub struct NetLabel {
     pub kind: LabelKind,
     /// Shape of the outline.
     pub shape: LabelShape,
-    /// Net name and placement. `text.position` is the connection point.
+    /// Net name and placement. `text.position` is the connection point. For labels drawn with an
+    /// outline (ports, global, hierarchical and sheet pins), `text.rotation` is the direction the
+    /// label extends from the connection point.
     pub text: Text,
     /// Extra graphics already in sheet coordinates (KiCad power symbols, Altium port bodies).
     pub graphics: Vec<SchGraphic>,
