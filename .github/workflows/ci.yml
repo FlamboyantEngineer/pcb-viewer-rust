@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # The repositories use SHA-256 objects, which plain `git clone` handles; check out by
+      # hand rather than with actions/checkout.
+      - name: Check out this repository
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pcb-viewer-rust
+          cd pcb-viewer-rust
+          git fetch --depth 1 origin "${GITHUB_SHA}" || git fetch origin "${GITHUB_REF}"
+          git checkout --detach "${GITHUB_SHA}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Format
+        working-directory: pcb-viewer-rust
+        run: cargo fmt --all --check
+      - name: Clippy
+        working-directory: pcb-viewer-rust
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        working-directory: pcb-viewer-rust
+        run: cargo test
