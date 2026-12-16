@@ -110,32 +110,17 @@ mod tests {
         let identity = m32(&IDENTITY);
         d.push(
             &rectangle("silkscreen_top", -6.0, 6.0, 0.1),
-            [1.0; 4],
+            &[],
             identity,
             None,
         );
         for (x0, x1) in [(-5.0, -0.5), (0.5, 5.0)] {
-            d.push(
-                &rectangle("board_faces", x0, x1, 0.0),
-                [1.0; 4],
-                identity,
-                None,
-            );
+            d.push(&rectangle("board_faces", x0, x1, 0.0), &[], identity, None);
         }
         let mut transform = identity;
         transform[14] = -1.0;
-        d.push(
-            &rectangle("far", -0.5, 6.0, 0.0),
-            [1.0; 4],
-            transform,
-            Some(1),
-        );
-        d.push(
-            &rectangle("near", -3.0, -2.0, 1.0),
-            [1.0; 4],
-            identity,
-            Some(2),
-        );
+        d.push(&rectangle("far", -0.5, 6.0, 0.0), &[], transform, Some(1));
+        d.push(&rectangle("near", -3.0, -2.0, 1.0), &[], identity, Some(2));
         let down = [0.0, 0.0, -1.0];
         let up = [0.0, 0.0, 1.0];
         assert_eq!(d.pick_component([1.0, 0.0, 5.0], down), None);
@@ -154,13 +139,36 @@ mod tests {
     }
 
     #[test]
+    fn visible_mask_occludes_only_its_printed_areas() {
+        use ecad_model::geometry::Color;
+        use pcb_scene3d::Material;
+        for name in ["mask", "mask_bottom", "covered_copper_top"] {
+            let mut d = Scene3dData::default();
+            let identity = m32(&IDENTITY);
+            let mask = Material::srgb(name, Color::rgb(40, 110, 40), 0.0, 0.40);
+            d.push(
+                &rectangle("coating", 0.0, 1.0, 0.0),
+                &[mask],
+                identity,
+                None,
+            );
+            d.push(&rectangle("model", -1.0, 1.0, -1.0), &[], identity, Some(1));
+            let down = [0.0, 0.0, -1.0];
+            assert_eq!(d.pick_component([0.5, 0.0, 2.0], down), None);
+            assert_eq!(d.pick_component([-0.5, 0.0, 2.0], down), Some(1));
+            let bare = d.filtered(|m| m.component.is_some());
+            assert_eq!(bare.pick_component([0.5, 0.0, 2.0], down), Some(1));
+        }
+    }
+
+    #[test]
     fn empty_space_inside_a_model_box_is_not_a_hit() {
         let mut d = Scene3dData::default();
         let mut mesh = rectangle("package", -1.0, 1.0, 0.0);
         mesh.indices.truncate(3);
         let mut transform = m32(&IDENTITY);
         transform[12] = 10.0;
-        d.push(&mesh, [1.0; 4], transform, Some(3));
+        d.push(&mesh, &[], transform, Some(3));
         let down = [0.0, 0.0, -1.0];
         assert_eq!(d.pick_component([10.5, -0.5, 2.0], down), None);
         assert_eq!(d.pick_component([9.5, 0.5, 2.0], down), Some(3));

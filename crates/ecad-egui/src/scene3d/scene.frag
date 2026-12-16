@@ -1,0 +1,188 @@
+in vec3 v_normal;
+in vec3 v_position;
+uniform vec4 u_color;
+uniform vec3 u_emissive;
+uniform vec3 u_view;
+uniform vec3 u_eye;
+uniform int u_surface;
+uniform vec2 u_finish;
+out vec4 out_color;
+
+const int MODEL = 0;
+const int LAMINATE = 1;
+const int COPPER = 2;
+const int MASK = 3;
+const int COVERED_COPPER = 4;
+const int GOLD = 5;
+const int TIN = 6;
+const int SILKSCREEN = 7;
+const int SOLDER_PASTE = 8;
+
+const float TAU = 6.28318530718;
+
+// Component and selection colours have their own lighting and emission.
+vec3 modelColor(vec3 n) {
+    if (dot(n, u_view) > 0.0) { n = -n; }
+    vec3 l1 = normalize(vec3(0.4, -0.5, 0.9));
+    vec3 l2 = normalize(vec3(-0.6, 0.4, 0.3));
+    float d = 0.35 + 0.55 * max(dot(n, l1), 0.0) + 0.2 * max(dot(n, l2), 0.0);
+    vec3 h = normalize(l1 - u_view);
+    float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
+    vec3 c = u_color.rgb * d + vec3(s);
+    if (u_emissive.r > 0.0) {
+        vec3 diffuse = pow(u_color.rgb, vec3(2.2)) * d;
+        vec3 emission = pow(u_emissive, vec3(2.2));
+        c = pow(diffuse + emission + vec3(s * 0.02), vec3(1.0 / 2.2));
+    }
+    return c;
+}
+
+vec3 linearRGB(vec3 c) {
+    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+vec3 displayRGB(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+// Distances are millimetres throughout. Fade the grain before its period
+// approaches two pixels, including when the camera grazes a board edge.
+float detail(float pixelsize, float cycles) {
+    return 1.0 - smoothstep(0.18, 0.48, pixelsize * cycles);
+}
+
+vec3 hash3(vec2 cell) {
+    vec3 p = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx) - 0.5;
+}
+
+vec3 grain(vec2 p, float pixelsize, vec2 frequency) {
+    float weight = detail(pixelsize, max(frequency.x, frequency.y));
+    if (weight <= 0.0) return vec3(0.0);
+    vec2 q = p * frequency;
+    vec2 cell = floor(q);
+    vec2 u = fract(q);
+    u = u * u * (3.0 - 2.0 * u);
+    vec3 a = mix(hash3(cell), hash3(cell + vec2(1, 0)), u.x);
+    vec3 b = mix(hash3(cell + vec2(0, 1)), hash3(cell + vec2(1)), u.x);
+    return weight * mix(a, b, u.y);
+}
+
+// Adjacent bundles alternate over and under. Finer strands follow the top
+// bundle. The cut edge shows the ends of the laminated plies.
+float weave(vec3 p, float pixelsize, float face) {
+    vec2 q = p.xy * vec2(1.68, 1.94);
+    vec2 bundle = cos(TAU * q);
+    float over = 0.5 + 0.5 * cos(0.5 * TAU * q.x) * cos(0.5 * TAU * q.y);
+    float yarn = mix(bundle.x, bundle.y, over) * detail(pixelsize, 1.94);
+    vec2 threads = cos(TAU * 10.0 * q);
+    float strand = mix(threads.x, threads.y, over) * detail(pixelsize, 19.4);
+    float plies = cos(TAU * 5.8 * p.z) * detail(pixelsize, 5.8);
+    return mix(plies, yarn + 0.35 * strand, face);
+}
+
+// Two wide reflected light panels and a narrow strip give conductors a
+// travelling highlight. Rough finishes blur and attenuate the reflection.
+float studio(vec3 ray, float roughness) {
+    float blur = 0.04 + 0.44 * roughness * roughness;
+    float key = abs(dot(ray.xy, vec2(0.8944, 0.4472)) - 0.37);
+    float fill = abs(dot(ray.xy, vec2(-0.28, 0.96)) - 0.54);
+    float strip = abs(dot(ray.xy, vec2(0.96, -0.28)) + 0.67);
+    float light = 0.75 * (1.0 - smoothstep(0.055, 0.155 + blur, key))
+                + 0.38 * (1.0 - smoothstep(0.12, 0.28 + blur, fill))
+                + 1.05 * (1.0 - smoothstep(0.01, 0.055 + blur, strip));
+    return light * (1.0 - 0.78 * roughness);
+}
+
+vec3 boardColor(vec3 n, float pixelsize) {
+    vec3 view = normalize(u_eye - v_position);
+    if (dot(n, view) < 0.0) n = -n;
+    float face = abs(n.z);
+    // Project side grain onto the cut edge instead of stretching face grain.
+    vec2 uv = face > 0.5 ? v_position.xy :
+              vec2(abs(n.x) > abs(n.y) ? v_position.y : v_position.x, v_position.z);
+    vec3 tangent = normalize(cross(face > 0.5 ? vec3(0,1,0) : vec3(0,0,1), n));
+    vec3 bitangent = cross(n, tangent);
+    vec3 base = linearRGB(u_color.rgb);
+    float roughness = clamp(u_finish.y, 0.16, 0.92);
+    float metal = clamp(u_finish.x, 0.0, 1.0);
+    vec2 slope = vec2(0.0);
+    float sheen = 1.0;
+
+    if (u_surface == LAMINATE) {
+        float fibre = weave(v_position, pixelsize, face);
+        vec3 resin = grain(uv, pixelsize, vec2(11.0));
+        base *= 0.98 + 0.105 * fibre + 0.08 * resin.x;
+        slope = 0.045 * resin.yz;
+        roughness = max(0.68, roughness);
+        sheen = 0.40;
+    } else if (u_surface == MASK || u_surface == COVERED_COPPER) {
+        bool covered = u_surface == COVERED_COPPER;
+        vec3 peel = grain(uv, pixelsize, vec2(8.0));
+        float fibre = covered ? 0.0 : weave(v_position, pixelsize, face);
+        // The material already specifies the colour of mask over copper.
+        base *= 1.0 + 0.026 * fibre + 0.038 * peel.x;
+        slope = (covered ? 0.033 : 0.050) * peel.yz;
+        roughness = clamp(roughness - (covered ? 0.025 : 0.0), 0.27, 0.62);
+        metal = 0.0;
+        sheen = covered ? 0.84 : 0.68;
+    } else if (u_surface == SILKSCREEN) {
+        vec3 ink = grain(uv, pixelsize, vec2(22.0));
+        base *= 1.0 + 0.078 * ink.x;
+        slope = 0.090 * ink.yz;
+        roughness = max(0.68, roughness);
+        sheen = 0.35;
+    } else {
+        // Foil has a rolling direction. Plated finishes are finer and more
+        // isotropic, and unreflowed solder has a coarser granular surface.
+        vec3 grit = grain(uv, pixelsize, u_surface == COPPER ? vec2(2.8, 26.0) : vec2(19.0));
+        if (u_surface == COPPER) {
+            roughness = clamp(roughness, 0.23, 0.48);
+            metal = max(0.93, metal);
+            slope = vec2(0.024, 0.098) * grit.yz;
+            base *= 1.0 + 0.10 * grit.x;
+        } else if (u_surface == GOLD) {
+            roughness = clamp(roughness, 0.16, 0.27);
+            metal = max(0.97, metal);
+            slope = 0.034 * grit.yz;
+            base *= 1.0 + 0.040 * grit.x;
+        } else if (u_surface == TIN) {
+            roughness = max(0.42, roughness);
+            metal = max(0.89, metal);
+            slope = 0.085 * grit.yz;
+            base *= 1.0 + 0.090 * grit.x;
+        } else if (u_surface == SOLDER_PASTE) {
+            roughness = max(0.62, roughness);
+            slope = 0.15 * grit.yz;
+            base *= 1.0 + 0.21 * grit.x;
+        }
+    }
+
+    n = normalize(n + slope.x * tangent + slope.y * bitangent);
+    vec3 ray = reflect(-view, n);
+    float grazing = 1.0 - clamp(dot(n, view), 0.0, 1.0);
+    float fresnel = grazing * grazing * grazing * grazing * grazing;
+    vec3 f0 = mix(vec3(0.04), base, metal);
+    vec3 reflection = mix(f0, vec3(1.0), fresnel * (1.0 - 0.55 * roughness));
+    float panels = studio(ray, roughness);
+    // Symmetric top and bottom illumination keeps both board faces legible.
+    float diffuse = 0.58 + 0.43 * abs(n.z) + 0.18 * n.x - 0.13 * n.y;
+    float environment = mix(0.055, 0.57 + 0.41 * abs(ray.z), metal) + sheen * panels;
+    vec3 color = base * (1.0 - metal) * (1.0 - reflection) * diffuse
+               + reflection * environment;
+    // Roll off bright metal highlights gently while retaining their hue.
+    float peak = max(color.r, max(color.g, color.b));
+    if (peak > 0.88) {
+        color *= (1.0 - 0.12 / (1.0 + (peak - 0.88) / 0.12)) / peak;
+    }
+    return displayRGB(color);
+}
+
+void main() {
+    vec3 n = normalize(v_normal);
+    float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
+    vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
+    out_color = vec4(color, 1.0);
+}
