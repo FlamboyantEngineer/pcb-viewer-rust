@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ecad_draw::tess::Mesh2;
-use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Owner, Prim, Pt, Rgba, TextFont};
+use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, Rgba, TextFont};
 use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
@@ -111,14 +111,39 @@ pub struct ViewEvents {
     pub additive: bool,
 }
 
-struct LayerMesh {
+/// A world-space mesh with its vertex colours converted to egui's once.
+struct Tess {
     mesh: Mesh2,
+    colors: Vec<Color32>,
+}
+
+impl From<Mesh2> for Tess {
+    fn from(mesh: Mesh2) -> Self {
+        let colors = mesh.colors.iter().map(|c| c32(*c)).collect();
+        Self { mesh, colors }
+    }
+}
+
+/// World point bits, tolerance bits and visibility key of a hover query.
+type HoverKey = ([u32; 2], u32, u64);
+
+struct LayerMesh {
+    mesh: Tess,
     /// Stroke-font text of the layer, tessellated with its true pen width.
-    text_mesh: Mesh2,
+    text_mesh: Tess,
     /// The same text as polylines, for drawing it with a pen of at least one pixel.
     texts: Vec<TextLines>,
     /// Thinnest pen among `texts`.
     min_pen: f32,
+    /// Clear-polarity items, each in the background colour, drawn over the layer.
+    clears: Vec<Tess>,
+    /// Items that become hairlines when thinner than a pixel: strokes of two or more points
+    /// and outlined circles, in drawing order.
+    lines: Vec<usize>,
+    /// Thinnest width among `lines`.
+    min_line: f32,
+    /// Outline-font text items, in drawing order.
+    outline_texts: Vec<usize>,
 }
 
 struct TextLines {
@@ -129,7 +154,7 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer) -> LayerMesh {
+fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
     let is_stroke_text = |it: &Item| {
         matches!(
             it.prim,
@@ -174,11 +199,42 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
         });
     }
     let min_pen = texts.iter().map(|t| t.pen).fold(f32::INFINITY, f32::min);
+    let clears = l
+        .items
+        .iter()
+        .filter(|i| i.clear)
+        .map(|it| {
+            let mut m = Mesh2::default();
+            m.add(&it.prim, background);
+            m.into()
+        })
+        .collect();
+    let mut lines = Vec::new();
+    let mut min_line = f32::INFINITY;
+    let mut outline_texts = Vec::new();
+    for (i, it) in l.items.iter().enumerate() {
+        match &it.prim {
+            Prim::Stroke { points, width, .. } if points.len() >= 2 => {
+                lines.push(i);
+                min_line = min_line.min(*width);
+            }
+            Prim::Circle { width, .. } if *width > 0.0 => {
+                lines.push(i);
+                min_line = min_line.min(*width);
+            }
+            Prim::Text { font, .. } if !matches!(font, TextFont::Stroke) => outline_texts.push(i),
+            _ => {}
+        }
+    }
     LayerMesh {
-        mesh,
-        text_mesh,
+        lines,
+        min_line,
+        outline_texts,
+        mesh: mesh.into(),
+        text_mesh: text_mesh.into(),
         texts,
         min_pen,
+        clears,
     }
 }
 
@@ -186,6 +242,8 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
 pub struct DrawingView {
     drawing: Arc<Drawing>,
     meshes: Vec<LayerMesh>,
+    /// The substrate fill, tessellated once per drawing.
+    substrate: Option<Tess>,
     /// Camera.
     pub camera: Camera2d,
     /// Layer visibility by key.
@@ -196,11 +254,19 @@ pub struct DrawingView {
     pub navigation: NavigationScheme,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
-    highlight_cache: Option<(u64, Vec<(String, Mesh2)>)>,
+    highlight_cache: Option<(u64, Vec<(String, Tess)>)>,
     drag_box: Option<Pos2>,
     last_rect: Rect,
     owner_bounds: Option<HashMap<Owner, Bounds>>,
     fonts_ready: bool,
+    /// Bounds of every item, computed once per drawing for picking.
+    item_bounds: ItemBounds,
+    /// Owner bounds over the visible layers, keyed by the visibility they were built for.
+    pick_owners: Option<(u64, HashMap<Owner, Bounds>)>,
+    /// The last hover query (world point and tolerance bits, visibility key) and its answer.
+    last_hover: Option<(HoverKey, Option<Owner>)>,
+    /// Pointer queries run over the whole drawing (for tests that count work).
+    hit_scans: u64,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -244,6 +310,7 @@ impl DrawingView {
                 images: Vec::new(),
             }),
             meshes: Vec::new(),
+            substrate: None,
             camera: Camera2d::default(),
             visible,
             active_layer: None,
@@ -255,6 +322,10 @@ impl DrawingView {
             last_rect: Rect::NOTHING,
             owner_bounds: None,
             fonts_ready: false,
+            item_bounds: ItemBounds::default(),
+            pick_owners: None,
+            last_hover: None,
+            hit_scans: 0,
         };
         v.set_drawing(drawing);
         v
@@ -265,12 +336,24 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = drawing.layers.iter().map(layer_mesh).collect();
+        self.meshes = drawing
+            .layers
+            .iter()
+            .map(|l| layer_mesh(l, drawing.background))
+            .collect();
+        self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
+            let mut m = Mesh2::default();
+            m.fill(rings, *color);
+            m.into()
+        });
         self.camera.mirrored = drawing.mirrored;
         self.drawing = drawing;
         self.screen = None;
         self.highlight_cache = None;
         self.owner_bounds = None;
+        self.item_bounds = self.drawing.item_bounds();
+        self.pick_owners = None;
+        self.last_hover = None;
     }
 
     /// The drawing shown.
@@ -306,10 +389,12 @@ impl DrawingView {
     /// Bounds of each owner over the visible layers.
     pub fn owner_bounds(&mut self) -> &HashMap<Owner, Bounds> {
         if self.owner_bounds.is_none() {
-            let vis = self.visible.clone();
+            let vis = &self.visible;
             self.owner_bounds = Some(
                 self.drawing
-                    .owner_bounds(|l| vis.get(&l.key).copied().unwrap_or(true)),
+                    .owner_bounds_in(&self.item_bounds, &|l: &DrawLayer| {
+                        vis.get(&l.key).copied().unwrap_or(true)
+                    }),
             );
         }
         self.owner_bounds.get_or_insert_with(HashMap::new)
@@ -444,33 +529,41 @@ impl DrawingView {
                 self.screen = None;
             }
         }
-        let vis = self.visible.clone();
-        let is_vis = |l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true);
+        let vis_key = self.prepare_picking();
         let tol = 3.0 / self.camera.scale;
         if let Some(p) = hover_pos.filter(|_| hovering) {
             let w = self.camera.to_world(rect, p);
             ev.pointer = Some(w);
             if !response.dragged() {
-                ev.hovered = self.drawing.hit(w, tol, is_vis).into_iter().next();
+                // The answer only changes with the point, the zoom or the visible layers.
+                let key = ([w[0].to_bits(), w[1].to_bits()], tol.to_bits(), vis_key);
+                ev.hovered = match self.last_hover {
+                    Some((k, hovered)) if k == key => hovered,
+                    _ => {
+                        let hovered = self.hit_at(w, tol).into_iter().next();
+                        self.last_hover = Some((key, hovered));
+                        hovered
+                    }
+                };
             }
         }
         if response.clicked() {
             response.request_focus();
             if let Some(p) = response.interact_pointer_pos() {
-                ev.clicked = Some(self.drawing.hit(self.camera.to_world(rect, p), tol, is_vis));
+                ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
                 ev.additive = modifiers.command || modifiers.shift;
             }
         }
         if response.double_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
-            ev.double_clicked = Some(self.drawing.hit(self.camera.to_world(rect, p), tol, is_vis));
+            ev.double_clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
         }
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
             let w = self.camera.to_world(rect, p);
-            ev.context = Some((w, self.drawing.hit(w, tol, is_vis)));
+            ev.context = Some((w, self.hit_at(w, tol)));
         }
         let mut box_rect = None;
         if let Some(start) = self.drag_box {
@@ -482,7 +575,7 @@ impl DrawingView {
                     let mut b = Bounds::EMPTY;
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
-                    ev.boxed = Some(self.drawing.inside(&b, is_vis));
+                    ev.boxed = Some(Drawing::inside_of(self.pick_owners(), &b));
                     ev.additive = modifiers.command || modifiers.shift;
                 }
                 self.drag_box = None;
@@ -528,6 +621,44 @@ impl DrawingView {
         ev
     }
 
+    /// Builds the owner bounds over the visible layers when visibility changed; returns the
+    /// visibility key.
+    fn prepare_picking(&mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        self.visible.hash(&mut s);
+        let key = s.finish();
+        if self.pick_owners.as_ref().is_none_or(|(k, _)| *k != key) {
+            let vis = &self.visible;
+            let owners = self
+                .drawing
+                .owner_bounds_in(&self.item_bounds, &|l: &DrawLayer| {
+                    vis.get(&l.key).copied().unwrap_or(true)
+                });
+            self.pick_owners = Some((key, owners));
+        }
+        key
+    }
+
+    fn pick_owners(&self) -> &HashMap<Owner, Bounds> {
+        static EMPTY: std::sync::LazyLock<HashMap<Owner, Bounds>> =
+            std::sync::LazyLock::new(HashMap::new);
+        self.pick_owners.as_ref().map_or(&EMPTY, |(_, o)| o)
+    }
+
+    /// Owners under world point `w`, most specific first, over the visible layers.
+    fn hit_at(&mut self, w: Pt, tol: f32) -> Vec<Owner> {
+        self.hit_scans += 1;
+        let vis = &self.visible;
+        self.drawing.hit_in(
+            &self.item_bounds,
+            self.pick_owners(),
+            w,
+            tol,
+            &|l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true),
+        )
+    }
+
     fn view_key(&self, ui: &Ui, rect: Rect, h: &Highlight) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
@@ -562,19 +693,22 @@ impl DrawingView {
         )
     }
 
-    fn highlight_meshes(&mut self, h: &Highlight) -> Vec<(String, Mesh2)> {
+    /// Tessellates the highlighted items when the selection or net changed.
+    fn update_highlight(&mut self, h: &Highlight) {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
         h.selected.hash(&mut s);
         h.net.hash(&mut s);
         let k = s.finish();
-        if let Some((kk, m)) = &self.highlight_cache
-            && *kk == k
+        if self
+            .highlight_cache
+            .as_ref()
+            .is_some_and(|(kk, _)| *kk == k)
         {
-            return m.clone();
+            return;
         }
         let sel = Rgba([255, 255, 255, 235]);
-        let out: Vec<(String, Mesh2)> = self
+        let out: Vec<(String, Tess)> = self
             .drawing
             .layers
             .iter()
@@ -584,42 +718,39 @@ impl DrawingView {
                         || (h.net.is_some() && it.net == h.net);
                     on.then_some((i, sel))
                 });
-                (l.key.clone(), tessellate(l, items))
+                (l.key.clone(), tessellate(l, items).into())
             })
             .collect();
-        self.highlight_cache = Some((k, out.clone()));
-        out
+        self.highlight_cache = Some((k, out));
     }
 
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
         let cam = self.camera;
         let mut shapes = Vec::new();
         let to = |p: Pt| cam.to_screen(rect, p);
-        let mesh_shape = |m: &Mesh2, alpha: f32, tint: Option<Color32>| -> Option<Shape> {
-            if m.indices.is_empty() {
+        let mesh_shape = |t: &Tess, alpha: f32| -> Option<Shape> {
+            if t.mesh.indices.is_empty() {
                 return None;
             }
             let mut mesh = Mesh::default();
-            mesh.indices.clone_from(&m.indices);
-            mesh.vertices = m
+            mesh.indices.clone_from(&t.mesh.indices);
+            // Multiplying by one leaves a colour as it is.
+            let full = alpha.to_bits() == 1.0_f32.to_bits();
+            mesh.vertices = t
+                .mesh
                 .positions
                 .iter()
-                .zip(&m.colors)
-                .map(|(p, c)| {
-                    let col = tint.unwrap_or_else(|| c32(*c));
-                    Vertex {
-                        pos: to(*p),
-                        uv: egui::epaint::WHITE_UV,
-                        color: col.gamma_multiply(alpha),
-                    }
+                .zip(&t.colors)
+                .map(|(p, c)| Vertex {
+                    pos: to(*p),
+                    uv: egui::epaint::WHITE_UV,
+                    color: if full { *c } else { c.gamma_multiply(alpha) },
                 })
                 .collect();
             Some(Shape::mesh(mesh))
         };
-        if let Some((rings, color)) = &self.drawing.substrate {
-            let mut m = Mesh2::default();
-            m.fill(rings, *color);
-            shapes.extend(mesh_shape(&m, 1.0, None));
+        if let Some(m) = &self.substrate {
+            shapes.extend(mesh_shape(m, 1.0));
         }
         let any_highlight = !h.selected.is_empty() || h.net.is_some();
         let base_alpha = if h.dim_others && any_highlight {
@@ -639,10 +770,12 @@ impl DrawingView {
                 .unwrap_or(order.len());
             order.insert(holes, i);
         }
-        let highlight = if any_highlight {
-            self.highlight_meshes(h)
-        } else {
-            Vec::new()
+        if any_highlight {
+            self.update_highlight(h);
+        }
+        let highlight: &[(String, Tess)] = match &self.highlight_cache {
+            Some((_, m)) if any_highlight => m,
+            _ => &[],
         };
         let view = cam.visible(rect);
         let min_text_px = 3.5;
@@ -661,9 +794,9 @@ impl DrawingView {
                 base_alpha
             };
             if let Some(m) = self.meshes.get(li) {
-                shapes.extend(mesh_shape(&m.mesh, alpha, None));
+                shapes.extend(mesh_shape(&m.mesh, alpha));
                 if m.min_pen * cam.scale >= 1.5 {
-                    shapes.extend(mesh_shape(&m.text_mesh, alpha, None));
+                    shapes.extend(mesh_shape(&m.text_mesh, alpha));
                 } else {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
                     // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
@@ -685,8 +818,12 @@ impl DrawingView {
             }
             // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
             // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
-            for it in &layer.items {
-                let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+            let lines = match self.meshes.get(li) {
+                Some(m) if m.min_line * cam.scale < 1.0 => &m.lines[..],
+                _ => &[],
+            };
+            for it in lines.iter().map(|&i| &layer.items[i]) {
+                let color = || c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
                 match &it.prim {
                     Prim::Stroke {
                         points,
@@ -694,7 +831,7 @@ impl DrawingView {
                         closed,
                     } if *width * cam.scale < 1.0 && points.len() >= 2 => {
                         let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
-                        let stroke = egui::Stroke::new(1.0, color);
+                        let stroke = egui::Stroke::new(1.0, color());
                         shapes.push(if *closed {
                             Shape::closed_line(pts, stroke)
                         } else {
@@ -709,25 +846,30 @@ impl DrawingView {
                         shapes.push(Shape::circle_stroke(
                             to(*center),
                             radius * cam.scale,
-                            egui::Stroke::new(1.0, color),
+                            egui::Stroke::new(1.0, color()),
                         ));
                     }
                     _ => {}
                 }
             }
             // Clear-polarity items erase with the background colour.
-            for it in layer.items.iter().filter(|i| i.clear) {
-                let mut m = Mesh2::default();
-                m.add(&it.prim, self.drawing.background);
-                shapes.extend(mesh_shape(&m, 1.0, None));
+            if let Some(m) = self.meshes.get(li) {
+                for c in &m.clears {
+                    shapes.extend(mesh_shape(c, 1.0));
+                }
             }
             if let Some((_, hm)) = highlight.iter().find(|(k, _)| k == &layer.key) {
-                shapes.extend(mesh_shape(hm, 0.85, None));
+                shapes.extend(mesh_shape(hm, 0.85));
             }
-            for it in &layer.items {
-                if let Prim::Text { .. } = it.prim
-                    && let Some(s) =
-                        self.text_shape(ui, rect, it, layer, view, min_text_px, alpha, h)
+            let texts = self
+                .meshes
+                .get(li)
+                .map_or(&[][..], |m| &m.outline_texts[..]);
+            for &i in texts {
+                let it = &layer.items[i];
+                let bounds = self.item_bounds.0[li][i];
+                if let Some(s) =
+                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, alpha, h)
                 {
                     shapes.push(s);
                 }
@@ -742,6 +884,7 @@ impl DrawingView {
         ui: &Ui,
         rect: Rect,
         it: &Item,
+        bounds: Bounds,
         layer: &DrawLayer,
         view: Bounds,
         min_px: f32,
@@ -767,7 +910,7 @@ impl DrawingView {
         }
         // egui sizes fonts by their em; the model gives the cap height.
         let px = height * self.camera.scale / font.cap_ratio();
-        if px < min_px || px > 2000.0 || !it.bounds().expand(*height).intersects(&view) {
+        if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
             return None;
         }
         let selected = it.owner.is_some_and(|o| h.selected.contains(&o));
@@ -909,4 +1052,59 @@ pub fn loading(ui: &mut Ui, text: &str) {
     );
     ui.allocate_rect(rect, Sense::hover());
     let _ = pos2(0.0, 0.0);
+}
+
+#[cfg(test)]
+#[path = "../tests/fixture.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::{Harness, arc, board_view_drawing};
+    use super::{DrawingView, Highlight};
+    use ecad_model::layer::Side;
+
+    fn show(h: &mut Harness, v: &mut DrawingView) {
+        h.frame_only(|ui| {
+            v.show(ui, &Highlight::default(), &[]);
+        });
+    }
+
+    #[test]
+    fn a_resting_pointer_is_picked_once() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        show(&mut h, &mut v);
+        h.hover(250.0, 220.0);
+        show(&mut h, &mut v);
+        assert_eq!(v.hit_scans, 1);
+        for _ in 0..5 {
+            show(&mut h, &mut v);
+        }
+        assert_eq!(
+            v.hit_scans, 1,
+            "idle frames with a resting pointer pick nothing again"
+        );
+        h.hover(260.0, 220.0);
+        show(&mut h, &mut v);
+        assert_eq!(v.hit_scans, 2, "a moved pointer picks again");
+        let key = v.drawing().layers[0].key.clone();
+        v.visible.insert(key, false);
+        show(&mut h, &mut v);
+        assert_eq!(v.hit_scans, 3, "hiding a layer picks again");
+    }
+
+    #[test]
+    fn owner_bounds_for_picking_follow_visibility() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        show(&mut h, &mut v);
+        let first = v.pick_owners.as_ref().map(|(k, _)| *k);
+        show(&mut h, &mut v);
+        assert_eq!(v.pick_owners.as_ref().map(|(k, _)| *k), first);
+        let key = v.drawing().layers[0].key.clone();
+        v.visible.insert(key, false);
+        show(&mut h, &mut v);
+        assert_ne!(v.pick_owners.as_ref().map(|(k, _)| *k), first);
+    }
 }
