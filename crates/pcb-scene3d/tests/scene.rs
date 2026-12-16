@@ -134,6 +134,39 @@ fn builds_board_meshes_and_component_frames() {
 }
 
 #[test]
+fn draws_silkscreen_text() {
+    let mut b = board();
+    let text = ecad_model::geometry::Text {
+        text: "R1".into(),
+        position: Point::from_mm(5.0, 7.0),
+        rotation: 0.0,
+        style: ecad_model::geometry::TextStyle {
+            height: mm(1.0),
+            ..Default::default()
+        },
+        visible: true,
+    };
+    b.texts.push(ecad_model::board::BoardText {
+        layer: Layer::Silkscreen(Side::Top),
+        text,
+        role: ecad_model::board::TextRole::Plain,
+        component: Some(0),
+        knockout: false,
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let silk = scene
+        .meshes
+        .iter()
+        .find(|m| m.name == "silkscreen_top")
+        .expect("silkscreen mesh");
+    let (lo, hi) = silk.bounds().unwrap();
+    // Text sits on the top face, around its anchor (scene origin is the board centre).
+    assert!(lo[2] > 0.8 && hi[2] < 0.9);
+    assert!(lo[0] > -5.5 && hi[0] < -2.5, "{lo:?} {hi:?}");
+    assert!(lo[1] > 1.5 && hi[1] < 3.5, "{lo:?} {hi:?}");
+}
+
+#[test]
 fn writes_valid_glb() {
     let b = board();
     let scene = build_scene(&b, &SceneOptions::default());

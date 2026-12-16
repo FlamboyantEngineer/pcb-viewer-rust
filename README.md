@@ -11,7 +11,7 @@ this model, so every viewer works the same whatever the source.
 | `ecad-svg` | Renders boards layer by layer (top or bottom view) and schematic sheets to SVG for previews and thumbnails. |
 | `ecad-draw` | Renderer-neutral display lists: a board as stacked layers seen from either side (copper, mask, paste, silkscreen, fabrication, courtyard, outline, drills) or a schematic sheet, flattened to millimetre primitives tagged with the pad, track, component, symbol, pin, wire or label they came from. Answers hit tests and box selections, and tessellates for GPU renderers. |
 | `ecad-egui` | Interactive egui viewers on `ecad-draw` and `pcb-scene3d`: a 2D canvas (pan, zoom, KiCad/Altium navigation schemes, layer visibility and active layer, picking, box selection, selection and net highlighting, marker overlays), a layer legend, and a 3D board view with component models drawn with OpenGL natively and WebGL 2 on the web. Uses the `rusty-components` design system from a sibling checkout. |
-| `pcb-scene3d` | Builds a 3D scene (board body with cut holes, copper, mask openings, silkscreen, plated barrels, component frames) and writes glTF binary. Loads VRML and STL models, falling back from a STEP path to a `.wrl` sibling; other formats plug in through `ModelLoader`. |
+| `pcb-scene3d` | Builds a 3D scene (board body with cut holes, copper, mask openings, silkscreen, plated barrels, component frames) and writes glTF binary. Loads STEP (tessellated with the pure-Rust `truck` crates, with face colours and assembly placements), VRML and STL models, trying sibling `.step`/`.wrl` files when the named one is missing, and draws board text with the `ecad-draw` stroke font. Other formats plug in through `ModelLoader`. |
 
 ```rust
 let design = kicad_tools::read_any("board.kicad_pcb", &text)?;
@@ -40,9 +40,9 @@ The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 2
 
 ### Known gaps
 
-- STEP models need a tessellator; until one is added, components whose model has no VRML or
-  STL fallback show a placeholder box.
-- Board text is not yet drawn in 3D (Gerber text already arrives as shapes).
+- STEP support needs the default `step` feature of `pcb-scene3d`; without it STEP models fall
+  back to VRML siblings or placeholder boxes.
+- TrueType board text is drawn with the stroke font in 3D.
 
 ## License
 

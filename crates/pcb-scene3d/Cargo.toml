@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 ecad-model = { workspace = true }
+ecad-draw = { workspace = true }
 earcut = "0.4"
 serde_json = { workspace = true }
 truck-meshalgo = { version = "0.4", optional = true }
