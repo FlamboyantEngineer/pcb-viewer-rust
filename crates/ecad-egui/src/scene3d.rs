@@ -4,8 +4,10 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod picking;
+mod progressive;
 mod surface;
 
+pub use progressive::ComponentBatches;
 pub use surface::Surface;
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,18 +16,18 @@ use std::sync::{Arc, Mutex};
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
-use pcb_scene3d::loaders::{LoadedModel, ModelKey, ModelLoader};
-use pcb_scene3d::math::{Mat4, mul};
+use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::math::Mat4;
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Scene, SceneOptions, build_scene};
+use pcb_scene3d::{SceneOptions, build_scene};
 
 /// One mesh ready for upload: interleaved position and normal, in its own frame.
 #[derive(Debug, Clone)]
 pub struct CpuMesh {
     /// `x y z nx ny nz` per vertex.
-    pub vertices: Vec<f32>,
+    pub vertices: Arc<[f32]>,
     /// Triangles.
-    pub indices: Vec<u32>,
+    pub indices: Arc<[u32]>,
     /// sRGB colour, 0–1.
     pub color: [f32; 4],
     /// Surface treatment of this board mesh. Components keep their original appearance.
@@ -42,7 +44,34 @@ pub struct CpuMesh {
     pub bounds: ([f32; 3], [f32; 3]),
 }
 
-/// Everything the 3D view draws, built once per board.
+impl CpuMesh {
+    fn prepare(m: &Mesh, materials: &[pcb_scene3d::Material], model: bool) -> Self {
+        let mut vertices = Vec::with_capacity(m.positions.len() * 6);
+        for (p, n) in m.positions.iter().zip(&m.normals) {
+            vertices.extend_from_slice(p);
+            vertices.extend_from_slice(n);
+        }
+        let material = materials.get(m.material);
+        let surface = if model {
+            Surface::Model
+        } else {
+            material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
+        };
+        Self {
+            surface,
+            metallic: material.map_or(0.0, |m| m.metallic),
+            roughness: material.map_or(0.5, |m| m.roughness),
+            vertices: vertices.into(),
+            indices: Arc::from(m.indices.as_slice()),
+            color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
+            transform: m32(&pcb_scene3d::math::IDENTITY),
+            component: None,
+            bounds: EMPTY_BOX,
+        }
+    }
+}
+
+/// A 3D scene snapshot. Clones share immutable vertex and index buffers.
 #[derive(Debug, Clone, Default)]
 pub struct Scene3dData {
     /// Meshes.
@@ -138,59 +167,6 @@ impl Scene3dData {
         Self::from_scene(&scene, board, loader)
     }
 
-    /// Converts a built scene.
-    pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
-        let mut out = Self {
-            origin: [
-                (scene.origin.x as f64 / 1e6) as f32,
-                (scene.origin.y as f64 / 1e6) as f32,
-            ],
-            thickness: scene.thickness as f32,
-            bounds: EMPTY_BOX,
-            generation: next_generation(),
-            ..Self::default()
-        };
-        let identity = m32(&pcb_scene3d::math::IDENTITY);
-        for m in &scene.meshes {
-            out.push(m, &scene.materials, identity, None);
-        }
-        let mut cache = HashMap::new();
-        for c in &scene.components {
-            let comp = &board.components[c.component];
-            let mut any = false;
-            for mn in &c.models {
-                let model = &comp.models[mn.model];
-                let world = m32(&mul(&c.transform, &mn.transform));
-                if let Some(g) = &mn.generated {
-                    out.push(g, &scene.materials, world, Some(c.component));
-                    any = true;
-                    continue;
-                }
-                let Some(key) = ModelKey::new(model) else {
-                    continue;
-                };
-                let loaded = cache.entry(key).or_insert_with(|| loader.load(model));
-                match loaded {
-                    Some(l) if !l.is_empty() => {
-                        for mesh in &l.meshes {
-                            out.push(mesh, &l.materials, world, Some(c.component));
-                        }
-                        any = true;
-                    }
-                    _ => {
-                        if !out.missing_models.iter().any(|name| name == key.name()) {
-                            out.missing_models.push(key.name().to_owned());
-                        }
-                    }
-                }
-            }
-            if !any && let Some(ph) = &c.placeholder {
-                out.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
-            }
-        }
-        out
-    }
-
     fn push(
         &mut self,
         m: &Mesh,
@@ -201,12 +177,20 @@ impl Scene3dData {
         if m.is_empty() {
             return;
         }
-        let mut vertices = Vec::with_capacity(m.positions.len() * 6);
+        let mesh = CpuMesh::prepare(m, materials, component.is_some());
+        if component.is_none()
+            && (matches!(m.name.as_str(), "board_faces" | "board_edges")
+                || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper))
+        {
+            self.substrates.push(self.meshes.len());
+        }
+        self.place(mesh, transform, component);
+    }
+
+    fn place(&mut self, mut mesh: CpuMesh, transform: [f32; 16], component: Option<usize>) {
         let mut b = EMPTY_BOX;
-        for (p, n) in m.positions.iter().zip(&m.normals) {
-            vertices.extend_from_slice(p);
-            vertices.extend_from_slice(n);
-            grow(&mut b, apply(&transform, *p));
+        for &[x, y, z, ..] in mesh.vertices.as_chunks::<6>().0 {
+            grow(&mut b, apply(&transform, [x, y, z]));
         }
         grow(&mut self.bounds, b.0);
         grow(&mut self.bounds, b.1);
@@ -215,48 +199,21 @@ impl Scene3dData {
             grow(e, b.0);
             grow(e, b.1);
         }
-        let material = materials.get(m.material);
-        let surface = if component.is_some() {
-            Surface::Model
-        } else {
-            material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
-        };
-        if component.is_none()
-            && (matches!(m.name.as_str(), "board_faces" | "board_edges")
-                || matches!(surface, Surface::Mask | Surface::CoveredCopper))
-        {
-            self.substrates.push(self.meshes.len());
-        }
-        self.meshes.push(CpuMesh {
-            surface,
-            metallic: material.map_or(0.0, |m| m.metallic),
-            roughness: material.map_or(0.5, |m| m.roughness),
-            vertices,
-            indices: m.indices.clone(),
-            color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
-            transform,
-            component,
-            bounds: b,
-        });
+        mesh.transform = transform;
+        mesh.component = component;
+        mesh.bounds = b;
+        self.meshes.push(mesh);
     }
 
     /// Converts a scene point to board millimetres (X, Y) and height above the board
     /// midplane (Z).
     pub fn to_board(&self, p: [f32; 3]) -> [f32; 3] {
-        [
-            p[0] + self.origin[0],
-            p[1] + self.origin[1],
-            p[2] - self.thickness / 2.0,
-        ]
+        [p[0] + self.origin[0], p[1] + self.origin[1], p[2]]
     }
 
     /// Converts board millimetres and height above the midplane to a scene point.
     pub fn from_board(&self, p: [f32; 3]) -> [f32; 3] {
-        [
-            p[0] - self.origin[0],
-            p[1] - self.origin[1],
-            p[2] + self.thickness / 2.0,
-        ]
+        [p[0] - self.origin[0], p[1] - self.origin[1], p[2]]
     }
 
     /// Number of triangles.
@@ -515,9 +472,16 @@ impl Scene3dView {
         self.fitted = false;
     }
 
+    /// Restore an existing camera without refitting on the next frame.
+    pub fn restore_camera(&mut self, camera: OrbitCamera) {
+        self.camera = camera;
+        self.fitted = true;
+    }
+
     /// Centres on a component.
     pub fn focus_component(&mut self, c: usize) {
         if let Some(b) = self.data.components.get(&c) {
+            self.fitted = true;
             self.camera.target = [
                 f32::midpoint(b.0[0], b.1[0]),
                 f32::midpoint(b.0[1], b.1[1]),
@@ -673,8 +637,8 @@ mod selection_tests {
             surface: Surface::Model,
             metallic: 0.0,
             roughness: 0.5,
-            vertices: Vec::new(),
-            indices: Vec::new(),
+            vertices: Arc::default(),
+            indices: Arc::default(),
             transform: m32(&pcb_scene3d::math::IDENTITY),
         }
     }
@@ -747,13 +711,15 @@ mod gl {
     //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
 
     use std::collections::BTreeSet;
-    use std::sync::Arc;
+    use std::sync::{Arc, Weak};
 
     use glow::HasContext as _;
 
     use super::Scene3dData;
 
     struct Uploaded {
+        vertices: Weak<[f32]>,
+        indices: Weak<[u32]>,
         vao: glow::VertexArray,
         vbo: glow::Buffer,
         ebo: glow::Buffer,
@@ -824,18 +790,35 @@ mod gl {
 
         fn upload(&mut self, gl: &glow::Context, data: &Scene3dData) {
             unsafe {
-                for m in self.meshes.drain(..) {
+                // Progressive snapshots retain the board and previously loaded
+                // placements. A layer filter can shorten or reorder that prefix.
+                let keep = self
+                    .meshes
+                    .iter()
+                    .zip(&data.meshes)
+                    .take_while(|(old, new)| {
+                        Weak::ptr_eq(&old.vertices, &Arc::downgrade(&new.vertices))
+                            && Weak::ptr_eq(&old.indices, &Arc::downgrade(&new.indices))
+                    })
+                    .count();
+                for m in self.meshes.drain(keep..) {
                     gl.delete_vertex_array(m.vao);
                     gl.delete_buffer(m.vbo);
                     gl.delete_buffer(m.ebo);
                 }
-                for m in &data.meshes {
-                    let (Ok(vao), Ok(vbo), Ok(ebo)) = (
-                        gl.create_vertex_array(),
-                        gl.create_buffer(),
-                        gl.create_buffer(),
-                    ) else {
-                        continue;
+                for m in &data.meshes[keep..] {
+                    // Stop at the first failed upload to keep CPU and GL indices aligned.
+                    let Ok(vao) = gl.create_vertex_array() else {
+                        break;
+                    };
+                    let Ok(vbo) = gl.create_buffer() else {
+                        gl.delete_vertex_array(vao);
+                        break;
+                    };
+                    let Ok(ebo) = gl.create_buffer() else {
+                        gl.delete_vertex_array(vao);
+                        gl.delete_buffer(vbo);
+                        break;
                     };
                     gl.bind_vertex_array(Some(vao));
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
@@ -856,6 +839,8 @@ mod gl {
                     gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
                     gl.bind_vertex_array(None);
                     self.meshes.push(Uploaded {
+                        vertices: Arc::downgrade(&m.vertices),
+                        indices: Arc::downgrade(&m.indices),
                         vao,
                         vbo,
                         ebo,

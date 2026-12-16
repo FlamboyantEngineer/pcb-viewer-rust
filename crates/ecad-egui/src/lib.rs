@@ -20,4 +20,7 @@ pub mod scene3d;
 pub use camera::Camera2d;
 pub use canvas::{DrawingView, Highlight, NavigationScheme, Overlay, OverlayKind, ViewEvents};
 pub use legend::layer_legend;
-pub use scene3d::{MemoryModels, OrbitCamera, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
+pub use scene3d::{
+    ComponentBatches, MemoryModels, OrbitCamera, Scene3dData, Scene3dEvents, Scene3dView,
+    ViewPreset,
+};

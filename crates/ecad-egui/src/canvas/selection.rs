@@ -314,6 +314,32 @@ mod tests {
     }
 
     #[test]
+    fn component_and_pad_selection_never_infer_a_net() {
+        use crate::canvas::fixture::{arc, board_view_drawing};
+        use ecad_model::layer::Side;
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
+        let mut h = Highlight::default();
+        h.selected.insert(Owner::Component(1));
+        let shapes = view.selection_shapes(rect, &h);
+        assert!(shapes.iter().any(|s| matches!(s, Shape::Rect(_))));
+        assert!(shapes.iter().all(|s| !matches!(s, Shape::Mesh(_))));
+        h.selected.clear();
+        h.selected.insert(Owner::Pad(2));
+        let Some(Shape::Mesh(pad)) = view.detail_shape(rect, &h, None) else {
+            panic!("expected selected pad")
+        };
+        h.selected.clear();
+        h.net = Some(0);
+        let Some(Shape::Mesh(net)) = view.detail_shape(rect, &h, None) else {
+            panic!("expected selected net")
+        };
+        assert!(net.vertices.len() > pad.vertices.len());
+        h.net = None;
+        assert!(view.detail_shape(rect, &h, None).is_none());
+    }
+
+    #[test]
     fn through_pad_feedback_uses_one_visible_copy_when_copper_layers_overlap() {
         use ecad_draw::board::{BoardOptions, board_drawing};
         use ecad_model::{
