@@ -4,22 +4,12 @@ use ecad_model::Board;
 use ecad_model::board::{Pad, PadCopper, PadShape};
 use ecad_model::layer::{Layer, Side, StackMaterial};
 
-use crate::{Z_COPPER, Z_OPEN};
-
-// Slightly above exposed copper to avoid coincident surfaces for a via in a pad.
-const Z_RING: f64 = Z_OPEN + 0.0015;
+use crate::Z_COPPER;
 
 pub(super) struct Foil {
     pub layer: Layer,
     pub z: f64,
     pub negative_plane: bool,
-    relief: f64,
-}
-
-impl Foil {
-    pub fn ring_z(&self) -> f64 {
-        self.z + self.relief
-    }
 }
 
 /// Use the centres of copper foils in the authored core. Exclude mask and silk
@@ -55,30 +45,21 @@ pub(super) fn stack(board: &Board, thickness: f64) -> Vec<Foil> {
         .iter()
         .enumerate()
         .map(|(index, &layer)| {
-            let (z, relief) = match layer.side() {
-                Some(Side::Top) => (half + Z_COPPER, Z_RING - Z_COPPER),
-                Some(Side::Bottom) => (-half - Z_COPPER, Z_COPPER - Z_RING),
+            let z = match layer.side() {
+                Some(Side::Top) => half + Z_COPPER,
+                Some(Side::Bottom) => -half - Z_COPPER,
                 None => {
-                    let (fraction, gap) = if physical {
-                        (
-                            authored[index].1 / depth,
-                            (authored[index].1 - authored[index - 1].1) / depth,
-                        )
+                    let fraction = if physical {
+                        authored[index].1 / depth
                     } else {
-                        let gap = 1.0 / (layers.len() - 1) as f64;
-                        (index as f64 * gap, gap)
+                        index as f64 / (layers.len() - 1) as f64
                     };
-                    // Keep each via ring clear of its foil even in a dense stack.
-                    (
-                        thickness * (0.5 - fraction),
-                        (gap * thickness * 0.1).min(0.001),
-                    )
+                    thickness * (0.5 - fraction)
                 }
             };
             Foil {
                 layer,
                 z,
-                relief,
                 negative_plane: layer.side().is_none() && board.negative_planes.contains(&layer),
             }
         })

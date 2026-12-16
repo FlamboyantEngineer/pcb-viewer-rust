@@ -32,14 +32,17 @@ impl Mesh {
 
     /// Visibility group for a board mesh from [`crate::Scene::meshes`].
     ///
-    /// Inner copper uses one-based `inner_copper_N` IDs in stack order. Via rings
-    /// and plated walls belong to `vias`, separately from the foils they connect.
+    /// Inner copper uses one-based `inner_copper_N` IDs in stack order. Annular lands
+    /// belong to their foil and plated walls belong to `vias`. A coating can also
+    /// require a second visible layer, see [`Self::requires_layer`].
     /// Components are grouped by their component nodes, outside this list.
     pub fn layer_id(&self) -> &str {
         match self.name.as_str() {
-            "hole_plating" | "via_barrels" | "via_rings" | "via_covered" => "vias",
-            "copper_top" | "copper_clear_top" | "finish_top" => "top_copper",
-            "copper_bottom" | "copper_clear_bottom" | "finish_bottom" => "bottom_copper",
+            "hole_plating" | "via_barrels" => "vias",
+            "mask_top" | "mask_relief_top" => "top_soldermask",
+            "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
+            "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
+            "copper_bottom" | "copper_edges_bottom" | "finish_bottom" => "bottom_copper",
             "paste_top" => "top_paste",
             "paste_bottom" => "bottom_paste",
             "silkscreen_top" => "top_silkscreen",
@@ -48,6 +51,15 @@ impl Mesh {
                 name.strip_suffix("_clear").unwrap_or(name)
             }
             _ => "board",
+        }
+    }
+
+    /// An additional foil required to show relief above the flat solder mask.
+    pub fn requires_layer(&self) -> Option<&'static str> {
+        match self.name.as_str() {
+            "mask_relief_top" => Some("top_copper"),
+            "mask_relief_bottom" => Some("bottom_copper"),
+            _ => None,
         }
     }
 
