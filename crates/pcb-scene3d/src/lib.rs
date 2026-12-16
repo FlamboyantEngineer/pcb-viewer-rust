@@ -24,7 +24,7 @@ pub mod vrml;
 
 use ecad_model::board::{Board, ComponentId};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
-use ecad_model::layer::{Layer, Side, StackMaterial};
+use ecad_model::layer::{Layer, LayerSpan, Side, StackMaterial};
 
 use crate::math::{Mat4, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate};
 use crate::mesh::{Mesh, Xy, circle, ring_contains, stadium};
@@ -425,6 +425,11 @@ impl<'a> Builder<'a> {
             }
         }
         for p in &board.pads {
+            // Only the implicit land of a through pad is absent on a negative plane.
+            // Explicit copper on this layer and the plated drill remain independent.
+            if foil.negative_plane && p.copper == LayerSpan::THROUGH {
+                continue;
+            }
             let copper = p.copper_on(copper_layer);
             let draw = |target: &mut Mesh, z, geometry: &ecad_model::board::PadCopper, margin| {
                 for poly in p.placed_polygons(geometry, margin) {

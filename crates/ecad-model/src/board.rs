@@ -31,6 +31,13 @@ pub struct Board {
     pub layers: Vec<LayerInfo>,
     /// Number of copper layers.
     pub copper_layer_count: u8,
+    /// Inner copper layers stored as negative planes. A through pad or via crosses
+    /// these layers without an explicit annular land. Layer names alone carry no polarity.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub negative_planes: Vec<Layer>,
     /// Board outlines. Usually one; panels and multi-board files have several.
     pub outlines: Vec<Contour>,
     /// Internal cut-outs through the board.
@@ -717,4 +724,23 @@ pub struct Hole {
     pub drill: Drill,
     /// Rotation of a slot, degrees.
     pub rotation: f64,
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_identity_roundtrips_and_missing_planes_default_to_signal_copper() {
+        let mut board = Board {
+            copper_layer_count: 4,
+            ..Board::default()
+        };
+        let previous = serde_json::to_value(&board).unwrap();
+        assert!(previous.get("negative_planes").is_none());
+        assert_eq!(serde_json::from_value::<Board>(previous).unwrap(), board);
+        board.negative_planes.push(Layer::Copper(2));
+        let stored = serde_json::to_value(&board).unwrap();
+        assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
+    }
 }

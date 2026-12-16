@@ -337,3 +337,61 @@ fn dense_drills_leave_the_expected_copper_area_and_winding() {
         );
     }
 }
+
+#[test]
+fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
+    let mut b = board();
+    b.negative_planes.push(IN2);
+    let pad = Pad {
+        kind: PadKind::ThroughHole,
+        position: Point::ZERO,
+        shape: PadShape::Circle,
+        size: Size::new(mm(2.0), mm(2.0)),
+        drill: Some(Drill {
+            diameter: mm(1.0),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..Pad::default()
+    };
+    b.pads.push(pad);
+    // A single-layer pad on the same foil is not an implicit through land.
+    b.pads.push(Pad {
+        position: Point::from_mm(-3.0, 0.0),
+        shape: PadShape::Rect,
+        size: Size::new(mm(1.0), mm(1.0)),
+        copper: LayerSpan { from: IN2, to: IN2 },
+        ..Pad::default()
+    });
+    b.vias = vec![via(3.0, TOP, BOT), via(6.0, TOP, IN2)];
+    let scene = build_scene(&b, &SceneOptions::default());
+    for (layer, ring) in [
+        ("copper_top", true),
+        ("inner_copper_1", true),
+        ("inner_copper_2", false),
+        ("copper_bottom", true),
+    ] {
+        let foil = mesh(&scene, layer);
+        let z = foil.positions[0][2];
+        assert_eq!(covers(foil, 0.75, 0.0, z), ring);
+        assert!(!covers(foil, 0.0, 0.0, z));
+        assert_eq!(covers(foil, -3.0, 0.0, z), layer == "inner_copper_2");
+    }
+    let rings = mesh(&scene, "via_rings");
+    let barrel = mesh(&scene, "via_barrels");
+    assert_eq!(depths(rings, 3.0).len(), 3);
+    assert_eq!(depths(rings, 6.0).len(), 2);
+    let plane_z = mesh(&scene, "inner_copper_2").positions[0][2];
+    assert!(near(depths(barrel, 6.0)[0], plane_z + 0.001));
+    assert!(depths(rings, 6.0).iter().all(|&z| z > 0.0));
+
+    b.negative_planes.clear();
+    let positive = build_scene(&b, &SceneOptions::default());
+    assert!(covers(
+        mesh(&positive, "inner_copper_2"),
+        0.75,
+        0.0,
+        plane_z
+    ));
+    assert_eq!(depths(mesh(&positive, "via_rings"), 3.0).len(), 4);
+}

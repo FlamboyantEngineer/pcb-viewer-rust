@@ -99,7 +99,7 @@ impl<'a> Builder<'a> {
                 let z = foil.ring_z();
                 top.get_or_insert(z);
                 bottom = Some(z);
-                if !self.options.surface {
+                if !self.options.surface || foil.negative_plane {
                     continue;
                 }
                 let side = foil.layer.side();
