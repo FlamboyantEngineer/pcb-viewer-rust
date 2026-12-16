@@ -80,8 +80,15 @@ fn board() -> Board {
 }
 
 fn balanced(svg: &str) {
-    assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"), "a whole document");
-    assert_eq!(svg.matches("<g").count(), svg.matches("</g>").count(), "groups close");
+    assert!(
+        svg.starts_with("<svg") && svg.ends_with("</svg>"),
+        "a whole document"
+    );
+    assert_eq!(
+        svg.matches("<g").count(),
+        svg.matches("</g>").count(),
+        "groups close"
+    );
     assert_eq!(svg.matches("<svg").count(), 1);
 }
 
@@ -100,12 +107,25 @@ fn a_board_shows_copper_silkscreen_and_holes_by_default() {
     balanced(&svg);
     assert!(svg.contains("viewBox=\""));
     let groups = layer_groups(&svg);
-    for want in [Layer::TOP_COPPER.key(), Layer::BOTTOM_COPPER.key(), "holes".into()] {
+    for want in [
+        Layer::TOP_COPPER.key(),
+        Layer::BOTTOM_COPPER.key(),
+        "holes".into(),
+    ] {
         assert!(groups.contains(&want), "{want} in {groups:?}");
     }
-    assert!(groups.contains(&Layer::Silkscreen(Side::Top).key()), "{groups:?}");
-    assert!(!groups.contains(&Layer::SolderMask(Side::Top).key()), "{groups:?}");
-    assert!(svg.contains("R1"), "the designator is findable in the document");
+    assert!(
+        groups.contains(&Layer::Silkscreen(Side::Top).key()),
+        "{groups:?}"
+    );
+    assert!(
+        !groups.contains(&Layer::SolderMask(Side::Top).key()),
+        "{groups:?}"
+    );
+    assert!(
+        svg.contains("R1"),
+        "the designator is findable in the document"
+    );
 }
 
 #[test]
@@ -164,9 +184,13 @@ fn a_sheet_fills_its_paper_and_keeps_its_text_findable() {
         ..Wire::default()
     });
     s.texts.push(text("Power & <sense>", p(60.0, 60.0)));
-    let svg = render_sheet(&s, &Default::default());
+    let svg = render_sheet(&s, &ecad_svg::SchTheme::default());
     balanced(&svg);
-    assert!(svg.contains(r#"width="297mm" height="210mm""#), "{}", &svg[..200]);
+    assert!(
+        svg.contains(r#"width="297mm" height="210mm""#),
+        "{}",
+        &svg[..200]
+    );
     assert!(svg.contains("CLK"));
     assert!(svg.contains("Power &amp; &lt;sense&gt;"), "text is escaped");
 }
