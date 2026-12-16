@@ -820,7 +820,8 @@ mod gl {
 /// Loads models from files held in memory, such as files dropped into a web page.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryModels {
-    /// File contents by lower-case file name (no directories).
+    /// Contents keyed by the original model path with forward slashes. Legacy
+    /// lower-case file names from flat file drops are also supported.
     pub files: HashMap<String, Arc<Vec<u8>>>,
 }
 
@@ -829,15 +830,30 @@ impl ModelLoader for MemoryModels {
         use ecad_model::board::ModelFormat;
         match &model.source {
             ModelSource::Path { path } => {
-                let name = path.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-                let mut candidates = vec![name.clone()];
-                if let Some(stem) = name.rsplit_once('.').map(|(s, _)| s) {
-                    candidates.push(format!("{stem}.wrl"));
-                    candidates.push(format!("{stem}.stl"));
+                let path = path.replace('\\', "/");
+                let name = path.rsplit('/').next()?;
+                let mut candidates = vec![path.clone()];
+                if let Some((_, ext)) = name.rsplit_once('.') {
+                    let stem = &path[..path.len() - ext.len() - 1];
+                    for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
+                        if !ext.eq_ignore_ascii_case(alternate) {
+                            candidates.push(format!("{stem}.{alternate}"));
+                        }
+                    }
                 }
-                candidates.iter().find_map(|c| {
-                    let bytes = self.files.get(c)?;
-                    pcb_scene3d::loaders::load_bytes(bytes, ModelFormat::from_path(c))
+                let read = |candidate: &str| {
+                    let bytes = self
+                        .files
+                        .get(candidate)
+                        .or_else(|| self.files.get(&candidate.to_ascii_lowercase()))?;
+                    pcb_scene3d::loaders::load_bytes(bytes, ModelFormat::from_path(candidate))
+                };
+                candidates.iter().find_map(|c| read(c)).or_else(|| {
+                    // Try flat drops only after all directory-qualified alternatives.
+                    if !path.contains('/') || path.starts_with("kicad-embed://") {
+                        return None;
+                    }
+                    candidates.iter().find_map(|c| read(c.rsplit('/').next()?))
                 })
             }
             ModelSource::Embedded { name, data } => {
@@ -855,6 +871,36 @@ impl ModelLoader for MemoryModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_models_prefer_qualified_paths_even_for_sibling_formats() {
+        use ecad_model::board::Model3d;
+        let stl = |width: u8| {
+            Arc::new(format!(
+            "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
+        ).into_bytes())
+        };
+        let mut loader = MemoryModels {
+            files: HashMap::from([
+                ("a/Part.stl".into(), stl(1)),
+                ("b/Part.stl".into(), stl(2)),
+                ("part.stl".into(), stl(3)),
+            ]),
+        };
+        for (name, width) in [
+            (r"a\Part.stl", 1.0),
+            ("b/Part.step", 2.0),
+            ("drop/Part.wrl", 3.0),
+        ] {
+            let loaded = loader.load(&Model3d::from_path(name)).unwrap();
+            assert!(loaded.meshes[0].positions.contains(&[width, 0.0, 0.0]));
+        }
+        assert!(
+            loader
+                .load(&Model3d::from_path("kicad-embed://part.stl"))
+                .is_none()
+        );
+    }
 
     #[test]
     fn embedded_models_keep_their_mesh_and_component_frame() {
