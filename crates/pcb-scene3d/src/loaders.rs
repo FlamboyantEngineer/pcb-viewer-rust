@@ -1,8 +1,9 @@
 //! Loading component model files into meshes.
 //!
-//! STEP needs a B-rep kernel to tessellate and is not read here; a [`FileLoader`] falls back to
-//! a VRML file of the same name, which KiCad libraries ship next to their STEP files. An
-//! application with a STEP tessellator plugs it in by implementing [`ModelLoader`].
+//! [`FileLoader`] reads STEP (with the default `step` feature), VRML and STL. When the named
+//! file is missing or unreadable it tries the same name with the other extensions, since ECAD
+//! libraries often ship a model as both `.step` and `.wrl`. Other sources plug in by
+//! implementing [`ModelLoader`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ impl ModelLoader for NoModels {
     }
 }
 
-/// Loads models from disk and from embedded data: VRML (`.wrl`) and STL.
+/// Loads models from disk and from embedded data: STEP, VRML (`.wrl`) and STL.
 #[derive(Debug, Clone, Default)]
 pub struct FileLoader {
     /// Directories to try relative paths against, in order.
@@ -64,41 +65,50 @@ impl FileLoader {
         }
     }
 
-    /// Expands variables and finds the file, trying a `.wrl` sibling for STEP paths.
-    pub fn resolve(&self, path: &str) -> Option<PathBuf> {
+    /// Expands variables and lists the existing files that could hold the model: the named
+    /// file first, then the same name with the other model extensions.
+    pub fn candidates(&self, path: &str) -> Vec<PathBuf> {
         let expanded = expand(path, &self.vars);
-        let mut candidates = vec![PathBuf::from(&expanded)];
-        if ModelFormat::from_path(&expanded) == ModelFormat::Step {
-            let p = Path::new(&expanded);
-            candidates.push(p.with_extension("wrl"));
+        let p = Path::new(&expanded);
+        let mut names = vec![p.to_path_buf()];
+        for ext in ["step", "stp", "STEP", "wrl", "stl"] {
+            let alt = p.with_extension(ext);
+            if !names.contains(&alt) {
+                names.push(alt);
+            }
         }
-        for c in candidates {
+        let mut out = Vec::new();
+        for c in names {
             if c.is_absolute() {
                 if c.is_file() {
-                    return Some(c);
+                    out.push(c);
                 }
                 continue;
             }
             for root in &self.roots {
                 let full = root.join(&c);
                 if full.is_file() {
-                    return Some(full);
+                    out.push(full);
+                    break;
                 }
             }
         }
-        None
+        out
+    }
+
+    /// The first existing candidate file, see [`FileLoader::candidates`].
+    pub fn resolve(&self, path: &str) -> Option<PathBuf> {
+        self.candidates(path).into_iter().next()
     }
 }
 
 impl ModelLoader for FileLoader {
     fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
         match &model.source {
-            ModelSource::Path { path } => {
-                let file = self.resolve(path)?;
+            ModelSource::Path { path } => self.candidates(path).into_iter().find_map(|file| {
                 let bytes = std::fs::read(&file).ok()?;
-                let name = file.to_string_lossy();
-                load_bytes(&bytes, ModelFormat::from_path(&name))
-            }
+                load_bytes(&bytes, ModelFormat::from_path(&file.to_string_lossy()))
+            }),
             ModelSource::Embedded { name, data } => {
                 let format = match model.format {
                     ModelFormat::Unknown => ModelFormat::from_path(name),
@@ -116,6 +126,8 @@ pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
     let model = match format {
         ModelFormat::Wrl => crate::vrml::parse(&String::from_utf8_lossy(bytes)),
         ModelFormat::Stl => parse_stl(bytes),
+        #[cfg(feature = "step")]
+        ModelFormat::Step => crate::step::parse(&String::from_utf8_lossy(bytes)),
         _ => return None,
     }?;
     (!model.is_empty()).then_some(model)

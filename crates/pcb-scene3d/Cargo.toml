@@ -11,6 +11,16 @@ repository.workspace = true
 ecad-model = { workspace = true }
 earcut = "0.4"
 serde_json = { workspace = true }
+truck-meshalgo = { version = "0.4", optional = true }
+truck-stepio = { version = "0.3", optional = true }
+
+[features]
+default = ["step"]
+## STEP model support (pulls in the truck B-rep crates).
+step = ["dep:truck-meshalgo", "dep:truck-stepio"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+truck-modeling = "0.6"

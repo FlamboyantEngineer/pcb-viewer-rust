@@ -56,6 +56,24 @@ impl Mesh {
         self.indices.extend([i, i + 1, i + 2]);
     }
 
+    /// Adds a triangle with given vertex normals, falling back to the flat normal where a
+    /// normal is missing.
+    pub fn triangle_with_normals(&mut self, p: [[f64; 3]; 3], n: [Option<[f64; 3]>; 3]) {
+        let flat = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        let i = self.positions.len() as u32;
+        for k in 0..3 {
+            let nk = n[k].map_or(flat, normalize);
+            // A normal pointing against the winding is a seam artefact; use the flat one.
+            let nk = if nk[0] * flat[0] + nk[1] * flat[1] + nk[2] * flat[2] < 0.0 {
+                flat
+            } else {
+                nk
+            };
+            self.vertex(p[k], nk);
+        }
+        self.indices.extend([i, i + 1, i + 2]);
+    }
+
     /// Adds a flat face at height `z`: `rings[0]` is the outline and the rest are holes. The
     /// face looks up (+Z) when `up`, down otherwise.
     pub fn flat(&mut self, rings: &[Vec<Xy>], z: f64, up: bool) {

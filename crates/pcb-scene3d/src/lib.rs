@@ -14,6 +14,8 @@ pub mod glb;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
+#[cfg(feature = "step")]
+pub mod step;
 pub mod vrml;
 
 use ecad_model::board::{Board, ComponentId, Drill, PadKind};
