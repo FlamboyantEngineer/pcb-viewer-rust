@@ -46,7 +46,11 @@ pub fn board(cols: usize, rows: usize) -> Board {
             b.components.push(Component {
                 designator: format!("R{ci}"),
                 position: p(x + 1.0, y),
-                side: if (r + c) % 5 == 0 { Side::Bottom } else { Side::Top },
+                side: if (r + c) % 5 == 0 {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                },
                 ..Component::default()
             });
             for (i, dx) in [0.0, 2.0].into_iter().enumerate() {
@@ -54,7 +58,11 @@ pub fn board(cols: usize, rows: usize) -> Board {
                     component: Some(ci),
                     number: format!("{}", i + 1),
                     position: p(x + dx, y),
-                    shape: if i == 0 { PadShape::Rect } else { PadShape::Circle },
+                    shape: if i == 0 {
+                        PadShape::Rect
+                    } else {
+                        PadShape::Circle
+                    },
                     size: Size::new(mm(1.0), mm(1.2)),
                     copper: LayerSpan {
                         from: Layer::TOP_COPPER,
@@ -66,7 +74,11 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 });
             }
             b.tracks.push(Track {
-                layer: if c % 2 == 0 { Layer::TOP_COPPER } else { Layer::BOTTOM_COPPER },
+                layer: if c % 2 == 0 {
+                    Layer::TOP_COPPER
+                } else {
+                    Layer::BOTTOM_COPPER
+                },
                 width: mm(0.25),
                 shape: Shape::Line {
                     start: p(x + 2.0, y),
@@ -113,7 +125,13 @@ pub fn board_view_drawing(side: Side) -> Drawing {
             ..BoardOptions::default()
         },
     );
-    let mut l = DrawLayer::new("extra", "Extra", LayerKind::Other, Rgba::hex(0x30_80c0), true);
+    let mut l = DrawLayer::new(
+        "extra",
+        "Extra",
+        LayerKind::Other,
+        Rgba::hex(0x30_80c0),
+        true,
+    );
     l.items.push(Item::new(Prim::Fill {
         rings: vec![vec![[2.0, 2.0], [20.0, 2.0], [20.0, 12.0], [2.0, 12.0]]],
     }));
@@ -171,14 +189,21 @@ fn sheet(file: &str) -> Sheet {
     };
     s.title_block.insert("title".into(), "Demo".into());
     for i in 0..30 {
-        let (x, y) = (30.0 + (i % 6) as f64 * 40.0, 30.0 + (i / 6) as f64 * 30.0);
+        let (x, y) = (
+            30.0 + f64::from(i % 6) * 40.0,
+            30.0 + f64::from(i / 6) * 30.0,
+        );
         s.symbols.push(SchSymbol {
             designator: format!("U{i}"),
             pins: (0..4)
                 .map(|k| Pin {
                     number: format!("{}", k + 1),
-                    name: if k == 0 { "~{RESET}".into() } else { format!("P{k}") },
-                    position: p(x, y + k as f64 * 2.54),
+                    name: if k == 0 {
+                        "~{RESET}".into()
+                    } else {
+                        format!("P{k}")
+                    },
+                    position: p(x, y + f64::from(k) * 2.54),
                     length: mm(2.54),
                     show_number: true,
                     show_name: true,
@@ -193,7 +218,8 @@ fn sheet(file: &str) -> Sheet {
             points: vec![p(x, y), p(x - 10.0, y), p(x - 10.0, y + 12.0)],
             ..Wire::default()
         });
-        s.texts.push(text(&format!("Note {i}"), p(x + 8.0, y - 4.0), 1.5, None));
+        s.texts
+            .push(text(&format!("Note {i}"), p(x + 8.0, y - 4.0), 1.5, None));
     }
     s
 }
@@ -219,7 +245,8 @@ impl Harness {
     }
 
     pub fn hover(&mut self, x: f32, y: f32) {
-        self.events.push(egui::Event::PointerMoved(egui::pos2(x, y)));
+        self.events
+            .push(egui::Event::PointerMoved(egui::pos2(x, y)));
     }
 
     pub fn click(&mut self, x: f32, y: f32) {
@@ -276,7 +303,12 @@ pub fn digest(prims: &[egui::ClippedPrimitive]) -> u64 {
         }
     };
     for cp in prims {
-        for v in [cp.clip_rect.min.x, cp.clip_rect.min.y, cp.clip_rect.max.x, cp.clip_rect.max.y] {
+        for v in [
+            cp.clip_rect.min.x,
+            cp.clip_rect.min.y,
+            cp.clip_rect.max.x,
+            cp.clip_rect.max.y,
+        ] {
             eat(&v.to_bits().to_le_bytes());
         }
         match &cp.primitive {

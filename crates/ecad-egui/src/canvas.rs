@@ -124,6 +124,9 @@ impl From<Mesh2> for Tess {
     }
 }
 
+/// World point bits, tolerance bits and visibility key of a hover query.
+type HoverKey = ([u32; 2], u32, u64);
+
 struct LayerMesh {
     mesh: Tess,
     /// Stroke-font text of the layer, tessellated with its true pen width.
@@ -134,6 +137,13 @@ struct LayerMesh {
     min_pen: f32,
     /// Clear-polarity items, each in the background colour, drawn over the layer.
     clears: Vec<Tess>,
+    /// Items that become hairlines when thinner than a pixel: strokes of two or more points
+    /// and outlined circles, in drawing order.
+    lines: Vec<usize>,
+    /// Thinnest width among `lines`.
+    min_line: f32,
+    /// Outline-font text items, in drawing order.
+    outline_texts: Vec<usize>,
 }
 
 struct TextLines {
@@ -199,7 +209,27 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
             m.into()
         })
         .collect();
+    let mut lines = Vec::new();
+    let mut min_line = f32::INFINITY;
+    let mut outline_texts = Vec::new();
+    for (i, it) in l.items.iter().enumerate() {
+        match &it.prim {
+            Prim::Stroke { points, width, .. } if points.len() >= 2 => {
+                lines.push(i);
+                min_line = min_line.min(*width);
+            }
+            Prim::Circle { width, .. } if *width > 0.0 => {
+                lines.push(i);
+                min_line = min_line.min(*width);
+            }
+            Prim::Text { font, .. } if !matches!(font, TextFont::Stroke) => outline_texts.push(i),
+            _ => {}
+        }
+    }
     LayerMesh {
+        lines,
+        min_line,
+        outline_texts,
         mesh: mesh.into(),
         text_mesh: text_mesh.into(),
         texts,
@@ -234,7 +264,7 @@ pub struct DrawingView {
     /// Owner bounds over the visible layers, keyed by the visibility they were built for.
     pick_owners: Option<(u64, HashMap<Owner, Bounds>)>,
     /// The last hover query (world point and tolerance bits, visibility key) and its answer.
-    last_hover: Option<(([u32; 2], u32, u64), Option<Owner>)>,
+    last_hover: Option<(HoverKey, Option<Owner>)>,
     /// Pointer queries run over the whole drawing (for tests that count work).
     hit_scans: u64,
 }
@@ -670,7 +700,11 @@ impl DrawingView {
         h.selected.hash(&mut s);
         h.net.hash(&mut s);
         let k = s.finish();
-        if self.highlight_cache.as_ref().is_some_and(|(kk, _)| *kk == k) {
+        if self
+            .highlight_cache
+            .as_ref()
+            .is_some_and(|(kk, _)| *kk == k)
+        {
             return;
         }
         let sel = Rgba([255, 255, 255, 235]);
@@ -701,7 +735,7 @@ impl DrawingView {
             let mut mesh = Mesh::default();
             mesh.indices.clone_from(&t.mesh.indices);
             // Multiplying by one leaves a colour as it is.
-            let full = alpha == 1.0;
+            let full = alpha.to_bits() == 1.0_f32.to_bits();
             mesh.vertices = t
                 .mesh
                 .positions
@@ -784,8 +818,12 @@ impl DrawingView {
             }
             // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
             // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
-            for it in &layer.items {
-                let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+            let lines = match self.meshes.get(li) {
+                Some(m) if m.min_line * cam.scale < 1.0 => &m.lines[..],
+                _ => &[],
+            };
+            for it in lines.iter().map(|&i| &layer.items[i]) {
+                let color = || c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
                 match &it.prim {
                     Prim::Stroke {
                         points,
@@ -793,7 +831,7 @@ impl DrawingView {
                         closed,
                     } if *width * cam.scale < 1.0 && points.len() >= 2 => {
                         let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
-                        let stroke = egui::Stroke::new(1.0, color);
+                        let stroke = egui::Stroke::new(1.0, color());
                         shapes.push(if *closed {
                             Shape::closed_line(pts, stroke)
                         } else {
@@ -808,7 +846,7 @@ impl DrawingView {
                         shapes.push(Shape::circle_stroke(
                             to(*center),
                             radius * cam.scale,
-                            egui::Stroke::new(1.0, color),
+                            egui::Stroke::new(1.0, color()),
                         ));
                     }
                     _ => {}
@@ -823,10 +861,15 @@ impl DrawingView {
             if let Some((_, hm)) = highlight.iter().find(|(k, _)| k == &layer.key) {
                 shapes.extend(mesh_shape(hm, 0.85));
             }
-            for it in &layer.items {
-                if let Prim::Text { .. } = it.prim
-                    && let Some(s) =
-                        self.text_shape(ui, rect, it, layer, view, min_text_px, alpha, h)
+            let texts = self
+                .meshes
+                .get(li)
+                .map_or(&[][..], |m| &m.outline_texts[..]);
+            for &i in texts {
+                let it = &layer.items[i];
+                let bounds = self.item_bounds.0[li][i];
+                if let Some(s) =
+                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, alpha, h)
                 {
                     shapes.push(s);
                 }
@@ -841,6 +884,7 @@ impl DrawingView {
         ui: &Ui,
         rect: Rect,
         it: &Item,
+        bounds: Bounds,
         layer: &DrawLayer,
         view: Bounds,
         min_px: f32,
@@ -866,7 +910,7 @@ impl DrawingView {
         }
         // egui sizes fonts by their em; the model gives the cap height.
         let px = height * self.camera.scale / font.cap_ratio();
-        if px < min_px || px > 2000.0 || !it.bounds().expand(*height).intersects(&view) {
+        if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
             return None;
         }
         let selected = it.owner.is_some_and(|o| h.selected.contains(&o));
@@ -1037,7 +1081,10 @@ mod tests {
         for _ in 0..5 {
             show(&mut h, &mut v);
         }
-        assert_eq!(v.hit_scans, 1, "idle frames with a resting pointer pick nothing again");
+        assert_eq!(
+            v.hit_scans, 1,
+            "idle frames with a resting pointer pick nothing again"
+        );
         h.hover(260.0, 220.0);
         show(&mut h, &mut v);
         assert_eq!(v.hit_scans, 2, "a moved pointer picks again");

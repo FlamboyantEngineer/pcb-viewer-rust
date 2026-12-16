@@ -66,7 +66,13 @@ fn scenarios(drawing: Drawing) -> Vec<String> {
     r.lines.push(format!("sweep: {}", picks.join(" ")));
     h.click(400.0, 300.0);
     r.step("click", &mut h, &mut view, &none, &[]);
-    let owners: Vec<Owner> = view.owner_bounds().keys().copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let owners: Vec<Owner> = view
+        .owner_bounds()
+        .keys()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
     let selected = Highlight {
         selected: owners.iter().copied().take(3).collect(),
         net: None,
@@ -112,7 +118,13 @@ fn scenarios(drawing: Drawing) -> Vec<String> {
     view.set_zoom_factor(8.0);
     r.step("zoomed-in", &mut h, &mut view, &none, &[]);
     view.set_zoom_factor(1.0);
-    let hidden: Vec<String> = view.drawing().layers.iter().step_by(2).map(|l| l.key.clone()).collect();
+    let hidden: Vec<String> = view
+        .drawing()
+        .layers
+        .iter()
+        .step_by(2)
+        .map(|l| l.key.clone())
+        .collect();
     for k in hidden {
         view.visible.insert(k, false);
     }
@@ -131,22 +143,38 @@ fn check(name: &str, lines: &[String], want: &str) {
 
 #[test]
 fn board_from_above_draws_the_same() {
-    check("board top", &scenarios(fixture::board_view_drawing(Side::Top)), BOARD_TOP);
+    check(
+        "board top",
+        &scenarios(fixture::board_view_drawing(Side::Top)),
+        BOARD_TOP,
+    );
 }
 
 #[test]
 fn board_from_below_draws_the_same() {
-    check("board bottom", &scenarios(fixture::board_view_drawing(Side::Bottom)), BOARD_BOTTOM);
+    check(
+        "board bottom",
+        &scenarios(fixture::board_view_drawing(Side::Bottom)),
+        BOARD_BOTTOM,
+    );
 }
 
 #[test]
 fn kicad_sheet_draws_the_same() {
-    check("kicad sheet", &scenarios(fixture::kicad_sheet()), KICAD_SHEET);
+    check(
+        "kicad sheet",
+        &scenarios(fixture::kicad_sheet()),
+        KICAD_SHEET,
+    );
 }
 
 #[test]
 fn altium_sheet_draws_the_same() {
-    check("altium sheet", &scenarios(fixture::altium_sheet()), ALTIUM_SHEET);
+    check(
+        "altium sheet",
+        &scenarios(fixture::altium_sheet()),
+        ALTIUM_SHEET,
+    );
 }
 
 const BOARD_TOP: &str = r#"
