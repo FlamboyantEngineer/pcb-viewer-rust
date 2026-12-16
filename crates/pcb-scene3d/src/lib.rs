@@ -6,6 +6,8 @@
 //! as placements; [`glb::write_glb`] loads them through a [`loaders::ModelLoader`] and turns the
 //! scene to the Y-up frame glTF expects.
 //!
+//! Board text is drawn with the stroke font from `ecad-draw`, placed as the 2D views place it.
+//!
 //! Without boolean operations the mask is drawn as the board face colour, copper under mask in
 //! a lighter tint above it, and exposed copper (pads with mask openings and mask-layer shapes,
 //! which is how Gerber sets describe openings) in the finish colour above that.
@@ -14,6 +16,8 @@ pub mod glb;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
+#[cfg(feature = "step")]
+pub mod step;
 pub mod vrml;
 
 use ecad_model::board::{Board, ComponentId, Drill, PadKind};
@@ -492,6 +496,33 @@ impl<'a> Builder<'a> {
         {
             for poly in self.shape_polygons(&g.shape, g.filled, g.stroke.width) {
                 silk.flat(&poly, z_silk, up);
+            }
+        }
+        for t in board.texts.iter().filter(|t| t.text.visible) {
+            let (target, z) = if t.layer == Layer::Silkscreen(side) {
+                (&mut silk, z_silk)
+            } else if t.layer == copper_layer {
+                (&mut covered, z_copper)
+            } else {
+                continue;
+            };
+            let mut prim = ecad_draw::board::board_text_prim(t);
+            // Outline-font text is drawn with the stroke font too.
+            if let ecad_draw::Prim::Text { font, .. } = &mut prim {
+                *font = ecad_draw::TextFont::Stroke;
+            }
+            let Some(stroked) = prim.stroke_text() else {
+                continue;
+            };
+            let to_nm = |p: [f32; 2]| Point::from_mm(f64::from(p[0]), f64::from(p[1]));
+            let pen = Point::from_mm(f64::from(stroked.pen), 0.0).x;
+            for stroke in stroked.strokes {
+                let shape = Shape::Polyline {
+                    points: stroke.into_iter().map(to_nm).collect(),
+                };
+                for poly in self.shape_polygons(&shape, false, pen) {
+                    target.flat(&poly, z, up);
+                }
             }
         }
         self.scene.meshes.extend([covered, cleared, open, silk]);

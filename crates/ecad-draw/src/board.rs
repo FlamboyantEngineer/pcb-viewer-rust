@@ -1,7 +1,7 @@
 //! Boards as layered display lists.
 
 use ecad_model::Board;
-use ecad_model::board::{Pad, PadCopper};
+use ecad_model::board::{BoardText, Pad, PadCopper};
 use ecad_model::geometry::{
     Contour, HAlign, Point, Polygon, TextMetrics, VAlign, normalize_degrees,
 };
@@ -372,23 +372,28 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
         .iter()
         .filter(|t| t.layer == layer && t.text.visible)
     {
-        let mirrored = t.text.style.mirrored || layer.side() == Some(Side::Bottom);
-        let anchor = Anchor {
-            h: t.text.style.h_align,
-            v: t.text.style.v_align,
-        };
-        // KiCad keeps board text upright; Altium draws it at its true angle.
-        let (rotation, anchor) = match t.text.style.metrics {
-            TextMetrics::KiCad => readable(t.text.rotation, anchor),
-            TextMetrics::Altium => (normalize_degrees(t.text.rotation) as f32, anchor),
-        };
         let _ = front;
         dl.items.push(
-            Item::new(text_prim(&t.text, rotation, anchor, mirrored))
+            Item::new(board_text_prim(t))
                 .owner(t.component.map(Owner::Component))
                 .color(t.text.style.color.map(Rgba::from)),
         );
     }
+}
+
+/// The text primitive for a piece of board text, placed the way its source tool draws it:
+/// bottom-side text mirrored, KiCad text kept upright, Altium text at its true angle.
+pub fn board_text_prim(t: &BoardText) -> Prim {
+    let mirrored = t.text.style.mirrored || t.layer.side() == Some(Side::Bottom);
+    let anchor = Anchor {
+        h: t.text.style.h_align,
+        v: t.text.style.v_align,
+    };
+    let (rotation, anchor) = match t.text.style.metrics {
+        TextMetrics::KiCad => readable(t.text.rotation, anchor),
+        TextMetrics::Altium => (normalize_degrees(t.text.rotation) as f32, anchor),
+    };
+    text_prim(&t.text, rotation, anchor, mirrored)
 }
 
 fn side_copper(side: Side) -> Layer {
