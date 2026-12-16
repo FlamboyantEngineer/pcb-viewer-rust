@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ecad_draw::tess::Mesh2;
-use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Owner, Prim, Pt, Rgba};
-use ecad_model::geometry::{HAlign, VAlign};
+use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Owner, Prim, Pt, Rgba, TextFont};
+use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -113,6 +113,73 @@ pub struct ViewEvents {
 
 struct LayerMesh {
     mesh: Mesh2,
+    /// Stroke-font text of the layer, tessellated with its true pen width.
+    text_mesh: Mesh2,
+    /// The same text as polylines, for drawing it with a pen of at least one pixel.
+    texts: Vec<TextLines>,
+    /// Thinnest pen among `texts`.
+    min_pen: f32,
+}
+
+struct TextLines {
+    item: usize,
+    bounds: Bounds,
+    height: f32,
+    pen: f32,
+    strokes: Vec<Vec<Pt>>,
+}
+
+fn layer_mesh(l: &DrawLayer) -> LayerMesh {
+    let is_stroke_text = |it: &Item| {
+        matches!(
+            it.prim,
+            Prim::Text {
+                font: TextFont::Stroke,
+                ..
+            }
+        )
+    };
+    let mesh = tessellate(
+        l,
+        l.items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !is_stroke_text(it))
+            .map(|(i, it)| (i, it.color.unwrap_or(l.color))),
+    );
+    let mut text_mesh = Mesh2::default();
+    let mut texts = Vec::new();
+    for (i, it) in l
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| is_stroke_text(it))
+    {
+        let Some(t) = it.prim.stroke_text() else {
+            continue;
+        };
+        let color = it.color.unwrap_or(l.color);
+        for s in &t.strokes {
+            text_mesh.polyline(s, t.pen, false, color);
+        }
+        let Prim::Text { height, .. } = it.prim else {
+            continue;
+        };
+        texts.push(TextLines {
+            item: i,
+            bounds: t.bounds,
+            height,
+            pen: t.pen,
+            strokes: t.strokes,
+        });
+    }
+    let min_pen = texts.iter().map(|t| t.pen).fold(f32::INFINITY, f32::min);
+    LayerMesh {
+        mesh,
+        text_mesh,
+        texts,
+        min_pen,
+    }
 }
 
 /// An interactive viewer of one [`Drawing`]. Keep it between frames.
@@ -133,6 +200,7 @@ pub struct DrawingView {
     drag_box: Option<Pos2>,
     last_rect: Rect,
     owner_bounds: Option<HashMap<Owner, Bounds>>,
+    fonts_ready: bool,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -186,6 +254,7 @@ impl DrawingView {
             drag_box: None,
             last_rect: Rect::NOTHING,
             owner_bounds: None,
+            fonts_ready: false,
         };
         v.set_drawing(drawing);
         v
@@ -196,19 +265,7 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = drawing
-            .layers
-            .iter()
-            .map(|l| LayerMesh {
-                mesh: tessellate(
-                    l,
-                    l.items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, it)| (i, it.color.unwrap_or(l.color))),
-                ),
-            })
-            .collect();
+        self.meshes = drawing.layers.iter().map(layer_mesh).collect();
         self.camera.mirrored = drawing.mirrored;
         self.drawing = drawing;
         self.screen = None;
@@ -275,6 +332,15 @@ impl DrawingView {
 
     /// Draws the view filling the available space.
     pub fn show(&mut self, ui: &mut Ui, highlight: &Highlight, overlays: &[Overlay]) -> ViewEvents {
+        let fonts_ready = crate::fonts::is_installed(ui.ctx());
+        if !fonts_ready {
+            crate::fonts::install(ui.ctx());
+            ui.ctx().request_repaint();
+        }
+        if self.fonts_ready != fonts_ready {
+            self.fonts_ready = fonts_ready;
+            self.screen = None;
+        }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let mut ev = ViewEvents::default();
         if rect.width() < 2.0 || rect.height() < 2.0 {
@@ -596,6 +662,26 @@ impl DrawingView {
             };
             if let Some(m) = self.meshes.get(li) {
                 shapes.extend(mesh_shape(&m.mesh, alpha, None));
+                if m.min_pen * cam.scale >= 1.5 {
+                    shapes.extend(mesh_shape(&m.text_mesh, alpha, None));
+                } else {
+                    // Pens thinner than a pixel and a half would break up in an unsmoothed
+                    // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
+                    for t in &m.texts {
+                        // Plotter text stays legible smaller than outline text does.
+                        if t.height * cam.scale < 1.5 || !t.bounds.intersects(&view) {
+                            continue;
+                        }
+                        let it = &layer.items[t.item];
+                        let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                        // egui fades lines thinner than a pixel, much as KiCad's
+                        // anti-aliasing does.
+                        let stroke = egui::Stroke::new((t.pen * cam.scale).max(0.6), color);
+                        for s in &t.strokes {
+                            shapes.push(Shape::line(s.iter().map(|p| to(*p)).collect(), stroke));
+                        }
+                    }
+                }
             }
             // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
             // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
@@ -669,12 +755,18 @@ impl DrawingView {
             rotation,
             anchor,
             mirrored,
-            bold: _,
+            font,
+            metrics,
+            ..
         } = &it.prim
         else {
             return None;
         };
-        let px = height * self.camera.scale / 0.72;
+        if matches!(font, TextFont::Stroke) {
+            return None;
+        }
+        // egui sizes fonts by their em; the model gives the cap height.
+        let px = height * self.camera.scale / font.cap_ratio();
         if px < min_px || px > 2000.0 || !it.bounds().expand(*height).intersects(&view) {
             return None;
         }
@@ -686,9 +778,11 @@ impl DrawingView {
         };
         // Quantise the font size so zooming reuses laid-out text.
         let size = (px * 4.0).round() / 4.0;
+        let (plain, bars) = ecad_draw::font::overbars(text);
+        let family = crate::fonts::family(self.fonts_ready, *font);
         let galley = ui
             .painter()
-            .layout_no_wrap(text.clone(), FontId::proportional(size), color);
+            .layout_no_wrap(plain, FontId::new(size, family), color);
         let flip_h = self.camera.mirrored != *mirrored && *mirrored;
         let h_align = match (anchor.h, flip_h) {
             (HAlign::Left, false) | (HAlign::Right, true) => egui::Align::Min,
@@ -705,11 +799,50 @@ impl DrawingView {
         } else {
             -*rotation
         };
-        let pos = self.camera.to_screen(rect, *position);
-        Some(Shape::Text(
-            TextShape::new(pos, galley, color)
-                .with_angle_and_anchor(angle.to_radians(), Align2([h_align, v_align])),
-        ))
+        let mut pos = self.camera.to_screen(rect, *position);
+        if *metrics == TextMetrics::Altium
+            && anchor.v == VAlign::Bottom
+            && let Some(row) = galley.rows.last()
+            && let Some(g) = row.glyphs.first()
+        {
+            // Altium sits the baseline on the anchor: drop the text by its descent.
+            let d = galley.rect.height() - (row.pos.y + g.pos.y);
+            let a = angle.to_radians();
+            pos += vec2(-d * a.sin(), d * a.cos());
+        }
+        let shape = TextShape::new(pos, galley.clone(), color)
+            .with_angle_and_anchor(angle.to_radians(), Align2([h_align, v_align]));
+        if !bars.contains(&true) {
+            return Some(Shape::Text(shape));
+        }
+        // Overbars over the barred characters, in the galley's frame.
+        let mut out = vec![Shape::Text(shape.clone())];
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let origin = shape.pos;
+        let rot = |p: Pos2| {
+            pos2(
+                origin.x + p.x * cos - p.y * sin,
+                origin.y + p.x * sin + p.y * cos,
+            )
+        };
+        let stroke = Stroke::new((size / 14.0).max(1.0), color);
+        let mut i = 0;
+        for row in &galley.rows {
+            for g in &row.glyphs {
+                if bars.get(i).copied().unwrap_or(false) {
+                    let y = row.pos.y + g.font_ascent * 0.08;
+                    out.push(Shape::line_segment(
+                        [
+                            rot(pos2(row.pos.x + g.pos.x, y)),
+                            rot(pos2(row.pos.x + g.pos.x + g.advance_width, y)),
+                        ],
+                        stroke,
+                    ));
+                }
+                i += 1;
+            }
+        }
+        Some(Shape::Vec(out))
     }
 
     fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
