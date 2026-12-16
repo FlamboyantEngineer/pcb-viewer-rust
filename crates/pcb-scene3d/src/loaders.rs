@@ -30,6 +30,36 @@ impl LoadedModel {
     }
 }
 
+/// Cache identity of a loadable asset. Placements belong to individual components,
+/// while embedded files with matching names and sizes can still have different meshes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelKey<'a> {
+    name: &'a str,
+    format: ModelFormat,
+    embedded: Option<&'a [u8]>,
+}
+
+impl<'a> ModelKey<'a> {
+    /// Identify a referenced or embedded model. Generated bodies have no file.
+    pub fn new(model: &'a Model3d) -> Option<Self> {
+        let (name, embedded) = match &model.source {
+            ModelSource::Path { path } => (path.as_str(), None),
+            ModelSource::Embedded { name, data } => (name.as_str(), Some(data.as_slice())),
+            ModelSource::Extruded { .. } => return None,
+        };
+        Some(Self {
+            name,
+            format: model.format,
+            embedded,
+        })
+    }
+
+    /// The source path or embedded file name, for display.
+    pub fn name(self) -> &'a str {
+        self.name
+    }
+}
+
 /// Turns a component model into meshes.
 pub trait ModelLoader {
     /// Loads a model, or `None` when it cannot be found or read.
