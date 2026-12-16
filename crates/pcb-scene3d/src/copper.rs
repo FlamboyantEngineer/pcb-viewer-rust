@@ -12,6 +12,7 @@ const Z_RING: f64 = Z_OPEN + 0.0015;
 pub(super) struct Foil {
     pub layer: Layer,
     pub z: f64,
+    pub negative_plane: bool,
     relief: f64,
 }
 
@@ -74,7 +75,12 @@ pub(super) fn stack(board: &Board, thickness: f64) -> Vec<Foil> {
                     )
                 }
             };
-            Foil { layer, z, relief }
+            Foil {
+                layer,
+                z,
+                relief,
+                negative_plane: layer.side().is_none() && board.negative_planes.contains(&layer),
+            }
         })
         .collect()
 }
