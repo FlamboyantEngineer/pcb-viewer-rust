@@ -5,7 +5,7 @@
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
@@ -32,10 +32,10 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     let exchange = truck_stepio::r#in::ruststep::parser::parse(text).ok()?;
     let data = exchange.data.first()?;
     let index = Index::new(&data.entities);
-    let scale = index.length_scale();
+    let fallback = index.length_scale();
     let table = Table::from_data_section(data);
     let colors = index.colors();
-    let placements = index.shell_placements();
+    let placements = index.shell_placements(fallback);
 
     let mut out = LoadedModel::default();
     let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
@@ -46,7 +46,13 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         let Ok(compressed) = table.to_compressed_shell(shell) else {
             continue;
         };
-        // Tolerance is in file units.
+        let unplaced = [Instance::new(fallback)];
+        let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
+        // Tessellate once at the finest tolerance required by any instance.
+        let scale = instances
+            .iter()
+            .map(|pose| pose.mm_per_unit)
+            .fold(0.0, f64::max);
         let meshed = compressed.robust_triangulation(tolerance_mm / scale);
         let face_ids: Vec<Option<u64>> = shell
             .cfs_faces
@@ -63,10 +69,6 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             .and_then(|s| colors.get(s))
             .or_else(|| colors.get(&id))
             .copied();
-        let transforms = placements
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| vec![IDENTITY]);
         for (fi, face) in meshed.faces.iter().enumerate() {
             let Some(poly) = &face.surface else { continue };
             let face_color = if ids_match {
@@ -89,9 +91,8 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
                 ));
                 out.meshes.len() - 1
             });
-            for t in &transforms {
-                let m = mul(&crate::math::scale(scale, scale, scale), t);
-                add_polygon(&mut out.meshes[mi], poly, face.orientation, &m);
+            for pose in instances {
+                add_polygon(&mut out.meshes[mi], poly, face.orientation, &pose.matrix);
             }
         }
     }
@@ -125,7 +126,7 @@ fn add_polygon(mesh: &mut Mesh, poly: &PolygonMesh, orientation: bool, m: &Mat4)
 
 /// The entities this module reads itself, by id.
 struct Index<'a> {
-    records: HashMap<u64, Vec<&'a Record>>,
+    records: BTreeMap<u64, Vec<&'a Record>>,
     solid_of_shell: HashMap<u64, u64>,
 }
 
@@ -163,7 +164,7 @@ fn refs(p: &Parameter, out: &mut Vec<u64>) {
 
 impl<'a> Index<'a> {
     fn new(entities: &'a [EntityInstance]) -> Self {
-        let mut records: HashMap<u64, Vec<&Record>> = HashMap::new();
+        let mut records: BTreeMap<u64, Vec<&Record>> = BTreeMap::new();
         for e in entities {
             match e {
                 EntityInstance::Simple { id, record } => {
@@ -198,45 +199,68 @@ impl<'a> Index<'a> {
             .copied()
     }
 
-    /// Millimetres per file length unit.
-    fn length_scale(&self) -> f64 {
-        for rs in self.records.values() {
-            if !rs.iter().any(|r| r.name == "LENGTH_UNIT") {
-                continue;
-            }
-            for r in rs {
-                match r.name.as_str() {
-                    "SI_UNIT" => {
-                        let prefix = match args(r).first() {
-                            Some(Parameter::Enumeration(p)) => p.as_str(),
-                            _ => "",
-                        };
-                        return match prefix {
-                            "MILLI" => 1.0,
-                            "CENTI" => 10.0,
-                            "DECI" => 100.0,
-                            "MICRO" => 0.001,
-                            "KILO" => 1e6,
-                            _ => 1000.0,
-                        };
-                    }
-                    "CONVERSION_BASED_UNIT" => {
-                        let name = match args(r).first() {
-                            Some(Parameter::String(s)) => s.to_ascii_uppercase(),
-                            _ => String::new(),
-                        };
-                        return match name.as_str() {
-                            "INCH" => 25.4,
-                            "FOOT" => 304.8,
-                            "MIL" | "THOU" => 0.0254,
-                            _ => 1.0,
-                        };
-                    }
-                    _ => {}
-                }
-            }
+    /// Millimetres per coordinate for a named length unit. Angle and solid-angle
+    /// units often share the same assignment list.
+    fn unit_scale(&self, id: u64) -> Option<f64> {
+        self.record(id, "LENGTH_UNIT")?;
+        if let Some(si) = self.record(id, "SI_UNIT") {
+            let prefix = match args(si).first() {
+                Some(Parameter::Enumeration(p)) => p.as_str(),
+                _ => "",
+            };
+            return Some(match prefix {
+                "MILLI" => 1.0,
+                "CENTI" => 10.0,
+                "DECI" => 100.0,
+                "MICRO" => 0.001,
+                "NANO" => 1e-6,
+                "KILO" => 1e6,
+                _ => 1000.0,
+            });
         }
-        1.0
+        let unit = self.record(id, "CONVERSION_BASED_UNIT")?;
+        let Parameter::String(name) = args(unit).first()? else {
+            return None;
+        };
+        match name.trim().to_ascii_uppercase().as_str() {
+            "INCH" | "IN" => Some(25.4),
+            "FOOT" | "FT" => Some(304.8),
+            "MIL" | "THOU" => Some(0.0254),
+            _ => None,
+        }
+    }
+
+    fn context_scale(&self, context: u64) -> Option<f64> {
+        let assigned = self.record(context, "GLOBAL_UNIT_ASSIGNED_CONTEXT")?;
+        let mut units = Vec::new();
+        refs(args(assigned).first()?, &mut units);
+        units.into_iter().find_map(|unit| self.unit_scale(unit))
+    }
+
+    /// Some exporters omit the representation or its context. Prefer a 3D
+    /// assignment to a loose declaration, breaking ties in entity order.
+    fn length_scale(&self) -> f64 {
+        self.records
+            .keys()
+            .find_map(|&id| {
+                let geometry = self.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT")?;
+                if !matches!(args(geometry).first(), Some(Parameter::Integer(3))) {
+                    return None;
+                }
+                self.context_scale(id)
+            })
+            .or_else(|| self.records.keys().find_map(|&id| self.context_scale(id)))
+            .or_else(|| self.records.keys().find_map(|&id| self.unit_scale(id)))
+            .unwrap_or(1.0)
+    }
+
+    fn representation_scale(&self, rep: u64) -> Option<f64> {
+        let r = self
+            .records
+            .get(&rep)?
+            .iter()
+            .find(|r| is_representation(r))?;
+        self.context_scale(as_ref(args(r).get(2)?)?)
     }
 
     /// Colour of each styled item (a face, shell or solid). Over-riding styles win.
@@ -307,7 +331,7 @@ impl<'a> Index<'a> {
         color.map(|[r, g, b]| [r, g, b, 1.0 - transparency.clamp(0.0, 1.0)])
     }
 
-    fn axis(&self, id: u64) -> Mat4 {
+    fn axis(&self, id: u64, mm_per_unit: f64) -> Mat4 {
         let Some(r) = self.record(id, "AXIS2_PLACEMENT_3D") else {
             return IDENTITY;
         };
@@ -323,7 +347,7 @@ impl<'a> Index<'a> {
             };
             (v.len() >= 3).then(|| [v[0], v[1], v[2]])
         };
-        let o = point(a.get(1)).unwrap_or([0.0; 3]);
+        let o = point(a.get(1)).unwrap_or([0.0; 3]).map(|v| v * mm_per_unit);
         let z = normalize(point(a.get(2)).unwrap_or([0.0, 0.0, 1.0]));
         let x0 = point(a.get(3)).unwrap_or(if z[0].abs() < 0.9 {
             [1.0, 0.0, 0.0]
@@ -339,35 +363,31 @@ impl<'a> Index<'a> {
         ]
     }
 
-    /// For each shell, its placements in the root representation's frame.
-    fn shell_placements(&self) -> HashMap<u64, Vec<Mat4>> {
-        // Which representation holds each solid or shell.
-        let mut rep_of: HashMap<u64, u64> = HashMap::new();
-        // child representation -> (parent representation, child-to-parent transform)
-        let mut up: HashMap<u64, Vec<(u64, Mat4)>> = HashMap::new();
-        for (id, rs) in &self.records {
-            for r in rs {
-                let name = r.name.as_str();
-                if (name.ends_with("SHAPE_REPRESENTATION") || name == "REPRESENTATION")
-                    && let Some(items) = args(r).get(1)
-                {
-                    let mut v = Vec::new();
-                    refs(items, &mut v);
-                    for i in v {
-                        rep_of.entry(i).or_insert(*id);
+    /// A solid can be listed in both a standalone shape and an instanced
+    /// assembly. Only the latter tells us where to place it in the product.
+    fn shell_placements(&self, fallback: f64) -> HashMap<u64, Vec<Instance>> {
+        let mut owners: HashMap<u64, Vec<u64>> = HashMap::new();
+        let mut up = Links::new();
+        for (&id, rs) in &self.records {
+            for r in rs.iter().filter(|r| is_representation(r)) {
+                if let Some(items) = args(r).get(1) {
+                    let mut ids = Vec::new();
+                    refs(items, &mut ids);
+                    for item in ids {
+                        owners.entry(item).or_default().push(id);
                     }
                 }
             }
-            let rel = rs.iter().find(|r| {
+            let Some(rel) = rs.iter().find(|r| {
                 matches!(
                     r.name.as_str(),
                     "REPRESENTATION_RELATIONSHIP" | "SHAPE_REPRESENTATION_RELATIONSHIP"
-                )
-            });
-            let Some(rel) = rel else { continue };
+                ) && args(r).len() >= 4
+            }) else {
+                continue;
+            };
             let a = args(rel);
-            let (Some(r1), Some(r2)) = (a.get(2).and_then(as_ref), a.get(3).and_then(as_ref))
-            else {
+            let (Some(r1), Some(r2)) = (as_ref(&a[2]), as_ref(&a[3])) else {
                 continue;
             };
             let with_t = rs
@@ -378,26 +398,38 @@ impl<'a> Index<'a> {
                     .record(t, "ITEM_DEFINED_TRANSFORMATION")
                     .map_or(IDENTITY, |idt| {
                         let a = args(idt);
-                        let a1 = a.get(2).and_then(as_ref).map_or(IDENTITY, |i| self.axis(i));
-                        let a2 = a.get(3).and_then(as_ref).map_or(IDENTITY, |i| self.axis(i));
-                        mul(&a2, &rigid_inverse(&a1))
+                        // The source and destination origins can use different units.
+                        let axis = |i, rep| {
+                            a.get(i).and_then(as_ref).map_or(IDENTITY, |id| {
+                                self.axis(id, self.representation_scale(rep).unwrap_or(fallback))
+                            })
+                        };
+                        mul(&axis(3, r2), &rigid_inverse(&axis(2, r1)))
                     });
-                up.entry(r1).or_default().push((r2, m));
+                up.entry(r1).or_default().push((r2, Some(m)));
             } else {
-                // A plain shape-representation link (product shape <-> B-rep): same frame.
-                up.entry(r1).or_default().push((r2, IDENTITY));
-                up.entry(r2).or_default().push((r1, IDENTITY));
+                // Plain product shape and B-rep links share one coordinate frame.
+                up.entry(r1).or_default().push((r2, None));
+                up.entry(r2).or_default().push((r1, None));
             }
         }
+
         let mut out = HashMap::new();
         for (&shell, &solid) in &self.solid_of_shell {
-            let Some(&rep) = rep_of.get(&solid).or_else(|| rep_of.get(&shell)) else {
-                continue;
-            };
             let mut found = Vec::new();
-            walk_up(rep, IDENTITY, &up, &mut vec![rep], &mut found);
+            let mut standalone = None;
+            for &rep in [solid, shell]
+                .iter()
+                .filter_map(|item| owners.get(item))
+                .flatten()
+            {
+                let scale = self.representation_scale(rep);
+                standalone = standalone.or(scale);
+                let local = Instance::new(scale.unwrap_or(fallback));
+                walk_up(rep, local, false, &up, &mut vec![rep], &mut found);
+            }
             if found.is_empty() {
-                found.push(IDENTITY);
+                found.push(Instance::new(standalone.unwrap_or(fallback)));
             }
             out.insert(shell, found);
         }
@@ -405,35 +437,68 @@ impl<'a> Index<'a> {
     }
 }
 
-/// Collects the transform of every path from `rep` to a representation it cannot leave
-/// without revisiting one: the roots of the assembly tree. Identical results are merged.
+fn is_representation(r: &Record) -> bool {
+    r.name.ends_with("SHAPE_REPRESENTATION") || r.name == "REPRESENTATION"
+}
+
+#[derive(Clone, Copy)]
+struct Instance {
+    mm_per_unit: f64,
+    matrix: Mat4,
+}
+
+impl Instance {
+    fn new(scale: f64) -> Self {
+        Self {
+            mm_per_unit: scale,
+            matrix: crate::math::scale(scale, scale, scale),
+        }
+    }
+}
+
+// A real assembly placement at the origin still counts as an instance.
+// A plain representation link alone does not.
+type Links = HashMap<u64, Vec<(u64, Option<Mat4>)>>;
+
 fn walk_up(
     rep: u64,
-    acc: Mat4,
-    up: &HashMap<u64, Vec<(u64, Mat4)>>,
+    acc: Instance,
+    placed: bool,
+    up: &Links,
     path: &mut Vec<u64>,
-    found: &mut Vec<Mat4>,
+    found: &mut Vec<Instance>,
 ) {
-    if found.len() > 256 || path.len() > 32 {
+    if found.len() >= 256 || path.len() > 32 {
         return;
     }
-    let next: Vec<&(u64, Mat4)> = up
-        .get(&rep)
-        .map(|v| v.iter().filter(|(p, _)| !path.contains(p)).collect())
-        .unwrap_or_default();
-    if next.is_empty() {
-        if !found
-            .iter()
-            .any(|f| f.iter().zip(acc.iter()).all(|(a, b)| (a - b).abs() < 1e-9))
-        {
-            found.push(acc);
+    let mut leaf = true;
+    for &(parent, relation) in up.get(&rep).into_iter().flatten() {
+        if path.contains(&parent) {
+            continue;
         }
-        return;
-    }
-    for (p, m) in next {
-        path.push(*p);
-        walk_up(*p, mul(m, &acc), up, path, found);
+        leaf = false;
+        let matrix = relation.map_or(acc.matrix, |m| mul(&m, &acc.matrix));
+        path.push(parent);
+        walk_up(
+            parent,
+            Instance { matrix, ..acc },
+            placed || relation.is_some(),
+            up,
+            path,
+            found,
+        );
         path.pop();
+    }
+    if leaf
+        && placed
+        && !found.iter().any(|f| {
+            f.matrix
+                .iter()
+                .zip(acc.matrix)
+                .all(|(a, b)| (a - b).abs() < 1e-9)
+        })
+    {
+        found.push(acc);
     }
 }
 
@@ -520,15 +585,80 @@ END-ISO-10303-21;
         ex.data[0].entities.clone()
     }
 
+    fn part(extra: &str) -> Vec<EntityInstance> {
+        let (header, _) = ASSEMBLY.split_once("#12 =").unwrap();
+        index_of(&format!("{header}{extra}\nENDSEC;\nEND-ISO-10303-21;"))
+    }
+
+    #[test]
+    fn unassigned_metre_definition_cannot_enlarge_a_millimetre_part() {
+        for unused in [12, 70] {
+            let entities = part(&format!("
+#{unused} = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.));
+#30 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#31 = (NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#40 = (GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#31,#30)) REPRESENTATION_CONTEXT('','3D'));
+#50 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#4,#11),#40);"));
+            let index = Index::new(&entities);
+            let fallback = index.length_scale();
+            assert!((fallback - 1.0).abs() < 1e-12);
+            let poses = index.shell_placements(fallback);
+            assert_eq!(poses[&10].len(), 1);
+            let pose = poses[&10][0];
+            assert!((pose.mm_per_unit - 1.0).abs() < 1e-12);
+            assert_eq!(apply(&pose.matrix, [15.0, 3.0, 2.0]), [15.0, 3.0, 2.0]);
+        }
+    }
+
+    #[test]
+    fn a_standalone_copy_does_not_replace_or_duplicate_the_assembly_rotation() {
+        for bare in [12, 70] {
+            let entities = part(&format!("
+#{bare} = SHAPE_REPRESENTATION('',(#11),#99);
+#20 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#4,#11),#99);
+#21 = DIRECTION('',(0.,-1.,0.));
+#22 = AXIS2_PLACEMENT_3D('',#1,#21,#3);
+#23 = SHAPE_REPRESENTATION('',(#22),#99);
+#24 = ITEM_DEFINED_TRANSFORMATION('','',#4,#22);
+#25 = (REPRESENTATION_RELATIONSHIP('','',#20,#23) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#24) SHAPE_REPRESENTATION_RELATIONSHIP());"));
+            let index = Index::new(&entities);
+            let poses = index.shell_placements(index.length_scale());
+            assert_eq!(poses[&10].len(), 1);
+            // The assembly brings the package's local Y axis upright.
+            let m = &poses[&10][0].matrix;
+            assert_eq!(apply(m, [0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]);
+            assert_eq!(apply(m, [0.0, 0.0, 1.0]), [0.0, -1.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn part_coordinates_and_assembly_origins_use_their_own_units() {
+        let entities = part("
+#20 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+#21 = (LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.));
+#22 = (GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#20)) REPRESENTATION_CONTEXT('','3D'));
+#23 = (GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#21)) REPRESENTATION_CONTEXT('','3D'));
+#24 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#6,#11),#23);
+#25 = SHAPE_REPRESENTATION('',(#6),#22);
+#26 = ITEM_DEFINED_TRANSFORMATION('','',#6,#6);
+#27 = (REPRESENTATION_RELATIONSHIP('','',#24,#25) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26) SHAPE_REPRESENTATION_RELATIONSHIP());");
+        let index = Index::new(&entities);
+        let poses = index.shell_placements(index.length_scale());
+        let pose = &poses[&10][0];
+        assert!((pose.mm_per_unit - 10.0).abs() < 1e-12);
+        // A vertex one centimetre from the child origin placed at 10 mm.
+        assert_eq!(apply(&pose.matrix, [11.0, 0.0, 0.0]), [20.0, 0.0, 0.0]);
+    }
+
     #[test]
     fn places_assembly_instances() {
         let entities = index_of(ASSEMBLY);
         let index = Index::new(&entities);
         assert!((index.length_scale() - 1.0).abs() < 1e-12);
-        let placements = index.shell_placements();
+        let placements = index.shell_placements(index.length_scale());
         let mut at: Vec<[f64; 3]> = placements[&10]
             .iter()
-            .map(|m| apply(m, [1.0, 0.0, 0.0]))
+            .map(|pose| apply(&pose.matrix, [1.0, 0.0, 0.0]))
             .collect();
         at.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(at.len(), 2, "{at:?}");
