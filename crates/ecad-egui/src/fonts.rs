@@ -58,3 +58,27 @@ pub fn family(installed: bool, font: TextFont) -> FontFamily {
         _ => FontFamily::Proportional,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The outline fonts are only usable once a pass has run with them.
+    fn after_pass(ctx: &Context) {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn install_adds_both_outline_families() {
+        let ctx = Context::default();
+        after_pass(&ctx);
+        assert!(!is_installed(&ctx));
+        install(&ctx);
+        after_pass(&ctx);
+        assert!(is_installed(&ctx));
+        assert_eq!(family(true, TextFont::Serif), FontFamily::Name(SERIF.into()));
+        assert_eq!(family(true, TextFont::Sans), FontFamily::Name(SANS.into()));
+        assert_eq!(family(false, TextFont::Serif), FontFamily::Proportional);
+    }
+}
