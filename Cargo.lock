@@ -656,6 +656,7 @@ dependencies = [
 name = "ecad-svg"
 version = "0.1.0"
 dependencies = [
+ "ecad-draw",
  "ecad-model",
 ]
 
