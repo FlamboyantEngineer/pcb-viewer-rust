@@ -1,0 +1,222 @@
+//! Incremental model loading shares immutable geometry across placements and updates.
+
+use super::{CpuMesh, Scene3dData, m32, next_generation};
+use ecad_model::Board;
+use pcb_scene3d::loaders::{ModelKey, ModelLoader};
+use pcb_scene3d::math::{IDENTITY, mul};
+use pcb_scene3d::{ComponentNode, Scene};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A resumable scene conversion for hosts that load models between frames.
+/// The scene and board must describe the same document. No worker or GL
+/// context is needed. A single model can still take one long step to decode.
+pub struct ComponentBatches {
+    scene: Arc<Scene>,
+    board: Arc<Board>,
+    progress: Progress,
+}
+
+impl ComponentBatches {
+    /// Advance by at most the requested number of placements, returning a
+    /// cumulative snapshot, completed count and total. A zero limit means one.
+    /// The next call after the final snapshot returns None.
+    pub fn next_batch(
+        &mut self,
+        loader: &mut dyn ModelLoader,
+        batch_size: usize,
+    ) -> Option<(Arc<Scene3dData>, usize, usize)> {
+        self.progress
+            .advance(&self.scene, &self.board, loader, batch_size)
+    }
+}
+
+struct Progress {
+    data: Arc<Scene3dData>,
+    next: Option<usize>,
+    // Resolve borrowed model identities to slots once. An owned cursor can
+    // outlive the call without retaining a second copy of embedded file data.
+    slots: Vec<Vec<Option<usize>>>,
+    cache: Vec<Option<Vec<CpuMesh>>>,
+}
+
+impl Progress {
+    fn new(data: Arc<Scene3dData>, scene: &Scene, board: &Board) -> Self {
+        let mut ids = HashMap::new();
+        let slots = scene
+            .components
+            .iter()
+            .map(|c| {
+                let comp = &board.components[c.component];
+                c.models
+                    .iter()
+                    .map(|node| {
+                        let key = ModelKey::new(&comp.models[node.model])?;
+                        let next = ids.len();
+                        Some(*ids.entry(key).or_insert(next))
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            data,
+            next: Some(0),
+            slots,
+            cache: vec![None; ids.len()],
+        }
+    }
+
+    fn advance(
+        &mut self,
+        scene: &Scene,
+        board: &Board,
+        loader: &mut dyn ModelLoader,
+        limit: usize,
+    ) -> Option<(Arc<Scene3dData>, usize, usize)> {
+        let start = self.next?;
+        let mut done = start;
+        let total = scene.components.len();
+        let data = Arc::make_mut(&mut self.data);
+        let before = data.meshes.len();
+        while done < total && done - start < limit.max(1) {
+            let slots = &self.slots[done];
+            if done > start && slots.iter().flatten().any(|&i| self.cache[i].is_none()) {
+                break;
+            }
+            data.add_component(
+                scene,
+                board,
+                &scene.components[done],
+                loader,
+                slots,
+                &mut self.cache,
+            );
+            done += 1;
+        }
+        if data.meshes.len() != before {
+            data.generation = next_generation();
+        }
+        self.next = (done < total).then_some(done);
+        Some((Arc::clone(&self.data), done, total))
+    }
+}
+
+impl Scene3dData {
+    /// Convert only the nonempty board meshes, retaining scene order. This
+    /// performs no file resolution or model loading. A view can display this
+    /// snapshot immediately while a worker calls [`Self::load_components`].
+    pub fn board_only(scene: &Scene) -> Self {
+        let mut data = Self {
+            origin: [
+                (scene.origin.x as f64 / 1e6) as f32,
+                (scene.origin.y as f64 / 1e6) as f32,
+            ],
+            thickness: scene.thickness as f32,
+            bounds: super::EMPTY_BOX,
+            generation: next_generation(),
+            ..Self::default()
+        };
+        for m in &scene.meshes {
+            data.push(m, &scene.materials, m32(&IDENTITY), None);
+        }
+        data
+    }
+
+    /// Converts a built scene and loads each distinct model once.
+    pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
+        let mut progress = Progress::new(Arc::new(Self::board_only(scene)), scene, board);
+        while progress.advance(scene, board, loader, usize::MAX).is_some() {}
+        Arc::unwrap_or_clone(progress.data)
+    }
+
+    /// Create a resumable loader from the unfiltered [`Self::board_only`] snapshot.
+    /// The loader owns its state so the caller can return to the UI between steps.
+    pub fn component_batches(
+        self: Arc<Self>,
+        scene: Arc<Scene>,
+        board: Arc<Board>,
+    ) -> ComponentBatches {
+        let progress = Progress::new(self, &scene, &board);
+        ComponentBatches {
+            scene,
+            board,
+            progress,
+        }
+    }
+
+    /// Load models onto an unfiltered [`Self::board_only`] snapshot of the same
+    /// scene. This runs on the calling thread and does not require a GPU.
+    ///
+    /// The callback receives a cumulative snapshot, completed component count
+    /// and total scene component count. Returning false cancels further work.
+    /// Batches end at the requested count (at least one) or before the next
+    /// uncached model, so slow tessellation never blocks an earlier batch.
+    /// The final callback has equal counts, including for an empty scene.
+    ///
+    /// Component IDs are board indices, even when the scene omits some parts.
+    /// Apply layer filters to each snapshot before replacing the view data.
+    pub fn load_components(
+        self: Arc<Self>,
+        scene: &Scene,
+        board: &Board,
+        loader: &mut dyn ModelLoader,
+        batch_size: usize,
+        mut publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
+    ) {
+        let mut progress = Progress::new(self, scene, board);
+        while let Some((data, done, total)) = progress.advance(scene, board, loader, batch_size) {
+            if !publish(data, done, total) {
+                break;
+            }
+        }
+    }
+
+    fn add_component(
+        &mut self,
+        scene: &Scene,
+        board: &Board,
+        c: &ComponentNode,
+        loader: &mut dyn ModelLoader,
+        slots: &[Option<usize>],
+        cache: &mut [Option<Vec<CpuMesh>>],
+    ) {
+        let comp = &board.components[c.component];
+        let before = self.meshes.len();
+        for (mn, &slot) in c.models.iter().zip(slots) {
+            let model = &comp.models[mn.model];
+            let world = m32(&mul(&c.transform, &mn.transform));
+            if let Some(g) = &mn.generated {
+                self.push(g, &scene.materials, world, Some(c.component));
+                continue;
+            }
+            let Some(slot) = slot else {
+                continue;
+            };
+            let meshes = cache[slot].get_or_insert_with(|| {
+                let Some(loaded) = loader.load(model) else {
+                    return Vec::new();
+                };
+                loaded
+                    .meshes
+                    .iter()
+                    .filter(|m| !m.is_empty())
+                    .map(|m| CpuMesh::prepare(m, &loaded.materials, true))
+                    .collect()
+            });
+            if meshes.is_empty()
+                && let Some(key) = ModelKey::new(model)
+                && !self.missing_models.iter().any(|name| name == key.name())
+            {
+                self.missing_models.push(key.name().to_owned());
+            }
+            for mesh in meshes.iter() {
+                self.place(mesh.clone(), world, Some(c.component));
+            }
+        }
+        if self.meshes.len() == before
+            && let Some(ph) = &c.placeholder
+        {
+            self.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
+        }
+    }
+}

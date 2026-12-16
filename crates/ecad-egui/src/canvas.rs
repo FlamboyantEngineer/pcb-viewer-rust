@@ -374,6 +374,13 @@ impl DrawingView {
         self.fitted = false;
     }
 
+    /// Restore an existing camera without refitting on the next frame.
+    pub fn restore_camera(&mut self, camera: Camera2d) {
+        self.camera = camera;
+        self.fitted = true;
+        self.screen = None;
+    }
+
     /// Centres on `b` and zooms so it fills about a third of the view.
     pub fn focus(&mut self, b: &Bounds) {
         if b.is_empty() || self.last_rect == Rect::NOTHING {
@@ -426,7 +433,7 @@ impl DrawingView {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
-        if !self.fitted || self.last_rect == Rect::NOTHING {
+        if !self.fitted {
             self.camera.fit(rect, &self.drawing.frame);
             self.fitted = true;
         }
@@ -1009,6 +1016,23 @@ mod tests {
         h.frame_only(|ui| {
             v.show(ui, &Highlight::default(), &[]);
         });
+    }
+
+    #[test]
+    fn restored_camera_survives_first_frame_then_fit_remains_available() {
+        let mut h = Harness::new();
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let camera = super::Camera2d {
+            center: [18.0, 12.0],
+            scale: 7.0,
+            mirrored: true,
+        };
+        view.restore_camera(camera);
+        show(&mut h, &mut view);
+        assert_eq!(view.camera, camera);
+        view.fit();
+        show(&mut h, &mut view);
+        assert_ne!(view.camera, camera);
     }
 
     #[test]
