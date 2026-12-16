@@ -121,7 +121,7 @@ impl Mesh2 {
                 self.vertex(*p, color);
             }
         }
-        for t in tris.chunks_exact(3) {
+        for t in tris.as_chunks::<3>().0 {
             self.tri(
                 first + t[0] as u32,
                 first + t[1] as u32,
