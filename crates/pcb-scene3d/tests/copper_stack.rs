@@ -1,10 +1,10 @@
 //! Copper stack, drilling and layer visibility checks on synthetic boards in millimetres.
 
-use ecad_model::board::{Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, Zone};
+use ecad_model::board::{Board, Drill, Graphic, Hole, Pad, PadKind, PadShape, Track, Via, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Scene, SceneOptions, build_scene};
+use pcb_scene3d::{Scene, SceneOptions, build_scene, mat};
 
 const TOP: Layer = Layer::TOP_COPPER;
 const IN1: Layer = Layer::Copper(1);
@@ -74,7 +74,7 @@ fn covers(m: &Mesh, x: f32, y: f32, z: f32) -> bool {
 }
 
 #[test]
-fn via_group_owns_every_ring_and_only_spans_crossed_foils() {
+fn via_barrels_meet_lands_on_only_the_crossed_foils() {
     let mut b = board();
     b.vias = vec![
         via(0.0, BOT, TOP),
@@ -84,28 +84,37 @@ fn via_group_owns_every_ring_and_only_spans_crossed_foils() {
         via(-6.0, TOP, Layer::Copper(8)),
     ];
     let scene = build_scene(&b, &SceneOptions::default());
-    let rings = mesh(&scene, "via_rings");
+    let foils = [
+        "copper_top",
+        "inner_copper_1",
+        "inner_copper_2",
+        "copper_bottom",
+    ]
+    .map(|name| mesh(&scene, name));
+    let z = foils.map(|foil| foil.positions[0][2]);
     let barrels = mesh(&scene, "via_barrels");
-    assert_eq!(rings.layer_id(), "vias");
     assert_eq!(barrels.layer_id(), "vias");
-    let through = depths(rings, 0.0);
-    assert_eq!(through.len(), 4);
-    assert!(through[0] < -0.8 && through[3] > 0.8);
-    assert!(near(through[1], -0.8 / 3.0 + 0.001));
-    assert!(near(through[2], 0.8 / 3.0 + 0.001));
-    for (x, range) in [(0.0, 0..4), (3.0, 2..4), (-3.0, 1..3), (6.0, 0..2)] {
-        let expected = &through[range];
-        assert_eq!(depths(rings, x), expected);
-        assert_eq!(
-            depths(barrels, x),
-            [expected[0], expected[expected.len() - 1]]
-        );
-        for z in expected {
-            assert!(covers(rings, x + 0.5, 0.0, *z));
-            assert!(!covers(rings, x, 0.0, *z));
+    assert_eq!(barrels.material, mat::COPPER);
+    assert!(barrels.normals.iter().all(|n| near(n[2], 0.0)));
+    assert!(z[0] > 0.8 && z[3] < -0.8);
+    assert!(near(z[1], 0.8 / 3.0) && near(z[2], -0.8 / 3.0));
+    for (x, range) in [(0.0, 0..4), (3.0, 0..2), (-3.0, 1..3), (6.0, 2..4)] {
+        assert_eq!(depths(barrels, x), [z[range.end - 1], z[range.start]]);
+        for (i, foil) in foils.iter().enumerate() {
+            assert_eq!(foil.material, mat::COPPER);
+            assert_eq!(covers(foil, x + 0.5, 0.0, z[i]), range.contains(&i));
+            assert!(!covers(foil, x, 0.0, z[i]));
         }
     }
-    assert_eq!(depths(rings, -6.0), Vec::<f32>::new());
+    assert_eq!(depths(barrels, -6.0), Vec::<f32>::new());
+    assert!(foils.iter().all(|foil| depths(foil, -6.0).is_empty()));
+    assert!(
+        scene
+            .meshes
+            .iter()
+            .filter(|m| m.layer_id() == "vias")
+            .all(|m| m.name == "via_barrels")
+    );
     let faces = mesh(&scene, "board_faces");
     for (x, top, bottom) in [
         (0.0, false, false),
@@ -117,13 +126,23 @@ fn via_group_owns_every_ring_and_only_spans_crossed_foils() {
         assert_eq!(covers(faces, x, 0.0, 0.8), top);
         assert_eq!(covers(faces, x, 0.0, -0.8), bottom);
     }
-    // Switching off vias must not leave any rings attached to the copper groups.
-    assert!(
-        scene
-            .meshes
-            .iter()
-            .all(|m| matches!(m.layer_id(), "board" | "vias"))
-    );
+    let edges = mesh(&scene, "board_edges");
+    assert_eq!(faces.material, mat::LAMINATE);
+    assert_eq!(edges.material, mat::LAMINATE);
+    assert!(!covers(faces, 0.306, 0.0, 0.8));
+    assert!(covers(faces, 0.32, 0.0, 0.8));
+    for (x, low, high) in [
+        (0.0, -0.8, 0.8),
+        (3.0, z[1], 0.8),
+        (-3.0, z[2], z[1]),
+        (6.0, -0.8, z[2]),
+    ] {
+        let levels = depths(edges, x);
+        assert_eq!(levels.first(), Some(&low));
+        assert_eq!(levels.last(), Some(&high));
+        assert_eq!(covers(faces, x, 0.0, low), low > -0.8);
+        assert_eq!(covers(faces, x, 0.0, high), high < 0.8);
+    }
 }
 
 #[test]
@@ -197,14 +216,15 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         assert!(covers(foil, -3.3, 0.0, z));
     }
     assert_eq!(mesh(&scene, "hole_plating").layer_id(), "vias");
-    assert!(near(depths(mesh(&scene, "via_barrels"), 4.0)[0], 0.501));
+    assert!(near(depths(mesh(&scene, "via_barrels"), 4.0)[0], 0.5));
 }
 
 #[test]
 fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
     let mut b = board();
     b.vias.push(via(0.0, TOP, BOT));
-    b.vias[0].tented[1] = true;
+    b.vias.push(via(4.0, TOP, BOT));
+    b.vias[1].tented[1] = true;
     b.pads.push(Pad {
         size: Size::new(mm(1.8), mm(1.8)),
         shape: PadShape::Rect,
@@ -225,20 +245,25 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
     }
     let scene = build_scene(&b, &SceneOptions::default());
     for (tag, sign) in [("top", 1.0), ("bottom", -1.0)] {
-        for (kind, height) in [("copper", 0.818), ("finish", 0.83)] {
-            let foil = mesh(&scene, &format!("{kind}_{tag}"));
+        let copper = mesh(&scene, &format!("copper_{tag}"));
+        let finish = mesh(&scene, &format!("finish_{tag}"));
+        let copper_z = copper.positions[0][2];
+        assert!(near(sign * copper_z, 0.818));
+        assert!(sign * finish.positions[0][2] > sign * copper_z);
+        for foil in [copper, finish] {
+            let z = foil.positions[0][2];
             assert_eq!(foil.layer_id(), format!("{tag}_copper"));
-            assert!(!covers(foil, 0.0, 0.0, sign * height));
-            assert!(covers(foil, 0.7, 0.0, sign * height));
+            assert!(!covers(foil, 0.0, 0.0, z));
+            assert!(covers(foil, 0.7, 0.0, z));
             assert!(foil.normals.iter().all(|n| sign * n[2] > 0.99));
         }
+        let mask = mesh(&scene, &format!("mask_{tag}"));
+        assert_eq!(mask.layer_id(), format!("{tag}_soldermask"));
+        assert_eq!(
+            covers(mask, 4.0, 0.0, mask.positions[0][2]),
+            tag == "bottom"
+        );
     }
-    let tent = mesh(&scene, "via_tents");
-    let z = depths(mesh(&scene, "via_barrels"), 0.0)[0];
-    assert!(z < -0.83 && z > -0.833);
-    assert!(covers(tent, 0.0, 0.0, z));
-    assert!(!covers(tent, 0.0, 0.0, -z));
-    assert_eq!(mesh(&scene, "via_covered").layer_id(), "vias");
 }
 
 #[test]
@@ -285,6 +310,14 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
     let (lo, hi) = plating.bounds().unwrap();
     assert!(near(lo[0], 0.5) && near(hi[0], 1.5));
     assert!(near(lo[1], 0.5) && near(hi[1], 3.5));
+    assert_eq!(plating.material, mat::COPPER);
+    let faces = mesh(&scene, "board_faces");
+    for z in [0.8, -0.8] {
+        assert!(!covers(faces, 1.506, 2.0, z));
+        assert!(covers(faces, 1.52, 2.0, z));
+        assert!(!covers(faces, 1.0, 3.506, z));
+        assert!(covers(faces, 1.0, 3.52, z));
+    }
 }
 
 #[test]
@@ -376,15 +409,12 @@ fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
         assert_eq!(covers(foil, 0.75, 0.0, z), ring);
         assert!(!covers(foil, 0.0, 0.0, z));
         assert_eq!(covers(foil, -3.0, 0.0, z), layer == "inner_copper_2");
+        assert_eq!(covers(foil, 3.5, 0.0, z), ring);
+        assert_eq!(covers(foil, 6.5, 0.0, z), ring && layer != "copper_bottom");
     }
-    let rings = mesh(&scene, "via_rings");
     let barrel = mesh(&scene, "via_barrels");
-    assert_eq!(depths(rings, 3.0).len(), 3);
-    assert_eq!(depths(rings, 6.0).len(), 2);
     let plane_z = mesh(&scene, "inner_copper_2").positions[0][2];
-    assert!(near(depths(barrel, 6.0)[0], plane_z + 0.001));
-    assert!(depths(rings, 6.0).iter().all(|&z| z > 0.0));
-
+    assert!(near(depths(barrel, 6.0)[0], plane_z));
     b.negative_planes.clear();
     let positive = build_scene(&b, &SceneOptions::default());
     assert!(covers(
@@ -393,5 +423,130 @@ fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
         0.0,
         plane_z
     ));
-    assert_eq!(depths(mesh(&positive, "via_rings"), 3.0).len(), 4);
+    for x in [3.5, 6.5] {
+        assert!(covers(mesh(&positive, "inner_copper_2"), x, 0.0, plane_z));
+    }
+}
+
+#[test]
+fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
+    let mut b = board();
+    b.pads.push(Pad {
+        kind: PadKind::NonPlated,
+        position: Point::from_mm(-3.0, 0.0),
+        drill: Some(Drill {
+            diameter: mm(1.0),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..Pad::default()
+    });
+    b.holes.push(Hole {
+        position: Point::from_mm(3.0, 1.0),
+        rotation: 90.0,
+        drill: Drill {
+            diameter: mm(1.0),
+            offset: Point::from_mm(-1.0, 0.0),
+            ..Drill::default()
+        },
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let faces = mesh(&scene, "board_faces");
+    assert!(scene.meshes.iter().all(|m| m.layer_id() != "vias"));
+    for x in [-3.0, 3.0] {
+        for z in [-0.8, 0.8] {
+            assert!(!covers(faces, x + 0.49, 0.0, z));
+            assert!(covers(faces, x + 0.503, 0.0, z));
+        }
+    }
+}
+
+#[test]
+fn overlapping_cutouts_notches_and_concave_edges_share_the_same_walls_and_faces() {
+    let mut b = board();
+    let p = Point::from_mm;
+    b.outlines = vec![Contour::from_points(&[
+        p(-10.0, -6.0),
+        p(-10.0, 6.0),
+        p(2.0, 6.0),
+        p(2.0, 3.0),
+        p(10.0, 3.0),
+        p(10.0, -6.0),
+    ])];
+    b.cutouts = vec![
+        Contour::rect(p(-12.0, -1.0), p(-8.0, 1.0)),
+        Contour::rect(p(-2.0, -2.0), p(1.0, 1.0)),
+        Contour::rect(p(-1.0, -1.0), p(2.0, 2.0)),
+    ];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let faces = mesh(&scene, "board_faces");
+    let edges = mesh(&scene, "board_edges");
+    for z in [-0.8, 0.8] {
+        for (x, y) in [
+            (6.0, 4.0),
+            (-9.0, 0.0),
+            (0.0, 0.0),
+            (1.5, 1.5),
+            (-1.5, -1.5),
+        ] {
+            assert!(!covers(faces, x, y, z));
+        }
+        for (x, y) in [(6.0, 2.0), (-7.0, 0.0), (1.5, -1.5), (-1.5, 1.5)] {
+            assert!(covers(faces, x, y, z));
+        }
+    }
+    assert!(edges.positions.iter().all(|p| p[0] >= -10.0));
+    // Opposite corners inside the overlapping cutouts must leave no wall.
+    for (x, y) in [(-1.0, -1.0), (1.0, 1.0)] {
+        assert!(
+            !edges
+                .positions
+                .iter()
+                .any(|p| near(p[0], x) && near(p[1], y))
+        );
+    }
+    for (x, y) in [(-1.0, 1.0), (1.0, -1.0), (-8.0, 1.0), (-8.0, -1.0)] {
+        assert!(
+            edges
+                .positions
+                .iter()
+                .any(|p| near(p[0], x) && near(p[1], y))
+        );
+    }
+}
+
+#[test]
+fn shaft_walls_end_at_routed_edges_without_closing_castellations() {
+    let mut b = board();
+    b.cutouts.push(Contour::rect(
+        Point::from_mm(-2.0, -2.0),
+        Point::from_mm(2.0, 2.0),
+    ));
+    b.vias = vec![via(10.0, TOP, BOT), via(11.0, TOP, BOT), via(0.0, TOP, BOT)];
+    b.holes.push(Hole {
+        position: Point::from_mm(2.0, 0.0),
+        rotation: 0.0,
+        drill: Drill {
+            diameter: mm(1.0),
+            plated: true,
+            ..Drill::default()
+        },
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    // A via on the perimeter opens to the right; a hole on the cutout opens left.
+    for (name, x, lo, hi) in [
+        ("via_barrels", 10.0, 9.7, 10.0),
+        ("hole_plating", 2.0, 2.0, 2.5),
+    ] {
+        let shaft = mesh(&scene, name);
+        let (min, max) = shaft.bounds().unwrap();
+        assert!(near(min[0], lo) && near(max[0], hi));
+        for (p, n) in shaft.positions.iter().zip(&shaft.normals) {
+            assert!((p[0] - x) * n[0] + p[1] * n[1] < 0.0);
+        }
+        assert!(shaft.indices.as_chunks::<3>().0.iter().all(|tri| {
+            tri.iter()
+                .any(|&i| !near(shaft.positions[i as usize][0], x))
+        }));
+    }
 }
