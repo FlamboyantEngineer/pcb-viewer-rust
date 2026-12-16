@@ -1,0 +1,849 @@
+//! Units, points, angles and the shapes shared by boards and schematics.
+//!
+//! Every length is an integer number of nanometres ([`Coord`]). Both source formats map onto it
+//! exactly: KiCad stores nanometres internally and one Altium unit (1/10 000 mil) is 2.54 nm.
+//!
+//! The frame is Y-up: positive `y` points north on the board or sheet, as in Gerber and Altium.
+//! Readers of Y-down formats (KiCad) negate `y` on import. Angles are degrees, counter-clockwise.
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+/// A length in nanometres.
+pub type Coord = i64;
+
+/// Nanometres per millimetre.
+pub const NM_PER_MM: f64 = 1_000_000.0;
+/// Nanometres per mil (1/1000 inch).
+pub const NM_PER_MIL: f64 = 25_400.0;
+
+/// Converts millimetres to nanometres, rounding to the nearest nanometre.
+pub fn mm(value: f64) -> Coord {
+    (value * NM_PER_MM).round() as Coord
+}
+
+/// Converts mils to nanometres, rounding to the nearest nanometre.
+pub fn mil(value: f64) -> Coord {
+    (value * NM_PER_MIL).round() as Coord
+}
+
+/// Converts nanometres to millimetres.
+pub fn to_mm(value: Coord) -> f64 {
+    value as f64 / NM_PER_MM
+}
+
+/// Converts nanometres to mils.
+pub fn to_mil(value: Coord) -> f64 {
+    value as f64 / NM_PER_MIL
+}
+
+/// A 2D point or vector in nanometres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Point {
+    /// East coordinate.
+    pub x: Coord,
+    /// North coordinate.
+    pub y: Coord,
+}
+
+impl Point {
+    /// The origin.
+    pub const ZERO: Point = Point { x: 0, y: 0 };
+
+    /// Makes a point.
+    pub const fn new(x: Coord, y: Coord) -> Self {
+        Self { x, y }
+    }
+
+    /// Makes a point from millimetres.
+    pub fn from_mm(x: f64, y: f64) -> Self {
+        Self::new(mm(x), mm(y))
+    }
+
+    /// Makes a point from floating nanometres, rounding.
+    pub fn from_f64(x: f64, y: f64) -> Self {
+        Self::new(x.round() as Coord, y.round() as Coord)
+    }
+
+    /// Euclidean distance to `other`, in nanometres.
+    pub fn distance(self, other: Point) -> f64 {
+        ((self.x - other.x) as f64).hypot((self.y - other.y) as f64)
+    }
+
+    /// Rotates the point counter-clockwise by `degrees` around `center`.
+    #[must_use]
+    pub fn rotated(self, center: Point, degrees: f64) -> Point {
+        if degrees == 0.0 {
+            return self;
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let dx = (self.x - center.x) as f64;
+        let dy = (self.y - center.y) as f64;
+        Point::from_f64(
+            center.x as f64 + dx * cos - dy * sin,
+            center.y as f64 + dx * sin + dy * cos,
+        )
+    }
+
+    /// The angle of the vector from `center` to this point, in degrees in `[0, 360)`.
+    pub fn angle_from(self, center: Point) -> f64 {
+        let a = ((self.y - center.y) as f64)
+            .atan2((self.x - center.x) as f64)
+            .to_degrees();
+        normalize_degrees(a)
+    }
+}
+
+impl std::ops::Add for Point {
+    type Output = Point;
+    fn add(self, other: Point) -> Point {
+        Point::new(self.x + other.x, self.y + other.y)
+    }
+}
+
+impl std::ops::Sub for Point {
+    type Output = Point;
+    fn sub(self, other: Point) -> Point {
+        Point::new(self.x - other.x, self.y - other.y)
+    }
+}
+
+impl std::ops::Neg for Point {
+    type Output = Point;
+    fn neg(self) -> Point {
+        Point::new(-self.x, -self.y)
+    }
+}
+
+/// Wraps an angle into `[0, 360)`.
+pub fn normalize_degrees(degrees: f64) -> f64 {
+    let a = degrees.rem_euclid(360.0);
+    if a >= 360.0 { 0.0 } else { a }
+}
+
+/// A 3D vector in nanometres, used for 3D model offsets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Point3 {
+    /// East.
+    pub x: Coord,
+    /// North.
+    pub y: Coord,
+    /// Up, away from the top surface of the board.
+    pub z: Coord,
+}
+
+/// A width and height in nanometres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Size {
+    /// Extent along X.
+    pub width: Coord,
+    /// Extent along Y.
+    pub height: Coord,
+}
+
+impl Size {
+    /// Makes a size.
+    pub const fn new(width: Coord, height: Coord) -> Self {
+        Self { width, height }
+    }
+}
+
+/// An axis-aligned bounding box. An empty box has `min > max`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct BBox {
+    /// South-west corner.
+    pub min: Point,
+    /// North-east corner.
+    pub max: Point,
+}
+
+impl Default for BBox {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl BBox {
+    /// The box that contains nothing.
+    pub const EMPTY: BBox = BBox {
+        min: Point::new(Coord::MAX, Coord::MAX),
+        max: Point::new(Coord::MIN, Coord::MIN),
+    };
+
+    /// Whether the box contains no point.
+    pub fn is_empty(&self) -> bool {
+        self.min.x > self.max.x || self.min.y > self.max.y
+    }
+
+    /// Grows the box to include `p`.
+    pub fn include(&mut self, p: Point) {
+        self.min.x = self.min.x.min(p.x);
+        self.min.y = self.min.y.min(p.y);
+        self.max.x = self.max.x.max(p.x);
+        self.max.y = self.max.y.max(p.y);
+    }
+
+    /// Grows the box to include a circle.
+    pub fn include_circle(&mut self, center: Point, radius: Coord) {
+        self.include(Point::new(center.x - radius, center.y - radius));
+        self.include(Point::new(center.x + radius, center.y + radius));
+    }
+
+    /// Grows the box to include another box.
+    pub fn union(&mut self, other: &BBox) {
+        if !other.is_empty() {
+            self.include(other.min);
+            self.include(other.max);
+        }
+    }
+
+    /// Width of the box, zero when empty.
+    pub fn width(&self) -> Coord {
+        if self.is_empty() {
+            0
+        } else {
+            self.max.x - self.min.x
+        }
+    }
+
+    /// Height of the box, zero when empty.
+    pub fn height(&self) -> Coord {
+        if self.is_empty() {
+            0
+        } else {
+            self.max.y - self.min.y
+        }
+    }
+
+    /// Center of the box.
+    pub fn center(&self) -> Point {
+        Point::new(
+            self.min.x + (self.max.x - self.min.x) / 2,
+            self.min.y + (self.max.y - self.min.y) / 2,
+        )
+    }
+}
+
+/// An RGBA color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Color {
+    /// Red.
+    pub r: u8,
+    /// Green.
+    pub g: u8,
+    /// Blue.
+    pub b: u8,
+    /// Alpha, 255 is opaque.
+    pub a: u8,
+}
+
+impl Color {
+    /// An opaque color.
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+
+    /// A color with alpha.
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// The color as `#rrggbb`.
+    pub fn hex(&self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+    }
+
+    /// Alpha as a fraction in `[0, 1]`.
+    pub fn opacity(&self) -> f64 {
+        f64::from(self.a) / 255.0
+    }
+}
+
+/// One piece of a [`Contour`], drawn from the end of the previous piece.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+pub enum PathSegment {
+    /// A straight line to `to`.
+    Line {
+        /// End point.
+        to: Point,
+    },
+    /// A circular arc around `center` ending at `to`.
+    Arc {
+        /// Arc center.
+        center: Point,
+        /// End point.
+        to: Point,
+        /// Signed sweep in degrees; positive is counter-clockwise.
+        sweep: f64,
+    },
+}
+
+impl PathSegment {
+    /// The end point of the segment.
+    pub fn end(&self) -> Point {
+        match *self {
+            PathSegment::Line { to } | PathSegment::Arc { to, .. } => to,
+        }
+    }
+}
+
+/// A closed outline made of lines and arcs. The last segment returns to `start`.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Contour {
+    /// First vertex.
+    pub start: Point,
+    /// Segments in drawing order.
+    pub segments: Vec<PathSegment>,
+}
+
+impl Contour {
+    /// Makes a contour from straight-line vertices.
+    pub fn from_points(points: &[Point]) -> Self {
+        let Some((&start, rest)) = points.split_first() else {
+            return Self::default();
+        };
+        let mut segments: Vec<PathSegment> =
+            rest.iter().map(|&to| PathSegment::Line { to }).collect();
+        if rest.last().is_some_and(|&last| last != start) {
+            segments.push(PathSegment::Line { to: start });
+        }
+        Self { start, segments }
+    }
+
+    /// Makes an axis-aligned rectangle contour.
+    pub fn rect(min: Point, max: Point) -> Self {
+        Self::from_points(&[min, Point::new(max.x, min.y), max, Point::new(min.x, max.y)])
+    }
+
+    /// Makes a circle as two half arcs.
+    pub fn circle(center: Point, radius: Coord) -> Self {
+        let start = Point::new(center.x + radius, center.y);
+        let mid = Point::new(center.x - radius, center.y);
+        Self {
+            start,
+            segments: vec![
+                PathSegment::Arc {
+                    center,
+                    to: mid,
+                    sweep: 180.0,
+                },
+                PathSegment::Arc {
+                    center,
+                    to: start,
+                    sweep: 180.0,
+                },
+            ],
+        }
+    }
+
+    /// Makes an axis-aligned rectangle with corners rounded to `radius`, clamped to half the
+    /// shorter side.
+    pub fn rounded_rect(min: Point, max: Point, radius: Coord) -> Self {
+        let r = radius
+            .min((max.x - min.x) / 2)
+            .min((max.y - min.y) / 2)
+            .max(0);
+        if r == 0 {
+            return Self::rect(min, max);
+        }
+        let arc = |cx: Coord, cy: Coord, to: Point| PathSegment::Arc {
+            center: Point::new(cx, cy),
+            to,
+            sweep: 90.0,
+        };
+        Self {
+            start: Point::new(min.x + r, min.y),
+            segments: vec![
+                PathSegment::Line {
+                    to: Point::new(max.x - r, min.y),
+                },
+                arc(max.x - r, min.y + r, Point::new(max.x, min.y + r)),
+                PathSegment::Line {
+                    to: Point::new(max.x, max.y - r),
+                },
+                arc(max.x - r, max.y - r, Point::new(max.x - r, max.y)),
+                PathSegment::Line {
+                    to: Point::new(min.x + r, max.y),
+                },
+                arc(min.x + r, max.y - r, Point::new(min.x, max.y - r)),
+                PathSegment::Line {
+                    to: Point::new(min.x, min.y + r),
+                },
+                arc(min.x + r, min.y + r, Point::new(min.x + r, min.y)),
+            ],
+        }
+    }
+
+    /// Whether the contour has no segments.
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// Approximates the contour as vertices, with arcs split so that no chord strays more than
+    /// `tolerance` nanometres from the true arc. The closing vertex is not repeated.
+    pub fn flatten(&self, tolerance: f64) -> Vec<Point> {
+        let mut out = vec![self.start];
+        let mut cursor = self.start;
+        for seg in &self.segments {
+            match *seg {
+                PathSegment::Line { to } => out.push(to),
+                PathSegment::Arc { center, to, sweep } => {
+                    flatten_arc_into(&mut out, center, cursor, sweep, tolerance);
+                    if let Some(last) = out.last_mut() {
+                        *last = to;
+                    }
+                }
+            }
+            cursor = seg.end();
+        }
+        if out.len() > 1 && out.last() == Some(&self.start) {
+            out.pop();
+        }
+        out.dedup();
+        out
+    }
+
+    /// Bounding box of the flattened contour.
+    pub fn bbox(&self) -> BBox {
+        let mut b = BBox::EMPTY;
+        for p in self.flatten(1000.0) {
+            b.include(p);
+        }
+        b
+    }
+
+    /// Signed area in square nanometres (positive is counter-clockwise) of the flattened contour.
+    pub fn signed_area(&self) -> f64 {
+        signed_area(&self.flatten(1000.0))
+    }
+
+    /// Moves every point by `delta`.
+    pub fn translate(&mut self, delta: Point) {
+        self.start = self.start + delta;
+        for seg in &mut self.segments {
+            match seg {
+                PathSegment::Line { to } => *to = *to + delta,
+                PathSegment::Arc { center, to, .. } => {
+                    *center = *center + delta;
+                    *to = *to + delta;
+                }
+            }
+        }
+    }
+}
+
+/// Signed area of a vertex loop, positive when counter-clockwise.
+pub fn signed_area(points: &[Point]) -> f64 {
+    let n = points.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    for i in 0..n {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        sum += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
+    }
+    sum / 2.0
+}
+
+/// Appends the vertices of an arc that starts at `from` (already in `out`) and sweeps `sweep`
+/// degrees counter-clockwise around `center`.
+pub fn flatten_arc_into(
+    out: &mut Vec<Point>,
+    center: Point,
+    from: Point,
+    sweep: f64,
+    tolerance: f64,
+) {
+    let radius = from.distance(center);
+    let steps = arc_steps(radius, sweep, tolerance);
+    let start = ((from.y - center.y) as f64).atan2((from.x - center.x) as f64);
+    let step = sweep.to_radians() / steps as f64;
+    for i in 1..=steps {
+        let a = start + step * i as f64;
+        out.push(Point::from_f64(
+            center.x as f64 + radius * a.cos(),
+            center.y as f64 + radius * a.sin(),
+        ));
+    }
+}
+
+/// How many chords approximate an arc within `tolerance`.
+pub fn arc_steps(radius: f64, sweep_degrees: f64, tolerance: f64) -> usize {
+    if radius <= tolerance || radius <= 0.0 {
+        return (sweep_degrees.abs() / 90.0).ceil().max(1.0) as usize;
+    }
+    let max_step = 2.0 * (1.0 - tolerance / radius).clamp(-1.0, 1.0).acos();
+    let max_step = if max_step <= 1e-6 { 0.1 } else { max_step };
+    ((sweep_degrees.abs().to_radians() / max_step).ceil() as usize).clamp(1, 720)
+}
+
+/// A filled area: one outer contour minus any holes.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Polygon {
+    /// Outer boundary.
+    pub outline: Contour,
+    /// Holes cut from the outline.
+    pub holes: Vec<Contour>,
+}
+
+impl Polygon {
+    /// A polygon without holes.
+    pub fn simple(outline: Contour) -> Self {
+        Self {
+            outline,
+            holes: Vec::new(),
+        }
+    }
+}
+
+/// A basic drawable shape.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+pub enum Shape {
+    /// A straight segment.
+    Line {
+        /// Start point.
+        start: Point,
+        /// End point.
+        end: Point,
+    },
+    /// A circular arc.
+    Arc {
+        /// Center.
+        center: Point,
+        /// Radius.
+        radius: Coord,
+        /// Angle of the start point, degrees.
+        start_angle: f64,
+        /// Signed sweep in degrees; positive is counter-clockwise.
+        sweep: f64,
+    },
+    /// A full circle.
+    Circle {
+        /// Center.
+        center: Point,
+        /// Radius.
+        radius: Coord,
+    },
+    /// A full ellipse, possibly rotated.
+    Ellipse {
+        /// Center.
+        center: Point,
+        /// Radius along the ellipse's own X.
+        radius_x: Coord,
+        /// Radius along the ellipse's own Y.
+        radius_y: Coord,
+        /// Rotation of the ellipse, degrees.
+        rotation: f64,
+    },
+    /// An axis-aligned rectangle, optionally with rounded corners.
+    Rect {
+        /// One corner.
+        min: Point,
+        /// The opposite corner.
+        max: Point,
+        /// Corner radius, zero for square corners.
+        corner_radius: Coord,
+    },
+    /// An open polyline.
+    Polyline {
+        /// Vertices.
+        points: Vec<Point>,
+    },
+    /// A closed polygon, possibly with arcs and holes.
+    Polygon(Polygon),
+    /// A cubic Bézier curve.
+    Bezier {
+        /// The four control points.
+        points: [Point; 4],
+    },
+}
+
+impl Shape {
+    /// Makes an arc from its center, start point and end point, sweeping counter-clockwise when
+    /// `ccw` and clockwise otherwise.
+    pub fn arc_from_points(center: Point, start: Point, end: Point, ccw: bool) -> Shape {
+        let radius = start.distance(center).round() as Coord;
+        let a0 = start.angle_from(center);
+        let a1 = end.angle_from(center);
+        let mut sweep = if ccw { a1 - a0 } else { a0 - a1 };
+        sweep = normalize_degrees(sweep);
+        if sweep == 0.0 {
+            sweep = 360.0;
+        }
+        Shape::Arc {
+            center,
+            radius,
+            start_angle: a0,
+            sweep: if ccw { sweep } else { -sweep },
+        }
+    }
+
+    /// Makes an arc that passes through `start`, `mid` and `end`.
+    pub fn arc_through(start: Point, mid: Point, end: Point) -> Shape {
+        match circle_through(start, mid, end) {
+            Some(center) => {
+                let ccw = cross(start, mid, end) > 0.0;
+                Shape::arc_from_points(center, start, end, ccw)
+            }
+            None => Shape::Line { start, end },
+        }
+    }
+
+    /// The bounding box of the shape's geometry, ignoring stroke width.
+    pub fn bbox(&self) -> BBox {
+        let mut b = BBox::EMPTY;
+        match self {
+            Shape::Line { start, end } => {
+                b.include(*start);
+                b.include(*end);
+            }
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => {
+                let from = Point::new(center.x + radius, center.y).rotated(*center, *start_angle);
+                let mut pts = vec![from];
+                flatten_arc_into(&mut pts, *center, from, *sweep, 1000.0);
+                for p in pts {
+                    b.include(p);
+                }
+            }
+            Shape::Circle { center, radius } => b.include_circle(*center, *radius),
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+                ..
+            } => {
+                b.include_circle(*center, (*radius_x).max(*radius_y));
+            }
+            Shape::Rect { min, max, .. } => {
+                b.include(*min);
+                b.include(*max);
+            }
+            Shape::Polyline { points } => points.iter().for_each(|p| b.include(*p)),
+            Shape::Polygon(p) => b.union(&p.outline.bbox()),
+            Shape::Bezier { points } => points.iter().for_each(|p| b.include(*p)),
+        }
+        b
+    }
+}
+
+fn cross(a: Point, b: Point, c: Point) -> f64 {
+    ((b.x - a.x) as f64) * ((c.y - a.y) as f64) - ((b.y - a.y) as f64) * ((c.x - a.x) as f64)
+}
+
+/// The center of the circle through three points, or `None` when they are collinear.
+pub fn circle_through(a: Point, b: Point, c: Point) -> Option<Point> {
+    let (ax, ay) = (a.x as f64, a.y as f64);
+    let (bx, by) = (b.x as f64, b.y as f64);
+    let (cx, cy) = (c.x as f64, c.y as f64);
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let a2 = ax * ax + ay * ay;
+    let b2 = bx * bx + by * by;
+    let c2 = cx * cx + cy * cy;
+    let ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+    let uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+    Some(Point::from_f64(ux, uy))
+}
+
+/// Line style of a stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum Dash {
+    /// Continuous.
+    #[default]
+    Solid,
+    /// Dashed.
+    Dash,
+    /// Dotted.
+    Dot,
+    /// Dash dot.
+    DashDot,
+    /// Dash dot dot.
+    DashDotDot,
+}
+
+/// How an outline is stroked.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Stroke {
+    /// Line width; zero means the viewer's thinnest line.
+    pub width: Coord,
+    /// Explicit color, or `None` for the layer or theme default.
+    pub color: Option<Color>,
+    /// Dash style.
+    pub dash: Dash,
+}
+
+/// How a closed shape is filled.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(tag = "kind", content = "color", rename_all = "snake_case")
+)]
+pub enum Fill {
+    /// Not filled.
+    #[default]
+    None,
+    /// Filled with the stroke or layer color.
+    Outline,
+    /// Filled with the theme's symbol background color.
+    Background,
+    /// Filled with an explicit color.
+    Color(Color),
+}
+
+/// Horizontal text alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum HAlign {
+    /// Anchor at the left edge.
+    Left,
+    /// Anchor at the center.
+    #[default]
+    Center,
+    /// Anchor at the right edge.
+    Right,
+}
+
+/// Vertical text alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum VAlign {
+    /// Anchor at the top.
+    Top,
+    /// Anchor at the middle.
+    #[default]
+    Middle,
+    /// Anchor at the baseline/bottom.
+    Bottom,
+}
+
+/// Font and placement of a piece of text.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct TextStyle {
+    /// Cap height of the glyphs.
+    pub height: Coord,
+    /// Glyph width for stroke fonts; zero lets the viewer choose.
+    pub width: Coord,
+    /// Stroke thickness for stroke fonts; zero lets the viewer choose.
+    pub thickness: Coord,
+    /// Font family for TrueType text, `None` for the default stroke font.
+    pub font: Option<String>,
+    /// Bold.
+    pub bold: bool,
+    /// Italic.
+    pub italic: bool,
+    /// Horizontal anchor.
+    pub h_align: HAlign,
+    /// Vertical anchor.
+    pub v_align: VAlign,
+    /// Mirrored, as text seen from the bottom side.
+    pub mirrored: bool,
+    /// Explicit color.
+    pub color: Option<Color>,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            height: mm(1.27),
+            width: 0,
+            thickness: 0,
+            font: None,
+            bold: false,
+            italic: false,
+            h_align: HAlign::Left,
+            v_align: VAlign::Bottom,
+            mirrored: false,
+            color: None,
+        }
+    }
+}
+
+/// A run of text placed on a board or sheet.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Text {
+    /// The text, with lines separated by `\n`.
+    pub text: String,
+    /// Anchor point.
+    pub position: Point,
+    /// Rotation about the anchor, degrees counter-clockwise.
+    pub rotation: f64,
+    /// Font and alignment.
+    pub style: TextStyle,
+    /// Whether the text is shown.
+    pub visible: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_quarter_turn() {
+        let p = Point::new(10, 0).rotated(Point::ZERO, 90.0);
+        assert_eq!(p, Point::new(0, 10));
+    }
+
+    #[test]
+    fn arc_through_three_points_is_ccw_half_circle() {
+        let s = Shape::arc_through(Point::new(10, 0), Point::new(0, 10), Point::new(-10, 0));
+        let Shape::Arc {
+            center,
+            radius,
+            start_angle,
+            sweep,
+        } = s
+        else {
+            panic!("not an arc")
+        };
+        assert_eq!(center, Point::ZERO);
+        assert_eq!(radius, 10);
+        assert!(start_angle.abs() < 1e-9);
+        assert!((sweep - 180.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn circle_contour_area() {
+        let c = Contour::circle(Point::ZERO, mm(1.0));
+        let area = c.signed_area();
+        let expected = std::f64::consts::PI * NM_PER_MM * NM_PER_MM;
+        assert!(
+            (area - expected).abs() / expected < 0.01,
+            "{area} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn rect_contour_closes() {
+        let c = Contour::rect(Point::ZERO, Point::new(10, 5));
+        assert_eq!(c.flatten(1.0).len(), 4);
+        assert!((c.signed_area() - 50.0).abs() < 1e-9);
+    }
+}

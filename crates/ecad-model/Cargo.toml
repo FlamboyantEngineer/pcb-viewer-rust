@@ -1,0 +1,21 @@
+[package]
+name = "ecad-model"
+description = "Format-neutral board and schematic model shared by the KiCad and Altium readers and the viewers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["serde"]
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

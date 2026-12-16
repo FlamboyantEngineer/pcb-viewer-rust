@@ -1,0 +1,16 @@
+[package]
+name = "pcb-scene3d"
+description = "Builds a 3D scene (board body, copper, mask, silkscreen, component models) from an ecad-model board and writes it as glTF binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ecad-model = { workspace = true }
+earcut = "0.4"
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
