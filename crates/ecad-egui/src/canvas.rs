@@ -594,6 +594,38 @@ impl DrawingView {
             if let Some(m) = self.meshes.get(li) {
                 shapes.extend(mesh_shape(&m.mesh, alpha, None));
             }
+            // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
+            // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
+            for it in &layer.items {
+                let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                match &it.prim {
+                    Prim::Stroke {
+                        points,
+                        width,
+                        closed,
+                    } if *width * cam.scale < 1.0 && points.len() >= 2 => {
+                        let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
+                        let stroke = egui::Stroke::new(1.0, color);
+                        shapes.push(if *closed {
+                            Shape::closed_line(pts, stroke)
+                        } else {
+                            Shape::line(pts, stroke)
+                        });
+                    }
+                    Prim::Circle {
+                        center,
+                        radius,
+                        width,
+                    } if *width > 0.0 && *width * cam.scale < 1.0 => {
+                        shapes.push(Shape::circle_stroke(
+                            to(*center),
+                            radius * cam.scale,
+                            egui::Stroke::new(1.0, color),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
             // Clear-polarity items erase with the background colour.
             for it in layer.items.iter().filter(|i| i.clear) {
                 let mut m = Mesh2::default();
