@@ -1,9 +1,10 @@
 //! Builds a scene for a small hand-made board and checks the GLB it writes.
 
 use ecad_model::board::{
-    Board, Component, Drill, Model3d, ModelFormat, ModelSource, Pad, PadKind, PadShape, Track,
+    Board, Component, Drill, Graphic, Model3d, ModelFormat, ModelSource, Pad, PadCopper, PadKind,
+    PadShape, Track,
 };
-use ecad_model::geometry::{Contour, Point, Point3, Shape, Size, mm};
+use ecad_model::geometry::{Contour, Point, Point3, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb, math};
@@ -190,4 +191,125 @@ fn writes_valid_glb() {
         let end = v["byteOffset"].as_u64().unwrap() + v["byteLength"].as_u64().unwrap();
         assert!(end <= u64::from(bin_len));
     }
+}
+
+#[test]
+fn rotated_bottom_pad_and_stencil_align_in_both_views() {
+    let mut b = board();
+    let face = PadCopper {
+        shape: PadShape::Custom {
+            polygons: vec![Polygon {
+                outline: Contour::rect(Point::from_mm(-1.0, -0.5), Point::from_mm(1.0, 0.5)),
+                holes: vec![Contour::circle(Point::ZERO, mm(0.1))],
+            }],
+        },
+        size: Size::new(mm(2.0), mm(1.0)),
+        offset: Point::from_mm(2.0, 1.0),
+    };
+    let pad = Pad {
+        component: Some(1),
+        position: Point::from_mm(15.0, 5.0),
+        rotation: 90.0,
+        layer_overrides: vec![(Layer::BOTTOM_COPPER, face.clone())],
+        copper: LayerSpan {
+            from: Layer::BOTTOM_COPPER,
+            to: Layer::BOTTOM_COPPER,
+        },
+        mask: [false, true],
+        paste: [false, true],
+        ..Default::default()
+    };
+    // The footprint angle is already included in the absolute pad angle.
+    // The local offset (2, 1) becomes (-1, 2) and the hole follows the offset.
+    let primitives = ecad_draw::board::pad_prims(&pad, &face, 0);
+    let ecad_draw::Prim::Fill { rings } = &primitives[0] else {
+        panic!("pad fill")
+    };
+    assert_eq!(rings.len(), 2);
+    assert_eq!(rings[0][0], [14.5, 6.0]);
+    assert_eq!(rings[1][0], [14.0, 7.1]);
+    b.pads = vec![pad];
+    b.graphics.push(Graphic {
+        layer: Layer::SolderPaste(Side::Top),
+        shape: Shape::Polygon(Polygon::simple(Contour::rect(
+            Point::from_mm(2.0, 2.0),
+            Point::from_mm(3.0, 4.0),
+        ))),
+        stroke: Stroke::default(),
+        filled: true,
+        component: Some(0),
+        net: None,
+        clear: false,
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let mesh = |name: &str| scene.meshes.iter().find(|m| m.name == name).unwrap();
+    for layer in ["finish_bottom", "paste_bottom"] {
+        let (lo, hi) = mesh(layer).bounds().unwrap();
+        // The same board coordinates, relative to the (10, 5) scene centre.
+        assert_eq!(lo[..2], [3.5, 1.0]);
+        assert_eq!(hi[..2], [4.5, 3.0]);
+        assert!(hi[2] < -0.8);
+    }
+    let (lo, hi) = mesh("paste_top").bounds().unwrap();
+    assert_eq!(lo[..2], [-8.0, -3.0]);
+    assert_eq!(hi[..2], [-7.0, -1.0]);
+    assert!(lo[2] > 0.8);
+}
+
+#[test]
+fn face_specific_pad_margins_and_stencil_only_pads() {
+    let mut b = board();
+    let mut pad = Pad {
+        position: Point::from_mm(5.0, 5.0),
+        shape: PadShape::Octagon,
+        size: Size::new(mm(2.0), mm(1.0)),
+        layer_overrides: vec![(
+            Layer::BOTTOM_COPPER,
+            PadCopper {
+                shape: PadShape::RoundRect {
+                    corner_radius: mm(0.2),
+                },
+                offset: Point::from_mm(0.5, 0.0),
+                size: Size::new(mm(1.0), mm(1.0)),
+            },
+        )],
+        mask: [true; 2],
+        paste: [false, true],
+        paste_margin: Some(mm(-0.1)),
+        ..Default::default()
+    };
+    let top = pad.surface_geometry(Side::Top);
+    assert_eq!(top.polygons()[0].outline.start, Point::from_mm(-0.75, -0.5));
+    let bottom = pad.surface_geometry(Side::Bottom);
+    let grown = pad.placed_polygons(&bottom, mm(0.1));
+    assert_eq!(grown[0].outline.start, Point::from_mm(5.2, 4.4));
+    assert_eq!(
+        pad.placed_polygons(&bottom, mm(-0.5)),
+        Vec::<Polygon>::new()
+    );
+    b.pads = vec![pad.clone()];
+    pad.copper = LayerSpan {
+        from: Layer::BOTTOM_COPPER,
+        to: Layer::BOTTOM_COPPER,
+    };
+    pad.position = Point::from_mm(8.0, 4.0);
+    pad.paste = [true, false];
+    pad.paste_margin = None;
+    b.pads.push(pad);
+    let scene = build_scene(&b, &SceneOptions::default());
+    let bounds = |name: &str| {
+        scene
+            .meshes
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap()
+            .bounds()
+            .unwrap()
+    };
+    let (lo, hi) = bounds("paste_bottom");
+    assert_eq!(lo[..2], [-4.9, -0.4]);
+    assert_eq!(hi[..2], [-4.1, 0.4]);
+    let (lo, hi) = bounds("paste_top");
+    assert_eq!(lo[..2], [-3.0, -1.5]);
+    assert_eq!(hi[..2], [-1.0, -0.5]);
 }

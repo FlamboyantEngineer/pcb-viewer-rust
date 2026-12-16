@@ -15,6 +15,8 @@ use egui::{
 
 use crate::camera::Camera2d;
 
+mod selection;
+
 /// How the pointer pans, zooms and selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum NavigationScheme {
@@ -254,10 +256,10 @@ pub struct DrawingView {
     pub navigation: NavigationScheme,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
-    highlight_cache: Option<(u64, Vec<(String, Tess)>)>,
+    highlight_cache: Option<(u64, Vec<Shape>)>,
+    hover_cache: Option<(u64, Owner, Option<Shape>)>,
     drag_box: Option<Pos2>,
     last_rect: Rect,
-    owner_bounds: Option<HashMap<Owner, Bounds>>,
     fonts_ready: bool,
     /// Bounds of every item, computed once per drawing for picking.
     item_bounds: ItemBounds,
@@ -302,6 +304,7 @@ impl DrawingView {
             .collect();
         let mut v = Self {
             drawing: Arc::new(Drawing {
+                targets: ecad_draw::SelectionTargets::default(),
                 layers: Vec::new(),
                 frame: Bounds::EMPTY,
                 background: Rgba::hex(0),
@@ -318,9 +321,9 @@ impl DrawingView {
             fitted: false,
             screen: None,
             highlight_cache: None,
+            hover_cache: None,
             drag_box: None,
             last_rect: Rect::NOTHING,
-            owner_bounds: None,
             fonts_ready: false,
             item_bounds: ItemBounds::default(),
             pick_owners: None,
@@ -350,7 +353,7 @@ impl DrawingView {
         self.drawing = drawing;
         self.screen = None;
         self.highlight_cache = None;
-        self.owner_bounds = None;
+        self.hover_cache = None;
         self.item_bounds = self.drawing.item_bounds();
         self.pick_owners = None;
         self.last_hover = None;
@@ -388,16 +391,8 @@ impl DrawingView {
 
     /// Bounds of each owner over the visible layers.
     pub fn owner_bounds(&mut self) -> &HashMap<Owner, Bounds> {
-        if self.owner_bounds.is_none() {
-            let vis = &self.visible;
-            self.owner_bounds = Some(
-                self.drawing
-                    .owner_bounds_in(&self.item_bounds, &|l: &DrawLayer| {
-                        vis.get(&l.key).copied().unwrap_or(true)
-                    }),
-            );
-        }
-        self.owner_bounds.get_or_insert_with(HashMap::new)
+        self.prepare_picking();
+        self.pick_owners()
     }
 
     /// Zoom as a factor of the fitted zoom.
@@ -575,7 +570,7 @@ impl DrawingView {
                     let mut b = Bounds::EMPTY;
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
-                    ev.boxed = Some(Drawing::inside_of(self.pick_owners(), &b));
+                    ev.boxed = Some(self.drawing.intersecting_in(self.pick_owners(), &b));
                     ev.additive = modifiers.command || modifiers.shift;
                 }
                 self.drag_box = None;
@@ -594,18 +589,7 @@ impl DrawingView {
         if let Some((_, shapes)) = &self.screen {
             painter.extend(shapes.iter().cloned());
         }
-        if let Some(h) = ev.hovered {
-            let ob = self.owner_bounds().get(&h).copied();
-            if let Some(b) = ob {
-                let r = self.screen_rect(rect, &b).expand(2.0);
-                painter.rect_stroke(
-                    r,
-                    2.0,
-                    Stroke::new(1.0, Color32::from_white_alpha(110)),
-                    StrokeKind::Outside,
-                );
-            }
-        }
+        self.paint_feedback(&painter, rect, key, highlight, ev.hovered);
         for o in overlays {
             self.paint_overlay(&painter, rect, o);
         }
@@ -613,8 +597,8 @@ impl DrawingView {
             painter.rect(
                 r,
                 0.0,
-                Color32::from_rgba_unmultiplied(80, 140, 255, 30),
-                Stroke::new(1.0, Color32::from_rgb(80, 140, 255)),
+                Color32::from_rgba_unmultiplied(86, 166, 223, 48),
+                Stroke::new(1.0, Color32::from_rgb(86, 166, 223)),
                 StrokeKind::Inside,
             );
         }
@@ -676,9 +660,8 @@ impl DrawingView {
         self.camera.mirrored.hash(&mut s);
         self.visible.hash(&mut s);
         self.active_layer.hash(&mut s);
-        h.selected.hash(&mut s);
-        h.net.hash(&mut s);
-        h.dim_others.hash(&mut s);
+        // Changing selection alone does not change the document artwork.
+        (h.dim_others && (!h.selected.is_empty() || h.net.is_some())).hash(&mut s);
         // Laid-out text belongs to the fonts of the current style and scale.
         ui.visuals().dark_mode.hash(&mut s);
         ui.ctx().pixels_per_point().to_bits().hash(&mut s);
@@ -693,71 +676,28 @@ impl DrawingView {
         )
     }
 
-    /// Tessellates the highlighted items when the selection or net changed.
-    fn update_highlight(&mut self, h: &Highlight) {
-        use std::hash::{Hash, Hasher};
-        let mut s = std::collections::hash_map::DefaultHasher::new();
-        h.selected.hash(&mut s);
-        h.net.hash(&mut s);
-        let k = s.finish();
-        if self
-            .highlight_cache
-            .as_ref()
-            .is_some_and(|(kk, _)| *kk == k)
-        {
-            return;
+    fn mesh_shape(&self, rect: Rect, t: &Tess, alpha: f32) -> Option<Shape> {
+        if t.mesh.indices.is_empty() {
+            return None;
         }
-        let sel = Rgba([255, 255, 255, 235]);
-        let out: Vec<(String, Tess)> = self
-            .drawing
-            .layers
+        let mut mesh = Mesh::default();
+        mesh.indices.clone_from(&t.mesh.indices);
+        let full = alpha.to_bits() == 1.0_f32.to_bits();
+        mesh.vertices = t
+            .mesh
+            .positions
             .iter()
-            .map(|l| {
-                let items = l.items.iter().enumerate().filter_map(|(i, it)| {
-                    let on = it.owner.is_some_and(|o| h.selected.contains(&o))
-                        || (h.net.is_some() && it.net == h.net);
-                    on.then_some((i, sel))
-                });
-                (l.key.clone(), tessellate(l, items).into())
+            .zip(&t.colors)
+            .map(|(p, c)| Vertex {
+                pos: self.camera.to_screen(rect, *p),
+                uv: egui::epaint::WHITE_UV,
+                color: if full { *c } else { c.gamma_multiply(alpha) },
             })
             .collect();
-        self.highlight_cache = Some((k, out));
+        Some(Shape::mesh(mesh))
     }
 
-    fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
-        let cam = self.camera;
-        let mut shapes = Vec::new();
-        let to = |p: Pt| cam.to_screen(rect, p);
-        let mesh_shape = |t: &Tess, alpha: f32| -> Option<Shape> {
-            if t.mesh.indices.is_empty() {
-                return None;
-            }
-            let mut mesh = Mesh::default();
-            mesh.indices.clone_from(&t.mesh.indices);
-            // Multiplying by one leaves a colour as it is.
-            let full = alpha.to_bits() == 1.0_f32.to_bits();
-            mesh.vertices = t
-                .mesh
-                .positions
-                .iter()
-                .zip(&t.colors)
-                .map(|(p, c)| Vertex {
-                    pos: to(*p),
-                    uv: egui::epaint::WHITE_UV,
-                    color: if full { *c } else { c.gamma_multiply(alpha) },
-                })
-                .collect();
-            Some(Shape::mesh(mesh))
-        };
-        if let Some(m) = &self.substrate {
-            shapes.extend(mesh_shape(m, 1.0));
-        }
-        let any_highlight = !h.selected.is_empty() || h.net.is_some();
-        let base_alpha = if h.dim_others && any_highlight {
-            0.35
-        } else {
-            1.0
-        };
+    fn layer_order(&self) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.drawing.layers.len()).collect();
         if let Some(a) = &self.active_layer
             && let Some(pos) = order.iter().position(|&i| &self.drawing.layers[i].key == a)
@@ -770,13 +710,23 @@ impl DrawingView {
                 .unwrap_or(order.len());
             order.insert(holes, i);
         }
-        if any_highlight {
-            self.update_highlight(h);
+        order
+    }
+
+    fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        let cam = self.camera;
+        let mut shapes = Vec::new();
+        let to = |p: Pt| cam.to_screen(rect, p);
+        if let Some(m) = &self.substrate {
+            shapes.extend(self.mesh_shape(rect, m, 1.0));
         }
-        let highlight: &[(String, Tess)] = match &self.highlight_cache {
-            Some((_, m)) if any_highlight => m,
-            _ => &[],
+        let any_highlight = !h.selected.is_empty() || h.net.is_some();
+        let base_alpha = if h.dim_others && any_highlight {
+            0.35
+        } else {
+            1.0
         };
+        let order = self.layer_order();
         let view = cam.visible(rect);
         let min_text_px = 3.5;
         for &li in &order {
@@ -794,9 +744,9 @@ impl DrawingView {
                 base_alpha
             };
             if let Some(m) = self.meshes.get(li) {
-                shapes.extend(mesh_shape(&m.mesh, alpha));
+                shapes.extend(self.mesh_shape(rect, &m.mesh, alpha));
                 if m.min_pen * cam.scale >= 1.5 {
-                    shapes.extend(mesh_shape(&m.text_mesh, alpha));
+                    shapes.extend(self.mesh_shape(rect, &m.text_mesh, alpha));
                 } else {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
                     // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
@@ -855,11 +805,8 @@ impl DrawingView {
             // Clear-polarity items erase with the background colour.
             if let Some(m) = self.meshes.get(li) {
                 for c in &m.clears {
-                    shapes.extend(mesh_shape(c, 1.0));
+                    shapes.extend(self.mesh_shape(rect, c, 1.0));
                 }
-            }
-            if let Some((_, hm)) = highlight.iter().find(|(k, _)| k == &layer.key) {
-                shapes.extend(mesh_shape(hm, 0.85));
             }
             let texts = self
                 .meshes
@@ -869,7 +816,7 @@ impl DrawingView {
                 let it = &layer.items[i];
                 let bounds = self.item_bounds.0[li][i];
                 if let Some(s) =
-                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, alpha, h)
+                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, alpha)
                 {
                     shapes.push(s);
                 }
@@ -889,7 +836,6 @@ impl DrawingView {
         view: Bounds,
         min_px: f32,
         alpha: f32,
-        h: &Highlight,
     ) -> Option<Shape> {
         let Prim::Text {
             text,
@@ -913,12 +859,7 @@ impl DrawingView {
         if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
             return None;
         }
-        let selected = it.owner.is_some_and(|o| h.selected.contains(&o));
-        let color = if selected {
-            Color32::WHITE
-        } else {
-            c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha)
-        };
+        let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
         // Quantise the font size so zooming reuses laid-out text.
         let size = (px * 4.0).round() / 4.0;
         let (plain, bars) = ecad_draw::font::overbars(text);
