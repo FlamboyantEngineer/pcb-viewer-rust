@@ -239,3 +239,46 @@ fn dashes_follow_kicads_proportions() {
     assert_eq!(marks.len(), 7);
     assert!((marks[1][0][0] - 1.5).abs() < 1e-4);
 }
+
+#[test]
+fn kicad_sheet_pins_and_hierarchical_labels_are_a_small_flag_and_plain_text() {
+    use ecad_draw::sheet::kicad_label;
+    use ecad_model::geometry::{HAlign, Text, TextStyle, VAlign};
+    use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
+    let label = |kind, shape, rotation| NetLabel {
+        kind,
+        shape,
+        text: Text {
+            text: "SIG".into(),
+            position: p(10.0, 10.0),
+            rotation,
+            style: TextStyle {
+                height: mm(1.0),
+                ..TextStyle::default()
+            },
+            visible: true,
+        },
+        graphics: Vec::new(),
+        length: None,
+    };
+    // An input hierarchical label reading left: a flag one text height long, text after it.
+    let (flag, text) = kicad_label(
+        &label(LabelKind::Hierarchical, LabelShape::Input, 180.0),
+        0.15,
+    )
+    .unwrap();
+    assert_eq!(flag.len(), 5);
+    assert!(flag.iter().all(|q| q.x <= mm(10.0) && q.x >= mm(9.0)));
+    assert_eq!(flag[0], p(10.0, 10.0), "an input flag points at its wire");
+    assert_eq!(text.position, p(10.0 - 1.15, 10.0));
+    assert_eq!((text.rotation, text.style.h_align), (0.0, HAlign::Right));
+    assert_eq!(text.style.v_align, VAlign::Middle);
+    // A sheet pin uses the opposite flag: an input pin points into the sheet.
+    let (pin, _) = kicad_label(&label(LabelKind::SheetPin, LabelShape::Input, 0.0), 0.15).unwrap();
+    assert_eq!(pin[0], p(11.0, 10.0));
+    // A local label sits just above its wire, upright.
+    let (none, text) = kicad_label(&label(LabelKind::Local, LabelShape::None, 90.0), 0.2).unwrap();
+    assert_eq!(none, Vec::new());
+    assert_eq!((text.rotation, text.style.v_align), (90.0, VAlign::Bottom));
+    assert!(text.position.x < mm(10.0) - mm(0.2));
+}

@@ -167,6 +167,10 @@ pub struct Sheet {
     /// (Altium); `None` leaves the frame to the viewer's style for the source tool.
     #[cfg_attr(feature = "serde", serde(default))]
     pub frame: Option<PageFrame>,
+    /// Gap between a net label's text and its wire or shape, as a fraction of the text height,
+    /// when the source sets one (KiCad's project "text offset ratio").
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub label_offset_ratio: Option<f64>,
 }
 
 /// The border, reference zones and title block a sheet asks for.
