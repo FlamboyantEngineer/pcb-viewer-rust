@@ -30,6 +30,27 @@ impl Mesh {
         }
     }
 
+    /// Visibility group for a board mesh from [`crate::Scene::meshes`].
+    ///
+    /// Inner copper uses one-based `inner_copper_N` IDs in stack order. Via rings
+    /// and plated walls belong to `vias`, separately from the foils they connect.
+    /// Components are grouped by their component nodes, outside this list.
+    pub fn layer_id(&self) -> &str {
+        match self.name.as_str() {
+            "hole_plating" | "via_barrels" | "via_rings" | "via_covered" => "vias",
+            "copper_top" | "copper_clear_top" | "finish_top" => "top_copper",
+            "copper_bottom" | "copper_clear_bottom" | "finish_bottom" => "bottom_copper",
+            "paste_top" => "top_paste",
+            "paste_bottom" => "bottom_paste",
+            "silkscreen_top" => "top_silkscreen",
+            "silkscreen_bottom" => "bottom_silkscreen",
+            name if name.starts_with("inner_copper_") => {
+                name.strip_suffix("_clear").unwrap_or(name)
+            }
+            _ => "board",
+        }
+    }
+
     /// Whether the mesh has no triangles.
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
