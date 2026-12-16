@@ -5,10 +5,16 @@
 //! (SIL Open Font License 1.1, see `fonts/OFL.txt`), which have the same glyph widths as
 //! Times New Roman and Arial, so text runs as long as it does in the source tool. Without
 //! them the views fall back to egui's proportional font.
+//!
+//! The fonts (0.8 MB) are bundled only with the `liberation-fonts` feature; without it
+//! [`install`] does nothing and the views use egui's proportional font.
 
 use ecad_draw::TextFont;
+#[cfg(feature = "liberation-fonts")]
+use egui::FontData;
+#[cfg(feature = "liberation-fonts")]
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
-use egui::{Context, FontData, FontFamily};
+use egui::{Context, FontFamily};
 
 const SANS: &str = "ecad-sans";
 const SERIF: &str = "ecad-serif";
@@ -16,9 +22,16 @@ const SERIF: &str = "ecad-serif";
 /// Adds the outline fonts to `ctx` unless it has them. Fonts added after text was laid
 /// out in a pass take effect from the next pass.
 pub fn install(ctx: &Context) {
-    if is_installed(ctx) {
-        return;
+    #[cfg(feature = "liberation-fonts")]
+    if !is_installed(ctx) {
+        add_bundled(ctx);
     }
+    #[cfg(not(feature = "liberation-fonts"))]
+    let _ = ctx;
+}
+
+#[cfg(feature = "liberation-fonts")]
+fn add_bundled(ctx: &Context) {
     for (name, data) in [
         (
             SANS,
@@ -76,8 +89,11 @@ mod tests {
         assert!(!is_installed(&ctx));
         install(&ctx);
         after_pass(&ctx);
-        assert!(is_installed(&ctx));
-        assert_eq!(family(true, TextFont::Serif), FontFamily::Name(SERIF.into()));
+        assert_eq!(is_installed(&ctx), cfg!(feature = "liberation-fonts"));
+        assert_eq!(
+            family(true, TextFont::Serif),
+            FontFamily::Name(SERIF.into())
+        );
         assert_eq!(family(true, TextFont::Sans), FontFamily::Name(SANS.into()));
         assert_eq!(family(false, TextFont::Serif), FontFamily::Proportional);
     }
