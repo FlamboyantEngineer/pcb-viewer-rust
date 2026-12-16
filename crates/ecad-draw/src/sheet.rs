@@ -206,6 +206,8 @@ struct B<'a> {
     items: Vec<Item>,
     /// Frame colour the sheet sets, over the theme's.
     theme_frame: Option<Rgba>,
+    /// Label text gap as a fraction of the text height.
+    label_offset_ratio: f64,
 }
 
 fn col(c: Option<Color>, d: Rgba) -> Rgba {
@@ -471,6 +473,23 @@ impl B<'_> {
                 LabelKind::Directive => th.note,
             },
         );
+        if self.theme.style == SheetStyle::KiCad
+            && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
+        {
+            if shape.len() > 1 {
+                self.push(
+                    Prim::Stroke {
+                        points: shape.iter().map(|p| pt(*p)).collect(),
+                        width: th.line,
+                        closed: true,
+                    },
+                    color,
+                    Some(owner),
+                );
+            }
+            self.text(&text, color, Some(owner));
+            return;
+        }
         match label_outline(l) {
             None => self.text(&l.text, color, Some(owner)),
             Some((outline, text)) => {
@@ -487,6 +506,76 @@ impl B<'_> {
             }
         }
     }
+}
+
+/// KiCad's default gap between label text and its wire, as a fraction of the text height.
+const KICAD_TEXT_OFFSET_RATIO: f64 = 0.15;
+/// KiCad's default schematic pen, which it also draws label text with.
+const KICAD_PEN_MM: f64 = 0.1524;
+
+/// How KiCad draws local labels, hierarchical labels and sheet pins: the file's angle is the
+/// label's spin (the way the text runs from the anchor) and the text is drawn upright. A local
+/// label sits just above its wire; a hierarchical label or sheet pin has a small flag one text
+/// height long at the anchor (KiCad's label templates in half-heights) and its text after it.
+/// Sheet pins use the opposite flag to the label (an input pin points out of the sheet).
+/// `None` for the other kinds, which keep [`label_outline`].
+pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)> {
+    let hier = matches!(l.kind, LabelKind::Hierarchical | LabelKind::SheetPin);
+    if l.kind != LabelKind::Local && !hier {
+        return None;
+    }
+    let h = l.text.style.height as f64;
+    let spin = normalize_degrees(l.text.rotation);
+    let quarter = ((spin / 90.0).round() as i64).rem_euclid(4);
+    // Unit vectors along the spin and "up" for the upright text, Y-up.
+    let (dx, dy) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][quarter as usize];
+    let (ux, uy) = if quarter % 2 == 0 {
+        (0.0, 1.0)
+    } else {
+        (-1.0, 0.0)
+    };
+    let base = l.text.position;
+    let at = |along: f64, up: f64| {
+        Point::new(
+            base.x + (dx * along + ux * up).round() as Coord,
+            base.y + (dy * along + uy * up).round() as Coord,
+        )
+    };
+    let offset = offset_ratio * h;
+    let mut t = l.text.clone();
+    t.rotation = if quarter % 2 == 0 { 0.0 } else { 90.0 };
+    t.style.h_align = if quarter < 2 {
+        HAlign::Left
+    } else {
+        HAlign::Right
+    };
+    if !hier {
+        t.position = at(0.0, offset + mm(KICAD_PEN_MM) as f64);
+        t.style.v_align = VAlign::Bottom;
+        return Some((Vec::new(), t));
+    }
+    let shape = match (l.kind, l.shape) {
+        (LabelKind::SheetPin, LabelShape::Input) => LabelShape::Output,
+        (LabelKind::SheetPin, LabelShape::Output) => LabelShape::Input,
+        (_, s) => s,
+    };
+    // KiCad's templates in half text heights, along the spin and across it.
+    let template: &[(f64, f64)] = match shape {
+        LabelShape::Input => &[(0.0, 0.0), (1.0, -1.0), (2.0, -1.0), (2.0, 1.0), (1.0, 1.0)],
+        LabelShape::Output => &[(2.0, 0.0), (1.0, -1.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0)],
+        LabelShape::Bidirectional | LabelShape::TriState => {
+            &[(0.0, 0.0), (1.0, -1.0), (2.0, 0.0), (1.0, 1.0)]
+        }
+        _ => &[(0.0, -1.0), (2.0, -1.0), (2.0, 1.0), (0.0, 1.0)],
+    };
+    let half = h / 2.0;
+    let pts = template
+        .iter()
+        .map(|&(a, c)| at(a * half, c * half))
+        .collect();
+    t.position = at(h + offset, 0.0);
+    t.style.v_align = VAlign::Middle;
+    Some((pts, t))
 }
 
 /// The outline of a port-style label (global, hierarchical, sheet pin or port) and its text
@@ -552,6 +641,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         theme,
         items: Vec::new(),
         theme_frame: None,
+        label_offset_ratio: sheet.label_offset_ratio.unwrap_or(KICAD_TEXT_OFFSET_RATIO),
     };
     let mut page = Bounds::EMPTY;
     let pb = sheet.page_bbox();
