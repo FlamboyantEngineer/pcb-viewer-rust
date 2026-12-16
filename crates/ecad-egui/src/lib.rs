@@ -1,0 +1,20 @@
+//! Interactive [egui] viewers for [`ecad_model`] designs.
+//!
+//! - [`canvas::DrawingView`] shows an [`ecad_draw::Drawing`] (a board seen from either side, or
+//!   a schematic sheet) with pan, zoom, layer visibility, picking, box selection, net
+//!   highlighting and review-marker overlays.
+//! - [`legend::layer_legend`] lists a view's layers with visibility toggles.
+//! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
+//!   natively and WebGL 2 on the web.
+//!
+//! The viewer chrome uses the `rusty-components` design system.
+
+pub mod camera;
+pub mod canvas;
+pub mod legend;
+pub mod scene3d;
+
+pub use camera::Camera2d;
+pub use canvas::{DrawingView, Highlight, NavigationScheme, Overlay, OverlayKind, ViewEvents};
+pub use legend::layer_legend;
+pub use scene3d::{MemoryModels, OrbitCamera, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};

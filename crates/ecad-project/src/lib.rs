@@ -14,7 +14,9 @@ use ecad_model::{Design, Severity};
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
-pub use connectivity::{PinRef, SchNet, natural_cmp, schematic_nets};
+pub use connectivity::{
+    LabelRef, PinRef, SchNet, child_instance, label_targets, natural_cmp, schematic_nets,
+};
 
 /// Whether a component was found in the schematic, the board, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +97,22 @@ pub struct BomRow {
     pub designators: Vec<String>,
     /// Number of parts.
     pub quantity: usize,
+}
+
+/// A net seen across schematic and board, with the pins on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct NetRow {
+    /// Name: the schematic name when there is one, else the board name.
+    pub name: String,
+    /// Schematic net name.
+    pub schematic_name: Option<String>,
+    /// Board net names its pads carry (more than one means the board disagrees).
+    pub board_names: Vec<String>,
+    /// Designators on the net, in natural order.
+    pub designators: Vec<String>,
+    /// Pins on the net as `(designator, number)`.
+    pub pins: Vec<(String, String)>,
 }
 
 /// A consistency finding.
@@ -296,6 +314,10 @@ impl Project {
             .sort_by(|a, b| natural_cmp(&a.designator, &b.designator));
         out.pins = pins(design, &out.components, &out.nets);
         out.bom = bom(&out.components);
+        if has_schematic && design.board.is_some() {
+            let mismatches = out.net_mismatches();
+            out.checks.extend(mismatches);
+        }
         out.checks.extend(design.diagnostics.iter().map(|d| Check {
             severity: d.severity,
             code: d.code.clone(),
@@ -308,6 +330,71 @@ impl Project {
     /// The component with `designator`.
     pub fn component(&self, designator: &str) -> Option<&ComponentRow> {
         self.components.iter().find(|c| c.designator == designator)
+    }
+
+    /// Nets across schematic and board, grouped by schematic name (board name for pins only on
+    /// the board), with board nets that no pin carries in the schematic listed by board name.
+    pub fn net_rows(&self) -> Vec<NetRow> {
+        let mut rows: BTreeMap<String, NetRow> = BTreeMap::new();
+        for p in &self.pins {
+            let Some(name) = p.schematic_net.clone().or_else(|| p.board_net.clone()) else {
+                continue;
+            };
+            let row = rows.entry(name.clone()).or_insert_with(|| NetRow {
+                name,
+                schematic_name: p.schematic_net.clone(),
+                board_names: Vec::new(),
+                designators: Vec::new(),
+                pins: Vec::new(),
+            });
+            if let Some(b) = &p.board_net
+                && !row.board_names.contains(b)
+            {
+                row.board_names.push(b.clone());
+            }
+            if !row.designators.contains(&p.designator) {
+                row.designators.push(p.designator.clone());
+            }
+            row.pins.push((p.designator.clone(), p.number.clone()));
+        }
+        for n in &self.nets {
+            rows.entry(n.name.clone()).or_insert_with(|| NetRow {
+                name: n.name.clone(),
+                schematic_name: Some(n.name.clone()),
+                board_names: Vec::new(),
+                designators: Vec::new(),
+                pins: Vec::new(),
+            });
+        }
+        let mut out: Vec<NetRow> = rows.into_values().collect();
+        for r in &mut out {
+            r.designators.sort_by(|a, b| natural_cmp(a, b));
+            r.pins
+                .sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| natural_cmp(&a.1, &b.1)));
+        }
+        out.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+        out
+    }
+
+    /// Checks that schematic and board agree on connectivity: a pin whose board net differs
+    /// from the net its schematic neighbours share on the board.
+    pub fn net_mismatches(&self) -> Vec<Check> {
+        let mut out = Vec::new();
+        for r in self.net_rows() {
+            if r.schematic_name.is_some() && r.board_names.len() > 1 {
+                out.push(Check {
+                    severity: Severity::Warning,
+                    code: "NET_MISMATCH".into(),
+                    message: format!(
+                        "Schematic net {} is split on the board between {}.",
+                        r.name,
+                        r.board_names.join(", ")
+                    ),
+                    designator: r.designators.first().cloned(),
+                });
+            }
+        }
+        out
     }
 
     /// Nets that touch `designator`.

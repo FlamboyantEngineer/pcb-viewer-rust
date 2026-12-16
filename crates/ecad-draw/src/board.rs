@@ -1,0 +1,452 @@
+//! Boards as layered display lists.
+
+use ecad_model::Board;
+use ecad_model::board::{Pad, PadCopper};
+use ecad_model::geometry::{Contour, HAlign, Point, Polygon, VAlign, normalize_degrees};
+use ecad_model::layer::{Layer, Side};
+
+use crate::{
+    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba, contour_pts, len,
+    polygon_rings, pt, shape_prims,
+};
+
+/// Display colour of a layer, after KiCad's default palette.
+pub fn layer_color(layer: Layer) -> Rgba {
+    Rgba::hex(match layer {
+        Layer::Copper(0) => 0xc8_3434,
+        Layer::Copper(u8::MAX) => 0x4d_7fc4,
+        Layer::Copper(n) => [
+            0x7f_c87f, 0xce_7d2c, 0x4f_cbcb, 0xdb_628b, 0xa7_a5c6, 0x28_cccc,
+        ][(n as usize - 1) % 6],
+        Layer::Silkscreen(Side::Top) => 0xf2_eda1,
+        Layer::Silkscreen(Side::Bottom) => 0xe8_b2a7,
+        Layer::SolderMask(Side::Top) => 0xd8_64ff,
+        Layer::SolderMask(Side::Bottom) => 0x02_ffee,
+        Layer::SolderPaste(_) => 0xb4_a0a0,
+        Layer::Adhesive(_) => 0x84_8484,
+        Layer::Courtyard(Side::Top) => 0xff_26e2,
+        Layer::Courtyard(Side::Bottom) => 0x26_e9ff,
+        Layer::Fabrication(Side::Top) => 0xaf_afaf,
+        Layer::Fabrication(Side::Bottom) => 0x58_5d84,
+        Layer::BoardOutline => 0xd0_d2cd,
+        Layer::Mechanical(_) => 0xc2_c200,
+        Layer::User(_) => 0xc2_c2c2,
+        Layer::KeepOut => 0xff_4040,
+        Layer::Drill => 0xe3_b72e,
+    })
+}
+
+/// A readable default name for a layer.
+pub fn layer_name(layer: Layer) -> String {
+    let side = |s: Side| if s == Side::Top { "Top" } else { "Bottom" };
+    match layer {
+        Layer::Copper(0) => "Top copper".into(),
+        Layer::Copper(u8::MAX) => "Bottom copper".into(),
+        Layer::Copper(n) => format!("Inner {n} copper"),
+        Layer::Silkscreen(s) => format!("{} silkscreen", side(s)),
+        Layer::SolderMask(s) => format!("{} solder mask", side(s)),
+        Layer::SolderPaste(s) => format!("{} paste", side(s)),
+        Layer::Adhesive(s) => format!("{} adhesive", side(s)),
+        Layer::Courtyard(s) => format!("{} courtyard", side(s)),
+        Layer::Fabrication(s) => format!("{} fabrication", side(s)),
+        Layer::BoardOutline => "Board outline".into(),
+        Layer::Mechanical(n) => format!("Mechanical {n}"),
+        Layer::User(n) => format!("User {n}"),
+        Layer::KeepOut => "Keep-out".into(),
+        Layer::Drill => "Drill drawing".into(),
+    }
+}
+
+fn kind_of(layer: Layer) -> LayerKind {
+    match layer {
+        Layer::Copper(_) => LayerKind::Copper,
+        Layer::Silkscreen(_) => LayerKind::Silkscreen,
+        Layer::SolderMask(_) => LayerKind::SolderMask,
+        Layer::SolderPaste(_) => LayerKind::SolderPaste,
+        Layer::Fabrication(_) => LayerKind::Fabrication,
+        Layer::Courtyard(_) => LayerKind::Courtyard,
+        Layer::BoardOutline => LayerKind::Outline,
+        _ => LayerKind::Other,
+    }
+}
+
+/// Options for [`board_drawing`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoardOptions {
+    /// The side the board is seen from; the bottom view is mirrored.
+    pub side: Side,
+    /// Colour behind the board.
+    pub background: Rgba,
+    /// Substrate colour inside the outline.
+    pub substrate: Rgba,
+    /// Margin around the board when framing, millimetres.
+    pub margin: f32,
+}
+
+impl Default for BoardOptions {
+    fn default() -> Self {
+        Self {
+            side: Side::Top,
+            background: Rgba::hex(0x00_1023),
+            substrate: Rgba::hex(0x0b_2a1a),
+            margin: 2.0,
+        }
+    }
+}
+
+/// Every layer of `board`, stacked as seen from `options.side`, back to front, with drill
+/// holes last. Layers with nothing on them are left out, except copper.
+pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
+    let front = options.side;
+    let back = front.flipped();
+    let mut copper = board.copper_layers();
+    if front == Side::Top {
+        copper.reverse();
+    }
+    let mut order: Vec<Layer> = vec![
+        Layer::Silkscreen(back),
+        Layer::Fabrication(back),
+        Layer::Courtyard(back),
+        Layer::SolderPaste(back),
+        Layer::SolderMask(back),
+    ];
+    order.extend(copper);
+    order.extend([
+        Layer::SolderMask(front),
+        Layer::SolderPaste(front),
+        Layer::Courtyard(front),
+        Layer::Fabrication(front),
+        Layer::Silkscreen(front),
+    ]);
+    // Any other layer the board uses.
+    let mut extra: Vec<Layer> = board
+        .graphics
+        .iter()
+        .map(|g| g.layer)
+        .chain(board.texts.iter().map(|t| t.layer))
+        .filter(|l| {
+            matches!(
+                l,
+                Layer::Mechanical(_)
+                    | Layer::User(_)
+                    | Layer::KeepOut
+                    | Layer::Drill
+                    | Layer::Adhesive(_)
+            )
+        })
+        .collect();
+    extra.sort_by_key(|l| l.key());
+    extra.dedup();
+    order.extend(extra);
+    order.push(Layer::BoardOutline);
+
+    let mut layers = Vec::new();
+    for layer in order {
+        let source_name = board
+            .layers
+            .iter()
+            .find(|i| i.layer == layer)
+            .map(|i| i.name.clone());
+        let name = match source_name {
+            Some(n) if !n.is_empty() => n,
+            _ => layer_name(layer),
+        };
+        let visible = layer.is_copper()
+            || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
+            || (layer == Layer::Fabrication(front)
+                && board
+                    .graphics
+                    .iter()
+                    .all(|g| !matches!(g.layer, Layer::Silkscreen(_))));
+        let mut dl = DrawLayer::new(
+            layer.key(),
+            name,
+            kind_of(layer),
+            layer_color(layer),
+            visible,
+        );
+        fill_layer(&mut dl, board, layer, front);
+        if layer.is_copper() && layer.side() != Some(front) {
+            dl.color = dl.color.with_alpha(170);
+        }
+        if !dl.items.is_empty() || layer.is_copper() {
+            layers.push(dl);
+        }
+    }
+
+    let mut holes = DrawLayer::new(
+        "holes",
+        "Drill holes",
+        LayerKind::Drill,
+        Rgba::hex(0x1a_1a1a),
+        true,
+    );
+    for (i, p) in board.pads.iter().enumerate() {
+        if let Some(d) = &p.drill {
+            holes.items.push(
+                Item::new(Prim::Fill {
+                    rings: vec![contour_pts(&d.contour(p.position, p.rotation))],
+                })
+                .owner(Some(Owner::Pad(i))),
+            );
+        }
+    }
+    for (i, v) in board.vias.iter().enumerate() {
+        holes.items.push(
+            Item::new(Prim::Circle {
+                center: pt(v.position),
+                radius: len(v.drill) / 2.0,
+                width: 0.0,
+            })
+            .owner(Some(Owner::Via(i))),
+        );
+    }
+    for h in &board.holes {
+        holes.items.push(Item::new(Prim::Fill {
+            rings: vec![contour_pts(&h.drill.contour(h.position, h.rotation))],
+        }));
+    }
+    if !holes.items.is_empty() {
+        layers.push(holes);
+    }
+
+    let substrate = (!board.outlines.is_empty()).then(|| {
+        let rings: Vec<Vec<_>> = board
+            .outlines
+            .iter()
+            .chain(&board.cutouts)
+            .map(contour_pts)
+            .collect();
+        (rings, options.substrate)
+    });
+    let mut frame = Bounds::EMPTY;
+    let bb = board.bbox();
+    if bb.is_empty() {
+        for l in &layers {
+            frame.union(&l.bounds());
+        }
+    } else {
+        frame.include(pt(bb.min));
+        frame.include(pt(bb.max));
+    }
+    if frame.is_empty() {
+        frame = Bounds {
+            min: [0.0, 0.0],
+            max: [10.0, 10.0],
+        };
+    }
+    Drawing {
+        layers,
+        frame: frame.expand(options.margin),
+        background: options.background,
+        substrate,
+        mirrored: front == Side::Bottom,
+        images: Vec::new(),
+    }
+}
+
+fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
+    for (i, z) in board
+        .zones
+        .iter()
+        .enumerate()
+        .filter(|(_, z)| z.layer == layer && !z.keepout)
+    {
+        for p in &z.fill {
+            dl.items.push(
+                Item::new(Prim::Fill {
+                    rings: polygon_rings(p),
+                })
+                .owner(Some(Owner::Zone(i)))
+                .net(z.net)
+                .color(Some(dl.color.with_alpha(200))),
+            );
+        }
+    }
+    for (i, t) in board
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.layer == layer)
+    {
+        for prim in shape_prims(&t.shape, len(t.width), false) {
+            dl.items
+                .push(Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
+        }
+    }
+    for g in board.graphics.iter().filter(|g| g.layer == layer) {
+        let width = if g.stroke.width > 0 {
+            len(g.stroke.width)
+        } else if g.filled {
+            0.0
+        } else {
+            0.05
+        };
+        for prim in shape_prims(&g.shape, width, g.filled) {
+            let mut item = Item::new(prim)
+                .owner(g.component.map(Owner::Component))
+                .net(g.net);
+            item.clear = g.clear;
+            dl.items.push(item);
+        }
+    }
+    if layer.is_copper() {
+        for (i, p) in board.pads.iter().enumerate() {
+            if let Some(c) = p.copper_on(layer) {
+                for prim in pad_prims(p, &c, 0) {
+                    dl.items
+                        .push(Item::new(prim).owner(Some(Owner::Pad(i))).net(p.net));
+                }
+            }
+        }
+        for (i, v) in board
+            .vias
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.span.contains(layer))
+        {
+            dl.items.push(
+                Item::new(Prim::Circle {
+                    center: pt(v.position),
+                    radius: len(v.diameter) / 2.0,
+                    width: 0.0,
+                })
+                .owner(Some(Owner::Via(i)))
+                .net(v.net),
+            );
+        }
+    }
+    if let Layer::SolderMask(side) = layer {
+        for (i, p) in board
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.mask_open(side))
+        {
+            let c = p.copper_on(side_copper(side)).unwrap_or(PadCopper {
+                shape: p.shape.clone(),
+                size: p.size,
+                offset: Point::ZERO,
+            });
+            for prim in pad_prims(p, &c, p.mask_margin.unwrap_or(0)) {
+                dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
+            }
+        }
+        for (i, v) in board
+            .vias
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| !v.tented[side as usize])
+        {
+            dl.items.push(
+                Item::new(Prim::Circle {
+                    center: pt(v.position),
+                    radius: len(v.diameter) / 2.0,
+                    width: 0.0,
+                })
+                .owner(Some(Owner::Via(i))),
+            );
+        }
+    }
+    if let Layer::SolderPaste(side) = layer {
+        for (i, p) in board
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.has_paste(side))
+        {
+            let c = p.copper_on(side_copper(side)).unwrap_or(PadCopper {
+                shape: p.shape.clone(),
+                size: p.size,
+                offset: Point::ZERO,
+            });
+            for prim in pad_prims(p, &c, p.paste_margin.unwrap_or(0)) {
+                dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
+            }
+        }
+    }
+    for t in board
+        .texts
+        .iter()
+        .filter(|t| t.layer == layer && t.text.visible)
+    {
+        let mirrored = t.text.style.mirrored || layer.side() == Some(Side::Bottom);
+        let (rotation, anchor) = readable(
+            t.text.rotation,
+            Anchor {
+                h: t.text.style.h_align,
+                v: t.text.style.v_align,
+            },
+        );
+        let _ = front;
+        dl.items.push(
+            Item::new(Prim::Text {
+                text: t.text.text.clone(),
+                position: pt(t.text.position),
+                height: len(t.text.style.height),
+                rotation,
+                anchor,
+                mirrored,
+                bold: t.text.style.bold || t.text.style.thickness * 6 > t.text.style.height,
+            })
+            .owner(t.component.map(Owner::Component))
+            .color(t.text.style.color.map(Rgba::from)),
+        );
+    }
+}
+
+fn side_copper(side: Side) -> Layer {
+    if side == Side::Top {
+        Layer::TOP_COPPER
+    } else {
+        Layer::BOTTOM_COPPER
+    }
+}
+
+/// The pad's copper on one layer as fills in board coordinates, grown by `margin`
+/// nanometres (for mask and paste openings).
+pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
+    let mut c = c.clone();
+    if margin != 0 {
+        c.size.width = (c.size.width + 2 * margin).max(1);
+        c.size.height = (c.size.height + 2 * margin).max(1);
+    }
+    let (s, co) = (p.rotation as f32).to_radians().sin_cos();
+    let o = pt(p.position);
+    let place = |ct: &Contour| -> Vec<crate::Pt> {
+        contour_pts(ct)
+            .into_iter()
+            .map(|q| [o[0] + q[0] * co - q[1] * s, o[1] + q[0] * s + q[1] * co])
+            .collect()
+    };
+    c.polygons()
+        .iter()
+        .map(|poly: &Polygon| Prim::Fill {
+            rings: std::iter::once(&poly.outline)
+                .chain(&poly.holes)
+                .map(place)
+                .collect(),
+        })
+        .collect()
+}
+
+/// Turns text so it reads left to right or bottom to top, flipping the anchor to keep the
+/// text in place.
+pub fn readable(rotation: f64, anchor: Anchor) -> (f32, Anchor) {
+    let r = normalize_degrees(rotation);
+    if r > 90.0 + 1e-3 && r <= 270.0 + 1e-3 {
+        let h = match anchor.h {
+            HAlign::Left => HAlign::Right,
+            HAlign::Right => HAlign::Left,
+            HAlign::Center => HAlign::Center,
+        };
+        let v = match anchor.v {
+            VAlign::Top => VAlign::Bottom,
+            VAlign::Bottom => VAlign::Top,
+            VAlign::Middle => VAlign::Middle,
+        };
+        ((normalize_degrees(r - 180.0)) as f32, Anchor { h, v })
+    } else {
+        (r as f32, anchor)
+    }
+}

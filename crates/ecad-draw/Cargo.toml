@@ -1,0 +1,15 @@
+[package]
+name = "ecad-draw"
+description = "Renderer-neutral display lists of ecad-model boards and schematic sheets: flattened, layered, tessellated and hit-testable"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ecad-model = { workspace = true }
+earcutr = "0.5"
+
+[lints]
+workspace = true

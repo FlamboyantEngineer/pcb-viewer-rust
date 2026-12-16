@@ -31,6 +31,10 @@ pub struct SchNet {
     pub named: bool,
     /// Pins on the net.
     pub pins: Vec<PinRef>,
+    /// Wires on the net, as (instance, index into the sheet's wires).
+    pub wires: Vec<(usize, usize)>,
+    /// Net labels on the net, as (instance, index into the sheet's labels).
+    pub labels: Vec<(usize, usize)>,
 }
 
 /// Computes nets for every sheet instance. Builds the instance list first when it is empty.
@@ -62,6 +66,8 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     let mut hier_labels: HashMap<(usize, String), usize> = HashMap::new();
     let mut sheet_pins: Vec<((usize, String), usize)> = Vec::new();
     let mut pin_nodes: Vec<(PinRef, usize)> = Vec::new();
+    let mut wire_nodes: Vec<((usize, usize), usize)> = Vec::new();
+    let mut label_nodes: Vec<((usize, usize), usize)> = Vec::new();
     // Names attached to nodes, with a priority: lower wins.
     let mut names: Vec<(usize, u8, String)> = Vec::new();
 
@@ -76,11 +82,14 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             .flat_map(|w| w.points.windows(2).map(|s| (s[0], s[1])))
             .collect();
         // Every wire vertex is a node; consecutive vertices join.
-        for w in &sheet.wires {
+        for (wi, w) in sheet.wires.iter().enumerate() {
             for s in w.points.windows(2) {
                 let a = node_at(&mut uf, s[0]);
                 let b = node_at(&mut uf, s[1]);
                 uf.join(a, b);
+            }
+            if let Some(p) = w.points.first() {
+                wire_nodes.push(((ii, wi), node_at(&mut uf, *p)));
             }
         }
         let mut anchor = |uf: &mut UnionFind, p: Point| {
@@ -130,8 +139,9 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                 }
             }
         }
-        for l in &sheet.labels {
+        for (li, l) in sheet.labels.iter().enumerate() {
             let n = anchor(&mut uf, l.text.position);
+            label_nodes.push(((ii, li), n));
             let name = l.text.text.clone();
             if name.is_empty() {
                 continue;
@@ -201,6 +211,14 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     for (pin, n) in &pin_nodes {
         groups.entry(uf.find(*n)).or_default().push(*pin);
     }
+    let mut wires_of: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (w, n) in wire_nodes {
+        wires_of.entry(uf.find(n)).or_default().push(w);
+    }
+    let mut labels_of: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
+    for (l, n) in label_nodes {
+        labels_of.entry(uf.find(n)).or_default().push(l);
+    }
     let mut best: HashMap<usize, (u8, String)> = HashMap::new();
     for (n, prio, name) in names {
         let root = uf.find(n);
@@ -217,13 +235,126 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                 Some((_, n)) => (true, n.clone()),
                 None => (false, auto_name(schematic, instances, &pins)),
             };
-            SchNet { name, named, pins }
+            SchNet {
+                name,
+                named,
+                pins,
+                wires: wires_of.remove(&root).unwrap_or_default(),
+                labels: labels_of.remove(&root).unwrap_or_default(),
+            }
         })
         .collect();
     // Unconnected single pins are not nets, unless a label names them.
     nets.retain(|n| n.named || n.pins.len() > 1);
     nets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     nets
+}
+
+/// A label or sheet pin in one sheet instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+pub enum LabelRef {
+    /// A net label, port or power symbol, by index in the sheet's labels.
+    Label {
+        /// Index into [`ecad_model::schematic::Sheet::labels`].
+        label: usize,
+    },
+    /// A pin of a hierarchical sheet symbol.
+    SheetPin {
+        /// Index into the sheet's sheet symbols.
+        sheet: usize,
+        /// Index into that symbol's pins.
+        pin: usize,
+    },
+}
+
+/// Where a label leads: for a hierarchical label, the matching pin on its sheet symbol in the
+/// parent; for a sheet pin, the hierarchical label in the child; for a global or power label,
+/// the same name in other instances. Each target is `(instance, label)`.
+pub fn label_targets(
+    schematic: &Schematic,
+    instance: usize,
+    label: LabelRef,
+) -> Vec<(usize, LabelRef)> {
+    let Some(inst) = schematic.instances.get(instance) else {
+        return Vec::new();
+    };
+    let sheet = &schematic.sheets[inst.sheet];
+    let mut out = Vec::new();
+    match label {
+        LabelRef::Label { label } => {
+            let Some(l) = sheet.labels.get(label) else {
+                return out;
+            };
+            let name = &l.text.text;
+            match l.kind {
+                LabelKind::Hierarchical => {
+                    if let (Some(parent), Some(sym)) = (inst.parent, inst.symbol) {
+                        let ps = &schematic.sheets[schematic.instances[parent].sheet];
+                        if let Some(ss) = ps.sheet_symbols.get(sym) {
+                            for (pi, p) in ss.pins.iter().enumerate() {
+                                if &p.text.text == name {
+                                    out.push((
+                                        parent,
+                                        LabelRef::SheetPin {
+                                            sheet: sym,
+                                            pin: pi,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                LabelKind::Global | LabelKind::Power | LabelKind::Local => {
+                    for (ii, other) in schematic.instances.iter().enumerate() {
+                        if l.kind == LabelKind::Local && ii != instance {
+                            continue;
+                        }
+                        for (li, ol) in schematic.sheets[other.sheet].labels.iter().enumerate() {
+                            if (ii, li) != (instance, label)
+                                && ol.kind == l.kind
+                                && &ol.text.text == name
+                            {
+                                out.push((ii, LabelRef::Label { label: li }));
+                            }
+                        }
+                    }
+                }
+                LabelKind::SheetPin | LabelKind::Directive => {}
+            }
+        }
+        LabelRef::SheetPin { sheet: si, pin } => {
+            let Some(p) = sheet.sheet_symbols.get(si).and_then(|s| s.pins.get(pin)) else {
+                return out;
+            };
+            if let Some(child) = schematic
+                .instances
+                .iter()
+                .position(|c| c.parent == Some(instance) && c.symbol == Some(si))
+            {
+                for (li, l) in schematic.sheets[schematic.instances[child].sheet]
+                    .labels
+                    .iter()
+                    .enumerate()
+                {
+                    if l.kind == LabelKind::Hierarchical && l.text.text == p.text.text {
+                        out.push((child, LabelRef::Label { label: li }));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The instance a sheet symbol opens: the child of `instance` placed by sheet symbol `sheet`.
+pub fn child_instance(schematic: &Schematic, instance: usize, sheet: usize) -> Option<usize> {
+    schematic
+        .instances
+        .iter()
+        .position(|c| c.parent == Some(instance) && c.symbol == Some(sheet))
 }
 
 /// Joins the members of vector names that share one connected bus in `sheet`, by position:

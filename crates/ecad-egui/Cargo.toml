@@ -1,0 +1,39 @@
+[package]
+name = "ecad-egui"
+description = "Interactive egui viewers for ecad-model designs: 2D boards, schematic sheets and 3D boards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ecad-model = { workspace = true }
+ecad-draw = { workspace = true }
+pcb-scene3d = { workspace = true }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui_glow = { version = "0.38", default-features = false }
+glow = "0.17"
+bytemuck = "1"
+# Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
+# from a sibling checkout (CI clones it next to this repository).
+rusty-components = { path = "../../../rusty-components", version = "0.1.0" }
+
+# glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
+# allows it only in its GL module.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+cast_precision_loss = "allow"
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+too_many_lines = "allow"

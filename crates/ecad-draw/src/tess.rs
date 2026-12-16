@@ -1,0 +1,187 @@
+//! Triangulation of primitives, for GPU renderers.
+
+use crate::{Prim, Pt, Rgba};
+
+/// Coloured triangles in millimetres.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mesh2 {
+    /// Vertex positions.
+    pub positions: Vec<Pt>,
+    /// Vertex colours.
+    pub colors: Vec<Rgba>,
+    /// Triangles, three vertex indices each.
+    pub indices: Vec<u32>,
+}
+
+impl Mesh2 {
+    /// Number of triangles.
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    fn vertex(&mut self, p: Pt, c: Rgba) -> u32 {
+        let i = self.positions.len() as u32;
+        self.positions.push(p);
+        self.colors.push(c);
+        i
+    }
+
+    fn tri(&mut self, a: u32, b: u32, c: u32) {
+        self.indices.extend([a, b, c]);
+    }
+
+    /// Adds a filled disc.
+    pub fn disc(&mut self, center: Pt, radius: f32, color: Rgba) {
+        let n = segments(radius);
+        let c = self.vertex(center, color);
+        let first = self.positions.len() as u32;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            self.vertex(
+                [center[0] + radius * a.cos(), center[1] + radius * a.sin()],
+                color,
+            );
+        }
+        for i in 0..n as u32 {
+            self.tri(c, first + i, first + (i + 1) % n as u32);
+        }
+    }
+
+    /// Adds a ring between `r0` and `r1`.
+    pub fn ring(&mut self, center: Pt, r0: f32, r1: f32, color: Rgba) {
+        let n = segments(r1);
+        let first = self.positions.len() as u32;
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            self.vertex([center[0] + r0 * c, center[1] + r0 * s], color);
+            self.vertex([center[0] + r1 * c, center[1] + r1 * s], color);
+        }
+        for i in 0..n as u32 {
+            let (a, b) = (first + 2 * i, first + 2 * ((i + 1) % n as u32));
+            self.tri(a, a + 1, b + 1);
+            self.tri(a, b + 1, b);
+        }
+    }
+
+    /// Adds a polyline of `width` with round joins and caps.
+    pub fn polyline(&mut self, points: &[Pt], width: f32, closed: bool, color: Rgba) {
+        let hw = width / 2.0;
+        if hw <= 0.0 || points.is_empty() {
+            return;
+        }
+        let n = points.len();
+        let segs = if closed { n } else { n - 1 };
+        for i in 0..segs {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = (dx * dx + dy * dy).sqrt();
+            if l <= 0.0 {
+                continue;
+            }
+            let (nx, ny) = (-dy / l * hw, dx / l * hw);
+            let i0 = self.vertex([a[0] + nx, a[1] + ny], color);
+            let i1 = self.vertex([b[0] + nx, b[1] + ny], color);
+            let i2 = self.vertex([b[0] - nx, b[1] - ny], color);
+            let i3 = self.vertex([a[0] - nx, a[1] - ny], color);
+            self.tri(i0, i1, i2);
+            self.tri(i0, i2, i3);
+        }
+        for p in points {
+            self.disc(*p, hw, color);
+        }
+    }
+
+    /// Adds an even-odd filled polygon: the first ring is the outline, the rest holes.
+    pub fn fill(&mut self, rings: &[Vec<Pt>], color: Rgba) {
+        let rings: Vec<&Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).collect();
+        if rings.is_empty() {
+            return;
+        }
+        // Earcut wants coordinates near the origin for precision; offset by the first point.
+        let o = rings[0][0];
+        let mut data: Vec<f64> = Vec::new();
+        let mut holes = Vec::new();
+        for (i, r) in rings.iter().enumerate() {
+            if i > 0 {
+                holes.push(data.len() / 2);
+            }
+            for p in *r {
+                data.push(f64::from(p[0] - o[0]));
+                data.push(f64::from(p[1] - o[1]));
+            }
+        }
+        let Ok(tris) = earcutr::earcut(&data, &holes, 2) else {
+            return;
+        };
+        let first = self.positions.len() as u32;
+        for r in &rings {
+            for p in *r {
+                self.vertex(*p, color);
+            }
+        }
+        for t in tris.chunks_exact(3) {
+            self.tri(
+                first + t[0] as u32,
+                first + t[1] as u32,
+                first + t[2] as u32,
+            );
+        }
+    }
+
+    /// Adds a primitive. Text and images are left to the renderer.
+    pub fn add(&mut self, prim: &Prim, color: Rgba) {
+        match prim {
+            Prim::Fill { rings } => self.fill(rings, color),
+            Prim::Stroke {
+                points,
+                width,
+                closed,
+            } => self.polyline(points, *width, *closed, color),
+            Prim::Circle {
+                center,
+                radius,
+                width,
+            } => {
+                if *width > 0.0 {
+                    self.ring(
+                        *center,
+                        (radius - width / 2.0).max(0.0),
+                        radius + width / 2.0,
+                        color,
+                    );
+                } else {
+                    self.disc(*center, *radius, color);
+                }
+            }
+            Prim::Text { .. } | Prim::Image { .. } => {}
+        }
+    }
+}
+
+fn segments(radius: f32) -> usize {
+    // About one segment per 0.05 mm of circumference, between 12 and 64.
+    ((radius * std::f32::consts::TAU / 0.05) as usize).clamp(12, 64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_with_hole_is_eight_triangles() {
+        let mut m = Mesh2::default();
+        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let hole = vec![[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]];
+        m.fill(&[outer, hole], Rgba::hex(0xff_0000));
+        assert_eq!(m.triangle_count(), 8);
+    }
+
+    #[test]
+    fn polyline_makes_quads_and_round_joins() {
+        let mut m = Mesh2::default();
+        m.polyline(&[[0.0, 0.0], [1.0, 0.0]], 0.2, false, Rgba::hex(0));
+        assert!(m.triangle_count() >= 2 + 2 * 12);
+    }
+}
