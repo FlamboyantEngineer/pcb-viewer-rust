@@ -17,7 +17,7 @@ glow = "0.17"
 bytemuck = "1"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
 # from a sibling checkout (CI clones it next to this repository).
-rusty-components = { path = "../../../rusty-components", version = "0.1.0" }
+rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0" }
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.

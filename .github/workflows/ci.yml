@@ -26,15 +26,14 @@ jobs:
           git fetch --depth 1 origin "${GITHUB_SHA}" || git fetch origin "${GITHUB_REF}"
           git checkout --detach "${GITHUB_SHA}"
 
-      # ecad-egui uses the rusty-components design system from a sibling checkout. Use the
-      # branch with the same name when it exists, then the branch that adds the widgets until it
-      # merges, else main.
+      # ecad-egui uses the rusty-components widgets from a sibling checkout. Use the branch with
+      # the same name when it exists, else its development branch.
       - name: Check out rusty-components
         run: |
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
           git clone https://github.com/FlamboyantEngineer/rusty-components.git rusty-components
           cd rusty-components
-          git checkout "$branch" 2>/dev/null || git checkout claude/project-thread-3vg5k5 2>/dev/null || true
+          git checkout "$branch" 2>/dev/null || git checkout dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:

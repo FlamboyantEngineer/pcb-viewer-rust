@@ -427,7 +427,7 @@ impl DrawingView {
         // Paint.
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, c32(self.drawing.background));
-        let key = self.view_key(rect, highlight);
+        let key = self.view_key(ui, rect, highlight);
         if self.screen.as_ref().is_none_or(|(k, _)| *k != key) {
             let shapes = self.build_shapes(ui, rect, highlight);
             self.screen = Some((key, shapes));
@@ -462,7 +462,7 @@ impl DrawingView {
         ev
     }
 
-    fn view_key(&self, rect: Rect, h: &Highlight) -> u64 {
+    fn view_key(&self, ui: &Ui, rect: Rect, h: &Highlight) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
         for v in [
@@ -482,6 +482,9 @@ impl DrawingView {
         h.selected.hash(&mut s);
         h.net.hash(&mut s);
         h.dim_others.hash(&mut s);
+        // Laid-out text belongs to the fonts of the current style and scale.
+        ui.visuals().dark_mode.hash(&mut s);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut s);
         s.finish()
     }
 
