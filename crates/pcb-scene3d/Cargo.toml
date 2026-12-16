@@ -16,8 +16,9 @@ truck-meshalgo = { version = "0.4", optional = true }
 truck-stepio = { version = "0.3", optional = true }
 
 [features]
-default = ["step"]
-## STEP model support (pulls in the truck B-rep crates).
+default = []
+## STEP model support (pulls in the truck B-rep crates). Off by default:
+## applications that show STEP models turn it on.
 step = ["dep:truck-meshalgo", "dep:truck-stepio"]
 
 [lints]
@@ -25,3 +26,7 @@ workspace = true
 
 [dev-dependencies]
 truck-modeling = "0.6"
+
+[[example]]
+name = "model2glb"
+required-features = ["step"]

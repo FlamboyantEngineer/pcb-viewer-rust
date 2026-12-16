@@ -16,8 +16,18 @@ egui_glow = { version = "0.38", default-features = false }
 glow = "0.17"
 bytemuck = "1"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
-# from a sibling checkout (CI clones it next to this repository).
-rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0" }
+# from a sibling checkout (CI clones it next to this repository). Only the widgets are used, so
+# none of its optional parts (PDF viewer, emoji images) are asked for here.
+rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0", default-features = false }
+
+# Heavy optional parts are off by default; an application turns on the ones it shows.
+[features]
+default = []
+## Bundles Liberation Sans and Serif (0.8 MB), metric-compatible with Arial and Times New Roman,
+## so ECAD text runs as long as in the source tool. Without it text uses egui's own font.
+liberation-fonts = []
+## Loads STEP component models in the 3D view (pcb-scene3d's truck-based reader).
+step = ["pcb-scene3d/step"]
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.
@@ -37,3 +47,8 @@ cast_possible_wrap = "allow"
 similar_names = "allow"
 many_single_char_names = "allow"
 too_many_lines = "allow"
+
+# The recorded digests were drawn with the bundled fonts.
+[[test]]
+name = "view_output"
+required-features = ["liberation-fonts"]
