@@ -619,13 +619,35 @@ impl Drawing {
         self.layers.iter().find(|l| l.key == key)
     }
 
+    /// Bounds of every item, computed once for repeated pointer queries.
+    pub fn item_bounds(&self) -> ItemBounds {
+        ItemBounds(
+            self.layers
+                .iter()
+                .map(|l| l.items.iter().map(Item::bounds).collect())
+                .collect(),
+        )
+    }
+
     /// Bounding box of each owner's primitives, over the layers for which `visible` is true.
     pub fn owner_bounds(&self, visible: impl Fn(&DrawLayer) -> bool) -> HashMap<Owner, Bounds> {
+        self.owner_bounds_in(&self.item_bounds(), &visible)
+    }
+
+    /// [`Drawing::owner_bounds`] from bounds computed by [`Drawing::item_bounds`].
+    pub fn owner_bounds_in(
+        &self,
+        bounds: &ItemBounds,
+        visible: &dyn Fn(&DrawLayer) -> bool,
+    ) -> HashMap<Owner, Bounds> {
         let mut out: HashMap<Owner, Bounds> = HashMap::new();
-        for l in self.layers.iter().filter(|l| visible(l)) {
-            for i in &l.items {
+        for (l, lb) in self.layers.iter().zip(&bounds.0) {
+            if !visible(l) {
+                continue;
+            }
+            for (i, b) in l.items.iter().zip(lb) {
                 if let Some(o) = i.owner {
-                    out.entry(o).or_insert(Bounds::EMPTY).union(&i.bounds());
+                    out.entry(o).or_insert(Bounds::EMPTY).union(b);
                 }
             }
         }
@@ -636,11 +658,28 @@ impl Drawing {
     /// layers, the most specific (smallest) first. Pads, pins and labels come before the
     /// components and symbols that contain them.
     pub fn hit(&self, p: Pt, tolerance: f32, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
+        let bounds = self.item_bounds();
+        let owners = self.owner_bounds_in(&bounds, &visible);
+        self.hit_in(&bounds, &owners, p, tolerance, &visible)
+    }
+
+    /// [`Drawing::hit`] from bounds computed by [`Drawing::item_bounds`] and
+    /// [`Drawing::owner_bounds_in`] over the same visible layers.
+    pub fn hit_in(
+        &self,
+        bounds: &ItemBounds,
+        owners: &HashMap<Owner, Bounds>,
+        p: Pt,
+        tolerance: f32,
+        visible: &dyn Fn(&DrawLayer) -> bool,
+    ) -> Vec<Owner> {
         let mut found: HashMap<Owner, f32> = HashMap::new();
-        for l in self.layers.iter().rev().filter(|l| visible(l)) {
-            for i in &l.items {
+        for (l, lb) in self.layers.iter().zip(&bounds.0).rev() {
+            if !visible(l) {
+                continue;
+            }
+            for (i, b) in l.items.iter().zip(lb) {
                 let Some(o) = i.owner else { continue };
-                let b = i.bounds();
                 if !b.expand(tolerance).contains(p) || !item_hit(i, p, tolerance) {
                     continue;
                 }
@@ -653,13 +692,13 @@ impl Drawing {
         }
         // A component is hit through any of its parts, so also look up the whole-owner boxes
         // of components and symbols, which hold body graphics with no fill.
-        for (o, b) in self.owner_bounds(&visible) {
+        for (o, b) in owners {
             if matches!(
                 o,
                 Owner::Component(_) | Owner::Symbol(_) | Owner::SheetSymbol(_)
             ) && b.contains(p)
             {
-                found.entry(o).or_insert(b.area());
+                found.entry(*o).or_insert(b.area());
             }
         }
         let mut v: Vec<(Owner, f32)> = found.into_iter().collect();
@@ -669,16 +708,24 @@ impl Drawing {
 
     /// Owners whose bounds fall entirely inside `area`.
     pub fn inside(&self, area: &Bounds, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
-        let mut v: Vec<Owner> = self
-            .owner_bounds(visible)
-            .into_iter()
+        Self::inside_of(&self.owner_bounds(visible), area)
+    }
+
+    /// [`Drawing::inside`] from bounds computed by [`Drawing::owner_bounds_in`].
+    pub fn inside_of(owners: &HashMap<Owner, Bounds>, area: &Bounds) -> Vec<Owner> {
+        let mut v: Vec<Owner> = owners
+            .iter()
             .filter(|(_, b)| !b.is_empty() && area.contains(b.min) && area.contains(b.max))
-            .map(|(o, _)| o)
+            .map(|(o, _)| *o)
             .collect();
         v.sort();
         v
     }
 }
+
+/// The bounds of every item of a [`Drawing`], by layer, from [`Drawing::item_bounds`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemBounds(pub Vec<Vec<Bounds>>);
 
 fn rank(o: Owner) -> u8 {
     match o {

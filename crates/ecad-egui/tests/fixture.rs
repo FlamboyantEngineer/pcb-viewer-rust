@@ -235,6 +235,21 @@ impl Harness {
         }
     }
 
+    /// Runs one frame without tessellating it; returns the number of shapes.
+    pub fn frame_only(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) -> usize {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: std::mem::take(&mut self.events),
+            ..egui::RawInput::default()
+        };
+        let mut out = self.ctx.run_ui(input, |ui| ui_fn(ui));
+        out.textures_delta.clear();
+        out.shapes.len()
+    }
+
     /// Runs one frame and returns the tessellated output.
     pub fn frame(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) -> Vec<egui::ClippedPrimitive> {
         let input = egui::RawInput {

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ecad_draw::tess::Mesh2;
-use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Owner, Prim, Pt, Rgba, TextFont};
+use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, Rgba, TextFont};
 use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
@@ -201,6 +201,14 @@ pub struct DrawingView {
     last_rect: Rect,
     owner_bounds: Option<HashMap<Owner, Bounds>>,
     fonts_ready: bool,
+    /// Bounds of every item, computed once per drawing for picking.
+    item_bounds: ItemBounds,
+    /// Owner bounds over the visible layers, keyed by the visibility they were built for.
+    pick_owners: Option<(u64, HashMap<Owner, Bounds>)>,
+    /// The last hover query (world point and tolerance bits, visibility key) and its answer.
+    last_hover: Option<(([u32; 2], u32, u64), Option<Owner>)>,
+    /// Pointer queries run over the whole drawing (for tests that count work).
+    hit_scans: u64,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -255,6 +263,10 @@ impl DrawingView {
             last_rect: Rect::NOTHING,
             owner_bounds: None,
             fonts_ready: false,
+            item_bounds: ItemBounds::default(),
+            pick_owners: None,
+            last_hover: None,
+            hit_scans: 0,
         };
         v.set_drawing(drawing);
         v
@@ -271,6 +283,9 @@ impl DrawingView {
         self.screen = None;
         self.highlight_cache = None;
         self.owner_bounds = None;
+        self.item_bounds = self.drawing.item_bounds();
+        self.pick_owners = None;
+        self.last_hover = None;
     }
 
     /// The drawing shown.
@@ -306,10 +321,12 @@ impl DrawingView {
     /// Bounds of each owner over the visible layers.
     pub fn owner_bounds(&mut self) -> &HashMap<Owner, Bounds> {
         if self.owner_bounds.is_none() {
-            let vis = self.visible.clone();
+            let vis = &self.visible;
             self.owner_bounds = Some(
                 self.drawing
-                    .owner_bounds(|l| vis.get(&l.key).copied().unwrap_or(true)),
+                    .owner_bounds_in(&self.item_bounds, &|l: &DrawLayer| {
+                        vis.get(&l.key).copied().unwrap_or(true)
+                    }),
             );
         }
         self.owner_bounds.get_or_insert_with(HashMap::new)
@@ -444,33 +461,41 @@ impl DrawingView {
                 self.screen = None;
             }
         }
-        let vis = self.visible.clone();
-        let is_vis = |l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true);
+        let vis_key = self.prepare_picking();
         let tol = 3.0 / self.camera.scale;
         if let Some(p) = hover_pos.filter(|_| hovering) {
             let w = self.camera.to_world(rect, p);
             ev.pointer = Some(w);
             if !response.dragged() {
-                ev.hovered = self.drawing.hit(w, tol, is_vis).into_iter().next();
+                // The answer only changes with the point, the zoom or the visible layers.
+                let key = ([w[0].to_bits(), w[1].to_bits()], tol.to_bits(), vis_key);
+                ev.hovered = match self.last_hover {
+                    Some((k, hovered)) if k == key => hovered,
+                    _ => {
+                        let hovered = self.hit_at(w, tol).into_iter().next();
+                        self.last_hover = Some((key, hovered));
+                        hovered
+                    }
+                };
             }
         }
         if response.clicked() {
             response.request_focus();
             if let Some(p) = response.interact_pointer_pos() {
-                ev.clicked = Some(self.drawing.hit(self.camera.to_world(rect, p), tol, is_vis));
+                ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
                 ev.additive = modifiers.command || modifiers.shift;
             }
         }
         if response.double_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
-            ev.double_clicked = Some(self.drawing.hit(self.camera.to_world(rect, p), tol, is_vis));
+            ev.double_clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
         }
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
             let w = self.camera.to_world(rect, p);
-            ev.context = Some((w, self.drawing.hit(w, tol, is_vis)));
+            ev.context = Some((w, self.hit_at(w, tol)));
         }
         let mut box_rect = None;
         if let Some(start) = self.drag_box {
@@ -482,7 +507,7 @@ impl DrawingView {
                     let mut b = Bounds::EMPTY;
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
-                    ev.boxed = Some(self.drawing.inside(&b, is_vis));
+                    ev.boxed = Some(Drawing::inside_of(self.pick_owners(), &b));
                     ev.additive = modifiers.command || modifiers.shift;
                 }
                 self.drag_box = None;
@@ -526,6 +551,44 @@ impl DrawingView {
             );
         }
         ev
+    }
+
+    /// Builds the owner bounds over the visible layers when visibility changed; returns the
+    /// visibility key.
+    fn prepare_picking(&mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        self.visible.hash(&mut s);
+        let key = s.finish();
+        if self.pick_owners.as_ref().is_none_or(|(k, _)| *k != key) {
+            let vis = &self.visible;
+            let owners = self
+                .drawing
+                .owner_bounds_in(&self.item_bounds, &|l: &DrawLayer| {
+                    vis.get(&l.key).copied().unwrap_or(true)
+                });
+            self.pick_owners = Some((key, owners));
+        }
+        key
+    }
+
+    fn pick_owners(&self) -> &HashMap<Owner, Bounds> {
+        static EMPTY: std::sync::LazyLock<HashMap<Owner, Bounds>> =
+            std::sync::LazyLock::new(HashMap::new);
+        self.pick_owners.as_ref().map_or(&EMPTY, |(_, o)| o)
+    }
+
+    /// Owners under world point `w`, most specific first, over the visible layers.
+    fn hit_at(&mut self, w: Pt, tol: f32) -> Vec<Owner> {
+        self.hit_scans += 1;
+        let vis = &self.visible;
+        self.drawing.hit_in(
+            &self.item_bounds,
+            self.pick_owners(),
+            w,
+            tol,
+            &|l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true),
+        )
     }
 
     fn view_key(&self, ui: &Ui, rect: Rect, h: &Highlight) -> u64 {
@@ -909,4 +972,56 @@ pub fn loading(ui: &mut Ui, text: &str) {
     );
     ui.allocate_rect(rect, Sense::hover());
     let _ = pos2(0.0, 0.0);
+}
+
+#[cfg(test)]
+#[path = "../tests/fixture.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::{Harness, arc, board_view_drawing};
+    use super::{DrawingView, Highlight};
+    use ecad_model::layer::Side;
+
+    fn show(h: &mut Harness, v: &mut DrawingView) {
+        h.frame_only(|ui| {
+            v.show(ui, &Highlight::default(), &[]);
+        });
+    }
+
+    #[test]
+    fn a_resting_pointer_is_picked_once() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        show(&mut h, &mut v);
+        h.hover(250.0, 220.0);
+        show(&mut h, &mut v);
+        assert_eq!(v.hit_scans, 1);
+        for _ in 0..5 {
+            show(&mut h, &mut v);
+        }
+        assert_eq!(v.hit_scans, 1, "idle frames with a resting pointer pick nothing again");
+        h.hover(260.0, 220.0);
+        show(&mut h, &mut v);
+        assert_eq!(v.hit_scans, 2, "a moved pointer picks again");
+        let key = v.drawing().layers[0].key.clone();
+        v.visible.insert(key, false);
+        show(&mut h, &mut v);
+        assert_eq!(v.hit_scans, 3, "hiding a layer picks again");
+    }
+
+    #[test]
+    fn owner_bounds_for_picking_follow_visibility() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        show(&mut h, &mut v);
+        let first = v.pick_owners.as_ref().map(|(k, _)| *k);
+        show(&mut h, &mut v);
+        assert_eq!(v.pick_owners.as_ref().map(|(k, _)| *k), first);
+        let key = v.drawing().layers[0].key.clone();
+        v.visible.insert(key, false);
+        show(&mut h, &mut v);
+        assert_ne!(v.pick_owners.as_ref().map(|(k, _)| *k), first);
+    }
 }
