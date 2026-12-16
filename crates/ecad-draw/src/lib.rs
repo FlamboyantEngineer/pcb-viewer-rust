@@ -12,13 +12,14 @@
 //! - [`tess`] turns primitives into triangles for GPU renderers.
 
 pub mod board;
+pub mod font;
 pub mod sheet;
 pub mod tess;
 
 use std::collections::HashMap;
 
 use ecad_model::geometry::{
-    Color, Contour, HAlign, Point, Polygon, Shape, VAlign, flatten_arc_into,
+    Color, Contour, HAlign, Point, Polygon, Shape, Text, TextMetrics, VAlign, flatten_arc_into,
 };
 
 /// A 2D point in millimetres, Y up.
@@ -183,6 +184,92 @@ pub struct Anchor {
     pub v: VAlign,
 }
 
+/// The typeface of a [`Prim::Text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextFont {
+    /// The single-stroke plotter font ([`font::layout`]).
+    Stroke,
+    /// A sans-serif outline font (Arial and the like).
+    Sans,
+    /// A serif outline font (Times New Roman and the like).
+    Serif,
+    /// A monospaced outline font.
+    Mono,
+}
+
+impl TextFont {
+    /// The typeface for a model text style: the stroke font unless the source names a
+    /// TrueType family.
+    pub fn of(style: &ecad_model::geometry::TextStyle) -> Self {
+        match style.font.as_deref().map(str::trim) {
+            None | Some("") => TextFont::Stroke,
+            Some(name) => Self::family(name),
+        }
+    }
+
+    /// The outline typeface closest to a font family name.
+    pub fn family(name: &str) -> Self {
+        let n = name.to_ascii_lowercase();
+        if ["kicad font", "newstroke"].iter().any(|k| n == *k) {
+            TextFont::Stroke
+        } else if ["mono", "courier", "consol", "fixed", "lucida console"]
+            .iter()
+            .any(|k| n.contains(k))
+        {
+            TextFont::Mono
+        } else if [
+            "times", "serif", "roman", "georgia", "garamond", "cambria", "book",
+        ]
+        .iter()
+        .any(|k| n.contains(k))
+            && !n.contains("sans")
+        {
+            TextFont::Serif
+        } else {
+            TextFont::Sans
+        }
+    }
+
+    /// Cap height as a fraction of the em size, for outline fonts (1 for the stroke font).
+    pub fn cap_ratio(self) -> f32 {
+        match self {
+            TextFont::Stroke => 1.0,
+            TextFont::Sans => 0.716,
+            TextFont::Serif => 0.662,
+            TextFont::Mono => 0.66,
+        }
+    }
+
+    /// Average advance per character as a fraction of the em size, for outline fonts.
+    fn advance_ratio(self) -> f32 {
+        match self {
+            TextFont::Stroke | TextFont::Mono => 0.6,
+            TextFont::Sans => 0.55,
+            TextFont::Serif => 0.5,
+        }
+    }
+}
+
+/// A text primitive for a model text, already turned to `rotation` and anchored at `anchor`.
+pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Prim {
+    let s = &t.style;
+    Prim::Text {
+        text: t.text.clone(),
+        position: pt(t.position),
+        height: len(s.height),
+        rotation,
+        anchor,
+        mirrored,
+        bold: s.bold,
+        italic: s.italic,
+        font: TextFont::of(s),
+        metrics: s.metrics,
+        width: len(s.width),
+        thickness: len(s.thickness),
+        fit: len(s.fit_width),
+    }
+}
+
 /// A drawable primitive, in millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prim {
@@ -225,6 +312,19 @@ pub enum Prim {
         mirrored: bool,
         /// Bold.
         bold: bool,
+        /// Italic.
+        italic: bool,
+        /// Typeface.
+        font: TextFont,
+        /// Whose rules place the text around its anchor. For outline fonts, Altium puts the
+        /// baseline on a bottom anchor and KiCad the bottom of the descenders.
+        metrics: TextMetrics,
+        /// Glyph width of stroke text; zero uses the height.
+        width: f32,
+        /// Pen width of stroke text; zero picks the default for the height.
+        thickness: f32,
+        /// Width the ink of stroke text must span, when the source fixes it; else zero.
+        fit: f32,
     },
     /// An embedded image.
     Image {
@@ -235,6 +335,96 @@ pub enum Prim {
         /// Index into [`Drawing::images`].
         image: usize,
     },
+}
+
+impl Prim {
+    /// Stroke text laid out as polylines; `None` for other primitives and outline-font text.
+    pub fn stroke_text(&self) -> Option<font::StrokeText> {
+        let Prim::Text { text, position, .. } = self else {
+            return None;
+        };
+        Some(font::layout(text, *position, &self.stroke_style()?))
+    }
+
+    /// The box stroke text covers, without laying out its strokes; `None` for other
+    /// primitives and outline-font text.
+    pub fn stroke_bounds(&self) -> Option<Bounds> {
+        let Prim::Text { text, position, .. } = self else {
+            return None;
+        };
+        Some(font::bounds(text, *position, &self.stroke_style()?))
+    }
+
+    fn stroke_style(&self) -> Option<font::StrokeStyle> {
+        let Prim::Text {
+            height,
+            rotation,
+            anchor,
+            mirrored,
+            bold,
+            italic,
+            font: TextFont::Stroke,
+            metrics,
+            width,
+            thickness,
+            fit,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        Some(font::StrokeStyle {
+            height: *height,
+            width: *width,
+            thickness: *thickness,
+            bold: *bold,
+            italic: *italic,
+            mirrored: *mirrored,
+            rotation: *rotation,
+            anchor: *anchor,
+            metrics: *metrics,
+            fit: *fit,
+        })
+    }
+
+    /// Corners of the box an outline-font text fills, estimated from average glyph widths.
+    pub fn outline_text_box(&self) -> Option<[Pt; 4]> {
+        let Prim::Text {
+            text,
+            position,
+            height,
+            rotation,
+            anchor,
+            font,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let em = height / font.cap_ratio();
+        let lines = text.split('\n');
+        let n = lines.clone().count() as f32;
+        let chars = lines
+            .map(|l| font::overbars(l).0.chars().count())
+            .max()
+            .unwrap_or(0) as f32;
+        let (w, h) = (chars * em * font.advance_ratio(), n * em * 1.15);
+        let x0 = match anchor.h {
+            HAlign::Left => 0.0,
+            HAlign::Center => -w / 2.0,
+            HAlign::Right => -w,
+        };
+        let y0 = match anchor.v {
+            VAlign::Bottom => 0.0,
+            VAlign::Middle => -h / 2.0,
+            VAlign::Top => -h,
+        };
+        let (s, c) = rotation.to_radians().sin_cos();
+        Some(
+            [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)]
+                .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
+        )
+    }
 }
 
 /// A primitive with its colour and owner.
@@ -305,34 +495,17 @@ impl Item {
                 b.include([center[0] - r, center[1] - r]);
                 b.include([center[0] + r, center[1] + r]);
             }
-            Prim::Text {
-                text,
-                position,
-                height,
-                rotation,
-                anchor,
-                ..
-            } => {
-                let w = text.chars().count() as f32 * height * 0.72;
-                let x0 = match anchor.h {
-                    HAlign::Left => 0.0,
-                    HAlign::Center => -w / 2.0,
-                    HAlign::Right => -w,
-                };
-                let y0 = match anchor.v {
-                    VAlign::Bottom => 0.0,
-                    VAlign::Middle => -height / 2.0,
-                    VAlign::Top => -height,
-                };
-                let (s, c) = rotation.to_radians().sin_cos();
-                for (x, y) in [
-                    (x0, y0),
-                    (x0 + w, y0),
-                    (x0, y0 + height),
-                    (x0 + w, y0 + height),
-                ] {
-                    b.include([position[0] + x * c - y * s, position[1] + x * s + y * c]);
+            Prim::Text { .. } => {
+                if let Some(t) = self.prim.stroke_bounds() {
+                    return t;
                 }
+                return self.prim.outline_text_box().map_or(Bounds::EMPTY, |c| {
+                    let mut b = Bounds::EMPTY;
+                    for p in c {
+                        b.include(p);
+                    }
+                    b
+                });
             }
             Prim::Image { min, max, .. } => {
                 b.include(*min);
@@ -716,6 +889,64 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             }
         }
     }
+}
+
+/// Lengths of the marks and gaps of a dash style drawn `width` wide (KiCad's proportions:
+/// dashes 11 widths long, dots a fifth of a width, gaps 4 widths), or `None` for solid.
+pub fn dash_pattern(dash: ecad_model::geometry::Dash, width: f32) -> Option<Vec<f32>> {
+    use ecad_model::geometry::Dash;
+    let w = width.max(0.1);
+    let (d, o, g) = (11.0 * w, 0.2 * w, 4.0 * w);
+    match dash {
+        Dash::Solid => None,
+        Dash::Dash => Some(vec![d, g]),
+        Dash::Dot => Some(vec![o, g]),
+        Dash::DashDot => Some(vec![d, g, o, g]),
+        Dash::DashDotDot => Some(vec![d, g, o, g, o, g]),
+    }
+}
+
+/// Splits a polyline into the marks of a dash `pattern` (mark, gap, mark, gap…).
+pub fn dashed(points: &[Pt], closed: bool, pattern: &[f32]) -> Vec<Vec<Pt>> {
+    let mut out = Vec::new();
+    if points.len() < 2 || pattern.iter().sum::<f32>() <= 0.0 {
+        return vec![points.to_vec()];
+    }
+    let mut pts = points.to_vec();
+    if closed {
+        pts.push(points[0]);
+    }
+    let (mut idx, mut left, mut on) = (0usize, pattern[0], true);
+    let mut cur: Vec<Pt> = vec![pts[0]];
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let seg = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        let mut t = 0.0;
+        while seg - t > left {
+            t += left;
+            let p = [
+                a[0] + (b[0] - a[0]) * t / seg,
+                a[1] + (b[1] - a[1]) * t / seg,
+            ];
+            if on {
+                cur.push(p);
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur = vec![p];
+            }
+            on = !on;
+            idx = (idx + 1) % pattern.len();
+            left = pattern[idx];
+        }
+        left -= seg - t;
+        if on {
+            cur.push(b);
+        }
+    }
+    if on && cur.len() >= 2 {
+        out.push(cur);
+    }
+    out
 }
 
 /// Primitives for a shape drawn with a stroke `width` (millimetres) and optionally filled.
