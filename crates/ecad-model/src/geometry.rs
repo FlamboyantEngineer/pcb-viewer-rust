@@ -305,6 +305,31 @@ pub struct Contour {
 }
 
 impl Contour {
+    /// The contour with every point mapped through `f`; `mirrored` says whether `f` flips
+    /// handedness, which reverses arc sweeps.
+    #[must_use]
+    pub fn mapped(&self, f: impl Fn(Point) -> Point, mirrored: bool) -> Contour {
+        self.mapped_dyn(&f, mirrored)
+    }
+
+    fn mapped_dyn(&self, f: &dyn Fn(Point) -> Point, mirrored: bool) -> Contour {
+        Contour {
+            start: f(self.start),
+            segments: self
+                .segments
+                .iter()
+                .map(|s| match *s {
+                    PathSegment::Line { to } => PathSegment::Line { to: f(to) },
+                    PathSegment::Arc { center, to, sweep } => PathSegment::Arc {
+                        center: f(center),
+                        to: f(to),
+                        sweep: if mirrored { -sweep } else { sweep },
+                    },
+                })
+                .collect(),
+        }
+    }
+
     /// Makes a contour from straight-line vertices.
     pub fn from_points(points: &[Point]) -> Self {
         let Some((&start, rest)) = points.split_first() else {
@@ -572,6 +597,119 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// The shape with every point mapped through `f`, such as a footprint or symbol placement.
+    /// `rotation` (degrees) is added to arc start and ellipse angles; `mirrored` says whether
+    /// `f` flips handedness, which reverses arc sweeps. Arc start angles are measured from the
+    /// mapped start point, so any mix of rotation and mirroring stays exact. A rectangle turned
+    /// off the axes becomes a polygon.
+    #[must_use]
+    pub fn mapped(&self, f: impl Fn(Point) -> Point, rotation: f64, mirrored: bool) -> Shape {
+        // A thin generic shell: the body is compiled once, not once per caller's closure.
+        self.mapped_dyn(&f, rotation, mirrored)
+    }
+
+    fn mapped_dyn(&self, f: &dyn Fn(Point) -> Point, rotation: f64, mirrored: bool) -> Shape {
+        match self {
+            Shape::Line { start, end } => Shape::Line {
+                start: f(*start),
+                end: f(*end),
+            },
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => {
+                let (s, c) = start_angle.to_radians().sin_cos();
+                let start = Point::from_f64(
+                    center.x as f64 + *radius as f64 * c,
+                    center.y as f64 + *radius as f64 * s,
+                );
+                let new_center = f(*center);
+                Shape::Arc {
+                    center: new_center,
+                    radius: *radius,
+                    start_angle: f(start).angle_from(new_center),
+                    sweep: if mirrored { -sweep } else { *sweep },
+                }
+            }
+            Shape::Circle { center, radius } => Shape::Circle {
+                center: f(*center),
+                radius: *radius,
+            },
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+                rotation: r,
+            } => Shape::Ellipse {
+                center: f(*center),
+                radius_x: *radius_x,
+                radius_y: *radius_y,
+                rotation: if mirrored { rotation - r } else { r + rotation },
+            },
+            Shape::Rect {
+                min,
+                max,
+                corner_radius,
+            } => {
+                let a = f(*min);
+                let b = f(*max);
+                if rotation.rem_euclid(90.0).abs() < 1e-9 {
+                    Shape::Rect {
+                        min: Point::new(a.x.min(b.x), a.y.min(b.y)),
+                        max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+                        corner_radius: *corner_radius,
+                    }
+                } else {
+                    let c = f(Point::new(max.x, min.y));
+                    let d = f(Point::new(min.x, max.y));
+                    Shape::Polygon(Polygon::simple(Contour::from_points(&[a, c, b, d])))
+                }
+            }
+            Shape::Polyline { points } => Shape::Polyline {
+                points: points.iter().map(|p| f(*p)).collect(),
+            },
+            Shape::Polygon(poly) => Shape::Polygon(Polygon {
+                outline: poly.outline.mapped_dyn(f, mirrored),
+                holes: poly
+                    .holes
+                    .iter()
+                    .map(|h| h.mapped_dyn(f, mirrored))
+                    .collect(),
+            }),
+            Shape::Bezier { points } => Shape::Bezier {
+                points: points.map(f),
+            },
+        }
+    }
+
+    /// The shape moved by `delta`.
+    #[must_use]
+    pub fn translated(&self, delta: Point) -> Shape {
+        let mut s = self.clone();
+        match &mut s {
+            Shape::Line { start, end } => {
+                *start = *start + delta;
+                *end = *end + delta;
+            }
+            Shape::Arc { center, .. }
+            | Shape::Circle { center, .. }
+            | Shape::Ellipse { center, .. } => *center = *center + delta,
+            Shape::Rect { min, max, .. } => {
+                *min = *min + delta;
+                *max = *max + delta;
+            }
+            Shape::Polyline { points } => points.iter_mut().for_each(|p| *p = *p + delta),
+            Shape::Polygon(p) => {
+                p.outline.translate(delta);
+                p.holes.iter_mut().for_each(|h| h.translate(delta));
+            }
+            Shape::Bezier { points } => points.iter_mut().for_each(|p| *p = *p + delta),
+        }
+        s
+    }
+
     /// Makes an arc from its center, start point and end point, sweeping counter-clockwise when
     /// `ccw` and clockwise otherwise.
     pub fn arc_from_points(center: Point, start: Point, end: Point, ccw: bool) -> Shape {
@@ -866,5 +1004,74 @@ mod tests {
         let c = Contour::rect(Point::ZERO, Point::new(10, 5));
         assert_eq!(c.flatten(1.0).len(), 4);
         assert!((c.signed_area() - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mapped_shapes_follow_rotation_and_mirroring() {
+        let rot = |p: Point| p.rotated(Point::ZERO, 90.0) + Point::new(1000, 0);
+        let arc = Shape::Arc {
+            center: Point::new(0, 0),
+            radius: 100,
+            start_angle: 0.0,
+            sweep: 90.0,
+        };
+        let Shape::Arc {
+            center,
+            start_angle,
+            sweep,
+            ..
+        } = arc.mapped(rot, 90.0, false)
+        else {
+            panic!("arc stays an arc")
+        };
+        assert_eq!(center, Point::new(1000, 0));
+        assert!((start_angle - 90.0).abs() < 1e-9 && (sweep - 90.0).abs() < 1e-9);
+        // Mirroring left to right reverses the sweep and reflects the start.
+        let mirror = |p: Point| Point::new(-p.x, p.y);
+        let Shape::Arc {
+            start_angle, sweep, ..
+        } = arc.mapped(mirror, 0.0, true)
+        else {
+            panic!("arc stays an arc")
+        };
+        assert!(
+            (start_angle.rem_euclid(360.0) - 180.0).abs() < 1e-9 && (sweep + 90.0).abs() < 1e-9
+        );
+        // A rectangle stays one on quarter turns and becomes a polygon otherwise.
+        let r = Shape::Rect {
+            min: Point::new(0, 0),
+            max: Point::new(200, 100),
+            corner_radius: 0,
+        };
+        assert_eq!(
+            r.mapped(rot, 90.0, false),
+            Shape::Rect {
+                min: Point::new(900, 0),
+                max: Point::new(1000, 200),
+                corner_radius: 0
+            }
+        );
+        let turned = r.mapped(|p| p.rotated(Point::ZERO, 30.0), 30.0, false);
+        assert!(matches!(turned, Shape::Polygon(_)));
+        let poly = Shape::Polygon(Polygon::simple(Contour::from_points(&[
+            Point::new(0, 0),
+            Point::new(10, 0),
+            Point::new(0, 10),
+        ])));
+        assert_eq!(
+            poly.mapped(|p| p + Point::new(5, 5), 0.0, false),
+            poly.translated(Point::new(5, 5))
+        );
+        assert_eq!(
+            Shape::Line {
+                start: Point::new(1, 2),
+                end: Point::new(3, 4)
+            }
+            .translated(Point::new(10, 10)),
+            Shape::Line {
+                start: Point::new(11, 12),
+                end: Point::new(13, 14)
+            }
+        );
     }
 }
