@@ -236,6 +236,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         };
     }
     Drawing {
+        targets: board_targets(board, &layers, front),
         layers,
         frame: frame.expand(options.margin),
         background: options.background,
@@ -243,6 +244,70 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         mirrored: front == Side::Bottom,
         images: Vec::new(),
     }
+}
+
+// A footprint's authored courtyard takes priority over its silk/fab body.
+// Union in the placed pad polygons and drilled holes, but never field text.
+fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::SelectionTargets {
+    let mut result = crate::SelectionTargets::default();
+    let mut boxes = vec![(Bounds::EMPTY, Bounds::EMPTY, Bounds::EMPTY); board.components.len()];
+    for (i, pad) in board.pads.iter().enumerate() {
+        let mount = pad
+            .component
+            .and_then(|id| board.components.get(id))
+            .map(|c| c.side)
+            .or_else(|| {
+                (pad.copper.from == pad.copper.to)
+                    .then(|| pad.copper.from.side())
+                    .flatten()
+            });
+        if mount.is_some_and(|side| side != front) {
+            result.opposite.insert(Owner::Pad(i));
+        }
+    }
+    for layer in layers {
+        for item in &layer.items {
+            match item.owner {
+                Some(Owner::Component(i)) if !matches!(item.prim, Prim::Text { .. }) => {
+                    if let Some((courtyard, body, _)) = boxes.get_mut(i) {
+                        match layer.kind {
+                            LayerKind::Courtyard => courtyard.union(&item.bounds()),
+                            LayerKind::Silkscreen | LayerKind::Fabrication => {
+                                body.union(&item.bounds());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(Owner::Pad(i))
+                    if matches!(layer.kind, LayerKind::Copper | LayerKind::Drill) =>
+                {
+                    if let Some(index) = board.pads[i].component
+                        && let Some((_, _, pads)) = boxes.get_mut(index)
+                    {
+                        pads.union(&item.bounds());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for (i, (courtyard, body, pads)) in boxes.into_iter().enumerate() {
+        let mut bounds = if courtyard.is_empty() {
+            body
+        } else {
+            courtyard
+        };
+        bounds.union(&pads);
+        if bounds.is_empty() {
+            bounds.include(pt(board.components[i].position));
+        }
+        result.bodies.insert(Owner::Component(i), bounds);
+        if board.components[i].side != front {
+            result.opposite.insert(Owner::Component(i));
+        }
+    }
+    result
 }
 
 fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
