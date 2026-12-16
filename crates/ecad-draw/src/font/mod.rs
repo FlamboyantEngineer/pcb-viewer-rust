@@ -57,7 +57,8 @@ fn parse_glyph(data: &str) -> Option<Glyph> {
     let c = |v: u8| f32::from(v) - f32::from(b'R');
     let mut strokes = Vec::new();
     let mut cur: Vec<[f32; 2]> = Vec::new();
-    for pair in b[2..].chunks_exact(2) {
+    let (pairs, _) = b[2..].as_chunks::<2>();
+    for pair in pairs {
         if pair == b" R" {
             if cur.len() > 1 {
                 strokes.push(std::mem::take(&mut cur));
