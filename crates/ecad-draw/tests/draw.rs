@@ -94,7 +94,10 @@ fn picking_prefers_pads_over_tracks_and_finds_nets() {
     assert!(hits.contains(&Owner::Track(0)));
     let mid = d.hit([10.0, 5.05], 0.01, |_| true);
     assert_eq!(mid.first(), Some(&Owner::Track(0)));
-    assert!(d.hit([10.0, 8.0], 0.01, |_| true).is_empty());
+    assert_eq!(
+        d.hit([10.0, 8.0], 0.01, |_| true),
+        [] as [ecad_draw::Owner; 0]
+    );
     let top = d.layer("top_copper").unwrap();
     assert!(top.items.iter().all(|i| i.net == Some(0)));
     // The mask layer holds the opening for the pad.

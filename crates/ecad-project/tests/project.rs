@@ -229,7 +229,7 @@ fn net_rows_list_pins_and_wires() {
     let d = design();
     let project = Project::analyze(&d, None);
     let rows = project.net_rows();
-    assert!(!rows.is_empty());
+    assert_ne!(rows, [] as [ecad_project::NetRow; 0]);
     let r1 = rows
         .iter()
         .find(|r| r.pins.iter().any(|(des, n)| des == "R1" && n == "1"))
