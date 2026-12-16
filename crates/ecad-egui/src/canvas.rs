@@ -1,0 +1,779 @@
+//! An interactive view of a [`Drawing`]: pan, zoom, layer visibility, picking, selection and
+//! net highlighting, with overlays for review markers.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use ecad_draw::tess::Mesh2;
+use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Owner, Prim, Pt, Rgba};
+use ecad_model::geometry::{HAlign, VAlign};
+use egui::epaint::{Mesh, TextShape, Vertex};
+use egui::{
+    Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
+    pos2, vec2,
+};
+
+use crate::camera::Camera2d;
+
+/// How the pointer pans, zooms and selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum NavigationScheme {
+    /// Wheel zooms, any drag on empty space or middle/right drag pans, Shift-drag box-selects.
+    #[default]
+    Default,
+    /// Like KiCad: wheel zooms, middle drag pans, left drag box-selects.
+    KiCad,
+    /// Like Altium: right drag pans, Ctrl+wheel zooms, wheel scrolls, left drag box-selects.
+    Altium,
+}
+
+impl NavigationScheme {
+    /// Every scheme, in menu order.
+    pub const ALL: [NavigationScheme; 3] = [
+        NavigationScheme::Default,
+        NavigationScheme::KiCad,
+        NavigationScheme::Altium,
+    ];
+
+    /// Display label.
+    pub fn label(self) -> &'static str {
+        match self {
+            NavigationScheme::Default => "Default",
+            NavigationScheme::KiCad => "KiCad",
+            NavigationScheme::Altium => "Altium",
+        }
+    }
+
+    /// One-line help text.
+    pub fn help(self) -> &'static str {
+        match self {
+            NavigationScheme::Default => {
+                "Wheel zoom · drag or middle-drag pan · Shift-drag select · Home fit"
+            }
+            NavigationScheme::KiCad => "Wheel zoom · middle-drag pan · drag select · Home fit",
+            NavigationScheme::Altium => {
+                "Ctrl+wheel zoom · wheel scroll · right-drag pan · drag select · Home fit"
+            }
+        }
+    }
+}
+
+/// A marker drawn over the drawing, such as a review finding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overlay {
+    /// Where it is.
+    pub kind: OverlayKind,
+    /// Colour.
+    pub color: Color32,
+    /// Short label, such as a finding number.
+    pub label: Option<String>,
+    /// Drawn emphasised.
+    pub active: bool,
+}
+
+/// The shape of an [`Overlay`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OverlayKind {
+    /// A pin at a world point.
+    Point(Pt),
+    /// A rectangle in world coordinates.
+    Zone(Bounds),
+}
+
+/// What the view should emphasise.
+#[derive(Debug, Clone, Default)]
+pub struct Highlight {
+    /// Selected owners, drawn in the selection colour.
+    pub selected: BTreeSet<Owner>,
+    /// A board net to highlight.
+    pub net: Option<usize>,
+    /// Dim everything that is not selected or on the net.
+    pub dim_others: bool,
+}
+
+/// What happened in the view this frame.
+#[derive(Debug, Clone, Default)]
+pub struct ViewEvents {
+    /// Owners under the pointer at a click, most specific first. Empty when the click hit
+    /// nothing.
+    pub clicked: Option<Vec<Owner>>,
+    /// Owners under the pointer at a double click.
+    pub double_clicked: Option<Vec<Owner>>,
+    /// Owners inside a finished box selection.
+    pub boxed: Option<Vec<Owner>>,
+    /// Owner under the pointer.
+    pub hovered: Option<Owner>,
+    /// World point under the pointer.
+    pub pointer: Option<Pt>,
+    /// World point of a secondary click (for context menus).
+    pub context: Option<(Pt, Vec<Owner>)>,
+    /// Whether ctrl or cmd was held on the click (add to selection).
+    pub additive: bool,
+}
+
+struct LayerMesh {
+    mesh: Mesh2,
+}
+
+/// An interactive viewer of one [`Drawing`]. Keep it between frames.
+pub struct DrawingView {
+    drawing: Arc<Drawing>,
+    meshes: Vec<LayerMesh>,
+    /// Camera.
+    pub camera: Camera2d,
+    /// Layer visibility by key.
+    pub visible: BTreeMap<String, bool>,
+    /// Active layer key: drawn last and at full opacity.
+    pub active_layer: Option<String>,
+    /// Pointer scheme.
+    pub navigation: NavigationScheme,
+    fitted: bool,
+    screen: Option<(u64, Vec<Shape>)>,
+    highlight_cache: Option<(u64, Vec<(String, Mesh2)>)>,
+    drag_box: Option<Pos2>,
+    last_rect: Rect,
+    owner_bounds: Option<HashMap<Owner, Bounds>>,
+}
+
+#[allow(clippy::missing_fields_in_debug)]
+impl std::fmt::Debug for DrawingView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DrawingView")
+            .field("camera", &self.camera)
+            .field("layers", &self.drawing.layers.len())
+            .finish()
+    }
+}
+
+fn c32(c: Rgba) -> Color32 {
+    let [r, g, b, a] = c.0;
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+fn tessellate(layer: &DrawLayer, items: impl Iterator<Item = (usize, Rgba)>) -> Mesh2 {
+    let mut m = Mesh2::default();
+    for (i, color) in items {
+        m.add(&layer.items[i].prim, color);
+    }
+    m
+}
+
+impl DrawingView {
+    /// A view of `drawing`, fitted on first show.
+    pub fn new(drawing: Arc<Drawing>) -> Self {
+        let visible = drawing
+            .layers
+            .iter()
+            .map(|l| (l.key.clone(), l.visible))
+            .collect();
+        let mut v = Self {
+            drawing: Arc::new(Drawing {
+                layers: Vec::new(),
+                frame: Bounds::EMPTY,
+                background: Rgba::hex(0),
+                substrate: None,
+                mirrored: false,
+                images: Vec::new(),
+            }),
+            meshes: Vec::new(),
+            camera: Camera2d::default(),
+            visible,
+            active_layer: None,
+            navigation: NavigationScheme::default(),
+            fitted: false,
+            screen: None,
+            highlight_cache: None,
+            drag_box: None,
+            last_rect: Rect::NOTHING,
+            owner_bounds: None,
+        };
+        v.set_drawing(drawing);
+        v
+    }
+
+    /// Replaces the drawing, keeping the camera and the visibility of layers that still exist.
+    pub fn set_drawing(&mut self, drawing: Arc<Drawing>) {
+        for l in &drawing.layers {
+            self.visible.entry(l.key.clone()).or_insert(l.visible);
+        }
+        self.meshes = drawing
+            .layers
+            .iter()
+            .map(|l| LayerMesh {
+                mesh: tessellate(
+                    l,
+                    l.items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, it)| (i, it.color.unwrap_or(l.color))),
+                ),
+            })
+            .collect();
+        self.camera.mirrored = drawing.mirrored;
+        self.drawing = drawing;
+        self.screen = None;
+        self.highlight_cache = None;
+        self.owner_bounds = None;
+    }
+
+    /// The drawing shown.
+    pub fn drawing(&self) -> &Arc<Drawing> {
+        &self.drawing
+    }
+
+    /// Whether a layer is shown.
+    pub fn is_visible(&self, key: &str) -> bool {
+        self.visible.get(key).copied().unwrap_or(true)
+    }
+
+    /// Fits the whole drawing on the next frame.
+    pub fn fit(&mut self) {
+        self.fitted = false;
+    }
+
+    /// Centres on `b` and zooms so it fills about a third of the view.
+    pub fn focus(&mut self, b: &Bounds) {
+        if b.is_empty() || self.last_rect == Rect::NOTHING {
+            return;
+        }
+        let mut cam = self.camera;
+        cam.fit(
+            self.last_rect,
+            &b.expand(b.size()[0].max(b.size()[1]).max(2.0)),
+        );
+        self.camera.center = cam.center;
+        self.camera.scale = cam.scale.min(self.camera.scale.max(cam.scale * 0.5));
+        self.screen = None;
+    }
+
+    /// Bounds of each owner over the visible layers.
+    pub fn owner_bounds(&mut self) -> &HashMap<Owner, Bounds> {
+        if self.owner_bounds.is_none() {
+            let vis = self.visible.clone();
+            self.owner_bounds = Some(
+                self.drawing
+                    .owner_bounds(|l| vis.get(&l.key).copied().unwrap_or(true)),
+            );
+        }
+        self.owner_bounds.get_or_insert_with(HashMap::new)
+    }
+
+    /// Zoom as a factor of the fitted zoom.
+    pub fn zoom_factor(&self) -> f32 {
+        let mut fit = Camera2d::default();
+        fit.fit(self.last_rect, &self.drawing.frame);
+        self.camera.scale / fit.scale.max(1e-6)
+    }
+
+    /// Sets the zoom as a factor of the fitted zoom, around the view centre.
+    pub fn set_zoom_factor(&mut self, z: f32) {
+        let mut fit = Camera2d::default();
+        fit.fit(self.last_rect, &self.drawing.frame);
+        self.camera.scale = (fit.scale * z).clamp(0.05, 50_000.0);
+        self.screen = None;
+    }
+
+    /// Draws the view filling the available space.
+    pub fn show(&mut self, ui: &mut Ui, highlight: &Highlight, overlays: &[Overlay]) -> ViewEvents {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let mut ev = ViewEvents::default();
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return ev;
+        }
+        if !self.fitted || self.last_rect == Rect::NOTHING {
+            self.camera.fit(rect, &self.drawing.frame);
+            self.fitted = true;
+        }
+        if self.last_rect != rect && self.last_rect != Rect::NOTHING {
+            // Keep the centre when the panel resizes.
+            self.screen = None;
+        }
+        self.last_rect = rect;
+
+        // Input.
+        let (scroll, zoom_delta, modifiers, hover_pos) = ui.input(|i| {
+            (
+                i.smooth_scroll_delta,
+                i.zoom_delta(),
+                i.modifiers,
+                i.pointer.hover_pos(),
+            )
+        });
+        let hovering = hover_pos.is_some_and(|p| rect.contains(p));
+        if hovering {
+            let anchor = hover_pos.unwrap_or(rect.center());
+            let wheel_zooms = match self.navigation {
+                NavigationScheme::Altium => modifiers.command,
+                _ => true,
+            };
+            if (zoom_delta - 1.0).abs() > 1e-6 {
+                self.camera.zoom_at(rect, anchor, zoom_delta);
+                self.screen = None;
+            } else if scroll != egui::Vec2::ZERO {
+                if wheel_zooms && !modifiers.shift {
+                    self.camera.zoom_at(rect, anchor, (scroll.y / 200.0).exp());
+                } else {
+                    self.camera.pan(if modifiers.shift {
+                        vec2(scroll.y, scroll.x)
+                    } else {
+                        scroll
+                    });
+                }
+                self.screen = None;
+            }
+        }
+        if response.hovered() || response.has_focus() {
+            if ui.input(|i| i.key_pressed(Key::Home)) {
+                self.camera.fit(rect, &self.drawing.frame);
+                self.screen = None;
+            }
+            let step = 40.0;
+            let keys = ui.input(|i| {
+                [
+                    (i.key_pressed(Key::ArrowLeft), vec2(step, 0.0)),
+                    (i.key_pressed(Key::ArrowRight), vec2(-step, 0.0)),
+                    (i.key_pressed(Key::ArrowUp), vec2(0.0, step)),
+                    (i.key_pressed(Key::ArrowDown), vec2(0.0, -step)),
+                ]
+            });
+            for (pressed, d) in keys {
+                if pressed {
+                    self.camera.pan(d);
+                    self.screen = None;
+                }
+            }
+            if ui.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+                self.camera.zoom_at(rect, rect.center(), 1.25);
+                self.screen = None;
+            }
+            if ui.input(|i| i.key_pressed(Key::Minus)) {
+                self.camera.zoom_at(rect, rect.center(), 0.8);
+                self.screen = None;
+            }
+        }
+        let pan_button = match self.navigation {
+            NavigationScheme::Default => None,
+            NavigationScheme::KiCad => Some(PointerButton::Middle),
+            NavigationScheme::Altium => Some(PointerButton::Secondary),
+        };
+        let box_drag = match self.navigation {
+            NavigationScheme::Default => modifiers.shift,
+            _ => true,
+        };
+        let pans = |b: PointerButton| match pan_button {
+            None => b != PointerButton::Primary || !box_drag,
+            Some(pb) => b == pb || b == PointerButton::Middle,
+        };
+        let dragging_box = response.dragged_by(PointerButton::Primary) && box_drag;
+        if response.drag_started_by(PointerButton::Primary) && box_drag {
+            self.drag_box = response.interact_pointer_pos();
+        }
+        for b in [
+            PointerButton::Primary,
+            PointerButton::Middle,
+            PointerButton::Secondary,
+        ] {
+            if response.dragged_by(b) && pans(b) && !(b == PointerButton::Primary && dragging_box) {
+                self.camera.pan(response.drag_delta());
+                self.screen = None;
+            }
+        }
+        let vis = self.visible.clone();
+        let is_vis = |l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true);
+        let tol = 3.0 / self.camera.scale;
+        if let Some(p) = hover_pos.filter(|_| hovering) {
+            let w = self.camera.to_world(rect, p);
+            ev.pointer = Some(w);
+            if !response.dragged() {
+                ev.hovered = self.drawing.hit(w, tol, is_vis).into_iter().next();
+            }
+        }
+        if response.clicked() {
+            response.request_focus();
+            if let Some(p) = response.interact_pointer_pos() {
+                ev.clicked = Some(self.drawing.hit(self.camera.to_world(rect, p), tol, is_vis));
+                ev.additive = modifiers.command || modifiers.shift;
+            }
+        }
+        if response.double_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            ev.double_clicked = Some(self.drawing.hit(self.camera.to_world(rect, p), tol, is_vis));
+        }
+        if response.secondary_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let w = self.camera.to_world(rect, p);
+            ev.context = Some((w, self.drawing.hit(w, tol, is_vis)));
+        }
+        let mut box_rect = None;
+        if let Some(start) = self.drag_box {
+            if let Some(cur) = ui.input(|i| i.pointer.latest_pos()) {
+                box_rect = Some(Rect::from_two_pos(start, cur));
+            }
+            if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                if let Some(r) = box_rect {
+                    let mut b = Bounds::EMPTY;
+                    b.include(self.camera.to_world(rect, r.min));
+                    b.include(self.camera.to_world(rect, r.max));
+                    ev.boxed = Some(self.drawing.inside(&b, is_vis));
+                    ev.additive = modifiers.command || modifiers.shift;
+                }
+                self.drag_box = None;
+                box_rect = None;
+            }
+        }
+
+        // Paint.
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, c32(self.drawing.background));
+        let key = self.view_key(ui, rect, highlight);
+        if self.screen.as_ref().is_none_or(|(k, _)| *k != key) {
+            let shapes = self.build_shapes(ui, rect, highlight);
+            self.screen = Some((key, shapes));
+        }
+        if let Some((_, shapes)) = &self.screen {
+            painter.extend(shapes.iter().cloned());
+        }
+        if let Some(h) = ev.hovered {
+            let ob = self.owner_bounds().get(&h).copied();
+            if let Some(b) = ob {
+                let r = self.screen_rect(rect, &b).expand(2.0);
+                painter.rect_stroke(
+                    r,
+                    2.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(110)),
+                    StrokeKind::Outside,
+                );
+            }
+        }
+        for o in overlays {
+            self.paint_overlay(&painter, rect, o);
+        }
+        if let Some(r) = box_rect {
+            painter.rect(
+                r,
+                0.0,
+                Color32::from_rgba_unmultiplied(80, 140, 255, 30),
+                Stroke::new(1.0, Color32::from_rgb(80, 140, 255)),
+                StrokeKind::Inside,
+            );
+        }
+        ev
+    }
+
+    fn view_key(&self, ui: &Ui, rect: Rect, h: &Highlight) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        for v in [
+            rect.min.x,
+            rect.min.y,
+            rect.max.x,
+            rect.max.y,
+            self.camera.center[0],
+            self.camera.center[1],
+            self.camera.scale,
+        ] {
+            v.to_bits().hash(&mut s);
+        }
+        self.camera.mirrored.hash(&mut s);
+        self.visible.hash(&mut s);
+        self.active_layer.hash(&mut s);
+        h.selected.hash(&mut s);
+        h.net.hash(&mut s);
+        h.dim_others.hash(&mut s);
+        // Laid-out text belongs to the fonts of the current style and scale.
+        ui.visuals().dark_mode.hash(&mut s);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut s);
+        s.finish()
+    }
+
+    /// Screen rectangle of a world box.
+    pub fn screen_rect(&self, rect: Rect, b: &Bounds) -> Rect {
+        Rect::from_two_pos(
+            self.camera.to_screen(rect, b.min),
+            self.camera.to_screen(rect, b.max),
+        )
+    }
+
+    fn highlight_meshes(&mut self, h: &Highlight) -> Vec<(String, Mesh2)> {
+        use std::hash::{Hash, Hasher};
+        let mut s = std::collections::hash_map::DefaultHasher::new();
+        h.selected.hash(&mut s);
+        h.net.hash(&mut s);
+        let k = s.finish();
+        if let Some((kk, m)) = &self.highlight_cache
+            && *kk == k
+        {
+            return m.clone();
+        }
+        let sel = Rgba([255, 255, 255, 235]);
+        let out: Vec<(String, Mesh2)> = self
+            .drawing
+            .layers
+            .iter()
+            .map(|l| {
+                let items = l.items.iter().enumerate().filter_map(|(i, it)| {
+                    let on = it.owner.is_some_and(|o| h.selected.contains(&o))
+                        || (h.net.is_some() && it.net == h.net);
+                    on.then_some((i, sel))
+                });
+                (l.key.clone(), tessellate(l, items))
+            })
+            .collect();
+        self.highlight_cache = Some((k, out.clone()));
+        out
+    }
+
+    fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        let cam = self.camera;
+        let mut shapes = Vec::new();
+        let to = |p: Pt| cam.to_screen(rect, p);
+        let mesh_shape = |m: &Mesh2, alpha: f32, tint: Option<Color32>| -> Option<Shape> {
+            if m.indices.is_empty() {
+                return None;
+            }
+            let mut mesh = Mesh::default();
+            mesh.indices.clone_from(&m.indices);
+            mesh.vertices = m
+                .positions
+                .iter()
+                .zip(&m.colors)
+                .map(|(p, c)| {
+                    let col = tint.unwrap_or_else(|| c32(*c));
+                    Vertex {
+                        pos: to(*p),
+                        uv: egui::epaint::WHITE_UV,
+                        color: col.gamma_multiply(alpha),
+                    }
+                })
+                .collect();
+            Some(Shape::mesh(mesh))
+        };
+        if let Some((rings, color)) = &self.drawing.substrate {
+            let mut m = Mesh2::default();
+            m.fill(rings, *color);
+            shapes.extend(mesh_shape(&m, 1.0, None));
+        }
+        let any_highlight = !h.selected.is_empty() || h.net.is_some();
+        let base_alpha = if h.dim_others && any_highlight {
+            0.35
+        } else {
+            1.0
+        };
+        let mut order: Vec<usize> = (0..self.drawing.layers.len()).collect();
+        if let Some(a) = &self.active_layer
+            && let Some(pos) = order.iter().position(|&i| &self.drawing.layers[i].key == a)
+        {
+            let i = order.remove(pos);
+            // Keep holes on top.
+            let holes = order
+                .iter()
+                .position(|&i| self.drawing.layers[i].key == "holes")
+                .unwrap_or(order.len());
+            order.insert(holes, i);
+        }
+        let highlight = if any_highlight {
+            self.highlight_meshes(h)
+        } else {
+            Vec::new()
+        };
+        let view = cam.visible(rect);
+        let min_text_px = 3.5;
+        for &li in &order {
+            let layer = &self.drawing.layers[li];
+            if !self.visible.get(&layer.key).copied().unwrap_or(true) {
+                continue;
+            }
+            let alpha = if self
+                .active_layer
+                .as_ref()
+                .is_some_and(|a| a != &layer.key && layer.kind == ecad_draw::LayerKind::Copper)
+            {
+                base_alpha * 0.6
+            } else {
+                base_alpha
+            };
+            if let Some(m) = self.meshes.get(li) {
+                shapes.extend(mesh_shape(&m.mesh, alpha, None));
+            }
+            // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
+            // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
+            for it in &layer.items {
+                let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                match &it.prim {
+                    Prim::Stroke {
+                        points,
+                        width,
+                        closed,
+                    } if *width * cam.scale < 1.0 && points.len() >= 2 => {
+                        let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
+                        let stroke = egui::Stroke::new(1.0, color);
+                        shapes.push(if *closed {
+                            Shape::closed_line(pts, stroke)
+                        } else {
+                            Shape::line(pts, stroke)
+                        });
+                    }
+                    Prim::Circle {
+                        center,
+                        radius,
+                        width,
+                    } if *width > 0.0 && *width * cam.scale < 1.0 => {
+                        shapes.push(Shape::circle_stroke(
+                            to(*center),
+                            radius * cam.scale,
+                            egui::Stroke::new(1.0, color),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            // Clear-polarity items erase with the background colour.
+            for it in layer.items.iter().filter(|i| i.clear) {
+                let mut m = Mesh2::default();
+                m.add(&it.prim, self.drawing.background);
+                shapes.extend(mesh_shape(&m, 1.0, None));
+            }
+            if let Some((_, hm)) = highlight.iter().find(|(k, _)| k == &layer.key) {
+                shapes.extend(mesh_shape(hm, 0.85, None));
+            }
+            for it in &layer.items {
+                if let Prim::Text { .. } = it.prim
+                    && let Some(s) =
+                        self.text_shape(ui, rect, it, layer, view, min_text_px, alpha, h)
+                {
+                    shapes.push(s);
+                }
+            }
+        }
+        shapes
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_shape(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        it: &Item,
+        layer: &DrawLayer,
+        view: Bounds,
+        min_px: f32,
+        alpha: f32,
+        h: &Highlight,
+    ) -> Option<Shape> {
+        let Prim::Text {
+            text,
+            position,
+            height,
+            rotation,
+            anchor,
+            mirrored,
+            bold: _,
+        } = &it.prim
+        else {
+            return None;
+        };
+        let px = height * self.camera.scale / 0.72;
+        if px < min_px || px > 2000.0 || !it.bounds().expand(*height).intersects(&view) {
+            return None;
+        }
+        let selected = it.owner.is_some_and(|o| h.selected.contains(&o));
+        let color = if selected {
+            Color32::WHITE
+        } else {
+            c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha)
+        };
+        // Quantise the font size so zooming reuses laid-out text.
+        let size = (px * 4.0).round() / 4.0;
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.clone(), FontId::proportional(size), color);
+        let flip_h = self.camera.mirrored != *mirrored && *mirrored;
+        let h_align = match (anchor.h, flip_h) {
+            (HAlign::Left, false) | (HAlign::Right, true) => egui::Align::Min,
+            (HAlign::Center, _) => egui::Align::Center,
+            _ => egui::Align::Max,
+        };
+        let v_align = match anchor.v {
+            VAlign::Top => egui::Align::Min,
+            VAlign::Middle => egui::Align::Center,
+            VAlign::Bottom => egui::Align::Max,
+        };
+        let angle = if self.camera.mirrored {
+            *rotation
+        } else {
+            -*rotation
+        };
+        let pos = self.camera.to_screen(rect, *position);
+        Some(Shape::Text(
+            TextShape::new(pos, galley, color)
+                .with_angle_and_anchor(angle.to_radians(), Align2([h_align, v_align])),
+        ))
+    }
+
+    fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
+        let w = if o.active { 2.5 } else { 1.5 };
+        match o.kind {
+            OverlayKind::Point(p) => {
+                let s = self.camera.to_screen(rect, p);
+                let head = s - vec2(0.0, 18.0);
+                painter.line_segment([s, head], Stroke::new(w, o.color));
+                painter.circle(
+                    head,
+                    if o.active { 9.0 } else { 7.5 },
+                    o.color,
+                    Stroke::new(1.5, Color32::WHITE),
+                );
+                painter.circle_filled(s, 2.5, o.color);
+                if let Some(l) = &o.label {
+                    painter.text(
+                        head,
+                        Align2::CENTER_CENTER,
+                        l,
+                        FontId::proportional(10.0),
+                        Color32::WHITE,
+                    );
+                }
+            }
+            OverlayKind::Zone(b) => {
+                let r = self.screen_rect(rect, &b);
+                painter.rect(
+                    r,
+                    3.0,
+                    o.color.gamma_multiply(0.12),
+                    Stroke::new(w, o.color),
+                    StrokeKind::Middle,
+                );
+                if let Some(l) = &o.label {
+                    let tag = Rect::from_min_size(
+                        r.left_top() - vec2(0.0, 18.0),
+                        vec2(8.0 + 7.0 * l.len() as f32, 16.0),
+                    );
+                    painter.rect_filled(tag, 3.0, o.color);
+                    painter.text(
+                        tag.center(),
+                        Align2::CENTER_CENTER,
+                        l,
+                        FontId::proportional(10.0),
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Draws a "drawing" placeholder on an empty area; used while a document loads.
+pub fn loading(ui: &mut Ui, text: &str) {
+    let rect = ui.available_rect_before_wrap();
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(14.0),
+        ui.visuals().weak_text_color(),
+    );
+    ui.allocate_rect(rect, Sense::hover());
+    let _ = pos2(0.0, 0.0);
+}

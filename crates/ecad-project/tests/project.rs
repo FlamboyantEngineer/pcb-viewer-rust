@@ -204,3 +204,37 @@ fn variant_drops_parts_from_the_bom() {
     assert_eq!(count(&lite), 3);
     assert!(lite.component("R3").unwrap().dnp);
 }
+
+#[test]
+fn hierarchical_labels_lead_to_sheet_pins_and_back() {
+    use ecad_project::{LabelRef, child_instance, label_targets};
+    let d = design();
+    let mut sch = d.schematic.unwrap();
+    sch.build_instances();
+    // The first child instance is placed by sheet symbol 0 of the root.
+    let child = child_instance(&sch, 0, 0).expect("child instance");
+    let out_label = sch.sheets[sch.instances[child].sheet]
+        .labels
+        .iter()
+        .position(|l| l.kind == LabelKind::Hierarchical)
+        .expect("hierarchical label");
+    let up = label_targets(&sch, child, LabelRef::Label { label: out_label });
+    assert_eq!(up, vec![(0, LabelRef::SheetPin { sheet: 0, pin: 0 })]);
+    let down = label_targets(&sch, 0, LabelRef::SheetPin { sheet: 0, pin: 0 });
+    assert_eq!(down, vec![(child, LabelRef::Label { label: out_label })]);
+}
+
+#[test]
+fn net_rows_list_pins_and_wires() {
+    let d = design();
+    let project = Project::analyze(&d, None);
+    let rows = project.net_rows();
+    assert_ne!(rows, [] as [ecad_project::NetRow; 0]);
+    let r1 = rows
+        .iter()
+        .find(|r| r.pins.iter().any(|(des, n)| des == "R1" && n == "1"))
+        .expect("R1.1 net");
+    assert!(r1.designators.contains(&"R1".to_owned()));
+    let with_wires = project.nets.iter().filter(|n| !n.wires.is_empty()).count();
+    assert!(with_wires > 0, "some net carries a wire");
+}

@@ -1,0 +1,747 @@
+//! Renderer-neutral display lists for [`ecad_model`] boards and schematic sheets.
+//!
+//! A [`Drawing`] is what a viewer paints: named layers of flattened primitives in millimetres
+//! (Y up, as in the model), each tagged with the board or schematic object it came from. The
+//! same drawing feeds any renderer (egui, wgpu, a canvas on the web) and answers pointer
+//! queries with [`Drawing::hit`] and [`Drawing::owner_bounds`].
+//!
+//! - [`board::board_drawing`] turns a board into copper, mask, silkscreen, fabrication,
+//!   courtyard, outline and drill layers, in the order they stack when seen from one side.
+//! - [`sheet::sheet_drawing`] turns a schematic sheet into one layer with symbols, wires,
+//!   labels, ports, sheet symbols and the page frame.
+//! - [`tess`] turns primitives into triangles for GPU renderers.
+
+pub mod board;
+pub mod sheet;
+pub mod tess;
+
+use std::collections::HashMap;
+
+use ecad_model::geometry::{
+    Color, Contour, HAlign, Point, Polygon, Shape, VAlign, flatten_arc_into,
+};
+
+/// A 2D point in millimetres, Y up.
+pub type Pt = [f32; 2];
+
+/// Converts a model point to millimetres.
+pub fn pt(p: Point) -> Pt {
+    [(p.x as f64 / 1e6) as f32, (p.y as f64 / 1e6) as f32]
+}
+
+/// Converts a model length to millimetres.
+pub fn len(v: i64) -> f32 {
+    (v as f64 / 1e6) as f32
+}
+
+/// An sRGBA colour, not premultiplied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Rgba(pub [u8; 4]);
+
+impl Rgba {
+    /// Opaque colour from a `#rrggbb` value.
+    pub const fn hex(v: u32) -> Self {
+        Rgba([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
+    }
+
+    /// The same colour at `alpha` (0–255).
+    #[must_use]
+    pub const fn with_alpha(self, alpha: u8) -> Self {
+        let [r, g, b, _] = self.0;
+        Rgba([r, g, b, alpha])
+    }
+}
+
+impl From<Color> for Rgba {
+    fn from(c: Color) -> Self {
+        Rgba([c.r, c.g, c.b, c.a])
+    }
+}
+
+/// An axis-aligned box in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bounds {
+    /// Lower-left corner.
+    pub min: Pt,
+    /// Upper-right corner.
+    pub max: Pt,
+}
+
+impl Bounds {
+    /// A box containing nothing.
+    pub const EMPTY: Bounds = Bounds {
+        min: [f32::INFINITY, f32::INFINITY],
+        max: [f32::NEG_INFINITY, f32::NEG_INFINITY],
+    };
+
+    /// Whether the box contains nothing.
+    pub fn is_empty(&self) -> bool {
+        self.min[0] > self.max[0] || self.min[1] > self.max[1]
+    }
+
+    /// Grows the box to contain `p`.
+    pub fn include(&mut self, p: Pt) {
+        self.min[0] = self.min[0].min(p[0]);
+        self.min[1] = self.min[1].min(p[1]);
+        self.max[0] = self.max[0].max(p[0]);
+        self.max[1] = self.max[1].max(p[1]);
+    }
+
+    /// Grows the box to contain `other`.
+    pub fn union(&mut self, other: &Bounds) {
+        if !other.is_empty() {
+            self.include(other.min);
+            self.include(other.max);
+        }
+    }
+
+    /// Grows the box by `d` on every side.
+    #[must_use]
+    pub fn expand(&self, d: f32) -> Bounds {
+        Bounds {
+            min: [self.min[0] - d, self.min[1] - d],
+            max: [self.max[0] + d, self.max[1] + d],
+        }
+    }
+
+    /// Whether `p` is inside.
+    pub fn contains(&self, p: Pt) -> bool {
+        p[0] >= self.min[0] && p[0] <= self.max[0] && p[1] >= self.min[1] && p[1] <= self.max[1]
+    }
+
+    /// Whether the boxes overlap.
+    pub fn intersects(&self, o: &Bounds) -> bool {
+        !(o.min[0] > self.max[0]
+            || o.max[0] < self.min[0]
+            || o.min[1] > self.max[1]
+            || o.max[1] < self.min[1])
+    }
+
+    /// Centre point.
+    pub fn center(&self) -> Pt {
+        [
+            f32::midpoint(self.min[0], self.max[0]),
+            f32::midpoint(self.min[1], self.max[1]),
+        ]
+    }
+
+    /// Width and height.
+    pub fn size(&self) -> Pt {
+        [self.max[0] - self.min[0], self.max[1] - self.min[1]]
+    }
+
+    /// Area.
+    pub fn area(&self) -> f32 {
+        let s = self.size();
+        s[0].max(0.0) * s[1].max(0.0)
+    }
+}
+
+/// The model object a primitive belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Owner {
+    /// A board component, by index in `Board::components`.
+    Component(usize),
+    /// A board pad, by index in `Board::pads`.
+    Pad(usize),
+    /// A track, by index in `Board::tracks`.
+    Track(usize),
+    /// A via, by index in `Board::vias`.
+    Via(usize),
+    /// A zone, by index in `Board::zones`.
+    Zone(usize),
+    /// A schematic symbol, by index in `Sheet::symbols`.
+    Symbol(usize),
+    /// A pin of a schematic symbol.
+    Pin {
+        /// Symbol index.
+        symbol: usize,
+        /// Pin index.
+        pin: usize,
+    },
+    /// A net label or port, by index in `Sheet::labels`.
+    Label(usize),
+    /// A wire, by index in `Sheet::wires`.
+    Wire(usize),
+    /// A hierarchical sheet symbol, by index in `Sheet::sheet_symbols`.
+    SheetSymbol(usize),
+    /// A pin of a hierarchical sheet symbol.
+    SheetPin {
+        /// Sheet symbol index.
+        sheet: usize,
+        /// Pin index.
+        pin: usize,
+    },
+}
+
+/// Horizontal and vertical text anchoring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor {
+    /// Horizontal.
+    pub h: HAlign,
+    /// Vertical.
+    pub v: VAlign,
+}
+
+/// A drawable primitive, in millimetres.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prim {
+    /// A filled area: the first ring is the outline, the rest are holes (even-odd).
+    Fill {
+        /// Rings.
+        rings: Vec<Vec<Pt>>,
+    },
+    /// A stroked polyline with round caps and joins.
+    Stroke {
+        /// Vertices.
+        points: Vec<Pt>,
+        /// Line width.
+        width: f32,
+        /// Whether the last point joins the first.
+        closed: bool,
+    },
+    /// A circle, filled or outlined.
+    Circle {
+        /// Centre.
+        center: Pt,
+        /// Radius.
+        radius: f32,
+        /// Outline width; zero fills.
+        width: f32,
+    },
+    /// Text.
+    Text {
+        /// The string.
+        text: String,
+        /// Anchor point.
+        position: Pt,
+        /// Cap height.
+        height: f32,
+        /// Counter-clockwise rotation, degrees, already turned to read left-to-right or upward.
+        rotation: f32,
+        /// Anchoring.
+        anchor: Anchor,
+        /// Mirrored (bottom-side board text).
+        mirrored: bool,
+        /// Bold.
+        bold: bool,
+    },
+    /// An embedded image.
+    Image {
+        /// Lower-left corner.
+        min: Pt,
+        /// Upper-right corner.
+        max: Pt,
+        /// Index into [`Drawing::images`].
+        image: usize,
+    },
+}
+
+/// A primitive with its colour and owner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    /// Geometry.
+    pub prim: Prim,
+    /// Colour; `None` uses the layer colour.
+    pub color: Option<Rgba>,
+    /// The object it belongs to.
+    pub owner: Option<Owner>,
+    /// Board net, for net highlighting.
+    pub net: Option<usize>,
+    /// Gerber clear polarity: erases what the layer drew before it.
+    pub clear: bool,
+}
+
+impl Item {
+    /// An item in the layer colour.
+    pub fn new(prim: Prim) -> Self {
+        Self {
+            prim,
+            color: None,
+            owner: None,
+            net: None,
+            clear: false,
+        }
+    }
+
+    /// Sets the owner.
+    #[must_use]
+    pub fn owner(mut self, owner: Option<Owner>) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    /// Sets the colour.
+    #[must_use]
+    pub fn color(mut self, color: Option<Rgba>) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Sets the net.
+    #[must_use]
+    pub fn net(mut self, net: Option<usize>) -> Self {
+        self.net = net;
+        self
+    }
+
+    /// Bounding box of the primitive.
+    pub fn bounds(&self) -> Bounds {
+        let mut b = Bounds::EMPTY;
+        match &self.prim {
+            Prim::Fill { rings } => rings.iter().flatten().for_each(|p| b.include(*p)),
+            Prim::Stroke { points, width, .. } => {
+                for p in points {
+                    b.include(*p);
+                }
+                b = b.expand(width / 2.0);
+            }
+            Prim::Circle {
+                center,
+                radius,
+                width,
+            } => {
+                let r = radius + width / 2.0;
+                b.include([center[0] - r, center[1] - r]);
+                b.include([center[0] + r, center[1] + r]);
+            }
+            Prim::Text {
+                text,
+                position,
+                height,
+                rotation,
+                anchor,
+                ..
+            } => {
+                let w = text.chars().count() as f32 * height * 0.72;
+                let x0 = match anchor.h {
+                    HAlign::Left => 0.0,
+                    HAlign::Center => -w / 2.0,
+                    HAlign::Right => -w,
+                };
+                let y0 = match anchor.v {
+                    VAlign::Bottom => 0.0,
+                    VAlign::Middle => -height / 2.0,
+                    VAlign::Top => -height,
+                };
+                let (s, c) = rotation.to_radians().sin_cos();
+                for (x, y) in [
+                    (x0, y0),
+                    (x0 + w, y0),
+                    (x0, y0 + height),
+                    (x0 + w, y0 + height),
+                ] {
+                    b.include([position[0] + x * c - y * s, position[1] + x * s + y * c]);
+                }
+            }
+            Prim::Image { min, max, .. } => {
+                b.include(*min);
+                b.include(*max);
+            }
+        }
+        b
+    }
+}
+
+/// What kind of content a layer holds, for default visibility and grouping in a legend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LayerKind {
+    /// Copper.
+    Copper,
+    /// Silkscreen.
+    Silkscreen,
+    /// Solder mask openings.
+    SolderMask,
+    /// Solder paste.
+    SolderPaste,
+    /// Fabrication drawing.
+    Fabrication,
+    /// Courtyard.
+    Courtyard,
+    /// Board outline.
+    Outline,
+    /// Drill holes.
+    Drill,
+    /// Other mechanical or user layers.
+    Other,
+    /// A schematic sheet.
+    Schematic,
+}
+
+/// One named layer of a drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawLayer {
+    /// Stable key, such as `top_copper` or `holes`.
+    pub key: String,
+    /// Display name, from the source when it has one.
+    pub name: String,
+    /// What the layer holds.
+    pub kind: LayerKind,
+    /// Default colour of its items.
+    pub color: Rgba,
+    /// Shown when the drawing opens.
+    pub visible: bool,
+    /// Items in drawing order.
+    pub items: Vec<Item>,
+}
+
+impl DrawLayer {
+    /// An empty layer.
+    pub fn new(
+        key: impl Into<String>,
+        name: impl Into<String>,
+        kind: LayerKind,
+        color: Rgba,
+        visible: bool,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            name: name.into(),
+            kind,
+            color,
+            visible,
+            items: Vec::new(),
+        }
+    }
+
+    /// Bounding box of every item.
+    pub fn bounds(&self) -> Bounds {
+        let mut b = Bounds::EMPTY;
+        for i in &self.items {
+            b.union(&i.bounds());
+        }
+        b
+    }
+}
+
+/// An embedded image.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    /// MIME type such as `image/png`.
+    pub mime: String,
+    /// Encoded bytes.
+    pub data: Vec<u8>,
+}
+
+/// A complete display list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawing {
+    /// Layers, back to front.
+    pub layers: Vec<DrawLayer>,
+    /// Area to frame when fitting the view (the paper, or the board with a margin).
+    pub frame: Bounds,
+    /// Background colour.
+    pub background: Rgba,
+    /// Fill drawn under every layer (the board substrate), as even-odd rings.
+    pub substrate: Option<(Vec<Vec<Pt>>, Rgba)>,
+    /// Mirrored left to right (a board seen from below).
+    pub mirrored: bool,
+    /// Images referenced by [`Prim::Image`].
+    pub images: Vec<Image>,
+}
+
+impl Drawing {
+    /// The layer with `key`.
+    pub fn layer(&self, key: &str) -> Option<&DrawLayer> {
+        self.layers.iter().find(|l| l.key == key)
+    }
+
+    /// Bounding box of each owner's primitives, over the layers for which `visible` is true.
+    pub fn owner_bounds(&self, visible: impl Fn(&DrawLayer) -> bool) -> HashMap<Owner, Bounds> {
+        let mut out: HashMap<Owner, Bounds> = HashMap::new();
+        for l in self.layers.iter().filter(|l| visible(l)) {
+            for i in &l.items {
+                if let Some(o) = i.owner {
+                    out.entry(o).or_insert(Bounds::EMPTY).union(&i.bounds());
+                }
+            }
+        }
+        out
+    }
+
+    /// Owners whose primitives lie under `p` within `tolerance` millimetres, over visible
+    /// layers, the most specific (smallest) first. Pads, pins and labels come before the
+    /// components and symbols that contain them.
+    pub fn hit(&self, p: Pt, tolerance: f32, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
+        let mut found: HashMap<Owner, f32> = HashMap::new();
+        for l in self.layers.iter().rev().filter(|l| visible(l)) {
+            for i in &l.items {
+                let Some(o) = i.owner else { continue };
+                let b = i.bounds();
+                if !b.expand(tolerance).contains(p) || !item_hit(i, p, tolerance) {
+                    continue;
+                }
+                let area = b.area();
+                found
+                    .entry(o)
+                    .and_modify(|a| *a = a.min(area))
+                    .or_insert(area);
+            }
+        }
+        // A component is hit through any of its parts, so also look up the whole-owner boxes
+        // of components and symbols, which hold body graphics with no fill.
+        for (o, b) in self.owner_bounds(&visible) {
+            if matches!(
+                o,
+                Owner::Component(_) | Owner::Symbol(_) | Owner::SheetSymbol(_)
+            ) && b.contains(p)
+            {
+                found.entry(o).or_insert(b.area());
+            }
+        }
+        let mut v: Vec<(Owner, f32)> = found.into_iter().collect();
+        v.sort_by(|a, b| rank(a.0).cmp(&rank(b.0)).then(a.1.total_cmp(&b.1)));
+        v.into_iter().map(|(o, _)| o).collect()
+    }
+
+    /// Owners whose bounds fall entirely inside `area`.
+    pub fn inside(&self, area: &Bounds, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
+        let mut v: Vec<Owner> = self
+            .owner_bounds(visible)
+            .into_iter()
+            .filter(|(_, b)| !b.is_empty() && area.contains(b.min) && area.contains(b.max))
+            .map(|(o, _)| o)
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+fn rank(o: Owner) -> u8 {
+    match o {
+        Owner::Pin { .. } | Owner::Pad(_) | Owner::SheetPin { .. } => 0,
+        Owner::Label(_) | Owner::Via(_) => 1,
+        Owner::Track(_) | Owner::Wire(_) => 2,
+        Owner::Component(_) | Owner::Symbol(_) | Owner::SheetSymbol(_) => 3,
+        Owner::Zone(_) => 4,
+    }
+}
+
+fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
+    match &i.prim {
+        Prim::Fill { rings } => {
+            let mut inside = false;
+            for r in rings {
+                if point_in_ring(r, p) {
+                    inside = !inside;
+                }
+            }
+            inside || rings.iter().any(|r| dist_to_polyline(r, true, p) <= tol)
+        }
+        Prim::Stroke {
+            points,
+            width,
+            closed,
+        } => dist_to_polyline(points, *closed, p) <= width / 2.0 + tol,
+        Prim::Circle {
+            center,
+            radius,
+            width,
+        } => {
+            let d = ((p[0] - center[0]).powi(2) + (p[1] - center[1]).powi(2)).sqrt();
+            if *width > 0.0 {
+                (d - radius).abs() <= width / 2.0 + tol
+            } else {
+                d <= radius + tol
+            }
+        }
+        Prim::Text { .. } | Prim::Image { .. } => true,
+    }
+}
+
+/// Whether `p` is inside the closed ring (even-odd).
+pub fn point_in_ring(ring: &[Pt], p: Pt) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[j]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Distance from `p` to a polyline.
+pub fn dist_to_polyline(points: &[Pt], closed: bool, p: Pt) -> f32 {
+    let mut best = f32::INFINITY;
+    if points.len() == 1 {
+        return ((p[0] - points[0][0]).powi(2) + (p[1] - points[0][1]).powi(2)).sqrt();
+    }
+    let n = points.len();
+    let segs = if closed { n } else { n.saturating_sub(1) };
+    for i in 0..segs {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        best = best.min(dist_to_segment(a, b, p));
+    }
+    best
+}
+
+fn dist_to_segment(a: Pt, b: Pt, p: Pt) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (x, y) = (a[0] + t * dx, a[1] + t * dy);
+    ((p[0] - x).powi(2) + (p[1] - y).powi(2)).sqrt()
+}
+
+/// Chord tolerance used when flattening arcs, in nanometres.
+pub const TOLERANCE: f64 = 5_000.0;
+
+/// Flattens a contour into millimetre points.
+pub fn contour_pts(c: &Contour) -> Vec<Pt> {
+    c.flatten(TOLERANCE).into_iter().map(pt).collect()
+}
+
+/// Flattens a polygon into rings (outline first).
+pub fn polygon_rings(p: &Polygon) -> Vec<Vec<Pt>> {
+    let mut v = vec![contour_pts(&p.outline)];
+    v.extend(p.holes.iter().map(contour_pts));
+    v
+}
+
+/// A flattened shape: its points and whether they form a closed loop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flat {
+    /// Rings; open shapes have one.
+    pub rings: Vec<Vec<Pt>>,
+    /// Closed (fillable).
+    pub closed: bool,
+}
+
+/// Flattens any model shape.
+pub fn flatten_shape(s: &Shape) -> Flat {
+    match s {
+        Shape::Line { start, end } => Flat {
+            rings: vec![vec![pt(*start), pt(*end)]],
+            closed: false,
+        },
+        Shape::Arc {
+            center,
+            radius,
+            start_angle,
+            sweep,
+        } => {
+            let a = start_angle.to_radians();
+            let from = Point::from_f64(
+                center.x as f64 + *radius as f64 * a.cos(),
+                center.y as f64 + *radius as f64 * a.sin(),
+            );
+            let mut v = vec![from];
+            flatten_arc_into(&mut v, *center, from, *sweep, TOLERANCE);
+            Flat {
+                rings: vec![v.into_iter().map(pt).collect()],
+                closed: false,
+            }
+        }
+        Shape::Circle { center, radius } => Flat {
+            rings: vec![contour_pts(&Contour::circle(*center, *radius))],
+            closed: true,
+        },
+        Shape::Ellipse {
+            center,
+            radius_x,
+            radius_y,
+            rotation,
+        } => {
+            let n = 48;
+            let (s, c) = rotation.to_radians().sin_cos();
+            let ring = (0..n)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+                    let (x, y) = (*radius_x as f64 * t.cos(), *radius_y as f64 * t.sin());
+                    pt(Point::from_f64(
+                        center.x as f64 + x * c - y * s,
+                        center.y as f64 + x * s + y * c,
+                    ))
+                })
+                .collect();
+            Flat {
+                rings: vec![ring],
+                closed: true,
+            }
+        }
+        Shape::Rect {
+            min,
+            max,
+            corner_radius,
+        } => {
+            let (lo, hi) = (
+                Point::new(min.x.min(max.x), min.y.min(max.y)),
+                Point::new(min.x.max(max.x), min.y.max(max.y)),
+            );
+            let c = if *corner_radius > 0 {
+                Contour::rounded_rect(lo, hi, *corner_radius)
+            } else {
+                Contour::rect(lo, hi)
+            };
+            Flat {
+                rings: vec![contour_pts(&c)],
+                closed: true,
+            }
+        }
+        Shape::Polyline { points } => Flat {
+            rings: vec![points.iter().map(|p| pt(*p)).collect()],
+            closed: false,
+        },
+        Shape::Polygon(p) => Flat {
+            rings: polygon_rings(p),
+            closed: true,
+        },
+        Shape::Bezier { points } => {
+            let [p0, p1, p2, p3] = points.map(pt);
+            let v = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.0;
+                    let u = 1.0 - t;
+                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    [
+                        w[0] * p0[0] + w[1] * p1[0] + w[2] * p2[0] + w[3] * p3[0],
+                        w[0] * p0[1] + w[1] * p1[1] + w[2] * p2[1] + w[3] * p3[1],
+                    ]
+                })
+                .collect();
+            Flat {
+                rings: vec![v],
+                closed: false,
+            }
+        }
+    }
+}
+
+/// Primitives for a shape drawn with a stroke `width` (millimetres) and optionally filled.
+pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
+    if let Shape::Circle { center, radius } = s {
+        return vec![Prim::Circle {
+            center: pt(*center),
+            radius: len(*radius),
+            width: if filled { 0.0 } else { width },
+        }];
+    }
+    let f = flatten_shape(s);
+    let mut out = Vec::new();
+    if filled && f.closed {
+        out.push(Prim::Fill {
+            rings: f.rings.clone(),
+        });
+    }
+    if width > 0.0 || !filled || !f.closed {
+        for r in f.rings {
+            out.push(Prim::Stroke {
+                points: r,
+                width: width.max(0.0),
+                closed: f.closed,
+            });
+        }
+    }
+    out
+}

@@ -1,0 +1,891 @@
+//! A 3D board viewer drawn with OpenGL (native) or WebGL 2 (web) inside egui.
+//!
+//! The app must run eframe with the glow renderer and a depth buffer
+//! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+
+use ecad_model::Board;
+use ecad_model::board::ModelSource;
+use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
+use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::math::{Mat4, mul};
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{Scene, SceneOptions, build_scene};
+
+/// One mesh ready for upload: interleaved position and normal, in its own frame.
+#[derive(Debug, Clone)]
+pub struct CpuMesh {
+    /// `x y z nx ny nz` per vertex.
+    pub vertices: Vec<f32>,
+    /// Triangles.
+    pub indices: Vec<u32>,
+    /// sRGB colour, 0–1.
+    pub color: [f32; 4],
+    /// Model to scene transform, column-major.
+    pub transform: [f32; 16],
+    /// Board component it belongs to.
+    pub component: Option<usize>,
+    /// Scene-space bounds.
+    pub bounds: ([f32; 3], [f32; 3]),
+}
+
+/// Everything the 3D view draws, built once per board.
+#[derive(Debug, Clone, Default)]
+pub struct Scene3dData {
+    /// Meshes.
+    pub meshes: Vec<CpuMesh>,
+    /// Scene bounds.
+    pub bounds: ([f32; 3], [f32; 3]),
+    /// Board point at the scene origin, millimetres.
+    pub origin: [f32; 2],
+    /// Board thickness, millimetres.
+    pub thickness: f32,
+    /// Scene bounds of each component.
+    pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
+    /// Models that could not be loaded, by path or name.
+    pub missing_models: Vec<String>,
+    generation: u64,
+}
+
+fn to_srgb(c: [f32; 4]) -> [f32; 4] {
+    let f = |v: f32| {
+        if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    [f(c[0]), f(c[1]), f(c[2]), c[3]]
+}
+
+fn m32(m: &Mat4) -> [f32; 16] {
+    m.map(|v| v as f32)
+}
+
+fn apply(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+    ]
+}
+
+#[allow(clippy::needless_range_loop)]
+fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
+    for i in 0..3 {
+        b.0[i] = b.0[i].min(p[i]);
+        b.1[i] = b.1[i].max(p[i]);
+    }
+}
+
+const EMPTY_BOX: ([f32; 3], [f32; 3]) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+
+impl Scene3dData {
+    /// Builds the scene for `board` and loads component models through `loader`, once per
+    /// distinct model.
+    pub fn build(board: &Board, options: &SceneOptions, loader: &mut dyn ModelLoader) -> Self {
+        let scene = build_scene(board, options);
+        Self::from_scene(&scene, board, loader)
+    }
+
+    /// Converts a built scene.
+    pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut out = Self {
+            origin: [
+                (scene.origin.x as f64 / 1e6) as f32,
+                (scene.origin.y as f64 / 1e6) as f32,
+            ],
+            thickness: scene.thickness as f32,
+            bounds: EMPTY_BOX,
+            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            ..Self::default()
+        };
+        let identity = m32(&pcb_scene3d::math::IDENTITY);
+        let color_of = |materials: &[pcb_scene3d::Material], i: usize| {
+            materials
+                .get(i)
+                .map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color))
+        };
+        for m in &scene.meshes {
+            out.push(m, color_of(&scene.materials, m.material), identity, None);
+        }
+        let mut cache: HashMap<String, Option<Arc<LoadedModel>>> = HashMap::new();
+        for c in &scene.components {
+            let comp = &board.components[c.component];
+            let mut any = false;
+            for mn in &c.models {
+                let model = &comp.models[mn.model];
+                let world = m32(&mul(&c.transform, &mn.transform));
+                if let Some(g) = &mn.generated {
+                    out.push(
+                        g,
+                        color_of(&scene.materials, g.material),
+                        world,
+                        Some(c.component),
+                    );
+                    any = true;
+                    continue;
+                }
+                let key = match &model.source {
+                    ModelSource::Path { path } => path.clone(),
+                    ModelSource::Embedded { name, data } => format!("{name}#{}", data.len()),
+                    ModelSource::Extruded { .. } => continue,
+                };
+                let loaded = cache
+                    .entry(key.clone())
+                    .or_insert_with(|| loader.load(model).map(Arc::new))
+                    .clone();
+                match loaded {
+                    Some(l) if !l.is_empty() => {
+                        for mesh in &l.meshes {
+                            out.push(
+                                mesh,
+                                color_of(&l.materials, mesh.material),
+                                world,
+                                Some(c.component),
+                            );
+                        }
+                        any = true;
+                    }
+                    _ => {
+                        if !out.missing_models.contains(&key) {
+                            out.missing_models.push(key);
+                        }
+                    }
+                }
+            }
+            if !any && let Some(ph) = &c.placeholder {
+                out.push(
+                    ph,
+                    color_of(&scene.materials, ph.material),
+                    m32(&c.transform),
+                    Some(c.component),
+                );
+            }
+        }
+        out
+    }
+
+    fn push(&mut self, m: &Mesh, color: [f32; 4], transform: [f32; 16], component: Option<usize>) {
+        if m.is_empty() {
+            return;
+        }
+        let mut vertices = Vec::with_capacity(m.positions.len() * 6);
+        let mut b = EMPTY_BOX;
+        for (p, n) in m.positions.iter().zip(&m.normals) {
+            vertices.extend_from_slice(p);
+            vertices.extend_from_slice(n);
+            grow(&mut b, apply(&transform, *p));
+        }
+        grow(&mut self.bounds, b.0);
+        grow(&mut self.bounds, b.1);
+        if let Some(c) = component {
+            let e = self.components.entry(c).or_insert(EMPTY_BOX);
+            grow(e, b.0);
+            grow(e, b.1);
+        }
+        self.meshes.push(CpuMesh {
+            vertices,
+            indices: m.indices.clone(),
+            color,
+            transform,
+            component,
+            bounds: b,
+        });
+    }
+
+    /// Converts a scene point to board millimetres (X, Y) and height above the board
+    /// midplane (Z).
+    pub fn to_board(&self, p: [f32; 3]) -> [f32; 3] {
+        [
+            p[0] + self.origin[0],
+            p[1] + self.origin[1],
+            p[2] - self.thickness / 2.0,
+        ]
+    }
+
+    /// Converts board millimetres and height above the midplane to a scene point.
+    pub fn from_board(&self, p: [f32; 3]) -> [f32; 3] {
+        [
+            p[0] - self.origin[0],
+            p[1] - self.origin[1],
+            p[2] + self.thickness / 2.0,
+        ]
+    }
+
+    /// Number of triangles.
+    pub fn triangle_count(&self) -> usize {
+        self.meshes.iter().map(|m| m.indices.len() / 3).sum()
+    }
+}
+
+/// An orbiting camera looking at a target, Z up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitCamera {
+    /// Point looked at.
+    pub target: [f32; 3],
+    /// Angle around Z, degrees.
+    pub yaw: f32,
+    /// Elevation above the board plane, degrees (negative looks from below).
+    pub pitch: f32,
+    /// Distance from the target.
+    pub distance: f32,
+    /// Vertical field of view, degrees.
+    pub fov: f32,
+}
+
+impl Default for OrbitCamera {
+    fn default() -> Self {
+        Self {
+            target: [0.0; 3],
+            yaw: -60.0,
+            pitch: 45.0,
+            distance: 100.0,
+            fov: 35.0,
+        }
+    }
+}
+
+/// Named camera directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewPreset {
+    /// Looking down at the top.
+    Top,
+    /// Looking up at the bottom.
+    Bottom,
+    /// From the front edge.
+    Front,
+    /// Three-quarter view.
+    Iso,
+}
+
+impl OrbitCamera {
+    fn basis(&self) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
+        let (y, p) = (self.yaw.to_radians(), self.pitch.to_radians());
+        let dir = [p.cos() * y.cos(), p.cos() * y.sin(), p.sin()];
+        let eye = [
+            self.target[0] + dir[0] * self.distance,
+            self.target[1] + dir[1] * self.distance,
+            self.target[2] + dir[2] * self.distance,
+        ];
+        let fwd = norm([-dir[0], -dir[1], -dir[2]]);
+        let world_up = if p.cos().abs() < 1e-3 {
+            [-y.cos(), -y.sin(), 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let right = norm(cross(fwd, world_up));
+        let up = cross(right, fwd);
+        (eye, fwd, right, up)
+    }
+
+    /// View-projection matrix for an aspect ratio.
+    pub fn view_proj(&self, aspect: f32, near: f32, far: f32) -> [f32; 16] {
+        let (eye, f, r, u) = self.basis();
+        let view = [
+            r[0],
+            u[0],
+            -f[0],
+            0.0, //
+            r[1],
+            u[1],
+            -f[1],
+            0.0, //
+            r[2],
+            u[2],
+            -f[2],
+            0.0, //
+            -dot(r, eye),
+            -dot(u, eye),
+            dot(f, eye),
+            1.0,
+        ];
+        let t = 1.0 / (self.fov.to_radians() / 2.0).tan();
+        let proj = [
+            t / aspect,
+            0.0,
+            0.0,
+            0.0, //
+            0.0,
+            t,
+            0.0,
+            0.0, //
+            0.0,
+            0.0,
+            (far + near) / (near - far),
+            -1.0, //
+            0.0,
+            0.0,
+            2.0 * far * near / (near - far),
+            0.0,
+        ];
+        mat_mul(&proj, &view)
+    }
+
+    /// Ray from the eye through a point in normalised device coordinates.
+    pub fn ray(&self, ndc: [f32; 2], aspect: f32) -> ([f32; 3], [f32; 3]) {
+        let (eye, f, r, u) = self.basis();
+        let t = (self.fov.to_radians() / 2.0).tan();
+        let d = [
+            f[0] + r[0] * ndc[0] * t * aspect + u[0] * ndc[1] * t,
+            f[1] + r[1] * ndc[0] * t * aspect + u[1] * ndc[1] * t,
+            f[2] + r[2] * ndc[0] * t * aspect + u[2] * ndc[1] * t,
+        ];
+        (eye, norm(d))
+    }
+
+    /// Frames a box.
+    pub fn fit(&mut self, b: ([f32; 3], [f32; 3])) {
+        if b.0[0] > b.1[0] {
+            return;
+        }
+        self.target = [
+            f32::midpoint(b.0[0], b.1[0]),
+            f32::midpoint(b.0[1], b.1[1]),
+            f32::midpoint(b.0[2], b.1[2]),
+        ];
+        let r = ((b.1[0] - b.0[0]).powi(2) + (b.1[1] - b.0[1]).powi(2) + (b.1[2] - b.0[2]).powi(2))
+            .sqrt()
+            / 2.0;
+        self.distance = (r / (self.fov.to_radians() / 2.0).sin()).max(1.0) * 1.05;
+    }
+
+    /// Applies a preset direction.
+    pub fn preset(&mut self, p: ViewPreset) {
+        (self.yaw, self.pitch) = match p {
+            ViewPreset::Top => (-90.0, 89.9),
+            ViewPreset::Bottom => (-90.0, -89.9),
+            ViewPreset::Front => (-90.0, 8.0),
+            ViewPreset::Iso => (-60.0, 45.0),
+        };
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: [f32; 3]) -> [f32; 3] {
+    let l = dot(a, a).sqrt().max(1e-12);
+    [a[0] / l, a[1] / l, a[2] / l]
+}
+fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
+    let mut o = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
+fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<f32> {
+    let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
+    for i in 0..3 {
+        let inv = 1.0 / d[i];
+        let (mut a, mut c) = ((b.0[i] - o[i]) * inv, (b.1[i] - o[i]) * inv);
+        if a > c {
+            std::mem::swap(&mut a, &mut c);
+        }
+        t0 = t0.max(a);
+        t1 = t1.min(c);
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
+}
+
+/// What happened in the 3D view this frame.
+#[derive(Debug, Clone, Default)]
+pub struct Scene3dEvents {
+    /// Component clicked (`Some(None)` for a click on empty space).
+    pub clicked: Option<Option<usize>>,
+    /// Component double-clicked.
+    pub double_clicked: Option<usize>,
+    /// Component under the pointer.
+    pub hovered: Option<usize>,
+    /// Ctrl or Cmd held on the click.
+    pub additive: bool,
+}
+
+/// An interactive 3D view of a board. Keep it between frames.
+pub struct Scene3dView {
+    data: Arc<Scene3dData>,
+    gpu: Arc<Mutex<gl::Gpu>>,
+    /// Camera.
+    pub camera: OrbitCamera,
+    /// Show component models.
+    pub show_components: bool,
+    /// Background colour.
+    pub background: Color32,
+    fitted: bool,
+    last: (Rect, [f32; 16]),
+}
+
+#[allow(clippy::missing_fields_in_debug)]
+impl std::fmt::Debug for Scene3dView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scene3dView")
+            .field("camera", &self.camera)
+            .field("meshes", &self.data.meshes.len())
+            .finish()
+    }
+}
+
+impl Scene3dView {
+    /// A view of `data`.
+    pub fn new(data: Arc<Scene3dData>) -> Self {
+        Self {
+            data,
+            gpu: Arc::new(Mutex::new(gl::Gpu::default())),
+            camera: OrbitCamera::default(),
+            show_components: true,
+            background: Color32::from_rgb(0x1b, 0x1e, 0x24),
+            fitted: false,
+            last: (Rect::NOTHING, [0.0; 16]),
+        }
+    }
+
+    /// The scene shown.
+    pub fn data(&self) -> &Arc<Scene3dData> {
+        &self.data
+    }
+
+    /// Frames the board on the next frame.
+    pub fn fit(&mut self) {
+        self.fitted = false;
+    }
+
+    /// Centres on a component.
+    pub fn focus_component(&mut self, c: usize) {
+        if let Some(b) = self.data.components.get(&c) {
+            self.camera.target = [
+                f32::midpoint(b.0[0], b.1[0]),
+                f32::midpoint(b.0[1], b.1[1]),
+                f32::midpoint(b.0[2], b.1[2]),
+            ];
+            let size = (b.1[0] - b.0[0]).max(b.1[1] - b.0[1]).max(2.0);
+            self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
+        }
+    }
+
+    /// Screen position of a scene point in the last frame, when in front of the camera.
+    pub fn project(&self, p: [f32; 3]) -> Option<Pos2> {
+        let (rect, m) = self.last;
+        let x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+        let y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+        let w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+        if w <= 1e-6 {
+            return None;
+        }
+        Some(pos2(
+            rect.center().x + x / w * rect.width() / 2.0,
+            rect.center().y - y / w * rect.height() / 2.0,
+        ))
+    }
+
+    /// Draws the view filling the available space, highlighting `selected` components.
+    pub fn show(&mut self, ui: &mut Ui, selected: &BTreeSet<usize>) -> Scene3dEvents {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let mut ev = Scene3dEvents::default();
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return ev;
+        }
+        if !self.fitted {
+            self.camera.fit(self.data.bounds);
+            self.fitted = true;
+        }
+        let aspect = rect.width() / rect.height();
+        if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+            let d = response.drag_delta();
+            self.camera.yaw -= d.x * 0.4;
+            self.camera.pitch = (self.camera.pitch + d.y * 0.4).clamp(-89.9, 89.9);
+        }
+        if response.dragged_by(egui::PointerButton::Secondary)
+            || response.dragged_by(egui::PointerButton::Middle)
+            || (response.dragged_by(egui::PointerButton::Primary)
+                && ui.input(|i| i.modifiers.shift))
+        {
+            let d: Vec2 = response.drag_delta();
+            let (_, _, r, u) = self.camera.basis();
+            let k = self.camera.distance * (self.camera.fov.to_radians() / 2.0).tan() * 2.0
+                / rect.height();
+            for i in 0..3 {
+                self.camera.target[i] += (-r[i] * d.x + u[i] * d.y) * k;
+            }
+        }
+        if response.hovered() {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let f = zoom * (-scroll / 300.0).exp();
+            if (f - 1.0).abs() > 1e-4 {
+                self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Home)) {
+                self.camera.fit(self.data.bounds);
+            }
+        }
+        let pick = |cam: &OrbitCamera, p: Pos2| -> Option<usize> {
+            let ndc = [
+                (p.x - rect.center().x) / (rect.width() / 2.0),
+                (rect.center().y - p.y) / (rect.height() / 2.0),
+            ];
+            let (o, d) = cam.ray(ndc, aspect);
+            self.data
+                .components
+                .iter()
+                .filter_map(|(c, b)| ray_box(o, d, b).map(|t| (t, *c)))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, c)| c)
+        };
+        if let Some(p) = response.hover_pos()
+            && self.show_components
+        {
+            ev.hovered = pick(&self.camera, p);
+        }
+        if response.clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            ev.clicked = Some(if self.show_components {
+                pick(&self.camera, p)
+            } else {
+                None
+            });
+            ev.additive = ui.input(|i| i.modifiers.command);
+        }
+        if response.double_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            ev.double_clicked = pick(&self.camera, p);
+        }
+
+        let size = (self.data.bounds.1[0] - self.data.bounds.0[0])
+            .max(self.data.bounds.1[1] - self.data.bounds.0[1])
+            .max(1.0);
+        let near = (self.camera.distance * 0.01).max(0.05);
+        let far = self.camera.distance + size * 4.0;
+        let vp = self.camera.view_proj(aspect, near, far);
+        self.last = (rect, vp);
+        ui.painter().rect_filled(rect, 0.0, self.background);
+        let data = self.data.clone();
+        let gpu = self.gpu.clone();
+        let selected = selected.clone();
+        let hovered = ev.hovered;
+        let show_components = self.show_components;
+        let (_, fwd, _, _) = self.camera.basis();
+        let cb = egui_glow::CallbackFn::new(move |_info, painter| {
+            if let Ok(mut g) = gpu.lock() {
+                g.paint(
+                    painter.gl(),
+                    &data,
+                    &vp,
+                    &selected,
+                    hovered,
+                    show_components,
+                    fwd,
+                );
+            }
+        });
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(cb),
+        });
+        ev
+    }
+}
+
+#[allow(unsafe_code)]
+mod gl {
+    //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
+
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use glow::HasContext as _;
+
+    use super::Scene3dData;
+
+    struct Uploaded {
+        vao: glow::VertexArray,
+        vbo: glow::Buffer,
+        ebo: glow::Buffer,
+        count: i32,
+    }
+
+    #[derive(Default)]
+    pub(super) struct Gpu {
+        program: Option<glow::Program>,
+        failed: bool,
+        generation: u64,
+        meshes: Vec<Uploaded>,
+    }
+
+    // Raw GL handles are plain integers or JS objects owned by the one GL context; they are
+    // only touched from the paint callback, on the thread that owns the context.
+    #[allow(clippy::non_send_fields_in_send_ty)]
+    unsafe impl Send for Gpu {}
+
+    const VS: &str = r"
+        in vec3 a_pos;
+        in vec3 a_normal;
+        uniform mat4 u_vp;
+        uniform mat4 u_model;
+        out vec3 v_normal;
+        void main() {
+            v_normal = mat3(u_model) * a_normal;
+            gl_Position = u_vp * u_model * vec4(a_pos, 1.0);
+        }
+    ";
+
+    const FS: &str = r"
+        in vec3 v_normal;
+        uniform vec4 u_color;
+        uniform vec4 u_tint;
+        uniform vec3 u_view;
+        out vec4 out_color;
+        void main() {
+            vec3 n = normalize(v_normal);
+            if (dot(n, u_view) > 0.0) { n = -n; }
+            vec3 l1 = normalize(vec3(0.4, -0.5, 0.9));
+            vec3 l2 = normalize(vec3(-0.6, 0.4, 0.3));
+            float d = 0.35 + 0.55 * max(dot(n, l1), 0.0) + 0.2 * max(dot(n, l2), 0.0);
+            vec3 h = normalize(l1 - u_view);
+            float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
+            vec3 c = u_color.rgb * d + vec3(s);
+            c = mix(c, u_tint.rgb, u_tint.a);
+            out_color = vec4(c, 1.0);
+        }
+    ";
+
+    impl Gpu {
+        fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
+            if self.failed {
+                return None;
+            }
+            if let Some(p) = self.program {
+                return Some(p);
+            }
+            let version = egui_glow::ShaderVersion::get(gl);
+            let mut header = version.version_declaration().to_owned();
+            header.push('\n');
+            if version.is_embedded() {
+                header.push_str("precision highp float;\n");
+            }
+            unsafe {
+                let program = gl.create_program().ok()?;
+                let mut shaders = Vec::new();
+                for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, FS)] {
+                    let s = gl.create_shader(kind).ok()?;
+                    gl.shader_source(s, &format!("{header}{src}"));
+                    gl.compile_shader(s);
+                    if !gl.get_shader_compile_status(s) {
+                        eprintln!("3D shader: {}", gl.get_shader_info_log(s));
+                        self.failed = true;
+                        return None;
+                    }
+                    gl.attach_shader(program, s);
+                    shaders.push(s);
+                }
+                gl.bind_attrib_location(program, 0, "a_pos");
+                gl.bind_attrib_location(program, 1, "a_normal");
+                gl.link_program(program);
+                if !gl.get_program_link_status(program) {
+                    eprintln!("3D program: {}", gl.get_program_info_log(program));
+                    self.failed = true;
+                    return None;
+                }
+                for s in shaders {
+                    gl.detach_shader(program, s);
+                    gl.delete_shader(s);
+                }
+                self.program = Some(program);
+                Some(program)
+            }
+        }
+
+        fn upload(&mut self, gl: &glow::Context, data: &Scene3dData) {
+            unsafe {
+                for m in self.meshes.drain(..) {
+                    gl.delete_vertex_array(m.vao);
+                    gl.delete_buffer(m.vbo);
+                    gl.delete_buffer(m.ebo);
+                }
+                for m in &data.meshes {
+                    let (Ok(vao), Ok(vbo), Ok(ebo)) = (
+                        gl.create_vertex_array(),
+                        gl.create_buffer(),
+                        gl.create_buffer(),
+                    ) else {
+                        continue;
+                    };
+                    gl.bind_vertex_array(Some(vao));
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+                    gl.buffer_data_u8_slice(
+                        glow::ARRAY_BUFFER,
+                        bytemuck::cast_slice(&m.vertices),
+                        glow::STATIC_DRAW,
+                    );
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+                    gl.buffer_data_u8_slice(
+                        glow::ELEMENT_ARRAY_BUFFER,
+                        bytemuck::cast_slice(&m.indices),
+                        glow::STATIC_DRAW,
+                    );
+                    gl.enable_vertex_attrib_array(0);
+                    gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 24, 0);
+                    gl.enable_vertex_attrib_array(1);
+                    gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
+                    gl.bind_vertex_array(None);
+                    self.meshes.push(Uploaded {
+                        vao,
+                        vbo,
+                        ebo,
+                        count: m.indices.len() as i32,
+                    });
+                }
+            }
+            self.generation = data.generation;
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn paint(
+            &mut self,
+            gl: &Arc<glow::Context>,
+            data: &Scene3dData,
+            vp: &[f32; 16],
+            selected: &BTreeSet<usize>,
+            hovered: Option<usize>,
+            show_components: bool,
+            view_dir: [f32; 3],
+        ) {
+            let Some(program) = self.program(gl) else {
+                return;
+            };
+            if self.generation != data.generation {
+                self.upload(gl, data);
+            }
+            unsafe {
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_func(glow::LEQUAL);
+                gl.depth_mask(true);
+                gl.clear_depth_f32(1.0);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+                gl.disable(glow::BLEND);
+                gl.disable(glow::CULL_FACE);
+                gl.use_program(Some(program));
+                let loc = |n: &str| gl.get_uniform_location(program, n);
+                gl.uniform_matrix_4_f32_slice(loc("u_vp").as_ref(), false, vp);
+                gl.uniform_3_f32(
+                    loc("u_view").as_ref(),
+                    view_dir[0],
+                    view_dir[1],
+                    view_dir[2],
+                );
+                let u_model = loc("u_model");
+                let u_color = loc("u_color");
+                let u_tint = loc("u_tint");
+                for (m, up) in data.meshes.iter().zip(&self.meshes) {
+                    if m.component.is_some() && !show_components {
+                        continue;
+                    }
+                    let tint = match m.component {
+                        Some(c) if selected.contains(&c) => [0.35, 0.65, 1.0, 0.55],
+                        Some(c) if hovered == Some(c) => [1.0, 1.0, 1.0, 0.25],
+                        _ => [0.0; 4],
+                    };
+                    gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                    gl.uniform_4_f32(
+                        u_color.as_ref(),
+                        m.color[0],
+                        m.color[1],
+                        m.color[2],
+                        m.color[3],
+                    );
+                    gl.uniform_4_f32(u_tint.as_ref(), tint[0], tint[1], tint[2], tint[3]);
+                    gl.bind_vertex_array(Some(up.vao));
+                    gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
+                }
+                gl.bind_vertex_array(None);
+                gl.disable(glow::DEPTH_TEST);
+                gl.enable(glow::BLEND);
+            }
+        }
+    }
+}
+
+/// Loads models from files held in memory, such as files dropped into a web page.
+#[derive(Debug, Default, Clone)]
+pub struct MemoryModels {
+    /// File contents by lower-case file name (no directories).
+    pub files: HashMap<String, Arc<Vec<u8>>>,
+}
+
+impl ModelLoader for MemoryModels {
+    fn load(&mut self, model: &ecad_model::board::Model3d) -> Option<LoadedModel> {
+        use ecad_model::board::ModelFormat;
+        match &model.source {
+            ModelSource::Path { path } => {
+                let name = path.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+                let mut candidates = vec![name.clone()];
+                if let Some(stem) = name.rsplit_once('.').map(|(s, _)| s) {
+                    candidates.push(format!("{stem}.wrl"));
+                    candidates.push(format!("{stem}.stl"));
+                }
+                candidates.iter().find_map(|c| {
+                    let bytes = self.files.get(c)?;
+                    pcb_scene3d::loaders::load_bytes(bytes, ModelFormat::from_path(c))
+                })
+            }
+            ModelSource::Embedded { name, data } => {
+                let format = match model.format {
+                    ModelFormat::Unknown => ModelFormat::from_path(name),
+                    f => f,
+                };
+                pcb_scene3d::loaders::load_bytes(data, format)
+            }
+            ModelSource::Extruded { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_view_projects_x_right_y_up() {
+        let mut cam = OrbitCamera::default();
+        cam.preset(ViewPreset::Top);
+        cam.target = [0.0; 3];
+        cam.distance = 50.0;
+        let m = cam.view_proj(1.0, 0.1, 500.0);
+        let proj = |p: [f32; 3]| {
+            let x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
+            let y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
+            let w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
+            [x / w, y / w]
+        };
+        let o = proj([0.0, 0.0, 0.0]);
+        assert!(proj([10.0, 0.0, 0.0])[0] > o[0] + 0.01);
+        assert!(proj([0.0, 10.0, 0.0])[1] > o[1] + 0.01);
+    }
+
+    #[test]
+    fn ray_hits_box_in_front() {
+        let mut cam = OrbitCamera::default();
+        cam.preset(ViewPreset::Top);
+        cam.distance = 50.0;
+        let (o, d) = cam.ray([0.0, 0.0], 1.0);
+        assert!(ray_box(o, d, &([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])).is_some());
+        assert!(ray_box(o, d, &([5.0, 5.0, -1.0], [6.0, 6.0, 1.0])).is_none());
+    }
+}
