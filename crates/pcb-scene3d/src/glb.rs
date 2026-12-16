@@ -6,10 +6,10 @@
 
 use std::collections::HashMap;
 
-use ecad_model::board::{Board, ModelSource};
+use ecad_model::board::Board;
 use serde_json::{Value, json};
 
-use crate::loaders::{LoadedModel, ModelLoader};
+use crate::loaders::{LoadedModel, ModelKey, ModelLoader};
 use crate::mesh::Mesh;
 use crate::{Material, Scene};
 
@@ -122,7 +122,7 @@ impl Gltf {
 }
 
 /// Writes the scene as GLB, loading component models through `loader`. Models are loaded
-/// once per distinct path or embedded name.
+/// once per distinct path or embedded file.
 pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Vec<u8> {
     let mut g = Gltf::default();
     let materials: Vec<usize> = scene.materials.iter().map(|m| g.material(m)).collect();
@@ -136,7 +136,7 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
             children.push(g.node(json!({ "name": mesh.name, "mesh": mi })));
         }
     }
-    let mut cache: HashMap<String, Option<usize>> = HashMap::new();
+    let mut cache = HashMap::new();
     for c in &scene.components {
         let comp = &board.components[c.component];
         let mut kids = Vec::new();
@@ -147,21 +147,12 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
                 g.primitive(mesh, mat)
                     .and_then(|p| g.mesh(&mesh.name, vec![p]))
             } else {
-                let key = match &model.source {
-                    ModelSource::Path { path } => format!("path:{path}"),
-                    ModelSource::Embedded { name, data } => {
-                        format!("embedded:{name}:{}", data.len())
-                    }
-                    ModelSource::Extruded { .. } => continue,
+                let Some(key) = ModelKey::new(model) else {
+                    continue;
                 };
-                if let Some(hit) = cache.get(&key) {
-                    *hit
-                } else {
-                    let loaded = loader.load(model);
-                    let mi = loaded.and_then(|l| g.loaded(&key, &l));
-                    cache.insert(key, mi);
-                    mi
-                }
+                *cache
+                    .entry(key)
+                    .or_insert_with(|| loader.load(model).and_then(|l| g.loaded(key.name(), &l)))
             };
             if let Some(mi) = gltf_mesh {
                 kids.push(g.node(json!({ "mesh": mi, "matrix": m.transform })));

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelKey, ModelLoader};
 use pcb_scene3d::math::{Mat4, mul};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Scene, SceneOptions, build_scene};
@@ -112,7 +112,7 @@ impl Scene3dData {
         for m in &scene.meshes {
             out.push(m, color_of(&scene.materials, m.material), identity, None);
         }
-        let mut cache: HashMap<String, Option<Arc<LoadedModel>>> = HashMap::new();
+        let mut cache = HashMap::new();
         for c in &scene.components {
             let comp = &board.components[c.component];
             let mut any = false;
@@ -129,15 +129,10 @@ impl Scene3dData {
                     any = true;
                     continue;
                 }
-                let key = match &model.source {
-                    ModelSource::Path { path } => path.clone(),
-                    ModelSource::Embedded { name, data } => format!("{name}#{}", data.len()),
-                    ModelSource::Extruded { .. } => continue,
+                let Some(key) = ModelKey::new(model) else {
+                    continue;
                 };
-                let loaded = cache
-                    .entry(key.clone())
-                    .or_insert_with(|| loader.load(model).map(Arc::new))
-                    .clone();
+                let loaded = cache.entry(key).or_insert_with(|| loader.load(model));
                 match loaded {
                     Some(l) if !l.is_empty() => {
                         for mesh in &l.meshes {
@@ -151,8 +146,8 @@ impl Scene3dData {
                         any = true;
                     }
                     _ => {
-                        if !out.missing_models.contains(&key) {
-                            out.missing_models.push(key);
+                        if !out.missing_models.iter().any(|name| name == key.name()) {
+                            out.missing_models.push(key.name().to_owned());
                         }
                     }
                 }
@@ -860,6 +855,63 @@ impl ModelLoader for MemoryModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_models_keep_their_mesh_and_component_frame() {
+        use ecad_model::board::{Component, Model3d};
+        use ecad_model::geometry::{Contour, Point, Point3, mm};
+        use ecad_model::layer::Side;
+        let mut board = Board {
+            outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
+            ..Default::default()
+        };
+        for (x, width, side) in [
+            (5.0, 1, Side::Top),
+            (15.0, 3, Side::Bottom),
+            (10.0, 1, Side::Top),
+        ] {
+            // Equal names and byte lengths do not imply the same embedded model.
+            let data = format!(
+                "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
+            );
+            let model = Model3d {
+                source: ModelSource::Embedded {
+                    name: "part.stl".into(),
+                    data: data.into_bytes(),
+                },
+                offset: Point3 {
+                    x: mm(0.5),
+                    y: 0,
+                    z: 0,
+                },
+                scale: [2.0, 1.0, 1.0],
+                ..Model3d::from_path("part.stl")
+            };
+            board.components.push(Component {
+                position: Point::from_mm(x, 5.0),
+                rotation: 90.0,
+                side,
+                models: vec![model],
+                ..Default::default()
+            });
+        }
+        let data = Scene3dData::build(
+            &board,
+            &SceneOptions::default(),
+            &mut MemoryModels::default(),
+        );
+        assert_eq!(data.missing_models, Vec::<String>::new());
+        for (id, x, y_min, y_max) in [
+            (0, -5.0, 0.5, 2.5),
+            (1, 5.0, -6.5, -0.5),
+            (2, 0.0, 0.5, 2.5),
+        ] {
+            let (min, max) = data.components[&id];
+            assert!((max[0] - x).abs() < 1e-5);
+            assert!((min[1] - y_min).abs() < 1e-5);
+            assert!((max[1] - y_max).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn top_view_projects_x_right_y_up() {

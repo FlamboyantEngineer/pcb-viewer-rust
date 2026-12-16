@@ -1,7 +1,7 @@
 //! Builds a 3D scene from an [`ecad_model`] board and writes it as glTF binary (GLB).
 //!
 //! The scene is in millimetres with Z up and the board centred on the origin: the board body
-//! spans `-thickness/2..thickness/2`, the top side faces +Z. Copper, solder mask openings and
+//! spans `-thickness/2..thickness/2`, the top side faces +Z. Copper, exposed finish, solder paste and
 //! silkscreen are flat meshes stacked just above each face. Components carry their 3D models
 //! as placements; [`glb::write_glb`] loads them through a [`loaders::ModelLoader`] and turns the
 //! scene to the Y-up frame glTF expects.
@@ -20,7 +20,7 @@ pub mod mesh;
 pub mod step;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId, Drill, PadKind};
+use ecad_model::board::{Board, ComponentId, Drill, PadCopper, PadKind};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side, StackMaterial};
 
@@ -76,6 +76,8 @@ pub mod mat {
     pub const HOLE: usize = 5;
     /// Placeholder component body.
     pub const BODY: usize = 6;
+    /// Solder paste.
+    pub const PASTE: usize = 7;
 }
 
 /// What to put in the scene and how it looks.
@@ -164,6 +166,7 @@ pub struct Scene {
 const Z_COPPER: f64 = 0.018;
 const Z_LEVEL: f64 = 0.0004;
 const Z_OPEN: f64 = 0.03;
+const Z_PASTE: f64 = 0.033;
 const Z_SILK: f64 = 0.036;
 const Z_CAP: f64 = 0.042;
 
@@ -243,6 +246,7 @@ impl<'a> Builder<'a> {
             Material::srgb("silkscreen", silk, 0.0, 0.7),
             Material::srgb("hole", Color::rgb(0x18, 0x18, 0x18), 0.0, 1.0),
             Material::srgb("body", Color::rgb(0x2a, 0x2a, 0x2e), 0.0, 0.6),
+            Material::srgb("solder_paste", Color::rgb(0xa5, 0xa3, 0xa2), 0.55, 0.38),
         ];
         Self {
             board,
@@ -399,11 +403,13 @@ impl<'a> Builder<'a> {
         };
         let z_copper = face + s * Z_COPPER;
         let z_open = face + s * Z_OPEN;
+        let z_paste = face + s * Z_PASTE;
         let z_silk = face + s * Z_SILK;
 
         let mut covered = Mesh::new(format!("copper_{tag}"), mat::COVERED_COPPER);
         let mut open = Mesh::new(format!("finish_{tag}"), mat::FINISH);
         let mut cleared = Mesh::new(format!("copper_clear_{tag}"), mat::MASK);
+        let mut paste = Mesh::new(format!("paste_{tag}"), mat::PASTE);
         let mut silk = Mesh::new(format!("silkscreen_{tag}"), mat::SILK);
 
         for z in board
@@ -436,34 +442,40 @@ impl<'a> Builder<'a> {
             }
         }
         for p in &board.pads {
-            let Some(c) = p.copper_on(copper_layer) else {
+            let copper = p.copper_on(copper_layer);
+            if copper.is_none() && !p.has_paste(side) {
                 continue;
-            };
+            }
             let hole = p
                 .drill
                 .as_ref()
                 .filter(|d| d.diameter > 0)
                 .map(|d: &Drill| self.ring(&d.contour(p.position, p.rotation)));
-            let (target, z) = if p.mask_open(side) {
-                (&mut open, z_open)
-            } else {
-                (&mut covered, z_copper)
-            };
-            for poly in c.polygons() {
-                let place = |c: &Contour| {
-                    let mut c = c.clone();
-                    rotate_contour(&mut c, p.rotation);
-                    c.translate(p.position);
-                    c
-                };
-                let mut rings = vec![self.ring(&place(&poly.outline))];
-                rings.extend(poly.holes.iter().map(|h| self.ring(&place(h))));
-                if let Some(h) = &hole
-                    && h.first().is_some_and(|&q| ring_contains(&rings[0], q))
-                {
-                    rings.push(h.clone());
+            let draw = |target: &mut Mesh, z, geometry: &PadCopper, margin| {
+                for poly in p.placed_polygons(geometry, margin) {
+                    let mut rings = self.polygon_rings(&poly);
+                    if let Some(h) = &hole
+                        && h.first().is_some_and(|&q| ring_contains(&rings[0], q))
+                    {
+                        rings.push(h.clone());
+                    }
+                    target.flat(&rings, z, up);
                 }
-                target.flat(&rings, z, up);
+            };
+            if let Some(c) = &copper {
+                // An opening smaller than the copper leaves a covered rim. A larger
+                // opening cannot expose more metal than is present on the pad.
+                let margin = p.mask_margin.unwrap_or(0).min(0);
+                if !p.mask_open(side) || margin < 0 {
+                    draw(&mut covered, z_copper, c, 0);
+                }
+                if p.mask_open(side) {
+                    draw(&mut open, z_open, c, margin);
+                }
+            }
+            if p.has_paste(side) {
+                let face = copper.unwrap_or_else(|| p.surface_geometry(side));
+                draw(&mut paste, z_paste, &face, p.paste_margin.unwrap_or(0));
             }
         }
         for v in board.vias.iter().filter(|v| v.span.contains(copper_layer)) {
@@ -480,27 +492,25 @@ impl<'a> Builder<'a> {
                 open.flat(&rings, z_open, up);
             }
         }
-        for g in board
-            .graphics
-            .iter()
-            .filter(|g| g.layer == Layer::SolderMask(side) && !g.clear)
-        {
+        for g in board.graphics.iter().filter(|g| !g.clear) {
+            let (target, z) = if g.layer == Layer::SolderMask(side) {
+                (&mut open, z_open)
+            } else if g.layer == Layer::SolderPaste(side) {
+                (&mut paste, z_paste)
+            } else if g.layer == Layer::Silkscreen(side) {
+                (&mut silk, z_silk)
+            } else {
+                continue;
+            };
             for poly in self.shape_polygons(&g.shape, g.filled, g.stroke.width) {
-                open.flat(&poly, z_open, up);
-            }
-        }
-        for g in board
-            .graphics
-            .iter()
-            .filter(|g| g.layer == Layer::Silkscreen(side) && !g.clear)
-        {
-            for poly in self.shape_polygons(&g.shape, g.filled, g.stroke.width) {
-                silk.flat(&poly, z_silk, up);
+                target.flat(&poly, z, up);
             }
         }
         for t in board.texts.iter().filter(|t| t.text.visible) {
             let (target, z) = if t.layer == Layer::Silkscreen(side) {
                 (&mut silk, z_silk)
+            } else if t.layer == Layer::SolderPaste(side) {
+                (&mut paste, z_paste)
             } else if t.layer == copper_layer {
                 (&mut covered, z_copper)
             } else {
@@ -525,7 +535,9 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        self.scene.meshes.extend([covered, cleared, open, silk]);
+        self.scene
+            .meshes
+            .extend([covered, cleared, open, paste, silk]);
     }
 
     /// The filled area a shape covers: its inside when filled and closed, plus a band of
@@ -788,24 +800,6 @@ impl<'a> Builder<'a> {
         let mut mesh = Mesh::new("placeholder", mat::BODY);
         mesh.prism(&[ring], 0.0, h);
         Some(mesh)
-    }
-}
-
-fn rotate_contour(c: &mut Contour, degrees: f64) {
-    if degrees == 0.0 {
-        return;
-    }
-    c.start = c.start.rotated(Point::ZERO, degrees);
-    for seg in &mut c.segments {
-        match seg {
-            ecad_model::geometry::PathSegment::Line { to } => {
-                *to = to.rotated(Point::ZERO, degrees);
-            }
-            ecad_model::geometry::PathSegment::Arc { center, to, .. } => {
-                *center = center.rotated(Point::ZERO, degrees);
-                *to = to.rotated(Point::ZERO, degrees);
-            }
-        }
     }
 }
 
