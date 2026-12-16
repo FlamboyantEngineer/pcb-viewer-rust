@@ -82,6 +82,26 @@ pub enum OverlayKind {
     Zone(Bounds),
 }
 
+const PIN_FOOT_RADIUS: f32 = 2.5;
+
+enum ProjectedOverlay {
+    Pin {
+        anchor: Pos2,
+        head: Pos2,
+        radius: f32,
+    },
+    Zone {
+        body: Rect,
+        tag: Option<Rect>,
+    },
+}
+
+impl Overlay {
+    fn stroke(&self) -> Stroke {
+        Stroke::new(if self.active { 2.5 } else { 1.5 }, self.color)
+    }
+}
+
 /// What the view should emphasise.
 #[derive(Debug, Clone, Default)]
 pub struct Highlight {
@@ -936,20 +956,69 @@ impl DrawingView {
         Some(Shape::Vec(out))
     }
 
-    fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
-        let w = if o.active { 2.5 } else { 1.5 };
+    fn project_overlay(&self, rect: Rect, o: &Overlay) -> ProjectedOverlay {
         match o.kind {
-            OverlayKind::Point(p) => {
-                let s = self.camera.to_screen(rect, p);
-                let head = s - vec2(0.0, 18.0);
-                painter.line_segment([s, head], Stroke::new(w, o.color));
-                painter.circle(
-                    head,
-                    if o.active { 9.0 } else { 7.5 },
-                    o.color,
-                    Stroke::new(1.5, Color32::WHITE),
-                );
-                painter.circle_filled(s, 2.5, o.color);
+            OverlayKind::Point(point) => {
+                let anchor = self.camera.to_screen(rect, point);
+                ProjectedOverlay::Pin {
+                    anchor,
+                    head: anchor - vec2(0.0, 18.0),
+                    radius: if o.active { 9.0 } else { 7.5 },
+                }
+            }
+            OverlayKind::Zone(bounds) => {
+                let body = self.screen_rect(rect, &bounds);
+                let tag = o.label.as_ref().map(|label| {
+                    Rect::from_min_size(
+                        body.left_top() - vec2(0.0, 18.0),
+                        vec2(8.0 + 7.0 * label.len() as f32, 16.0),
+                    )
+                });
+                ProjectedOverlay::Zone { body, tag }
+            }
+        }
+    }
+
+    /// Test a world-space pointer against a marker in the most recent viewport.
+    /// The pin head, stem, foot and zone tag retain their screen size at any zoom.
+    pub fn hit_overlay(&self, overlay: &Overlay, point: Pt) -> bool {
+        const TOLERANCE: f32 = 3.0;
+        let rect = self.last_rect;
+        if !rect.is_positive() {
+            return false;
+        }
+        let p = self.camera.to_screen(rect, point);
+        if !rect.contains(p) {
+            return false;
+        }
+        let edge = TOLERANCE + overlay.stroke().width / 2.0;
+        match self.project_overlay(rect, overlay) {
+            ProjectedOverlay::Pin {
+                anchor,
+                head,
+                radius,
+            } => {
+                p.distance(head) <= radius + TOLERANCE
+                    || p.distance(anchor) <= PIN_FOOT_RADIUS + TOLERANCE
+                    || Rect::from_two_pos(anchor, head).distance_to_pos(p) <= edge
+            }
+            ProjectedOverlay::Zone { body, tag } => {
+                body.distance_to_pos(p) <= edge
+                    || tag.is_some_and(|r| r.distance_to_pos(p) <= TOLERANCE)
+            }
+        }
+    }
+
+    fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
+        match self.project_overlay(rect, o) {
+            ProjectedOverlay::Pin {
+                anchor,
+                head,
+                radius,
+            } => {
+                painter.line_segment([anchor, head], o.stroke());
+                painter.circle(head, radius, o.color, Stroke::new(1.5, Color32::WHITE));
+                painter.circle_filled(anchor, PIN_FOOT_RADIUS, o.color);
                 if let Some(l) = &o.label {
                     painter.text(
                         head,
@@ -960,20 +1029,15 @@ impl DrawingView {
                     );
                 }
             }
-            OverlayKind::Zone(b) => {
-                let r = self.screen_rect(rect, &b);
+            ProjectedOverlay::Zone { body, tag } => {
                 painter.rect(
-                    r,
+                    body,
                     3.0,
                     o.color.gamma_multiply(0.12),
-                    Stroke::new(w, o.color),
+                    o.stroke(),
                     StrokeKind::Middle,
                 );
-                if let Some(l) = &o.label {
-                    let tag = Rect::from_min_size(
-                        r.left_top() - vec2(0.0, 18.0),
-                        vec2(8.0 + 7.0 * l.len() as f32, 16.0),
-                    );
+                if let (Some(l), Some(tag)) = (&o.label, tag) {
                     painter.rect_filled(tag, 3.0, o.color);
                     painter.text(
                         tag.center(),
@@ -1016,6 +1080,80 @@ mod tests {
         h.frame_only(|ui| {
             v.show(ui, &Highlight::default(), &[]);
         });
+    }
+
+    #[test]
+    fn overlay_picking_tracks_the_pin_and_screen_left_tag_at_any_zoom_or_side() {
+        use super::{Bounds, Camera2d, Overlay, OverlayKind};
+        use egui::{Color32, vec2};
+
+        let mut h = Harness::new();
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let anchor = [18.0, 8.0];
+        let pin = Overlay {
+            kind: OverlayKind::Point(anchor),
+            color: Color32::RED,
+            label: Some("42".into()),
+            active: false,
+        };
+        assert!(!view.hit_overlay(&pin, anchor));
+        let bounds = Bounds {
+            min: [10.0, 5.0],
+            max: [30.0, 15.0],
+        };
+        let zone = Overlay {
+            kind: OverlayKind::Zone(bounds),
+            ..pin.clone()
+        };
+        for (mirrored, scale) in [(false, 2.0), (false, 15.0), (true, 2.0), (true, 15.0)] {
+            let camera = Camera2d {
+                center: [20.0, 10.0],
+                scale,
+                mirrored,
+            };
+            view.restore_camera(camera);
+            h.frame_only(|ui| {
+                view.show(ui, &Highlight::default(), &[pin.clone(), zone.clone()]);
+            });
+            let rect = view.last_rect;
+            let offset =
+                |from, x, y| camera.to_world(rect, camera.to_screen(rect, from) + vec2(x, y));
+            for (x, y) in [
+                (0.0, -18.0),
+                (7.0, -18.0),
+                (2.0, -6.0),
+                (0.0, 0.0),
+                (0.0, 4.0),
+            ] {
+                assert!(view.hit_overlay(&pin, offset(anchor, x, y)));
+            }
+            assert!(!view.hit_overlay(&pin, offset(anchor, 7.0, -5.0)));
+            assert!(!view.hit_overlay(&pin, offset(anchor, 0.0, -32.0)));
+            let outer = offset(anchor, 11.5, -18.0);
+            assert!(!view.hit_overlay(&pin, outer));
+            assert!(view.hit_overlay(
+                &Overlay {
+                    active: true,
+                    ..pin.clone()
+                },
+                outer
+            ));
+
+            let left_top = [if mirrored { 30.0 } else { 10.0 }, 15.0];
+            let label = offset(left_top, 11.0, -10.0);
+            assert!(view.hit_overlay(&zone, label));
+            assert!(!view.hit_overlay(
+                &Overlay {
+                    label: None,
+                    ..zone.clone()
+                },
+                label
+            ));
+            assert!(!view.hit_overlay(&zone, offset(left_top, 30.0, -10.0)));
+            assert!(view.hit_overlay(&zone, bounds.center()));
+            assert!(view.hit_overlay(&zone, offset(left_top, -2.0, 8.0)));
+            assert!(!view.hit_overlay(&zone, offset(left_top, -8.0, 8.0)));
+        }
     }
 
     #[test]
