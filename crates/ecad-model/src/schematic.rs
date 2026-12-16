@@ -163,6 +163,28 @@ pub struct Sheet {
     pub images: Vec<SchImage>,
     /// Background color, when the source sets one.
     pub background: Option<Color>,
+    /// Border and title block settings saved with the sheet, when the source has them
+    /// (Altium); `None` leaves the frame to the viewer's style for the source tool.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub frame: Option<PageFrame>,
+}
+
+/// The border, reference zones and title block a sheet asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PageFrame {
+    /// Draw the border with its reference zones.
+    pub border: bool,
+    /// Draw the tool's standard title block.
+    pub title_block: bool,
+    /// Reference zones across.
+    pub zones_x: u32,
+    /// Reference zones down.
+    pub zones_y: u32,
+    /// Width of the zone strip between the paper edge and the drawing area.
+    pub margin: Coord,
+    /// Border and zone colour, when the source sets one.
+    pub color: Option<Color>,
 }
 
 impl Sheet {
@@ -254,6 +276,9 @@ pub struct SchSymbol {
     pub mirror_y: bool,
     /// Unit (part) number for multi-unit parts, starting at 1.
     pub unit: u32,
+    /// Number of units the part has, when the source says; zero when unknown.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unit_count: u32,
     /// Body graphics in sheet coordinates.
     pub graphics: Vec<SchGraphic>,
     /// Pins in sheet coordinates.
@@ -510,6 +535,12 @@ pub struct SheetSymbol {
     pub stroke: Stroke,
     /// Fill.
     pub fill: Fill,
+    /// The sheet name as placed on the page, when the source places it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub name_text: Option<Text>,
+    /// The file name as placed on the page, when the source places it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub file_text: Option<Text>,
 }
 
 /// An embedded image.

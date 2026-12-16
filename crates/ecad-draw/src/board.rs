@@ -2,12 +2,14 @@
 
 use ecad_model::Board;
 use ecad_model::board::{Pad, PadCopper};
-use ecad_model::geometry::{Contour, HAlign, Point, Polygon, VAlign, normalize_degrees};
+use ecad_model::geometry::{
+    Contour, HAlign, Point, Polygon, TextMetrics, VAlign, normalize_degrees,
+};
 use ecad_model::layer::{Layer, Side};
 
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba, contour_pts, len,
-    polygon_rings, pt, shape_prims,
+    polygon_rings, pt, shape_prims, text_prim,
 };
 
 /// Display colour of a layer, after KiCad's default palette.
@@ -371,26 +373,20 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
         .filter(|t| t.layer == layer && t.text.visible)
     {
         let mirrored = t.text.style.mirrored || layer.side() == Some(Side::Bottom);
-        let (rotation, anchor) = readable(
-            t.text.rotation,
-            Anchor {
-                h: t.text.style.h_align,
-                v: t.text.style.v_align,
-            },
-        );
+        let anchor = Anchor {
+            h: t.text.style.h_align,
+            v: t.text.style.v_align,
+        };
+        // KiCad keeps board text upright; Altium draws it at its true angle.
+        let (rotation, anchor) = match t.text.style.metrics {
+            TextMetrics::KiCad => readable(t.text.rotation, anchor),
+            TextMetrics::Altium => (normalize_degrees(t.text.rotation) as f32, anchor),
+        };
         let _ = front;
         dl.items.push(
-            Item::new(Prim::Text {
-                text: t.text.text.clone(),
-                position: pt(t.text.position),
-                height: len(t.text.style.height),
-                rotation,
-                anchor,
-                mirrored,
-                bold: t.text.style.bold || t.text.style.thickness * 6 > t.text.style.height,
-            })
-            .owner(t.component.map(Owner::Component))
-            .color(t.text.style.color.map(Rgba::from)),
+            Item::new(text_prim(&t.text, rotation, anchor, mirrored))
+                .owner(t.component.map(Owner::Component))
+                .color(t.text.style.color.map(Rgba::from)),
         );
     }
 }

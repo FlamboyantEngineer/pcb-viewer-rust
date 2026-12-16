@@ -766,6 +766,25 @@ pub struct TextStyle {
     pub mirrored: bool,
     /// Explicit color.
     pub color: Option<Color>,
+    /// How stroke text sits around its anchor, which differs between tools.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metrics: TextMetrics,
+    /// Width the drawn glyphs span when the source fixes it (Altium stores the autosized
+    /// box of each text); zero when the font's own advances decide.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fit_width: Coord,
+}
+
+/// The placement rules of a tool's stroke text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum TextMetrics {
+    /// KiCad: the anchor box runs from a descender's depth below the baseline to just above
+    /// the capitals, and is as wide as the advances plus the pen width.
+    #[default]
+    KiCad,
+    /// Altium: the anchor sits on the baseline at the left end of the glyphs.
+    Altium,
 }
 
 impl Default for TextStyle {
@@ -781,6 +800,8 @@ impl Default for TextStyle {
             v_align: VAlign::Bottom,
             mirrored: false,
             color: None,
+            metrics: TextMetrics::KiCad,
+            fit_width: 0,
         }
     }
 }

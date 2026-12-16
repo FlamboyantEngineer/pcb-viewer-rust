@@ -1,0 +1,60 @@
+//! Outline fonts metric-compatible with the ones ECAD files name.
+//!
+//! Altium schematics are set in Times New Roman by default and Altium boards may use Arial;
+//! KiCad can name TrueType faces too. [`install`] adds Liberation Serif and Liberation Sans
+//! (SIL Open Font License 1.1, see `fonts/OFL.txt`), which have the same glyph widths as
+//! Times New Roman and Arial, so text runs as long as it does in the source tool. Without
+//! them the views fall back to egui's proportional font.
+
+use ecad_draw::TextFont;
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+use egui::{Context, FontData, FontFamily};
+
+const SANS: &str = "ecad-sans";
+const SERIF: &str = "ecad-serif";
+
+/// Adds the outline fonts to `ctx` unless it has them. Fonts added after text was laid
+/// out in a pass take effect from the next pass.
+pub fn install(ctx: &Context) {
+    if is_installed(ctx) {
+        return;
+    }
+    for (name, data) in [
+        (
+            SANS,
+            &include_bytes!("../fonts/LiberationSans-Regular.ttf")[..],
+        ),
+        (
+            SERIF,
+            &include_bytes!("../fonts/LiberationSerif-Regular.ttf")[..],
+        ),
+    ] {
+        ctx.add_font(FontInsert::new(
+            name,
+            FontData::from_static(data),
+            vec![InsertFontFamily {
+                family: FontFamily::Name(name.into()),
+                priority: FontPriority::Highest,
+            }],
+        ));
+    }
+}
+
+/// Whether `ctx`'s current fonts include the outline fonts.
+pub fn is_installed(ctx: &Context) -> bool {
+    ctx.fonts(|f| {
+        let families = &f.definitions().families;
+        families.contains_key(&FontFamily::Name(SANS.into()))
+            && families.contains_key(&FontFamily::Name(SERIF.into()))
+    })
+}
+
+/// The egui family that draws `font`; `installed` says whether [`is_installed`] holds.
+pub fn family(installed: bool, font: TextFont) -> FontFamily {
+    match font {
+        TextFont::Serif if installed => FontFamily::Name(SERIF.into()),
+        TextFont::Sans | TextFont::Stroke if installed => FontFamily::Name(SANS.into()),
+        TextFont::Mono => FontFamily::Monospace,
+        _ => FontFamily::Proportional,
+    }
+}

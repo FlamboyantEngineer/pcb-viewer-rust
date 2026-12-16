@@ -1,23 +1,39 @@
 //! Schematic sheets as display lists.
 
 use ecad_model::geometry::{
-    Color, Coord, Fill, HAlign, Point, Shape, Stroke, Text, VAlign, mm, normalize_degrees,
+    Color, Coord, Dash, Fill, HAlign, Point, Shape, Stroke, Text, TextMetrics, VAlign, mm,
+    normalize_degrees,
 };
 use ecad_model::schematic::{
-    DEFAULT_WIRE_WIDTH, LabelKind, LabelShape, NetLabel, Pin, PinDecoration, SchGraphic, Sheet,
+    DEFAULT_WIRE_WIDTH, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic,
+    Sheet, SheetSymbol,
 };
 
 use crate::board::readable;
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, len, pt,
-    shape_prims,
+    Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, TextFont,
+    dash_pattern, dashed, len, pt, shape_prims, text_prim,
 };
+
+/// Which tool's look a sheet is drawn in: page frame, title block and default colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SheetStyle {
+    /// KiCad's drawing sheet and default colour theme.
+    #[default]
+    KiCad,
+    /// Altium's sheet border, reference zones and standard title block.
+    Altium,
+}
 
 /// Colours of a schematic.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetTheme {
+    /// Frame and title block layout.
+    pub style: SheetStyle,
     /// Paper.
     pub background: Rgba,
+    /// Use the paper colour the sheet itself sets, when it sets one.
+    pub sheet_background: bool,
     /// Page border and title block.
     pub frame: Rgba,
     /// Wires.
@@ -38,29 +54,43 @@ pub struct SheetTheme {
     pub pin_number: Rgba,
     /// Designators.
     pub reference: Rgba,
-    /// Values and other fields.
+    /// Values.
     pub value: Rgba,
+    /// Other symbol fields.
+    pub field: Rgba,
     /// Local labels.
     pub label: Rgba,
-    /// Global and hierarchical labels.
+    /// Global labels.
     pub global_label: Rgba,
+    /// Hierarchical labels.
+    pub hier_label: Rgba,
     /// Free text and drawings.
     pub note: Rgba,
     /// Hierarchical sheet symbols.
     pub sheet: Rgba,
+    /// Sheet symbol names.
+    pub sheet_name: Rgba,
+    /// Sheet symbol file names.
+    pub sheet_file: Rgba,
+    /// Sheet symbol pins.
+    pub sheet_pin: Rgba,
     /// No-connect markers.
     pub no_connect: Rgba,
+    /// Default line width, millimetres.
+    pub line: f32,
 }
 
 impl SheetTheme {
-    /// KiCad's classic light schematic colours.
-    pub fn light() -> Self {
+    /// KiCad's default ("KiCad Default") schematic colours, as KiCad 7 plots them.
+    pub fn kicad() -> Self {
         Self {
+            style: SheetStyle::KiCad,
             background: Rgba::hex(0xf5_f4ef),
+            sheet_background: true,
             frame: Rgba::hex(0x84_0000),
-            wire: Rgba::hex(0x00_8400),
+            wire: Rgba::hex(0x00_9600),
             bus: Rgba::hex(0x00_0084),
-            junction: Rgba::hex(0x00_8400),
+            junction: Rgba::hex(0x00_9600),
             body: Rgba::hex(0x84_0000),
             body_fill: Rgba::hex(0xff_ffc2),
             pin: Rgba::hex(0x84_0000),
@@ -68,18 +98,70 @@ impl SheetTheme {
             pin_number: Rgba::hex(0xa9_0000),
             reference: Rgba::hex(0x00_6464),
             value: Rgba::hex(0x00_6464),
-            label: Rgba::hex(0x00_0000),
+            field: Rgba::hex(0x84_0084),
+            label: Rgba::hex(0x0f_0f0f),
             global_label: Rgba::hex(0x84_0000),
-            note: Rgba::hex(0x00_0084),
-            sheet: Rgba::hex(0x84_0084),
-            no_connect: Rgba::hex(0x00_00c8),
+            hier_label: Rgba::hex(0x72_5600),
+            note: Rgba::hex(0x00_00c2),
+            sheet: Rgba::hex(0x84_0000),
+            sheet_name: Rgba::hex(0x00_6464),
+            sheet_file: Rgba::hex(0x72_5600),
+            sheet_pin: Rgba::hex(0x00_6464),
+            no_connect: Rgba::hex(0x00_0084),
+            line: 0.1524,
         }
     }
 
-    /// A dark schematic theme.
+    /// Altium Designer's default schematic colours, used where the file sets none.
+    pub fn altium() -> Self {
+        Self {
+            style: SheetStyle::Altium,
+            background: Rgba::hex(0xff_fcf8),
+            sheet_background: true,
+            frame: Rgba::hex(0x00_0000),
+            wire: Rgba::hex(0x00_0080),
+            bus: Rgba::hex(0x00_0080),
+            junction: Rgba::hex(0x00_0080),
+            body: Rgba::hex(0x80_0000),
+            body_fill: Rgba::hex(0xff_ffb0),
+            pin: Rgba::hex(0x00_0000),
+            pin_name: Rgba::hex(0x00_0000),
+            pin_number: Rgba::hex(0x00_0000),
+            reference: Rgba::hex(0x00_0080),
+            value: Rgba::hex(0x00_0080),
+            field: Rgba::hex(0x00_0080),
+            label: Rgba::hex(0x80_0000),
+            global_label: Rgba::hex(0x80_0000),
+            hier_label: Rgba::hex(0x80_0000),
+            note: Rgba::hex(0x00_0000),
+            sheet: Rgba::hex(0x80_0000),
+            sheet_name: Rgba::hex(0x00_0080),
+            sheet_file: Rgba::hex(0x00_0080),
+            sheet_pin: Rgba::hex(0x80_0000),
+            no_connect: Rgba::hex(0xff_0000),
+            line: 0.254,
+        }
+    }
+
+    /// The default look of the tool a design came from.
+    pub fn for_format(format: ecad_model::SourceFormat) -> Self {
+        match format {
+            ecad_model::SourceFormat::Altium => Self::altium(),
+            _ => Self::kicad(),
+        }
+    }
+
+    /// KiCad's colours; kept for callers that pick a light or dark sheet.
+    pub fn light() -> Self {
+        Self::kicad()
+    }
+
+    /// A dark schematic theme in KiCad's layout.
     pub fn dark() -> Self {
         Self {
+            style: SheetStyle::KiCad,
             background: Rgba::hex(0x1c_1c1f),
+            sheet_background: false,
             frame: Rgba::hex(0x9a_6b6b),
             wire: Rgba::hex(0x4f_c26b),
             bus: Rgba::hex(0x6b_8ce8),
@@ -91,24 +173,39 @@ impl SheetTheme {
             pin_number: Rgba::hex(0xe0_7a7a),
             reference: Rgba::hex(0x6c_d0d0),
             value: Rgba::hex(0x6c_d0d0),
+            field: Rgba::hex(0xc0_80c0),
             label: Rgba::hex(0xe8_e8e8),
             global_label: Rgba::hex(0xe0_9a7a),
+            hier_label: Rgba::hex(0xd0_b060),
             note: Rgba::hex(0x8c_a8ff),
             sheet: Rgba::hex(0xd0_7ad0),
+            sheet_name: Rgba::hex(0x6c_d0d0),
+            sheet_file: Rgba::hex(0xd0_b060),
+            sheet_pin: Rgba::hex(0x6c_d0d0),
             no_connect: Rgba::hex(0x7a_8cff),
+            line: 0.1524,
         }
+    }
+
+    /// This theme in another tool's layout, keeping the colours.
+    #[must_use]
+    pub fn with_style(mut self, style: SheetStyle) -> Self {
+        self.style = style;
+        self
     }
 }
 
 impl Default for SheetTheme {
     fn default() -> Self {
-        Self::light()
+        Self::kicad()
     }
 }
 
 struct B<'a> {
     theme: &'a SheetTheme,
     items: Vec<Item>,
+    /// Frame colour the sheet sets, over the theme's.
+    theme_frame: Option<Rgba>,
 }
 
 fn col(c: Option<Color>, d: Rgba) -> Rgba {
@@ -118,8 +215,6 @@ fn col(c: Option<Color>, d: Rgba) -> Rgba {
 fn width_or(s: Stroke, d: f32) -> f32 {
     if s.width > 0 { len(s.width) } else { d }
 }
-
-const LINE: f32 = 0.1524;
 
 impl B<'_> {
     fn push(&mut self, prim: Prim, color: Rgba, owner: Option<Owner>) {
@@ -138,24 +233,20 @@ impl B<'_> {
                 v: t.style.v_align,
             },
         );
-        self.push(
-            Prim::Text {
-                text: t.text.clone(),
-                position: pt(t.position),
-                height: len(t.style.height),
-                rotation,
-                anchor,
-                mirrored: false,
-                bold: t.style.bold,
-            },
-            color,
-            owner,
-        );
+        let mut prim = text_prim(t, rotation, anchor, false);
+        if let Prim::Text { font, .. } = &mut prim
+            && self.theme.style == SheetStyle::Altium
+            && matches!(font, TextFont::Stroke)
+        {
+            // Altium sheets use TrueType text; Times New Roman is the default system font.
+            *font = TextFont::Serif;
+        }
+        self.push(prim, color, owner);
     }
 
     fn graphic(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
         let stroke = col(g.stroke.color, default);
-        let width = width_or(g.stroke, LINE * 0.85);
+        let width = width_or(g.stroke, self.theme.line);
         let fill = match g.fill {
             Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
             Fill::None | Fill::Color(_) => None,
@@ -170,7 +261,56 @@ impl B<'_> {
             }
         }
         for p in shape_prims(&g.shape, width, false) {
-            self.push(p, stroke, owner);
+            self.push_dashed(p, g.stroke.dash, stroke, owner);
+        }
+    }
+
+    /// Pushes a stroke, split into dashes when the style asks for them.
+    fn push_dashed(&mut self, p: Prim, dash: Dash, color: Rgba, owner: Option<Owner>) {
+        let pattern = match &p {
+            Prim::Stroke { width, .. } => dash_pattern(dash, *width),
+            Prim::Circle { width, .. } if *width > 0.0 => dash_pattern(dash, *width),
+            _ => None,
+        };
+        let Some(pattern) = pattern else {
+            self.push(p, color, owner);
+            return;
+        };
+        let (points, width, closed) = match p {
+            Prim::Stroke {
+                points,
+                width,
+                closed,
+            } => (points, width, closed),
+            Prim::Circle {
+                center,
+                radius,
+                width,
+            } => (
+                (0..72)
+                    .map(|i| {
+                        let a = i as f32 / 72.0 * std::f32::consts::TAU;
+                        [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+                    })
+                    .collect(),
+                width,
+                true,
+            ),
+            other => {
+                self.push(other, color, owner);
+                return;
+            }
+        };
+        for d in dashed(&points, closed, &pattern) {
+            self.push(
+                Prim::Stroke {
+                    points: d,
+                    width,
+                    closed: false,
+                },
+                color,
+                owner,
+            );
         }
     }
 
@@ -195,7 +335,7 @@ impl B<'_> {
         let th = self.theme;
         let color = col(p.color, th.pin);
         let end = p.body_end();
-        let line = LINE * 0.85;
+        let line = th.line;
         let (sin, cos) = p.direction.to_radians().sin_cos();
         let along = |from: Point, d: Coord| {
             Point::from_f64(
@@ -251,7 +391,8 @@ impl B<'_> {
         } else {
             !(90.0..=270.0).contains(&dir)
         };
-        let gap = mm(0.25);
+        // KiCad keeps pin text 4 mil clear of the pin's pen.
+        let gap = mm(0.1016) + mm(f64::from(line) / 2.0);
         let show_name = p.show_name && !p.name.is_empty() && p.name != "~";
         let side_offset = |q: Point, d: Coord| {
             if vertical {
@@ -324,8 +465,10 @@ impl B<'_> {
             l.text.style.color,
             match l.kind {
                 LabelKind::Local | LabelKind::Power => th.label,
-                LabelKind::SheetPin => th.sheet,
-                _ => th.global_label,
+                LabelKind::SheetPin => th.sheet_pin,
+                LabelKind::Hierarchical => th.hier_label,
+                LabelKind::Global => th.global_label,
+                LabelKind::Directive => th.note,
             },
         );
         match label_outline(l) {
@@ -334,7 +477,7 @@ impl B<'_> {
                 self.push(
                     Prim::Stroke {
                         points: outline.iter().map(|p| pt(*p)).collect(),
-                        width: LINE * 0.85,
+                        width: th.line,
                         closed: true,
                     },
                     color,
@@ -408,6 +551,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     let mut b = B {
         theme,
         items: Vec::new(),
+        theme_frame: None,
     };
     let mut page = Bounds::EMPTY;
     let pb = sheet.page_bbox();
@@ -422,7 +566,10 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         };
     }
     if sheet.paper.is_some() {
-        frame(&mut b, page, sheet);
+        match theme.style {
+            SheetStyle::KiCad => kicad_frame(&mut b, page, sheet),
+            SheetStyle::Altium => altium_frame(&mut b, page, sheet),
+        }
     }
     let mut images = Vec::new();
     for img in &sheet.images {
@@ -444,7 +591,13 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         b.graphic(g, theme.note, None);
     }
     for t in &sheet.texts {
-        b.text(t, col(t.style.color, theme.note), None);
+        let mut t = std::borrow::Cow::Borrowed(t);
+        if theme.style == SheetStyle::Altium
+            && let Some(v) = altium_special_string(&t.text, sheet)
+        {
+            t.to_mut().text = v;
+        }
+        b.text(&t, col(t.style.color, theme.note), None);
     }
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
         let min = Point::new(s.position.x, s.position.y - s.size.height);
@@ -461,29 +614,23 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
                 b.push(p, Rgba::from(c), Some(Owner::SheetSymbol(si)));
             }
         }
-        for p in shape_prims(&shape, width_or(s.stroke, LINE), false) {
-            b.push(
+        for p in shape_prims(&shape, width_or(s.stroke, theme.line), false) {
+            b.push_dashed(
                 p,
+                s.stroke.dash,
                 col(s.stroke.color, theme.sheet),
                 Some(Owner::SheetSymbol(si)),
             );
         }
-        let name = Text {
-            text: s.name.clone(),
-            position: Point::new(s.position.x, s.position.y + mm(0.6)),
-            rotation: 0.0,
-            style: ecad_model::geometry::TextStyle {
-                height: mm(1.27),
-                h_align: HAlign::Left,
-                v_align: VAlign::Bottom,
-                ..Default::default()
-            },
-            visible: true,
-        };
-        b.text(&name, theme.sheet, Some(Owner::SheetSymbol(si)));
+        sheet_symbol_texts(&mut b, s, si);
         for (pi, p) in s.pins.iter().enumerate() {
             b.label(p, Owner::SheetPin { sheet: si, pin: pi });
         }
+    }
+    // Parts drawn as several units show the unit letter after the designator (U2A, U2B).
+    let mut units: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for sym in &sheet.symbols {
+        *units.entry(sym.designator.as_str()).or_default() += 1;
     }
     for (si, sym) in sheet.symbols.iter().enumerate() {
         for g in &sym.graphics {
@@ -500,26 +647,46 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         for f in &sym.fields {
             let c = match f.name.as_str() {
-                "Reference" => theme.reference,
+                "Reference" | "Designator" => theme.reference,
+                "Value" | "Comment" => theme.value,
                 "" => theme.body,
-                _ => theme.value,
+                _ => theme.field,
             };
+            let multi = sym.unit_count > 1
+                || sym.unit > 1
+                || units.get(sym.designator.as_str()).is_some_and(|&n| n > 1);
+            if multi
+                && matches!(f.name.as_str(), "Reference" | "Designator")
+                && f.text.text == sym.designator
+                && (1..=26).contains(&sym.unit)
+            {
+                let mut t = f.text.clone();
+                t.text.push(char::from(b'A' + (sym.unit - 1) as u8));
+                b.text(&t, col(t.style.color, c), Some(Owner::Symbol(si)));
+                continue;
+            }
             b.text(&f.text, col(f.text.style.color, c), Some(Owner::Symbol(si)));
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
-        b.polyline(
-            &w.points,
-            col(w.stroke.color, theme.wire),
-            width_or(w.stroke, LINE),
-            Some(Owner::Wire(wi)),
-        );
+        if w.points.len() >= 2 {
+            b.push_dashed(
+                Prim::Stroke {
+                    points: w.points.iter().map(|p| pt(*p)).collect(),
+                    width: width_or(w.stroke, theme.line),
+                    closed: false,
+                },
+                w.stroke.dash,
+                col(w.stroke.color, theme.wire),
+                Some(Owner::Wire(wi)),
+            );
+        }
     }
     for w in &sheet.bus_entries {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.wire),
-            width_or(w.stroke, LINE),
+            width_or(w.stroke, theme.line),
             None,
         );
     }
@@ -527,7 +694,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.bus),
-            width_or(w.stroke, LINE) * 2.5,
+            width_or(w.stroke, theme.line) * 2.5,
             None,
         );
     }
@@ -552,13 +719,13 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         b.polyline(
             &[Point::new(p.x - s, p.y - s), Point::new(p.x + s, p.y + s)],
             theme.no_connect,
-            LINE,
+            theme.line,
             None,
         );
         b.polyline(
             &[Point::new(p.x - s, p.y + s), Point::new(p.x + s, p.y - s)],
             theme.no_connect,
-            LINE,
+            theme.line,
             None,
         );
     }
@@ -586,63 +753,462 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     Drawing {
         layers: vec![layer],
         frame,
-        background: theme.background,
+        background: sheet
+            .background
+            .filter(|c| theme.sheet_background && c.a > 0)
+            .map_or(theme.background, Rgba::from),
         substrate: None,
         mirrored: false,
         images,
     }
 }
 
-fn frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
+/// The name and file name of a hierarchical sheet symbol, where each tool puts them.
+fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
     let th = b.theme;
-    let m = 10.0;
-    let (min, max) = (
-        [page.min[0] + m, page.min[1] + m],
-        [page.max[0] - m, page.max[1] - m],
-    );
-    let rect = |a: [f32; 2], c: [f32; 2]| vec![a, [c[0], a[1]], c, [a[0], c[1]]];
-    b.push(
-        Prim::Stroke {
-            points: rect(min, max),
-            width: 0.15,
-            closed: true,
+    let owner = Some(Owner::SheetSymbol(si));
+    let mk = |text: String, position: Point, v_align: VAlign| Text {
+        text,
+        position,
+        rotation: 0.0,
+        style: ecad_model::geometry::TextStyle {
+            height: mm(1.27),
+            width: mm(1.27),
+            h_align: HAlign::Left,
+            v_align,
+            ..Default::default()
         },
-        th.frame,
-        None,
-    );
-    let (w, h) = (110.0, 32.0);
-    let tb_min = [max[0] - w, min[1]];
+        visible: true,
+    };
+    let top = s.position.y;
+    let bottom = s.position.y - s.size.height;
+    let x = s.position.x;
+    let kicad = th.style == SheetStyle::KiCad;
+    let file_label = |f: &str| {
+        if kicad {
+            format!("File: {f}")
+        } else {
+            f.to_owned()
+        }
+    };
+    // Placed texts from the source win; otherwise each tool's default spot.
+    let name = s.name_text.clone().unwrap_or_else(|| {
+        let y = if kicad {
+            top + mm(0.2)
+        } else {
+            top + mm(0.25) + if s.file_name.is_empty() { 0 } else { mm(3.81) }
+        };
+        mk(s.name.clone(), Point::new(x, y), VAlign::Bottom)
+    });
+    let mut file = s.file_text.clone().unwrap_or_else(|| {
+        if kicad {
+            mk(
+                s.file_name.clone(),
+                Point::new(x, bottom - mm(0.2)),
+                VAlign::Top,
+            )
+        } else {
+            mk(
+                s.file_name.clone(),
+                Point::new(x, top + mm(0.25)),
+                VAlign::Bottom,
+            )
+        }
+    });
+    if !file.text.is_empty() {
+        file.text = file_label(&file.text);
+    }
+    let name_color = col(name.style.color, th.sheet_name);
+    let file_color = col(file.style.color, th.sheet_file);
+    b.text(&name, name_color, owner);
+    b.text(&file, file_color, owner);
+}
+
+/// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
+/// parameter of that name, or one the sheet itself knows.
+fn altium_special_string(text: &str, sheet: &Sheet) -> Option<String> {
+    let name = text.strip_prefix('=')?.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let param = sheet
+        .title_block
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+        .filter(|v| !v.is_empty() && !v.starts_with('*'));
+    param.or_else(|| match name.to_ascii_lowercase().as_str() {
+        "documentname" | "documentfullpathandname" => Some(sheet.file_name.clone()),
+        _ => None,
+    })
+}
+
+/// A frame text: `baseline` is where the glyphs sit (Y up).
+#[allow(clippy::too_many_arguments)]
+fn frame_text(
+    b: &mut B<'_>,
+    text: &str,
+    at: [f32; 2],
+    height: f32,
+    h: HAlign,
+    v: VAlign,
+    pen: f32,
+    bold: bool,
+    italic: bool,
+    font: TextFont,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let color = b.theme_frame.unwrap_or(b.theme.frame);
     b.push(
-        Prim::Stroke {
-            points: rect(tb_min, [max[0], min[1] + h]),
-            width: 0.15,
-            closed: true,
-        },
-        th.frame,
-        None,
-    );
-    let rows = [
-        ("Title", sheet.title_block.get("title")),
-        ("Rev", sheet.title_block.get("rev")),
-        ("Date", sheet.title_block.get("date")),
-        ("Company", sheet.title_block.get("company")),
-    ];
-    for (i, (k, v)) in rows.iter().enumerate() {
-        b.push(
-            Prim::Text {
-                text: format!("{k}: {}", v.map_or("", String::as_str)),
-                position: [tb_min[0] + 2.0, tb_min[1] + h - 6.0 - 7.0 * i as f32],
-                height: if i == 0 { 2.0 } else { 1.5 },
-                rotation: 0.0,
-                anchor: Anchor {
-                    h: HAlign::Left,
-                    v: VAlign::Bottom,
-                },
-                mirrored: false,
-                bold: i == 0,
+        Prim::Text {
+            metrics: if font == TextFont::Stroke {
+                TextMetrics::KiCad
+            } else {
+                TextMetrics::Altium
             },
-            th.frame,
-            None,
+            text: text.to_owned(),
+            position: at,
+            height,
+            rotation: 0.0,
+            anchor: Anchor { h, v },
+            mirrored: false,
+            bold,
+            italic,
+            font,
+            width: height,
+            thickness: pen,
+            fit: 0.0,
+        },
+        color,
+        None,
+    );
+}
+
+fn rect_pts(a: [f32; 2], c: [f32; 2]) -> Vec<[f32; 2]> {
+    vec![a, [c[0], a[1]], c, [a[0], c[1]]]
+}
+
+fn frame_line(b: &mut B<'_>, points: Vec<[f32; 2]>, closed: bool, width: f32) {
+    let color = b.theme_frame.unwrap_or(b.theme.frame);
+    b.push(
+        Prim::Stroke {
+            points,
+            width,
+            closed,
+        },
+        color,
+        None,
+    );
+}
+
+/// ISO and ANSI paper names by size, for the title block.
+fn paper_name(page: Bounds) -> String {
+    let [w, h] = page.size();
+    let (w, h) = (w.max(h), w.min(h));
+    let sizes = [
+        ("A5", 210.0, 148.0),
+        ("A4", 297.0, 210.0),
+        ("A3", 420.0, 297.0),
+        ("A2", 594.0, 420.0),
+        ("A1", 841.0, 594.0),
+        ("A0", 1189.0, 841.0),
+        ("A", 279.4, 215.9),
+        ("B", 431.8, 279.4),
+        ("C", 558.8, 431.8),
+        ("D", 863.6, 558.8),
+        ("E", 1117.6, 863.6),
+        ("USLegal", 355.6, 215.9),
+    ];
+    sizes
+        .iter()
+        .find(|(_, sw, sh)| (w - sw).abs() < 1.5 && (h - sh).abs() < 1.5)
+        .map_or_else(|| format!("{w:.0}x{h:.0}mm"), |(n, _, _)| (*n).to_owned())
+}
+
+/// KiCad's default drawing sheet: a double border with reference zones every 50 mm and the
+/// title block in the lower right corner, laid out as KiCad 7 plots it.
+fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
+    let (w, h) = (page.size()[0], page.size()[1]);
+    // KiCad lays the sheet out from the top-left corner, Y down.
+    let k = |x: f32, y: f32| [page.min[0] + x, page.max[1] - y];
+    let lw = 0.1524;
+    for m in [10.0, 12.0] {
+        frame_line(b, rect_pts(k(m, m), k(w - m, h - m)), true, lw);
+    }
+    let stroke = TextFont::Stroke;
+    let zone = |b: &mut B<'_>, s: &str, at: [f32; 2], ha: HAlign| {
+        frame_text(
+            b,
+            s,
+            at,
+            1.3,
+            ha,
+            VAlign::Middle,
+            0.1524,
+            false,
+            false,
+            stroke,
+        );
+    };
+    let cols = ((w - 20.0) / 50.0).ceil() as usize;
+    for i in 0..cols {
+        let x = 10.0 + 50.0 * i as f32;
+        if i > 0 {
+            frame_line(b, vec![k(x, 10.0), k(x, 12.0)], false, lw);
+            frame_line(b, vec![k(x, h - 12.0), k(x, h - 10.0)], false, lw);
+        }
+        let n = (i + 1).to_string();
+        zone(b, &n, k(x + 25.0, 11.0), HAlign::Left);
+        zone(b, &n, k(x + 25.0, h - 11.0), HAlign::Left);
+    }
+    let rows = ((h - 20.0) / 50.0).ceil() as usize;
+    for i in 0..rows {
+        let y = 10.0 + 50.0 * i as f32;
+        if i > 0 {
+            frame_line(b, vec![k(10.0, y), k(12.0, y)], false, lw);
+            frame_line(b, vec![k(w - 12.0, y), k(w - 10.0, y)], false, lw);
+        }
+        let l = char::from(b'A' + (i % 26) as u8).to_string();
+        zone(b, &l, k(11.0, y + 25.0), HAlign::Center);
+        zone(b, &l, k(w - 11.0, y + 25.0), HAlign::Center);
+    }
+    // Title block: 108 x 32 mm against the inner border's lower right corner.
+    let (rx, by) = (w - 12.0, h - 12.0);
+    frame_line(b, rect_pts(k(rx - 108.0, by - 32.0), k(rx, by)), true, lw);
+    for dy in [3.5, 6.5, 10.5, 16.5] {
+        frame_line(b, vec![k(rx - 108.0, by - dy), k(rx, by - dy)], false, lw);
+    }
+    frame_line(
+        b,
+        vec![k(rx - 88.0, by - 6.5), k(rx - 88.0, by - 3.5)],
+        false,
+        lw,
+    );
+    frame_line(b, vec![k(rx - 24.0, by - 6.5), k(rx - 24.0, by)], false, lw);
+    let tb = |key: &str| sheet.title_block.get(key).map_or("", String::as_str);
+    // Text sits on baselines measured from the block's bottom edge.
+    let text = |b: &mut B<'_>, s: &str, x: f32, base: f32, size: f32, pen: f32, bold: bool| {
+        let lift = 0.125 * size + 0.04 * pen;
+        let [px, py] = k(rx - x, by - base);
+        frame_text(
+            b,
+            s,
+            [px, py - lift],
+            size,
+            HAlign::Left,
+            VAlign::Bottom,
+            pen,
+            bold,
+            false,
+            stroke,
+        );
+    };
+    text(b, "KiCad E.D.A.", 107.0, 1.42, 1.5, 0.1524, false);
+    if let (Some(n), Some(c)) = (
+        sheet.title_block.get("sheet_number"),
+        sheet.title_block.get("sheet_count"),
+    ) {
+        text(b, &format!("Id: {n}/{c}"), 22.0, 1.42, 1.5, 0.1524, false);
+    }
+    text(
+        b,
+        &format!("Size: {}", paper_name(page)),
+        107.0,
+        4.22,
+        1.5,
+        0.1524,
+        false,
+    );
+    text(
+        b,
+        &format!("Date: {}", tb("date")),
+        85.0,
+        4.22,
+        1.5,
+        0.1524,
+        false,
+    );
+    text(
+        b,
+        &format!("Rev: {}", tb("rev")),
+        22.0,
+        4.22,
+        1.5,
+        0.3,
+        true,
+    );
+    {
+        let size = 2.0;
+        let pen = 0.4;
+        let lift = 0.125 * size + 0.04 * pen;
+        let [px, py] = k(rx - 107.0, by - 7.77);
+        frame_text(
+            b,
+            &format!("Title: {}", tb("title")),
+            [px, py - lift],
+            size,
+            HAlign::Left,
+            VAlign::Bottom,
+            pen,
+            true,
+            true,
+            stroke,
         );
     }
+    text(
+        b,
+        &format!("File: {}", sheet.file_name),
+        107.0,
+        11.62,
+        1.5,
+        0.1524,
+        false,
+    );
+    text(
+        b,
+        &format!("Sheet: {}", sheet.name),
+        107.0,
+        14.32,
+        1.5,
+        0.1524,
+        false,
+    );
+    text(b, tb("company"), 107.0, 17.32, 1.5, 0.3, true);
+    for i in 1..=4 {
+        let c = tb(&format!("comment{i}"));
+        text(b, c, 107.0, 17.32 + 3.0 * i as f32, 1.5, 0.1524, false);
+    }
+}
+
+/// Altium's sheet border with its reference zone strip, and the standard title block when
+/// the sheet turns it on.
+fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
+    let frame = sheet.frame.unwrap_or(PageFrame {
+        border: true,
+        title_block: false,
+        zones_x: 4,
+        zones_y: 4,
+        margin: mm(5.08),
+        color: None,
+    });
+    if let Some(c) = frame.color {
+        b.theme_frame = Some(Rgba::from(c));
+    }
+    let lw = 0.127;
+    let serif = TextFont::Serif;
+    let m = len(frame.margin).max(1.0);
+    let (lo, hi) = (page.min, page.max);
+    let (ilo, ihi) = ([lo[0] + m, lo[1] + m], [hi[0] - m, hi[1] - m]);
+    if frame.border {
+        frame_line(b, rect_pts(lo, hi), true, lw);
+        frame_line(b, rect_pts(ilo, ihi), true, lw);
+        let zh = (m * 0.45).min(2.2);
+        let nx = frame.zones_x.max(1);
+        let zw = (hi[0] - lo[0]) / nx as f32;
+        for i in 0..nx {
+            let x0 = lo[0] + zw * i as f32;
+            if i > 0 {
+                frame_line(b, vec![[x0, lo[1]], [x0, ilo[1]]], false, lw);
+                frame_line(b, vec![[x0, ihi[1]], [x0, hi[1]]], false, lw);
+            }
+            let n = (i + 1).to_string();
+            for y in [lo[1] + m / 2.0, hi[1] - m / 2.0] {
+                frame_text(
+                    b,
+                    &n,
+                    [x0 + zw / 2.0, y],
+                    zh,
+                    HAlign::Center,
+                    VAlign::Middle,
+                    0.0,
+                    false,
+                    false,
+                    serif,
+                );
+            }
+        }
+        let ny = frame.zones_y.max(1);
+        let zv = (hi[1] - lo[1]) / ny as f32;
+        for i in 0..ny {
+            // Zone A is at the top.
+            let y1 = hi[1] - zv * i as f32;
+            if i > 0 {
+                frame_line(b, vec![[lo[0], y1], [ilo[0], y1]], false, lw);
+                frame_line(b, vec![[ihi[0], y1], [hi[0], y1]], false, lw);
+            }
+            let l = char::from(b'A' + (i % 26) as u8).to_string();
+            for x in [lo[0] + m / 2.0, hi[0] - m / 2.0] {
+                frame_text(
+                    b,
+                    &l,
+                    [x, y1 - zv / 2.0],
+                    zh,
+                    HAlign::Center,
+                    VAlign::Middle,
+                    0.0,
+                    false,
+                    false,
+                    serif,
+                );
+            }
+        }
+    }
+    if frame.title_block {
+        altium_title_block(b, ihi[0], ilo[1], sheet);
+    }
+    b.theme_frame = None;
+}
+
+/// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
+fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
+    let u = 0.254; // One Altium sheet unit (10 mil) in millimetres.
+    let lw = 0.127;
+    let at = |x: f32, y: f32| [right - (350.0 - x) * u, bottom + y * u];
+    frame_line(b, rect_pts(at(0.0, 0.0), at(350.0, 80.0)), true, lw);
+    for y in [50.0, 20.0, 10.0] {
+        frame_line(b, vec![at(0.0, y), at(350.0, y)], false, lw);
+    }
+    frame_line(b, vec![at(50.0, 20.0), at(50.0, 50.0)], false, lw);
+    frame_line(b, vec![at(250.0, 20.0), at(250.0, 50.0)], false, lw);
+    frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
+    let tb = |key: &str| {
+        sheet
+            .title_block
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map_or("", |(_, v)| v.as_str())
+    };
+    let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
+        frame_text(
+            b,
+            s,
+            at(x, y),
+            1.5,
+            HAlign::Left,
+            VAlign::Bottom,
+            0.0,
+            false,
+            false,
+            TextFont::Serif,
+        );
+    };
+    label(b, "Title", 5.0, 70.0);
+    label(b, tb("Title"), 25.0, 55.0);
+    label(b, "Size", 5.0, 42.0);
+    label(b, "Number", 55.0, 42.0);
+    label(b, tb("DocumentNumber"), 60.0, 25.0);
+    label(b, "Revision", 255.0, 42.0);
+    label(b, tb("Revision"), 260.0, 25.0);
+    label(b, "Date:", 5.0, 12.0);
+    label(b, tb("Date"), 40.0, 12.0);
+    label(b, "Sheet", 205.0, 12.0);
+    label(b, "of", 285.0, 12.0);
+    label(b, tb("SheetNumber"), 245.0, 12.0);
+    label(b, tb("SheetTotal"), 305.0, 12.0);
+    label(b, "File:", 5.0, 2.0);
+    label(b, &sheet.file_name, 40.0, 2.0);
+    label(b, "Drawn By:", 205.0, 2.0);
+    label(b, tb("DrawnBy"), 255.0, 2.0);
 }

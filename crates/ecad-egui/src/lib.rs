@@ -7,10 +7,13 @@
 //! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
 //!   natively and WebGL 2 on the web.
 //!
+//! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
+//!
 //! The viewer chrome uses the `rusty-components` design system.
 
 pub mod camera;
 pub mod canvas;
+pub mod fonts;
 pub mod legend;
 pub mod scene3d;
 

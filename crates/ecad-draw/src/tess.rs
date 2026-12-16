@@ -130,7 +130,8 @@ impl Mesh2 {
         }
     }
 
-    /// Adds a primitive. Text and images are left to the renderer.
+    /// Adds a primitive. Stroke-font text is stroked; outline-font text and images are left
+    /// to the renderer.
     pub fn add(&mut self, prim: &Prim, color: Rgba) {
         match prim {
             Prim::Fill { rings } => self.fill(rings, color),
@@ -155,7 +156,14 @@ impl Mesh2 {
                     self.disc(*center, *radius, color);
                 }
             }
-            Prim::Text { .. } | Prim::Image { .. } => {}
+            Prim::Text { .. } => {
+                if let Some(t) = prim.stroke_text() {
+                    for s in &t.strokes {
+                        self.polyline(s, t.pen, false, color);
+                    }
+                }
+            }
+            Prim::Image { .. } => {}
         }
     }
 }

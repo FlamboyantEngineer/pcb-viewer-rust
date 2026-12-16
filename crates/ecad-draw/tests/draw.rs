@@ -145,3 +145,97 @@ fn sheet_drawing_owns_symbols_pins_and_wires() {
     let hits = d.hit([-5.0, 0.0], 0.05, |_| true);
     assert_eq!(hits.first(), Some(&Owner::Wire(0)));
 }
+
+fn texts(d: &ecad_draw::Drawing) -> Vec<(String, ecad_draw::TextFont)> {
+    d.layers[0]
+        .items
+        .iter()
+        .filter_map(|i| match &i.prim {
+            Prim::Text { text, font, .. } => Some((text.clone(), *font)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn kicad_sheet_has_kicads_drawing_sheet_and_stroke_text() {
+    let mut s = Sheet {
+        name: "root".into(),
+        file_name: "demo.kicad_sch".into(),
+        paper: Some(Size::new(mm(297.0), mm(210.0))),
+        ..Sheet::default()
+    };
+    s.title_block.insert("title".into(), "Demo".into());
+    let d = sheet_drawing(&s, &SheetTheme::kicad());
+    assert_eq!(d.background, ecad_draw::Rgba::hex(0xf5_f4ef));
+    let t = texts(&d);
+    for want in [
+        "Title: Demo",
+        "Size: A4",
+        "File: demo.kicad_sch",
+        "1",
+        "6",
+        "A",
+        "D",
+    ] {
+        assert!(t.iter().any(|(s, _)| s == want), "missing {want}");
+    }
+    assert!(t.iter().all(|(_, f)| *f == ecad_draw::TextFont::Stroke));
+}
+
+#[test]
+fn altium_sheet_uses_its_paper_zones_and_serif_text() {
+    use ecad_model::geometry::{Color, Text};
+    use ecad_model::schematic::PageFrame;
+    let mut s = Sheet {
+        name: "root".into(),
+        file_name: "demo.SchDoc".into(),
+        paper: Some(Size::new(mm(292.1), mm(193.04))),
+        background: Some(Color::rgba(255, 252, 248, 255)),
+        frame: Some(PageFrame {
+            border: true,
+            title_block: true,
+            zones_x: 4,
+            zones_y: 4,
+            margin: mm(5.08),
+            color: None,
+        }),
+        ..Sheet::default()
+    };
+    s.title_block.insert("Title".into(), "Blocks".into());
+    s.texts.push(Text {
+        text: "=Title".into(),
+        position: p(20.0, 20.0),
+        rotation: 0.0,
+        style: ecad_model::geometry::TextStyle::default(),
+        visible: true,
+    });
+    let d = sheet_drawing(&s, &SheetTheme::altium());
+    let t = texts(&d);
+    for want in [
+        "1",
+        "4",
+        "A",
+        "D",
+        "Title",
+        "Revision",
+        "Blocks",
+        "demo.SchDoc",
+    ] {
+        assert!(t.iter().any(|(s, _)| s == want), "missing {want}");
+    }
+    assert!(!t.iter().any(|(s, _)| s == "=Title"));
+    assert!(t.iter().all(|(_, f)| *f == ecad_draw::TextFont::Serif));
+}
+
+#[test]
+fn dashes_follow_kicads_proportions() {
+    let marks = ecad_draw::dashed(
+        &[[0.0, 0.0], [10.0, 0.0]],
+        false,
+        &ecad_draw::dash_pattern(ecad_model::geometry::Dash::Dash, 0.1).unwrap(),
+    );
+    // 1.1 mm dashes every 1.5 mm.
+    assert_eq!(marks.len(), 7);
+    assert!((marks[1][0][0] - 1.5).abs() < 1e-4);
+}
