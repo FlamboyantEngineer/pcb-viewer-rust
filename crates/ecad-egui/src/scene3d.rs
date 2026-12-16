@@ -4,6 +4,9 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod picking;
+mod surface;
+
+pub use surface::Surface;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -25,6 +28,12 @@ pub struct CpuMesh {
     pub indices: Vec<u32>,
     /// sRGB colour, 0–1.
     pub color: [f32; 4],
+    /// Surface treatment of this board mesh. Components keep their original appearance.
+    pub surface: Surface,
+    /// Fraction of the reflection attributed to the conductor.
+    pub metallic: f32,
+    /// Base roughness used to spread reflected light.
+    pub roughness: f32,
     /// Model to scene transform, column-major.
     pub transform: [f32; 16],
     /// Board component it belongs to.
@@ -142,13 +151,8 @@ impl Scene3dData {
             ..Self::default()
         };
         let identity = m32(&pcb_scene3d::math::IDENTITY);
-        let color_of = |materials: &[pcb_scene3d::Material], i: usize| {
-            materials
-                .get(i)
-                .map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color))
-        };
         for m in &scene.meshes {
-            out.push(m, color_of(&scene.materials, m.material), identity, None);
+            out.push(m, &scene.materials, identity, None);
         }
         let mut cache = HashMap::new();
         for c in &scene.components {
@@ -158,12 +162,7 @@ impl Scene3dData {
                 let model = &comp.models[mn.model];
                 let world = m32(&mul(&c.transform, &mn.transform));
                 if let Some(g) = &mn.generated {
-                    out.push(
-                        g,
-                        color_of(&scene.materials, g.material),
-                        world,
-                        Some(c.component),
-                    );
+                    out.push(g, &scene.materials, world, Some(c.component));
                     any = true;
                     continue;
                 }
@@ -174,12 +173,7 @@ impl Scene3dData {
                 match loaded {
                     Some(l) if !l.is_empty() => {
                         for mesh in &l.meshes {
-                            out.push(
-                                mesh,
-                                color_of(&l.materials, mesh.material),
-                                world,
-                                Some(c.component),
-                            );
+                            out.push(mesh, &l.materials, world, Some(c.component));
                         }
                         any = true;
                     }
@@ -191,18 +185,19 @@ impl Scene3dData {
                 }
             }
             if !any && let Some(ph) = &c.placeholder {
-                out.push(
-                    ph,
-                    color_of(&scene.materials, ph.material),
-                    m32(&c.transform),
-                    Some(c.component),
-                );
+                out.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
             }
         }
         out
     }
 
-    fn push(&mut self, m: &Mesh, color: [f32; 4], transform: [f32; 16], component: Option<usize>) {
+    fn push(
+        &mut self,
+        m: &Mesh,
+        materials: &[pcb_scene3d::Material],
+        transform: [f32; 16],
+        component: Option<usize>,
+    ) {
         if m.is_empty() {
             return;
         }
@@ -220,13 +215,25 @@ impl Scene3dData {
             grow(e, b.0);
             grow(e, b.1);
         }
-        if component.is_none() && matches!(m.name.as_str(), "board_faces" | "board_edges") {
+        let material = materials.get(m.material);
+        let surface = if component.is_some() {
+            Surface::Model
+        } else {
+            material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
+        };
+        if component.is_none()
+            && (matches!(m.name.as_str(), "board_faces" | "board_edges")
+                || matches!(surface, Surface::Mask | Surface::CoveredCopper))
+        {
             self.substrates.push(self.meshes.len());
         }
         self.meshes.push(CpuMesh {
+            surface,
+            metallic: material.map_or(0.0, |m| m.metallic),
+            roughness: material.map_or(0.5, |m| m.roughness),
             vertices,
             indices: m.indices.clone(),
-            color,
+            color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
             transform,
             component,
             bounds: b,
@@ -619,10 +626,18 @@ impl Scene3dView {
         let gpu = self.gpu.clone();
         let selected = selected.clone();
         let show_components = self.show_components;
-        let (_, fwd, _, _) = self.camera.basis();
+        let (eye, fwd, _, _) = self.camera.basis();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
-                g.paint(painter.gl(), &data, &vp, &selected, show_components, fwd);
+                g.paint(
+                    painter.gl(),
+                    &data,
+                    &vp,
+                    &selected,
+                    show_components,
+                    eye,
+                    fwd,
+                );
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -655,6 +670,9 @@ mod selection_tests {
             component,
             bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
             color: [0.2, 0.8, 0.1, 1.0],
+            surface: Surface::Model,
+            metallic: 0.0,
+            roughness: 0.5,
             vertices: Vec::new(),
             indices: Vec::new(),
             transform: m32(&pcb_scene3d::math::IDENTITY),
@@ -755,41 +773,8 @@ mod gl {
     #[allow(clippy::non_send_fields_in_send_ty)]
     unsafe impl Send for Gpu {}
 
-    const VS: &str = r"
-        in vec3 a_pos;
-        in vec3 a_normal;
-        uniform mat4 u_vp;
-        uniform mat4 u_model;
-        out vec3 v_normal;
-        void main() {
-            v_normal = mat3(u_model) * a_normal;
-            gl_Position = u_vp * u_model * vec4(a_pos, 1.0);
-        }
-    ";
-
-    const FS: &str = r"
-        in vec3 v_normal;
-        uniform vec4 u_color;
-        uniform vec3 u_emissive;
-        uniform vec3 u_view;
-        out vec4 out_color;
-        void main() {
-            vec3 n = normalize(v_normal);
-            if (dot(n, u_view) > 0.0) { n = -n; }
-            vec3 l1 = normalize(vec3(0.4, -0.5, 0.9));
-            vec3 l2 = normalize(vec3(-0.6, 0.4, 0.3));
-            float d = 0.35 + 0.55 * max(dot(n, l1), 0.0) + 0.2 * max(dot(n, l2), 0.0);
-            vec3 h = normalize(l1 - u_view);
-            float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
-            vec3 c = u_color.rgb * d + vec3(s);
-            if (u_emissive.r > 0.0) {
-                vec3 diffuse = pow(u_color.rgb, vec3(2.2)) * d;
-                vec3 emission = pow(u_emissive, vec3(2.2));
-                c = pow(diffuse + emission + vec3(s * 0.02), vec3(1.0 / 2.2));
-            }
-            out_color = vec4(c, 1.0);
-        }
-    ";
+    const VS: &str = include_str!("scene3d/scene.vert");
+    const FS: &str = include_str!("scene3d/scene.frag");
 
     impl Gpu {
         fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
@@ -889,6 +874,7 @@ mod gl {
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
             show_components: bool,
+            eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
             let Some(program) = self.program(gl) else {
@@ -914,6 +900,9 @@ mod gl {
                     view_dir[1],
                     view_dir[2],
                 );
+                gl.uniform_3_f32(loc("u_eye").as_ref(), eye[0], eye[1], eye[2]);
+                let u_surface = loc("u_surface");
+                let u_finish = loc("u_finish");
                 let u_model = loc("u_model");
                 let u_color = loc("u_color");
                 let u_emissive = loc("u_emissive");
@@ -923,6 +912,10 @@ mod gl {
                     }
                     let (color, emission) = super::material(m, selected);
                     gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                    gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
+                    if m.surface != super::Surface::Model {
+                        gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
+                    }
                     gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
                     gl.uniform_3_f32(u_emissive.as_ref(), emission[0], emission[1], emission[2]);
                     gl.bind_vertex_array(Some(up.vao));
