@@ -153,6 +153,13 @@ pub enum Owner {
     Zone(usize),
     /// A schematic symbol, by index in `Sheet::symbols`.
     Symbol(usize),
+    /// A text field on a schematic symbol.
+    Field {
+        /// Symbol index.
+        symbol: usize,
+        /// Index in the symbol's field list, including hidden fields.
+        field: usize,
+    },
     /// A pin of a schematic symbol.
     Pin {
         /// Symbol index.
@@ -596,9 +603,22 @@ pub struct Image {
     pub data: Vec<u8>,
 }
 
+/// Body geometry used by the viewer independently of layer text and paint.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SelectionTargets {
+    /// Pickable rectangles, including the empty interior of a schematic sheet link.
+    pub bodies: HashMap<Owner, Bounds>,
+    /// Painted outline overrides, e.g. a symbol with extended pins.
+    pub outlines: HashMap<Owner, Bounds>,
+    /// Objects mounted on the reverse side of the board.
+    pub opposite: std::collections::HashSet<Owner>,
+}
+
 /// A complete display list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawing {
+    /// Geometry and mounting-side information for pointer and selection feedback.
+    pub targets: SelectionTargets,
     /// Layers, back to front.
     pub layers: Vec<DrawLayer>,
     /// Area to frame when fitting the view (the paper, or the board with a margin).
@@ -629,7 +649,7 @@ impl Drawing {
         )
     }
 
-    /// Bounding box of each owner's primitives, over the layers for which `visible` is true.
+    /// Owner bounds over visible layers, using body boxes for symbols and components.
     pub fn owner_bounds(&self, visible: impl Fn(&DrawLayer) -> bool) -> HashMap<Owner, Bounds> {
         self.owner_bounds_in(&self.item_bounds(), &visible)
     }
@@ -651,11 +671,14 @@ impl Drawing {
                 }
             }
         }
+        if self.layers.iter().any(visible) {
+            out.extend(self.targets.bodies.iter().map(|(&o, &b)| (o, b)));
+        }
         out
     }
 
     /// Owners whose primitives lie under `p` within `tolerance` millimetres, over visible
-    /// layers, the most specific (smallest) first. Pads, pins and labels come before the
+    /// layers, the most specific (smallest) first. Pads, pins, fields and labels precede the
     /// components and symbols that contain them.
     pub fn hit(&self, p: Pt, tolerance: f32, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
         let bounds = self.item_bounds();
@@ -680,6 +703,14 @@ impl Drawing {
             }
             for (i, b) in l.items.iter().zip(lb) {
                 let Some(o) = i.owner else { continue };
+                if self.targets.opposite.contains(&o) || matches!(o, Owner::SheetSymbol(_)) {
+                    continue;
+                }
+                let tolerance = if matches!(o, Owner::Field { .. } | Owner::Pad(_)) {
+                    0.0
+                } else {
+                    tolerance
+                };
                 if !b.expand(tolerance).contains(p) || !item_hit(i, p, tolerance) {
                     continue;
                 }
@@ -690,20 +721,37 @@ impl Drawing {
                     .or_insert(area);
             }
         }
-        // A component is hit through any of its parts, so also look up the whole-owner boxes
-        // of components and symbols, which hold body graphics with no fill.
-        for (o, b) in owners {
-            if matches!(
-                o,
-                Owner::Component(_) | Owner::Symbol(_) | Owner::SheetSymbol(_)
-            ) && b.contains(p)
-            {
-                found.entry(*o).or_insert(b.area());
+        // Only the body rectangle is a sheet link. Its text can extend beyond
+        // the target. The owner cache already accounts for layer visibility.
+        for (&o, b) in &self.targets.bodies {
+            if b.contains(p) && owners.contains_key(&o) && !self.targets.opposite.contains(&o) {
+                found.entry(o).or_insert(b.area());
             }
         }
         let mut v: Vec<(Owner, f32)> = found.into_iter().collect();
-        v.sort_by(|a, b| rank(a.0).cmp(&rank(b.0)).then(a.1.total_cmp(&b.1)));
+        v.sort_by(|a, b| {
+            rank(a.0)
+                .cmp(&rank(b.0))
+                .then(a.1.total_cmp(&b.1))
+                .then(a.0.cmp(&b.0))
+        });
         v.into_iter().map(|(o, _)| o).collect()
+    }
+
+    /// Pickable owners overlapping a marquee, including partial intersections.
+    pub fn intersecting(&self, area: &Bounds, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
+        self.intersecting_in(&self.owner_bounds(visible), area)
+    }
+
+    /// Pickable owners overlapping a marquee, from cached visible owner bounds.
+    pub fn intersecting_in(&self, owners: &HashMap<Owner, Bounds>, area: &Bounds) -> Vec<Owner> {
+        let mut hits: Vec<_> = owners
+            .iter()
+            .filter(|(o, b)| !self.targets.opposite.contains(o) && area.intersects(b))
+            .map(|(o, _)| *o)
+            .collect();
+        hits.sort();
+        hits
     }
 
     /// Owners whose bounds fall entirely inside `area`.
@@ -729,10 +777,11 @@ pub struct ItemBounds(pub Vec<Vec<Bounds>>);
 
 fn rank(o: Owner) -> u8 {
     match o {
-        Owner::Pin { .. } | Owner::Pad(_) | Owner::SheetPin { .. } => 0,
+        Owner::Pin { .. } | Owner::Pad(_) | Owner::SheetPin { .. } | Owner::Field { .. } => 0,
         Owner::Label(_) | Owner::Via(_) => 1,
         Owner::Track(_) | Owner::Wire(_) => 2,
-        Owner::Component(_) | Owner::Symbol(_) | Owner::SheetSymbol(_) => 3,
+        Owner::Component(_) | Owner::Symbol(_) => 3,
+        Owner::SheetSymbol(_) => 5,
         Owner::Zone(_) => 4,
     }
 }

@@ -154,6 +154,13 @@ impl Default for LayerSpan {
 }
 
 impl LayerSpan {
+    /// No copper, for example a stencil aperture defined as a surface mount pad.
+    /// Non-copper endpoints never participate in an inclusive copper range.
+    pub const NONE: LayerSpan = LayerSpan {
+        from: Layer::Drill,
+        to: Layer::Drill,
+    };
+
     /// All copper, top to bottom.
     pub const THROUGH: LayerSpan = LayerSpan {
         from: Layer::TOP_COPPER,
@@ -241,4 +248,12 @@ mod tests {
             Layer::Silkscreen(Side::Bottom)
         );
     }
+}
+
+#[test]
+fn empty_span_never_adds_metal_on_either_face_or_inner_layers() {
+    for i in 0..=u8::MAX {
+        assert!(!LayerSpan::NONE.contains(Layer::Copper(i)));
+    }
+    assert!(!LayerSpan::NONE.contains(Layer::Drill));
 }

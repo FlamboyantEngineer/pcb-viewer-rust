@@ -634,8 +634,8 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     Some((pts, t))
 }
 
-/// One sheet as a single-layer drawing. Symbol parts are owned by [`Owner::Symbol`] and
-/// [`Owner::Pin`], labels by [`Owner::Label`], wires by [`Owner::Wire`].
+/// One sheet as a single-layer drawing. Symbol bodies, pins and fields
+/// have distinct [`Owner`] values so they can be selected independently.
 pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     let mut b = B {
         theme,
@@ -689,9 +689,17 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         b.text(&t, col(t.style.color, theme.note), None);
     }
+    let mut targets = crate::SelectionTargets::default();
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
         let min = Point::new(s.position.x, s.position.y - s.size.height);
         let max = Point::new(s.position.x + s.size.width, s.position.y);
+        targets.bodies.insert(
+            Owner::SheetSymbol(si),
+            Bounds {
+                min: pt(min),
+                max: pt(max),
+            },
+        );
         let shape = Shape::Rect {
             min,
             max,
@@ -723,8 +731,29 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         *units.entry(sym.designator.as_str()).or_default() += 1;
     }
     for (si, sym) in sheet.symbols.iter().enumerate() {
+        let start = b.items.len();
         for g in &sym.graphics {
             b.graphic(g, theme.body, Some(Owner::Symbol(si)));
+        }
+        let mut body = Bounds::EMPTY;
+        for item in &b.items[start..] {
+            if !matches!(item.prim, Prim::Text { .. }) {
+                body.union(&item.bounds());
+            }
+        }
+        if body.is_empty() {
+            body.include(pt(sym.position));
+        }
+        targets.bodies.insert(Owner::Symbol(si), body);
+        // Include visible pin geometry in the highlight only. Pin labels,
+        // component fields and the gaps between pins are not body targets.
+        let mut outline = body;
+        for pin in sym.pins.iter().filter(|p| !p.hidden) {
+            outline.include(pt(pin.position));
+            outline.include(pt(pin.body_end()));
+        }
+        if outline != body {
+            targets.outlines.insert(Owner::Symbol(si), outline);
         }
         for (pi, p) in sym.pins.iter().enumerate() {
             b.pin(
@@ -735,7 +764,8 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
                 },
             );
         }
-        for f in &sym.fields {
+        for (field, f) in sym.fields.iter().enumerate() {
+            let owner = Some(Owner::Field { symbol: si, field });
             let c = match f.name.as_str() {
                 "Reference" | "Designator" => theme.reference,
                 "Value" | "Comment" => theme.value,
@@ -752,10 +782,10 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             {
                 let mut t = f.text.clone();
                 t.text.push(char::from(b'A' + (sym.unit - 1) as u8));
-                b.text(&t, col(t.style.color, c), Some(Owner::Symbol(si)));
+                b.text(&t, col(t.style.color, c), owner);
                 continue;
             }
-            b.text(&f.text, col(f.text.style.color, c), Some(Owner::Symbol(si)));
+            b.text(&f.text, col(f.text.style.color, c), owner);
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
@@ -841,6 +871,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     };
     let _ = DEFAULT_WIRE_WIDTH;
     Drawing {
+        targets,
         layers: vec![layer],
         frame,
         background: sheet

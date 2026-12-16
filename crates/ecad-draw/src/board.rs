@@ -2,9 +2,7 @@
 
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Pad, PadCopper};
-use ecad_model::geometry::{
-    Contour, HAlign, Point, Polygon, TextMetrics, VAlign, normalize_degrees,
-};
+use ecad_model::geometry::{HAlign, TextMetrics, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, Side};
 
 use crate::{
@@ -238,6 +236,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         };
     }
     Drawing {
+        targets: board_targets(board, &layers, front),
         layers,
         frame: frame.expand(options.margin),
         background: options.background,
@@ -245,6 +244,70 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         mirrored: front == Side::Bottom,
         images: Vec::new(),
     }
+}
+
+// A footprint's authored courtyard takes priority over its silk/fab body.
+// Union in the placed pad polygons and drilled holes, but never field text.
+fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::SelectionTargets {
+    let mut result = crate::SelectionTargets::default();
+    let mut boxes = vec![(Bounds::EMPTY, Bounds::EMPTY, Bounds::EMPTY); board.components.len()];
+    for (i, pad) in board.pads.iter().enumerate() {
+        let mount = pad
+            .component
+            .and_then(|id| board.components.get(id))
+            .map(|c| c.side)
+            .or_else(|| {
+                (pad.copper.from == pad.copper.to)
+                    .then(|| pad.copper.from.side())
+                    .flatten()
+            });
+        if mount.is_some_and(|side| side != front) {
+            result.opposite.insert(Owner::Pad(i));
+        }
+    }
+    for layer in layers {
+        for item in &layer.items {
+            match item.owner {
+                Some(Owner::Component(i)) if !matches!(item.prim, Prim::Text { .. }) => {
+                    if let Some((courtyard, body, _)) = boxes.get_mut(i) {
+                        match layer.kind {
+                            LayerKind::Courtyard => courtyard.union(&item.bounds()),
+                            LayerKind::Silkscreen | LayerKind::Fabrication => {
+                                body.union(&item.bounds());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(Owner::Pad(i))
+                    if matches!(layer.kind, LayerKind::Copper | LayerKind::Drill) =>
+                {
+                    if let Some(index) = board.pads[i].component
+                        && let Some((_, _, pads)) = boxes.get_mut(index)
+                    {
+                        pads.union(&item.bounds());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for (i, (courtyard, body, pads)) in boxes.into_iter().enumerate() {
+        let mut bounds = if courtyard.is_empty() {
+            body
+        } else {
+            courtyard
+        };
+        bounds.union(&pads);
+        if bounds.is_empty() {
+            bounds.include(pt(board.components[i].position));
+        }
+        result.bodies.insert(Owner::Component(i), bounds);
+        if board.components[i].side != front {
+            result.opposite.insert(Owner::Component(i));
+        }
+    }
+    result
 }
 
 fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
@@ -325,11 +388,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
             .enumerate()
             .filter(|(_, p)| p.mask_open(side))
         {
-            let c = p.copper_on(side_copper(side)).unwrap_or(PadCopper {
-                shape: p.shape.clone(),
-                size: p.size,
-                offset: Point::ZERO,
-            });
+            let c = p.surface_geometry(side);
             for prim in pad_prims(p, &c, p.mask_margin.unwrap_or(0)) {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }
@@ -338,7 +397,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
             .vias
             .iter()
             .enumerate()
-            .filter(|(_, v)| !v.tented[side as usize])
+            .filter(|(_, v)| v.span.contains(side_copper(side)) && !v.tented[side as usize])
         {
             dl.items.push(
                 Item::new(Prim::Circle {
@@ -357,11 +416,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
             .enumerate()
             .filter(|(_, p)| p.has_paste(side))
         {
-            let c = p.copper_on(side_copper(side)).unwrap_or(PadCopper {
-                shape: p.shape.clone(),
-                size: p.size,
-                offset: Point::ZERO,
-            });
+            let c = p.surface_geometry(side);
             for prim in pad_prims(p, &c, p.paste_margin.unwrap_or(0)) {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }
@@ -407,26 +462,10 @@ fn side_copper(side: Side) -> Layer {
 /// The pad's copper on one layer as fills in board coordinates, grown by `margin`
 /// nanometres (for mask and paste openings).
 pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
-    let mut c = c.clone();
-    if margin != 0 {
-        c.size.width = (c.size.width + 2 * margin).max(1);
-        c.size.height = (c.size.height + 2 * margin).max(1);
-    }
-    let (s, co) = (p.rotation as f32).to_radians().sin_cos();
-    let o = pt(p.position);
-    let place = |ct: &Contour| -> Vec<crate::Pt> {
-        contour_pts(ct)
-            .into_iter()
-            .map(|q| [o[0] + q[0] * co - q[1] * s, o[1] + q[0] * s + q[1] * co])
-            .collect()
-    };
-    c.polygons()
+    p.placed_polygons(c, margin)
         .iter()
-        .map(|poly: &Polygon| Prim::Fill {
-            rings: std::iter::once(&poly.outline)
-                .chain(&poly.holes)
-                .map(place)
-                .collect(),
+        .map(|poly| Prim::Fill {
+            rings: polygon_rings(poly),
         })
         .collect()
 }

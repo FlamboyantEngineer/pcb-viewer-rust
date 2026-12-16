@@ -1,0 +1,265 @@
+//! Substrate, plated walls and copper apertures share the same drill coordinates.
+
+use ecad_model::board::{Drill, PadKind, Via};
+use ecad_model::geometry::{Contour, Point};
+use ecad_model::layer::LayerSpan;
+use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
+use i_overlay::string::clip::ClipRule;
+
+use crate::copper::Foil;
+use crate::mesh::{Mesh, Xy, circle, ring_area};
+use crate::{Builder, mat};
+
+pub(super) struct Bore<'a> {
+    /// Finished aperture shared by the copper foils and shaft wall.
+    pub ring: Vec<Xy>,
+    pub span: LayerSpan,
+    pub plated: bool,
+    pub(super) via: Option<&'a Via>,
+    /// A plated hole needs a slightly wider opening in the laminate.
+    clearance: Option<Vec<Xy>>,
+}
+
+impl Bore<'_> {
+    /// Outer edge of a via pad. Its centre is the midpoint of opposite bore vertices.
+    pub(super) fn via_land(&self) -> Option<Vec<Xy>> {
+        let via = self.via?;
+        let opposite = self.ring[self.ring.len() / 2];
+        let center = [
+            self.ring[0][0].midpoint(opposite[0]),
+            self.ring[0][1].midpoint(opposite[1]),
+        ];
+        Some(circle(center, via.diameter as f64 / 2e6, self.ring.len()))
+    }
+
+    fn depths(&self, stack: &[Foil]) -> Option<(f64, f64)> {
+        let mut crossed = stack.iter().filter(|f| self.span.contains(f.layer));
+        let top = crossed.next()?.z;
+        let bottom = crossed.next_back()?.z;
+        (bottom < top).then_some((bottom, top))
+    }
+}
+
+// Limit the radial separation to 12 micrometres, or a quarter of a tiny hole's
+// radius. The laminate wall must never coincide with the plated wall.
+fn clearance(diameter_nm: i64) -> i64 {
+    (diameter_nm / 8).min(12_000)
+}
+
+fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
+    if ring_area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    ring
+}
+
+impl<'a> Builder<'a> {
+    pub(super) fn drills(&self, stack: &[Foil]) -> Vec<Bore<'a>> {
+        let mut bores = Vec::new();
+        let mut add = |drill: Drill, position: Point, rotation: f64, plated: bool| {
+            if drill.diameter <= 0 {
+                return;
+            }
+            let ring = ccw(self.ring(&drill.contour(position, rotation)));
+            if ring.len() < 3 {
+                return;
+            }
+            let clearance = plated.then(|| {
+                // Grow both dimensions of a slot equally. This leaves the two
+                // arc centres and the straight section in their original places.
+                let extra = 2 * clearance(drill.diameter);
+                let cut = Drill {
+                    diameter: drill.diameter.saturating_add(extra),
+                    slot_length: drill.slot_length.map(|n| n.saturating_add(extra)),
+                    ..drill
+                };
+                // Use the same angular subdivision for both concentric contours.
+                let tol = self.tol_nm * cut.diameter as f64 / drill.diameter as f64;
+                ccw(cut
+                    .contour(position, rotation)
+                    .flatten(tol)
+                    .into_iter()
+                    .map(|p| self.xy(p))
+                    .collect())
+            });
+            bores.push(Bore {
+                ring,
+                span: LayerSpan::THROUGH,
+                plated,
+                via: None,
+                clearance,
+            });
+        };
+        for p in &self.board.pads {
+            if let Some(d) = p.drill {
+                add(
+                    d,
+                    p.position,
+                    p.rotation,
+                    d.plated && p.kind != PadKind::NonPlated,
+                );
+            }
+        }
+        for h in &self.board.holes {
+            add(h.drill, h.position, h.rotation, h.drill.plated);
+        }
+        for v in &self.board.vias {
+            // Missing or coincident endpoints cannot identify a drilled depth.
+            if v.drill > 0
+                && v.diameter >= v.drill
+                && v.span.from != v.span.to
+                && [v.span.from, v.span.to]
+                    .iter()
+                    .all(|&l| stack.iter().any(|f| f.layer == l))
+            {
+                let center = self.xy(v.position);
+                let radius = v.drill as f64 / 2e6;
+                let gap = clearance(v.drill) as f64 / 1e6;
+                bores.push(Bore {
+                    ring: circle(center, radius, 16),
+                    span: v.span,
+                    plated: true,
+                    via: Some(v),
+                    clearance: Some(circle(center, radius + gap, 16)),
+                });
+            }
+        }
+        bores
+    }
+
+    /// Board material before drilling, with CCW outlines and CW holes. Boolean
+    /// subtraction also handles cutouts that cross an edge or another cutout.
+    pub(super) fn board_area(&self) -> Vec<Vec<Vec<Xy>>> {
+        let mut outlines: Vec<_> = self
+            .board
+            .outlines
+            .iter()
+            .map(|o| ccw(self.ring(o)))
+            .collect();
+        if outlines.is_empty() {
+            let b = self.board.bbox();
+            if b.is_empty() {
+                return Vec::new();
+            }
+            outlines.push(self.ring(&Contour::rect(b.min, b.max)));
+        }
+        let cutouts: Vec<_> = self
+            .board
+            .cutouts
+            .iter()
+            .map(|c| ccw(self.ring(c)))
+            .collect();
+        outlines.overlay(&cutouts, OverlayRule::Difference, FillRule::NonZero)
+    }
+
+    pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
+        let half = self.scene.thickness / 2.0;
+        let mut faces = Mesh::new("board_faces", mat::LAMINATE);
+        let mut edges = Mesh::new("board_edges", mat::LAMINATE);
+
+        // Cut only the material a drill crosses. Through drills need a single
+        // section; blind and buried drills introduce breaks at their endpoints.
+        let mut levels = vec![-half, half];
+        let mut cuts = Vec::with_capacity(bores.len());
+        for bore in bores {
+            if let Some((bottom, top)) = bore.depths(stack) {
+                let lo = bottom.max(-half);
+                let hi = top.min(half);
+                if lo < hi {
+                    levels.extend([lo, hi]);
+                    cuts.push((lo, hi, bore.clearance.as_ref().unwrap_or(&bore.ring)));
+                }
+            }
+        }
+        levels.sort_unstable_by(f64::total_cmp);
+        levels.dedup();
+        let mut previous: Vec<Vec<Vec<Xy>>> = Vec::new();
+        for &[lo, hi] in levels.array_windows::<2>() {
+            let holes: Vec<_> = cuts
+                .iter()
+                .filter(|(a, b, _)| *a < hi && *b > lo)
+                .map(|(_, _, ring)| (*ring).clone())
+                .collect();
+            let current = area.overlay(&holes, OverlayRule::Difference, FillRule::NonZero);
+            // At a change in the drilled section only its exposed floors and
+            // ceilings get end faces. No internal sheets span the solid core.
+            if previous.is_empty() {
+                for shape in &current {
+                    faces.flat(shape, lo, false);
+                }
+            } else {
+                for shape in previous.overlay(&current, OverlayRule::Difference, FillRule::NonZero)
+                {
+                    faces.flat(&shape, lo, true);
+                }
+                for shape in current.overlay(&previous, OverlayRule::Difference, FillRule::NonZero)
+                {
+                    faces.flat(&shape, lo, false);
+                }
+            }
+            for shape in &current {
+                for (i, ring) in shape.iter().enumerate() {
+                    edges.wall(ring, lo, hi, i == 0);
+                }
+            }
+            previous = current;
+        }
+        for shape in &previous {
+            faces.flat(shape, half, true);
+        }
+        self.scene.meshes.extend([faces, edges]);
+    }
+
+    pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
+        let mut plated = Mesh::new("hole_plating", mat::COPPER);
+        let mut barrels = Mesh::new("via_barrels", mat::COPPER);
+
+        // Clip the wall paths, not filled discs. At a routed edge or cutout
+        // each castellation must remain open, without a chord across its mouth.
+        // Batch bores by span so a dense board needs only one clip per depth.
+        let group = |b: &Bore| (b.via.is_some(), b.span.from, b.span.to);
+        let mut sorted: Vec<_> = bores.iter().filter(|b| b.plated).collect();
+        sorted.sort_by_key(|b| group(b));
+        for batch in sorted.chunk_by(|a, b| group(a) == group(b)) {
+            let first = batch[0];
+            let Some((bottom, top)) = first.depths(stack) else {
+                continue;
+            };
+            let shaft = if first.via.is_some() {
+                &mut barrels
+            } else {
+                &mut plated
+            };
+            let paths: Vec<_> = batch
+                .iter()
+                .map(|b| {
+                    let mut path = b.ring.clone();
+                    path.push(path[0]);
+                    path
+                })
+                .collect();
+            let rule = ClipRule {
+                invert: false,
+                boundary_included: false,
+            };
+            for path in paths.clip_by(&area, FillRule::NonZero, rule) {
+                if path.first() == path.last() {
+                    shaft.wall(&path, bottom, top, false);
+                    continue;
+                }
+                // Clipping preserves CCW paths. Reverse each remaining segment
+                // to point its wall normal into the finished hole.
+                for &[[ax, ay], [bx, by]] in path.array_windows::<2>() {
+                    let a = [ax, ay, bottom];
+                    let b = [bx, by, bottom];
+                    let c = [ax, ay, top];
+                    let d = [bx, by, top];
+                    shaft.triangle(b, a, c);
+                    shaft.triangle(b, c, d);
+                }
+            }
+        }
+        self.scene.meshes.extend([plated, barrels]);
+    }
+}

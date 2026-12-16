@@ -1,31 +1,33 @@
 //! Builds a 3D scene from an [`ecad_model`] board and writes it as glTF binary (GLB).
 //!
 //! The scene is in millimetres with Z up and the board centred on the origin: the board body
-//! spans `-thickness/2..thickness/2`, the top side faces +Z. Copper, solder mask openings and
+//! spans `-thickness/2..thickness/2`, the top side faces +Z. Copper, exposed finish, solder paste and
 //! silkscreen are flat meshes stacked just above each face. Components carry their 3D models
 //! as placements; [`glb::write_glb`] loads them through a [`loaders::ModelLoader`] and turns the
 //! scene to the Y-up frame glTF expects.
 //!
 //! Board text is drawn with the stroke font from `ecad-draw`, placed as the 2D views place it.
 //!
-//! Without boolean operations the mask is drawn as the board face colour, copper under mask in
-//! a lighter tint above it, and exposed copper (pads with mask openings and mask-layer shapes,
-//! which is how Gerber sets describe openings) in the finish colour above that.
+//! The substrate, each copper foil and each mask are independent. The raised coating
+//! above covered metal is visible only when both its mask and its foil are shown.
 
+mod copper;
+mod drills;
 pub mod glb;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
 #[cfg(feature = "step")]
 pub mod step;
+mod surface;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId, Drill, PadKind};
+use ecad_model::board::{Board, ComponentId};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
-use ecad_model::layer::{Layer, Side, StackMaterial};
+use ecad_model::layer::Side;
 
 use crate::math::{Mat4, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate};
-use crate::mesh::{Mesh, Xy, circle, ring_contains, stadium};
+use crate::mesh::{Mesh, Xy, circle, stadium};
 
 /// A surface material.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,9 +64,9 @@ impl Material {
 
 /// Indices of the fixed board materials in [`Scene::materials`].
 pub mod mat {
-    /// Board edge (laminate).
+    /// Bare laminate on faces, edges and hole walls.
     pub const LAMINATE: usize = 0;
-    /// Solder mask (board faces).
+    /// Top solder mask.
     pub const MASK: usize = 1;
     /// Copper seen through the mask.
     pub const COVERED_COPPER: usize = 2;
@@ -76,6 +78,16 @@ pub mod mat {
     pub const HOLE: usize = 5;
     /// Placeholder component body.
     pub const BODY: usize = 6;
+    /// Solder paste.
+    pub const PASTE: usize = 7;
+    /// Copper foils, lands and plated via walls.
+    pub const COPPER: usize = 8;
+    /// Bottom solder mask.
+    pub const BOTTOM_MASK: usize = 9;
+    /// Raised bottom solder mask above copper.
+    pub const BOTTOM_COVERED_COPPER: usize = 10;
+    /// Bottom silkscreen ink.
+    pub const BOTTOM_SILK: usize = 11;
 }
 
 /// What to put in the scene and how it looks.
@@ -87,9 +99,9 @@ pub struct SceneOptions {
     pub mask_color: Option<Color>,
     /// Silkscreen colour; `None` uses the board's own, else white.
     pub silk_color: Option<Color>,
-    /// Exposed copper colour; `None` picks gold for ENIG/immersion gold finishes, else tin.
+    /// Finish colour override. Unspecified board finishes use gold.
     pub finish_color: Option<Color>,
-    /// Laminate edge colour.
+    /// Bare laminate colour.
     pub laminate_color: Color,
     /// Draw copper, mask openings and silkscreen.
     pub surface: bool,
@@ -108,7 +120,7 @@ impl Default for SceneOptions {
             mask_color: None,
             silk_color: None,
             finish_color: None,
-            laminate_color: Color::rgb(0xc8, 0xb4, 0x7a),
+            laminate_color: Color::rgb(0xd4, 0xbf, 0x8c),
             surface: true,
             components: true,
             show_dnp: false,
@@ -162,21 +174,20 @@ pub struct Scene {
 
 // Heights above each board face, millimetres.
 const Z_COPPER: f64 = 0.018;
-const Z_LEVEL: f64 = 0.0004;
-const Z_OPEN: f64 = 0.03;
-const Z_SILK: f64 = 0.036;
-const Z_CAP: f64 = 0.042;
 
 /// Builds the scene for a board.
 pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
     let mut b = Builder::new(board, options);
-    b.body();
+    let stack = copper::stack(board, b.scene.thickness);
+    let bores = b.drills(&stack);
+    let area = b.board_area();
+    b.body(&stack, &bores, &area);
     if options.surface {
-        for side in [Side::Top, Side::Bottom] {
-            b.surface(side);
+        for foil in &stack {
+            b.surface(foil, &bores, &area);
         }
+        b.barrels(&stack, &bores, &area);
     }
-    b.barrels();
     if options.components {
         b.components();
     }
@@ -202,48 +213,7 @@ impl<'a> Builder<'a> {
         } else {
             ecad_model::layer::DEFAULT_BOARD_THICKNESS
         };
-        let mask = options
-            .mask_color
-            .or(board.mask_color)
-            .or_else(|| {
-                board
-                    .stackup
-                    .iter()
-                    .find(|e| e.material == StackMaterial::SolderMask)
-                    .and_then(|e| e.color)
-            })
-            .unwrap_or(Color::rgb(0x1f, 0x6b, 0x3a));
-        let silk = options
-            .silk_color
-            .or(board.silkscreen_color)
-            .unwrap_or(Color::rgb(0xf4, 0xf4, 0xf0));
-        let gold = board
-            .finish
-            .as_deref()
-            .is_some_and(|f| f.to_ascii_lowercase().contains("gold") || f.contains("ENIG"));
-        let finish = options.finish_color.unwrap_or(if gold {
-            Color::rgb(0xd8, 0xb0, 0x5a)
-        } else {
-            Color::rgb(0xc8, 0xc8, 0xc4)
-        });
-        let lighten = |c: Color, k: f32| {
-            let f = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * k) as u8;
-            Color::rgb(f(c.r), f(c.g), f(c.b))
-        };
-        let materials = vec![
-            Material::srgb("laminate", options.laminate_color, 0.0, 0.8),
-            Material::srgb("solder_mask", Color { a: 255, ..mask }, 0.0, 0.45),
-            Material::srgb(
-                "covered_copper",
-                lighten(Color { a: 255, ..mask }, 0.22),
-                0.0,
-                0.4,
-            ),
-            Material::srgb("finish", finish, 0.5, 0.35),
-            Material::srgb("silkscreen", silk, 0.0, 0.7),
-            Material::srgb("hole", Color::rgb(0x18, 0x18, 0x18), 0.0, 1.0),
-            Material::srgb("body", Color::rgb(0x2a, 0x2a, 0x2e), 0.0, 0.6),
-        ];
+        let materials = surface::materials(board, options);
         Self {
             board,
             options,
@@ -295,237 +265,6 @@ impl<'a> Builder<'a> {
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
         arc_steps(radius_mm * 1e6, 360.0, self.tol_nm).clamp(8, 96)
-    }
-
-    /// Every drilled or milled hole in board coordinates, with whether it is plated.
-    fn holes(&self) -> Vec<(Contour, bool)> {
-        let mut out = Vec::new();
-        for p in &self.board.pads {
-            if let Some(d) = &p.drill
-                && d.diameter > 0
-            {
-                let plated = d.plated && p.kind != PadKind::NonPlated;
-                out.push((d.contour(p.position, p.rotation), plated));
-            }
-        }
-        for v in &self.board.vias {
-            if v.drill > 0 {
-                out.push((Contour::circle(v.position, v.drill / 2), true));
-            }
-        }
-        for h in &self.board.holes {
-            if h.drill.diameter > 0 {
-                out.push((h.drill.contour(h.position, h.rotation), h.drill.plated));
-            }
-        }
-        out
-    }
-
-    fn body(&mut self) {
-        let board = self.board;
-        let mut outlines: Vec<Vec<Xy>> = board.outlines.iter().map(|o| self.ring(o)).collect();
-        if outlines.is_empty() {
-            let b = board.bbox();
-            if b.is_empty() {
-                return;
-            }
-            outlines.push(self.ring(&Contour::rect(b.min, b.max)));
-        }
-        let mut cuts: Vec<Vec<Vec<Xy>>> = vec![Vec::new(); outlines.len()];
-        let assign = |cuts: &mut Vec<Vec<Vec<Xy>>>, ring: Vec<Xy>| {
-            let Some(&probe) = ring.first() else { return };
-            let center = centroid(&ring);
-            let probe = if ring_contains(&ring, center) {
-                center
-            } else {
-                probe
-            };
-            if let Some(i) = outlines.iter().position(|o| ring_contains(o, probe)) {
-                cuts[i].push(ring);
-            }
-        };
-        for c in &board.cutouts {
-            assign(&mut cuts, self.ring(c));
-        }
-        for (c, _) in self.holes() {
-            assign(&mut cuts, self.ring(&c));
-        }
-        let half = self.scene.thickness / 2.0;
-        let mut faces = Mesh::new("board_faces", mat::MASK);
-        let mut edges = Mesh::new("board_edges", mat::LAMINATE);
-        for (outline, holes) in outlines.into_iter().zip(cuts) {
-            let mut rings = vec![outline];
-            rings.extend(holes);
-            faces.flat(&rings, half, true);
-            faces.flat(&rings, -half, false);
-            for (i, r) in rings.iter().enumerate() {
-                edges.wall(r, -half, half, i == 0);
-            }
-        }
-        self.scene.meshes.push(faces);
-        self.scene.meshes.push(edges);
-    }
-
-    /// Plated barrels in the finish colour, unplated walls in laminate (already part of the
-    /// board edges), and dark caps over holes in boards that only know drills (Gerber sets),
-    /// where flashed copper would otherwise cover them.
-    fn barrels(&mut self) {
-        let half = self.scene.thickness / 2.0;
-        let mut plated = Mesh::new("hole_plating", mat::FINISH);
-        let mut caps = Mesh::new("hole_caps", mat::HOLE);
-        let needs_caps = self.options.surface && self.board.pads.is_empty();
-        for (c, is_plated) in self.holes() {
-            let ring = self.ring(&c);
-            if is_plated {
-                plated.wall(&ring, -half - Z_COPPER, half + Z_COPPER, false);
-            }
-            if needs_caps {
-                caps.flat(std::slice::from_ref(&ring), half + Z_CAP, true);
-                caps.flat(std::slice::from_ref(&ring), -half - Z_CAP, false);
-            }
-        }
-        self.scene.meshes.push(plated);
-        self.scene.meshes.push(caps);
-    }
-
-    fn surface(&mut self, side: Side) {
-        let board = self.board;
-        let (face, s) = self.face_z(side);
-        let up = side == Side::Top;
-        let tag = if up { "top" } else { "bottom" };
-        let copper_layer = match side {
-            Side::Top => Layer::TOP_COPPER,
-            Side::Bottom => Layer::BOTTOM_COPPER,
-        };
-        let z_copper = face + s * Z_COPPER;
-        let z_open = face + s * Z_OPEN;
-        let z_silk = face + s * Z_SILK;
-
-        let mut covered = Mesh::new(format!("copper_{tag}"), mat::COVERED_COPPER);
-        let mut open = Mesh::new(format!("finish_{tag}"), mat::FINISH);
-        let mut cleared = Mesh::new(format!("copper_clear_{tag}"), mat::MASK);
-        let mut silk = Mesh::new(format!("silkscreen_{tag}"), mat::SILK);
-
-        for z in board
-            .zones
-            .iter()
-            .filter(|z| z.layer == copper_layer && !z.keepout)
-        {
-            for p in &z.fill {
-                covered.flat(&self.polygon_rings(p), z_copper, up);
-            }
-        }
-        for t in board.tracks.iter().filter(|t| t.layer == copper_layer) {
-            for poly in self.shape_polygons(&t.shape, false, t.width) {
-                covered.flat(&poly, z_copper, up);
-            }
-        }
-        // Gerber-style polarity: each run of dark or clear shapes sits a little above the
-        // previous run, and clear shapes are painted in the mask colour.
-        let mut level = 0usize;
-        let mut last_clear = false;
-        for g in board.graphics.iter().filter(|g| g.layer == copper_layer) {
-            if g.clear != last_clear {
-                level += 1;
-                last_clear = g.clear;
-            }
-            let z = z_copper + s * Z_LEVEL * (level.min(20) as f64);
-            let target = if g.clear { &mut cleared } else { &mut covered };
-            for poly in self.shape_polygons(&g.shape, g.filled, g.stroke.width) {
-                target.flat(&poly, z, up);
-            }
-        }
-        for p in &board.pads {
-            let Some(c) = p.copper_on(copper_layer) else {
-                continue;
-            };
-            let hole = p
-                .drill
-                .as_ref()
-                .filter(|d| d.diameter > 0)
-                .map(|d: &Drill| self.ring(&d.contour(p.position, p.rotation)));
-            let (target, z) = if p.mask_open(side) {
-                (&mut open, z_open)
-            } else {
-                (&mut covered, z_copper)
-            };
-            for poly in c.polygons() {
-                let place = |c: &Contour| {
-                    let mut c = c.clone();
-                    rotate_contour(&mut c, p.rotation);
-                    c.translate(p.position);
-                    c
-                };
-                let mut rings = vec![self.ring(&place(&poly.outline))];
-                rings.extend(poly.holes.iter().map(|h| self.ring(&place(h))));
-                if let Some(h) = &hole
-                    && h.first().is_some_and(|&q| ring_contains(&rings[0], q))
-                {
-                    rings.push(h.clone());
-                }
-                target.flat(&rings, z, up);
-            }
-        }
-        for v in board.vias.iter().filter(|v| v.span.contains(copper_layer)) {
-            let c = self.xy(v.position);
-            let r = v.diameter as f64 / 2e6;
-            let n = self.circle_segments(r);
-            let mut rings = vec![circle(c, r, n)];
-            if v.drill > 0 {
-                rings.push(circle(c, v.drill as f64 / 2e6, n));
-            }
-            if v.tented[side as usize] {
-                covered.flat(&rings, z_copper, up);
-            } else {
-                open.flat(&rings, z_open, up);
-            }
-        }
-        for g in board
-            .graphics
-            .iter()
-            .filter(|g| g.layer == Layer::SolderMask(side) && !g.clear)
-        {
-            for poly in self.shape_polygons(&g.shape, g.filled, g.stroke.width) {
-                open.flat(&poly, z_open, up);
-            }
-        }
-        for g in board
-            .graphics
-            .iter()
-            .filter(|g| g.layer == Layer::Silkscreen(side) && !g.clear)
-        {
-            for poly in self.shape_polygons(&g.shape, g.filled, g.stroke.width) {
-                silk.flat(&poly, z_silk, up);
-            }
-        }
-        for t in board.texts.iter().filter(|t| t.text.visible) {
-            let (target, z) = if t.layer == Layer::Silkscreen(side) {
-                (&mut silk, z_silk)
-            } else if t.layer == copper_layer {
-                (&mut covered, z_copper)
-            } else {
-                continue;
-            };
-            let mut prim = ecad_draw::board::board_text_prim(t);
-            // Outline-font text is drawn with the stroke font too.
-            if let ecad_draw::Prim::Text { font, .. } = &mut prim {
-                *font = ecad_draw::TextFont::Stroke;
-            }
-            let Some(stroked) = prim.stroke_text() else {
-                continue;
-            };
-            let to_nm = |p: [f32; 2]| Point::from_mm(f64::from(p[0]), f64::from(p[1]));
-            let pen = Point::from_mm(f64::from(stroked.pen), 0.0).x;
-            for stroke in stroked.strokes {
-                let shape = Shape::Polyline {
-                    points: stroke.into_iter().map(to_nm).collect(),
-                };
-                for poly in self.shape_polygons(&shape, false, pen) {
-                    target.flat(&poly, z, up);
-                }
-            }
-        }
-        self.scene.meshes.extend([covered, cleared, open, silk]);
     }
 
     /// The filled area a shape covers: its inside when filled and closed, plus a band of
@@ -789,30 +528,4 @@ impl<'a> Builder<'a> {
         mesh.prism(&[ring], 0.0, h);
         Some(mesh)
     }
-}
-
-fn rotate_contour(c: &mut Contour, degrees: f64) {
-    if degrees == 0.0 {
-        return;
-    }
-    c.start = c.start.rotated(Point::ZERO, degrees);
-    for seg in &mut c.segments {
-        match seg {
-            ecad_model::geometry::PathSegment::Line { to } => {
-                *to = to.rotated(Point::ZERO, degrees);
-            }
-            ecad_model::geometry::PathSegment::Arc { center, to, .. } => {
-                *center = center.rotated(Point::ZERO, degrees);
-                *to = to.rotated(Point::ZERO, degrees);
-            }
-        }
-    }
-}
-
-fn centroid(ring: &[Xy]) -> Xy {
-    let n = ring.len().max(1) as f64;
-    let (x, y) = ring
-        .iter()
-        .fold((0.0, 0.0), |(x, y), p| (x + p[0], y + p[1]));
-    [x / n, y / n]
 }

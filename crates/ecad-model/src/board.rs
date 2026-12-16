@@ -31,6 +31,13 @@ pub struct Board {
     pub layers: Vec<LayerInfo>,
     /// Number of copper layers.
     pub copper_layer_count: u8,
+    /// Inner copper layers stored as negative planes. A through pad or via crosses
+    /// these layers without an explicit annular land. Layer names alone carry no polarity.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub negative_planes: Vec<Layer>,
     /// Board outlines. Usually one; panels and multi-board files have several.
     pub outlines: Vec<Contour>,
     /// Internal cut-outs through the board.
@@ -195,7 +202,7 @@ pub enum ModelSource {
 }
 
 /// File format of a 3D model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum ModelFormat {
@@ -298,7 +305,7 @@ pub enum PadShape {
         /// Which corners: top-left, top-right, bottom-left, bottom-right.
         corners: [bool; 4],
     },
-    /// Octagon inscribed in the pad size.
+    /// Altium octagon with corners cut by one quarter of the shorter side.
     Octagon,
     /// Trapezoid; `delta` is the difference between the two parallel sides.
     Trapezoid {
@@ -328,8 +335,18 @@ impl PadCopper {
     /// The copper as polygons in the pad's own frame (origin at the pad center, unrotated),
     /// with `offset` applied.
     pub fn polygons(&self) -> Vec<Polygon> {
-        let (w, h) = (self.size.width, self.size.height);
+        self.polygons_with_margin(0)
+    }
+
+    /// Local polygons for a copper, mask or stencil face. Margins grow the standard
+    /// pad shapes along their normals. Free-form outlines retain their authored shape.
+    fn polygons_with_margin(&self, margin: Coord) -> Vec<Polygon> {
         let o = self.offset;
+        let expand = |v: Coord| v.saturating_add(margin.saturating_mul(2));
+        let (w, h) = (expand(self.size.width), expand(self.size.height));
+        if (w <= 0 || h <= 0) && !matches!(self.shape, PadShape::Custom { .. }) {
+            return Vec::new();
+        }
         let min = Point::new(-w / 2 + o.x, -h / 2 + o.y);
         let max = Point::new(w / 2 + o.x, h / 2 + o.y);
         let contour = match &self.shape {
@@ -337,7 +354,7 @@ impl PadCopper {
             PadShape::Rect => Contour::rect(min, max),
             PadShape::Oval => Contour::rounded_rect(min, max, w.min(h) / 2),
             PadShape::RoundRect { corner_radius } => {
-                Contour::rounded_rect(min, max, *corner_radius)
+                Contour::rounded_rect(min, max, corner_radius.saturating_add(margin))
             }
             PadShape::Chamfered { chamfer, corners } => {
                 let k = *chamfer;
@@ -378,7 +395,10 @@ impl PadCopper {
                 Contour::from_points(&pts)
             }
             PadShape::Octagon => {
-                let k = (w.min(h) as f64 * 0.2929).round() as Coord;
+                // Offset each 45-degree edge by the same normal distance as the sides.
+                let cut = self.size.width.min(self.size.height) as f64 / 4.0
+                    + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
+                let k = (cut.round() as Coord).clamp(0, w.min(h) / 2);
                 Contour::from_points(&[
                     Point::new(min.x + k, min.y),
                     Point::new(max.x - k, min.y),
@@ -399,7 +419,18 @@ impl PadCopper {
                     Point::new(min.x + dy, max.y - dx),
                 ])
             }
-            PadShape::Custom { polygons } => return polygons.clone(),
+            PadShape::Custom { polygons } => {
+                let mut placed = polygons.clone();
+                if o != Point::ZERO {
+                    for poly in &mut placed {
+                        poly.outline.translate(o);
+                        for hole in &mut poly.holes {
+                            hole.translate(o);
+                        }
+                    }
+                }
+                return placed;
+            }
         };
         vec![Polygon::simple(contour)]
     }
@@ -523,6 +554,47 @@ impl Pad {
             size: self.size,
             offset: Point::ZERO,
         })
+    }
+
+    /// Shape for the solder mask and stencil on this side, including layer overrides.
+    /// A stencil-only pad can have geometry even when there is no copper on that side.
+    pub fn surface_geometry(&self, side: Side) -> PadCopper {
+        let layer = match side {
+            Side::Top => Layer::TOP_COPPER,
+            Side::Bottom => Layer::BOTTOM_COPPER,
+        };
+        self.copper_on(layer).unwrap_or_else(|| PadCopper {
+            shape: self.shape.clone(),
+            size: self.size,
+            offset: Point::ZERO,
+        })
+    }
+
+    /// Place local pad contours once, using the pad's board angle. The layer offset
+    /// rotates with the pad. Both faces already use board coordinates, including on
+    /// mirrored footprints, so the bottom face needs no further reflection.
+    pub fn placed_polygons(&self, copper: &PadCopper, margin: Coord) -> Vec<Polygon> {
+        let mut polygons = copper.polygons_with_margin(margin);
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let place = |p: &mut Point| {
+            let (x, y) = (p.x as f64, p.y as f64);
+            *p = self.position + Point::from_f64(x * cos - y * sin, x * sin + y * cos);
+        };
+        for poly in &mut polygons {
+            for contour in std::iter::once(&mut poly.outline).chain(&mut poly.holes) {
+                place(&mut contour.start);
+                for segment in &mut contour.segments {
+                    match segment {
+                        PathSegment::Line { to } => place(to),
+                        PathSegment::Arc { center, to, .. } => {
+                            place(center);
+                            place(to);
+                        }
+                    }
+                }
+            }
+        }
+        polygons
     }
 
     /// Whether the mask is open on `side`.
@@ -652,4 +724,23 @@ pub struct Hole {
     pub drill: Drill,
     /// Rotation of a slot, degrees.
     pub rotation: f64,
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_identity_roundtrips_and_missing_planes_default_to_signal_copper() {
+        let mut board = Board {
+            copper_layer_count: 4,
+            ..Board::default()
+        };
+        let previous = serde_json::to_value(&board).unwrap();
+        assert!(previous.get("negative_planes").is_none());
+        assert_eq!(serde_json::from_value::<Board>(previous).unwrap(), board);
+        board.negative_planes.push(Layer::Copper(2));
+        let stored = serde_json::to_value(&board).unwrap();
+        assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
+    }
 }

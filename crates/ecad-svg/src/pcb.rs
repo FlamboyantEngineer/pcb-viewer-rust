@@ -3,8 +3,8 @@
 use std::fmt::Write as _;
 
 use ecad_model::Board;
-use ecad_model::board::{Pad, PadCopper, PadShape};
-use ecad_model::geometry::{BBox, Contour, Coord, Point, Shape};
+use ecad_model::board::{Pad, PadCopper};
+use ecad_model::geometry::{BBox, Coord, Point, Shape};
 use ecad_model::layer::{Layer, Side};
 
 use crate::writer::{self, Svg, contour_d, n, shape_d, u};
@@ -298,81 +298,7 @@ fn draw_layer(svg: &mut Svg, board: &Board, layer: Layer, color: &str) {
 
 /// Path data for pad copper in the pad's own frame (centered at the origin, unrotated).
 pub fn pad_copper_d(c: &PadCopper) -> String {
-    let (w, h) = (c.size.width, c.size.height);
-    let min = Point::new(-w / 2 + c.offset.x, -h / 2 + c.offset.y);
-    let max = Point::new(w / 2 + c.offset.x, h / 2 + c.offset.y);
-    match &c.shape {
-        PadShape::Circle => contour_d(&Contour::circle(c.offset, w.max(h) / 2)),
-        PadShape::Rect => contour_d(&Contour::rect(min, max)),
-        PadShape::Oval => writer::rounded_rect_d(min, max, w.min(h) / 2),
-        PadShape::RoundRect { corner_radius } => writer::rounded_rect_d(min, max, *corner_radius),
-        PadShape::Chamfered { chamfer, corners } => {
-            let k = *chamfer;
-            let [tl, tr, bl, br] = *corners;
-            let mut pts = Vec::new();
-            // Corners go counter-clockwise from bottom-left; "top" is +Y in the model.
-            let corner = |pts: &mut Vec<Point>, p: Point, cut: bool, a: Point, b: Point| {
-                if cut {
-                    pts.push(a);
-                    pts.push(b);
-                } else {
-                    pts.push(p);
-                }
-            };
-            corner(
-                &mut pts,
-                min,
-                bl,
-                Point::new(min.x, min.y + k),
-                Point::new(min.x + k, min.y),
-            );
-            corner(
-                &mut pts,
-                Point::new(max.x, min.y),
-                br,
-                Point::new(max.x - k, min.y),
-                Point::new(max.x, min.y + k),
-            );
-            corner(
-                &mut pts,
-                max,
-                tr,
-                Point::new(max.x, max.y - k),
-                Point::new(max.x - k, max.y),
-            );
-            corner(
-                &mut pts,
-                Point::new(min.x, max.y),
-                tl,
-                Point::new(min.x + k, max.y),
-                Point::new(min.x, max.y - k),
-            );
-            contour_d(&Contour::from_points(&pts))
-        }
-        PadShape::Octagon => {
-            let k = (w.min(h) as f64 * 0.2929).round() as Coord;
-            contour_d(&Contour::from_points(&[
-                Point::new(min.x + k, min.y),
-                Point::new(max.x - k, min.y),
-                Point::new(max.x, min.y + k),
-                Point::new(max.x, max.y - k),
-                Point::new(max.x - k, max.y),
-                Point::new(min.x + k, max.y),
-                Point::new(min.x, max.y - k),
-                Point::new(min.x, min.y + k),
-            ]))
-        }
-        PadShape::Trapezoid { delta } => {
-            let (dx, dy) = (delta.width / 2, delta.height / 2);
-            contour_d(&Contour::from_points(&[
-                Point::new(min.x - dy, min.y + dx),
-                Point::new(max.x + dy, min.y - dx),
-                Point::new(max.x - dy, max.y + dx),
-                Point::new(min.x + dy, max.y - dx),
-            ]))
-        }
-        PadShape::Custom { polygons } => polygons.iter().map(writer::polygon_d).collect(),
-    }
+    c.polygons().iter().map(writer::polygon_d).collect()
 }
 
 fn pad(svg: &mut Svg, p: &Pad, c: &PadCopper, color: &str) {

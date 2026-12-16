@@ -3,13 +3,18 @@
 //! The app must run eframe with the glow renderer and a depth buffer
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
+mod picking;
+mod surface;
+
+pub use surface::Surface;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelKey, ModelLoader};
 use pcb_scene3d::math::{Mat4, mul};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Scene, SceneOptions, build_scene};
@@ -23,6 +28,12 @@ pub struct CpuMesh {
     pub indices: Vec<u32>,
     /// sRGB colour, 0–1.
     pub color: [f32; 4],
+    /// Surface treatment of this board mesh. Components keep their original appearance.
+    pub surface: Surface,
+    /// Fraction of the reflection attributed to the conductor.
+    pub metallic: f32,
+    /// Base roughness used to spread reflected light.
+    pub roughness: f32,
     /// Model to scene transform, column-major.
     pub transform: [f32; 16],
     /// Board component it belongs to.
@@ -46,6 +57,8 @@ pub struct Scene3dData {
     pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
     /// Models that could not be loaded, by path or name.
     pub missing_models: Vec<String>,
+    // Indices of solid board meshes, for occlusion during selection.
+    substrates: Vec<usize>,
     generation: u64,
 }
 
@@ -82,7 +95,42 @@ fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
 
 const EMPTY_BOX: ([f32; 3], [f32; 3]) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
 
+fn next_generation() -> u64 {
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Scene3dData {
+    /// Returns a scene with only the requested meshes and a fresh GPU generation.
+    /// The scene frame stays stable when layers change. Only retained meshes
+    /// contribute to component picking, including partially hidden components.
+    #[must_use]
+    pub fn filtered(&self, mut keep: impl FnMut(&CpuMesh) -> bool) -> Self {
+        let mut result = Self {
+            bounds: self.bounds,
+            origin: self.origin,
+            thickness: self.thickness,
+            generation: next_generation(),
+            missing_models: self.missing_models.clone(),
+            ..Self::default()
+        };
+        for (i, mesh) in self.meshes.iter().enumerate() {
+            if !keep(mesh) {
+                continue;
+            }
+            if self.substrates.contains(&i) {
+                result.substrates.push(result.meshes.len());
+            }
+            if let Some(id) = mesh.component {
+                let bounds = result.components.entry(id).or_insert(EMPTY_BOX);
+                grow(bounds, mesh.bounds.0);
+                grow(bounds, mesh.bounds.1);
+            }
+            result.meshes.push(mesh.clone());
+        }
+        result
+    }
+
     /// Builds the scene for `board` and loads component models through `loader`, once per
     /// distinct model.
     pub fn build(board: &Board, options: &SceneOptions, loader: &mut dyn ModelLoader) -> Self {
@@ -92,7 +140,6 @@ impl Scene3dData {
 
     /// Converts a built scene.
     pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
-        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut out = Self {
             origin: [
                 (scene.origin.x as f64 / 1e6) as f32,
@@ -100,19 +147,14 @@ impl Scene3dData {
             ],
             thickness: scene.thickness as f32,
             bounds: EMPTY_BOX,
-            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            generation: next_generation(),
             ..Self::default()
         };
         let identity = m32(&pcb_scene3d::math::IDENTITY);
-        let color_of = |materials: &[pcb_scene3d::Material], i: usize| {
-            materials
-                .get(i)
-                .map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color))
-        };
         for m in &scene.meshes {
-            out.push(m, color_of(&scene.materials, m.material), identity, None);
+            out.push(m, &scene.materials, identity, None);
         }
-        let mut cache: HashMap<String, Option<Arc<LoadedModel>>> = HashMap::new();
+        let mut cache = HashMap::new();
         for c in &scene.components {
             let comp = &board.components[c.component];
             let mut any = false;
@@ -120,56 +162,42 @@ impl Scene3dData {
                 let model = &comp.models[mn.model];
                 let world = m32(&mul(&c.transform, &mn.transform));
                 if let Some(g) = &mn.generated {
-                    out.push(
-                        g,
-                        color_of(&scene.materials, g.material),
-                        world,
-                        Some(c.component),
-                    );
+                    out.push(g, &scene.materials, world, Some(c.component));
                     any = true;
                     continue;
                 }
-                let key = match &model.source {
-                    ModelSource::Path { path } => path.clone(),
-                    ModelSource::Embedded { name, data } => format!("{name}#{}", data.len()),
-                    ModelSource::Extruded { .. } => continue,
+                let Some(key) = ModelKey::new(model) else {
+                    continue;
                 };
-                let loaded = cache
-                    .entry(key.clone())
-                    .or_insert_with(|| loader.load(model).map(Arc::new))
-                    .clone();
+                let loaded = cache.entry(key).or_insert_with(|| loader.load(model));
                 match loaded {
                     Some(l) if !l.is_empty() => {
                         for mesh in &l.meshes {
-                            out.push(
-                                mesh,
-                                color_of(&l.materials, mesh.material),
-                                world,
-                                Some(c.component),
-                            );
+                            out.push(mesh, &l.materials, world, Some(c.component));
                         }
                         any = true;
                     }
                     _ => {
-                        if !out.missing_models.contains(&key) {
-                            out.missing_models.push(key);
+                        if !out.missing_models.iter().any(|name| name == key.name()) {
+                            out.missing_models.push(key.name().to_owned());
                         }
                     }
                 }
             }
             if !any && let Some(ph) = &c.placeholder {
-                out.push(
-                    ph,
-                    color_of(&scene.materials, ph.material),
-                    m32(&c.transform),
-                    Some(c.component),
-                );
+                out.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
             }
         }
         out
     }
 
-    fn push(&mut self, m: &Mesh, color: [f32; 4], transform: [f32; 16], component: Option<usize>) {
+    fn push(
+        &mut self,
+        m: &Mesh,
+        materials: &[pcb_scene3d::Material],
+        transform: [f32; 16],
+        component: Option<usize>,
+    ) {
         if m.is_empty() {
             return;
         }
@@ -187,10 +215,25 @@ impl Scene3dData {
             grow(e, b.0);
             grow(e, b.1);
         }
+        let material = materials.get(m.material);
+        let surface = if component.is_some() {
+            Surface::Model
+        } else {
+            material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
+        };
+        if component.is_none()
+            && (matches!(m.name.as_str(), "board_faces" | "board_edges")
+                || matches!(surface, Surface::Mask | Surface::CoveredCopper))
+        {
+            self.substrates.push(self.meshes.len());
+        }
         self.meshes.push(CpuMesh {
+            surface,
+            metallic: material.map_or(0.0, |m| m.metallic),
+            roughness: material.map_or(0.5, |m| m.roughness),
             vertices,
             indices: m.indices.clone(),
-            color,
+            color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
             transform,
             component,
             bounds: b,
@@ -414,7 +457,7 @@ pub struct Scene3dEvents {
     pub double_clicked: Option<usize>,
     /// Component under the pointer.
     pub hovered: Option<usize>,
-    /// Ctrl or Cmd held on the click.
+    /// Shift, Ctrl or Cmd held on the click.
     pub additive: bool,
 }
 
@@ -454,6 +497,12 @@ impl Scene3dView {
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
         }
+    }
+
+    /// Replaces the scene while retaining the current fit, camera and GL resources.
+    /// Use [`Scene3dData::filtered`] for a layer change and [`Self::fit`] to reframe.
+    pub fn set_data(&mut self, data: Arc<Scene3dData>) {
+        self.data = data;
     }
 
     /// The scene shown.
@@ -540,12 +589,7 @@ impl Scene3dView {
                 (rect.center().y - p.y) / (rect.height() / 2.0),
             ];
             let (o, d) = cam.ray(ndc, aspect);
-            self.data
-                .components
-                .iter()
-                .filter_map(|(c, b)| ray_box(o, d, b).map(|t| (t, *c)))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, c)| c)
+            self.data.pick_component(o, d)
         };
         if let Some(p) = response.hover_pos()
             && self.show_components
@@ -560,9 +604,11 @@ impl Scene3dView {
             } else {
                 None
             });
-            ev.additive = ui.input(|i| i.modifiers.command);
+            ev.additive =
+                ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
         }
         if response.double_clicked()
+            && self.show_components
             && let Some(p) = response.interact_pointer_pos()
         {
             ev.double_clicked = pick(&self.camera, p);
@@ -579,9 +625,8 @@ impl Scene3dView {
         let data = self.data.clone();
         let gpu = self.gpu.clone();
         let selected = selected.clone();
-        let hovered = ev.hovered;
         let show_components = self.show_components;
-        let (_, fwd, _, _) = self.camera.basis();
+        let (eye, fwd, _, _) = self.camera.basis();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 g.paint(
@@ -589,8 +634,8 @@ impl Scene3dView {
                     &data,
                     &vp,
                     &selected,
-                    hovered,
                     show_components,
+                    eye,
                     fwd,
                 );
             }
@@ -600,6 +645,100 @@ impl Scene3dView {
             callback: Arc::new(cb),
         });
         ev
+    }
+}
+
+// Each selected placement gets its own diffuse and emissive colours in sRGB.
+// The source material can be shared by many placements.
+fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4], [f32; 3]) {
+    if mesh.component.is_some_and(|i| selected.contains(&i)) {
+        (
+            [166.0 / 255.0, 77.0 / 255.0, 1.0, 1.0],
+            [48.0 / 255.0, 9.0 / 255.0, 76.0 / 255.0],
+        )
+    } else {
+        (mesh.color, [0.0; 3])
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
+        CpuMesh {
+            component,
+            bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
+            color: [0.2, 0.8, 0.1, 1.0],
+            surface: Surface::Model,
+            metallic: 0.0,
+            roughness: 0.5,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            transform: m32(&pcb_scene3d::math::IDENTITY),
+        }
+    }
+
+    #[test]
+    fn replacing_layers_preserves_fit_camera_and_gpu_handle() {
+        let original = Arc::new(Scene3dData::default());
+        let mut view = Scene3dView::new(original.clone());
+        let gpu = view.gpu.clone();
+        view.fitted = true;
+        view.camera.yaw = 72.0;
+        view.camera.distance = 5.0;
+        let next = Arc::new(original.filtered(|_| false));
+        view.set_data(next.clone());
+        assert!(Arc::ptr_eq(&next, view.data()));
+        assert!(Arc::ptr_eq(&gpu, &view.gpu));
+        assert!(view.fitted);
+        assert!((view.camera.yaw - 72.0).abs() < f32::EPSILON);
+        assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn selection_replaces_only_the_chosen_placement_and_restores_on_clear() {
+        let one = mesh(Some(1), 1.0);
+        let two = mesh(Some(2), 2.0);
+        let selected = BTreeSet::from([1]);
+        let (purple, emission) = material(&one, &selected);
+        assert_eq!(
+            purple.map(|c| (c * 255.0).round() as u8),
+            [0xa6, 0x4d, 0xff, 0xff]
+        );
+        assert_eq!(
+            emission.map(|c| (c * 255.0).round() as u8),
+            [0x30, 0x09, 0x4c]
+        );
+        assert_eq!(material(&two, &selected), (two.color, [0.0; 3]));
+        assert_eq!(material(&one, &BTreeSet::new()), (one.color, [0.0; 3]));
+        let board = mesh(None, 0.0);
+        assert_eq!(material(&board, &selected), (board.color, [0.0; 3]));
+    }
+
+    #[test]
+    fn each_filter_refreshes_gpu_identity_and_component_hit_boxes() {
+        let scene = Scene3dData {
+            generation: next_generation(),
+            meshes: vec![
+                mesh(Some(1), 1.0),
+                mesh(Some(1), 3.0),
+                mesh(Some(2), 8.0),
+                mesh(None, 0.0),
+            ],
+            bounds: ([0.0; 3], [12.0; 3]),
+            ..Default::default()
+        };
+        let all = scene.filtered(|_| true);
+        let partial = scene.filtered(|m| m.bounds.0[0] < 2.0);
+        assert_ne!(scene.generation, all.generation);
+        assert_ne!(partial.generation, all.generation);
+        assert_eq!(partial.bounds, scene.bounds);
+        assert_eq!(partial.meshes.len(), 2);
+        assert_eq!(partial.components.len(), 1);
+        assert_eq!(partial.components[&1], scene.meshes[0].bounds);
+        assert!((all.components[&1].1[0] - 4.0).abs() < f32::EPSILON);
+        assert!(scene.filtered(|_| false).components.is_empty());
     }
 }
 
@@ -634,37 +773,8 @@ mod gl {
     #[allow(clippy::non_send_fields_in_send_ty)]
     unsafe impl Send for Gpu {}
 
-    const VS: &str = r"
-        in vec3 a_pos;
-        in vec3 a_normal;
-        uniform mat4 u_vp;
-        uniform mat4 u_model;
-        out vec3 v_normal;
-        void main() {
-            v_normal = mat3(u_model) * a_normal;
-            gl_Position = u_vp * u_model * vec4(a_pos, 1.0);
-        }
-    ";
-
-    const FS: &str = r"
-        in vec3 v_normal;
-        uniform vec4 u_color;
-        uniform vec4 u_tint;
-        uniform vec3 u_view;
-        out vec4 out_color;
-        void main() {
-            vec3 n = normalize(v_normal);
-            if (dot(n, u_view) > 0.0) { n = -n; }
-            vec3 l1 = normalize(vec3(0.4, -0.5, 0.9));
-            vec3 l2 = normalize(vec3(-0.6, 0.4, 0.3));
-            float d = 0.35 + 0.55 * max(dot(n, l1), 0.0) + 0.2 * max(dot(n, l2), 0.0);
-            vec3 h = normalize(l1 - u_view);
-            float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
-            vec3 c = u_color.rgb * d + vec3(s);
-            c = mix(c, u_tint.rgb, u_tint.a);
-            out_color = vec4(c, 1.0);
-        }
-    ";
+    const VS: &str = include_str!("scene3d/scene.vert");
+    const FS: &str = include_str!("scene3d/scene.frag");
 
     impl Gpu {
         fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
@@ -763,8 +873,8 @@ mod gl {
             data: &Scene3dData,
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
-            hovered: Option<usize>,
             show_components: bool,
+            eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
             let Some(program) = self.program(gl) else {
@@ -790,27 +900,24 @@ mod gl {
                     view_dir[1],
                     view_dir[2],
                 );
+                gl.uniform_3_f32(loc("u_eye").as_ref(), eye[0], eye[1], eye[2]);
+                let u_surface = loc("u_surface");
+                let u_finish = loc("u_finish");
                 let u_model = loc("u_model");
                 let u_color = loc("u_color");
-                let u_tint = loc("u_tint");
+                let u_emissive = loc("u_emissive");
                 for (m, up) in data.meshes.iter().zip(&self.meshes) {
                     if m.component.is_some() && !show_components {
                         continue;
                     }
-                    let tint = match m.component {
-                        Some(c) if selected.contains(&c) => [0.35, 0.65, 1.0, 0.55],
-                        Some(c) if hovered == Some(c) => [1.0, 1.0, 1.0, 0.25],
-                        _ => [0.0; 4],
-                    };
+                    let (color, emission) = super::material(m, selected);
                     gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
-                    gl.uniform_4_f32(
-                        u_color.as_ref(),
-                        m.color[0],
-                        m.color[1],
-                        m.color[2],
-                        m.color[3],
-                    );
-                    gl.uniform_4_f32(u_tint.as_ref(), tint[0], tint[1], tint[2], tint[3]);
+                    gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
+                    if m.surface != super::Surface::Model {
+                        gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
+                    }
+                    gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
+                    gl.uniform_3_f32(u_emissive.as_ref(), emission[0], emission[1], emission[2]);
                     gl.bind_vertex_array(Some(up.vao));
                     gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
                 }
@@ -825,7 +932,8 @@ mod gl {
 /// Loads models from files held in memory, such as files dropped into a web page.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryModels {
-    /// File contents by lower-case file name (no directories).
+    /// Contents keyed by the original model path with forward slashes. Legacy
+    /// lower-case file names from flat file drops are also supported.
     pub files: HashMap<String, Arc<Vec<u8>>>,
 }
 
@@ -834,15 +942,30 @@ impl ModelLoader for MemoryModels {
         use ecad_model::board::ModelFormat;
         match &model.source {
             ModelSource::Path { path } => {
-                let name = path.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-                let mut candidates = vec![name.clone()];
-                if let Some(stem) = name.rsplit_once('.').map(|(s, _)| s) {
-                    candidates.push(format!("{stem}.wrl"));
-                    candidates.push(format!("{stem}.stl"));
+                let path = path.replace('\\', "/");
+                let name = path.rsplit('/').next()?;
+                let mut candidates = vec![path.clone()];
+                if let Some((_, ext)) = name.rsplit_once('.') {
+                    let stem = &path[..path.len() - ext.len() - 1];
+                    for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
+                        if !ext.eq_ignore_ascii_case(alternate) {
+                            candidates.push(format!("{stem}.{alternate}"));
+                        }
+                    }
                 }
-                candidates.iter().find_map(|c| {
-                    let bytes = self.files.get(c)?;
-                    pcb_scene3d::loaders::load_bytes(bytes, ModelFormat::from_path(c))
+                let read = |candidate: &str| {
+                    let bytes = self
+                        .files
+                        .get(candidate)
+                        .or_else(|| self.files.get(&candidate.to_ascii_lowercase()))?;
+                    pcb_scene3d::loaders::load_bytes(bytes, ModelFormat::from_path(candidate))
+                };
+                candidates.iter().find_map(|c| read(c)).or_else(|| {
+                    // Try flat drops only after all directory-qualified alternatives.
+                    if !path.contains('/') || path.starts_with("kicad-embed://") {
+                        return None;
+                    }
+                    candidates.iter().find_map(|c| read(c.rsplit('/').next()?))
                 })
             }
             ModelSource::Embedded { name, data } => {
@@ -860,6 +983,93 @@ impl ModelLoader for MemoryModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_models_prefer_qualified_paths_even_for_sibling_formats() {
+        use ecad_model::board::Model3d;
+        let stl = |width: u8| {
+            Arc::new(format!(
+            "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
+        ).into_bytes())
+        };
+        let mut loader = MemoryModels {
+            files: HashMap::from([
+                ("a/Part.stl".into(), stl(1)),
+                ("b/Part.stl".into(), stl(2)),
+                ("part.stl".into(), stl(3)),
+            ]),
+        };
+        for (name, width) in [
+            (r"a\Part.stl", 1.0),
+            ("b/Part.step", 2.0),
+            ("drop/Part.wrl", 3.0),
+        ] {
+            let loaded = loader.load(&Model3d::from_path(name)).unwrap();
+            assert!(loaded.meshes[0].positions.contains(&[width, 0.0, 0.0]));
+        }
+        assert!(
+            loader
+                .load(&Model3d::from_path("kicad-embed://part.stl"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn embedded_models_keep_their_mesh_and_component_frame() {
+        use ecad_model::board::{Component, Model3d};
+        use ecad_model::geometry::{Contour, Point, Point3, mm};
+        use ecad_model::layer::Side;
+        let mut board = Board {
+            outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
+            ..Default::default()
+        };
+        for (x, width, side) in [
+            (5.0, 1, Side::Top),
+            (15.0, 3, Side::Bottom),
+            (10.0, 1, Side::Top),
+        ] {
+            // Equal names and byte lengths do not imply the same embedded model.
+            let data = format!(
+                "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
+            );
+            let model = Model3d {
+                source: ModelSource::Embedded {
+                    name: "part.stl".into(),
+                    data: data.into_bytes(),
+                },
+                offset: Point3 {
+                    x: mm(0.5),
+                    y: 0,
+                    z: 0,
+                },
+                scale: [2.0, 1.0, 1.0],
+                ..Model3d::from_path("part.stl")
+            };
+            board.components.push(Component {
+                position: Point::from_mm(x, 5.0),
+                rotation: 90.0,
+                side,
+                models: vec![model],
+                ..Default::default()
+            });
+        }
+        let data = Scene3dData::build(
+            &board,
+            &SceneOptions::default(),
+            &mut MemoryModels::default(),
+        );
+        assert_eq!(data.missing_models, Vec::<String>::new());
+        for (id, x, y_min, y_max) in [
+            (0, -5.0, 0.5, 2.5),
+            (1, 5.0, -6.5, -0.5),
+            (2, 0.0, 0.5, 2.5),
+        ] {
+            let (min, max) = data.components[&id];
+            assert!((max[0] - x).abs() < 1e-5);
+            assert!((min[1] - y_min).abs() < 1e-5);
+            assert!((max[1] - y_max).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn top_view_projects_x_right_y_up() {
