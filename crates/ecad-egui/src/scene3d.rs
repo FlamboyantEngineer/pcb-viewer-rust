@@ -3,6 +3,8 @@
 //! The app must run eframe with the glow renderer and a depth buffer
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
+mod picking;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -46,6 +48,8 @@ pub struct Scene3dData {
     pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
     /// Models that could not be loaded, by path or name.
     pub missing_models: Vec<String>,
+    // Indices of solid board meshes, for occlusion during selection.
+    substrates: Vec<usize>,
     generation: u64,
 }
 
@@ -82,7 +86,42 @@ fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
 
 const EMPTY_BOX: ([f32; 3], [f32; 3]) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
 
+fn next_generation() -> u64 {
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Scene3dData {
+    /// Returns a scene with only the requested meshes and a fresh GPU generation.
+    /// The scene frame stays stable when layers change. Only retained meshes
+    /// contribute to component picking, including partially hidden components.
+    #[must_use]
+    pub fn filtered(&self, mut keep: impl FnMut(&CpuMesh) -> bool) -> Self {
+        let mut result = Self {
+            bounds: self.bounds,
+            origin: self.origin,
+            thickness: self.thickness,
+            generation: next_generation(),
+            missing_models: self.missing_models.clone(),
+            ..Self::default()
+        };
+        for (i, mesh) in self.meshes.iter().enumerate() {
+            if !keep(mesh) {
+                continue;
+            }
+            if self.substrates.contains(&i) {
+                result.substrates.push(result.meshes.len());
+            }
+            if let Some(id) = mesh.component {
+                let bounds = result.components.entry(id).or_insert(EMPTY_BOX);
+                grow(bounds, mesh.bounds.0);
+                grow(bounds, mesh.bounds.1);
+            }
+            result.meshes.push(mesh.clone());
+        }
+        result
+    }
+
     /// Builds the scene for `board` and loads component models through `loader`, once per
     /// distinct model.
     pub fn build(board: &Board, options: &SceneOptions, loader: &mut dyn ModelLoader) -> Self {
@@ -92,7 +131,6 @@ impl Scene3dData {
 
     /// Converts a built scene.
     pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
-        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut out = Self {
             origin: [
                 (scene.origin.x as f64 / 1e6) as f32,
@@ -100,7 +138,7 @@ impl Scene3dData {
             ],
             thickness: scene.thickness as f32,
             bounds: EMPTY_BOX,
-            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            generation: next_generation(),
             ..Self::default()
         };
         let identity = m32(&pcb_scene3d::math::IDENTITY);
@@ -181,6 +219,9 @@ impl Scene3dData {
             let e = self.components.entry(c).or_insert(EMPTY_BOX);
             grow(e, b.0);
             grow(e, b.1);
+        }
+        if component.is_none() && matches!(m.name.as_str(), "board_faces" | "board_edges") {
+            self.substrates.push(self.meshes.len());
         }
         self.meshes.push(CpuMesh {
             vertices,
@@ -409,7 +450,7 @@ pub struct Scene3dEvents {
     pub double_clicked: Option<usize>,
     /// Component under the pointer.
     pub hovered: Option<usize>,
-    /// Ctrl or Cmd held on the click.
+    /// Shift, Ctrl or Cmd held on the click.
     pub additive: bool,
 }
 
@@ -449,6 +490,12 @@ impl Scene3dView {
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
         }
+    }
+
+    /// Replaces the scene while retaining the current fit, camera and GL resources.
+    /// Use [`Scene3dData::filtered`] for a layer change and [`Self::fit`] to reframe.
+    pub fn set_data(&mut self, data: Arc<Scene3dData>) {
+        self.data = data;
     }
 
     /// The scene shown.
@@ -535,12 +582,7 @@ impl Scene3dView {
                 (rect.center().y - p.y) / (rect.height() / 2.0),
             ];
             let (o, d) = cam.ray(ndc, aspect);
-            self.data
-                .components
-                .iter()
-                .filter_map(|(c, b)| ray_box(o, d, b).map(|t| (t, *c)))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, c)| c)
+            self.data.pick_component(o, d)
         };
         if let Some(p) = response.hover_pos()
             && self.show_components
@@ -555,9 +597,11 @@ impl Scene3dView {
             } else {
                 None
             });
-            ev.additive = ui.input(|i| i.modifiers.command);
+            ev.additive =
+                ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
         }
         if response.double_clicked()
+            && self.show_components
             && let Some(p) = response.interact_pointer_pos()
         {
             ev.double_clicked = pick(&self.camera, p);
@@ -574,20 +618,11 @@ impl Scene3dView {
         let data = self.data.clone();
         let gpu = self.gpu.clone();
         let selected = selected.clone();
-        let hovered = ev.hovered;
         let show_components = self.show_components;
         let (_, fwd, _, _) = self.camera.basis();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
-                g.paint(
-                    painter.gl(),
-                    &data,
-                    &vp,
-                    &selected,
-                    hovered,
-                    show_components,
-                    fwd,
-                );
+                g.paint(painter.gl(), &data, &vp, &selected, show_components, fwd);
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -595,6 +630,97 @@ impl Scene3dView {
             callback: Arc::new(cb),
         });
         ev
+    }
+}
+
+// Each selected placement gets its own diffuse and emissive colours in sRGB.
+// The source material can be shared by many placements.
+fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4], [f32; 3]) {
+    if mesh.component.is_some_and(|i| selected.contains(&i)) {
+        (
+            [166.0 / 255.0, 77.0 / 255.0, 1.0, 1.0],
+            [48.0 / 255.0, 9.0 / 255.0, 76.0 / 255.0],
+        )
+    } else {
+        (mesh.color, [0.0; 3])
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
+        CpuMesh {
+            component,
+            bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
+            color: [0.2, 0.8, 0.1, 1.0],
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            transform: m32(&pcb_scene3d::math::IDENTITY),
+        }
+    }
+
+    #[test]
+    fn replacing_layers_preserves_fit_camera_and_gpu_handle() {
+        let original = Arc::new(Scene3dData::default());
+        let mut view = Scene3dView::new(original.clone());
+        let gpu = view.gpu.clone();
+        view.fitted = true;
+        view.camera.yaw = 72.0;
+        view.camera.distance = 5.0;
+        let next = Arc::new(original.filtered(|_| false));
+        view.set_data(next.clone());
+        assert!(Arc::ptr_eq(&next, view.data()));
+        assert!(Arc::ptr_eq(&gpu, &view.gpu));
+        assert!(view.fitted);
+        assert!((view.camera.yaw - 72.0).abs() < f32::EPSILON);
+        assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn selection_replaces_only_the_chosen_placement_and_restores_on_clear() {
+        let one = mesh(Some(1), 1.0);
+        let two = mesh(Some(2), 2.0);
+        let selected = BTreeSet::from([1]);
+        let (purple, emission) = material(&one, &selected);
+        assert_eq!(
+            purple.map(|c| (c * 255.0).round() as u8),
+            [0xa6, 0x4d, 0xff, 0xff]
+        );
+        assert_eq!(
+            emission.map(|c| (c * 255.0).round() as u8),
+            [0x30, 0x09, 0x4c]
+        );
+        assert_eq!(material(&two, &selected), (two.color, [0.0; 3]));
+        assert_eq!(material(&one, &BTreeSet::new()), (one.color, [0.0; 3]));
+        let board = mesh(None, 0.0);
+        assert_eq!(material(&board, &selected), (board.color, [0.0; 3]));
+    }
+
+    #[test]
+    fn each_filter_refreshes_gpu_identity_and_component_hit_boxes() {
+        let scene = Scene3dData {
+            generation: next_generation(),
+            meshes: vec![
+                mesh(Some(1), 1.0),
+                mesh(Some(1), 3.0),
+                mesh(Some(2), 8.0),
+                mesh(None, 0.0),
+            ],
+            bounds: ([0.0; 3], [12.0; 3]),
+            ..Default::default()
+        };
+        let all = scene.filtered(|_| true);
+        let partial = scene.filtered(|m| m.bounds.0[0] < 2.0);
+        assert_ne!(scene.generation, all.generation);
+        assert_ne!(partial.generation, all.generation);
+        assert_eq!(partial.bounds, scene.bounds);
+        assert_eq!(partial.meshes.len(), 2);
+        assert_eq!(partial.components.len(), 1);
+        assert_eq!(partial.components[&1], scene.meshes[0].bounds);
+        assert!((all.components[&1].1[0] - 4.0).abs() < f32::EPSILON);
+        assert!(scene.filtered(|_| false).components.is_empty());
     }
 }
 
@@ -644,7 +770,7 @@ mod gl {
     const FS: &str = r"
         in vec3 v_normal;
         uniform vec4 u_color;
-        uniform vec4 u_tint;
+        uniform vec3 u_emissive;
         uniform vec3 u_view;
         out vec4 out_color;
         void main() {
@@ -656,7 +782,11 @@ mod gl {
             vec3 h = normalize(l1 - u_view);
             float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
             vec3 c = u_color.rgb * d + vec3(s);
-            c = mix(c, u_tint.rgb, u_tint.a);
+            if (u_emissive.r > 0.0) {
+                vec3 diffuse = pow(u_color.rgb, vec3(2.2)) * d;
+                vec3 emission = pow(u_emissive, vec3(2.2));
+                c = pow(diffuse + emission + vec3(s * 0.02), vec3(1.0 / 2.2));
+            }
             out_color = vec4(c, 1.0);
         }
     ";
@@ -758,7 +888,6 @@ mod gl {
             data: &Scene3dData,
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
-            hovered: Option<usize>,
             show_components: bool,
             view_dir: [f32; 3],
         ) {
@@ -787,25 +916,15 @@ mod gl {
                 );
                 let u_model = loc("u_model");
                 let u_color = loc("u_color");
-                let u_tint = loc("u_tint");
+                let u_emissive = loc("u_emissive");
                 for (m, up) in data.meshes.iter().zip(&self.meshes) {
                     if m.component.is_some() && !show_components {
                         continue;
                     }
-                    let tint = match m.component {
-                        Some(c) if selected.contains(&c) => [0.35, 0.65, 1.0, 0.55],
-                        Some(c) if hovered == Some(c) => [1.0, 1.0, 1.0, 0.25],
-                        _ => [0.0; 4],
-                    };
+                    let (color, emission) = super::material(m, selected);
                     gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
-                    gl.uniform_4_f32(
-                        u_color.as_ref(),
-                        m.color[0],
-                        m.color[1],
-                        m.color[2],
-                        m.color[3],
-                    );
-                    gl.uniform_4_f32(u_tint.as_ref(), tint[0], tint[1], tint[2], tint[3]);
+                    gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
+                    gl.uniform_3_f32(u_emissive.as_ref(), emission[0], emission[1], emission[2]);
                     gl.bind_vertex_array(Some(up.vao));
                     gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
                 }
