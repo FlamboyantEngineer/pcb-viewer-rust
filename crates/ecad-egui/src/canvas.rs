@@ -111,14 +111,29 @@ pub struct ViewEvents {
     pub additive: bool,
 }
 
-struct LayerMesh {
+/// A world-space mesh with its vertex colours converted to egui's once.
+struct Tess {
     mesh: Mesh2,
+    colors: Vec<Color32>,
+}
+
+impl From<Mesh2> for Tess {
+    fn from(mesh: Mesh2) -> Self {
+        let colors = mesh.colors.iter().map(|c| c32(*c)).collect();
+        Self { mesh, colors }
+    }
+}
+
+struct LayerMesh {
+    mesh: Tess,
     /// Stroke-font text of the layer, tessellated with its true pen width.
-    text_mesh: Mesh2,
+    text_mesh: Tess,
     /// The same text as polylines, for drawing it with a pen of at least one pixel.
     texts: Vec<TextLines>,
     /// Thinnest pen among `texts`.
     min_pen: f32,
+    /// Clear-polarity items, each in the background colour, drawn over the layer.
+    clears: Vec<Tess>,
 }
 
 struct TextLines {
@@ -129,7 +144,7 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer) -> LayerMesh {
+fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
     let is_stroke_text = |it: &Item| {
         matches!(
             it.prim,
@@ -174,11 +189,22 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
         });
     }
     let min_pen = texts.iter().map(|t| t.pen).fold(f32::INFINITY, f32::min);
+    let clears = l
+        .items
+        .iter()
+        .filter(|i| i.clear)
+        .map(|it| {
+            let mut m = Mesh2::default();
+            m.add(&it.prim, background);
+            m.into()
+        })
+        .collect();
     LayerMesh {
-        mesh,
-        text_mesh,
+        mesh: mesh.into(),
+        text_mesh: text_mesh.into(),
         texts,
         min_pen,
+        clears,
     }
 }
 
@@ -186,6 +212,8 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
 pub struct DrawingView {
     drawing: Arc<Drawing>,
     meshes: Vec<LayerMesh>,
+    /// The substrate fill, tessellated once per drawing.
+    substrate: Option<Tess>,
     /// Camera.
     pub camera: Camera2d,
     /// Layer visibility by key.
@@ -196,7 +224,7 @@ pub struct DrawingView {
     pub navigation: NavigationScheme,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
-    highlight_cache: Option<(u64, Vec<(String, Mesh2)>)>,
+    highlight_cache: Option<(u64, Vec<(String, Tess)>)>,
     drag_box: Option<Pos2>,
     last_rect: Rect,
     owner_bounds: Option<HashMap<Owner, Bounds>>,
@@ -252,6 +280,7 @@ impl DrawingView {
                 images: Vec::new(),
             }),
             meshes: Vec::new(),
+            substrate: None,
             camera: Camera2d::default(),
             visible,
             active_layer: None,
@@ -277,7 +306,16 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = drawing.layers.iter().map(layer_mesh).collect();
+        self.meshes = drawing
+            .layers
+            .iter()
+            .map(|l| layer_mesh(l, drawing.background))
+            .collect();
+        self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
+            let mut m = Mesh2::default();
+            m.fill(rings, *color);
+            m.into()
+        });
         self.camera.mirrored = drawing.mirrored;
         self.drawing = drawing;
         self.screen = None;
@@ -625,19 +663,18 @@ impl DrawingView {
         )
     }
 
-    fn highlight_meshes(&mut self, h: &Highlight) -> Vec<(String, Mesh2)> {
+    /// Tessellates the highlighted items when the selection or net changed.
+    fn update_highlight(&mut self, h: &Highlight) {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
         h.selected.hash(&mut s);
         h.net.hash(&mut s);
         let k = s.finish();
-        if let Some((kk, m)) = &self.highlight_cache
-            && *kk == k
-        {
-            return m.clone();
+        if self.highlight_cache.as_ref().is_some_and(|(kk, _)| *kk == k) {
+            return;
         }
         let sel = Rgba([255, 255, 255, 235]);
-        let out: Vec<(String, Mesh2)> = self
+        let out: Vec<(String, Tess)> = self
             .drawing
             .layers
             .iter()
@@ -647,42 +684,39 @@ impl DrawingView {
                         || (h.net.is_some() && it.net == h.net);
                     on.then_some((i, sel))
                 });
-                (l.key.clone(), tessellate(l, items))
+                (l.key.clone(), tessellate(l, items).into())
             })
             .collect();
-        self.highlight_cache = Some((k, out.clone()));
-        out
+        self.highlight_cache = Some((k, out));
     }
 
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
         let cam = self.camera;
         let mut shapes = Vec::new();
         let to = |p: Pt| cam.to_screen(rect, p);
-        let mesh_shape = |m: &Mesh2, alpha: f32, tint: Option<Color32>| -> Option<Shape> {
-            if m.indices.is_empty() {
+        let mesh_shape = |t: &Tess, alpha: f32| -> Option<Shape> {
+            if t.mesh.indices.is_empty() {
                 return None;
             }
             let mut mesh = Mesh::default();
-            mesh.indices.clone_from(&m.indices);
-            mesh.vertices = m
+            mesh.indices.clone_from(&t.mesh.indices);
+            // Multiplying by one leaves a colour as it is.
+            let full = alpha == 1.0;
+            mesh.vertices = t
+                .mesh
                 .positions
                 .iter()
-                .zip(&m.colors)
-                .map(|(p, c)| {
-                    let col = tint.unwrap_or_else(|| c32(*c));
-                    Vertex {
-                        pos: to(*p),
-                        uv: egui::epaint::WHITE_UV,
-                        color: col.gamma_multiply(alpha),
-                    }
+                .zip(&t.colors)
+                .map(|(p, c)| Vertex {
+                    pos: to(*p),
+                    uv: egui::epaint::WHITE_UV,
+                    color: if full { *c } else { c.gamma_multiply(alpha) },
                 })
                 .collect();
             Some(Shape::mesh(mesh))
         };
-        if let Some((rings, color)) = &self.drawing.substrate {
-            let mut m = Mesh2::default();
-            m.fill(rings, *color);
-            shapes.extend(mesh_shape(&m, 1.0, None));
+        if let Some(m) = &self.substrate {
+            shapes.extend(mesh_shape(m, 1.0));
         }
         let any_highlight = !h.selected.is_empty() || h.net.is_some();
         let base_alpha = if h.dim_others && any_highlight {
@@ -702,10 +736,12 @@ impl DrawingView {
                 .unwrap_or(order.len());
             order.insert(holes, i);
         }
-        let highlight = if any_highlight {
-            self.highlight_meshes(h)
-        } else {
-            Vec::new()
+        if any_highlight {
+            self.update_highlight(h);
+        }
+        let highlight: &[(String, Tess)] = match &self.highlight_cache {
+            Some((_, m)) if any_highlight => m,
+            _ => &[],
         };
         let view = cam.visible(rect);
         let min_text_px = 3.5;
@@ -724,9 +760,9 @@ impl DrawingView {
                 base_alpha
             };
             if let Some(m) = self.meshes.get(li) {
-                shapes.extend(mesh_shape(&m.mesh, alpha, None));
+                shapes.extend(mesh_shape(&m.mesh, alpha));
                 if m.min_pen * cam.scale >= 1.5 {
-                    shapes.extend(mesh_shape(&m.text_mesh, alpha, None));
+                    shapes.extend(mesh_shape(&m.text_mesh, alpha));
                 } else {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
                     // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
@@ -779,13 +815,13 @@ impl DrawingView {
                 }
             }
             // Clear-polarity items erase with the background colour.
-            for it in layer.items.iter().filter(|i| i.clear) {
-                let mut m = Mesh2::default();
-                m.add(&it.prim, self.drawing.background);
-                shapes.extend(mesh_shape(&m, 1.0, None));
+            if let Some(m) = self.meshes.get(li) {
+                for c in &m.clears {
+                    shapes.extend(mesh_shape(c, 1.0));
+                }
             }
             if let Some((_, hm)) = highlight.iter().find(|(k, _)| k == &layer.key) {
-                shapes.extend(mesh_shape(hm, 0.85, None));
+                shapes.extend(mesh_shape(hm, 0.85));
             }
             for it in &layer.items {
                 if let Prim::Text { .. } = it.prim
