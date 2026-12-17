@@ -15,6 +15,8 @@ use egui::{
 
 use crate::camera::Camera2d;
 
+#[cfg(feature = "images")]
+mod picture;
 mod prepare;
 mod selection;
 
@@ -165,7 +167,8 @@ struct LayerMesh {
     min_line: f32,
     /// Outline-font text items, in drawing order.
     outline_texts: Vec<usize>,
-    /// Embedded images, in drawing order. They are not decoded here: each is drawn as a
+    /// Embedded images, in drawing order. With the `images` feature each is decoded once
+    /// and drawn as a texture; without it, or when it cannot be decoded, it is drawn as a
     /// framed placeholder naming its type, so the picture's place stays visible.
     images: Vec<usize>,
 }
@@ -306,6 +309,22 @@ pub struct DrawingView {
     last_hover: Option<(HoverKey, Option<Owner>)>,
     /// Pointer queries run over the whole drawing (for tests that count work).
     hit_scans: u64,
+    /// Decoded embedded images, by index in [`Drawing::images`], decoded the first time
+    /// they are in view.
+    #[cfg(feature = "images")]
+    pictures: Vec<Picture>,
+}
+
+/// An embedded image on its way to the screen.
+#[cfg(feature = "images")]
+enum Picture {
+    /// Not decoded yet.
+    Pending,
+    /// Uploaded as a texture.
+    Ready(egui::TextureHandle),
+    /// Not a PNG, JPEG or BMP, corrupt, or larger than the decode bounds: drawn as the
+    /// placeholder.
+    Failed,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -367,6 +386,8 @@ impl DrawingView {
             pick_owners: None,
             last_hover: None,
             hit_scans: 0,
+            #[cfg(feature = "images")]
+            pictures: Vec::new(),
         };
         v.set_drawing(drawing);
         v
@@ -387,6 +408,10 @@ impl DrawingView {
             m.into()
         });
         self.camera.mirrored = drawing.mirrored;
+        #[cfg(feature = "images")]
+        {
+            self.pictures = drawing.images.iter().map(|_| Picture::Pending).collect();
+        }
         self.drawing = drawing;
         self.screen = None;
         self.highlight_cache = None;
@@ -817,8 +842,66 @@ impl DrawingView {
         }
     }
 
+    /// Decodes and uploads the embedded images of the visible layers that are in view and
+    /// not decoded yet.
+    #[cfg(feature = "images")]
+    fn load_pictures(&mut self, ctx: &egui::Context, view: Bounds) {
+        let max_side = ctx.input(|i| i.max_texture_side);
+        let drawing = Arc::clone(&self.drawing);
+        for (li, layer) in drawing.layers.iter().enumerate() {
+            if !self.is_visible(&layer.key) {
+                continue;
+            }
+            let Some(m) = self.meshes.get(li).and_then(Option::as_ref) else {
+                continue;
+            };
+            let wanted: Vec<usize> = m
+                .images
+                .iter()
+                .filter(|&&i| self.item_bounds.0[li][i].intersects(&view))
+                .filter_map(|&i| match layer.items[i].prim {
+                    Prim::Image { image, .. } => Some(image),
+                    _ => None,
+                })
+                .collect();
+            for image in wanted {
+                if !matches!(self.pictures.get(image), Some(Picture::Pending)) {
+                    continue;
+                }
+                let Some(source) = drawing.images.get(image) else {
+                    continue;
+                };
+                self.pictures[image] = match picture::decode(&source.data, max_side) {
+                    Some(pixels) => Picture::Ready(ctx.load_texture(
+                        format!("ecad-image-{image}"),
+                        pixels,
+                        egui::TextureOptions::LINEAR,
+                    )),
+                    None => Picture::Failed,
+                };
+            }
+        }
+    }
+
+    /// The texture of a decoded embedded image.
+    #[cfg(feature = "images")]
+    fn texture(&self, image: usize) -> Option<egui::TextureId> {
+        match self.pictures.get(image) {
+            Some(Picture::Ready(t)) => Some(t.id()),
+            _ => None,
+        }
+    }
+
+    #[cfg(not(feature = "images"))]
+    #[allow(clippy::unused_self)]
+    fn texture(&self, _image: usize) -> Option<egui::TextureId> {
+        None
+    }
+
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
         self.prepare_visible();
+        #[cfg(feature = "images")]
+        self.load_pictures(ui.ctx(), self.camera.visible(rect));
         let cam = self.camera;
         let mut shapes = Vec::new();
         let to = |p: Pt| cam.to_screen(rect, p);
@@ -941,6 +1024,18 @@ impl DrawingView {
                 if let Prim::Image { min, max, image } = it.prim
                     && self.item_bounds.0[li][i].intersects(&view)
                 {
+                    if let Some(texture) = self.texture(image) {
+                        // The image's top row at the top of its box, unmirrored in any
+                        // view, as the SVG writer places it.
+                        let mut mesh = Mesh::with_texture(texture);
+                        mesh.add_rect_with_uv(
+                            Rect::from_two_pos(to(min), to(max)),
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE.gamma_multiply(alpha),
+                        );
+                        shapes.push(Shape::mesh(mesh));
+                        continue;
+                    }
                     let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
                     let mime = self
                         .drawing
@@ -1505,6 +1600,80 @@ mod tests {
             n
         };
         assert!(vertices(drawing(true)) > vertices(drawing(false)) + 8);
+    }
+
+    /// DR11, R13: with the `images` feature an embedded PNG or BMP is drawn as a textured
+    /// rectangle covering its box; an image that cannot be decoded keeps the placeholder.
+    #[cfg(feature = "images")]
+    #[test]
+    fn embedded_images_are_decoded_into_textures() {
+        use super::picture::tests::{bmp, png};
+        use ecad_draw::{DrawLayer, Drawing, Image, Item, LayerKind, Prim, Rgba};
+        let drawing = |data: Vec<u8>| {
+            let mut l = DrawLayer::new("sheet", "s", LayerKind::Schematic, Rgba::hex(0), true);
+            l.items.push(Item::new(Prim::Image {
+                min: [10.0, 10.0],
+                max: [90.0, 60.0],
+                image: 0,
+            }));
+            Drawing {
+                targets: ecad_draw::SelectionTargets::default(),
+                layers: vec![l],
+                frame: ecad_draw::Bounds {
+                    min: [0.0, 0.0],
+                    max: [100.0, 70.0],
+                },
+                background: Rgba::hex(0xff_ffff),
+                substrate: None,
+                substrate_regions: Vec::new(),
+                mirrored: false,
+                images: vec![Image {
+                    mime: "image/png".into(),
+                    data,
+                }],
+            }
+        };
+        // Textured meshes and the screen box they cover.
+        let textured = |d: Drawing| {
+            let mut h = Harness::new();
+            let mut v = DrawingView::new(arc(d));
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                out = h
+                    .frame(|ui| {
+                        v.show(ui, &Highlight::default(), &[]);
+                    })
+                    .into_iter()
+                    .filter_map(|p| match p.primitive {
+                        egui::epaint::Primitive::Mesh(m)
+                            if m.texture_id != egui::TextureId::default() =>
+                        {
+                            Some(m)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+            }
+            (out, v)
+        };
+        for data in [png(4, 2), bmp()] {
+            let (meshes, v) = textured(drawing(data));
+            assert_eq!(meshes.len(), 1);
+            let r = v.screen_rect(
+                v.last_rect,
+                &ecad_draw::Bounds {
+                    min: [10.0, 10.0],
+                    max: [90.0, 60.0],
+                },
+            );
+            let mut got = egui::Rect::NOTHING;
+            for vx in &meshes[0].vertices {
+                got.extend_with(vx.pos);
+            }
+            assert!((got.min - r.min).length() < 0.5 && (got.max - r.max).length() < 0.5);
+        }
+        let (meshes, _) = textured(drawing(b"broken".to_vec()));
+        assert!(meshes.is_empty(), "{meshes:?}");
     }
 
     #[test]
