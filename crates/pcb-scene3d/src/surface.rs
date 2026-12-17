@@ -184,6 +184,7 @@ impl Builder<'_> {
             .iter()
             .filter(|t| t.text.visible && t.layer == layer)
         {
+            #[cfg(feature = "liberation-fonts")]
             if let Some(ink) = ecad_draw::lettering::ink(t) {
                 for polygon in ink {
                     merged.push(

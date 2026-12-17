@@ -1,0 +1,197 @@
+//! What the SVG documents must hold whatever draws them.
+
+use ecad_model::Board;
+use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
+use ecad_model::geometry::{Contour, HAlign, Point, Shape, Size, Text, TextStyle, VAlign, mm};
+use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
+use ecad_svg::{PcbOptions, View, render_board, render_sheet};
+
+fn p(x: f64, y: f64) -> Point {
+    Point::new(mm(x), mm(y))
+}
+
+fn text(s: &str, at: Point) -> Text {
+    Text {
+        text: s.into(),
+        position: at,
+        rotation: 0.0,
+        style: TextStyle {
+            height: mm(1.0),
+            h_align: HAlign::Center,
+            v_align: VAlign::Middle,
+            ..TextStyle::default()
+        },
+        visible: true,
+    }
+}
+
+fn board() -> Board {
+    let mut b = Board::default();
+    b.outlines.push(Contour::rect(p(0.0, 0.0), p(20.0, 10.0)));
+    b.copper_layer_count = 2;
+    let gnd = b.intern_net("GND");
+    b.components.push(Component {
+        designator: "R1".into(),
+        position: p(5.0, 5.0),
+        side: Side::Top,
+        ..Component::default()
+    });
+    b.pads.push(Pad {
+        component: Some(0),
+        number: "1".into(),
+        position: p(5.0, 5.0),
+        shape: PadShape::Rect,
+        size: Size::new(mm(1.0), mm(1.0)),
+        copper: LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        },
+        mask: [true, false],
+        net: Some(gnd),
+        ..Pad::default()
+    });
+    b.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.25),
+        shape: Shape::Line {
+            start: p(5.0, 5.0),
+            end: p(15.0, 5.0),
+        },
+        net: Some(gnd),
+        component: None,
+    });
+    b.vias.push(Via {
+        position: p(15.0, 5.0),
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span: LayerSpan::THROUGH,
+        net: Some(gnd),
+        tented: [true, true],
+    });
+    b.texts.push(BoardText {
+        layer: Layer::Silkscreen(Side::Top),
+        text: text("R1", p(5.0, 7.0)),
+        role: TextRole::Designator,
+        component: Some(0),
+        knockout: false,
+        frame: None,
+    });
+    b
+}
+
+fn balanced(svg: &str) {
+    assert!(
+        svg.starts_with("<svg") && svg.ends_with("</svg>"),
+        "a whole document"
+    );
+    assert_eq!(
+        svg.matches("<g").count(),
+        svg.matches("</g>").count(),
+        "groups close"
+    );
+    assert_eq!(svg.matches("<svg").count(), 1);
+}
+
+fn layer_groups(svg: &str) -> Vec<String> {
+    svg.match_indices("data-layer=\"")
+        .map(|(i, m)| {
+            let rest = &svg[i + m.len()..];
+            rest[..rest.find('"').unwrap()].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_board_shows_copper_silkscreen_and_holes_by_default() {
+    let svg = render_board(&board(), &PcbOptions::default());
+    balanced(&svg);
+    assert!(svg.contains("viewBox=\""));
+    let groups = layer_groups(&svg);
+    for want in [
+        Layer::TOP_COPPER.key(),
+        Layer::BOTTOM_COPPER.key(),
+        "holes".into(),
+    ] {
+        assert!(groups.contains(&want), "{want} in {groups:?}");
+    }
+    assert!(
+        groups.contains(&Layer::Silkscreen(Side::Top).key()),
+        "{groups:?}"
+    );
+    assert!(
+        !groups.contains(&Layer::SolderMask(Side::Top).key()),
+        "{groups:?}"
+    );
+    assert!(
+        svg.contains("R1"),
+        "the designator is findable in the document"
+    );
+}
+
+#[test]
+fn a_board_shows_only_the_asked_layers_and_holes_on_request() {
+    let svg = render_board(
+        &board(),
+        &PcbOptions {
+            layers: Some(vec![Layer::TOP_COPPER]),
+            holes: false,
+            ..PcbOptions::default()
+        },
+    );
+    balanced(&svg);
+    assert_eq!(layer_groups(&svg), vec![Layer::TOP_COPPER.key()]);
+}
+
+#[test]
+fn the_bottom_view_is_mirrored() {
+    let top = render_board(&board(), &PcbOptions::default());
+    let bottom = render_board(
+        &board(),
+        &PcbOptions {
+            view: View::Bottom,
+            ..PcbOptions::default()
+        },
+    );
+    balanced(&bottom);
+    assert_ne!(top, bottom);
+}
+
+#[test]
+fn a_sheet_fills_its_paper_and_keeps_its_text_findable() {
+    let mut s = Sheet {
+        name: "root".into(),
+        file_name: "demo.kicad_sch".into(),
+        paper: Some(Size::new(mm(297.0), mm(210.0))),
+        ..Sheet::default()
+    };
+    s.symbols.push(SchSymbol {
+        designator: "U7".into(),
+        pins: vec![Pin {
+            number: "3".into(),
+            name: "CLK".into(),
+            position: p(50.0, 50.0),
+            length: mm(2.54),
+            show_number: true,
+            show_name: true,
+            number_size: mm(1.27),
+            name_size: mm(1.27),
+            ..Pin::default()
+        }],
+        ..SchSymbol::default()
+    });
+    s.wires.push(Wire {
+        points: vec![p(50.0, 50.0), p(40.0, 50.0)],
+        ..Wire::default()
+    });
+    s.texts.push(text("Power & <sense>", p(60.0, 60.0)));
+    let svg = render_sheet(&s, &ecad_svg::SchTheme::default());
+    balanced(&svg);
+    assert!(
+        svg.contains(r#"width="297mm" height="210mm""#),
+        "{}",
+        &svg[..200]
+    );
+    assert!(svg.contains("CLK"));
+    assert!(svg.contains("Power &amp; &lt;sense&gt;"), "text is escaped");
+}

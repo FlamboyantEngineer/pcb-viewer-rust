@@ -10,8 +10,12 @@ repository.workspace = true
 [dependencies]
 ecad-model = { workspace = true }
 earcutr = "0.5"
-ttf-parser = "0.25"
+ttf-parser = { version = "0.25", optional = true }
 i_overlay = { version = "9.3.0", default-features = false }
+
+[features]
+default = []
+liberation-fonts = ["dep:ttf-parser"]
 
 [lints]
 workspace = true

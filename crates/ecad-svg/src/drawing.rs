@@ -1,0 +1,320 @@
+//! Writes an [`ecad_draw::Drawing`] as SVG.
+//!
+//! Drawings are in Y-up millimetres; SVG user units here are millimetres, Y-down, and a
+//! mirrored drawing (a board seen from below) is flipped left to right.
+
+use std::fmt::Write as _;
+
+use ecad_draw::{DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
+use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+
+/// Formats a number compactly.
+fn n(v: f32) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" {
+        "0".to_owned()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// Escapes text for XML.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The `fill="…"` (or `stroke`) attribute pair of a colour, with its opacity when not opaque.
+fn paint(attr: &str, c: Rgba) -> String {
+    let [r, g, b, a] = c.0;
+    let mut s = format!(r##"{attr}="#{r:02x}{g:02x}{b:02x}""##);
+    if a < 255 {
+        let _ = write!(s, r#" {attr}-opacity="{}""#, n(f32::from(a) / 255.0));
+    }
+    s
+}
+
+struct W<'a> {
+    out: String,
+    mirrored: bool,
+    drawing: &'a Drawing,
+}
+
+impl W<'_> {
+    fn x(&self, x: f32) -> f32 {
+        if self.mirrored { -x } else { x }
+    }
+
+    fn pt(&self, p: Pt) -> String {
+        format!("{} {}", n(self.x(p[0])), n(-p[1]))
+    }
+
+    fn path(&self, rings: &[Vec<Pt>], close: bool) -> String {
+        let mut d = String::new();
+        for r in rings {
+            for (i, p) in r.iter().enumerate() {
+                d.push(if i == 0 { 'M' } else { 'L' });
+                d.push_str(&self.pt(*p));
+            }
+            if close {
+                d.push('Z');
+            }
+        }
+        d
+    }
+
+    fn item(&mut self, it: &Item, layer_color: Rgba) {
+        let color = if it.clear {
+            self.drawing.background
+        } else {
+            it.color.unwrap_or(layer_color)
+        };
+        match &it.prim {
+            Prim::Fill { rings } => {
+                let d = self.path(rings, true);
+                let _ = write!(
+                    self.out,
+                    r#"<path d="{d}" {} fill-rule="evenodd"/>"#,
+                    paint("fill", color)
+                );
+            }
+            Prim::Stroke {
+                points,
+                width,
+                closed,
+            } => {
+                let d = self.path(std::slice::from_ref(points), *closed);
+                let _ = write!(
+                    self.out,
+                    r#"<path d="{d}" fill="none" {} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    paint("stroke", color),
+                    n(*width)
+                );
+            }
+            Prim::Circle {
+                center,
+                radius,
+                width,
+            } => {
+                let (cx, cy) = (n(self.x(center[0])), n(-center[1]));
+                if *width > 0.0 {
+                    let _ = write!(
+                        self.out,
+                        r#"<circle cx="{cx}" cy="{cy}" r="{}" fill="none" {} stroke-width="{}"/>"#,
+                        n(*radius),
+                        paint("stroke", color),
+                        n(*width)
+                    );
+                } else {
+                    let _ = write!(
+                        self.out,
+                        r#"<circle cx="{cx}" cy="{cy}" r="{}" {}/>"#,
+                        n(*radius),
+                        paint("fill", color)
+                    );
+                }
+            }
+            Prim::Text { .. } => self.text(&it.prim, color),
+            Prim::Image { min, max, image } => {
+                let Some(img) = self.drawing.images.get(*image) else {
+                    return;
+                };
+                let mut b64 = String::new();
+                base64_encode(&img.data, &mut b64);
+                let x0 = self.x(min[0]).min(self.x(max[0]));
+                let _ = write!(
+                    self.out,
+                    r#"<image x="{}" y="{}" width="{}" height="{}" href="data:{};base64,{b64}" preserveAspectRatio="none"/>"#,
+                    n(x0),
+                    n(-max[1]),
+                    n(max[0] - min[0]),
+                    n(max[1] - min[1]),
+                    esc(&img.mime)
+                );
+            }
+        }
+    }
+
+    fn text(&mut self, prim: &Prim, color: Rgba) {
+        let Prim::Text {
+            text,
+            position,
+            height,
+            rotation,
+            anchor,
+            mirrored,
+            bold,
+            italic,
+            font,
+            metrics,
+            ..
+        } = prim
+        else {
+            return;
+        };
+        if let Some(t) = prim.stroke_text() {
+            // Stroke-font text is ink: draw its strokes, and keep the string findable.
+            let d = self.path(&t.strokes, false);
+            if !d.is_empty() {
+                let _ = write!(
+                    self.out,
+                    r#"<path aria-label="{}" d="{d}" fill="none" {} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    esc(text),
+                    paint("stroke", color),
+                    n(t.pen)
+                );
+            }
+            return;
+        }
+        // Outline text, placed as the viewer places it: glyphs upright, alignment flipped for
+        // text mirrored onto the far side.
+        let em = height / font.cap_ratio();
+        let flip_h = *mirrored != self.mirrored;
+        let h = match (anchor.h, flip_h) {
+            (HAlign::Left, false) | (HAlign::Right, true) => "start",
+            (HAlign::Center, _) => "middle",
+            _ => "end",
+        };
+        let baseline = match anchor.v {
+            VAlign::Top => "text-before-edge",
+            VAlign::Middle => "central",
+            VAlign::Bottom if *metrics == TextMetrics::Altium => "alphabetic",
+            VAlign::Bottom => "text-after-edge",
+        };
+        let family = match font {
+            TextFont::Serif => "Liberation Serif, Times New Roman, serif",
+            TextFont::Mono => "monospace",
+            _ => "Liberation Sans, Arial, sans-serif",
+        };
+        let angle = if self.mirrored { *rotation } else { -*rotation };
+        let mut transform = format!("translate({})", self.pt(*position));
+        if angle.abs() > 1e-6 {
+            let _ = write!(transform, " rotate({})", n(angle));
+        }
+        let weight = if *bold { r#" font-weight="bold""# } else { "" };
+        let style = if *italic {
+            r#" font-style="italic""#
+        } else {
+            ""
+        };
+        let _ = write!(
+            self.out,
+            r#"<text transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" {}{weight}{style}>"#,
+            n(em),
+            paint("fill", color)
+        );
+        let lines: Vec<&str> = text.split('\n').collect();
+        let line_h = em * 1.15;
+        let first = match anchor.v {
+            VAlign::Top => 0.0,
+            VAlign::Middle => -line_h * (lines.len() - 1) as f32 / 2.0,
+            VAlign::Bottom if *metrics == TextMetrics::Altium => 0.0,
+            VAlign::Bottom => -line_h * (lines.len() - 1) as f32,
+        };
+        for (i, line) in lines.iter().enumerate() {
+            let _ = write!(
+                self.out,
+                r#"<tspan x="0" y="{}">"#,
+                n(first + line_h * i as f32)
+            );
+            let (plain, bars) = ecad_draw::font::overbars(line);
+            let mut run = String::new();
+            let mut barred = false;
+            for (c, bar) in plain
+                .chars()
+                .zip(bars.iter().copied().chain(std::iter::repeat(false)))
+            {
+                if bar != barred && !run.is_empty() {
+                    self.run(&run, barred);
+                    run.clear();
+                }
+                barred = bar;
+                run.push(c);
+            }
+            self.run(&run, barred);
+            self.out.push_str("</tspan>");
+        }
+        self.out.push_str("</text>");
+    }
+
+    fn run(&mut self, s: &str, overbar: bool) {
+        if s.is_empty() {
+        } else if overbar {
+            let _ = write!(
+                self.out,
+                r#"<tspan text-decoration="overline">{}</tspan>"#,
+                esc(s)
+            );
+        } else {
+            self.out.push_str(&esc(s));
+        }
+    }
+}
+
+/// Renders the layers of `drawing` for which `visible` holds, back to front, over its
+/// background and substrate, framed by [`Drawing::frame`].
+pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -> String {
+    let mut w = W {
+        out: String::new(),
+        mirrored: drawing.mirrored,
+        drawing,
+    };
+    let f = drawing.frame;
+    let (x0, x1) = (w.x(f.min[0]), w.x(f.max[0]));
+    let (x, y) = (x0.min(x1), -f.max[1]);
+    let (width, height) = (f.max[0] - f.min[0], f.max[1] - f.min[1]);
+    let _ = write!(
+        w.out,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm"><rect x="{}" y="{}" width="{}" height="{}" {}/>"#,
+        n(x),
+        n(y),
+        n(width),
+        n(height),
+        n(width),
+        n(height),
+        n(x),
+        n(y),
+        n(width),
+        n(height),
+        paint("fill", drawing.background)
+    );
+    for (rings, color) in drawing.substrate.iter().chain(&drawing.substrate_regions) {
+        let d = w.path(rings, true);
+        let _ = write!(
+            w.out,
+            r#"<path d="{d}" {} fill-rule="evenodd"/>"#,
+            paint("fill", *color)
+        );
+    }
+    for l in drawing.layers.iter().filter(|l| visible(l)) {
+        let _ = write!(w.out, r#"<g data-layer="{}">"#, esc(&l.key));
+        for it in &l.items {
+            w.item(it, l.color);
+        }
+        w.out.push_str("</g>");
+    }
+    w.out.push_str("</svg>");
+    w.out
+}
+
+fn base64_encode(data: &[u8], out: &mut String) {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let v = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[(v >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+}

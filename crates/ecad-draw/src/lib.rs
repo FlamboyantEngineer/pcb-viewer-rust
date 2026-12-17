@@ -13,6 +13,7 @@
 
 pub mod board;
 pub mod font;
+#[cfg(feature = "liberation-fonts")]
 pub mod lettering;
 pub mod sheet;
 pub mod tess;
