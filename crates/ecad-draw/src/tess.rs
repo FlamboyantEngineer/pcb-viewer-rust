@@ -205,9 +205,16 @@ impl Mesh2 {
     }
 }
 
+/// Chords for a full circle of `radius` millimetres within the arc flattening tolerance
+/// ([`crate::TOLERANCE`], 5 µm), between 12 and 720, so discs, rings and stroke caps follow
+/// the same circle as flattened arcs and contours.
 fn segments(radius: f32) -> usize {
-    // About one segment per 0.05 mm of circumference, between 12 and 64.
-    ((radius * std::f32::consts::TAU / 0.05) as usize).clamp(12, 64)
+    let tol = (crate::TOLERANCE / 1e6) as f32;
+    if !(radius > tol) {
+        return 12;
+    }
+    let step = 2.0 * (1.0 - tol / radius).acos();
+    ((std::f32::consts::TAU / step).ceil() as usize).clamp(12, 720)
 }
 
 #[cfg(test)]
@@ -221,6 +228,18 @@ mod tests {
         let hole = vec![[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]];
         m.fill(&[outer, hole], Rgba::hex(0xff_0000));
         assert_eq!(m.triangle_count(), 8);
+    }
+
+    /// DR19: a large circle follows its radius within the flattening tolerance.
+    #[test]
+    fn large_rings_stay_within_the_flattening_tolerance() {
+        let mut m = Mesh2::default();
+        m.ring([0.0, 0.0], 49.95, 50.05, Rgba::hex(0));
+        let outer: Vec<Pt> = m.positions.iter().copied().skip(1).step_by(2).collect();
+        for (a, b) in outer.iter().zip(outer.iter().cycle().skip(1)) {
+            let mid = [f32::midpoint(a[0], b[0]), f32::midpoint(a[1], b[1])];
+            assert!(50.05 - mid[0].hypot(mid[1]) <= 0.0051, "{mid:?}");
+        }
     }
 
     #[test]

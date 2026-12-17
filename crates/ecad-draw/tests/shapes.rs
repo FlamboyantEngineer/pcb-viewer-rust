@@ -99,3 +99,11 @@ fn trapezoid_pads_grow_on_the_minus_x_side() {
         .collect();
     assert!(right.iter().all(|y| (y - 0.3).abs() < 1e-4), "{right:?}");
 }
+
+/// DR19: a small drill hole is not drawn as a heptagon.
+#[test]
+fn small_circles_keep_enough_chords() {
+    use ecad_model::geometry::Contour;
+    let ring = ecad_draw::contour_pts(&Contour::circle(Point::new(0, 0), mm(0.05)));
+    assert!(ring.len() >= 16, "{}", ring.len());
+}

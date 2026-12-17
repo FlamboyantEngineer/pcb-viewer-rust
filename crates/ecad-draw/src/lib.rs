@@ -888,8 +888,22 @@ pub const TOLERANCE: f64 = 5_000.0;
 pub fn contour_pts(c: &Contour) -> Vec<Pt> {
     let finite =
         |s: &PathSegment| !matches!(s, PathSegment::Arc { sweep, .. } if !sweep.is_finite());
+    // Small arcs (a 0.1 mm drill) keep a fiftieth of their radius as chord tolerance, so
+    // they do not collapse into a few chords at the fixed 5 µm.
+    let mut tolerance = TOLERANCE;
+    let mut from = c.start;
+    for s in &c.segments {
+        if let PathSegment::Arc { center, .. } = s {
+            let r = from.distance(*center);
+            if r > 0.0 {
+                tolerance = tolerance.min(r / 50.0);
+            }
+        }
+        from = s.end();
+    }
+    let tolerance = tolerance.max(1.0);
     if c.segments.iter().all(finite) {
-        return c.flatten(TOLERANCE).into_iter().map(pt).collect();
+        return c.flatten(tolerance).into_iter().map(pt).collect();
     }
     let chords = Contour {
         start: c.start,
@@ -905,7 +919,7 @@ pub fn contour_pts(c: &Contour) -> Vec<Pt> {
             })
             .collect(),
     };
-    chords.flatten(TOLERANCE).into_iter().map(pt).collect()
+    chords.flatten(tolerance).into_iter().map(pt).collect()
 }
 
 /// Flattens a polygon into rings (outline first).
