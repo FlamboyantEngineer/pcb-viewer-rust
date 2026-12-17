@@ -492,6 +492,11 @@ impl Prim {
             HAlign::Right => -w,
         };
         let y0 = match layout.v {
+            // Altium's bottom anchor is the first line's baseline: that line's descenders
+            // hang below it and further lines stack below (DR26 c), as the renderers draw.
+            VAlign::Bottom if layout.baseline_on_anchor => {
+                -(h - layout.line_pitch) - (layout.line_pitch - OUTLINE_ASCENT * em)
+            }
             VAlign::Bottom => 0.0,
             VAlign::Middle => -h / 2.0,
             VAlign::Top => -h,
@@ -506,6 +511,10 @@ impl Prim {
 
 /// Line pitch of outline-font text, in ems.
 pub const OUTLINE_LINE_PITCH: f32 = 1.15;
+
+/// Height of an outline-font line above its baseline, in ems (Liberation's ascent, 0.905,
+/// rounded); the rest of [`OUTLINE_LINE_PITCH`] lies below the baseline.
+pub const OUTLINE_ASCENT: f32 = 0.9;
 
 /// The placement of an outline-font text, from [`Prim::outline_layout`].
 #[derive(Debug, Clone, Copy, PartialEq)]
