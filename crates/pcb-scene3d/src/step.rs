@@ -64,6 +64,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         let tol = (tolerance_mm / scale).max(TOLERANCE);
         let (compressed, original_faces) = tessellation::prepare(compressed, tol);
         let meshed = compressed.robust_triangulation(tol);
+        let reach = shell_reach(&meshed);
         let face_ids: Vec<Option<u64>> = shell
             .cfs_faces
             .iter()
@@ -81,6 +82,11 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             .copied();
         for (fi, face) in meshed.faces.iter().enumerate() {
             let Some(poly) = &face.surface else { continue };
+            // A face whose trim was lost is meshed over its whole parameter range, which
+            // for an extrusion with a long direction vector reaches far outside the part.
+            if reach.is_some_and(|r| !r.contains(poly.positions())) {
+                continue;
+            }
             let face_color = if ids_match {
                 face_ids[original_faces.kept[fi]]
                     .and_then(|f| colors.get(&f))
@@ -109,6 +115,56 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Bounds of a meshed shell's vertices and edge polylines, grown by one diagonal of
+/// those bounds: a face mesh may bulge past its trim (a dome, a cylinder) but never
+/// this far.
+#[derive(Clone, Copy)]
+struct Reach {
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl Reach {
+    fn contains(self, points: &[Point3]) -> bool {
+        points
+            .iter()
+            .all(|p| (0..3).all(|k| (self.lo[k]..=self.hi[k]).contains(&p[k]) || !p[k].is_finite()))
+    }
+}
+
+fn shell_reach(
+    shell: &truck_topology::compress::CompressedShell<
+        Point3,
+        PolylineCurve<Point3>,
+        Option<PolygonMesh>,
+    >,
+) -> Option<Reach> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let points = shell
+        .vertices
+        .iter()
+        .chain(shell.edges.iter().flat_map(|e| e.curve.0.iter()));
+    for p in points {
+        for k in 0..3 {
+            if p[k].is_finite() {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    if lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2] {
+        return None;
+    }
+    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    // A shell made of one tiny feature still gets some room.
+    let margin = diagonal.max(1e-3);
+    Some(Reach {
+        lo: lo.map(|v| v - margin),
+        hi: hi.map(|v| v + margin),
+    })
 }
 
 /// A surface curve carries a spatial curve and alternate representations in
@@ -238,6 +294,7 @@ fn add_polygon(mesh: &mut Mesh, poly: &PolygonMesh, orientation: bool, m: &Mat4)
 /// The entities this module reads itself, by id.
 struct Index<'a> {
     records: BTreeMap<u64, Vec<&'a Record>>,
+    /// The solid or surface model that owns each shell.
     solid_of_shell: HashMap<u64, u64>,
 }
 
@@ -289,10 +346,24 @@ impl<'a> Index<'a> {
         let mut solid_of_shell = HashMap::new();
         for (id, rs) in &records {
             for r in rs {
-                if matches!(r.name.as_str(), "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS")
-                    && let Some(shell) = args(r).get(1).and_then(as_ref)
-                {
-                    solid_of_shell.insert(shell, *id);
+                match r.name.as_str() {
+                    "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
+                        if let Some(shell) = args(r).get(1).and_then(as_ref) {
+                            solid_of_shell.insert(shell, *id);
+                        }
+                    }
+                    // Open and closed shells of a surface model are placed and coloured
+                    // through the model, like the shell of a solid.
+                    "SHELL_BASED_SURFACE_MODEL" => {
+                        let mut shells = Vec::new();
+                        if let Some(items) = args(r).get(1) {
+                            refs(items, &mut shells);
+                        }
+                        for shell in shells {
+                            solid_of_shell.entry(shell).or_insert(*id);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -916,6 +987,40 @@ END-ISO-10303-21;
             let angle = as_f64(&args(index.record(23, "CONICAL_SURFACE").unwrap())[3]).unwrap();
             assert!((angle - expected).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn surface_model_shells_follow_their_assembly_placement() {
+        // An IPC-wizard pin-1 disc: an open shell in a surface model whose representation
+        // is placed at (-2, -2.5, 0.001) in the part (S3-3).
+        let entities = part("
+#12 = OPEN_SHELL('',(#98));
+#13 = SHELL_BASED_SURFACE_MODEL('',(#12));
+#14 = COLOUR_RGB('',1.,1.,1.);
+#15 = FILL_AREA_STYLE_COLOUR('',#14);
+#16 = FILL_AREA_STYLE('',(#15));
+#17 = SURFACE_STYLE_FILL_AREA(#16);
+#18 = SURFACE_SIDE_STYLE('',(#17));
+#19 = SURFACE_STYLE_USAGE(.BOTH.,#18);
+#20 = PRESENTATION_STYLE_ASSIGNMENT((#19));
+#21 = STYLED_ITEM('',(#20),#13);
+#22 = MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#4,#13),#99);
+#23 = CARTESIAN_POINT('',(-2.,-2.5,0.001));
+#24 = AXIS2_PLACEMENT_3D('',#23,#2,#3);
+#25 = SHAPE_REPRESENTATION('',(#4,#24),#99);
+#26 = ITEM_DEFINED_TRANSFORMATION('','',#4,#24);
+#27 = (REPRESENTATION_RELATIONSHIP('','',#22,#25) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26) SHAPE_REPRESENTATION_RELATIONSHIP());");
+        let index = Index::new(&entities);
+        assert_eq!(index.solid_of_shell[&12], 13);
+        let poses = index.shell_placements(1.0);
+        assert_eq!(poses[&12].len(), 1);
+        let at = apply(&poses[&12][0].matrix, [0.42, 4.08, 1.75]);
+        assert!(
+            (at[0] + 1.58).abs() < 1e-9 && (at[1] - 1.58).abs() < 1e-9,
+            "{at:?}"
+        );
+        assert!((at[2] - 1.751).abs() < 1e-9);
+        assert!((index.colors()[&13][0] - 1.0).abs() < 1e-6);
     }
 
     #[test]
