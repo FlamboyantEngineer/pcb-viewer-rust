@@ -20,6 +20,11 @@ const RELIEF: f64 = 0.012;
 const PASTE: f64 = 0.048;
 const SILK: f64 = 0.054;
 
+/// Gap between a negative plane and a through pad or via on another net, nanometres. The
+/// model carries no plane clearance rule; this is Altium's default power-plane clearance
+/// (20 mil), the only tool that writes negative planes.
+const PLANE_CLEARANCE: i64 = 508_000;
+
 type Region = Vec<Vec<Vec<Xy>>>;
 
 pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> {
@@ -142,6 +147,12 @@ impl Builder<'_> {
     /// Compose runs of positive and negative artwork before combining them
     /// with pads. Clear areas are empty even when the substrate is hidden.
     fn artwork(&self, layer: Layer) -> Region {
+        self.drawn(layer, true)
+    }
+
+    /// The layer's drawn items: graphics in order (clear ones erase what came before),
+    /// tracks, texts and, with `zones`, the stored zone fills.
+    fn drawn(&self, layer: Layer, zones: bool) -> Region {
         let mut merged = Region::new();
         let mut run = Region::new();
         let mut clear = false;
@@ -171,7 +182,7 @@ impl Builder<'_> {
             .board
             .zones
             .iter()
-            .filter(|z| z.layer == layer && !z.keepout)
+            .filter(|z| zones && z.layer == layer && !z.keepout)
         {
             merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
         }
@@ -221,6 +232,78 @@ impl Builder<'_> {
         merged
     }
 
+    /// The copper of a negative plane layer (`Board::negative_planes`): the zone outlines on
+    /// the layer, or the board area when there are none, minus everything drawn on the layer
+    /// and minus an antipad around each through pad or via whose net is not the net of the
+    /// plane it crosses.
+    fn negative_plane(&self, layer: Layer, area: &Region) -> Region {
+        let zones: Vec<_> = self
+            .board
+            .zones
+            .iter()
+            .filter(|z| z.layer == layer && !z.keepout)
+            .collect();
+        let mut plane = if zones.is_empty() {
+            area.clone()
+        } else {
+            let mut outlines: Region = zones.iter().map(|z| vec![self.ring(&z.outline)]).collect();
+            wind(&mut outlines);
+            combine(&outlines, area, OverlayRule::Intersect)
+        };
+        let flat: Vec<_> = zones
+            .iter()
+            .map(|z| z.outline.flatten(self.tol_nm))
+            .collect();
+        // The plane net at a point: the highest-priority zone outline around it.
+        let plane_net = |p: Point| {
+            zones
+                .iter()
+                .zip(&flat)
+                .filter(|(_, ring)| ecad_model::outline::point_in_polygon(p, ring))
+                .max_by_key(|(z, _)| z.priority)
+                .and_then(|(z, _)| z.net)
+        };
+        let isolated = |net: Option<_>, at: Point| net.is_none() || net != plane_net(at);
+        let mut removed = self.drawn(layer, false);
+        for pad in &self.board.pads {
+            let Some(drill) = pad.drill.filter(|_| pad.copper.contains(layer)) else {
+                continue;
+            };
+            if !isolated(pad.net, pad.position) {
+                continue;
+            }
+            match pad.copper_on(layer) {
+                Some(c) => removed.extend(
+                    pad.placed_polygons(&c, PLANE_CLEARANCE)
+                        .iter()
+                        .map(|p| self.polygon_rings(p)),
+                ),
+                None => {
+                    let grown = ecad_model::board::Drill {
+                        diameter: drill.diameter.saturating_add(2 * PLANE_CLEARANCE),
+                        slot_length: drill
+                            .slot_length
+                            .map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
+                        ..drill
+                    };
+                    removed.push(vec![self.ring(&grown.contour(pad.position, pad.rotation))]);
+                }
+            }
+        }
+        for via in &self.board.vias {
+            if via.span.contains(layer) && isolated(via.net, via.position) {
+                let r = (via.diameter.max(via.drill) / 2).saturating_add(PLANE_CLEARANCE);
+                let ring = self.ring(&ecad_model::geometry::Contour::circle(via.position, r));
+                removed.push(vec![ring]);
+            }
+        }
+        if !removed.is_empty() {
+            wind(&mut removed);
+            plane = combine(&plane, &removed, OverlayRule::Difference);
+        }
+        plane
+    }
+
     pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore<'_>], area: &Region) {
         let layer = foil.layer;
         let Layer::Copper(index) = layer else { return };
@@ -237,7 +320,11 @@ impl Builder<'_> {
                 None
             }
         });
-        let mut metal = self.artwork(layer);
+        let mut metal = if foil.negative_plane {
+            self.negative_plane(layer, area)
+        } else {
+            self.artwork(layer)
+        };
         let mut holes = Region::new();
         let mut windows = Region::new();
         let mut lands = Region::new();
