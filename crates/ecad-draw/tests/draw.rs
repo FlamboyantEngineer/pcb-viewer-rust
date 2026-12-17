@@ -207,7 +207,11 @@ fn altium_sheet_uses_its_paper_zones_and_serif_text() {
         text: "=Title".into(),
         position: p(20.0, 20.0),
         rotation: 0.0,
-        style: ecad_model::geometry::TextStyle::default(),
+        // As the Altium reader stores sheet text.
+        style: ecad_model::geometry::TextStyle {
+            metrics: ecad_model::geometry::TextMetrics::Altium,
+            ..ecad_model::geometry::TextStyle::default()
+        },
         visible: true,
     });
     let d = sheet_drawing(&s, &SheetTheme::altium());
@@ -379,4 +383,47 @@ fn symbol_fields_are_picked_by_role_and_hidden_ones_are_skipped() {
             ("LM358".to_owned(), Some(theme.value)),
         ]
     );
+}
+
+/// DR21: how a label and a text are laid out follows their own metrics, not the theme.
+#[test]
+fn label_layout_follows_the_data_not_the_theme() {
+    use ecad_model::geometry::{Text, TextStyle};
+    use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
+    let mut s = Sheet::default();
+    s.labels.push(NetLabel {
+        kind: LabelKind::Hierarchical,
+        shape: LabelShape::Input,
+        text: Text {
+            text: "CLK".into(),
+            position: p(10.0, 10.0),
+            rotation: 180.0,
+            style: TextStyle {
+                height: mm(1.27),
+                ..TextStyle::default()
+            },
+            visible: true,
+        },
+        graphics: Vec::new(),
+        length: None,
+    });
+    let placed = |theme: &SheetTheme| -> Vec<Prim> {
+        sheet_drawing(&s, theme).layers[0]
+            .items
+            .iter()
+            .map(|i| {
+                let mut p = i.prim.clone();
+                // The pen follows the theme's line width; geometry, anchor and font
+                // follow the data.
+                if let Prim::Text { thickness, .. } = &mut p {
+                    *thickness = 0.0;
+                }
+                p
+            })
+            .collect()
+    };
+    let kicad = placed(&SheetTheme::kicad());
+    let mut altium_colours = SheetTheme::altium();
+    altium_colours.line = SheetTheme::kicad().line;
+    assert_eq!(kicad, placed(&altium_colours));
 }

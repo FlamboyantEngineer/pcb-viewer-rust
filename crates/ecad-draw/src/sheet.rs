@@ -226,17 +226,24 @@ impl B<'_> {
             .push(Item::new(prim).color(Some(color)).owner(owner));
     }
 
+    /// A text from the source: its own metrics decide its typeface.
     fn text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>) {
-        self.text_with(t, color, owner, false);
+        self.text_with(t, color, owner, false, false);
     }
 
-    /// A net identifier (pin name, label, port, sheet entry): Altium's backslash overbars
-    /// apply.
+    /// A net identifier from the source (label, port, sheet entry): Altium's backslash
+    /// overbars apply.
     fn net_text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>) {
-        self.text_with(t, color, owner, true);
+        self.text_with(t, color, owner, true, false);
     }
 
-    fn text_with(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool) {
+    /// A text the drawer builds itself (pin names and numbers, default sheet symbol names):
+    /// it has no source metrics, so the theme's style picks its typeface.
+    fn drawn_text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool) {
+        self.text_with(t, color, owner, bars, true);
+    }
+
+    fn text_with(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool, drawn: bool) {
         if !t.visible || t.text.is_empty() {
             return;
         }
@@ -251,8 +258,13 @@ impl B<'_> {
         if let Prim::Text { net_bars, .. } = &mut prim {
             *net_bars = bars;
         }
+        let altium = if drawn {
+            self.theme.style == SheetStyle::Altium
+        } else {
+            t.style.metrics == TextMetrics::Altium
+        };
         if let Prim::Text { font, .. } = &mut prim
-            && self.theme.style == SheetStyle::Altium
+            && altium
             && matches!(font, TextFont::Stroke)
         {
             // Altium sheets use TrueType text; Times New Roman is the default system font.
@@ -598,7 +610,7 @@ impl B<'_> {
                     VAlign::Bottom,
                 )
             };
-            self.net_text(&t, th.pin_name, Some(owner));
+            self.drawn_text(&t, th.pin_name, Some(owner), true);
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
@@ -607,10 +619,11 @@ impl B<'_> {
             } else {
                 (side_offset(mid, -gap), VAlign::Top)
             };
-            self.text(
+            self.drawn_text(
                 &mk(&p.number, pos, p.number_size, HAlign::Center, v),
                 th.pin_number,
                 Some(owner),
+                false,
             );
         }
     }
@@ -637,7 +650,8 @@ impl B<'_> {
             self.net_text(&text, color, Some(owner));
             return;
         }
-        if self.theme.style == SheetStyle::KiCad
+        // The label's own metrics say whose rules place it, whatever the theme's colours.
+        if l.text.style.metrics == TextMetrics::KiCad
             && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
         {
             if shape.len() > 1 {
@@ -881,7 +895,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     }
     for t in &sheet.texts {
         let mut t = std::borrow::Cow::Borrowed(t);
-        if theme.style == SheetStyle::Altium
+        if t.style.metrics == TextMetrics::Altium
             && let Some(v) = altium_special_string(&t.text, sheet)
         {
             t.to_mut().text = v;
@@ -1173,8 +1187,16 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
     }
     let name_color = col(name.style.color, th.sheet_name);
     let file_color = col(file.style.color, th.sheet_file);
-    b.text(&name, name_color, owner);
-    b.text(&file, file_color, owner);
+    if s.name_text.is_some() {
+        b.text(&name, name_color, owner);
+    } else {
+        b.drawn_text(&name, name_color, owner, false);
+    }
+    if s.file_text.is_some() {
+        b.text(&file, file_color, owner);
+    } else {
+        b.drawn_text(&file, file_color, owner, false);
+    }
 }
 
 /// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
