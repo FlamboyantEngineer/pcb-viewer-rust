@@ -5,6 +5,8 @@
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
+mod tessellation;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use truck_meshalgo::prelude::*;
@@ -30,8 +32,13 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
 
 /// [`parse`] with a chosen chord tolerance in millimetres.
 pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel> {
-    let exchange = truck_stepio::r#in::ruststep::parser::parse(text).ok()?;
-    let data = exchange.data.first()?;
+    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
+        return None;
+    }
+    let mut exchange = truck_stepio::r#in::ruststep::parser::parse(text).ok()?;
+    let data = exchange.data.first_mut()?;
+    prefer_spatial_curves(&mut data.entities);
+    normalize_cone_angles(&mut data.entities);
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
     let table = Table::from_data_section(data);
@@ -44,7 +51,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     shell_ids.sort_unstable();
     for &id in shell_ids {
         let shell = &table.shell[&id];
-        let Ok(mut compressed) = table.to_compressed_shell(shell) else {
+        let Ok(compressed) = table.to_compressed_shell(shell) else {
             continue;
         };
         let unplaced = [Instance::new(fallback)];
@@ -54,10 +61,9 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             .iter()
             .map(|pose| pose.mm_per_unit)
             .fold(0.0, f64::max);
-        for face in &mut compressed.faces {
-            normalize_spline_domain(&mut face.surface);
-        }
-        let meshed = compressed.robust_triangulation(tolerance_mm / scale);
+        let tol = (tolerance_mm / scale).max(TOLERANCE);
+        let (compressed, original_faces) = tessellation::prepare(compressed, tol);
+        let meshed = compressed.robust_triangulation(tol);
         let face_ids: Vec<Option<u64>> = shell
             .cfs_faces
             .iter()
@@ -66,7 +72,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
                 _ => None,
             })
             .collect();
-        let ids_match = face_ids.len() == meshed.faces.len();
+        let ids_match = face_ids.len() == original_faces.total;
         let shell_color = index
             .solid_of_shell
             .get(&id)
@@ -76,7 +82,9 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         for (fi, face) in meshed.faces.iter().enumerate() {
             let Some(poly) = &face.surface else { continue };
             let face_color = if ids_match {
-                face_ids[fi].and_then(|f| colors.get(&f)).copied()
+                face_ids[original_faces.kept[fi]]
+                    .and_then(|f| colors.get(&f))
+                    .copied()
             } else {
                 None
             };
@@ -101,6 +109,77 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// A surface curve carries a spatial curve and alternate representations in
+/// the UV systems of adjacent faces. Meshing operates in XYZ. Following a
+/// p-curve instead can require solving for endpoints on a different seam or
+/// extending a periodic spline beyond its valid knots.
+fn prefer_spatial_curves(entities: &mut [EntityInstance]) {
+    for entity in entities {
+        if let EntityInstance::Simple { record, .. } = entity
+            && matches!(record.name.as_str(), "SURFACE_CURVE" | "SEAM_CURVE")
+            && let Parameter::List(a) = &mut record.parameter
+            && a.get(1).and_then(as_ref).is_some()
+            && let Some(Parameter::Enumeration(kind)) = a.get_mut(3)
+            && matches!(kind.as_str(), "PCURVE_S1" | "PCURVE_S2")
+        {
+            "CURVE_3D".clone_into(kind);
+        }
+    }
+}
+
+/// STEP cones use the representation's plane-angle unit. The geometry
+/// kernel always calls `tan()` with radians. Only convert when the assigned
+/// 3D contexts agree, since a degree definition also references a radian.
+fn normalize_cone_angles(entities: &mut [EntityInstance]) {
+    let cone = |record: &Record| record.name == "CONICAL_SURFACE";
+    if !entities
+        .iter()
+        .any(|e| matches!(e,EntityInstance::Simple{record,..} if cone(record)))
+    {
+        return;
+    }
+    let index = Index::new(entities);
+    let mut degrees = false;
+    for &id in index.records.keys() {
+        let Some(context) = index.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT") else {
+            continue;
+        };
+        if !matches!(args(context).first(), Some(Parameter::Integer(3))) {
+            continue;
+        }
+        let Some(assigned) = index.record(id, "GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
+            continue;
+        };
+        let mut units = Vec::new();
+        refs(&assigned.parameter, &mut units);
+        for unit in units {
+            if index.record(unit, "PLANE_ANGLE_UNIT").is_none() {
+                continue;
+            }
+            let label = index
+                .record(unit, "CONVERSION_BASED_UNIT")
+                .and_then(|r| args(r).first());
+            if !matches!(label,
+                Some(Parameter::String(name)) if name.trim().eq_ignore_ascii_case("degree"))
+            {
+                return;
+            }
+            degrees = true;
+        }
+    }
+    if degrees {
+        for entity in entities {
+            if let EntityInstance::Simple { record, .. } = entity
+                && cone(record)
+                && let Parameter::List(a) = &mut record.parameter
+                && let Some(angle) = a.get(3).and_then(as_f64)
+            {
+                a[3] = Parameter::Real(angle.to_radians());
+            }
+        }
+    }
 }
 
 /// Bring both parameters to [0, 1] before the mesher projects 3D trim loops
@@ -802,6 +881,41 @@ END-ISO-10303-21;
         assert_eq!(surface.try_range_tuple(), (Some((0., 1.)), Some((0., 1.))));
         assert_near!(surface.subs(0.25, 0.5), before);
         assert_near!(surface.subs(0., 0.8), surface.subs(1., 0.8));
+    }
+
+    #[test]
+    fn surface_edges_use_their_spatial_curve_when_available() {
+        let mut entities = part(
+            "
+#20=SURFACE_CURVE('',#21,(#22,#23),.PCURVE_S1.);
+#24=SEAM_CURVE('',#25,(#26,#27),.PCURVE_S2.);
+#28=SURFACE_CURVE('',$,(#29,#30),.PCURVE_S1.);",
+        );
+        prefer_spatial_curves(&mut entities);
+        let index = Index::new(&entities);
+        for (id, kind, expected) in [
+            (20, "SURFACE_CURVE", "CURVE_3D"),
+            (24, "SEAM_CURVE", "CURVE_3D"),
+            (28, "SURFACE_CURVE", "PCURVE_S1"),
+        ] {
+            let entity = index.record(id, kind).unwrap();
+            assert!(matches!(&args(entity)[3],Parameter::Enumeration(name) if name == expected));
+        }
+    }
+
+    #[test]
+    fn a_cone_uses_the_assigned_plane_angle_unit() {
+        for (unit, expected) in [(20, std::f64::consts::FRAC_PI_4), (21, 45.0)] {
+            let mut entities = part(&format!("
+#20=(CONVERSION_BASED_UNIT('DEGREE',#40) NAMED_UNIT(*) PLANE_ANGLE_UNIT());
+#21=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+#22=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit})) REPRESENTATION_CONTEXT('','3D'));
+#23=CONICAL_SURFACE('',#4,1.,45.);"));
+            normalize_cone_angles(&mut entities);
+            let index = Index::new(&entities);
+            let angle = as_f64(&args(index.record(23, "CONICAL_SURFACE").unwrap())[3]).unwrap();
+            assert!((angle - expected).abs() < 1e-12);
+        }
     }
 
     #[test]

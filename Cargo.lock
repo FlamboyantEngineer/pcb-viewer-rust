@@ -1000,6 +1000,7 @@ dependencies = [
  "truck-meshalgo",
  "truck-modeling",
  "truck-stepio",
+ "truck-topology",
 ]
 
 [[package]]

@@ -2,6 +2,8 @@
 
 use crate::{Prim, Pt, Rgba};
 
+mod layer;
+
 /// Coloured triangles in millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh2 {

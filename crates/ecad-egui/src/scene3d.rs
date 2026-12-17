@@ -940,6 +940,18 @@ pub struct MemoryModels {
 
 impl ModelLoader for MemoryModels {
     fn load(&mut self, model: &ecad_model::board::Model3d) -> Option<LoadedModel> {
+        self.load_with(model, pcb_scene3d::loaders::load_bytes)
+    }
+}
+
+impl MemoryModels {
+    /// Resolve an embedded model or a qualified path (including alternatives)
+    /// using the host's decoder, for example a sandboxed STEP process.
+    pub fn load_with(
+        &self,
+        model: &ecad_model::board::Model3d,
+        decode: impl Fn(&[u8], ecad_model::board::ModelFormat) -> Option<LoadedModel>,
+    ) -> Option<LoadedModel> {
         use ecad_model::board::ModelFormat;
         match &model.source {
             ModelSource::Path { path } => {
@@ -959,7 +971,7 @@ impl ModelLoader for MemoryModels {
                         .files
                         .get(candidate)
                         .or_else(|| self.files.get(&candidate.to_ascii_lowercase()))?;
-                    pcb_scene3d::loaders::load_bytes(bytes, ModelFormat::from_path(candidate))
+                    decode(bytes, ModelFormat::from_path(candidate))
                 };
                 candidates.iter().find_map(|c| read(c)).or_else(|| {
                     // Try flat drops only after all directory-qualified alternatives.
@@ -974,7 +986,7 @@ impl ModelLoader for MemoryModels {
                     ModelFormat::Unknown => ModelFormat::from_path(name),
                     f => f,
                 };
-                pcb_scene3d::loaders::load_bytes(data, format)
+                decode(data, format)
             }
             ModelSource::Extruded { .. } => None,
         }

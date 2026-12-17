@@ -171,6 +171,110 @@ impl Scene3dData {
         }
     }
 
+    /// Decode distinct models on a bounded pool. A component is published once
+    /// all of its models have finished, independently of earlier components.
+    /// The callback runs serially on the calling thread. Returning false stops
+    /// scheduling work and waits for in-flight decodes to finish.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_components_parallel(
+        self: Arc<Self>,
+        scene: &Scene,
+        board: &Board,
+        parallelism: usize,
+        decode: impl Fn(&ecad_model::board::Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> + Sync,
+        mut publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
+    ) {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc::sync_channel,
+        };
+        let mut progress = Progress::new(self, scene, board);
+        let total = scene.components.len();
+        let mut jobs = Vec::new();
+        let mut placements = vec![Vec::new(); progress.cache.len()];
+        let mut pending = vec![0usize; total];
+        let mut ready = Vec::new();
+        for (i, c) in scene.components.iter().enumerate() {
+            for (node, slot) in c.models.iter().zip(&progress.slots[i]) {
+                if let Some(id) = *slot {
+                    // Progress allocates dense slots in order of first occurrence.
+                    if id == jobs.len() {
+                        jobs.push(&board.components[c.component].models[node.model]);
+                    }
+                    placements[id].push(i);
+                    pending[i] += 1;
+                }
+            }
+            if pending[i] == 0 {
+                ready.push(i);
+            }
+        }
+        let mut done = 0;
+        let mut emit = |p: &mut Progress, ready: &mut Vec<usize>| {
+            if ready.is_empty() && total != 0 {
+                return true;
+            }
+            let data = Arc::make_mut(&mut p.data);
+            let before = data.meshes.len();
+            done += ready.len();
+            for i in ready.drain(..) {
+                data.add_component(
+                    scene,
+                    board,
+                    &scene.components[i],
+                    &mut pcb_scene3d::loaders::NoModels,
+                    &p.slots[i],
+                    &mut p.cache,
+                );
+            }
+            if data.meshes.len() != before {
+                data.generation = next_generation();
+            }
+            publish(Arc::clone(&p.data), done, total)
+        };
+        if !emit(&mut progress, &mut ready) || jobs.is_empty() {
+            return;
+        }
+
+        let workers = parallelism.clamp(1, jobs.len());
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (tx, rx) = sync_channel(workers);
+            for _ in 0..workers {
+                let (tx, jobs, next, decode) = (tx.clone(), &jobs, &next, &decode);
+                scope.spawn(move || {
+                    loop {
+                        let id = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(model) = jobs.get(id) else {
+                            break;
+                        };
+                        let meshes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            prepare_model(decode(model))
+                        }))
+                        .unwrap_or_default();
+                        if tx.send((id, meshes)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tx);
+            for (id, meshes) in rx {
+                progress.cache[id] = Some(meshes);
+                for &i in &placements[id] {
+                    pending[i] -= 1;
+                    if pending[i] == 0 {
+                        ready.push(i);
+                    }
+                }
+                if !emit(&mut progress, &mut ready) {
+                    next.store(jobs.len(), Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+    }
+
     fn add_component(
         &mut self,
         scene: &Scene,
@@ -192,17 +296,7 @@ impl Scene3dData {
             let Some(slot) = slot else {
                 continue;
             };
-            let meshes = cache[slot].get_or_insert_with(|| {
-                let Some(loaded) = loader.load(model) else {
-                    return Vec::new();
-                };
-                loaded
-                    .meshes
-                    .iter()
-                    .filter(|m| !m.is_empty())
-                    .map(|m| CpuMesh::prepare(m, &loaded.materials, true))
-                    .collect()
-            });
+            let meshes = cache[slot].get_or_insert_with(|| prepare_model(loader.load(model)));
             if meshes.is_empty()
                 && let Some(key) = ModelKey::new(model)
                 && !self.missing_models.iter().any(|name| name == key.name())
@@ -219,4 +313,16 @@ impl Scene3dData {
             self.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
         }
     }
+}
+
+fn prepare_model(model: Option<pcb_scene3d::loaders::LoadedModel>) -> Vec<CpuMesh> {
+    let Some(loaded) = model else {
+        return Vec::new();
+    };
+    loaded
+        .meshes
+        .iter()
+        .filter(|m| !m.is_empty())
+        .map(|m| CpuMesh::prepare(m, &loaded.materials, true))
+        .collect()
 }

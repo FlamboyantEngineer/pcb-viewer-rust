@@ -290,9 +290,17 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         );
     }
     for l in drawing.layers.iter().filter(|l| visible(l)) {
-        let _ = write!(w.out, r#"<g data-layer="{}">"#, esc(&l.key));
+        // Composite a whole layer at its opacity, so joins and overlapping lands
+        // have the same tint as a single uninterrupted trace.
+        let alpha = l.color.0[3];
+        let opacity = if alpha < 255 {
+            format!(r#" opacity="{}""#, n(f32::from(alpha) / 255.0))
+        } else {
+            String::new()
+        };
+        let _ = write!(w.out, r#"<g data-layer="{}"{opacity}>"#, esc(&l.key));
         for it in &l.items {
-            w.item(it, l.color);
+            w.item(it, l.color.with_alpha(255));
         }
         w.out.push_str("</g>");
     }
