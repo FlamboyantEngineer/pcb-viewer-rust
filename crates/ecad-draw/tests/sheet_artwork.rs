@@ -476,3 +476,126 @@ fn text_box_text_wraps_to_the_inner_width() {
         }
     }
 }
+
+/// AS11, R12: compile masks and blankets shade their region translucently, blankets and rule
+/// areas have a dashed outline, a collapsed compile mask shows only its corner triangle.
+#[test]
+fn sheet_areas_have_their_own_styles() {
+    use ecad_model::geometry::{Contour, Polygon};
+    use ecad_model::schematic::{SchArea, SchAreaKind};
+    let rect = Shape::Rect {
+        min: Point::new(mm(10.0), mm(10.0)),
+        max: Point::new(mm(30.0), mm(20.0)),
+        corner_radius: 0,
+    };
+    let region = Polygon::simple(Contour::rect(
+        Point::new(mm(10.0), mm(10.0)),
+        Point::new(mm(30.0), mm(20.0)),
+    ));
+    let draw = |kind, collapsed| {
+        let sheet = Sheet {
+            areas: vec![SchArea {
+                kind,
+                graphic: SchGraphic {
+                    shape: rect.clone(),
+                    stroke: Stroke::default(),
+                    fill: Fill::Color(Color::rgb(200, 200, 200)),
+                },
+                region: region.clone(),
+                parameters: Default::default(),
+                collapsed,
+            }],
+            ..Sheet::default()
+        };
+        sheet_drawing(&sheet, &SheetTheme::altium()).layers[0]
+            .items
+            .clone()
+    };
+    let tinted = |items: &[ecad_draw::Item]| {
+        items
+            .iter()
+            .any(|i| matches!(i.prim, Prim::Fill { .. }) && i.color.is_some_and(|c| c.0[3] < 255))
+    };
+    let dashes = |items: &[ecad_draw::Item]| {
+        items
+            .iter()
+            .filter(|i| matches!(i.prim, Prim::Stroke { .. }))
+            .count()
+    };
+    let mask = draw(SchAreaKind::CompileMask, false);
+    assert!(tinted(&mask));
+    assert!(
+        !mask
+            .iter()
+            .any(|i| matches!(i.prim, Prim::Fill { .. }) && i.color.is_some_and(|c| c.0[3] == 255))
+    );
+    let blanket = draw(SchAreaKind::Blanket, false);
+    assert!(tinted(&blanket));
+    assert!(dashes(&blanket) > dashes(&mask), "dashed outline");
+    let rule = draw(SchAreaKind::RuleArea, false);
+    assert!(dashes(&rule) > 1);
+    let collapsed = draw(SchAreaKind::CompileMask, true);
+    assert_eq!(collapsed.len(), 1);
+    let Prim::Fill { rings } = &collapsed[0].prim else {
+        panic!("{collapsed:?}")
+    };
+    assert_eq!(rings[0], [[10.0, 20.0], [12.54, 20.0], [10.0, 17.46]]);
+}
+
+/// AS11, R12: hyperlinks are underlined text; directive parameters are listed under their
+/// label (a specific No-ERC's kinds are not).
+#[test]
+fn hyperlinks_are_underlined_and_directive_parameters_listed() {
+    use ecad_model::schematic::SchHyperlink;
+    let mut t = text("Datasheet", 10.0, 10.0);
+    t.style.height = mm(1.27);
+    let mut label = text("Rules", 40.0, 40.0);
+    label.style.height = mm(1.27);
+    let sheet = Sheet {
+        hyperlinks: vec![SchHyperlink {
+            text: t,
+            url: "https://example.com/ds.pdf".into(),
+        }],
+        labels: vec![NetLabel {
+            kind: LabelKind::Directive,
+            text: label,
+            shape: LabelShape::default(),
+            graphics: Vec::new(),
+            length: None,
+            parameters: [
+                ("Net Class".to_owned(), "Power".to_owned()),
+                ("NoErc".to_owned(), "Unconnected".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        }],
+        ..Sheet::default()
+    };
+    let items = sheet_drawing(&sheet, &SheetTheme::altium()).layers[0]
+        .items
+        .clone();
+    let text_item = items
+        .iter()
+        .find(|i| matches!(&i.prim, Prim::Text { text, .. } if text == "Datasheet"))
+        .unwrap();
+    let b = text_item.bounds();
+    let underline = items.iter().any(|i| match &i.prim {
+        Prim::Stroke { points, .. } => {
+            points.len() == 2
+                && points.iter().all(|p| (p[1] - b.min[1]).abs() < 1e-4)
+                && (points[1][0] - points[0][0] - b.size()[0]).abs() < 1e-4
+        }
+        _ => false,
+    });
+    assert!(underline, "{items:?}");
+    let params: Vec<&str> = items
+        .iter()
+        .filter(|i| i.owner == Some(Owner::Label(0)))
+        .filter_map(|i| match &i.prim {
+            Prim::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(params.contains(&"Net Class: Power"), "{params:?}");
+    assert!(params.iter().all(|t| !t.contains("NoErc")));
+}

@@ -5,14 +5,15 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic,
-    SchTextBox, Sheet, SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchArea,
+    SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, TextFont,
-    dash_pattern, dashed, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
+    Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
+    TextFont, contour_pts, dash_pattern, dashed, flatten_shape, len, line_width, pt, shape_prims,
+    text_prim, wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -349,6 +350,100 @@ impl B<'_> {
         self.push(prim, col(tb.text.style.color, default), owner);
     }
 
+    /// A compile mask, blanket or rule area (AS11, R12). Compile masks and blankets shade
+    /// the region they cover with a translucent tint of their fill (Altium draws both
+    /// see-through), a blanket's and a rule area's outline is dashed even when the source
+    /// stores a solid line, and a collapsed compile mask shows only its corner triangle.
+    fn area(&mut self, a: &SchArea) {
+        let th = self.theme;
+        let mut g = a.graphic.clone();
+        let tint = |c: Option<Rgba>| {
+            let c = c.unwrap_or(th.note);
+            c.with_alpha(c.0[3].min(AREA_TINT))
+        };
+        let fill = match g.fill {
+            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
+            Fill::Outline => Some(col(g.stroke.color, th.note)),
+            _ => None,
+        };
+        match a.kind {
+            SchAreaKind::CompileMask if a.collapsed => {
+                // Only the corner triangle at the top left shows.
+                let mut bb = Bounds::EMPTY;
+                for p in contour_pts(&a.region.outline) {
+                    bb.include(p);
+                }
+                if bb.is_empty() {
+                    return;
+                }
+                let k = COLLAPSED_MASK.min(bb.size()[0]).min(bb.size()[1]);
+                let (x, y) = (bb.min[0], bb.max[1]);
+                self.push(
+                    Prim::Fill {
+                        rings: vec![vec![[x, y], [x + k, y], [x, y - k]]],
+                    },
+                    fill.unwrap_or(th.note),
+                    None,
+                );
+                return;
+            }
+            SchAreaKind::CompileMask | SchAreaKind::Blanket => {
+                self.push(
+                    Prim::Fill {
+                        rings: crate::polygon_rings(&a.region),
+                    },
+                    tint(fill),
+                    None,
+                );
+            }
+            SchAreaKind::RuleArea => {}
+        }
+        g.fill = if a.kind == SchAreaKind::RuleArea {
+            g.fill
+        } else {
+            Fill::None
+        };
+        if a.kind != SchAreaKind::CompileMask && g.stroke.dash == Dash::Solid {
+            g.stroke.dash = Dash::Dash;
+        }
+        self.graphic(&g, th.note, None);
+    }
+
+    /// A hyperlink: its text, underlined so it reads as a link (AS11, R12).
+    fn hyperlink(&mut self, h: &SchHyperlink) {
+        let color = col(h.text.style.color, self.theme.note);
+        let Some(prim) = self.sheet_text(&h.text, false, false) else {
+            return;
+        };
+        let Prim::Text {
+            rotation, height, ..
+        } = prim
+        else {
+            return;
+        };
+        let b = Item::new(prim.clone()).bounds();
+        let width = (height / 10.0).max(HAIRLINE);
+        let line = if rotation.abs() < 1e-3 {
+            Some([b.min, [b.max[0], b.min[1]]])
+        } else if (rotation - 90.0).abs() < 1e-3 {
+            Some([[b.max[0], b.min[1]], b.max])
+        } else {
+            None
+        };
+        self.push(prim, color, None);
+        if let Some(points) = line {
+            self.push(
+                Prim::Stroke {
+                    points: points.to_vec(),
+                    width,
+                    closed: false,
+                },
+                color,
+                None,
+            );
+        }
+    }
+
     fn polyline(&mut self, pts: &[Point], color: Rgba, width: f32, owner: Option<Owner>) {
         if pts.len() >= 2 {
             self.push(
@@ -638,6 +733,7 @@ impl B<'_> {
         for g in &l.graphics {
             self.graphic(g, th.body, Some(owner));
         }
+        self.label_parameters(l, owner);
         if !l.text.visible {
             return;
         }
@@ -690,6 +786,48 @@ impl B<'_> {
         }
     }
 }
+
+impl B<'_> {
+    /// The parameters of a directive (an Altium parameter set, a KiCad directive label's
+    /// fields) as `name: value` lines below the label's text anchor, one text height apart
+    /// and in its colour (AS11, R12). A specific No-ERC's suppressed kinds are not shown.
+    fn label_parameters(&mut self, l: &NetLabel, owner: Owner) {
+        let shown: Vec<String> = l
+            .parameters
+            .iter()
+            .filter(|(k, _)| k.as_str() != "NoErc")
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        let height = if l.text.style.height > 0 {
+            l.text.style.height
+        } else {
+            mm(1.27)
+        };
+        let t = Text {
+            text: shown.join("\n"),
+            position: Point::new(l.text.position.x, l.text.position.y - height * 3 / 2),
+            rotation: 0.0,
+            style: ecad_model::geometry::TextStyle {
+                height,
+                h_align: HAlign::Left,
+                v_align: VAlign::Top,
+                color: l.text.style.color,
+                ..l.text.style.clone()
+            },
+            visible: true,
+        };
+        self.text(&t, col(l.text.style.color, self.theme.note), Some(owner));
+    }
+}
+
+/// Most opacity of the tint that shades a compile mask or blanket.
+const AREA_TINT: u8 = 0x40;
+
+/// Side of the corner triangle of a collapsed compile mask, millimetres.
+const COLLAPSED_MASK: f32 = 2.54;
 
 /// The filled area of a schematic graphic. Closed shapes fill as drawn. An open polyline or
 /// Bézier fills as closed by its chord (KiCad fills them whether or not the last point repeats
@@ -907,16 +1045,14 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         b.text(&t, col(t.style.color, theme.note), None);
     }
-    // Round-2 model places, drawn plainly until their own styles land: areas by their
-    // outline, text boxes as box plus unwrapped text, hyperlinks as text.
     for a in &sheet.areas {
-        b.graphic(&a.graphic, theme.note, None);
+        b.area(a);
     }
     for tb in &sheet.text_boxes {
         b.text_box(tb, theme.note, None);
     }
     for h in &sheet.hyperlinks {
-        b.text(&h.text, col(h.text.style.color, theme.note), None);
+        b.hyperlink(h);
     }
     let mut targets = crate::SelectionTargets::default();
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
