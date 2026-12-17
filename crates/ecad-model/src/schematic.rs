@@ -546,6 +546,29 @@ pub struct SchSymbol {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub text_boxes: Vec<SchTextBox>,
+    /// Fitting states by sheet instance path, for sheets used more than once whose instances
+    /// are fitted differently as drawn (KiCad: a sheet placed both below a DNP or excluded
+    /// sheet symbol and elsewhere, KS16). Instances not listed use `do_not_populate`,
+    /// `exclude_from_bom` and `exclude_from_board`. Variants still apply on top
+    /// ([`crate::Variant::parts`], by the instance's designator).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub instance_states: BTreeMap<String, PartStates>,
+}
+
+/// The fitting states of one placed part, as drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct PartStates {
+    /// Do not populate.
+    pub dnp: bool,
+    /// Excluded from the bill of materials.
+    pub exclude_from_bom: bool,
+    /// Excluded from the board.
+    pub exclude_from_board: bool,
 }
 
 /// The graphics and pins of one unit of a multi-unit part, for [`SchSymbol::other_units`].
@@ -566,6 +589,19 @@ impl SchSymbol {
         self.instance_designators
             .get(path)
             .map_or(self.designator.as_str(), String::as_str)
+    }
+
+    /// The fitting states in sheet instance `path`: its `instance_states` entry, or the
+    /// symbol's own `do_not_populate`, `exclude_from_bom` and `exclude_from_board`.
+    pub fn states_in(&self, path: &str) -> PartStates {
+        self.instance_states
+            .get(path)
+            .copied()
+            .unwrap_or(PartStates {
+                dnp: self.do_not_populate,
+                exclude_from_bom: self.exclude_from_bom,
+                exclude_from_board: self.exclude_from_board,
+            })
     }
 
     /// The unit shown in sheet instance `path`: its `instance_units` entry or [`SchSymbol::unit`].
@@ -607,6 +643,13 @@ pub struct Field {
     /// [`FieldRole::from_name`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub role: FieldRole,
+    /// The field is shown as `name: value` (Altium `SHOWNAME`, KiCad `show_name`). `text`
+    /// still holds the value alone; drawers add the name.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub show_name: bool,
 }
 
 /// What a symbol field represents.
@@ -743,6 +786,13 @@ pub struct Pin {
     pub number_size: Coord,
     /// Explicit color.
     pub color: Option<Color>,
+    /// Line width of the decoration marks (bubble, clock wedge, low triangles), when the
+    /// tool sets one (Altium `SYMBOL_LINEWIDTH`). `None` draws them with the pin's line.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub decoration_width: Option<Coord>,
 }
 
 impl Pin {
@@ -1071,6 +1121,29 @@ mod tests {
         assert_eq!(sym.unit_in("/b"), 3);
         assert_eq!(sym.pins_in("/b")[0].number, "1");
         assert!(sym.graphics_in("/a").is_empty(), "unit 2 has no graphics");
+    }
+
+    /// KS16: a sheet instance can fit a part differently as drawn.
+    #[test]
+    fn instances_have_their_own_fitting_states() {
+        let under_dnp = PartStates {
+            dnp: true,
+            exclude_from_bom: true,
+            ..PartStates::default()
+        };
+        let sym = SchSymbol {
+            exclude_from_board: true,
+            instance_states: [("/dnp".to_owned(), under_dnp)].into(),
+            ..SchSymbol::default()
+        };
+        assert_eq!(sym.states_in("/dnp"), under_dnp);
+        assert_eq!(
+            sym.states_in("/fitted"),
+            PartStates {
+                exclude_from_board: true,
+                ..PartStates::default()
+            }
+        );
     }
 
     #[test]

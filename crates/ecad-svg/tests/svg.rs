@@ -321,3 +321,53 @@ fn text_box_text_is_written_wrapped() {
     assert!(lines >= 2, "{}", &svg[start..end]);
     assert!(svg[start..end].contains(">alpha "), "{}", &svg[start..end]);
 }
+
+/// KS20, AS17: a sheet instance is written with that instance's unit and designator, and
+/// a field that shows its name is written `name: value`.
+#[test]
+fn sheet_instances_are_written_with_their_own_unit_and_shown_field_names() {
+    use ecad_model::schematic::{Field, FieldRole, UnitBody};
+    let field = |name: &str, value: &str, role, show_name| Field {
+        name: name.into(),
+        text: text(value, p(10.0, 10.0)),
+        role,
+        show_name,
+    };
+    let pin = |name: &str| Pin {
+        number: "1".into(),
+        name: name.into(),
+        position: p(50.0, 50.0),
+        length: mm(2.54),
+        show_name: true,
+        name_size: mm(1.27),
+        ..Pin::default()
+    };
+    let mut s = Sheet::default();
+    s.symbols.push(SchSymbol {
+        designator: "U1".into(),
+        unit: 1,
+        unit_count: 2,
+        pins: vec![pin("INA")],
+        fields: vec![
+            field("Reference", "U1", FieldRole::Reference, false),
+            field("Rating", "50V", FieldRole::Other, true),
+        ],
+        instance_units: [("/b".to_owned(), 2)].into(),
+        instance_designators: [("/b".to_owned(), "U9".to_owned())].into(),
+        other_units: vec![UnitBody {
+            unit: 2,
+            graphics: Vec::new(),
+            pins: vec![pin("INB")],
+        }],
+        ..SchSymbol::default()
+    });
+    let theme = ecad_svg::SheetTheme::default();
+    let stored = render_sheet(&s, &theme);
+    assert!(stored.contains("U1A") && stored.contains("INA"), "{stored}");
+    assert!(stored.contains("Rating: 50V"), "{stored}");
+    let b = ecad_svg::render_sheet_in(&s, "/b", &theme);
+    balanced(&b);
+    assert!(b.contains("U9B") && b.contains("INB"), "{b}");
+    assert!(!b.contains("U1A") && !b.contains("INA"), "{b}");
+    assert_eq!(ecad_svg::render_sheet_in(&s, "/a", &theme), stored);
+}

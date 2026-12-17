@@ -144,6 +144,7 @@ fn repeated_field_values_retain_their_own_index_and_bounds() {
             visible,
         },
         role: ecad_model::schematic::FieldRole::Value,
+        show_name: false,
     };
     let sheet = Sheet {
         symbols: vec![SchSymbol {

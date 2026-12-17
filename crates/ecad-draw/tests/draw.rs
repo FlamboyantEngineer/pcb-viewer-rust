@@ -355,6 +355,7 @@ fn symbol_fields_are_picked_by_role_and_hidden_ones_are_skipped() {
             visible,
         },
         role,
+        show_name: false,
     };
     let theme = SheetTheme::kicad();
     let mut s = Sheet::default();
@@ -385,6 +386,104 @@ fn symbol_fields_are_picked_by_role_and_hidden_ones_are_skipped() {
             ("LM358".to_owned(), Some(theme.value)),
         ]
     );
+}
+
+/// KS20, AS17: a sheet instance draws each symbol's own unit (body, pins, unit letter) and
+/// designator there; a field that shows its name is drawn `name: value`.
+#[test]
+fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
+    use ecad_model::geometry::{Stroke, Text};
+    use ecad_model::schematic::{Field, FieldRole, SchGraphic, UnitBody};
+    let field = |name: &str, value: &str, role, show_name| Field {
+        name: name.into(),
+        text: Text {
+            text: value.into(),
+            position: p(10.0, 10.0),
+            rotation: 0.0,
+            style: ecad_model::geometry::TextStyle::default(),
+            visible: true,
+        },
+        role,
+        show_name,
+    };
+    let pin = |number: &str, x: f64| Pin {
+        number: number.into(),
+        position: p(x, 0.0),
+        ..Pin::default()
+    };
+    let line = |x: f64| SchGraphic {
+        shape: Shape::Line {
+            start: p(x, 0.0),
+            end: p(x, 5.0),
+        },
+        stroke: Stroke::default(),
+        fill: ecad_model::geometry::Fill::None,
+    };
+    let mut s = Sheet::default();
+    s.symbols.push(SchSymbol {
+        designator: "U1".into(),
+        unit: 1,
+        unit_count: 2,
+        graphics: vec![line(1.0)],
+        pins: vec![pin("1", 0.0), pin("2", 2.0)],
+        fields: vec![
+            field("Reference", "U1", FieldRole::Reference, false),
+            field("Tolerance", "1%", FieldRole::Other, true),
+            field("", "note", FieldRole::Other, true),
+        ],
+        instance_units: [("/b".to_owned(), 2)].into(),
+        instance_designators: [("/b".to_owned(), "U7".to_owned())].into(),
+        other_units: vec![UnitBody {
+            unit: 2,
+            graphics: vec![line(30.0), line(31.0)],
+            pins: vec![pin("5", 30.0), pin("6", 32.0), pin("7", 34.0)],
+        }],
+        ..SchSymbol::default()
+    });
+    let theme = SheetTheme::kicad();
+    let texts = |d: &ecad_draw::Drawing| -> Vec<String> {
+        d.layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let pins = |d: &ecad_draw::Drawing| -> std::collections::BTreeSet<usize> {
+        d.layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match i.owner {
+                Some(Owner::Pin { pin, .. }) => Some(pin),
+                _ => None,
+            })
+            .collect()
+    };
+    let as_stored = sheet_drawing(&s, &theme);
+    assert_eq!(texts(&as_stored)[..2], ["U1A", "Tolerance: 1%"]);
+    assert_eq!(pins(&as_stored), [0, 1].into());
+    // An unnamed field never gets a `: ` prefix.
+    assert!(texts(&as_stored).contains(&"note".to_owned()));
+    let a = ecad_draw::sheet::sheet_drawing_in(&s, "/a", &theme);
+    assert_eq!(texts(&a), texts(&as_stored));
+    let b = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &theme);
+    assert_eq!(texts(&b)[..2], ["U7B", "Tolerance: 1%"]);
+    assert_eq!(pins(&b), [0, 1, 2].into());
+    let body = |d: &ecad_draw::Drawing| -> Vec<f32> {
+        d.layers[0]
+            .items
+            .iter()
+            .filter(|i| i.owner == Some(Owner::Symbol(0)))
+            .filter_map(|i| match &i.prim {
+                Prim::Stroke { points, .. } => Some(points[0][0]),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(body(&as_stored), [1.0]);
+    assert_eq!(body(&b), [30.0, 31.0]);
 }
 
 /// DR21: how a label and a text are laid out follows their own metrics, not the theme.
@@ -429,4 +528,36 @@ fn label_layout_follows_the_data_not_the_theme() {
     let mut altium_colours = SheetTheme::altium();
     altium_colours.line = SheetTheme::kicad().line;
     assert_eq!(kicad, placed(&altium_colours));
+}
+
+/// AS6: a pin's own symbol line width draws its decoration marks; the pin line keeps the
+/// theme's pen.
+#[test]
+fn pin_decorations_take_the_pins_symbol_line_width() {
+    use ecad_model::schematic::PinDecoration;
+    let theme = SheetTheme::altium();
+    let widths = |decoration_width| -> Vec<f32> {
+        let mut s = Sheet::default();
+        s.symbols.push(SchSymbol {
+            pins: vec![Pin {
+                number: "1".into(),
+                position: p(0.0, 0.0),
+                length: mm(5.0),
+                decoration: PinDecoration::Inverted,
+                decoration_width,
+                ..Pin::default()
+            }],
+            ..SchSymbol::default()
+        });
+        sheet_drawing(&s, &theme).layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Circle { width, .. } | Prim::Stroke { width, .. } => Some(*width),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(widths(None), [theme.line, theme.line]);
+    assert_eq!(widths(Some(mm(0.762))), [theme.line, 0.762]);
 }

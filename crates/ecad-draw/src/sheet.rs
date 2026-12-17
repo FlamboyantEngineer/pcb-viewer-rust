@@ -556,6 +556,8 @@ impl B<'_> {
         let color = col(p.color, th.pin);
         let end = p.body_end();
         let line = th.line;
+        // Decoration marks take the pin's own symbol line width when it has one (AS6).
+        let mark = p.decoration_width.filter(|&w| w > 0).map_or(line, len);
         let (sin, cos) = p.direction.to_radians().sin_cos();
         let along = |from: Point, d: Coord| {
             Point::from_f64(
@@ -591,7 +593,7 @@ impl B<'_> {
                 Prim::Circle {
                     center: pt(along(end, -bubble)),
                     radius: len(bubble),
-                    width: line,
+                    width: mark,
                 },
                 color,
                 Some(owner),
@@ -601,7 +603,7 @@ impl B<'_> {
             self.polyline(
                 &[side(end, k), along(end, -k), side(end, -k)],
                 color,
-                line,
+                mark,
                 Some(owner),
             );
         }
@@ -613,7 +615,7 @@ impl B<'_> {
             self.polyline(
                 &[side(end, k), along(end, k), side(end, -k)],
                 color,
-                line,
+                mark,
                 Some(owner),
             );
         }
@@ -635,12 +637,12 @@ impl B<'_> {
                 self.polyline(
                     &[out(diam), up(out(diam), diam), end],
                     color,
-                    line,
+                    mark,
                     Some(owner),
                 );
             }
             PinDecoration::OutputLow => {
-                self.polyline(&[up(end, diam), out(diam)], color, line, Some(owner));
+                self.polyline(&[up(end, diam), out(diam)], color, mark, Some(owner));
             }
             PinDecoration::NonLogic => {
                 for (dx, dy) in [(1, 1), (1, -1)] {
@@ -650,7 +652,7 @@ impl B<'_> {
                             Point::new(end.x + dx * bubble, end.y + dy * bubble),
                         ],
                         color,
-                        line,
+                        mark,
                         Some(owner),
                     );
                 }
@@ -989,7 +991,20 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
 
 /// One sheet as a single-layer drawing. Symbol bodies, pins and fields
 /// have distinct [`Owner`] values so they can be selected independently.
+///
+/// Symbols show their own unit and designator ([`SchSymbol::unit`], [`SchSymbol::designator`]);
+/// [`sheet_drawing_in`] draws one sheet instance of a sheet placed more than once.
 pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
+    sheet_drawing_in(sheet, "", theme)
+}
+
+/// Sheet instance `path` ([`ecad_model::schematic::SheetInstance::path`]) of `sheet` as a
+/// single-layer drawing (KS20): each symbol shows the unit of that instance
+/// ([`SchSymbol::graphics_in`], [`SchSymbol::pins_in`], the unit letter of
+/// [`SchSymbol::unit_in`]) and its designator there ([`SchSymbol::designator_in`]). A path
+/// no symbol lists (such as `""`) draws the symbols as stored, like [`sheet_drawing`].
+/// `Owner::Pin { pin, .. }` indexes `pins_in(path)`, as `ecad_project::PinRef::pin` does.
+pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawing {
     let mut b = B {
         theme,
         items: Vec::new(),
@@ -1109,11 +1124,16 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     // Parts drawn as several units show the unit letter after the designator (U2A, U2B).
     let mut units: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for sym in &sheet.symbols {
-        *units.entry(sym.designator.as_str()).or_default() += 1;
+        *units.entry(sym.designator_in(path)).or_default() += 1;
     }
     for (si, sym) in sheet.symbols.iter().enumerate() {
         let start = b.items.len();
-        for g in &sym.graphics {
+        let (unit, designator, pins) = (
+            sym.unit_in(path),
+            sym.designator_in(path),
+            sym.pins_in(path),
+        );
+        for g in sym.graphics_in(path) {
             b.graphic(g, theme.body, Some(Owner::Symbol(si)));
         }
         for img in &sym.images {
@@ -1147,14 +1167,14 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         // Include visible pin geometry in the highlight only. Pin labels,
         // component fields and the gaps between pins are not body targets.
         let mut outline = body;
-        for pin in sym.pins.iter().filter(|p| !p.hidden) {
+        for pin in pins.iter().filter(|p| !p.hidden) {
             outline.include(pt(pin.position));
             outline.include(pt(pin.body_end()));
         }
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);
         }
-        for (pi, p) in sym.pins.iter().enumerate() {
+        for (pi, p) in pins.iter().enumerate() {
             b.pin(
                 p,
                 Owner::Pin {
@@ -1171,20 +1191,22 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
                 _ if f.name.is_empty() => theme.body,
                 _ => theme.field,
             };
-            let multi = sym.unit_count > 1
-                || sym.unit > 1
-                || units.get(sym.designator.as_str()).is_some_and(|&n| n > 1);
-            if multi
-                && f.role == FieldRole::Reference
-                && f.text.text == sym.designator
-                && (1..=26).contains(&sym.unit)
-            {
-                let mut t = f.text.clone();
-                t.text.push(char::from(b'A' + (sym.unit - 1) as u8));
-                b.text(&t, col(t.style.color, c), owner);
-                continue;
+            let multi =
+                sym.unit_count > 1 || unit > 1 || units.get(designator).is_some_and(|&n| n > 1);
+            let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
+            let mut t = std::borrow::Cow::Borrowed(&f.text);
+            if reference && designator != sym.designator {
+                designator.clone_into(&mut t.to_mut().text);
             }
-            b.text(&f.text, col(f.text.style.color, c), owner);
+            if multi && reference && (1..=26).contains(&unit) {
+                t.to_mut().text.push(char::from(b'A' + (unit - 1) as u8));
+            }
+            if f.show_name && !f.name.is_empty() {
+                // Altium SHOWNAME, KiCad show_name: the name before the value (AS17).
+                let shown = format!("{}: {}", f.name, t.text);
+                t.to_mut().text = shown;
+            }
+            b.text(&t, col(t.style.color, c), owner);
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {

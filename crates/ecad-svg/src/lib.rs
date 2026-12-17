@@ -10,7 +10,7 @@ pub use drawing::render_drawing;
 pub use ecad_draw::sheet::SheetTheme;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
-use ecad_draw::sheet::sheet_drawing;
+use ecad_draw::sheet::{sheet_drawing, sheet_drawing_in};
 use ecad_model::Board;
 use ecad_model::geometry::Coord;
 use ecad_model::layer::{Layer, Side};
@@ -82,4 +82,10 @@ pub fn render_board(board: &Board, options: &PcbOptions) -> String {
 /// Renders one sheet to an SVG document.
 pub fn render_sheet(sheet: &Sheet, theme: &SheetTheme) -> String {
     render_drawing(&sheet_drawing(sheet, theme), &|l| l.visible)
+}
+
+/// Renders sheet instance `path` of `sheet` to an SVG document: each symbol shows that
+/// instance's unit and designator (KS20, [`ecad_draw::sheet::sheet_drawing_in`]).
+pub fn render_sheet_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> String {
+    render_drawing(&sheet_drawing_in(sheet, path, theme), &|l| l.visible)
 }
