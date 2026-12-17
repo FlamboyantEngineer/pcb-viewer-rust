@@ -1047,7 +1047,7 @@ dependencies = [
  "ecad-draw",
  "ecad-model",
  "i_overlay",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "serde_json",
  "truck-meshalgo",
  "truck-modeling",
