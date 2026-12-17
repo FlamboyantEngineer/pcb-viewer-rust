@@ -460,8 +460,9 @@ fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
 }
 
 /// Splits text with overbar markup into plain text and a flag per character: KiCad's
-/// `~{…}` or Altium's backslash after each barred character.
-pub fn overbars(text: &str) -> (String, Vec<bool>) {
+/// `~{…}`, or Altium's backslash after each barred character when `backslash` is set (net
+/// identifiers only; elsewhere a backslash is a character, as in a Windows path).
+pub fn overbars(text: &str, backslash: bool) -> (String, Vec<bool>) {
     let mut out = String::new();
     let mut flags = Vec::new();
     if text.contains("~{") || text.contains("_{") || text.contains("^{") {
@@ -471,7 +472,7 @@ pub fn overbars(text: &str) -> (String, Vec<bool>) {
                 flags.push(r.overbar);
             }
         }
-    } else if text.contains('\\') {
+    } else if backslash && text.contains('\\') {
         for c in text.chars() {
             if c == '\\' {
                 if let Some(f) = flags.last_mut() {
@@ -602,11 +603,11 @@ mod tests {
     #[test]
     fn overbar_markup() {
         assert_eq!(
-            overbars("R\\S\\T"),
+            overbars("R\\S\\T", true),
             ("RST".to_owned(), vec![true, true, false])
         );
         assert_eq!(
-            overbars("~{CS}x"),
+            overbars("~{CS}x", true),
             ("CSx".to_owned(), vec![true, true, false])
         );
     }

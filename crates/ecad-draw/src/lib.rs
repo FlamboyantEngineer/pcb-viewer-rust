@@ -279,6 +279,7 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
         width: len(s.width),
         thickness: len(s.thickness),
         fit: len(s.fit_width),
+        net_bars: false,
     }
 }
 
@@ -337,6 +338,10 @@ pub enum Prim {
         thickness: f32,
         /// Width the ink of stroke text must span, when the source fixes it; else zero.
         fit: f32,
+        /// Altium's net-identifier overbars apply: a backslash after a character puts a
+        /// bar over it. Set only for pin names, net labels, ports and sheet entries; KiCad's
+        /// `~{…}` markup applies to every text.
+        net_bars: bool,
     },
     /// An embedded image.
     Image {
@@ -409,6 +414,7 @@ impl Prim {
             anchor,
             font,
             mirrored,
+            net_bars,
             ..
         } = self
         else {
@@ -418,7 +424,7 @@ impl Prim {
         let lines = text.split('\n');
         let n = lines.clone().count() as f32;
         let chars = lines
-            .map(|l| font::overbars(l).0.chars().count())
+            .map(|l| font::overbars(l, *net_bars).0.chars().count())
             .max()
             .unwrap_or(0) as f32;
         let (w, h) = (chars * em * font.advance_ratio(), n * em * 1.15);

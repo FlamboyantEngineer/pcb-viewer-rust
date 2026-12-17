@@ -171,6 +171,7 @@ impl W<'_> {
             italic,
             font,
             metrics,
+            net_bars,
             ..
         } = prim
         else {
@@ -241,7 +242,7 @@ impl W<'_> {
                 r#"<tspan x="0" y="{}">"#,
                 n(first + line_h * i as f32)
             );
-            let (plain, bars) = ecad_draw::font::overbars(line);
+            let (plain, bars) = ecad_draw::font::overbars(line, *net_bars);
             let mut run = String::new();
             let mut barred = false;
             for (c, bar) in plain

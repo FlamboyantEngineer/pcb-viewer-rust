@@ -255,3 +255,36 @@ fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
         "{svg}"
     );
 }
+
+/// DR20: Altium's backslash overbars apply to net identifiers only.
+#[test]
+fn backslash_overbars_only_on_net_identifiers() {
+    use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
+    use ecad_svg::SheetTheme;
+    let mut note = text("C:\\x\\y", p(10.0, 10.0));
+    note.style.font = Some("Arial".into());
+    let mut name = text("R\\S\\T", p(10.0, 30.0));
+    name.style.font = Some("Arial".into());
+    let sheet = Sheet {
+        texts: vec![note],
+        labels: vec![NetLabel {
+            kind: LabelKind::Local,
+            shape: LabelShape::None,
+            text: name,
+            graphics: Vec::new(),
+            length: None,
+        }],
+        ..Sheet::default()
+    };
+    let svg = render_sheet(&sheet, &SheetTheme::altium());
+    assert!(svg.contains("C:\\x\\y"), "{svg}");
+    assert_eq!(
+        svg.matches("text-decoration=\"overline\"").count(),
+        1,
+        "{svg}"
+    );
+    assert!(
+        svg.contains(r#"<tspan text-decoration="overline">RS</tspan>T"#),
+        "{svg}"
+    );
+}

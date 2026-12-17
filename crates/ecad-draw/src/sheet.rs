@@ -227,6 +227,16 @@ impl B<'_> {
     }
 
     fn text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>) {
+        self.text_with(t, color, owner, false);
+    }
+
+    /// A net identifier (pin name, label, port, sheet entry): Altium's backslash overbars
+    /// apply.
+    fn net_text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>) {
+        self.text_with(t, color, owner, true);
+    }
+
+    fn text_with(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool) {
         if !t.visible || t.text.is_empty() {
             return;
         }
@@ -238,6 +248,9 @@ impl B<'_> {
             },
         );
         let mut prim = text_prim(t, rotation, anchor, false);
+        if let Prim::Text { net_bars, .. } = &mut prim {
+            *net_bars = bars;
+        }
         if let Prim::Text { font, .. } = &mut prim
             && self.theme.style == SheetStyle::Altium
             && matches!(font, TextFont::Stroke)
@@ -585,7 +598,7 @@ impl B<'_> {
                     VAlign::Bottom,
                 )
             };
-            self.text(&t, th.pin_name, Some(owner));
+            self.net_text(&t, th.pin_name, Some(owner));
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
@@ -621,7 +634,7 @@ impl B<'_> {
             },
         );
         if let Some(text) = l.artwork_text() {
-            self.text(&text, color, Some(owner));
+            self.net_text(&text, color, Some(owner));
             return;
         }
         if self.theme.style == SheetStyle::KiCad
@@ -638,11 +651,11 @@ impl B<'_> {
                     Some(owner),
                 );
             }
-            self.text(&text, color, Some(owner));
+            self.net_text(&text, color, Some(owner));
             return;
         }
         match label_outline(l) {
-            None => self.text(&l.text, color, Some(owner)),
+            None => self.net_text(&l.text, color, Some(owner)),
             Some((outline, text)) => {
                 self.push(
                     Prim::Stroke {
@@ -653,7 +666,7 @@ impl B<'_> {
                     color,
                     Some(owner),
                 );
-                self.text(&text, color, Some(owner));
+                self.net_text(&text, color, Some(owner));
             }
         }
     }
@@ -1220,6 +1233,7 @@ fn frame_text(
             width: height,
             thickness: pen,
             fit: 0.0,
+            net_bars: false,
         },
         color,
         None,

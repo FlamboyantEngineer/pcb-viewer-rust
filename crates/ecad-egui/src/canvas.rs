@@ -975,6 +975,7 @@ impl DrawingView {
             italic,
             font,
             metrics,
+            net_bars,
             ..
         } = &it.prim
         else {
@@ -991,7 +992,7 @@ impl DrawingView {
         let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
         // Quantise the font size so zooming reuses laid-out text.
         let size = (px * 4.0).round() / 4.0;
-        let (plain, bars) = ecad_draw::font::overbars(text);
+        let (plain, bars) = ecad_draw::font::overbars(text, *net_bars);
         let family = crate::fonts::family(self.fonts_ready, *font);
         let mut job =
             egui::text::LayoutJob::simple(plain, FontId::new(size, family), color, f32::INFINITY);
