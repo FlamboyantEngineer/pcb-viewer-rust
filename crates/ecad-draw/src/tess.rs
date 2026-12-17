@@ -4,6 +4,8 @@ use crate::{Prim, Pt, Rgba};
 
 mod layer;
 
+pub(crate) use layer::area_outline;
+
 /// Coloured triangles in millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh2 {

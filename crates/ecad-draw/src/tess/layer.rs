@@ -90,6 +90,25 @@ impl Mesh2 {
     }
 }
 
+/// The boundary rings (outlines and holes) of the area `prims` cover together, as each
+/// renderer fills and strokes them.
+pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
+    let mut rings = Vec::new();
+    for prim in prims {
+        contours(prim, &mut rings);
+    }
+    rings
+        .simplify_shape(FillRule::Positive)
+        .into_iter()
+        .flatten()
+        .map(|ring| {
+            ring.into_iter()
+                .map(|p| [p[0] as f32, p[1] as f32])
+                .collect()
+        })
+        .collect()
+}
+
 /// Subtracts `clear` from every paint accumulated so far. The result keeps positive
 /// winding for solid areas (holes wind the other way), so later items can be added to it.
 fn erase(paints: &mut [(Rgba, Vec<Ring>)], clear: &[Ring]) {

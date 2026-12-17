@@ -21,7 +21,7 @@ pub mod tess;
 use std::collections::HashMap;
 
 use ecad_model::geometry::{
-    Color, Contour, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
+    Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
     flatten_arc_into,
 };
 
@@ -1172,23 +1172,46 @@ pub fn dashed(points: &[Pt], closed: bool, pattern: &[f32]) -> Vec<Vec<Pt>> {
     out
 }
 
+/// The thinnest line a viewer draws, millimetres: what a zero stroke width
+/// ([`ecad_model::geometry::Stroke`], "hairline") is drawn as on a board, and the width of
+/// the outlines of unfilled zones and keep-outs.
+pub const HAIRLINE: f32 = 0.05;
+
+/// The width to draw a model stroke width (nanometres) at, as [`shape_prims`] takes it: the
+/// width itself when positive, `0` (a hairline) for zero, and `-1` (not stroked) for a
+/// negative width ([`ecad_model::geometry::Stroke::is_none`]).
+pub fn stroke_width(width: Coord) -> f32 {
+    match width.cmp(&0) {
+        std::cmp::Ordering::Greater => len(width),
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Less => -1.0,
+    }
+}
+
 /// Primitives for a shape drawn with a stroke `width` (millimetres) and optionally filled.
-/// A filled circle with a stroke is one disc out to the outer edge of the stroke.
+/// A negative (or NaN) width draws no stroke; a zero width draws a [`HAIRLINE`] wherever a
+/// stroke is needed (open shapes and unfilled closed shapes), and nothing around a filled
+/// closed shape. A filled circle with a stroke is one disc out to the outer edge of the
+/// stroke.
 pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
+    let stroked = width >= 0.0;
+    let line = if width > 0.0 { width } else { HAIRLINE };
     if let Shape::Circle { center, radius } = s {
-        return vec![if filled {
-            Prim::Circle {
+        return if filled {
+            vec![Prim::Circle {
                 center: pt(*center),
                 radius: len(*radius) + width.max(0.0) / 2.0,
                 width: 0.0,
-            }
-        } else {
-            Prim::Circle {
+            }]
+        } else if stroked {
+            vec![Prim::Circle {
                 center: pt(*center),
                 radius: len(*radius),
-                width,
-            }
-        }];
+                width: line,
+            }]
+        } else {
+            Vec::new()
+        };
     }
     let f = flatten_shape(s);
     let mut out = Vec::new();
@@ -1197,11 +1220,11 @@ pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
             rings: f.rings.clone(),
         });
     }
-    if width > 0.0 || !filled || !f.closed {
+    if stroked && (width > 0.0 || !filled || !f.closed) {
         for r in f.rings {
             out.push(Prim::Stroke {
                 points: r,
-                width: width.max(0.0),
+                width: line,
                 closed: f.closed,
             });
         }
