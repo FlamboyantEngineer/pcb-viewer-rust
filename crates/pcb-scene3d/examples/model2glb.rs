@@ -1,6 +1,6 @@
 //! Converts one component model file (STEP, VRML or STL) to GLB, for checking how it loads.
 //!
-//! `cargo run --release --example model2glb -- part.step part.glb`
+//! `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step --example model2glb -- part.step part.glb`
 
 use ecad_model::board::{Board, Component, Model3d};
 use pcb_scene3d::loaders::FileLoader;

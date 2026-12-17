@@ -29,6 +29,44 @@ let mut view = ecad_egui::DrawingView::new(std::sync::Arc::new(drawing));
 
 The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 24`).
 
+## Building and testing
+
+Install Rust 1.95 or newer, Git and Python 3.11 or newer. Keep the
+[`rusty-components`](https://github.com/FlamboyantEngineer/rusty-components) checkout beside
+`pcb-viewer-rust`. The interactive viewer imports its widgets by path.
+Run these commands at the root of `pcb-viewer-rust`.
+
+Every top-level build uses `scripts/clean-build.py`. It checks for conflicts, cleans
+the private workspace outputs under `target/`, and holds the workspace lock through
+the last command. Separate related Cargo stages with a literal `:::` to clean once
+and reuse the fresh files between stages. The next invocation starts clean again.
+
+### PowerShell
+
+```powershell
+python scripts/clean-build.py --preview build --locked --workspace
+python scripts/clean-build.py build --locked --workspace ::: test --locked --workspace --all-features
+rustup target add wasm32-unknown-unknown
+python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown
+```
+
+### Linux and WSL
+
+```sh
+python3 scripts/clean-build.py --preview build --locked --workspace
+python3 scripts/clean-build.py build --locked --workspace ::: test --locked --workspace --all-features
+rustup target add wasm32-unknown-unknown
+python3 scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown
+```
+
+The preview lists the planned work without changing files. Inherited output directory
+overrides are ignored. Plain Cargo commands and editor or IDE integrations that invoke
+Cargo directly bypass cleanup and the lock. Configure custom tasks to call the wrapper.
+Stop any unmanaged compiler or profiler writing to this checkout before starting a build.
+
+See [viewer build workflows](docs/clean-build.md) for the rendering checks, release
+benchmark, model conversion example, output ownership and recovery from a busy workspace.
+
 ### Model conventions
 
 - Lengths are `i64` nanometres; points are in board or sheet coordinates with Y pointing up.
@@ -40,8 +78,7 @@ The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 2
 
 ### Known gaps
 
-- STEP support needs the default `step` feature of `pcb-scene3d`; without it STEP models fall
-  back to VRML siblings or placeholder boxes.
+- STEP loading is optional. Enable `step` on `ecad-egui` or `pcb-scene3d` to use it.
 - TrueType board text is drawn with the stroke font in 3D.
 
 ## License

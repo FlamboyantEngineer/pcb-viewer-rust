@@ -1,5 +1,5 @@
 //! Frame times of `DrawingView` on a large board. Ignored by default; run with
-//! `cargo test --release -p ecad-egui --test view_speed -- --ignored --nocapture`.
+//! `python scripts/clean-build.py test --locked --release -p ecad-egui --test view_speed -- --ignored --nocapture`.
 
 mod fixture;
 
