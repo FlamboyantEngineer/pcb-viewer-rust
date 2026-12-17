@@ -198,13 +198,13 @@ impl ModelLoader for FileLoader {
 /// The format of a model file by its name: [`ModelFormat::from_path`], plus the compressed
 /// `.stpz` (STEP) and `.wrz` (VRML) that [`load_bytes`] inflates.
 pub fn model_format(name: &str) -> ModelFormat {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".stpz") {
-        ModelFormat::Step
-    } else if lower.ends_with(".wrz") {
-        ModelFormat::Wrl
-    } else {
-        ModelFormat::from_path(name)
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+    {
+        Some(ext) if ext == "stpz" => ModelFormat::Step,
+        Some(ext) if ext == "wrz" => ModelFormat::Wrl,
+        _ => ModelFormat::from_path(name),
     }
 }
 
