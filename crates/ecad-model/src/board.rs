@@ -442,12 +442,16 @@ pub enum ModelFormat {
 }
 
 impl ModelFormat {
-    /// Guesses the format from a file name.
+    /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
+    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`. Anything else is `Unknown`, including the
+    /// gzip-compressed `stpz` and `wrz` that KiCad also reads: no loader in this workspace
+    /// inflates them, so they are not named as a format they cannot be read as (a loader
+    /// treats them as a model it cannot load).
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or("");
         match ext {
-            "step" | "stp" | "stpz" => ModelFormat::Step,
+            "step" | "stp" => ModelFormat::Step,
             "wrl" | "vrml" => ModelFormat::Wrl,
             "gltf" | "glb" => ModelFormat::Gltf,
             "stl" => ModelFormat::Stl,
@@ -1265,6 +1269,26 @@ mod model_tests {
             assert_eq!(flat.contains_point(p), inside, "{x} {y}");
             assert_eq!(region.contains_point(p), inside, "{x} {y}");
         }
+    }
+
+    /// S3-15: compressed model files are not classified as a format no loader can read.
+    #[test]
+    fn model_formats_name_only_what_loaders_read() {
+        for (path, format) in [
+            ("a/b.STEP", ModelFormat::Step),
+            ("b.stp", ModelFormat::Step),
+            ("b.wrl", ModelFormat::Wrl),
+            ("b.VRML", ModelFormat::Wrl),
+            ("b.glb", ModelFormat::Gltf),
+            ("b.stl", ModelFormat::Stl),
+            ("b.obj", ModelFormat::Obj),
+            ("b.stpz", ModelFormat::Unknown),
+            ("b.wrz", ModelFormat::Unknown),
+            ("b", ModelFormat::Unknown),
+        ] {
+            assert_eq!(ModelFormat::from_path(path), format, "{path}");
+        }
+        assert_eq!(Model3d::from_path("x.stpz").format, ModelFormat::Unknown);
     }
 }
 
