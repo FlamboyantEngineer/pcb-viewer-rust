@@ -263,15 +263,14 @@ fn flat(sheets: Vec<Sheet>, board: Option<Board>) -> Design {
 fn board_of(pads: &[(&str, &str, &str)]) -> Board {
     let mut b = Board::default();
     for &(des, number, net) in pads {
-        let ci = match b.components.iter().position(|c| c.designator == des) {
-            Some(i) => i,
-            None => {
-                b.components.push(Component {
-                    designator: des.into(),
-                    ..Component::default()
-                });
-                b.components.len() - 1
-            }
+        let ci = if let Some(i) = b.components.iter().position(|c| c.designator == des) {
+            i
+        } else {
+            b.components.push(Component {
+                designator: des.into(),
+                ..Component::default()
+            });
+            b.components.len() - 1
         };
         let net = b.intern_net(net);
         b.pads.push(Pad {

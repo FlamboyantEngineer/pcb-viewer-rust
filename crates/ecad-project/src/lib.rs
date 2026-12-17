@@ -20,6 +20,9 @@ pub use connectivity::{
     LabelRef, PinRef, SchNet, child_instance, label_targets, natural_cmp, schematic_nets,
 };
 
+/// Net name to the names of the nets it meets on the other side.
+type NetMap<'a> = BTreeMap<&'a str, Vec<String>>;
+
 /// Whether a component was found in the schematic, the board, or both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
@@ -356,6 +359,11 @@ impl Project {
     /// net, which in turn carries no other schematic net, is shown under the board's name: the
     /// tools generate those names differently and the board's is the one users search for.
     pub fn net_rows(&self) -> Vec<NetRow> {
+        struct Acc {
+            row: NetRow,
+            boards: BTreeSet<String>,
+            designators: BTreeSet<String>,
+        }
         let generated: BTreeSet<&str> = self
             .nets
             .iter()
@@ -374,11 +382,6 @@ impl Project {
             }
             sch.to_owned()
         };
-        struct Acc {
-            row: NetRow,
-            boards: BTreeSet<String>,
-            designators: BTreeSet<String>,
-        }
         let mut rows: BTreeMap<String, Acc> = BTreeMap::new();
         let new_row = |name: String, schematic_name: Option<String>| Acc {
             row: NetRow {
@@ -425,9 +428,9 @@ impl Project {
 
     /// Schematic net name to the board nets its pins carry, and board net name to the
     /// schematic nets of its pins, both in first-seen order.
-    fn net_maps(&self) -> (BTreeMap<&str, Vec<String>>, BTreeMap<&str, Vec<String>>) {
-        let mut sch_to_board: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        let mut board_to_sch: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    fn net_maps(&self) -> (NetMap<'_>, NetMap<'_>) {
+        let mut sch_to_board = NetMap::new();
+        let mut board_to_sch = NetMap::new();
         let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
         for p in &self.pins {
             if let (Some(s), Some(b)) = (&p.schematic_net, &p.board_net)

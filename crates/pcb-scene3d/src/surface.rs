@@ -272,22 +272,21 @@ impl Builder<'_> {
             if !isolated(pad.net, pad.position) {
                 continue;
             }
-            match pad.copper_on(layer) {
-                Some(c) => removed.extend(
+            if let Some(c) = pad.copper_on(layer) {
+                removed.extend(
                     pad.placed_polygons(&c, PLANE_CLEARANCE)
                         .iter()
                         .map(|p| self.polygon_rings(p)),
-                ),
-                None => {
-                    let grown = ecad_model::board::Drill {
-                        diameter: drill.diameter.saturating_add(2 * PLANE_CLEARANCE),
-                        slot_length: drill
-                            .slot_length
-                            .map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
-                        ..drill
-                    };
-                    removed.push(vec![self.ring(&grown.contour(pad.position, pad.rotation))]);
-                }
+                );
+            } else {
+                let grown = ecad_model::board::Drill {
+                    diameter: drill.diameter.saturating_add(2 * PLANE_CLEARANCE),
+                    slot_length: drill
+                        .slot_length
+                        .map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
+                    ..drill
+                };
+                removed.push(vec![self.ring(&grown.contour(pad.position, pad.rotation))]);
             }
         }
         for via in &self.board.vias {

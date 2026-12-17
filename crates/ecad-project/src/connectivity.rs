@@ -250,7 +250,8 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                 LabelKind::Global | LabelKind::Power => {
                     let g = *global_names.entry(name.clone()).or_insert_with(|| uf.add());
                     uf.join(n, g);
-                    let prio = if l.kind == LabelKind::Global { 0 } else { 1 };
+                    // A global label outranks a power name.
+                    let prio = u8::from(l.kind != LabelKind::Global);
                     names.push((n, prio, 0, name));
                 }
                 LabelKind::Hierarchical => {

@@ -429,6 +429,16 @@ fn a_board_inside_a_panel_frame_cut_out_stays_solid() {
 
 #[test]
 fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
+    fn no_empty_arrays(v: &serde_json::Value) {
+        match v {
+            serde_json::Value::Array(a) => {
+                assert!(!a.is_empty());
+                a.iter().for_each(no_empty_arrays);
+            }
+            serde_json::Value::Object(o) => o.values().for_each(no_empty_arrays),
+            _ => {}
+        }
+    }
     // S3-10, CX12: no geometry at all; a part on such a board stays near the origin.
     let scene = build_scene(&Board::default(), &SceneOptions::default());
     assert!(scene.meshes.is_empty() && scene.components.is_empty());
@@ -454,16 +464,6 @@ fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
     let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     assert_eq!(glb.len(), 20 + json_len, "no BIN chunk without data");
     let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
-    fn no_empty_arrays(v: &serde_json::Value) {
-        match v {
-            serde_json::Value::Array(a) => {
-                assert!(!a.is_empty());
-                a.iter().for_each(no_empty_arrays);
-            }
-            serde_json::Value::Object(o) => o.values().for_each(no_empty_arrays),
-            _ => {}
-        }
-    }
     no_empty_arrays(&doc);
     assert!(doc.get("buffers").is_none() && doc.get("meshes").is_none());
     assert_eq!(doc["nodes"].as_array().unwrap().len(), 1);
