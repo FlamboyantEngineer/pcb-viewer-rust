@@ -1445,7 +1445,7 @@ mod tests {
         let hidden: Vec<usize> = (0..v.drawing.layers.len())
             .filter(|&i| !v.drawing.layers[i].visible)
             .collect();
-        assert!(!hidden.is_empty());
+        assert!(!hidden.is_empty(), "no hidden layer to test");
         show(&mut h, &mut v);
         for &i in &hidden {
             assert!(v.meshes[i].is_none(), "{}", v.drawing.layers[i].key);

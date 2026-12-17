@@ -404,7 +404,8 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
     for at in [[-7.03, 0.07], [-1.03, 0.07]] {
         assert_eq!(coats(&opening, at), [layer.color], "opening at {at:?}");
     }
-    assert!(coats(&opening, [-5.03, 0.07]).is_empty());
+    let left = coats(&opening, [-5.03, 0.07]);
+    assert!(left.is_empty(), "{left:?}");
     for at in [[6.0, 0.07], [7.03, 0.07]] {
         assert!(
             coats(&opening, at).is_empty(),

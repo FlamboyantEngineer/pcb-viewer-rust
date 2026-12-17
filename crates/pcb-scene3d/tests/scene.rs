@@ -432,7 +432,7 @@ fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
     fn no_empty_arrays(v: &serde_json::Value) {
         match v {
             serde_json::Value::Array(a) => {
-                assert!(!a.is_empty());
+                assert!(!a.is_empty(), "empty array in the scene JSON");
                 a.iter().for_each(no_empty_arrays);
             }
             serde_json::Value::Object(o) => o.values().for_each(no_empty_arrays),

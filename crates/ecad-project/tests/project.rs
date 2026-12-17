@@ -339,7 +339,8 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
         ("U8", "11", "unconnected-(U8-GL-Pad11)"),
     ]);
     let project = Project::analyze(&flat(vec![s], Some(board)), None);
-    assert!(codes(&project, "NET_MISMATCH").is_empty());
+    let mismatches = codes(&project, "NET_MISMATCH");
+    assert!(mismatches.is_empty(), "{mismatches:?}");
     assert!(project.nets.is_empty(), "{:?}", project.nets);
 }
 
@@ -461,7 +462,8 @@ fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
     assert!(project.component("LOGO1").is_none());
     let ambiguous = codes(&project, "AMBIGUOUS_REFERENCE");
     assert!(ambiguous.is_empty(), "{ambiguous:?}");
-    assert!(codes(&project, "VALUE_MISMATCH").is_empty());
+    let mismatches = codes(&project, "VALUE_MISMATCH");
+    assert!(mismatches.is_empty(), "{mismatches:?}");
     let unmatched = codes(&project, "UNMATCHED_REFERENCE");
     assert!(
         unmatched.iter().all(|m| !m.contains("LOGO1")),
@@ -727,7 +729,8 @@ fn group_buses_of_different_names_meet_member_by_member() {
         Some("/cm5/DPHY0_P.C_N")
     );
     assert_eq!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
-    assert!(codes(&project, "NET_MISMATCH").is_empty());
+    let mismatches = codes(&project, "NET_MISMATCH");
+    assert!(mismatches.is_empty(), "{mismatches:?}");
 }
 
 #[test]
