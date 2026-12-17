@@ -290,7 +290,8 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
 /// An interactive viewer of one [`Drawing`]. Keep it between frames.
 pub struct DrawingView {
     drawing: Arc<Drawing>,
-    meshes: Vec<LayerMesh>,
+    /// Tessellated layers, by layer index; a layer is prepared the first time it is shown.
+    meshes: Vec<Option<LayerMesh>>,
     /// The substrate fill, tessellated once per drawing.
     substrate: Option<Tess>,
     /// Camera.
@@ -387,7 +388,7 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = prepare::layers(&drawing.layers, |l| layer_mesh(l, drawing.background));
+        self.meshes = drawing.layers.iter().map(|_| None).collect();
         self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
             let mut m = Mesh2::default();
             m.fill_even_odd(rings, *color);
@@ -806,7 +807,29 @@ impl DrawingView {
         }
     }
 
+    /// Tessellates the visible layers that have not been prepared yet, in parallel. Hidden
+    /// layers (most of a large board's mechanical and fabrication artwork) cost nothing
+    /// until they are shown.
+    fn prepare_visible(&mut self) {
+        let missing: Vec<usize> = (0..self.drawing.layers.len())
+            .filter(|&i| {
+                self.meshes.get(i).is_some_and(Option::is_none)
+                    && self.is_visible(&self.drawing.layers[i].key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let drawing = Arc::clone(&self.drawing);
+        let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
+        let made = prepare::layers(&layers, |l| layer_mesh(l, drawing.background));
+        for (i, m) in missing.into_iter().zip(made) {
+            self.meshes[i] = Some(m);
+        }
+    }
+
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        self.prepare_visible();
         let cam = self.camera;
         let mut shapes = Vec::new();
         let to = |p: Pt| cam.to_screen(rect, p);
@@ -846,7 +869,7 @@ impl DrawingView {
             // A translucent mesh already contains the complete trace. A second
             // hairline or text pass would reapply its alpha at subpixel zoom.
             let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
-            if let Some(m) = self.meshes.get(li) {
+            if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
                 shapes.extend(self.mesh_shape(rect, &m.mesh, alpha));
                 if m.min_pen * cam.scale >= 1.5 {
                     shapes.extend(self.mesh_shape(rect, &m.text_mesh, alpha));
@@ -871,7 +894,7 @@ impl DrawingView {
             }
             // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
             // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
-            let lines = match self.meshes.get(li) {
+            let lines = match self.meshes.get(li).and_then(Option::as_ref) {
                 Some(m) if hairlines && m.min_line * cam.scale < 1.0 => &m.lines[..],
                 _ => &[],
             };
@@ -906,7 +929,7 @@ impl DrawingView {
                 }
             }
             // Clear-polarity items erase with the background colour.
-            if let Some(m) = self.meshes.get(li) {
+            if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
                 for c in &m.clears {
                     shapes.extend(self.mesh_shape(rect, c, 1.0));
                 }
@@ -914,6 +937,7 @@ impl DrawingView {
             let texts = self
                 .meshes
                 .get(li)
+                .and_then(Option::as_ref)
                 .map_or(&[][..], |m| &m.outline_texts[..]);
             for &i in texts {
                 let it = &layer.items[i];
@@ -924,7 +948,11 @@ impl DrawingView {
                     shapes.push(s);
                 }
             }
-            let images = self.meshes.get(li).map_or(&[][..], |m| &m.images[..]);
+            let images = self
+                .meshes
+                .get(li)
+                .and_then(Option::as_ref)
+                .map_or(&[][..], |m| &m.images[..]);
             for &i in images {
                 let it = &layer.items[i];
                 if let Prim::Image { min, max, image } = it.prim
@@ -1437,6 +1465,25 @@ mod tests {
         assert_eq!(shapes.len(), 0);
     }
 
+    /// DR23: hidden layers are tessellated only once they are shown.
+    #[test]
+    fn hidden_layers_are_prepared_when_first_shown() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let hidden: Vec<usize> = (0..v.drawing.layers.len())
+            .filter(|&i| !v.drawing.layers[i].visible)
+            .collect();
+        assert!(!hidden.is_empty());
+        show(&mut h, &mut v);
+        for &i in &hidden {
+            assert!(v.meshes[i].is_none(), "{}", v.drawing.layers[i].key);
+        }
+        let key = v.drawing.layers[hidden[0]].key.clone();
+        v.visible.insert(key, true);
+        show(&mut h, &mut v);
+        assert!(v.meshes[hidden[0]].is_some());
+    }
+
     /// DR11: an embedded image is not silently dropped: its frame is drawn.
     #[test]
     fn embedded_images_are_drawn_as_a_framed_placeholder() {
@@ -1508,9 +1555,12 @@ mod tests {
         let mut v = DrawingView::new(arc(sheet_drawing(&sheet, &SheetTheme::altium())));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         v.camera.center = [10.0, 0.0];
+        v.prepare_visible();
         for scale in [5.0, 10.0, 20.0] {
             v.camera.scale = scale;
-            let Some(Shape::Mesh(mesh)) = v.mesh_shape(rect, &v.meshes[0].mesh, 1.0) else {
+            let Some(Shape::Mesh(mesh)) =
+                v.mesh_shape(rect, &v.meshes[0].as_ref().unwrap().mesh, 1.0)
+            else {
                 panic!("expected a harness drawing");
             };
             let bounds = mesh
