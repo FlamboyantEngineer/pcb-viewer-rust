@@ -298,3 +298,22 @@ fn buses_use_their_own_width_or_twice_the_default_line() {
         "{widths:?}"
     );
 }
+
+/// DR15: KiCad sheet text without a thickness uses the default pen, clamped to size / 4.
+#[test]
+fn kicad_sheet_text_without_thickness_uses_the_default_pen() {
+    let pen = |height: f64| {
+        let mut t = text("A", 0.0, 0.0);
+        t.style.metrics = TextMetrics::KiCad;
+        t.style.font = None;
+        t.style.height = mm(height);
+        let sheet = Sheet {
+            texts: vec![t],
+            ..Sheet::default()
+        };
+        let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+        d.layers[0].items[0].prim.stroke_text().unwrap().pen
+    };
+    assert!((pen(2.54) - 0.1524).abs() < 1e-6, "{}", pen(2.54));
+    assert!((pen(0.4) - 0.1).abs() < 1e-6, "{}", pen(0.4));
+}

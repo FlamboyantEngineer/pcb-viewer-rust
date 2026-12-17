@@ -245,6 +245,20 @@ impl B<'_> {
             // Altium sheets use TrueType text; Times New Roman is the default system font.
             *font = TextFont::Serif;
         }
+        if let Prim::Text {
+            font: TextFont::Stroke,
+            metrics: TextMetrics::KiCad,
+            bold: false,
+            thickness,
+            height,
+            ..
+        } = &mut prim
+            && *thickness <= 0.0
+        {
+            // KiCad draws schematic text without its own thickness with the default pen,
+            // clamped to a quarter of the size.
+            *thickness = self.theme.line.min(*height * 0.25);
+        }
         self.push(prim, color, owner);
     }
 
