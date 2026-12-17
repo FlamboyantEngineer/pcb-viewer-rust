@@ -253,3 +253,91 @@ fn substrate_covers_every_outline_and_islands_in_cutouts() {
     assert_eq!(coats(&mesh, [5.1, 4.7]), [color], "island");
     assert_eq!(coats(&mesh, [3.1, 2.7]).len(), 0, "cut-out");
 }
+
+/// DR7, CONTRACT D6: a negative plane is the zone area minus the layer's items and the
+/// antipads of vias on another net; no via land is drawn.
+#[test]
+fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
+    use ecad_model::board::Via;
+    let mut board = Board {
+        copper_layer_count: 4,
+        ..Board::default()
+    };
+    board.outlines.push(Contour::rect(
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(20.0, 20.0),
+    ));
+    let gnd = board.intern_net("GND");
+    let sig = board.intern_net("SIG");
+    let plane = Layer::Copper(1);
+    board.negative_planes.push(plane);
+    board.zones.push(Zone {
+        layer: plane,
+        net: Some(gnd),
+        outline: Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(19.0, 19.0)),
+        fill: Vec::new(),
+        priority: 0,
+        keepout: false,
+        component: None,
+        name: None,
+    });
+    for (x, net) in [(5.0, Some(sig)), (15.0, Some(gnd))] {
+        board.vias.push(Via {
+            position: Point::from_mm(x, 10.0),
+            diameter: mm(0.6),
+            drill: mm(0.3),
+            span: LayerSpan::THROUGH,
+            net,
+            tented: [true, true],
+        });
+    }
+    // A split line drawn on the plane removes copper.
+    board.tracks.push(Track {
+        layer: plane,
+        width: mm(0.5),
+        net: None,
+        component: None,
+        shape: Shape::Line {
+            start: Point::from_mm(10.0, 1.0),
+            end: Point::from_mm(10.0, 19.0),
+        },
+    });
+    let d = board_drawing(&board, &BoardOptions::default());
+    let l = d.layer(&plane.key()).unwrap();
+    let mesh = Mesh2::board_layer(l);
+    let ink = l.color;
+    assert_eq!(coats(&mesh, [3.1, 3.3]), [ink], "plane copper");
+    assert_eq!(
+        coats(&mesh, [5.02, 10.03]).len(),
+        0,
+        "via on another net: antipad"
+    );
+    assert_eq!(
+        coats(&mesh, [5.5, 10.03]).len(),
+        0,
+        "antipad reaches past the land"
+    );
+    assert_eq!(
+        coats(&mesh, [15.02, 10.03]),
+        [ink],
+        "via on the plane's net: solid"
+    );
+    assert_eq!(coats(&mesh, [10.02, 7.03]).len(), 0, "split line");
+    assert_eq!(coats(&mesh, [0.5, 0.5]).len(), 0, "outside the zone");
+    assert!(
+        !l.items
+            .iter()
+            .any(|i| i.owner == Some(Owner::Via(0)) && !i.clear)
+    );
+
+    // Without a zone the plane is the board area.
+    board.zones.clear();
+    let d = board_drawing(&board, &BoardOptions::default());
+    let mesh = Mesh2::board_layer(d.layer(&plane.key()).unwrap());
+    assert_eq!(coats(&mesh, [0.5, 0.7]).len(), 1);
+    assert_eq!(
+        coats(&mesh, [15.02, 10.03]).len(),
+        0,
+        "no zone net: every via clears"
+    );
+}

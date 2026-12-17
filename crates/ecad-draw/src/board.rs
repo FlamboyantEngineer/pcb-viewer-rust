@@ -335,7 +335,144 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
     result
 }
 
+/// Radial clearance of an antipad on a negative plane beyond the hole's edge: Altium's
+/// default power-plane clearance (20 mil). The model carries no per-design value.
+pub const PLANE_CLEARANCE: i64 = 508_000;
+
+/// A negative plane layer (CONTRACT D6): the plane area first (the zone outlines on the
+/// layer, or the board area when there are none), then everything stored on the layer and
+/// the antipads of through pads and vias on another net as clear items. No positive lands.
+fn negative_plane(dl: &mut DrawLayer, board: &Board, layer: Layer) {
+    let zones: Vec<(usize, &ecad_model::board::Zone)> = board
+        .zones
+        .iter()
+        .enumerate()
+        .filter(|(_, z)| z.layer == layer && !z.keepout)
+        .collect();
+    let plane_net = |p: ecad_model::geometry::Point| -> Option<Option<usize>> {
+        if zones.is_empty() {
+            return Some(None);
+        }
+        zones
+            .iter()
+            .find(|(_, z)| {
+                ecad_model::outline::point_in_polygon(p, &z.outline.flatten(crate::TOLERANCE))
+            })
+            .map(|(_, z)| z.net)
+    };
+    if zones.is_empty() {
+        let mut area = board_area(board);
+        if area.is_empty() {
+            let b = board.bbox();
+            if !b.is_empty() {
+                let [x0, y0] = pt(b.min);
+                let [x1, y1] = pt(b.max);
+                area.push(vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]]);
+            }
+        }
+        for rings in area {
+            dl.items.push(Item::new(Prim::Fill { rings }));
+        }
+    }
+    for (i, z) in &zones {
+        dl.items.push(
+            Item::new(Prim::Fill {
+                rings: vec![contour_pts(&z.outline)],
+            })
+            .owner(Some(Owner::Zone(*i)))
+            .net(z.net),
+        );
+    }
+    let clear = |dl: &mut DrawLayer, item: Item| {
+        let mut item = item;
+        item.clear = true;
+        dl.items.push(item);
+    };
+    for (i, t) in board
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.layer == layer)
+    {
+        for prim in shape_prims(&t.shape, len(t.width), false) {
+            clear(dl, Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
+        }
+    }
+    for g in board.graphics.iter().filter(|g| g.layer == layer) {
+        let width = if g.stroke.width > 0 {
+            len(g.stroke.width)
+        } else {
+            0.0
+        };
+        for prim in shape_prims(&g.shape, width, g.filled) {
+            clear(dl, Item::new(prim).owner(g.component.map(Owner::Component)));
+        }
+    }
+    for t in board
+        .texts
+        .iter()
+        .filter(|t| t.layer == layer && t.text.visible)
+    {
+        clear(
+            dl,
+            Item::new(board_text_prim(t)).owner(t.component.map(Owner::Component)),
+        );
+    }
+    let grown = |d: ecad_model::board::Drill| ecad_model::board::Drill {
+        diameter: d.diameter.saturating_add(2 * PLANE_CLEARANCE),
+        slot_length: d.slot_length.map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
+        ..d
+    };
+    for p in &board.pads {
+        let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
+            continue;
+        };
+        if !p.copper.contains(layer) {
+            continue;
+        }
+        let at = p.position;
+        if plane_net(at).is_some_and(|net| net == p.net) {
+            continue;
+        }
+        clear(
+            dl,
+            Item::new(Prim::Fill {
+                rings: vec![contour_pts(&grown(d).contour(at, p.rotation))],
+            }),
+        );
+    }
+    for h in board
+        .holes
+        .iter()
+        .filter(|h| h.drill.diameter > 0 && h.span.is_none_or(|s| s.contains(layer)))
+    {
+        clear(
+            dl,
+            Item::new(Prim::Fill {
+                rings: vec![contour_pts(&grown(h.drill).contour(h.position, h.rotation))],
+            }),
+        );
+    }
+    for v in board.vias.iter().filter(|v| v.span.contains(layer)) {
+        if plane_net(v.position).is_some_and(|net| net == v.net) {
+            continue;
+        }
+        clear(
+            dl,
+            Item::new(Prim::Circle {
+                center: pt(v.position),
+                radius: len(v.drill) / 2.0 + len(PLANE_CLEARANCE),
+                width: 0.0,
+            }),
+        );
+    }
+}
+
 fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
+    if layer.is_copper() && board.negative_planes.contains(&layer) {
+        negative_plane(dl, board, layer);
+        return;
+    }
     for (i, z) in board
         .zones
         .iter()
