@@ -189,35 +189,49 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
         })));
     }
     let h = std::f64::consts::FRAC_1_SQRT_2;
-    let root = g.node(json!({
+    let mut root = json!({
         "name": "pcb",
         "rotation": [-h, 0.0, 0.0, h],
-        "children": children,
         "extras": {
             "units": "mm",
             "origin_nm": [scene.origin.x, scene.origin.y],
             "thickness_mm": scene.thickness,
         }
-    }));
+    });
+    // glTF requires every array it carries to be non-empty: leave out what an empty scene
+    // does not have.
+    if !children.is_empty() {
+        root["children"] = json!(children);
+    }
+    let root = g.node(root);
     while !g.bin.len().is_multiple_of(4) {
         g.bin.push(0);
     }
-    let doc = json!({
+    let mut doc = json!({
         "asset": { "version": "2.0", "generator": "pcb-scene3d" },
         "scene": 0,
         "scenes": [{ "nodes": [root] }],
         "nodes": g.nodes,
-        "meshes": g.meshes,
-        "materials": g.materials,
-        "accessors": g.accessors,
-        "bufferViews": g.views,
-        "buffers": [{ "byteLength": g.bin.len() }],
     });
+    for (key, items) in [
+        ("meshes", g.meshes),
+        ("materials", g.materials),
+        ("accessors", g.accessors),
+        ("bufferViews", g.views),
+    ] {
+        if !items.is_empty() {
+            doc[key] = Value::Array(items);
+        }
+    }
+    if !g.bin.is_empty() {
+        doc["buffers"] = json!([{ "byteLength": g.bin.len() }]);
+    }
     let mut text = serde_json::to_vec(&doc).unwrap_or_default();
     while !text.len().is_multiple_of(4) {
         text.push(b' ');
     }
-    let total = 12 + 8 + text.len() + 8 + g.bin.len();
+    let bin_chunk = if g.bin.is_empty() { 0 } else { 8 + g.bin.len() };
+    let total = 12 + 8 + text.len() + bin_chunk;
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(b"glTF");
     out.extend_from_slice(&2u32.to_le_bytes());
@@ -225,8 +239,10 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
     out.extend_from_slice(&(text.len() as u32).to_le_bytes());
     out.extend_from_slice(b"JSON");
     out.extend_from_slice(&text);
-    out.extend_from_slice(&(g.bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(b"BIN\0");
-    out.extend_from_slice(&g.bin);
+    if !g.bin.is_empty() {
+        out.extend_from_slice(&(g.bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&g.bin);
+    }
     out
 }

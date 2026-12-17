@@ -426,3 +426,45 @@ fn a_board_inside_a_panel_frame_cut_out_stays_solid() {
     assert!(covers_up(faces, -45.0, 0.0, 0.8), "frame");
     assert!(!covers_up(faces, -35.0, 0.0, 0.8), "slot");
 }
+
+#[test]
+fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
+    // S3-10, CX12: no geometry at all; a part on such a board stays near the origin.
+    let scene = build_scene(&Board::default(), &SceneOptions::default());
+    assert!(scene.meshes.is_empty() && scene.components.is_empty());
+    assert_eq!(scene.origin, Point::ZERO);
+    let lone = Board {
+        components: vec![Component {
+            position: Point::from_mm(3.0, 4.0),
+            ..Component::default()
+        }],
+        ..Board::default()
+    };
+    let scene = build_scene(&lone, &SceneOptions::default());
+    let at = math::apply(&scene.components[0].transform, [0.0; 3]);
+    assert!(at.iter().all(|v| v.abs() < 10.0), "{at:?}");
+
+    let glb = write_glb(
+        &pcb_scene3d::Scene::default(),
+        &Board::default(),
+        &mut NoModels,
+    );
+    let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
+    assert_eq!(total, glb.len());
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    assert_eq!(glb.len(), 20 + json_len, "no BIN chunk without data");
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    fn no_empty_arrays(v: &serde_json::Value) {
+        match v {
+            serde_json::Value::Array(a) => {
+                assert!(!a.is_empty());
+                a.iter().for_each(no_empty_arrays);
+            }
+            serde_json::Value::Object(o) => o.values().for_each(no_empty_arrays),
+            _ => {}
+        }
+    }
+    no_empty_arrays(&doc);
+    assert!(doc.get("buffers").is_none() && doc.get("meshes").is_none());
+    assert_eq!(doc["nodes"].as_array().unwrap().len(), 1);
+}
