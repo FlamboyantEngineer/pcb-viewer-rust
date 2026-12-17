@@ -394,10 +394,12 @@ fn group_buses_and_aliases_cross_sheet_pins() {
         let a = net_of(&project, "R1", "1");
         assert!(a.is_some(), "{pin_name}");
         assert_eq!(a, net_of(&project, "R2", "1"), "{pin_name}");
-        // CX10: a bus member that reaches the parent through a sheet pin is named there.
+        // The bus chain is named by its strong driver, the child's hierarchical label (a
+        // sheet pin is weak), and the root's member net, a neighbour of the sheet pin's bus,
+        // takes that bus's member name, as KiCad names it.
         assert_eq!(
             a.as_deref(),
-            Some(format!("/{member}").as_str()),
+            Some(format!("/sub/{member}").as_str()),
             "{pin_name}"
         );
     }
@@ -575,9 +577,10 @@ fn label_kinds_keep_their_scope() {
 }
 
 #[test]
-fn a_wired_hidden_power_pin_does_not_join_the_global_net() {
-    // KiCad joins a hidden power-input pin of an ordinary symbol to the net named after the
-    // pin only while nothing is wired to it.
+fn a_wired_hidden_power_pin_still_joins_the_global_net() {
+    // A hidden power-input pin of an ordinary symbol is a global power driver in KiCad, wired
+    // or not (ERC only warns about the wired one): pic_programmer's legacy `VPP` symbols are
+    // wired to C3, R7, Q2 and the board names that net `VPP`.
     use ecad_model::schematic::PinElectrical;
     let hidden = |at: Point| Pin {
         name: "VDD".into(),
@@ -607,8 +610,8 @@ fn a_wired_hidden_power_pin_does_not_join_the_global_net() {
     let project = Project::analyze(&flat(vec![s], None), None);
     assert_eq!(net_of(&project, "U1", "8").as_deref(), Some("VDD"));
     assert_eq!(net_of(&project, "U2", "8").as_deref(), Some("VDD"));
-    assert_ne!(net_of(&project, "U3", "8").as_deref(), Some("VDD"));
-    assert_eq!(net_of(&project, "U3", "8"), net_of(&project, "R1", "1"));
+    assert_eq!(net_of(&project, "U3", "8").as_deref(), Some("VDD"));
+    assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("VDD"));
 }
 
 #[test]
@@ -637,4 +640,172 @@ fn a_large_flat_sheet_is_analysed_in_near_linear_time() {
     assert_eq!(project.components.len(), 4000);
     let _ = project.net_rows();
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+fn sheet_pin(name: &str, at: Point) -> NetLabel {
+    label(LabelKind::SheetPin, name, at)
+}
+
+fn sheet_symbol(name: &str, pins: Vec<NetLabel>) -> SheetSymbol {
+    SheetSymbol {
+        name: name.into(),
+        file_name: format!("{name}.sch"),
+        uid: Some(name.into()),
+        pins,
+        ..SheetSymbol::default()
+    }
+}
+
+/// A child sheet named `name` with a hierarchical label `bus` and R`n` on a local label
+/// `member` (pin 1).
+fn bus_child(name: &str, bus: &str, member: &str, designator: &str) -> Sheet {
+    let mut child = sheet(name);
+    child
+        .symbols
+        .push(resistor(designator, "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    child
+        .labels
+        .push(label(LabelKind::Local, member, p(0.0, 0.0)));
+    child
+        .labels
+        .push(label(LabelKind::Hierarchical, bus, p(50.0, 50.0)));
+    child
+}
+
+#[test]
+fn text_markup_braces_are_not_bus_groups() {
+    // jetson-agx-thor: `I2C_{CAM}{I2C}` is the group `I2C_{CAM}` of alias `I2C`, its members
+    // `I2C_{CAM}.SCL`; the subscript braces are text markup.
+    let mut root = sheet("root");
+    root.bus_aliases
+        .insert("I2C".into(), vec!["SCL".into(), "SDA".into()]);
+    root.sheet_symbols.push(sheet_symbol(
+        "csi",
+        vec![sheet_pin("I2C_{CAM}{I2C}", p(0.0, 50.0))],
+    ));
+    root.sheet_symbols.push(sheet_symbol(
+        "som",
+        vec![sheet_pin("I2C_{CAM}{I2C}", p(100.0, 50.0))],
+    ));
+    root.buses.push(wire(p(0.0, 50.0), p(100.0, 50.0)));
+    let a = bus_child("csi", "I2C_{CAM}{I2C}", "I2C_{CAM}.SCL", "R1");
+    let b = bus_child("som", "I2C_{CAM}{I2C}", "I2C_{CAM}.SCL", "R2");
+    let project = Project::analyze(&flat(vec![root, a, b], None), None);
+    assert_eq!(
+        net_of(&project, "R1", "1").as_deref(),
+        Some("/csi/I2C_{CAM}.SCL")
+    );
+    assert_eq!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
+}
+
+#[test]
+fn group_buses_of_different_names_meet_member_by_member() {
+    // cm5_minima: the root joins `DPHY0_P{DPHY}` (into sheet `cm5`) and `DPHY0_C{DPHY}`
+    // (into `dsi`) with one bus wire. KiCad matches group members by member name and names
+    // the chain after the alphabetically first hierarchical label of equal depth.
+    let mut root = sheet("root");
+    root.sheet_symbols.push(sheet_symbol(
+        "cm5",
+        vec![sheet_pin("DPHY0_P{DPHY}", p(0.0, 50.0))],
+    ));
+    root.sheet_symbols.push(sheet_symbol(
+        "dsi",
+        vec![sheet_pin("DPHY0_C{DPHY}", p(100.0, 50.0))],
+    ));
+    root.buses.push(wire(p(0.0, 50.0), p(100.0, 50.0)));
+    let mut cm5 = bus_child("cm5", "DPHY0_P{DPHY}", "DPHY0_P.C_N", "R1");
+    cm5.bus_aliases
+        .insert("DPHY".into(), vec!["C_P".into(), "C_N".into()]);
+    let dsi = bus_child("dsi", "DPHY0_C{DPHY}", "DPHY0_C.C_N", "R2");
+    let board = board_of(&[
+        ("R1", "1", "/cm5/DPHY0_P.C_N"),
+        ("R2", "1", "/cm5/DPHY0_P.C_N"),
+    ]);
+    let project = Project::analyze(&flat(vec![root, cm5, dsi], Some(board)), None);
+    assert_eq!(
+        net_of(&project, "R2", "1").as_deref(),
+        Some("/cm5/DPHY0_P.C_N")
+    );
+    assert_eq!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
+    assert!(codes(&project, "NET_MISMATCH").is_empty());
+}
+
+#[test]
+fn vector_buses_meet_by_position_and_take_the_strongest_name() {
+    // video: the root bus carries the local label `DQ[0..7]` and the sheet pin `DPC[0..7]`;
+    // the local label is the strongest driver, so the child's `DPC1` net is `/DQ1`.
+    // vme-wren: `F[8..15]` meets a child's `F[0..7]` by position (`F8` ↔ child `F0`), and a
+    // second child on its own bus labelled `F[0..7]` stays apart.
+    let mut root = sheet("root");
+    root.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    root.labels
+        .push(label(LabelKind::Local, "DQ1", p(0.0, 0.0)));
+    root.labels
+        .push(label(LabelKind::Local, "DQ[0..7]", p(0.0, 50.0)));
+    root.buses.push(wire(p(0.0, 50.0), p(100.0, 50.0)));
+    root.sheet_symbols.push(sheet_symbol(
+        "mux",
+        vec![sheet_pin("DPC[0..7]", p(100.0, 50.0))],
+    ));
+    root.labels
+        .push(label(LabelKind::Local, "F[8..15]", p(0.0, 80.0)));
+    root.buses.push(wire(p(0.0, 80.0), p(100.0, 80.0)));
+    root.labels
+        .push(label(LabelKind::Local, "F[0..7]", p(0.0, 90.0)));
+    root.buses.push(wire(p(0.0, 90.0), p(100.0, 90.0)));
+    root.sheet_symbols.push(sheet_symbol(
+        "drv1",
+        vec![sheet_pin("F[0..7]", p(100.0, 80.0))],
+    ));
+    root.sheet_symbols.push(sheet_symbol(
+        "drv0",
+        vec![sheet_pin("F[0..7]", p(100.0, 90.0))],
+    ));
+    let mux = bus_child("mux", "DPC[0..7]", "DPC1", "R2");
+    let drv1 = bus_child("drv1", "F[0..7]", "F0", "R3");
+    let drv0 = bus_child("drv0", "F[0..7]", "F0", "R4");
+    let project = Project::analyze(&flat(vec![root, mux, drv1, drv0], None), None);
+    assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("/DQ1"));
+    assert_eq!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
+    assert_eq!(net_of(&project, "R3", "1").as_deref(), Some("/F8"));
+    assert_eq!(net_of(&project, "R4", "1").as_deref(), Some("/F0"));
+}
+
+#[test]
+fn a_local_label_meets_a_power_net_of_its_name_on_the_same_sheet() {
+    // openair-max: on the battery sheet a local label `BAT-` and `BAT-` power symbols name
+    // one net, which KiCad calls `BAT-`; a `BAT-` label on another sheet stays local there.
+    let mut root = sheet("root");
+    root.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    root.labels
+        .push(label(LabelKind::Power, "BAT-", p(10.0, 0.0)));
+    root.symbols
+        .push(resistor("R3", "1k", p(0.0, 20.0), p(10.0, 20.0)));
+    root.labels
+        .push(label(LabelKind::Local, "BAT-", p(10.0, 20.0)));
+    root.sheet_symbols.push(sheet_symbol("bat", Vec::new()));
+    let mut bat = sheet("bat");
+    bat.symbols
+        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    bat.labels
+        .push(label(LabelKind::Local, "BAT-", p(10.0, 0.0)));
+    bat.symbols
+        .push(resistor("R4", "1k", p(0.0, 20.0), p(10.0, 20.0)));
+    bat.labels
+        .push(label(LabelKind::Power, "BAT-", p(10.0, 20.0)));
+    let mut other = sheet("other");
+    other
+        .symbols
+        .push(resistor("R5", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    other
+        .labels
+        .push(label(LabelKind::Local, "BAT-", p(10.0, 0.0)));
+    root.sheet_symbols.push(sheet_symbol("other", Vec::new()));
+    let project = Project::analyze(&flat(vec![root, bat, other], None), None);
+    for r in ["R1", "R2", "R3", "R4"] {
+        assert_eq!(net_of(&project, r, "2").as_deref(), Some("BAT-"), "{r}");
+    }
+    assert_eq!(net_of(&project, "R5", "2").as_deref(), Some("/other/BAT-"));
 }

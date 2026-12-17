@@ -105,7 +105,11 @@ impl<'a> Aliases<'a> {
 /// the instance. A net takes the name of its strongest driver (global label, power, hidden
 /// power pin, local label, hierarchical label), then the one on the shallowest sheet, then
 /// the alphabetically first; unnamed nets get a generated `Net-(R1-Pad2)` name, prefixed by
-/// the instance path when that name would repeat.
+/// the instance path when that name would repeat. On one sheet a local or hierarchical label
+/// also meets a global or power name written the same. Buses join their members as KiCad
+/// matches them (vectors by position, groups by member name), across bus wires and sheet
+/// pins, and a net carrying a bus member is named after the matching member of the bus
+/// chain's strongest driver.
 #[allow(clippy::too_many_lines)]
 pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     let built;
@@ -136,6 +140,8 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     let mut uf = UnionFind::default();
     // Named anchors: global names join across the whole design, local ones within an instance.
     let mut global_names: HashMap<String, usize> = HashMap::new();
+    // Global names used on each instance (global labels, power symbols, hidden power pins).
+    let mut globals_on: HashSet<(usize, String)> = HashSet::new();
     let mut local_names: HashMap<(usize, String), usize> = HashMap::new();
     // Hierarchical labels by (instance, name), and sheet pins by (child instance, name).
     let mut hier_labels: HashMap<(usize, String), usize> = HashMap::new();
@@ -145,6 +151,11 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     let mut label_nodes: Vec<((usize, usize), usize)> = Vec::new();
     // Names attached to nodes, with a priority (lower wins) and the instance depth.
     let mut names: Vec<(usize, u8, usize, String)> = Vec::new();
+    // Local and hierarchical label names, as (index into `names`, instance, name as written):
+    // a bus member among them takes the name of the bus that carries it.
+    let mut label_names: Vec<(usize, usize, String)> = Vec::new();
+    let mut bus_list: Vec<BusItem> = Vec::new();
+    let mut bus_subs = 0usize;
 
     for (ii, inst) in instances.iter().enumerate() {
         let sheet = &schematic.sheets[inst.sheet];
@@ -196,12 +207,6 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             )
             .collect();
         let no_connects: HashSet<Point> = sheet.no_connects.iter().copied().collect();
-        let mut pins_at: HashMap<Point, usize> = HashMap::new();
-        for sym in &sheet.symbols {
-            for pin in &sym.pins {
-                *pins_at.entry(pin.position).or_default() += 1;
-            }
-        }
         for (si, sym) in sheet.symbols.iter().enumerate() {
             for (pi, pin) in sym.pins.iter().enumerate() {
                 let at = pin.position;
@@ -221,19 +226,18 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                     },
                     n,
                 ));
-                // A hidden power-input pin of an ordinary symbol joins the global net named
-                // after the pin, unless something is wired to it (KiCad then leaves it to
-                // that wiring). Power symbols name their net by a label instead.
+                // A hidden power-input pin of an ordinary symbol is a global power driver: it
+                // joins the global net named after the pin, wired or not (KiCad only warns
+                // in ERC about a wired one). Power symbols name their net by a label instead.
                 if !sym.power
                     && pin.hidden
                     && pin.electrical == PinElectrical::PowerIn
                     && !pin.name.is_empty()
-                    && alone
-                    && pins_at.get(&at).copied().unwrap_or(0) <= 1
                 {
                     let g = *global_names
                         .entry(pin.name.clone())
                         .or_insert_with(|| uf.add());
+                    globals_on.insert((ii, pin.name.clone()));
                     uf.join(n, g);
                     names.push((n, 1, 0, pin.name.clone()));
                 }
@@ -249,6 +253,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             match l.kind {
                 LabelKind::Global | LabelKind::Power => {
                     let g = *global_names.entry(name.clone()).or_insert_with(|| uf.add());
+                    globals_on.insert((ii, name.clone()));
                     uf.join(n, g);
                     // A global label outranks a power name.
                     let prio = u8::from(l.kind != LabelKind::Global);
@@ -264,6 +269,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                         .entry((ii, name.clone()))
                         .or_insert_with(|| uf.add());
                     uf.join(n, l);
+                    label_names.push((names.len(), ii, name.clone()));
                     names.push((n, 3, depth[ii], format!("{}{name}", display[ii])));
                 }
                 LabelKind::Local => {
@@ -271,16 +277,21 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                         .entry((ii, name.clone()))
                         .or_insert_with(|| uf.add());
                     uf.join(n, h);
+                    label_names.push((names.len(), ii, name.clone()));
                     names.push((n, 2, depth[ii], format!("{}{name}", display[ii])));
                 }
                 LabelKind::SheetPin | LabelKind::Directive => {}
             }
         }
         // Sheet pins: connect to the child instance placed by that sheet symbol.
-        for (si, s) in sheet.sheet_symbols.iter().enumerate() {
-            let child = instances
-                .iter()
-                .position(|c| c.parent == Some(ii) && c.symbol == Some(si));
+        let children: Vec<Option<usize>> = (0..sheet.sheet_symbols.len())
+            .map(|si| {
+                instances
+                    .iter()
+                    .position(|c| c.parent == Some(ii) && c.symbol == Some(si))
+            })
+            .collect();
+        for (s, &child) in sheet.sheet_symbols.iter().zip(&children) {
             for p in &s.pins {
                 let n = anchor(&mut uf, p.text.position);
                 if let Some(child) = child {
@@ -288,40 +299,42 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                 }
             }
         }
-        // Buses: vector names joined by one bus wire alias each other member by member.
-        bus_aliases(sheet, ii, &mut uf, &mut local_names);
-        // A label naming one member of a group bus (`USB.D_P`) joins by name like any local
-        // label; the group itself matters across sheet pins, below.
+        // Buses: names on one bus alias each other member by member.
+        let aliases = Aliases {
+            sheets: &schematic.sheets,
+            own: inst.sheet,
+        };
+        bus_items(
+            sheet,
+            &aliases,
+            ii,
+            &children,
+            &mut uf,
+            &mut local_names,
+            &mut bus_subs,
+            &mut bus_list,
+        );
+        // A label naming one member of a bus (`USB.D_P`) joins by name like any local label.
     }
     for (key, n) in sheet_pins {
         if let Some(&h) = hier_labels.get(&key) {
             uf.join(n, h);
         }
-        // A bus pin carries members (`D[0..7]` → `D0`…`D7`, `USB{D_P D_N}` → `USB.D_P`,
-        // `USB.D_N`, an alias → its members): join the members' labels on both sides and
-        // offer the parent's name for each member, as KiCad names it on the upper sheet.
-        let (child, name) = key;
-        let Some(parent) = instances[child].parent else {
-            continue;
-        };
-        let aliases = Aliases {
-            sheets: &schematic.sheets,
-            own: instances[parent].sheet,
-        };
-        if let Some(members) = bus_members(&name, &|a| aliases.get(a)) {
-            for m in members {
-                let a = *local_names
-                    .entry((child, m.clone()))
-                    .or_insert_with(|| uf.add());
-                let b = *local_names
-                    .entry((parent, m.clone()))
-                    .or_insert_with(|| uf.add());
-                uf.join(a, b);
-                names.push((b, 2, depth[parent], format!("{}{m}", display[parent])));
-            }
+    }
+    // On one sheet, a local or hierarchical label meets a global label or power net of the
+    // same name (KiCad merges same-sheet drivers by name without the sheet path).
+    for key in &globals_on {
+        if let (Some(&l), Some(&g)) = (local_names.get(key), global_names.get(&key.1)) {
+            uf.join(l, g);
         }
     }
-
+    // Bus members are named after the bus chain's chosen driver.
+    let renamed = bus_member_names(&bus_list, bus_subs, &display, &depth);
+    for (i, ii, raw) in label_names {
+        if let Some(n) = renamed.get(&(ii, raw)) {
+            names[i].3.clone_from(n);
+        }
+    }
     // Group pins by root node.
     let mut groups: BTreeMap<usize, Vec<PinRef>> = BTreeMap::new();
     for (pin, n) in &pin_nodes {
@@ -488,17 +501,89 @@ pub fn child_instance(schematic: &Schematic, instance: usize, sheet: usize) -> O
         .position(|c| c.parent == Some(instance) && c.symbol == Some(sheet))
 }
 
-/// Joins the members of vector names that share one connected bus in `sheet`, by position:
-/// `DQ[0..31]` and `DPC[0..31]` on one bus make `DQ0` and `DPC0` the same net.
-fn bus_aliases(
+/// Driver strength of a bus item, in KiCad's order (higher wins); hierarchical labels and
+/// above are strong drivers.
+const BUS_SHEET_PIN: u8 = 2;
+const BUS_HIER: u8 = 3;
+const BUS_LOCAL: u8 = 4;
+const BUS_GLOBAL: u8 = 7;
+
+/// One member net of a bus name.
+#[derive(Debug, Clone)]
+struct Member {
+    /// The position in a vector bus (KiCad's vector index counts from 0 whatever the range).
+    index: Option<u64>,
+    /// The member name without the group's prefix (`DP` in `USB{DP DN}`).
+    local: String,
+    /// The member's net name without the sheet path (`USB.DP`).
+    name: String,
+}
+
+/// The members of a bus name, and whether the name is a vector (members matched by index)
+/// rather than a group or alias (matched by member name). `None` for a plain net name.
+fn bus_member_list<'a>(
+    name: &str,
+    alias: &dyn Fn(&str) -> Option<&'a [String]>,
+) -> Option<(bool, Vec<Member>)> {
+    if let Some(v) = bus_vector(name) {
+        // KiCad matches vector members by position, not by the number in the name:
+        // `F_IO[8..15]` meets `F_IO[0..7]` as `F_IO8` ↔ `F_IO0`.
+        let members = v
+            .into_iter()
+            .zip(0u64..)
+            .map(|(n, i)| Member {
+                index: Some(i),
+                local: n.clone(),
+                name: n,
+            })
+            .collect();
+        return Some((true, members));
+    }
+    let members = group_members(name, alias)?
+        .into_iter()
+        .map(|(local, name)| Member {
+            index: None,
+            local,
+            name,
+        })
+        .collect();
+    Some((false, members))
+}
+
+/// A bus label or bus sheet pin in one sheet instance.
+#[derive(Debug)]
+struct BusItem {
+    instance: usize,
+    /// `BUS_SHEET_PIN` … `BUS_GLOBAL`.
+    kind: u8,
+    name: String,
+    /// The bus subgraph it sits on (unique across instances).
+    sub: usize,
+    /// For a sheet pin, the child instance it leads into.
+    child: Option<usize>,
+    vector: bool,
+    members: Vec<Member>,
+    /// Whether it drives its subgraph (names the bus there).
+    driver: bool,
+}
+
+/// Finds the bus labels and bus sheet pins of one sheet instance and the bus subgraphs they
+/// sit on (connected bus wires; labels of one name on a sheet meet as KiCad merges them by
+/// name), and joins the members of the bus names that share a subgraph as KiCad matches bus
+/// members: vectors by index (`DQ[0..31]` and `DPC[0..31]` on one bus make `DQ0` and `DPC0`
+/// the same net), groups by member name (`DPHY0_P{DPHY}` and `DPHY0_C{DPHY}` make
+/// `DPHY0_P.C_N` and `DPHY0_C.C_N` the same net).
+#[allow(clippy::too_many_arguments)]
+fn bus_items(
     sheet: &ecad_model::schematic::Sheet,
+    aliases: &Aliases<'_>,
     ii: usize,
+    children: &[Option<usize>],
     uf: &mut UnionFind,
     local_names: &mut HashMap<(usize, String), usize>,
+    next_sub: &mut usize,
+    out: &mut Vec<BusItem>,
 ) {
-    if sheet.buses.is_empty() {
-        return;
-    }
     let mut bus = UnionFind::default();
     let mut points: HashMap<Point, usize> = HashMap::new();
     let mut node = |bus: &mut UnionFind, p: Point| *points.entry(p).or_insert_with(|| bus.add());
@@ -528,20 +613,27 @@ fn bus_aliases(
             }
         }
     }
-    // Vector names touching the bus.
-    let mut named: Vec<(Point, &str)> = sheet
-        .labels
-        .iter()
-        .map(|l| (l.text.position, l.text.text.as_str()))
-        .collect();
-    named.extend(sheet.sheet_symbols.iter().flat_map(|s| {
-        s.pins
-            .iter()
-            .map(|p| (p.text.position, p.text.text.as_str()))
-    }));
-    let mut groups: BTreeMap<usize, Vec<Vec<String>>> = BTreeMap::new();
-    for (p, name) in named {
-        let Some(members) = bus_vector(name) else {
+    // Bus names on the sheet: labels and sheet pins.
+    let mut named: Vec<(Point, &str, u8, Option<usize>)> = Vec::new();
+    for l in &sheet.labels {
+        let kind = match l.kind {
+            LabelKind::Global | LabelKind::Power => BUS_GLOBAL,
+            LabelKind::Local => BUS_LOCAL,
+            LabelKind::Hierarchical => BUS_HIER,
+            LabelKind::SheetPin | LabelKind::Directive => continue,
+        };
+        named.push((l.text.position, l.text.text.as_str(), kind, None));
+    }
+    for (si, s) in sheet.sheet_symbols.iter().enumerate() {
+        for p in &s.pins {
+            let child = children.get(si).copied().flatten();
+            named.push((p.text.position, p.text.text.as_str(), BUS_SHEET_PIN, child));
+        }
+    }
+    let first = out.len();
+    let mut on_bus: Vec<Option<usize>> = Vec::new();
+    for (p, name, kind, child) in named {
+        let Some((vector, members)) = bus_member_list(name, &|a| aliases.get(a)) else {
             continue;
         };
         let hit = points.get(&p).copied().or_else(|| {
@@ -550,99 +642,421 @@ fn bus_aliases(
                 .find(|&&(a, b)| on_segment(p, a, b))
                 .and_then(|(a, _)| points.get(a).copied())
         });
-        if let Some(n) = hit {
-            groups.entry(bus.find(n)).or_default().push(members);
+        on_bus.push(hit.map(|n| bus.find(n)));
+        out.push(BusItem {
+            instance: ii,
+            kind,
+            name: name.to_owned(),
+            sub: 0,
+            child,
+            vector,
+            members,
+            driver: false,
+        });
+    }
+    let items = &mut out[first..];
+    // Subgraphs: items on one connected bus, and labels of one name.
+    let mut subs = UnionFind::default();
+    let mut by_root: HashMap<usize, usize> = HashMap::new();
+    let mut by_name: HashMap<&str, usize> = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        subs.add();
+        if let Some(root) = on_bus[i] {
+            let j = *by_root.entry(root).or_insert(i);
+            subs.join(i, j);
+        }
+        if item.kind != BUS_SHEET_PIN {
+            let j = *by_name.entry(item.name.as_str()).or_insert(i);
+            subs.join(i, j);
         }
     }
-    for vectors in groups.values() {
-        let Some(first) = vectors.first() else {
+    for (i, item) in items.iter_mut().enumerate() {
+        item.sub = *next_sub + subs.find(i);
+    }
+    *next_sub += items.len();
+    // The driver of each subgraph: the highest priority, then a bus that holds the other's
+    // members, then the alphabetically first name.
+    let mut driver: HashMap<usize, usize> = HashMap::new();
+    for i in 0..items.len() {
+        let better = match driver.get(&items[i].sub) {
+            None => true,
+            Some(&d) => {
+                let (item, d) = (&items[i], &items[d]);
+                if item.kind == d.kind {
+                    let holds = |a: &BusItem, b: &BusItem| {
+                        b.members
+                            .iter()
+                            .all(|m| a.members.iter().any(|n| n.name == m.name))
+                    };
+                    match (holds(item, d), holds(d, item)) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        _ => item.name < d.name,
+                    }
+                } else {
+                    item.kind > d.kind
+                }
+            }
+        };
+        if better {
+            driver.insert(items[i].sub, i);
+        }
+    }
+    for (i, item) in items.iter_mut().enumerate() {
+        item.driver = driver.get(&item.sub) == Some(&i);
+    }
+    // Each member meets the matching member of its subgraph's driver: a label's member in this
+    // sheet, a sheet pin's member in the child it leads into.
+    let mut node = |uf: &mut UnionFind, key: (usize, &String)| {
+        *local_names
+            .entry((key.0, key.1.clone()))
+            .or_insert_with(|| uf.add())
+    };
+    for item in items.iter() {
+        let d = &items[driver[&item.sub]];
+        let side = if item.kind == BUS_SHEET_PIN {
+            item.child
+        } else {
+            Some(ii)
+        };
+        let Some(side) = side else {
             continue;
         };
-        for other in &vectors[1..] {
-            for (m1, m2) in first.iter().zip(other) {
-                if m1 == m2 {
-                    continue;
-                }
-                let a = *local_names
-                    .entry((ii, m1.clone()))
-                    .or_insert_with(|| uf.add());
-                let b = *local_names
-                    .entry((ii, m2.clone()))
-                    .or_insert_with(|| uf.add());
+        for m in &item.members {
+            if let Some(t) = match_member(d, m)
+                && (side, &m.name) != (ii, &t.name)
+            {
+                let a = node(uf, (side, &m.name));
+                let b = node(uf, (ii, &t.name));
                 uf.join(a, b);
             }
         }
     }
 }
 
-/// Expands a vector bus name such as `ADR[0..15]` into its members.
-fn bus_vector(name: &str) -> Option<Vec<String>> {
-    let (prefix, rest) = name.split_once('[')?;
-    let (range, tail) = rest.split_once(']')?;
-    if !tail.is_empty() || prefix.contains(['{', '}']) {
-        return None;
+/// The member of bus `bus` that `m` (a member of another bus on the same bus subgraph or
+/// chain) meets, as KiCad matches them: by position in a vector bus, by member name in a
+/// group.
+fn match_member<'a>(bus: &'a BusItem, m: &Member) -> Option<&'a Member> {
+    if bus.vector {
+        m.index
+            .and_then(|i| bus.members.iter().find(|t| t.index == Some(i)))
+    } else {
+        bus.members.iter().find(|t| t.local == m.local)
     }
-    let (a, b) = range.split_once("..")?;
-    let (a, b): (u32, u32) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-    let (lo, hi) = (a.min(b), a.max(b));
-    if hi - lo > 1024 {
-        return None;
-    }
-    Some((lo..=hi).map(|i| format!("{prefix}{i}")).collect())
 }
 
-/// Splits a group bus name `PREFIX{A B[0..3] C}` into its prefix and member texts.
-fn bus_group(name: &str) -> Option<(&str, Vec<&str>)> {
-    let open = name.find('{')?;
-    let inner = name[open + 1..].strip_suffix('}')?;
-    let members: Vec<&str> = inner
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|m| !m.is_empty())
+/// Names the member nets of buses as KiCad does: the bus subgraphs joined through sheet pins
+/// and hierarchical labels (and global bus labels of one name) form a chain, the chain takes
+/// the name of its best driver (a strong driver — hierarchical label or better — before a
+/// sheet pin, then the higher priority, the shallower sheet, the alphabetically first name),
+/// and a net that carries a member of a bus on its sheet is named after the matching member of
+/// that chosen bus, with the chosen bus's sheet path. Returns `(instance, member net name)` →
+/// net name.
+fn bus_member_names(
+    items: &[BusItem],
+    subs: usize,
+    display: &[String],
+    depth: &[usize],
+) -> HashMap<(usize, String), String> {
+    let mut chain = UnionFind::default();
+    for _ in 0..subs {
+        chain.add();
+    }
+    let mut hier: HashMap<(usize, &str), usize> = HashMap::new();
+    let mut global: HashMap<&str, usize> = HashMap::new();
+    for item in items {
+        match item.kind {
+            BUS_HIER => {
+                hier.insert((item.instance, &item.name), item.sub);
+            }
+            BUS_GLOBAL => {
+                let g = *global.entry(&item.name).or_insert(item.sub);
+                chain.join(item.sub, g);
+            }
+            _ => {}
+        }
+    }
+    for item in items {
+        if let Some(child) = item.child
+            && let Some(&h) = hier.get(&(child, item.name.as_str()))
+        {
+            chain.join(item.sub, h);
+        }
+    }
+    let full = |item: &BusItem| {
+        if item.kind == BUS_GLOBAL {
+            item.name.clone()
+        } else {
+            format!("{}{}", display[item.instance], item.name)
+        }
+    };
+    let driver: HashMap<usize, &BusItem> = items
+        .iter()
+        .filter(|i| i.driver)
+        .map(|i| (i.sub, i))
         .collect();
-    (!members.is_empty()).then_some((&name[..open], members))
+    // The best driver of each chain.
+    let mut best: HashMap<usize, (&BusItem, String)> = HashMap::new();
+    for d in driver.values() {
+        let root = chain.find(d.sub);
+        let name = full(d);
+        let key = |i: &BusItem, n: &String| {
+            (
+                std::cmp::Reverse(i.kind >= BUS_HIER),
+                std::cmp::Reverse(i.kind),
+                depth[i.instance],
+                n.clone(),
+            )
+        };
+        let replace = best
+            .get(&root)
+            .is_none_or(|(b, bn)| key(d, &name) < key(b, bn));
+        if replace {
+            best.insert(root, (d, name));
+        }
+    }
+    let mut out = HashMap::new();
+    for item in items {
+        // A sheet pin's members live in the child; only the subgraph's driver names nets on
+        // this sheet.
+        if item.kind == BUS_SHEET_PIN && !item.driver {
+            continue;
+        }
+        let (Some((b, _)), Some(d)) = (best.get(&chain.find(item.sub)), driver.get(&item.sub))
+        else {
+            continue;
+        };
+        let path = if b.kind == BUS_GLOBAL {
+            ""
+        } else {
+            display[b.instance].as_str()
+        };
+        for m in &item.members {
+            if let Some(t) = match_member(d, m).and_then(|t| match_member(b, t)) {
+                out.entry((item.instance, m.name.clone()))
+                    .or_insert_with(|| format!("{path}{}", t.name));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `c`, written before `{`, makes the brace KiCad text markup (subscript `_{…}`,
+/// superscript `^{…}`, overbar `~{…}`) rather than a bus group.
+fn is_markup(c: Option<char>) -> bool {
+    matches!(c, Some('_' | '^' | '~'))
+}
+
+/// Expands a vector bus name such as `ADR[0..15]` into its members, as KiCad parses it: text
+/// markup braces may wrap the name (`~{BE[0..3]}` → `~{BE0}`…) or the range (`D_{[1..2]}` →
+/// `D1`, `D2`), a suffix of `+ - P N` follows the range, zero padding of the bounds is kept,
+/// and a range with equal bounds is no vector.
+fn bus_vector(name: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut prefix = String::new();
+    let mut nesting = 0i32;
+    let mut wraps_name = false;
+    let mut i = 0;
+    loop {
+        let c = *chars.get(i)?;
+        match c {
+            '{' if is_markup(i.checked_sub(1).map(|j| chars[j])) => {
+                nesting += 1;
+                prefix.push('{');
+            }
+            '{' | ' ' | ']' => return None,
+            '}' => {
+                nesting -= 1;
+                prefix.push('}');
+            }
+            '[' => {
+                if nesting > 0
+                    && let Some(open) = prefix.rfind('{')
+                    && open > 0
+                    && is_markup(prefix[..open].chars().last())
+                {
+                    if open + 1 == prefix.len() {
+                        // `D_{[1..2]}`: the markup decorates the indices only.
+                        prefix.truncate(open - 1);
+                    } else {
+                        wraps_name = true;
+                    }
+                }
+                break;
+            }
+            _ => prefix.push(c),
+        }
+        i += 1;
+    }
+    let rest: String = chars[i + 1..].iter().collect();
+    let (range, tail) = rest.split_once(']')?;
+    let (a, b) = range.split_once("..")?;
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    if !digits(a) || !digits(b) {
+        return None;
+    }
+    let padded = (a.len() > 1 && a.starts_with('0')) || (b.len() > 1 && b.starts_with('0'));
+    let width = a.len().max(b.len());
+    let (a, b): (u64, u64) = (a.parse().ok()?, b.parse().ok()?);
+    let mut suffix = String::new();
+    for c in tail.chars() {
+        match c {
+            '}' => {
+                nesting -= 1;
+                if wraps_name {
+                    suffix.push('}');
+                }
+            }
+            '+' | '-' | 'P' | 'N' => suffix.push(c),
+            _ => return None,
+        }
+    }
+    let (lo, hi) = (a.min(b), a.max(b));
+    if nesting != 0 || lo == hi || hi - lo > 1024 {
+        return None;
+    }
+    Some(
+        (lo..=hi)
+            .map(|i| {
+                if padded {
+                    format!("{prefix}{i:0width$}{suffix}")
+                } else {
+                    format!("{prefix}{i}{suffix}")
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Splits a group bus name `PREFIX{A B[0..3] C}` into its prefix and member texts. Text
+/// markup braces (`I2C_{CAM}{SCL SDA}`, `{~{CS} CLK}`) belong to the prefix or the member;
+/// the first other `{` opens the member list, and its closing `}` ends the group.
+fn bus_group(name: &str) -> Option<(&str, Vec<&str>)> {
+    let mut nesting = 0i32;
+    let mut prev = None;
+    let mut open = None;
+    for (i, c) in name.char_indices() {
+        match c {
+            '{' if is_markup(prev) => nesting += 1,
+            '{' => {
+                open = Some(i);
+                break;
+            }
+            '}' => nesting -= 1,
+            ' ' | '[' | ']' => return None,
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    let open = open?;
+    if nesting != 0 {
+        return None;
+    }
+    let mut members = Vec::new();
+    let mut start = open + 1;
+    let mut prev = None;
+    for (i, c) in name[open + 1..].char_indices() {
+        let i = i + open + 1;
+        match c {
+            '{' if is_markup(prev) => nesting += 1,
+            '{' => return None,
+            '}' if nesting > 0 => nesting -= 1,
+            '}' => {
+                members.extend(Some(&name[start..i]).filter(|m| !m.is_empty()));
+                return (!members.is_empty()).then_some((&name[..open], members));
+            }
+            ' ' | ',' => {
+                members.extend(Some(&name[start..i]).filter(|m| !m.is_empty()));
+                start = i + 1;
+            }
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    None
 }
 
 /// The member nets a bus name carries, as KiCad expands them: a vector `D[0..7]` gives
 /// `D0`…`D7`; a group `USB{DP DN}` gives `USB.DP`, `USB.DN` (an unnamed group `{DP DN}` no
 /// prefix), each member itself a vector, a group or a bus alias; a bare alias name gives its
 /// members. `None` for a plain net name.
+#[cfg(test)]
 fn bus_members<'a>(
     name: &str,
     alias: &dyn Fn(&str) -> Option<&'a [String]>,
 ) -> Option<Vec<String>> {
-    fn expand<'a>(
-        name: &str,
-        prefix: &str,
-        alias: &dyn Fn(&str) -> Option<&'a [String]>,
-        depth: usize,
-        out: &mut Vec<String>,
-    ) -> bool {
-        if depth > 8 || out.len() > 4096 {
-            return false;
-        }
-        if let Some(members) = bus_vector(name) {
-            out.extend(members.into_iter().map(|m| format!("{prefix}{m}")));
-        } else if let Some((group, members)) = bus_group(name) {
-            let inner = if group.is_empty() {
-                prefix.to_owned()
-            } else {
-                format!("{prefix}{group}.")
-            };
-            for m in members {
-                expand(m, &inner, alias, depth + 1, out);
-            }
-        } else if let Some(members) = alias(name) {
-            for m in members {
-                expand(m, prefix, alias, depth + 1, out);
-            }
-        } else {
-            out.push(format!("{prefix}{name}"));
-            return false;
-        }
-        true
-    }
     let mut out = Vec::new();
-    expand(name, "", alias, 0, &mut out).then_some(out)
+    expand_bus(name, "", alias, 0, &mut out).then_some(out)
+}
+
+/// The members of a group bus (or bare alias) as `(local name, net name)` pairs: the local
+/// name is the member without the group's prefix (`USB{DP DN}` → (`DP`, `USB.DP`)), which is
+/// what KiCad matches when two group buses meet. `None` for a vector or a plain name.
+fn group_members<'a>(
+    name: &str,
+    alias: &dyn Fn(&str) -> Option<&'a [String]>,
+) -> Option<Vec<(String, String)>> {
+    if bus_vector(name).is_some() {
+        return None;
+    }
+    let (prefix, members) = match bus_group(name) {
+        Some((prefix, members)) => (prefix, members),
+        None => ("", vec![name]),
+    };
+    let mut local = Vec::new();
+    for m in members {
+        if !expand_bus(m, "", alias, 1, &mut local) && bus_group(name).is_none() {
+            return None;
+        }
+    }
+    Some(
+        local
+            .into_iter()
+            .map(|l| {
+                let full = if prefix.is_empty() {
+                    l.clone()
+                } else {
+                    format!("{prefix}.{l}")
+                };
+                (l, full)
+            })
+            .collect(),
+    )
+}
+
+/// Appends the members `name` expands to, each behind `prefix`; `false` when `name` is a plain
+/// net name (then it is appended as is) or the expansion is too deep or too large.
+fn expand_bus<'a>(
+    name: &str,
+    prefix: &str,
+    alias: &dyn Fn(&str) -> Option<&'a [String]>,
+    depth: usize,
+    out: &mut Vec<String>,
+) -> bool {
+    if depth > 8 || out.len() > 4096 {
+        return false;
+    }
+    if let Some(members) = bus_vector(name) {
+        out.extend(members.into_iter().map(|m| format!("{prefix}{m}")));
+    } else if let Some((group, members)) = bus_group(name) {
+        let inner = if group.is_empty() {
+            prefix.to_owned()
+        } else {
+            format!("{prefix}{group}.")
+        };
+        for m in members {
+            expand_bus(m, &inner, alias, depth + 1, out);
+        }
+    } else if let Some(members) = alias(name) {
+        for m in members {
+            expand_bus(m, prefix, alias, depth + 1, out);
+        }
+    } else {
+        out.push(format!("{prefix}{name}"));
+        return false;
+    }
+    true
 }
 
 fn auto_name(schematic: &Schematic, instances: &[SheetInstance], pins: &[PinRef]) -> String {
@@ -770,6 +1184,39 @@ mod tests {
             ["X.D_P", "X.D_N", "X.P", "X.N0", "X.N1"]
         );
         assert!(bus_members("X{", &alias).is_none());
+    }
+
+    #[test]
+    fn text_markup_in_bus_names() {
+        // KiCad text markup (`_{…}`, `^{…}`, `~{…}`) is part of a name, not a group.
+        let none = |_: &str| None;
+        assert_eq!(
+            bus_members("I2C_{CAM}{SCL SDA}", &none).unwrap(),
+            ["I2C_{CAM}.SCL", "I2C_{CAM}.SDA"]
+        );
+        assert_eq!(
+            bus_members("SPI1{~{CS0} CLK}", &none).unwrap(),
+            ["SPI1.~{CS0}", "SPI1.CLK"]
+        );
+        assert_eq!(
+            bus_members("~{BE[0..1]}", &none).unwrap(),
+            ["~{BE0}", "~{BE1}"]
+        );
+        assert_eq!(bus_members("D_{[1..2]}", &none).unwrap(), ["D1", "D2"]);
+        assert_eq!(
+            bus_members("I^{2}C[0..1]", &none).unwrap(),
+            ["I^{2}C0", "I^{2}C1"]
+        );
+        assert_eq!(bus_members("TX[0..1]+", &none).unwrap(), ["TX0+", "TX1+"]);
+        assert_eq!(
+            bus_members("A[08..10]", &none).unwrap(),
+            ["A08", "A09", "A10"]
+        );
+        // Plain names with markup, an equal range and an open group are no buses.
+        assert!(bus_members("I2C_{CAM}.SCL", &none).is_none());
+        assert!(bus_members("~{RST}", &none).is_none());
+        assert!(bus_members("D[3..3]", &none).is_none());
+        assert!(bus_members("X{A B", &none).is_none());
     }
 
     #[test]
