@@ -480,7 +480,8 @@ pub fn flatten_bezier(points: &[Point; 4], steps: usize) -> Vec<Point> {
         .collect()
 }
 
-/// Flattens a [`Shape::Arc`] into points, start to end.
+/// Flattens a [`Shape::Arc`] into points, start to end. Only the centre for an arc whose
+/// start angle or sweep is not finite.
 pub fn arc_points(
     center: Point,
     radius: Coord,
@@ -488,6 +489,9 @@ pub fn arc_points(
     sweep: f64,
     tolerance: f64,
 ) -> Vec<Point> {
+    if !start_angle.is_finite() || !sweep.is_finite() {
+        return vec![center];
+    }
     let (from, _) = arc_end_points(center, radius, start_angle, sweep);
     let mut pts = vec![from];
     flatten_arc_into(&mut pts, center, from, sweep, tolerance);

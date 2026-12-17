@@ -350,6 +350,10 @@ impl<'a> Builder<'a> {
                 sweep,
             } => {
                 let steps = arc_steps(*radius as f64, *sweep, tol);
+                if steps == 0 || !start_angle.is_finite() {
+                    // A non-finite arc has no points.
+                    return (Vec::new(), false);
+                }
                 let r = *radius as f64 / 1e6;
                 let c = self.xy(*center);
                 let pts = (0..=steps)
