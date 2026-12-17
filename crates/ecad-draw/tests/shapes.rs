@@ -57,3 +57,45 @@ fn board_graphics_with_no_stroke_draw_only_their_fill() {
     assert_eq!(silk.items.len(), 1);
     assert!(matches!(silk.items[0].prim, Prim::Fill { .. }));
 }
+
+/// DR8, CONTRACT D3: a positive `delta.width` makes the -X side of a trapezoid pad longer.
+#[test]
+fn trapezoid_pads_grow_on_the_minus_x_side() {
+    use ecad_draw::board::pad_prims;
+    use ecad_model::board::{Pad, PadShape};
+    use ecad_model::geometry::Size;
+    use ecad_model::layer::{Layer, LayerSpan};
+    let pad = Pad {
+        shape: PadShape::Trapezoid {
+            delta: Size::new(mm(0.4), 0),
+        },
+        size: Size::new(mm(2.0), mm(1.0)),
+        copper: LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        },
+        ..Pad::default()
+    };
+    let copper = pad.copper_on(Layer::TOP_COPPER).unwrap();
+    let prims = pad_prims(&pad, &copper, 0);
+    let Prim::Fill { rings } = &prims[0] else {
+        panic!("{prims:?}")
+    };
+    let mut left: Vec<f32> = rings[0]
+        .iter()
+        .filter(|p| (p[0] + 1.0).abs() < 1e-4)
+        .map(|p| p[1])
+        .collect();
+    left.sort_by(f32::total_cmp);
+    assert_eq!(left.len(), 2, "{rings:?}");
+    assert!(
+        (left[0] + 0.7).abs() < 1e-4 && (left[1] - 0.7).abs() < 1e-4,
+        "{left:?}"
+    );
+    let right: Vec<f32> = rings[0]
+        .iter()
+        .filter(|p| (p[0] - 1.0).abs() < 1e-4)
+        .map(|p| p[1].abs())
+        .collect();
+    assert!(right.iter().all(|y| (y - 0.3).abs() < 1e-4), "{right:?}");
+}
