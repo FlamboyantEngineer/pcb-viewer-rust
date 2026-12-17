@@ -228,3 +228,28 @@ fn clear_polarity_erases_only_earlier_items() {
     assert_eq!(coats(&mesh, [5.07, 1.13]), [ink]);
     assert_eq!(coats(&mesh, [4.2, 5.3]), [ink]);
 }
+
+/// DR5, S3-6: every outline is substrate, cut-outs are holes, and an island inside a
+/// cut-out is solid again.
+#[test]
+fn substrate_covers_every_outline_and_islands_in_cutouts() {
+    let mut board = Board::default();
+    let r =
+        |x: f64, y: f64, s: f64| Contour::rect(Point::from_mm(x, y), Point::from_mm(x + s, y + s));
+    board.outlines.push(r(0.0, 0.0, 10.0));
+    board.outlines.push(r(20.0, 0.0, 10.0));
+    board.cutouts.push(r(2.0, 2.0, 6.0));
+    board.outlines.push(r(4.0, 4.0, 2.0));
+    let d = board_drawing(&board, &BoardOptions::default());
+    let (rings, color) = d.substrate.clone().unwrap();
+    let mut mesh = Mesh2::default();
+    mesh.fill_even_odd(&rings, color);
+    assert!(
+        (area(&mesh) - (100.0 + 100.0 - 36.0 + 4.0)).abs() < 1e-3,
+        "{}",
+        area(&mesh)
+    );
+    assert_eq!(coats(&mesh, [25.1, 4.7]), [color], "second board");
+    assert_eq!(coats(&mesh, [5.1, 4.7]), [color], "island");
+    assert_eq!(coats(&mesh, [3.1, 2.7]).len(), 0, "cut-out");
+}

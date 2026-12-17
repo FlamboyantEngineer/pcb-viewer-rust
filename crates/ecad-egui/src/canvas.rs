@@ -379,7 +379,7 @@ impl DrawingView {
         self.meshes = prepare::layers(&drawing.layers, |l| layer_mesh(l, drawing.background));
         self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
             let mut m = Mesh2::default();
-            m.fill(rings, *color);
+            m.fill_even_odd(rings, *color);
             for (shape, tint) in &drawing.substrate_regions {
                 m.fill(shape, *tint);
             }

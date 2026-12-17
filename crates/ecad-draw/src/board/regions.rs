@@ -8,7 +8,7 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
 
-use crate::{DrawLayer, Prim, Pt, Rgba, contour_pts, polygon_rings, pt};
+use crate::{DrawLayer, Prim, Pt, Rgba, polygon_rings, pt};
 
 pub(super) fn order(board: &Board, front: Side, order: &mut [Layer]) {
     if board.stack_regions.is_empty() {
@@ -33,16 +33,11 @@ pub(super) fn order(board: &Board, front: Side, order: &mut [Layer]) {
     }
 }
 
-pub(super) fn laminates(board: &Board) -> Vec<(Vec<Vec<Pt>>, Rgba)> {
+pub(super) fn laminates(board: &Board, area: &[Vec<Vec<Pt>>]) -> Vec<(Vec<Vec<Pt>>, Rgba)> {
     if !board.stack_regions.iter().any(|r| r.is_flex) {
         return Vec::new();
     }
-    let perimeter: Vec<_> = board
-        .outlines
-        .iter()
-        .chain(&board.cutouts)
-        .map(contour_pts)
-        .collect();
+    let perimeter: Vec<_> = area.iter().flatten().cloned().collect();
     let mut fills = Vec::new();
     for area in board.stack_regions.iter().filter(|r| r.is_flex) {
         let region = polygon_rings(&area.polygon);

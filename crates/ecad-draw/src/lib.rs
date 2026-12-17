@@ -630,7 +630,9 @@ pub struct Drawing {
     pub frame: Bounds,
     /// Background colour.
     pub background: Rgba,
-    /// Fill drawn under every layer (the board substrate), as even-odd rings.
+    /// Fill drawn under every layer (the board substrate), as even-odd rings of
+    /// non-overlapping shapes ([`board::board_area`]); several outlines and islands inside
+    /// cut-outs are allowed, so fill it with [`tess::Mesh2::fill_even_odd`].
     pub substrate: Option<(Vec<Vec<Pt>>, Rgba)>,
     /// Regional laminate fills above the base substrate and below all artwork.
     pub substrate_regions: Vec<(Vec<Vec<Pt>>, Rgba)>,

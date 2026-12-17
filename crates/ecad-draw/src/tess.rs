@@ -132,6 +132,25 @@ impl Mesh2 {
         }
     }
 
+    /// Adds an area given as even-odd rings in any order (several outlines, holes, islands),
+    /// resolving which ring is a hole of which outline first.
+    pub fn fill_even_odd(&mut self, rings: &[Vec<Pt>], color: Rgba) {
+        use i_overlay::core::fill_rule::FillRule;
+        use i_overlay::float::simplify::SimplifyShape;
+        let rings: Vec<Vec<[f64; 2]>> = rings
+            .iter()
+            .filter(|r| r.len() >= 3)
+            .map(|r| r.iter().map(|p| p.map(f64::from)).collect())
+            .collect();
+        for shape in rings.simplify_shape(FillRule::EvenOdd) {
+            let shape: Vec<Vec<Pt>> = shape
+                .into_iter()
+                .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
+                .collect();
+            self.fill(&shape, color);
+        }
+    }
+
     /// Adds a primitive. Stroke-font text is stroked; outline-font text and images are left
     /// to the renderer.
     pub fn add(&mut self, prim: &Prim, color: Rgba) {

@@ -4,9 +4,12 @@ use ecad_model::Board;
 use ecad_model::board::{BoardText, Pad, PadCopper};
 use ecad_model::geometry::{HAlign, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, Side};
+use ecad_model::outline::board_polygons;
+use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+use i_overlay::float::{simplify::SimplifyShape, single::SingleFloatOverlay};
 
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Rgba, contour_pts, len,
+    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba, contour_pts, len,
     polygon_rings, pt, shape_prims, text_prim,
 };
 
@@ -209,15 +212,9 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         layers.push(holes);
     }
 
-    let substrate = (!board.outlines.is_empty()).then(|| {
-        let rings: Vec<Vec<_>> = board
-            .outlines
-            .iter()
-            .chain(&board.cutouts)
-            .map(contour_pts)
-            .collect();
-        (rings, options.substrate)
-    });
+    let area = board_area(board);
+    let substrate =
+        (!area.is_empty()).then(|| (area.iter().flatten().cloned().collect(), options.substrate));
     let mut frame = Bounds::EMPTY;
     let bb = board.bbox();
     if bb.is_empty() {
@@ -240,10 +237,38 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         frame: frame.expand(options.margin),
         background: options.background,
         substrate,
-        substrate_regions: regions::laminates(board),
+        substrate_regions: regions::laminates(board, &area),
         mirrored: front == Side::Bottom,
         images: Vec::new(),
     }
+}
+
+/// The board area as non-overlapping shapes (outline ring first, then its holes): every
+/// outline minus the cut-outs directly inside it, islands inside cut-outs included, united
+/// (`ecad_model::outline::board_polygons`). Empty when the board has no outline.
+pub fn board_area(board: &Board) -> Vec<Vec<Vec<Pt>>> {
+    let mut rings: Vec<Vec<[f64; 2]>> = Vec::new();
+    for polygon in board_polygons(&board.outlines, &board.cutouts) {
+        let f64s = |c: &ecad_model::geometry::Contour| -> Vec<[f64; 2]> {
+            contour_pts(c).iter().map(|p| p.map(f64::from)).collect()
+        };
+        let holes: Vec<_> = polygon.holes.iter().map(f64s).collect();
+        for shape in
+            vec![f64s(&polygon.outline)].overlay(&holes, OverlayRule::Difference, FillRule::EvenOdd)
+        {
+            rings.extend(shape);
+        }
+    }
+    rings
+        .simplify_shape(FillRule::Positive)
+        .into_iter()
+        .map(|shape| {
+            shape
+                .into_iter()
+                .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
+                .collect()
+        })
+        .collect()
 }
 
 // A footprint's authored courtyard takes priority over its silk/fab body.
