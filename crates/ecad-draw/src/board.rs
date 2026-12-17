@@ -10,6 +10,8 @@ use crate::{
     polygon_rings, pt, shape_prims, text_prim,
 };
 
+mod regions;
+
 /// Display colour of a layer, after KiCad's default palette.
 pub fn layer_color(layer: Layer) -> Rgba {
     Rgba::hex(match layer {
@@ -118,6 +120,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         Layer::Fabrication(front),
         Layer::Silkscreen(front),
     ]);
+    regions::order(board, front, &mut order);
     // Any other layer the board uses.
     let mut extra: Vec<Layer> = board
         .graphics
@@ -166,10 +169,14 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             visible,
         );
         fill_layer(&mut dl, board, layer, front);
+        regions::clip(board, layer, &mut dl);
         if layer.is_copper() && layer.side() != Some(front) {
             dl.color = dl.color.with_alpha(170);
         }
-        if !dl.items.is_empty() || layer.is_copper() {
+        if !dl.items.is_empty()
+            || layer.is_copper()
+            || board.stack_regions.iter().any(|r| r.contains_layer(layer))
+        {
             layers.push(dl);
         }
     }
@@ -241,6 +248,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         frame: frame.expand(options.margin),
         background: options.background,
         substrate,
+        substrate_regions: regions::laminates(board),
         mirrored: front == Side::Bottom,
         images: Vec::new(),
     }
@@ -428,6 +436,14 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
         .filter(|t| t.layer == layer && t.text.visible)
     {
         let _ = front;
+        if let Some(ink) = crate::lettering::ink(t) {
+            dl.items.extend(ink.into_iter().map(|rings| {
+                Item::new(Prim::Fill { rings })
+                    .owner(t.component.map(Owner::Component))
+                    .color(t.text.style.color.map(Rgba::from))
+            }));
+            continue;
+        }
         dl.items.push(
             Item::new(board_text_prim(t))
                 .owner(t.component.map(Owner::Component))
@@ -439,7 +455,8 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
 /// The text primitive for a piece of board text, placed the way its source tool draws it:
 /// bottom-side text mirrored, KiCad text kept upright, Altium text at its true angle.
 pub fn board_text_prim(t: &BoardText) -> Prim {
-    let mirrored = t.text.style.mirrored || t.layer.side() == Some(Side::Bottom);
+    let mirrored = t.text.style.mirrored
+        || (t.text.style.metrics == TextMetrics::KiCad && t.layer.side() == Some(Side::Bottom));
     let anchor = Anchor {
         h: t.text.style.h_align,
         v: t.text.style.v_align,

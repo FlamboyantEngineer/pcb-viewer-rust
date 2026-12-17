@@ -103,6 +103,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 role: TextRole::Designator,
                 component: Some(ci),
                 knockout: false,
+                frame: None,
             });
             b.texts.push(BoardText {
                 layer: Layer::Silkscreen(Side::Top),
@@ -110,6 +111,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                 role: TextRole::Value,
                 component: Some(ci),
                 knockout: false,
+                frame: None,
             });
         }
     }

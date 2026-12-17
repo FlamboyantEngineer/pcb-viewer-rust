@@ -145,6 +145,12 @@ pub struct Sheet {
     pub wires: Vec<Wire>,
     /// Buses.
     pub buses: Vec<Wire>,
+    /// Signal harness trunks. Unlike wires, these carry a bundle of named signals.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub harnesses: Vec<Wire>,
     /// Bus entries, drawn as plain line segments.
     pub bus_entries: Vec<Wire>,
     /// Junction dots.
@@ -163,6 +169,12 @@ pub struct Sheet {
     pub images: Vec<SchImage>,
     /// Background color, when the source sets one.
     pub background: Option<Color>,
+    /// Spacing of the visible background grid, independent of electrical snap spacing.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub visible_grid: Option<Coord>,
     /// Border and title block settings saved with the sheet, when the source has them
     /// (Altium); `None` leaves the frame to the viewer's style for the source tool.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -208,6 +220,7 @@ impl Sheet {
             .wires
             .iter()
             .chain(&self.buses)
+            .chain(&self.harnesses)
             .chain(&self.bus_entries)
         {
             w.points.iter().for_each(|p| b.include(*p));
@@ -512,11 +525,58 @@ pub struct NetLabel {
     /// outline (ports, global, hierarchical and sheet pins), `text.rotation` is the direction the
     /// label extends from the connection point.
     pub text: Text,
-    /// Extra graphics already in sheet coordinates (KiCad power symbols, Altium power ports).
+    /// Extra graphics already in sheet coordinates, including authored port and sheet entry
+    /// outlines. A supplied outline replaces the default label box.
     pub graphics: Vec<SchGraphic>,
-    /// Length of the outline from the connection point, when the source fixes it (Altium
-    /// ports). `None` sizes the outline to the text.
+    /// Length from the connection point to the opposite edge of a port or sheet entry, or
+    /// the text offset for a power symbol. `None` sizes the outline to the text.
     pub length: Option<Coord>,
+}
+
+impl NetLabel {
+    /// Places the name relative to the source's explicit flag or power artwork.
+    /// The electrical anchor in the original text is left unchanged for connectivity.
+    pub fn artwork_text(&self) -> Option<Text> {
+        use crate::geometry::{HAlign, VAlign, mil, normalize_degrees};
+        let length = self.length?;
+        if self.graphics.is_empty() {
+            return None;
+        }
+        let mut text = self.text.clone();
+        let anchor = text.position;
+        let angle = normalize_degrees(text.rotation);
+        let offset = match self.kind {
+            LabelKind::SheetPin => {
+                text.style.h_align = HAlign::Left;
+                text.style.v_align = VAlign::Middle;
+                length + mil(25.0)
+            }
+            LabelKind::Global if self.shape != LabelShape::None => {
+                text.style.h_align = HAlign::Center;
+                text.style.v_align = VAlign::Middle;
+                length / 2
+            }
+            LabelKind::Power | LabelKind::Global => {
+                text.rotation = 0.0;
+                (text.style.h_align, text.style.v_align) = match angle as i64 {
+                    90 => (HAlign::Center, VAlign::Bottom),
+                    180 => (HAlign::Right, VAlign::Middle),
+                    270 => (HAlign::Center, VAlign::Top),
+                    _ => (HAlign::Left, VAlign::Middle),
+                };
+                length
+            }
+            _ => return None,
+        };
+        text.position = Point::new(anchor.x + offset, anchor.y).rotated(anchor, angle);
+        if text.rotation != 0.0 && angle > 90.0 && angle <= 270.0 {
+            text.rotation = angle - 180.0;
+            if text.style.h_align == HAlign::Left {
+                text.style.h_align = HAlign::Right;
+            }
+        }
+        Some(text)
+    }
 }
 
 /// A hierarchical sheet symbol.
@@ -533,6 +593,12 @@ pub struct SheetSymbol {
     pub file_name: String,
     /// Stable identifier from the source file, if any.
     pub uid: Option<String>,
+    /// Reusable device or managed library sheet, drawn with a reuse watermark.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub device_sheet: bool,
     /// Sheet entries, as labels of kind [`LabelKind::SheetPin`].
     pub pins: Vec<NetLabel>,
     /// Outline stroke.

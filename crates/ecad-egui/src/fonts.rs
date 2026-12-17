@@ -2,7 +2,7 @@
 //!
 //! Altium schematics are set in Times New Roman by default and Altium boards may use Arial;
 //! KiCad can name TrueType faces too. [`install`] adds Liberation Serif and Liberation Sans
-//! (SIL Open Font License 1.1, see `fonts/OFL.txt`), which have the same glyph widths as
+//! (SIL Open Font License 1.1, see `ecad-draw/fonts/OFL.txt`), which have the same glyph widths as
 //! Times New Roman and Arial, so text runs as long as it does in the source tool. Without
 //! them the views fall back to egui's proportional font.
 
@@ -20,14 +20,8 @@ pub fn install(ctx: &Context) {
         return;
     }
     for (name, data) in [
-        (
-            SANS,
-            &include_bytes!("../fonts/LiberationSans-Regular.ttf")[..],
-        ),
-        (
-            SERIF,
-            &include_bytes!("../fonts/LiberationSerif-Regular.ttf")[..],
-        ),
+        (SANS, ecad_draw::lettering::SANS),
+        (SERIF, ecad_draw::lettering::SERIF),
     ] {
         ctx.add_font(FontInsert::new(
             name,

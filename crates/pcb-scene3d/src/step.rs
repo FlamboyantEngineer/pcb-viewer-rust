@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
+use truck_stepio::r#in::alias::Surface as StepSurface;
 use truck_stepio::r#in::ruststep::ast::{EntityInstance, Name, Parameter, Record};
 use truck_stepio::r#in::ruststep::tables::PlaceHolder;
 
@@ -43,7 +44,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     shell_ids.sort_unstable();
     for &id in shell_ids {
         let shell = &table.shell[&id];
-        let Ok(compressed) = table.to_compressed_shell(shell) else {
+        let Ok(mut compressed) = table.to_compressed_shell(shell) else {
             continue;
         };
         let unplaced = [Instance::new(fallback)];
@@ -53,6 +54,9 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             .iter()
             .map(|pose| pose.mm_per_unit)
             .fold(0.0, f64::max);
+        for face in &mut compressed.faces {
+            normalize_spline_domain(&mut face.surface);
+        }
         let meshed = compressed.robust_triangulation(tolerance_mm / scale);
         let face_ids: Vec<Option<u64>> = shell
             .cfs_faces
@@ -97,6 +101,34 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Bring both parameters to [0, 1] before the mesher projects 3D trim loops
+/// onto a spline. On narrow parameter domains, its absolute UV tolerances can
+/// otherwise cause excessive subdivision at a closed seam. This affine change
+/// leaves the 3D control points, weights and chord tolerance intact.
+fn normalize_spline_domain(surface: &mut StepSurface) {
+    let (u, v) = match surface {
+        StepSurface::NurbsSurface(s) => s.knot_vecs(),
+        StepSurface::BSplineSurface(s) => s.knot_vecs(),
+        _ => return,
+    };
+    // The geometry library rejects normalization of a degenerate knot range.
+    if [u, v]
+        .iter()
+        .any(|k| !k.range_length().is_finite() || k.range_length().so_small())
+    {
+        return;
+    }
+    match surface {
+        StepSurface::NurbsSurface(s) => {
+            s.knot_normalize();
+        }
+        StepSurface::BSplineSurface(s) => {
+            s.knot_normalize();
+        }
+        _ => {}
+    }
 }
 
 fn add_polygon(mesh: &mut Mesh, poly: &PolygonMesh, orientation: bool, m: &Mat4) {
@@ -363,11 +395,54 @@ impl<'a> Index<'a> {
         ]
     }
 
+    /// Match each placement to its parent and child products. STEP writers can
+    /// serialize the relationship in either direction, even within one assembly.
+    fn parent_first_relationships(&self) -> HashSet<u64> {
+        let definition = |shape| {
+            let r = self.record(shape, "PRODUCT_DEFINITION_SHAPE")?;
+            args(r).get(2).and_then(as_ref)
+        };
+        let products: HashMap<_, _> = self
+            .records
+            .values()
+            .flatten()
+            .filter_map(|r| {
+                if r.name != "SHAPE_DEFINITION_REPRESENTATION" {
+                    return None;
+                }
+                let a = args(r);
+                Some((as_ref(a.get(1)?)?, definition(as_ref(a.first()?)?)?))
+            })
+            .collect();
+        self.records
+            .values()
+            .flatten()
+            .filter_map(|r| {
+                if r.name != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" {
+                    return None;
+                }
+                let relation = as_ref(args(r).first()?)?;
+                let occurrence = definition(as_ref(args(r).get(1)?)?)?;
+                let usage = args(self.record(occurrence, "NEXT_ASSEMBLY_USAGE_OCCURRENCE")?);
+                let parent = as_ref(usage.get(3)?)?;
+                let child = as_ref(usage.get(4)?)?;
+                let pair = args(self.record(relation, "REPRESENTATION_RELATIONSHIP")?);
+                let first = as_ref(pair.get(2)?)?;
+                let second = as_ref(pair.get(3)?)?;
+                (parent != child
+                    && products.get(&first) == Some(&parent)
+                    && products.get(&second) == Some(&child))
+                .then_some(relation)
+            })
+            .collect()
+    }
+
     /// A solid can be listed in both a standalone shape and an instanced
     /// assembly. Only the latter tells us where to place it in the product.
     fn shell_placements(&self, fallback: f64) -> HashMap<u64, Vec<Instance>> {
         let mut owners: HashMap<u64, Vec<u64>> = HashMap::new();
         let mut up = Links::new();
+        let parent_first = self.parent_first_relationships();
         for (&id, rs) in &self.records {
             for r in rs.iter().filter(|r| is_representation(r)) {
                 if let Some(items) = args(r).get(1) {
@@ -406,7 +481,13 @@ impl<'a> Index<'a> {
                         };
                         mul(&axis(3, r2), &rigid_inverse(&axis(2, r1)))
                     });
-                up.entry(r1).or_default().push((r2, Some(m)));
+                if parent_first.contains(&id) {
+                    up.entry(r2)
+                        .or_default()
+                        .push((r1, Some(rigid_inverse(&m))));
+                } else {
+                    up.entry(r1).or_default().push((r2, Some(m)));
+                }
             } else {
                 // Plain product shape and B-rep links share one coordinate frame.
                 up.entry(r1).or_default().push((r2, None));
@@ -665,6 +746,62 @@ END-ISO-10303-21;
         // Second instance is turned a quarter turn (X axis along +Y) and moved to (0, 5).
         assert!((at[0][0]).abs() < 1e-9 && (at[0][1] - 6.0).abs() < 1e-9);
         assert!((at[1][0] - 11.0).abs() < 1e-9 && at[1][1].abs() < 1e-9);
+    }
+
+    #[test]
+    fn both_placement_orders_use_child_to_parent_coordinates() {
+        // First occurrence uses a child-first translation. The second supplies
+        // a parent-first rotation and translation for the same child solid.
+        let entities = part("
+#12 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#4),#99);
+#13 = SHAPE_REPRESENTATION('',(#4),#99);
+#14 = SHAPE_REPRESENTATION_RELATIONSHIP('','',#13,#12);
+#15 = SHAPE_REPRESENTATION('',(#4,#6,#9),#99);
+#16 = ITEM_DEFINED_TRANSFORMATION('','',#4,#6);
+#17 = ( REPRESENTATION_RELATIONSHIP('','',#13,#15) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#16) SHAPE_REPRESENTATION_RELATIONSHIP() );
+#18 = ITEM_DEFINED_TRANSFORMATION('','',#9,#4);
+#19 = ( REPRESENTATION_RELATIONSHIP('','',#15,#13) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#18) SHAPE_REPRESENTATION_RELATIONSHIP() );
+#31 = PRODUCT_DEFINITION_SHAPE('','',#61);
+#32 = PRODUCT_DEFINITION_SHAPE('','',#62);
+#33 = SHAPE_DEFINITION_REPRESENTATION(#31,#15);
+#34 = SHAPE_DEFINITION_REPRESENTATION(#32,#13);
+#35 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('A','A','',#61,#62,'');
+#36 = NEXT_ASSEMBLY_USAGE_OCCURRENCE('B','B','',#61,#62,'');
+#37 = PRODUCT_DEFINITION_SHAPE('','',#35);
+#38 = PRODUCT_DEFINITION_SHAPE('','',#36);
+#39 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#17,#37);
+#40 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#19,#38);");
+        let placements = Index::new(&entities).shell_placements(1.0);
+        let actual = placements[&10]
+            .iter()
+            .map(|pose| apply(&pose.matrix, [1.0, 0.0, 0.0]))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, [[11.0, 0.0, 0.0], [0.0, 6.0, 0.0]]);
+    }
+
+    #[test]
+    fn normalizing_a_short_closed_sweep_preserves_the_surface_and_seam() {
+        use truck_modeling::{BSplineSurface, KnotVec, NurbsSurface};
+        let knots = (
+            KnotVec::bezier_knot(3),
+            KnotVec::from(vec![0., 0., 0.0004, 0.0004]),
+        );
+        let rail = |x, y, w| vec![Vector4::new(x, y, 0., w), Vector4::new(x, y, w, w)];
+        let patch = BSplineSurface::new(
+            knots,
+            vec![
+                rail(1., 0., 1.),
+                rail(0., 2., 0.8),
+                rail(0., -2., 0.8),
+                rail(1., 0., 1.),
+            ],
+        );
+        let mut surface = StepSurface::NurbsSurface(Box::new(NurbsSurface::new(patch)));
+        let before = surface.subs(0.25, 0.0002);
+        normalize_spline_domain(&mut surface);
+        assert_eq!(surface.try_range_tuple(), (Some((0., 1.)), Some((0., 1.))));
+        assert_near!(surface.subs(0.25, 0.5), before);
+        assert_near!(surface.subs(0., 0.8), surface.subs(1., 0.8));
     }
 
     #[test]

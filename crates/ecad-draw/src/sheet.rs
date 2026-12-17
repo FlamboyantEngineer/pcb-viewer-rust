@@ -6,7 +6,7 @@ use ecad_model::geometry::{
 };
 use ecad_model::schematic::{
     DEFAULT_WIRE_WIDTH, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic,
-    Sheet, SheetSymbol,
+    Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -135,9 +135,9 @@ impl SheetTheme {
             hier_label: Rgba::hex(0x80_0000),
             note: Rgba::hex(0x00_0000),
             sheet: Rgba::hex(0x80_0000),
-            sheet_name: Rgba::hex(0x00_0080),
-            sheet_file: Rgba::hex(0x00_0080),
-            sheet_pin: Rgba::hex(0x80_0000),
+            sheet_name: Rgba::hex(0x00_0000),
+            sheet_file: Rgba::hex(0x00_0000),
+            sheet_pin: Rgba::hex(0x00_0000),
             no_connect: Rgba::hex(0xff_0000),
             line: 0.254,
         }
@@ -330,6 +330,96 @@ impl B<'_> {
         }
     }
 
+    /// A signal harness has a pale trunk and diagonal marks at regular intervals.
+    /// Draw the rail first so its rounded ends stop underneath each terminal.
+    fn harness(&mut self, wire: &Wire) {
+        let ink = Rgba::hex(0x72_91cd);
+        let width = len(wire.stroke.width).max(0.508);
+        self.polyline(&wire.points, ink.with_alpha(75), width + 0.254, None);
+        self.polyline(&wire.points, Rgba::hex(0xe3_ebfa), width, None);
+        for pair in wire.points.windows(2) {
+            let [x, y] = pt(pair[0]);
+            let [end_x, end_y] = pt(pair[1]);
+            let (dx, dy) = (end_x - x, end_y - y);
+            let length = dx.hypot(dy);
+            if length < 0.001 {
+                continue;
+            }
+            let count = (length / (5.0 * width)).floor().clamp(1.0, 4096.0) as u32;
+            let along = (width * 0.9).min(length * 0.45) / length;
+            let normal = width * 0.9 / length;
+            let (sx, sy) = (dx * along + dy * normal, dy * along - dx * normal);
+            for i in 0..count {
+                let t = (i as f32 + 0.5) / count as f32;
+                let (cx, cy) = (x + dx * t, y + dy * t);
+                self.push(
+                    Prim::Stroke {
+                        points: vec![[cx - sx, cy - sy], [cx + sx, cy + sy]],
+                        width: 0.3048,
+                        closed: false,
+                    },
+                    ink.with_alpha(93),
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Three folded arrows, centered in the device body. Drawing these as filled
+    /// geometry avoids reliance on availability or style of a Unicode symbol.
+    fn device_mark(&mut self, min: Point, max: Point, owner: Owner) {
+        let [x0, y0] = pt(min);
+        let [x1, y1] = pt(max);
+        let scale = (y1 - y0).min(x1 - x0) * 0.6;
+        if scale <= 0.0 {
+            return;
+        }
+        let (cx, cy) = (f32::midpoint(x0, x1), f32::midpoint(y0, y1));
+        let front = [
+            [-0.1, -0.285],
+            [0.085, -0.105],
+            [0.085, -0.195],
+            [0.435, -0.195],
+            [0.5, -0.145],
+            [0.39, -0.34],
+            [0.34, -0.375],
+            [0.085, -0.375],
+            [0.085, -0.465],
+        ];
+        let fold = [
+            [0.42, -0.18],
+            [0.295, -0.18],
+            [0.205, -0.026],
+            [0.36, 0.065],
+            [0.504, -0.144],
+        ];
+        for i in 0..3 {
+            let angle = i as f32 * std::f32::consts::TAU / 3.0;
+            let (sin, cos) = angle.sin_cos();
+            for (face, color) in [
+                (&front[..], Rgba::hex(0x31_aa8b).with_alpha(118)),
+                (&fold[..], Rgba::hex(0x22_9879).with_alpha(121)),
+            ] {
+                let points = face
+                    .iter()
+                    .map(|&[u, v]| {
+                        [
+                            cx + scale * (u * cos - v * sin),
+                            cy + scale * (u * sin + v * cos),
+                        ]
+                    })
+                    .collect();
+                self.push(
+                    Prim::Fill {
+                        rings: vec![points],
+                    },
+                    color,
+                    Some(owner),
+                );
+            }
+        }
+    }
+
     fn pin(&mut self, p: &Pin, owner: Owner) {
         if p.hidden {
             return;
@@ -473,6 +563,10 @@ impl B<'_> {
                 LabelKind::Directive => th.note,
             },
         );
+        if let Some(text) = l.artwork_text() {
+            self.text(&text, color, Some(owner));
+            return;
+        }
         if self.theme.style == SheetStyle::KiCad
             && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
         {
@@ -677,6 +771,9 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             None,
         );
     }
+    for harness in &sheet.harnesses {
+        b.harness(harness);
+    }
     for g in &sheet.graphics {
         b.graphic(g, theme.note, None);
     }
@@ -703,14 +800,25 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         let shape = Shape::Rect {
             min,
             max,
-            corner_radius: 0,
+            corner_radius: if theme.style == SheetStyle::Altium && s.device_sheet {
+                mm(1.524).min(s.size.width.min(s.size.height).max(0) / 8)
+            } else {
+                0
+            },
         };
-        if let Fill::Color(c) = s.fill
-            && c.a > 0
-        {
+        let fill = match s.fill {
+            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
+            Fill::Background => Some(theme.body_fill),
+            Fill::Outline => Some(col(s.stroke.color, theme.sheet)),
+            _ => None,
+        };
+        if let Some(color) = fill {
             for p in shape_prims(&shape, 0.0, true) {
-                b.push(p, Rgba::from(c), Some(Owner::SheetSymbol(si)));
+                b.push(p, color, Some(Owner::SheetSymbol(si)));
             }
+        }
+        if s.device_sheet {
+            b.device_mark(min, max, Owner::SheetSymbol(si));
         }
         for p in shape_prims(&shape, width_or(s.stroke, theme.line), false) {
             b.push_dashed(
@@ -860,6 +968,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         true,
     );
     layer.items = b.items;
+    layer.grid_pitch = sheet.visible_grid.filter(|&v| v > 0).map(len);
     let frame = if sheet.paper.is_some() {
         page
     } else {
@@ -879,6 +988,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             .filter(|c| theme.sheet_background && c.a > 0)
             .map_or(theme.background, Rgba::from),
         substrate: None,
+        substrate_regions: Vec::new(),
         mirrored: false,
         images,
     }
@@ -913,13 +1023,15 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         }
     };
     // Placed texts from the source win; otherwise each tool's default spot.
-    let name = s.name_text.clone().unwrap_or_else(|| {
+    let mut name = s.name_text.clone().unwrap_or_else(|| {
         let y = if kicad {
             top + mm(0.2)
         } else {
             top + mm(0.25) + if s.file_name.is_empty() { 0 } else { mm(3.81) }
         };
-        mk(s.name.clone(), Point::new(x, y), VAlign::Bottom)
+        let mut text = mk(s.name.clone(), Point::new(x, y), VAlign::Bottom);
+        text.style.bold = !kicad;
+        text
     });
     let mut file = s.file_text.clone().unwrap_or_else(|| {
         if kicad {
@@ -936,6 +1048,17 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
             )
         }
     });
+    // Altium places the default filename anchor directly on the line.
+    // Leave room for descenders while preserving the title spacing.
+    if th.style == SheetStyle::Altium
+        && file.position.y == top
+        && file.style.v_align == VAlign::Bottom
+    {
+        file.position.y += mm(0.42);
+        if name.position.y == top + mm(2.54) {
+            name.position.y += mm(0.42);
+        }
+    }
     if !file.text.is_empty() {
         file.text = file_label(&file.text);
     }

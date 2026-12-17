@@ -329,6 +329,7 @@ impl DrawingView {
                 frame: Bounds::EMPTY,
                 background: Rgba::hex(0),
                 substrate: None,
+                substrate_regions: Vec::new(),
                 mirrored: false,
                 images: Vec::new(),
             }),
@@ -367,6 +368,9 @@ impl DrawingView {
         self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
             let mut m = Mesh2::default();
             m.fill(rings, *color);
+            for (shape, tint) in &drawing.substrate_regions {
+                m.fill(shape, *tint);
+            }
             m.into()
         });
         self.camera.mirrored = drawing.mirrored;
@@ -740,6 +744,45 @@ impl DrawingView {
         order
     }
 
+    /// The visible grid is clipped to paper, independent of picking, and cached
+    /// with the projected drawing. Never enumerate the entire grid at extreme zoom.
+    fn paper_grid(&self, rect: Rect, pitch: f32, shapes: &mut Vec<Shape>) {
+        let step = pitch * self.camera.scale;
+        if !step.is_finite() || step < 3.5 {
+            return;
+        }
+        let paper = self.screen_rect(rect, &self.drawing.frame);
+        let clip = rect.intersect(paper);
+        if !clip.is_positive() {
+            return;
+        }
+        // Draw one hairline per row and column instead of a quad at each
+        // intersection. Count from the paper origin so major lines stay put.
+        let origin = paper.min;
+        let mut grid = Mesh::default();
+        for axis in 0..2 {
+            let first = ((clip.min[axis] - origin[axis]) / step).ceil() as i64;
+            let last = ((clip.max[axis] - origin[axis]) / step).floor() as i64;
+            if last.saturating_sub(first) > 16_384 {
+                continue;
+            }
+            for index in first..=last {
+                let at = origin[axis] + index as f32 * step;
+                let mut line = clip;
+                line.min[axis] = at - 0.5;
+                line.max[axis] = at + 0.5;
+                let alpha = if index % 10 == 0 { 38 } else { 17 };
+                grid.add_colored_rect(
+                    line.intersect(clip),
+                    Color32::from_rgba_unmultiplied(92, 99, 112, alpha),
+                );
+            }
+        }
+        if !grid.is_empty() {
+            shapes.push(Shape::mesh(grid));
+        }
+    }
+
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
         let cam = self.camera;
         let mut shapes = Vec::new();
@@ -760,6 +803,9 @@ impl DrawingView {
             let layer = &self.drawing.layers[li];
             if !self.visible.get(&layer.key).copied().unwrap_or(true) {
                 continue;
+            }
+            if let Some(pitch) = layer.grid_pitch {
+                self.paper_grid(rect, pitch, &mut shapes);
             }
             let alpha = if self
                 .active_layer
@@ -871,6 +917,8 @@ impl DrawingView {
             rotation,
             anchor,
             mirrored,
+            bold,
+            italic,
             font,
             metrics,
             ..
@@ -891,10 +939,11 @@ impl DrawingView {
         let size = (px * 4.0).round() / 4.0;
         let (plain, bars) = ecad_draw::font::overbars(text);
         let family = crate::fonts::family(self.fonts_ready, *font);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(plain, FontId::new(size, family), color);
-        let flip_h = self.camera.mirrored != *mirrored && *mirrored;
+        let mut job =
+            egui::text::LayoutJob::simple(plain, FontId::new(size, family), color, f32::INFINITY);
+        job.sections[0].format.italics = *italic;
+        let galley = ui.painter().layout_job(job);
+        let flip_h = self.camera.mirrored != *mirrored;
         let h_align = match (anchor.h, flip_h) {
             (HAlign::Left, false) | (HAlign::Right, true) => egui::Align::Min,
             (HAlign::Center, _) => egui::Align::Center,
@@ -910,24 +959,41 @@ impl DrawingView {
         } else {
             -*rotation
         };
-        let mut pos = self.camera.to_screen(rect, *position);
+        // The galley's origin is its top-left corner. Offset the requested anchor
+        // before rotating, including an Altium baseline measured from the first line.
+        let mut pivot = Align2([h_align, v_align]).pos_in_rect(&galley.rect);
         if *metrics == TextMetrics::Altium
-            && anchor.v == VAlign::Bottom
-            && let Some(row) = galley.rows.last()
+            && let Some(row) = galley.rows.first()
             && let Some(g) = row.glyphs.first()
         {
-            // Altium sits the baseline on the anchor: drop the text by its descent.
-            let d = galley.rect.height() - (row.pos.y + g.pos.y);
-            let a = angle.to_radians();
-            pos += vec2(-d * a.sin(), d * a.cos());
+            let baseline = row.pos.y + g.pos.y;
+            match anchor.v {
+                VAlign::Bottom => pivot.y = baseline,
+                VAlign::Middle if galley.rows.len() == 1 => {
+                    pivot.y = baseline - height * self.camera.scale * 0.5;
+                }
+                _ => {}
+            }
         }
-        let shape = TextShape::new(pos, galley.clone(), color)
-            .with_angle_and_anchor(angle.to_radians(), Align2([h_align, v_align]));
-        if !bars.contains(&true) {
+        let rotation = egui::emath::Rot2::from_angle(angle.to_radians());
+        let pos = self.camera.to_screen(rect, *position) - rotation * pivot.to_vec2();
+        let shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
+        if !*bold && !bars.contains(&true) {
             return Some(Shape::Text(shape));
         }
-        // Overbars over the barred characters, in the galley's frame.
         let mut out = vec![Shape::Text(shape.clone())];
+        if *bold {
+            // Thicken the regular face along its local baseline, keeping its advances.
+            // Multiple impressions prevent visible gaps even at high magnification.
+            let offset = (size * 0.038).max(0.45);
+            let steps = offset.ceil().clamp(1.0, 4.0) as usize;
+            for n in 1..=steps {
+                let mut ink = shape.clone();
+                ink.pos += rotation * vec2(offset * n as f32 / steps as f32, 0.0);
+                out.push(Shape::Text(ink));
+            }
+        }
+        // Overbars over the barred characters, in the galley's frame.
         let (sin, cos) = angle.to_radians().sin_cos();
         let origin = shape.pos;
         let rot = |p: Pos2| {
@@ -1171,6 +1237,159 @@ mod tests {
         view.fit();
         show(&mut h, &mut view);
         assert_ne!(view.camera, camera);
+    }
+
+    #[test]
+    fn outline_text_is_positioned_by_its_rotated_anchor_and_first_baseline() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let label = Text {
+            text: "Example".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Times New Roman".into()),
+                ..Default::default()
+            },
+            visible: true,
+        };
+        v.camera.center = [0.0, 0.0];
+        v.camera.scale = 24.0;
+        h.frame_only(|ui| {
+            for (angle, mirrored) in [(0.0, false), (90.0, false), (0.0, true)] {
+                v.camera.mirrored = mirrored;
+                let item = Item::new(text_prim(
+                    &label,
+                    angle,
+                    Anchor {
+                        h: HAlign::Right,
+                        v: VAlign::Middle,
+                    },
+                    false,
+                ));
+                let bounds = item.bounds();
+                let shape = v.text_shape(
+                    ui,
+                    rect,
+                    &item,
+                    bounds,
+                    &v.drawing.layers[0],
+                    bounds,
+                    0.0,
+                    1.0,
+                );
+                let Some(Shape::Text(text)) = shape else {
+                    panic!("expected text");
+                };
+                let size = text.galley.size();
+                let pivot = vec2(if mirrored { 0.0 } else { size.x }, size.y / 2.0);
+                let anchor = text.pos + egui::emath::Rot2::from_angle(text.angle) * pivot;
+                assert!(anchor.distance(rect.center()) < 0.01);
+            }
+            v.camera.mirrored = false;
+            let mut lines = label.clone();
+            lines.text = "One\nTwo".into();
+            lines.style.metrics = TextMetrics::Altium;
+            lines.style.bold = true;
+            let item = Item::new(text_prim(
+                &lines,
+                0.0,
+                Anchor {
+                    h: HAlign::Left,
+                    v: VAlign::Bottom,
+                },
+                false,
+            ));
+            let bounds = item.bounds();
+            let shape = v.text_shape(
+                ui,
+                rect,
+                &item,
+                bounds,
+                &v.drawing.layers[0],
+                bounds,
+                0.0,
+                1.0,
+            );
+            let Some(Shape::Vec(inks)) = shape else {
+                panic!("expected bold text");
+            };
+            assert!(inks.len() > 1);
+            let Shape::Text(text) = &inks[0] else {
+                panic!("expected text");
+            };
+            assert_eq!(text.galley.rows.len(), 2);
+            let row = &text.galley.rows[0];
+            let baseline = text.pos.y + row.pos.y + row.glyphs[0].pos.y;
+            assert!((baseline - rect.center().y).abs() < 0.01);
+        });
+    }
+
+    #[test]
+    fn paper_grid_follows_the_view_but_omits_dense_or_invisible_lines() {
+        use egui::{Pos2, Rect, vec2};
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let mut shapes = Vec::new();
+        v.camera.fit(rect, &v.drawing.frame);
+        v.paper_grid(rect, 0.000_001, &mut shapes);
+        assert_eq!(shapes.len(), 0);
+        for scale in [10.0, 20.0] {
+            v.camera.scale = scale;
+            shapes.clear();
+            v.paper_grid(rect, 2.54, &mut shapes);
+            let [egui::Shape::Mesh(lines)] = shapes.as_slice() else {
+                panic!("expected grid lines drawn as one mesh");
+            };
+            let pitch = lines.vertices[8].pos.x - lines.vertices[4].pos.x;
+            assert!((pitch - scale * 2.54).abs() < 0.01);
+        }
+        shapes.clear();
+        v.camera.center = [10_000.0, 10_000.0];
+        v.paper_grid(rect, 2.54, &mut shapes);
+        assert_eq!(shapes.len(), 0);
+    }
+
+    #[test]
+    fn harness_rail_width_scales_with_view_zoom() {
+        use ecad_draw::sheet::{SheetTheme, sheet_drawing};
+        use ecad_model::geometry::{Point, Stroke, mm};
+        use ecad_model::schematic::{Sheet, Wire};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let wire = Wire {
+            points: vec![Point::ZERO, Point::new(mm(20.0), 0)],
+            stroke: Stroke {
+                width: mm(0.508),
+                ..Default::default()
+            },
+        };
+        let sheet = Sheet {
+            harnesses: vec![wire],
+            ..Default::default()
+        };
+        let mut v = DrawingView::new(arc(sheet_drawing(&sheet, &SheetTheme::altium())));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        v.camera.center = [10.0, 0.0];
+        for scale in [5.0, 10.0, 20.0] {
+            v.camera.scale = scale;
+            let Some(Shape::Mesh(mesh)) = v.mesh_shape(rect, &v.meshes[0].mesh, 1.0) else {
+                panic!("expected a harness drawing");
+            };
+            let bounds = mesh
+                .vertices
+                .iter()
+                .filter(|vertex| vertex.color.a() == 255)
+                .fold(Rect::NOTHING, |mut bounds, vertex| {
+                    bounds.extend_with(vertex.pos);
+                    bounds
+                });
+            // Only the 20 mil trunk is opaque. Slashes extend past it.
+            assert!((bounds.height() - 0.508 * scale).abs() < 0.01);
+        }
     }
 
     #[test]

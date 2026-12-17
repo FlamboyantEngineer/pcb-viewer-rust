@@ -87,6 +87,12 @@ pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> 
             0.38,
         ),
         Material::srgb("silkscreen_bottom", silk(Side::Bottom), 0.0, 0.72),
+        Material::srgb(
+            "flex_laminate",
+            Color::rgba(0xdb, 0xb9, 0x77, 210),
+            0.0,
+            0.65,
+        ),
     ]
 }
 
@@ -178,6 +184,23 @@ impl Builder<'_> {
             .iter()
             .filter(|t| t.text.visible && t.layer == layer)
         {
+            if let Some(ink) = ecad_draw::lettering::ink(t) {
+                for polygon in ink {
+                    merged.push(
+                        polygon
+                            .into_iter()
+                            .map(|ring| {
+                                ring.into_iter()
+                                    .map(|[x, y]| {
+                                        self.xy(Point::from_mm(f64::from(x), f64::from(y)))
+                                    })
+                                    .collect()
+                            })
+                            .collect(),
+                    );
+                }
+                continue;
+            }
             let mut prim = ecad_draw::board::board_text_prim(t);
             if let ecad_draw::Prim::Text { font, .. } = &mut prim {
                 *font = ecad_draw::TextFont::Stroke;
@@ -200,7 +223,19 @@ impl Builder<'_> {
     pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore<'_>], area: &Region) {
         let layer = foil.layer;
         let Layer::Copper(index) = layer else { return };
-        let side = layer.side();
+        // A continuous internal foil can become either outer surface when the
+        // enclosing layers stop. Artwork belongs to the physical face, while
+        // foil, edge and plating visibility stay with the original copper ID.
+        let side = layer.side().or_else(|| {
+            let region = self.region?;
+            if foil.z > region.top as f64 / 1e6 {
+                Some(Side::Top)
+            } else if foil.z < region.bottom as f64 / 1e6 {
+                Some(Side::Bottom)
+            } else {
+                None
+            }
+        });
         let mut metal = self.artwork(layer);
         let mut holes = Region::new();
         let mut windows = Region::new();
@@ -279,25 +314,39 @@ impl Builder<'_> {
             )
         };
         let z = |height| base + sign * height;
-        let mut foil_mesh = Mesh::new(format!("copper_{tag}"), mat::COPPER);
+        let foil_name = |kind| {
+            if layer.side().is_some() {
+                format!("{kind}_{tag}")
+            } else {
+                format!("inner_copper_{index}")
+            }
+        };
+        let mut foil_mesh = Mesh::new(foil_name("copper"), mat::COPPER);
         face(&mut foil_mesh, &metal, foil.z, up);
-        let mut edges = Mesh::new(format!("copper_edges_{tag}"), mat::COPPER);
+        let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER);
         walls(&mut edges, &solid, base, foil.z);
 
         // Mask artwork also defines exposed lands on fabrication-only boards.
-        let artwork = self.artwork(Layer::SolderMask(s));
-        lands.extend(artwork.iter().cloned());
-        windows.extend(artwork);
+        let present = |layer| self.region.is_none_or(|r| r.contains_layer(layer));
+        if present(Layer::SolderMask(s)) {
+            let artwork = self.artwork(Layer::SolderMask(s));
+            lands.extend(artwork.iter().cloned());
+            windows.extend(artwork);
+        }
         wind(&mut windows);
         wind(&mut lands);
-        let mask = combine(area, &windows, OverlayRule::Difference);
+        let mask = if present(Layer::SolderMask(s)) {
+            combine(area, &windows, OverlayRule::Difference)
+        } else {
+            Region::new()
+        };
         let plated = combine(
             &combine(&lands, &metal, OverlayRule::Intersect),
             &windows,
             OverlayRule::Intersect,
         );
         let covered = combine(&metal, &mask, OverlayRule::Intersect);
-        let mut finish = Mesh::new(format!("finish_{tag}"), mat::FINISH);
+        let mut finish = Mesh::new(foil_name("finish"), mat::FINISH);
         face(&mut finish, &plated, z(PLATING), up);
         let mut film = Mesh::new(format!("mask_{tag}"), mask_index);
         face(&mut film, &mask, z(MASK), up);
@@ -305,12 +354,26 @@ impl Builder<'_> {
         face(&mut relief, &covered, z(MASK + RELIEF), up);
         walls(&mut relief, &covered, z(MASK), z(MASK + RELIEF));
 
-        paste.extend(self.artwork(Layer::SolderPaste(s)));
         let mut stencil = Mesh::new(format!("paste_{tag}"), mat::PASTE);
-        face(&mut stencil, &clipped(paste, area, &holes), z(PASTE), up);
+        if present(Layer::SolderPaste(s)) {
+            paste.extend(self.artwork(Layer::SolderPaste(s)));
+            face(&mut stencil, &clipped(paste, area, &holes), z(PASTE), up);
+        }
         let mut silk = Mesh::new(format!("silkscreen_{tag}"), silk_index);
-        let ink = self.artwork(Layer::Silkscreen(s));
-        face(&mut silk, &clipped(ink, &mask, &Region::new()), z(SILK), up);
+        if present(Layer::Silkscreen(s)) {
+            let ink = self.artwork(Layer::Silkscreen(s));
+            let substrate = if present(Layer::SolderMask(s)) {
+                &mask
+            } else {
+                area
+            };
+            face(
+                &mut silk,
+                &clipped(ink, substrate, &Region::new()),
+                z(SILK),
+                up,
+            );
+        }
         self.scene
             .meshes
             .extend([foil_mesh, edges, finish, film, relief, stencil, silk]);

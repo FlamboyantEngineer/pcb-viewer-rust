@@ -17,6 +17,7 @@ const int GOLD = 5;
 const int TIN = 6;
 const int SILKSCREEN = 7;
 const int SOLDER_PASTE = 8;
+const int FLEX_LAMINATE = 9;
 
 const float TAU = 6.28318530718;
 
@@ -118,6 +119,12 @@ vec3 boardColor(vec3 n, float pixelsize) {
         slope = 0.045 * resin.yz;
         roughness = max(0.68, roughness);
         sheen = 0.40;
+    } else if (u_surface == FLEX_LAMINATE) {
+        // Smooth film without the rigid core's woven glass texture.
+        vec3 film = grain(uv, pixelsize, vec2(9.0));
+        base *= 1.0 + 0.025 * film.x;
+        slope = 0.018 * film.yz;
+        sheen = 0.33;
     } else if (u_surface == MASK || u_surface == COVERED_COPPER) {
         bool covered = u_surface == COVERED_COPPER;
         vec3 peel = grain(uv, pixelsize, vec2(8.0));
@@ -184,5 +191,7 @@ void main() {
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
-    out_color = vec4(color, 1.0);
+    // egui's blend function expects premultiplied display colours.
+    float opacity = u_surface == FLEX_LAMINATE ? u_color.a : 1.0;
+    out_color = vec4(color * opacity, opacity);
 }

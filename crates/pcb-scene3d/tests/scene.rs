@@ -153,6 +153,7 @@ fn draws_silkscreen_text() {
         role: ecad_model::board::TextRole::Plain,
         component: Some(0),
         knockout: false,
+        frame: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let silk = scene

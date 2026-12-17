@@ -891,24 +891,40 @@ mod gl {
                 let u_model = loc("u_model");
                 let u_color = loc("u_color");
                 let u_emissive = loc("u_emissive");
-                for (m, up) in data.meshes.iter().zip(&self.meshes) {
-                    if m.component.is_some() && !show_components {
-                        continue;
+                // Resolve all opaque copper first. A thin laminate is one optical
+                // film, so blend only its near face over the far-side conductors.
+                for film in [false, true] {
+                    if film {
+                        gl.enable(glow::BLEND);
+                        gl.enable(glow::CULL_FACE);
+                        gl.cull_face(glow::BACK);
                     }
-                    let (color, emission) = super::material(m, selected);
-                    gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
-                    gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
-                    if m.surface != super::Surface::Model {
-                        gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
+                    for (m, up) in data.meshes.iter().zip(&self.meshes) {
+                        if (m.surface == super::Surface::FlexLaminate) != film
+                            || (m.component.is_some() && !show_components)
+                        {
+                            continue;
+                        }
+                        let (color, emission) = super::material(m, selected);
+                        gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                        gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
+                        if m.surface != super::Surface::Model {
+                            gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
+                        }
+                        gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
+                        gl.uniform_3_f32(
+                            u_emissive.as_ref(),
+                            emission[0],
+                            emission[1],
+                            emission[2],
+                        );
+                        gl.bind_vertex_array(Some(up.vao));
+                        gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
                     }
-                    gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
-                    gl.uniform_3_f32(u_emissive.as_ref(), emission[0], emission[1], emission[2]);
-                    gl.bind_vertex_array(Some(up.vao));
-                    gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
                 }
+                gl.disable(glow::CULL_FACE);
                 gl.bind_vertex_array(None);
                 gl.disable(glow::DEPTH_TEST);
-                gl.enable(glow::BLEND);
             }
         }
     }
