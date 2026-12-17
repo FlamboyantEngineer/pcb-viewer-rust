@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ecad_model::schematic::{FieldRole, Schematic};
-use ecad_model::{Design, Severity};
+use ecad_model::{Design, Severity, VariantPart};
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -151,7 +151,14 @@ pub struct Project {
 }
 
 impl Project {
-    /// Analyses `design`, applying the variant named `variant` when it exists.
+    /// Analyses `design`, applying the variant named `variant` (ASCII case-insensitive) when it
+    /// exists; `None` or an unknown name analyses the design as drawn.
+    ///
+    /// For each part the variant lists ([`ecad_model::Variant::parts`], by designator): an
+    /// alternate part replaces the row's `lib_id`, `footprint` and fields; field overrides
+    /// replace properties (and `value` / `footprint` for the fields with those roles); `dnp`,
+    /// `exclude_from_bom` and `exclude_from_board` replace the drawn state when the variant sets
+    /// them. The BOM, the pin list and the unmatched-part checks all see the varied parts.
     pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
         let mut out = Self::default();
         let variant = variant.and_then(|v| {
@@ -290,6 +297,16 @@ impl Project {
             }
         }
 
+        // The selected variant changes parts before anything is checked or listed, so that a
+        // part the variant takes off the board is not reported as missing from it.
+        if let Some(v) = variant {
+            for row in rows.values_mut() {
+                if let Some(part) = v.part(&row.designator) {
+                    apply_variant(row, part);
+                }
+            }
+        }
+
         if has_schematic && design.board.is_some() {
             for row in rows.values() {
                 let unmatched = match row.reconciliation {
@@ -309,22 +326,6 @@ impl Project {
                         format!("{} appears only in the {place}.", row.designator),
                         Some(&row.designator),
                     ));
-                }
-            }
-        }
-
-        if let Some(v) = variant {
-            for row in rows.values_mut() {
-                if v.not_fitted.contains(&row.designator) {
-                    row.dnp = true;
-                }
-                if let Some(over) = v.overrides.get(&row.designator) {
-                    for (k, val) in over {
-                        if FieldRole::from_name(k) == FieldRole::Value {
-                            row.value.clone_from(val);
-                        }
-                        row.properties.insert(k.clone(), val.clone());
-                    }
                 }
             }
         }
@@ -495,6 +496,42 @@ impl Project {
     }
 }
 
+/// Applies one part's variant changes: the alternate part first (library reference,
+/// footprint, its fields), then the variant's own field overrides, then the fitted/BOM/board
+/// states the variant sets. Fields named like the value or the footprint
+/// ([`FieldRole::from_name`]) also replace the row's `value` / `footprint`.
+fn apply_variant(row: &mut ComponentRow, part: &VariantPart) {
+    fn fields(row: &mut ComponentRow, fields: &BTreeMap<String, String>) {
+        for (k, val) in fields {
+            match FieldRole::from_name(k) {
+                FieldRole::Value => row.value.clone_from(val),
+                FieldRole::Footprint => row.footprint.clone_from(val),
+                _ => {}
+            }
+            row.properties.insert(k.clone(), val.clone());
+        }
+    }
+    if let Some(alt) = &part.alternate {
+        if !alt.lib_id.is_empty() {
+            row.lib_id.clone_from(&alt.lib_id);
+        }
+        if let Some(fp) = &alt.footprint {
+            row.footprint.clone_from(fp);
+        }
+        fields(row, &alt.fields);
+    }
+    fields(row, &part.fields);
+    if let Some(dnp) = part.dnp {
+        row.dnp = dnp;
+    }
+    if let Some(x) = part.exclude_from_bom {
+        row.exclude_from_bom = x;
+    }
+    if let Some(x) = part.exclude_from_board {
+        row.exclude_from_board = x;
+    }
+}
+
 fn check(severity: Severity, code: &str, message: String, designator: Option<&String>) -> Check {
     Check {
         severity,
@@ -540,7 +577,7 @@ fn pins(
             for r in &c.symbols {
                 let inst = &sch.instances[r.instance];
                 let sym = &sch.sheets[inst.sheet].symbols[r.symbol];
-                for (pi, pin) in sym.pins.iter().enumerate() {
+                for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
                     let net = net_of.get(&PinRef {
                         instance: r.instance,
                         symbol: r.symbol,

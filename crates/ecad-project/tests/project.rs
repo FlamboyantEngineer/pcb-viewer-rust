@@ -1,11 +1,14 @@
 //! Builds small designs by hand and checks nets, matching, BOM and checks.
 
+use std::collections::BTreeMap;
+
 use ecad_model::board::{Board, Component, Pad};
 use ecad_model::geometry::{Point, Text, TextStyle, mm};
+use ecad_model::schematic::UnitBody;
 use ecad_model::schematic::{
     LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetSymbol, Wire,
 };
-use ecad_model::{Design, SourceFormat, Variant};
+use ecad_model::{AlternatePart, Design, SourceFormat, Variant, VariantPart};
 use ecad_project::{Project, Reconciliation};
 
 fn p(x: f64, y: f64) -> Point {
@@ -33,6 +36,7 @@ fn label(kind: LabelKind, name: &str, at: Point) -> NetLabel {
         },
         graphics: Vec::new(),
         length: None,
+        parameters: BTreeMap::new(),
     }
 }
 
@@ -118,11 +122,9 @@ fn design() -> Design {
     let mut d = Design::new(SourceFormat::KiCad, "test");
     d.schematic = Some(schematic);
     d.board = Some(board);
-    d.variants.push(Variant {
-        name: "Lite".into(),
-        not_fitted: ["R3".to_owned()].into(),
-        ..Variant::default()
-    });
+    let mut lite = Variant::new("Lite");
+    lite.part_mut("R3").dnp = Some(true);
+    d.variants.push(lite);
     d
 }
 
@@ -811,4 +813,107 @@ fn a_local_label_meets_a_power_net_of_its_name_on_the_same_sheet() {
         assert_eq!(net_of(&project, r, "2").as_deref(), Some("BAT-"), "{r}");
     }
     assert_eq!(net_of(&project, "R5", "2").as_deref(), Some("/other/BAT-"));
+}
+
+/// R1 (KS16, AS7): a variant changes fitting, BOM and board states, fields and the part itself,
+/// the same way whichever reader filled it.
+#[test]
+fn a_selected_variant_changes_parts_bom_and_checks() {
+    let mut d = design();
+    // R9 is DNP on the board as drawn; the variant fits it again.
+    d.board.as_mut().unwrap().components[3].do_not_populate = true;
+    let mut v = Variant::new("Pilot");
+    v.description = Some("pilot run".into());
+    v.parts.insert(
+        "R1".into(),
+        VariantPart {
+            fields: [
+                ("Value".to_owned(), "4k7".to_owned()),
+                ("MPN".to_owned(), "RC0603-4K7".to_owned()),
+            ]
+            .into(),
+            ..VariantPart::default()
+        },
+    );
+    v.parts.insert(
+        "R2".into(),
+        VariantPart {
+            alternate: Some(AlternatePart {
+                lib_id: "Device:R_Small".into(),
+                library: None,
+                footprint: Some("R_0402".into()),
+                fields: [("Comment".to_owned(), "1k5".to_owned())].into(),
+            }),
+            exclude_from_bom: Some(true),
+            ..VariantPart::default()
+        },
+    );
+    v.part_mut("R3").exclude_from_board = Some(true);
+    v.part_mut("R9").dnp = Some(false);
+    d.variants.push(v);
+
+    let base = Project::analyze(&d, None);
+    let pilot = Project::analyze(&d, Some("pilot"));
+    let c = |p: &Project, des: &str| p.component(des).unwrap().clone();
+
+    assert_eq!(c(&base, "R1").value, "10k");
+    assert_eq!(c(&pilot, "R1").value, "4k7");
+    assert_eq!(c(&pilot, "R1").properties["MPN"], "RC0603-4K7");
+
+    let r2 = c(&pilot, "R2");
+    assert_eq!(
+        (r2.lib_id.as_str(), r2.footprint.as_str(), r2.value.as_str()),
+        ("Device:R_Small", "R_0402", "1k5")
+    );
+    assert!(r2.exclude_from_bom);
+    assert!(c(&base, "R9").dnp && !c(&pilot, "R9").dnp);
+    assert!(c(&pilot, "R3").exclude_from_board);
+
+    let in_bom =
+        |p: &Project, des: &str| p.bom.iter().any(|r| r.designators.iter().any(|d| d == des));
+    assert!(in_bom(&base, "R2") && !in_bom(&pilot, "R2"));
+    assert!(!in_bom(&base, "R9") && in_bom(&pilot, "R9"));
+    assert!(
+        pilot
+            .bom
+            .iter()
+            .any(|r| r.value == "4k7" && r.designators == ["R1"])
+    );
+    // An unknown name analyses the design as drawn.
+    assert_eq!(Project::analyze(&d, Some("nope")), base);
+}
+
+/// R8 (KS20): a sheet used twice can show a different unit in each instance; pins and nets
+/// follow the unit of the instance.
+#[test]
+fn each_sheet_instance_uses_its_own_unit() {
+    let mut d = design();
+    let sch = d.schematic.as_mut().unwrap();
+    let r2 = &mut sch.sheets[1].symbols[0];
+    r2.unit = 1;
+    r2.instance_units.insert("/b".into(), 2);
+    // Unit 2 has pins 3 and 4 at the same places.
+    r2.other_units.push(UnitBody {
+        unit: 2,
+        graphics: Vec::new(),
+        pins: vec![pin("3", p(0.0, 0.0)), pin("4", p(10.0, 0.0))],
+    });
+    let project = Project::analyze(&d, None);
+    let numbers = |des: &str| -> Vec<String> {
+        project
+            .pins
+            .iter()
+            .filter(|r| r.designator == des)
+            .map(|r| r.number.clone())
+            .collect()
+    };
+    // /a shows R2 unit 1, /b shows R3 = unit 2.
+    assert_eq!(numbers("R2"), ["1", "2"]);
+    let r3 = numbers("R3");
+    assert!(
+        r3.contains(&"3".to_owned()) && r3.contains(&"4".to_owned()),
+        "{r3:?}"
+    );
+    // Unit 2's pin 4 is on GND in instance /b.
+    assert_eq!(net_of(&project, "R3", "4").as_deref(), Some("GND"));
 }

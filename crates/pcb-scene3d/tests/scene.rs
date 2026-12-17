@@ -56,10 +56,10 @@ fn board() -> Board {
                 corner_radius: mm(0.1),
             },
             size: Size::new(mm(0.8), mm(0.9)),
-            copper: LayerSpan {
+            copper: Some(LayerSpan {
                 from: Layer::TOP_COPPER,
                 to: Layer::TOP_COPPER,
-            },
+            }),
             mask: [true, false],
             ..Pad::default()
         });
@@ -284,10 +284,10 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         position: Point::from_mm(15.0, 5.0),
         rotation: 90.0,
         layer_overrides: vec![(Layer::BOTTOM_COPPER, face.clone())],
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::BOTTOM_COPPER,
             to: Layer::BOTTOM_COPPER,
-        },
+        }),
         mask: [false, true],
         paste: [false, true],
         ..Default::default()
@@ -314,6 +314,7 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         component: Some(0),
         net: None,
         clear: false,
+        keepout: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let mesh = |name: &str| scene.meshes.iter().find(|m| m.name == name).unwrap();
@@ -362,10 +363,10 @@ fn face_specific_pad_margins_and_stencil_only_pads() {
         Vec::<Polygon>::new()
     );
     b.pads = vec![pad.clone()];
-    pad.copper = LayerSpan {
+    pad.copper = Some(LayerSpan {
         from: Layer::BOTTOM_COPPER,
         to: Layer::BOTTOM_COPPER,
-    };
+    });
     pad.position = Point::from_mm(8.0, 4.0);
     pad.paste = [true, false];
     pad.paste_margin = None;

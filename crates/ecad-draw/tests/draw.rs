@@ -30,10 +30,10 @@ fn board() -> Board {
         position: p(5.0, 5.0),
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         mask: [true, false],
         net: Some(gnd),
         ..Pad::default()
@@ -54,7 +54,8 @@ fn board() -> Board {
         drill: mm(0.3),
         span: LayerSpan::THROUGH,
         net: Some(gnd),
-        tented: [true, true],
+        mask: [ecad_model::board::ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
     });
     b
 }
@@ -264,6 +265,7 @@ fn kicad_sheet_pins_and_hierarchical_labels_are_a_small_flag_and_plain_text() {
         },
         graphics: Vec::new(),
         length: None,
+        parameters: std::collections::BTreeMap::new(),
     };
     // An input hierarchical label reading left: a flag one text height long, text after it.
     let (flag, text) = kicad_label(
@@ -406,6 +408,7 @@ fn label_layout_follows_the_data_not_the_theme() {
         },
         graphics: Vec::new(),
         length: None,
+        parameters: std::collections::BTreeMap::new(),
     });
     let placed = |theme: &SheetTheme| -> Vec<Prim> {
         sheet_drawing(&s, theme).layers[0]

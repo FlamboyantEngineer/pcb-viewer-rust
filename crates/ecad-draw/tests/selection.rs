@@ -101,7 +101,7 @@ fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
             component: Some(i),
             size: Size::new(mm(2.0), mm(2.0)),
             shape: PadShape::Rect,
-            copper: LayerSpan::THROUGH,
+            copper: Some(LayerSpan::THROUGH),
             ..Pad::default()
         });
     }

@@ -43,10 +43,10 @@ fn board() -> Board {
         position: p(5.0, 5.0),
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         mask: [true, false],
         net: Some(gnd),
         ..Pad::default()
@@ -67,7 +67,8 @@ fn board() -> Board {
         drill: mm(0.3),
         span: LayerSpan::THROUGH,
         net: Some(gnd),
-        tented: [true, true],
+        mask: [ecad_model::board::ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
     });
     b.texts.push(BoardText {
         layer: Layer::Silkscreen(Side::Top),
@@ -234,6 +235,7 @@ fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
         component: None,
         net: None,
         clear,
+        keepout: None,
     };
     b.graphics.push(square(1.0, 1.0, 8.0, false));
     b.graphics.push(square(2.0, 2.0, 6.0, true));
@@ -273,6 +275,7 @@ fn backslash_overbars_only_on_net_identifiers() {
             text: name,
             graphics: Vec::new(),
             length: None,
+            parameters: std::collections::BTreeMap::new(),
         }],
         ..Sheet::default()
     };

@@ -30,7 +30,8 @@ fn via(x: f64, from: Layer, to: Layer) -> Via {
         diameter: mm(1.2),
         span: LayerSpan { from, to },
         net: None,
-        tented: [false; 2],
+        mask: [ecad_model::board::ViaMask::Open { diameter: mm(1.2) }; 2],
+        layer_diameters: Vec::new(),
     }
 }
 
@@ -176,7 +177,8 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         outline: outline.clone(),
         fill: vec![Polygon::simple(outline.clone())],
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -188,6 +190,7 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
         component: None,
         net: None,
         clear: false,
+        keepout: None,
     });
     b.vias.push(via(4.0, TOP, IN1));
     b.pads.push(Pad {
@@ -224,7 +227,7 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
     let mut b = board();
     b.vias.push(via(0.0, TOP, BOT));
     b.vias.push(via(4.0, TOP, BOT));
-    b.vias[1].tented[1] = true;
+    b.vias[1].mask[1] = ecad_model::board::ViaMask::Covered;
     b.pads.push(Pad {
         size: Size::new(mm(1.8), mm(1.8)),
         shape: PadShape::Rect,
@@ -295,6 +298,7 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
         component: None,
         net: None,
         clear: false,
+        keepout: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let foil = mesh(&scene, "inner_copper_1");
@@ -343,6 +347,7 @@ fn dense_drills_leave_the_expected_copper_area_and_winding() {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
@@ -393,7 +398,7 @@ fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
         position: Point::from_mm(-3.0, 0.0),
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: LayerSpan { from: IN2, to: IN2 },
+        copper: Some(LayerSpan { from: IN2, to: IN2 }),
         ..Pad::default()
     });
     b.vias = vec![via(3.0, TOP, BOT), via(6.0, TOP, IN2)];
@@ -442,7 +447,8 @@ fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
         outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
         fill: Vec::new(),
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -517,7 +523,8 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         outline: Contour::rect(Point::from_mm(x0, -5.0), Point::from_mm(x1, 5.0)),
         fill: Vec::new(),
         priority,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     };
@@ -618,10 +625,10 @@ fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
     });
     b.holes.push(Hole {
         position: Point::from_mm(3.0, 1.0),
-        rotation: 90.0,
         drill: Drill {
             diameter: mm(1.0),
-            offset: Point::from_mm(-1.0, 0.0),
+            // A free hole's offset is in board axes (there is no hole rotation any more).
+            offset: Point::from_mm(0.0, -1.0),
             ..Drill::default()
         },
         ..Hole::default()
@@ -701,7 +708,6 @@ fn shaft_walls_end_at_routed_edges_without_closing_castellations() {
     b.vias = vec![via(10.0, TOP, BOT), via(11.0, TOP, BOT), via(0.0, TOP, BOT)];
     b.holes.push(Hole {
         position: Point::from_mm(2.0, 0.0),
-        rotation: 0.0,
         drill: Drill {
             diameter: mm(1.0),
             plated: true,

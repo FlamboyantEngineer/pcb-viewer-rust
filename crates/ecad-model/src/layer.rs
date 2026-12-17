@@ -44,14 +44,10 @@ impl Side {
 /// the remaining drawing layers that have no counterpart elsewhere (KiCad `Dwgs.User`,
 /// `Cmts.User`, `Eco1.User`, `Eco2.User` as `User(0)` … `User(3)`).
 ///
-/// In the serde form a side-carrying layer is `{"kind": "silkscreen", "index": "top"}`: the
-/// `index` key holds the side for those layers.
+/// In the serde form a numbered layer is `{"kind": "copper", "index": 0}`, a side-carrying
+/// layer `{"kind": "silkscreen", "side": "top"}` and any other `{"kind": "board_outline"}`.
+/// The side was written under `index` before round 2; that still reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(
-    feature = "serde",
-    serde(tag = "kind", content = "index", rename_all = "snake_case")
-)]
 pub enum Layer {
     /// A copper layer, see the type docs for numbering.
     Copper(u8),
@@ -149,7 +145,9 @@ impl Layer {
     }
 }
 
-/// The copper layers a pad, via or hole spans, inclusive, in stack order.
+/// The copper layers a pad, via or hole spans, inclusive, in stack order. Both ends are copper
+/// layers; "no copper" is expressed by the owner's `Option<LayerSpan>` being `None` (there is
+/// no empty-span sentinel). A span with a non-copper end contains no layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct LayerSpan {
@@ -167,15 +165,6 @@ impl Default for LayerSpan {
 }
 
 impl LayerSpan {
-    /// No copper, for example a stencil aperture defined as a surface mount pad.
-    /// Non-copper endpoints never participate in an inclusive copper range, so this span
-    /// contains no layer at all (not even [`Layer::Drill`]); any span with a non-copper end
-    /// behaves the same.
-    pub const NONE: LayerSpan = LayerSpan {
-        from: Layer::Drill,
-        to: Layer::Drill,
-    };
-
     /// All copper, top to bottom.
     pub const THROUGH: LayerSpan = LayerSpan {
         from: Layer::TOP_COPPER,
@@ -283,10 +272,156 @@ mod tests {
     }
 }
 
-#[test]
-fn empty_span_never_adds_metal_on_either_face_or_inner_layers() {
-    for i in 0..=u8::MAX {
-        assert!(!LayerSpan::NONE.contains(Layer::Copper(i)));
+#[cfg(feature = "serde")]
+mod serde_impl {
+    use super::{Layer, Side};
+    use serde::de::Error as _;
+    use serde::ser::SerializeMap;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    impl Layer {
+        fn parts(self) -> (&'static str, Option<u8>, Option<Side>) {
+            match self {
+                Layer::Copper(n) => ("copper", Some(n), None),
+                Layer::Silkscreen(s) => ("silkscreen", None, Some(s)),
+                Layer::SolderMask(s) => ("solder_mask", None, Some(s)),
+                Layer::SolderPaste(s) => ("solder_paste", None, Some(s)),
+                Layer::Adhesive(s) => ("adhesive", None, Some(s)),
+                Layer::Courtyard(s) => ("courtyard", None, Some(s)),
+                Layer::Fabrication(s) => ("fabrication", None, Some(s)),
+                Layer::BoardOutline => ("board_outline", None, None),
+                Layer::Mechanical(n) => ("mechanical", Some(n), None),
+                Layer::User(n) => ("user", Some(n), None),
+                Layer::KeepOut => ("keep_out", None, None),
+                Layer::Drill => ("drill", None, None),
+            }
+        }
     }
-    assert!(!LayerSpan::NONE.contains(Layer::Drill));
+
+    impl Serialize for Layer {
+        fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            let (kind, index, side) = self.parts();
+            let mut m =
+                s.serialize_map(Some(1 + usize::from(index.is_some() || side.is_some())))?;
+            m.serialize_entry("kind", kind)?;
+            if let Some(i) = index {
+                m.serialize_entry("index", &i)?;
+            }
+            if let Some(side) = side {
+                m.serialize_entry("side", &side)?;
+            }
+            m.end()
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum IndexOrSide {
+        Index(u8),
+        Side(Side),
+    }
+
+    #[derive(Deserialize)]
+    struct Repr {
+        kind: String,
+        #[serde(default)]
+        index: Option<IndexOrSide>,
+        #[serde(default)]
+        side: Option<Side>,
+    }
+
+    impl<'de> Deserialize<'de> for Layer {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            let r = Repr::deserialize(d)?;
+            let (index, old_side) = match r.index {
+                Some(IndexOrSide::Index(i)) => (Some(i), None),
+                Some(IndexOrSide::Side(s)) => (None, Some(s)),
+                None => (None, None),
+            };
+            let side = r.side.or(old_side);
+            let need_index = || index.ok_or_else(|| D::Error::missing_field("index"));
+            let need_side = || side.ok_or_else(|| D::Error::missing_field("side"));
+            Ok(match r.kind.as_str() {
+                "copper" => Layer::Copper(need_index()?),
+                "silkscreen" => Layer::Silkscreen(need_side()?),
+                "solder_mask" => Layer::SolderMask(need_side()?),
+                "solder_paste" => Layer::SolderPaste(need_side()?),
+                "adhesive" => Layer::Adhesive(need_side()?),
+                "courtyard" => Layer::Courtyard(need_side()?),
+                "fabrication" => Layer::Fabrication(need_side()?),
+                "board_outline" => Layer::BoardOutline,
+                "mechanical" => Layer::Mechanical(need_index()?),
+                "user" => Layer::User(need_index()?),
+                "keep_out" => Layer::KeepOut,
+                "drill" => Layer::Drill,
+                other => {
+                    return Err(D::Error::unknown_variant(
+                        other,
+                        &[
+                            "copper",
+                            "silkscreen",
+                            "solder_mask",
+                            "solder_paste",
+                            "adhesive",
+                            "courtyard",
+                            "fabrication",
+                            "board_outline",
+                            "mechanical",
+                            "user",
+                            "keep_out",
+                            "drill",
+                        ],
+                    ));
+                }
+            })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn layers_name_their_side_and_still_read_the_old_index_key() {
+            let all = [
+                Layer::Copper(3),
+                Layer::BOTTOM_COPPER,
+                Layer::Silkscreen(Side::Bottom),
+                Layer::SolderMask(Side::Top),
+                Layer::SolderPaste(Side::Top),
+                Layer::Adhesive(Side::Bottom),
+                Layer::Courtyard(Side::Top),
+                Layer::Fabrication(Side::Bottom),
+                Layer::BoardOutline,
+                Layer::Mechanical(13),
+                Layer::User(2),
+                Layer::KeepOut,
+                Layer::Drill,
+            ];
+            for l in all {
+                let json = serde_json::to_string(&l).unwrap();
+                assert_eq!(serde_json::from_str::<Layer>(&json).unwrap(), l, "{json}");
+            }
+            assert_eq!(
+                serde_json::to_string(&Layer::Silkscreen(Side::Top)).unwrap(),
+                r#"{"kind":"silkscreen","side":"top"}"#
+            );
+            assert_eq!(
+                serde_json::to_string(&Layer::Copper(0)).unwrap(),
+                r#"{"kind":"copper","index":0}"#
+            );
+            assert_eq!(
+                serde_json::to_string(&Layer::KeepOut).unwrap(),
+                r#"{"kind":"keep_out"}"#
+            );
+            // The layout written before round 2.
+            assert_eq!(
+                serde_json::from_str::<Layer>(r#"{"kind":"solder_mask","index":"bottom"}"#)
+                    .unwrap(),
+                Layer::SolderMask(Side::Bottom)
+            );
+            assert!(serde_json::from_str::<Layer>(r#"{"kind":"silkscreen"}"#).is_err());
+            assert!(serde_json::from_str::<Layer>(r#"{"kind":"nonsense"}"#).is_err());
+        }
+    }
 }

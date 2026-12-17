@@ -45,6 +45,7 @@ fn rect(layer: Layer, half_width: f64, clear: bool) -> Graphic {
         component: None,
         net: None,
         clear,
+        keepout: None,
     }
 }
 
@@ -73,7 +74,7 @@ fn plating_requires_both_an_opening_and_a_land() {
         // land is left out through the copper span, not through the pad kind.
         Pad {
             kind: PadKind::NonPlated,
-            copper: LayerSpan::NONE,
+            copper: None,
             paste: [true; 2],
             ..pad(3.0, 0.0)
         },
@@ -169,6 +170,7 @@ fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
         component: None,
         net: None,
         clear: false,
+        keepout: None,
     };
     b.graphics = vec![
         graphic(top_mask, line(-8.0, -6.0), mm(1.0), false),
@@ -281,7 +283,8 @@ fn bare_board_has_only_drilled_laminate() {
         drill: mm(0.6),
         span: LayerSpan::THROUGH,
         net: None,
-        tented: [true; 2],
+        mask: [ecad_model::board::ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
     });
     let scene = build_scene(
         &b,
@@ -304,7 +307,8 @@ fn tenting_suppresses_the_via_window_but_keeps_independent_pad_openings() {
         drill: mm(0.6),
         span: LayerSpan::THROUGH,
         net: None,
-        tented: [true; 2],
+        mask: [ecad_model::board::ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
     });
     b.pads.push(Pad {
         mask: [true, false],
@@ -337,7 +341,8 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
         }],
         outline,
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -430,6 +435,7 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
         b.texts.push(t);
         let scene = build_scene(&b, &SceneOptions::default());

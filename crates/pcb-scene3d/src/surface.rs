@@ -184,7 +184,7 @@ impl Builder<'_> {
             .board
             .zones
             .iter()
-            .filter(|z| zones && z.layer == layer && !z.keepout)
+            .filter(|z| zones && z.layer == layer && z.keepout.is_none())
         {
             merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
         }
@@ -354,7 +354,7 @@ impl Builder<'_> {
                     metal.push(vec![outer.clone()]);
                 }
                 if let Some(s) = side
-                    && bore.via.is_some_and(|v| !v.tented[s as usize])
+                    && bore.via.is_some_and(|v| !v.tented(s))
                 {
                     windows.push(vec![outer]);
                 }

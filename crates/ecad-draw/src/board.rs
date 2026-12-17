@@ -208,7 +208,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     }
     for h in &board.holes {
         holes.items.push(Item::new(Prim::Fill {
-            rings: vec![contour_pts(&h.drill.contour(h.position, h.rotation))],
+            rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
         }));
     }
     if !holes.items.is_empty() {
@@ -285,8 +285,8 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
             .and_then(|id| board.components.get(id))
             .map(|c| c.side)
             .or_else(|| {
-                (pad.copper.from == pad.copper.to)
-                    .then(|| pad.copper.from.side())
+                pad.copper
+                    .and_then(|c| (c.from == c.to).then(|| c.from.side()))
                     .flatten()
             });
         if mount.is_some_and(|side| side != front) {
@@ -422,7 +422,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         .zones
         .iter()
         .enumerate()
-        .filter(|(_, z)| z.layer == layer && !z.keepout)
+        .filter(|(_, z)| z.layer == layer && z.keepout.is_none())
         .map(|(i, _)| i)
         .collect();
     let rings: Vec<Vec<Point>> = zones
@@ -449,7 +449,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
             continue;
         };
-        if p.copper.contains(layer) && !connected(p.net, p.position) {
+        if p.copper.is_some_and(|c| c.contains(layer)) && !connected(p.net, p.position) {
             antipads.push(grown(d).contour(p.position, p.rotation));
         }
     }
@@ -464,7 +464,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         .iter()
         .filter(|h| h.drill.diameter > 0 && h.span.is_none_or(|s| s.contains(layer)))
     {
-        antipads.push(grown(h.drill).contour(h.position, h.rotation));
+        antipads.push(grown(h.drill).contour(h.position, 0.0));
     }
     Some(NegativePlane { zones, antipads })
 }
@@ -548,7 +548,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         return;
     }
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {
-        if z.keepout || z.fill.is_empty() {
+        if z.keepout.is_some() || z.fill.is_empty() {
             // A keep-out or a zone saved unfilled: its outline, dashed and thin, so it can
             // be seen and picked.
             let ring = contour_pts(&z.outline);
@@ -645,12 +645,15 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
             .vias
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.span.contains(side_copper(side)) && !v.tented[side as usize])
+            .filter(|(_, v)| v.span.contains(side_copper(side)))
         {
+            let Some(opening) = v.mask_opening(side) else {
+                continue;
+            };
             dl.items.push(
                 Item::new(Prim::Circle {
                     center: pt(v.position),
-                    radius: len(v.diameter) / 2.0,
+                    radius: len(opening) / 2.0,
                     width: 0.0,
                 })
                 .owner(Some(Owner::Via(i))),

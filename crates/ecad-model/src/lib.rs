@@ -14,8 +14,9 @@
 //!   `T(position) · Rz(rotation) · Rx(180°)` on the bottom side (flipped about the footprint's
 //!   own X axis), with `rotation` counter-clockwise as seen from the top
 //!   ([`board::Component::local_to_board`]);
-//! - readers reject non-finite numbers; the serde form writes a non-finite number as 0 so a
-//!   serialised model always reads back.
+//! - readers reject non-finite numbers; the serde form still round-trips one (a non-finite
+//!   angle is written as the string `"NaN"`, `"inf"` or `"-inf"`), and binary payloads (embedded
+//!   models, images) are written as base64 text, so a serialised model always reads back whole.
 
 pub mod board;
 pub mod geometry;
@@ -30,6 +31,8 @@ pub use board::Board;
 pub use geometry::{Coord, Point};
 pub use layer::{Layer, Side};
 pub use schematic::Schematic;
+
+use std::collections::BTreeMap;
 
 /// The tool a design came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,18 +67,98 @@ pub struct SourceInfo {
     pub generator: Option<String>,
 }
 
-/// An assembly variant: parts left off or changed for one build.
+/// An assembly variant: what changes, part by part, for one build of the design.
+///
+/// Parts are keyed by their designator in the design (for a schematic used several times, the
+/// instance designator, [`schematic::SchSymbol::designator_in`]; equal to
+/// [`board::Component::designator`] on the board). A part not listed is built as drawn. Both the
+/// KiCad reader (project variant names and per-instance `(variant …)` data) and the Altium reader
+/// (`[ProjectVariantN]` sections of the project file) fill it; `ecad-project` applies one
+/// selected variant to its component list, BOM and queries.
+///
+/// The serde form also reads the layout of earlier versions (`not_fitted`, a set of
+/// designators, and `overrides`, designator to field values).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(from = "serde_util::VariantRepr"))]
 pub struct Variant {
-    /// Variant name.
+    /// Variant name, as the project names it.
     pub name: String,
-    /// Description, when the source has one.
+    /// Description, when the source has one (KiCad project variant description, Altium
+    /// `Description` of the variant section).
     pub description: Option<String>,
-    /// Designators that are not fitted in this variant.
-    pub not_fitted: std::collections::BTreeSet<String>,
-    /// Field overrides by designator, such as a different value or part number.
-    pub overrides: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    /// What changes per part, by designator. Parts not listed are unchanged.
+    pub parts: BTreeMap<String, VariantPart>,
+}
+
+impl Variant {
+    /// A variant with a name and nothing changed.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The changes for `designator`, if the variant changes that part.
+    pub fn part(&self, designator: &str) -> Option<&VariantPart> {
+        self.parts.get(designator)
+    }
+
+    /// The changes for `designator`, created empty when missing (for readers).
+    pub fn part_mut(&mut self, designator: &str) -> &mut VariantPart {
+        self.parts.entry(designator.to_owned()).or_default()
+    }
+
+    /// Designators this variant leaves off the board (`dnp == Some(true)`), in key order.
+    pub fn not_fitted(&self) -> impl Iterator<Item = &str> {
+        self.parts
+            .iter()
+            .filter(|(_, p)| p.dnp == Some(true))
+            .map(|(d, _)| d.as_str())
+    }
+}
+
+/// How one part differs in a [`Variant`]. Every `Option` is `None` when the variant keeps the
+/// part's own value; `Some` replaces it (so a variant can also fit a part that is DNP as drawn).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct VariantPart {
+    /// Not fitted (do not populate) in this variant: KiCad variant `(dnp yes|no)`, Altium
+    /// variation `Kind=1` (not fitted) sets `Some(true)`.
+    pub dnp: Option<bool>,
+    /// Excluded from the bill of materials in this variant (KiCad variant `in_bom`, with the
+    /// polarity of the file version resolved by the reader: `Some(true)` = excluded).
+    pub exclude_from_bom: Option<bool>,
+    /// Excluded from the board in this variant (KiCad variant `on_board`, inverted:
+    /// `Some(true)` = not on the board).
+    pub exclude_from_board: Option<bool>,
+    /// Field values the variant overrides, by field name as the tool writes it (`Value`,
+    /// `Comment`, `Footprint`, `Manufacturer Part Number`, …). Applied after `alternate`, so
+    /// they win over the alternate part's fields. Consumers find the value and footprint by
+    /// [`schematic::FieldRole::from_name`].
+    pub fields: BTreeMap<String, String>,
+    /// A different part fitted in this variant (Altium variation `Kind=2`); `None` keeps the
+    /// part as drawn.
+    pub alternate: Option<AlternatePart>,
+}
+
+/// A part fitted instead of the drawn one in a [`Variant`] (Altium "alternate part").
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct AlternatePart {
+    /// Library reference of the alternate symbol (Altium `AlternatePart` / `LibReference`);
+    /// empty when the source names none (then the drawn `lib_id` stays).
+    pub lib_id: String,
+    /// Library the alternate comes from (Altium `AlternateLibraryName`), when named.
+    pub library: Option<String>,
+    /// Footprint of the alternate (Altium `AlternateFootprint`), when named.
+    pub footprint: Option<String>,
+    /// Field values of the alternate part by field name, such as `Comment` (Altium
+    /// `AlternateComment`) or `Description`; they replace the drawn part's values.
+    pub fields: BTreeMap<String, String>,
 }
 
 /// How serious a [`Diagnostic`] is.
@@ -172,36 +255,42 @@ impl Design {
     }
 }
 
-/// Serde helpers that write a non-finite `f64` as 0 and read `null` back as 0, so that a
-/// serialised model always deserialises (JSON has no NaN or infinity).
 #[cfg(feature = "serde")]
-mod finite {
-    use serde::{Deserialize, Deserializer, Serializer};
+mod serde_util;
 
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes fields by reference
-    pub fn serialize<S: Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_f64(if value.is_finite() { *value } else { 0.0 })
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variant_parts_say_what_changes() {
+        let mut v = Variant::new("Lite");
+        v.part_mut("R1").dnp = Some(true);
+        v.part_mut("C2").fields.insert("Value".into(), "22u".into());
+        v.part_mut("C3").dnp = Some(false);
+        assert_eq!(v.not_fitted().collect::<Vec<_>>(), ["R1"]);
+        assert_eq!(v.part("C2").unwrap().fields["Value"], "22u");
+        assert!(v.part("U1").is_none());
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-        Ok(Option::<f64>::deserialize(d)?
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0))
-    }
-}
-
-/// [`finite`] for three-component values such as rotations and scales.
-#[cfg(feature = "serde")]
-mod finite3 {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(value: &[f64; 3], s: S) -> Result<S::Ok, S::Error> {
-        value
-            .map(|v| if v.is_finite() { v } else { 0.0 })
-            .serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[f64; 3], D::Error> {
-        Ok(<[Option<f64>; 3]>::deserialize(d)?.map(|v| v.filter(|v| v.is_finite()).unwrap_or(0.0)))
+    #[cfg(feature = "serde")]
+    #[test]
+    fn variants_read_the_earlier_layout() {
+        let old = r#"{"name":"Pilot","description":null,"not_fitted":["C1"],
+            "overrides":{"C2":{"Manufacturer Part Number":"PN-ALT"}}}"#;
+        let v: Variant = serde_json::from_str(old).unwrap();
+        assert_eq!(v.part("C1").unwrap().dnp, Some(true));
+        assert_eq!(
+            v.part("C2").unwrap().fields["Manufacturer Part Number"],
+            "PN-ALT"
+        );
+        let mut v2 = v.clone();
+        v2.part_mut("C2").alternate = Some(AlternatePart {
+            lib_id: "CAP_ALT".into(),
+            footprint: Some("C0805".into()),
+            ..AlternatePart::default()
+        });
+        let json = serde_json::to_string(&v2).unwrap();
+        assert_eq!(serde_json::from_str::<Variant>(&json).unwrap(), v2);
     }
 }

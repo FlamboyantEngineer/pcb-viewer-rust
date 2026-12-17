@@ -50,7 +50,8 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
         outline: zone.clone(),
         fill: vec![Polygon::simple(zone)],
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -58,7 +59,7 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
         shape: PadShape::Rect,
         position: Point::from_mm(5.0, 5.0),
         size: Size::new(mm(1.8), mm(1.8)),
-        copper: LayerSpan::THROUGH,
+        copper: Some(LayerSpan::THROUGH),
         ..Pad::default()
     });
     for (from, to) in [(1.0, 5.0), (5.0, 8.0)] {
@@ -277,7 +278,8 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
         outline: Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(19.0, 19.0)),
         fill: Vec::new(),
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -288,7 +290,8 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
             drill: mm(0.3),
             span: LayerSpan::THROUGH,
             net,
-            tented: [true, true],
+            mask: [ecad_model::board::ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
         });
     }
     // A split line drawn on the plane removes copper.
@@ -367,6 +370,7 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
         component: None,
         net: None,
         clear: false,
+        keepout: None,
     };
     let square = |x: f64| Shape::Rect {
         min: Point::from_mm(x - 1.0, -1.0),
@@ -390,10 +394,10 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
         position: Point::from_mm(-1.0, 0.0),
         shape: PadShape::Rect,
         size: Size::new(mm(2.0), mm(2.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         mask: [true, false],
         paste: [true, false],
         ..Pad::default()
@@ -430,9 +434,10 @@ fn unfilled_zones_and_keepouts_show_their_outline() {
             layer: Layer::TOP_COPPER,
             net: None,
             outline: Contour::rect(Point::from_mm(x, 0.0), Point::from_mm(x + 10.0, 10.0)),
+            holes: Vec::new(),
             fill: Vec::new(),
             priority: 0,
-            keepout,
+            keepout: keepout.then_some(ecad_model::board::KeepOut::ALL),
             component: None,
             name: None,
         });

@@ -285,7 +285,7 @@ pub enum PathSegment {
         /// End point.
         to: Point,
         /// Signed sweep in degrees; positive is counter-clockwise.
-        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+        #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
         sweep: f64,
     },
 }
@@ -462,6 +462,36 @@ impl Contour {
         signed_area(&self.flatten(1000.0))
     }
 
+    /// The contour scaled about the origin by `sx` along X and `sy` along Y (factors, any
+    /// sign). With `|sx| == |sy|` arcs stay arcs; otherwise every arc is flattened to lines
+    /// within `tolerance` nanometres of the scaled arc (use [`crate::outline::DEFAULT_TOLERANCE`]
+    /// as `f64` unless you need finer). When exactly one factor is negative the orientation
+    /// reverses. Non-finite factors give an empty contour.
+    #[must_use]
+    pub fn scaled(&self, sx: f64, sy: f64, tolerance: f64) -> Contour {
+        if !sx.is_finite() || !sy.is_finite() {
+            return Contour::default();
+        }
+        let sp = move |p: Point| Point::from_f64(p.x as f64 * sx, p.y as f64 * sy);
+        if uniform(sx, sy) {
+            return self.mapped(sp, sx * sy < 0.0);
+        }
+        let pts: Vec<Point> = self
+            .flatten(source_tolerance(tolerance, sx, sy))
+            .into_iter()
+            .map(sp)
+            .collect();
+        Contour::from_points(&pts)
+    }
+
+    /// The contour moved inward by `distance` nanometres on every side (a negative offset,
+    /// as for a solder-mask or paste opening with a negative expansion). The contour is
+    /// flattened within `tolerance` first, so the result has straight edges only; see
+    /// [`inset_points`] for the rules. `None` when the shape collapses to nothing.
+    pub fn inset(&self, distance: Coord, tolerance: f64) -> Option<Contour> {
+        inset_points(&self.flatten(tolerance), distance).map(|p| Contour::from_points(&p))
+    }
+
     /// Moves every point by `delta`.
     pub fn translate(&mut self, delta: Point) {
         self.start = self.start + delta;
@@ -474,6 +504,117 @@ impl Contour {
                 }
             }
         }
+    }
+}
+
+/// Whether two scale factors have the same magnitude (a similarity, possibly mirrored).
+fn uniform(sx: f64, sy: f64) -> bool {
+    (sx.abs() - sy.abs()).abs() <= 1e-12 * sx.abs().max(sy.abs())
+}
+
+/// A flattening tolerance in the unscaled frame that stays within `tolerance` after scaling.
+fn source_tolerance(tolerance: f64, sx: f64, sy: f64) -> f64 {
+    let k = sx.abs().max(sy.abs());
+    if k > 1e-12 { tolerance / k } else { tolerance }
+}
+
+/// Moves the edges of a simple polygon inward by `distance` nanometres (a negative offset;
+/// a negative `distance` moves them outward instead). Corners stay sharp (mitred): each new
+/// vertex is where two neighbouring offset edges meet.
+///
+/// `points` is one closed loop in either orientation, the closing vertex not repeated (it is
+/// dropped if present); repeated and collinear vertices are removed first. The result keeps the
+/// input's orientation. An edge that shrinks to nothing on the way (a short side next to two
+/// convex corners, as on a chamfer) is dropped and its neighbours meet directly.
+///
+/// Returns `None` when the polygon collapses: fewer than three vertices or no area remain
+/// (`distance` at or beyond the inradius of a convex shape, a strip thinner than
+/// `2 * distance`), and for an input with no area. The polygon must be simple; when an inset
+/// would split a non-convex polygon into several pieces the result is not meaningful (it may
+/// self-intersect), which this helper does not detect.
+pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
+    type V = (f64, f64);
+    let cross = |a: V, b: V| a.0 * b.1 - a.1 * b.0;
+    let dot = |a: V, b: V| a.0 * b.0 + a.1 * b.1;
+    let mut pts: Vec<Point> = points.to_vec();
+    pts.dedup();
+    while pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+    }
+    // Drop collinear vertices (a straight run is one edge).
+    let mut changed = true;
+    while changed && pts.len() >= 3 {
+        changed = false;
+        let n = pts.len();
+        for i in 0..n {
+            let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+            let ab = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let bc = ((c.x - b.x) as f64, (c.y - b.y) as f64);
+            if cross(ab, bc) == 0.0 {
+                pts.remove(i);
+                changed = true;
+                break;
+            }
+        }
+    }
+    if pts.len() < 3 {
+        return None;
+    }
+    let area = signed_area(&pts);
+    if area == 0.0 || !area.is_finite() {
+        return None;
+    }
+    if distance == 0 {
+        return Some(pts);
+    }
+    let d = distance as f64;
+    let ccw = area > 0.0;
+    // Offset lines: a point and a unit direction per edge.
+    let n = pts.len();
+    let mut lines: Vec<(V, V)> = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let len = dx.hypot(dy);
+            let u = (dx / len, dy / len);
+            let inward = if ccw { (-u.1, u.0) } else { (u.1, -u.0) };
+            ((a.x as f64 + inward.0 * d, a.y as f64 + inward.1 * d), u)
+        })
+        .collect();
+    loop {
+        let n = lines.len();
+        if n < 3 {
+            return None;
+        }
+        let mut verts: Vec<V> = Vec::with_capacity(n);
+        for k in 0..n {
+            let (pa, ua) = lines[(k + n - 1) % n];
+            let (pb, ub) = lines[k];
+            let den = cross(ua, ub);
+            if den.abs() < 1e-12 {
+                if dot(ua, ub) < 0.0 {
+                    // Two opposite sides met: the strip between them is gone.
+                    return None;
+                }
+                verts.push(pb);
+            } else {
+                let t = cross((pb.0 - pa.0, pb.1 - pa.1), ub) / den;
+                verts.push((pa.0 + ua.0 * t, pa.1 + ua.1 * t));
+            }
+        }
+        // Signed length of every new edge along its original direction.
+        let (worst, len) = (0..n)
+            .map(|k| {
+                let (a, b) = (verts[k], verts[(k + 1) % n]);
+                (k, dot((b.0 - a.0, b.1 - a.1), lines[k].1))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        if len > 1e-6 {
+            let out: Vec<Point> = verts.iter().map(|v| Point::from_f64(v.0, v.1)).collect();
+            let a = signed_area(&out);
+            return (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out);
+        }
+        lines.remove(worst);
     }
 }
 
@@ -570,10 +711,10 @@ pub enum Shape {
         /// Radius.
         radius: Coord,
         /// Angle of the start point, degrees.
-        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+        #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
         start_angle: f64,
         /// Signed sweep in degrees; positive is counter-clockwise.
-        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+        #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
         sweep: f64,
     },
     /// A full circle.
@@ -592,7 +733,7 @@ pub enum Shape {
         /// Radius along the ellipse's own Y.
         radius_y: Coord,
         /// Rotation of the ellipse, degrees.
-        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+        #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
         rotation: f64,
     },
     /// An axis-aligned rectangle, optionally with rounded corners.
@@ -738,6 +879,154 @@ impl Shape {
         s
     }
 
+    /// The shape scaled about the origin by `sx` along X and `sy` along Y (factors, any sign),
+    /// as KiCad's footprint `(transform (scale sx sy))` does before rotating and moving the
+    /// footprint: scale with this, then place with [`Shape::mapped`].
+    ///
+    /// With `|sx| == |sy|` the result is exact and keeps its kind (radii scale, arcs stay arcs;
+    /// a negative product mirrors, reversing arc sweeps and ellipse angles). With different
+    /// magnitudes: a circle becomes an axis-aligned [`Shape::Ellipse`] (exact); an ellipse at a
+    /// multiple of 90° stays an ellipse; a rounded rectangle, a rotated ellipse and the arcs of a
+    /// polygon become straight edges and an arc becomes a [`Shape::Polyline`], all within
+    /// `tolerance` nanometres of the exact scaled curve (use
+    /// [`crate::outline::DEFAULT_TOLERANCE`] as `f64` unless you need finer). Lines,
+    /// polylines, rectangles and Bézier control points scale exactly. Non-finite factors give
+    /// an empty polyline.
+    #[must_use]
+    pub fn scaled(&self, sx: f64, sy: f64, tolerance: f64) -> Shape {
+        if !sx.is_finite() || !sy.is_finite() {
+            return Shape::Polyline { points: Vec::new() };
+        }
+        let sp = move |p: Point| Point::from_f64(p.x as f64 * sx, p.y as f64 * sy);
+        let same = uniform(sx, sy);
+        let k = sx.abs();
+        let mirrored = sx * sy < 0.0;
+        let scale = |v: Coord, f: f64| (v as f64 * f).round() as Coord;
+        let tol = source_tolerance(tolerance, sx, sy);
+        match self {
+            Shape::Line { start, end } => Shape::Line {
+                start: sp(*start),
+                end: sp(*end),
+            },
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => {
+                let from = Point::new(center.x + radius, center.y).rotated(*center, *start_angle);
+                if same {
+                    let c = sp(*center);
+                    Shape::Arc {
+                        center: c,
+                        radius: scale(*radius, k),
+                        start_angle: sp(from).angle_from(c),
+                        sweep: if mirrored { -sweep } else { *sweep },
+                    }
+                } else {
+                    let mut pts = vec![from];
+                    flatten_arc_into(&mut pts, *center, from, *sweep, tol);
+                    Shape::Polyline {
+                        points: pts.into_iter().map(sp).collect(),
+                    }
+                }
+            }
+            Shape::Circle { center, radius } => {
+                if same {
+                    Shape::Circle {
+                        center: sp(*center),
+                        radius: scale(*radius, k),
+                    }
+                } else {
+                    Shape::Ellipse {
+                        center: sp(*center),
+                        radius_x: scale(*radius, sx.abs()),
+                        radius_y: scale(*radius, sy.abs()),
+                        rotation: 0.0,
+                    }
+                }
+            }
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+                rotation,
+            } => {
+                let r = if mirrored { -rotation } else { *rotation };
+                let quarter = rotation.rem_euclid(90.0);
+                if same {
+                    Shape::Ellipse {
+                        center: sp(*center),
+                        radius_x: scale(*radius_x, k),
+                        radius_y: scale(*radius_y, k),
+                        rotation: r,
+                    }
+                } else if quarter < 1e-9 || 90.0 - quarter < 1e-9 {
+                    // The ellipse's own X lies along the board X (0°, 180°) or Y (90°, 270°).
+                    let along_x =
+                        rotation.rem_euclid(180.0) < 45.0 || rotation.rem_euclid(180.0) > 135.0;
+                    let (fx, fy) = if along_x {
+                        (sx.abs(), sy.abs())
+                    } else {
+                        (sy.abs(), sx.abs())
+                    };
+                    Shape::Ellipse {
+                        center: sp(*center),
+                        radius_x: scale(*radius_x, fx),
+                        radius_y: scale(*radius_y, fy),
+                        rotation: r,
+                    }
+                } else {
+                    let steps = arc_steps((*radius_x).max(*radius_y) as f64, 360.0, tol).max(8);
+                    let (sin, cos) = rotation.to_radians().sin_cos();
+                    let pts: Vec<Point> = (0..steps)
+                        .map(|i| {
+                            let t = std::f64::consts::TAU * i as f64 / steps as f64;
+                            let (x, y) = (*radius_x as f64 * t.cos(), *radius_y as f64 * t.sin());
+                            sp(Point::from_f64(
+                                center.x as f64 + x * cos - y * sin,
+                                center.y as f64 + x * sin + y * cos,
+                            ))
+                        })
+                        .collect();
+                    Shape::Polygon(Polygon::simple(Contour::from_points(&pts)))
+                }
+            }
+            Shape::Rect {
+                min,
+                max,
+                corner_radius,
+            } => {
+                if *corner_radius > 0 && !same {
+                    let lo = Point::new(min.x.min(max.x), min.y.min(max.y));
+                    let hi = Point::new(min.x.max(max.x), min.y.max(max.y));
+                    let contour = Contour::rounded_rect(lo, hi, *corner_radius);
+                    return Shape::Polygon(Polygon::simple(contour.scaled(sx, sy, tolerance)));
+                }
+                let (a, b) = (sp(*min), sp(*max));
+                Shape::Rect {
+                    min: Point::new(a.x.min(b.x), a.y.min(b.y)),
+                    max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+                    corner_radius: scale(*corner_radius, k),
+                }
+            }
+            Shape::Polyline { points } => Shape::Polyline {
+                points: points.iter().map(|p| sp(*p)).collect(),
+            },
+            Shape::Polygon(poly) => Shape::Polygon(Polygon {
+                outline: poly.outline.scaled(sx, sy, tolerance),
+                holes: poly
+                    .holes
+                    .iter()
+                    .map(|h| h.scaled(sx, sy, tolerance))
+                    .collect(),
+            }),
+            Shape::Bezier { points } => Shape::Bezier {
+                points: points.map(sp),
+            },
+        }
+    }
+
     /// Makes an arc from its center, start point and end point, sweeping counter-clockwise when
     /// `ccw` and clockwise otherwise.
     pub fn arc_from_points(center: Point, start: Point, end: Point, ccw: bool) -> Shape {
@@ -855,12 +1144,19 @@ pub enum Dash {
 }
 
 /// How an outline is stroked.
+///
+/// Width rule, the same for every reader and consumer: `width > 0` is a line of that width;
+/// `width == 0` is a hairline, the thinnest line the viewer draws (it is visible: consumers
+/// substitute their hairline width and never emit a zero-width stroke); `width < 0`
+/// ([`Stroke::is_none`]) means the outline is not stroked at all. There is no separate flag.
+/// A Gerber draw with a zero-size aperture produces no image, so the Gerber reader does not
+/// store it as a hairline.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Stroke {
-    /// Line width. Zero means the viewer's default or thinnest line; a negative width means
-    /// the outline is not stroked at all (KiCad writes a negative width for "no outline"),
-    /// see [`Stroke::is_none`].
+    /// Line width, nanometres: `> 0` that width, `0` hairline (the viewer's thinnest line),
+    /// `< 0` not stroked (KiCad writes a negative width for "no outline"); see the type docs
+    /// and [`Stroke::is_none`].
     pub width: Coord,
     /// Explicit color, or `None` for the layer or theme default.
     pub color: Option<Color>,
@@ -960,6 +1256,81 @@ pub struct TextStyle {
     pub fit_width: Coord,
 }
 
+/// The typeface class of a text, as the drawers approximate it: the single-stroke plotter font
+/// or a generic outline family. Both `ecad-draw` and the readers that convert TrueType font
+/// heights (Altium stores the em size, the model wants the cap height) use these ratios, so a
+/// text keeps its size from reader to screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontFamily {
+    /// The single-stroke plotter font (no TrueType family named, or KiCad's own font).
+    #[default]
+    Stroke,
+    /// A sans-serif outline font (Arial and the like; the fallback for unknown names).
+    Sans,
+    /// A serif outline font (Times New Roman and the like).
+    Serif,
+    /// A monospaced outline font (Courier and the like).
+    Mono,
+}
+
+impl FontFamily {
+    /// The family of a text style: [`FontFamily::Stroke`] unless `style.font` names a TrueType
+    /// family, then [`FontFamily::from_name`].
+    pub fn of(style: &TextStyle) -> Self {
+        match style.font.as_deref().map(str::trim) {
+            None | Some("") => FontFamily::Stroke,
+            Some(name) => Self::from_name(name),
+        }
+    }
+
+    /// The family closest to a font family name, ASCII case-insensitively: `KiCad Font` and
+    /// `newstroke` are the stroke font; names containing `mono`, `courier`, `consol`, `fixed` or
+    /// `lucida console` are monospaced; names containing `times`, `serif`, `roman`, `georgia`,
+    /// `garamond`, `cambria` or `book` (but not `sans`) are serif; anything else is sans-serif.
+    pub fn from_name(name: &str) -> Self {
+        let n = name.trim().to_ascii_lowercase();
+        if ["kicad font", "newstroke"].iter().any(|k| n == *k) {
+            FontFamily::Stroke
+        } else if ["mono", "courier", "consol", "fixed", "lucida console"]
+            .iter()
+            .any(|k| n.contains(k))
+        {
+            FontFamily::Mono
+        } else if [
+            "times", "serif", "roman", "georgia", "garamond", "cambria", "book",
+        ]
+        .iter()
+        .any(|k| n.contains(k))
+            && !n.contains("sans")
+        {
+            FontFamily::Serif
+        } else {
+            FontFamily::Sans
+        }
+    }
+
+    /// Cap height as a fraction of the em size: 1 for the stroke font (its size is its cap
+    /// height), 0.716 sans, 0.662 serif, 0.66 mono. `em = cap_height / cap_ratio()`.
+    pub fn cap_ratio(self) -> f64 {
+        match self {
+            FontFamily::Stroke => 1.0,
+            FontFamily::Sans => 0.716,
+            FontFamily::Serif => 0.662,
+            FontFamily::Mono => 0.66,
+        }
+    }
+
+    /// Average advance per character as a fraction of the em size, for width estimates:
+    /// 0.6 stroke and mono, 0.55 sans, 0.5 serif.
+    pub fn advance_ratio(self) -> f64 {
+        match self {
+            FontFamily::Stroke | FontFamily::Mono => 0.6,
+            FontFamily::Sans => 0.55,
+            FontFamily::Serif => 0.5,
+        }
+    }
+}
+
 /// The placement rules of a tool's stroke text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -1002,7 +1373,7 @@ pub struct Text {
     /// Rotation about the anchor, degrees counter-clockwise: the angle the text is drawn at.
     /// Readers resolve tool rules such as KiCad's keep-upright for footprint text; consumers
     /// draw this angle as is.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Font and alignment.
     pub style: TextStyle,
@@ -1263,6 +1634,7 @@ mod tests {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
         assert_eq!(board.bbox().min, center);
         let mut sheet = crate::schematic::Sheet::default();
@@ -1272,5 +1644,228 @@ mod tests {
             fill: Fill::default(),
         });
         assert_eq!(sheet.page_bbox().max, center);
+    }
+}
+
+#[cfg(test)]
+mod round2_tests {
+    use super::*;
+
+    fn sq(min: f64, max: f64) -> Vec<Point> {
+        vec![
+            Point::from_mm(min, min),
+            Point::from_mm(max, min),
+            Point::from_mm(max, max),
+            Point::from_mm(min, max),
+        ]
+    }
+
+    #[test]
+    fn inset_shrinks_a_square_and_collapses_past_its_inradius() {
+        assert_eq!(inset_points(&sq(0.0, 10.0), mm(1.0)), Some(sq(1.0, 9.0)));
+        // Clockwise input keeps its orientation.
+        let mut cw = sq(0.0, 10.0);
+        cw.reverse();
+        let out = inset_points(&cw, mm(1.0)).unwrap();
+        assert!(signed_area(&out) < 0.0);
+        assert_eq!(signed_area(&out).abs(), signed_area(&sq(1.0, 9.0)));
+        // Exactly the inradius and beyond: nothing left.
+        assert_eq!(inset_points(&sq(0.0, 10.0), mm(5.0)), None);
+        assert_eq!(inset_points(&sq(0.0, 10.0), mm(6.0)), None);
+        // A thin strip goes once its width is used up.
+        let strip = [
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(10.0, 0.0),
+            Point::from_mm(10.0, 2.0),
+            Point::from_mm(0.0, 2.0),
+        ];
+        assert!(inset_points(&strip, mm(0.5)).is_some());
+        assert_eq!(inset_points(&strip, mm(1.0)), None);
+        // Zero distance only cleans: repeated, closing and collinear vertices go.
+        let messy = [
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(5.0, 0.0),
+            Point::from_mm(10.0, 0.0),
+            Point::from_mm(10.0, 0.0),
+            Point::from_mm(10.0, 10.0),
+            Point::from_mm(0.0, 10.0),
+            Point::from_mm(0.0, 0.0),
+        ];
+        assert_eq!(inset_points(&messy, 0), Some(sq(0.0, 10.0)));
+        // Degenerate input.
+        assert_eq!(inset_points(&messy[..2], mm(0.1)), None);
+        // A negative distance grows with mitred corners.
+        assert_eq!(inset_points(&sq(1.0, 9.0), -mm(1.0)), Some(sq(0.0, 10.0)));
+    }
+
+    #[test]
+    fn inset_handles_concave_shapes_and_drops_short_edges() {
+        // An L: 10 x 10 with the upper-right 6 x 6 quarter removed (arms 4 mm wide).
+        let l = [
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(10.0, 0.0),
+            Point::from_mm(10.0, 4.0),
+            Point::from_mm(4.0, 4.0),
+            Point::from_mm(4.0, 10.0),
+            Point::from_mm(0.0, 10.0),
+        ];
+        assert_eq!(
+            inset_points(&l, mm(1.0)),
+            Some(vec![
+                Point::from_mm(1.0, 1.0),
+                Point::from_mm(9.0, 1.0),
+                Point::from_mm(9.0, 3.0),
+                Point::from_mm(3.0, 3.0),
+                Point::from_mm(3.0, 9.0),
+                Point::from_mm(1.0, 9.0),
+            ])
+        );
+        assert_eq!(inset_points(&l, mm(2.0)), None);
+        // A square with a 0.5 mm chamfer: inset by 1 mm, the chamfer edge vanishes and the two
+        // sides meet in a sharp corner.
+        let chamfered = [
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(10.0, 0.0),
+            Point::from_mm(10.0, 9.5),
+            Point::from_mm(9.5, 10.0),
+            Point::from_mm(0.0, 10.0),
+        ];
+        let out = inset_points(&chamfered, mm(1.0)).unwrap();
+        assert_eq!(out.len(), 4, "{out:?}");
+        assert!(out.contains(&Point::from_mm(9.0, 9.0)), "{out:?}");
+        // A circle contour shrinks by the distance.
+        let c = Contour::circle(Point::ZERO, mm(5.0))
+            .inset(mm(1.0), 1000.0)
+            .unwrap();
+        let b = c.bbox();
+        assert!((b.width() - mm(8.0)).abs() <= 2_000, "{b:?}");
+        assert!(
+            Contour::circle(Point::ZERO, mm(1.0))
+                .inset(mm(1.0), 1000.0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn non_uniform_scale_turns_curves_into_ellipses_or_lines() {
+        let tol = crate::outline::DEFAULT_TOLERANCE as f64;
+        let circle = Shape::Circle {
+            center: Point::from_mm(1.0, 1.0),
+            radius: mm(1.0),
+        };
+        assert_eq!(
+            circle.scaled(2.0, 2.0, tol),
+            Shape::Circle {
+                center: Point::from_mm(2.0, 2.0),
+                radius: mm(2.0)
+            }
+        );
+        assert_eq!(
+            circle.scaled(2.0, 0.5, tol),
+            Shape::Ellipse {
+                center: Point::from_mm(2.0, 0.5),
+                radius_x: mm(2.0),
+                radius_y: mm(0.5),
+                rotation: 0.0
+            }
+        );
+        // A quarter arc under a uniform mirror stays an arc with the sweep reversed.
+        let arc = Shape::Arc {
+            center: Point::ZERO,
+            radius: mm(1.0),
+            start_angle: 0.0,
+            sweep: 90.0,
+        };
+        let Shape::Arc {
+            radius,
+            start_angle,
+            sweep,
+            ..
+        } = arc.scaled(-1.5, 1.5, tol)
+        else {
+            panic!("an arc stays an arc under a similarity");
+        };
+        assert_eq!(radius, mm(1.5));
+        assert!((start_angle - 180.0).abs() < 1e-9 && (sweep + 90.0).abs() < 1e-12);
+        // Non-uniform: a polyline whose points lie on the scaled ellipse within the tolerance.
+        let Shape::Polyline { points } = arc.scaled(3.0, 1.0, tol) else {
+            panic!("non-uniform arc becomes a polyline");
+        };
+        assert_eq!(points.first(), Some(&Point::from_mm(3.0, 0.0)));
+        assert_eq!(points.last(), Some(&Point::from_mm(0.0, 1.0)));
+        for p in &points {
+            let (x, y) = (p.x as f64 / mm(3.0) as f64, p.y as f64 / mm(1.0) as f64);
+            assert!((x.hypot(y) - 1.0).abs() < 1e-3, "{p:?}");
+        }
+        // Midpoints of the chords stay within the tolerance of the true curve.
+        for w in points.windows(2) {
+            let m = (
+                (w[0].x + w[1].x) as f64 / 2.0 / mm(3.0) as f64,
+                (w[0].y + w[1].y) as f64 / 2.0 / mm(1.0) as f64,
+            );
+            assert!((1.0 - m.0.hypot(m.1)) * mm(3.0) as f64 <= tol + 1.0);
+        }
+        // A rounded rectangle becomes a polygon; a plain one stays a rectangle.
+        let rr = Shape::Rect {
+            min: Point::ZERO,
+            max: Point::from_mm(2.0, 2.0),
+            corner_radius: mm(0.5),
+        };
+        assert!(matches!(rr.scaled(2.0, 1.0, tol), Shape::Polygon(_)));
+        let r = Shape::Rect {
+            min: Point::ZERO,
+            max: Point::from_mm(2.0, 2.0),
+            corner_radius: 0,
+        };
+        assert_eq!(
+            r.scaled(-2.0, 1.0, tol),
+            Shape::Rect {
+                min: Point::from_mm(-4.0, 0.0),
+                max: Point::from_mm(0.0, 2.0),
+                corner_radius: 0
+            }
+        );
+        // An ellipse at 90 degrees swaps which factor applies to which radius.
+        let e = Shape::Ellipse {
+            center: Point::ZERO,
+            radius_x: mm(2.0),
+            radius_y: mm(1.0),
+            rotation: 90.0,
+        };
+        assert_eq!(
+            e.scaled(3.0, 1.0, tol),
+            Shape::Ellipse {
+                center: Point::ZERO,
+                radius_x: mm(2.0),
+                radius_y: mm(3.0),
+                rotation: 90.0
+            }
+        );
+        let tilted = Shape::Ellipse {
+            center: Point::ZERO,
+            radius_x: mm(2.0),
+            radius_y: mm(1.0),
+            rotation: 30.0,
+        };
+        assert!(matches!(tilted.scaled(3.0, 1.0, tol), Shape::Polygon(_)));
+        assert_eq!(
+            circle.scaled(f64::NAN, 1.0, tol),
+            Shape::Polyline { points: Vec::new() }
+        );
+    }
+
+    #[test]
+    fn font_families_share_one_cap_ratio_table() {
+        for (name, family, cap) in [
+            ("Arial", FontFamily::Sans, 0.716),
+            ("Times New Roman", FontFamily::Serif, 0.662),
+            ("Courier New", FontFamily::Mono, 0.66),
+            ("KiCad Font", FontFamily::Stroke, 1.0),
+            ("Liberation Sans", FontFamily::Sans, 0.716),
+        ] {
+            assert_eq!(FontFamily::from_name(name), family, "{name}");
+            assert!((family.cap_ratio() - cap).abs() < 1e-12);
+        }
+        assert_eq!(FontFamily::of(&TextStyle::default()), FontFamily::Stroke);
     }
 }

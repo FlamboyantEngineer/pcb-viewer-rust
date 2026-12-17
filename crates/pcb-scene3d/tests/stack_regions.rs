@@ -56,6 +56,7 @@ fn sample() -> Board {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         })
         .into();
     Board {

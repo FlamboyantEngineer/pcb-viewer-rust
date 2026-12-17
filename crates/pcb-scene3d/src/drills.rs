@@ -104,7 +104,7 @@ impl<'a> Builder<'a> {
             }
         }
         for h in &self.board.holes {
-            add(h.drill, h.position, h.rotation, h.drill.plated);
+            add(h.drill, h.position, 0.0, h.drill.plated);
         }
         for v in &self.board.vias {
             // Missing or coincident endpoints cannot identify a drilled depth.

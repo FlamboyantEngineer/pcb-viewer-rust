@@ -50,6 +50,7 @@ fn board_graphics_with_no_stroke_draw_only_their_fill() {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());
@@ -70,10 +71,10 @@ fn trapezoid_pads_grow_on_the_minus_x_side() {
             delta: Size::new(mm(0.4), 0),
         },
         size: Size::new(mm(2.0), mm(1.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         ..Pad::default()
     };
     let copper = pad.copper_on(Layer::TOP_COPPER).unwrap();

@@ -54,6 +54,7 @@ fn sheet_pin_keeps_its_own_artwork_and_right_aligned_name() {
             text: pin_name,
             graphics: vec![terminal],
             length: Some(mm(3.81)),
+            parameters: std::collections::BTreeMap::new(),
         }],
         ..Default::default()
     };
