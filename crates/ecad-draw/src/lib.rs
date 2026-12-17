@@ -1053,12 +1053,21 @@ pub fn dashed(points: &[Pt], closed: bool, pattern: &[f32]) -> Vec<Vec<Pt>> {
 }
 
 /// Primitives for a shape drawn with a stroke `width` (millimetres) and optionally filled.
+/// A filled circle with a stroke is one disc out to the outer edge of the stroke.
 pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
     if let Shape::Circle { center, radius } = s {
-        return vec![Prim::Circle {
-            center: pt(*center),
-            radius: len(*radius),
-            width: if filled { 0.0 } else { width },
+        return vec![if filled {
+            Prim::Circle {
+                center: pt(*center),
+                radius: len(*radius) + width.max(0.0) / 2.0,
+                width: 0.0,
+            }
+        } else {
+            Prim::Circle {
+                center: pt(*center),
+                radius: len(*radius),
+                width,
+            }
         }];
     }
     let f = flatten_shape(s);
