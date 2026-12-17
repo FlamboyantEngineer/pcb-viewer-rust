@@ -5,8 +5,8 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic, Sheet,
-    SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic,
+    SchTextBox, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -315,6 +315,22 @@ impl B<'_> {
         }
     }
 
+    /// A text box: its rectangle with the box's stroke and fill, then its text from the
+    /// anchor the reader placed. Lines are not wrapped to [`SchTextBox::wrap_width`] yet.
+    fn text_box(&mut self, tb: &SchTextBox, default: Rgba, owner: Option<Owner>) {
+        let g = SchGraphic {
+            shape: Shape::Rect {
+                min: tb.min,
+                max: tb.max,
+                corner_radius: 0,
+            },
+            stroke: tb.stroke,
+            fill: tb.fill,
+        };
+        self.graphic(&g, default, owner);
+        self.text(&tb.text, col(tb.text.style.color, default), owner);
+    }
+
     fn polyline(&mut self, pts: &[Point], color: Rgba, width: f32, owner: Option<Owner>) {
         if pts.len() >= 2 {
             self.push(
@@ -464,7 +480,10 @@ impl B<'_> {
         }
         if matches!(
             p.decoration,
-            PinDecoration::Clock | PinDecoration::InvertedClock | PinDecoration::FallingEdgeClock
+            PinDecoration::Clock
+                | PinDecoration::InvertedClock
+                | PinDecoration::FallingEdgeClock
+                | PinDecoration::ClockLow
         ) {
             let k = mm(0.635);
             self.polyline(
@@ -488,7 +507,7 @@ impl B<'_> {
         };
         let diam = 2 * bubble;
         match p.decoration {
-            PinDecoration::InputLow | PinDecoration::FallingEdgeClock => {
+            PinDecoration::InputLow | PinDecoration::FallingEdgeClock | PinDecoration::ClockLow => {
                 self.polyline(
                     &[out(diam), up(out(diam), diam), end],
                     color,
@@ -859,6 +878,17 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         b.text(&t, col(t.style.color, theme.note), None);
     }
+    // Round-2 model places, drawn plainly until their own styles land: areas by their
+    // outline, text boxes as box plus unwrapped text, hyperlinks as text.
+    for a in &sheet.areas {
+        b.graphic(&a.graphic, theme.note, None);
+    }
+    for tb in &sheet.text_boxes {
+        b.text_box(tb, theme.note, None);
+    }
+    for h in &sheet.hyperlinks {
+        b.text(&h.text, col(h.text.style.color, theme.note), None);
+    }
     let mut targets = crate::SelectionTargets::default();
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
         let min = Point::new(s.position.x, s.position.y - s.size.height);
@@ -920,6 +950,24 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         let start = b.items.len();
         for g in &sym.graphics {
             b.graphic(g, theme.body, Some(Owner::Symbol(si)));
+        }
+        for img in &sym.images {
+            images.push(Image {
+                mime: img.mime.clone(),
+                data: img.data.clone(),
+            });
+            b.push(
+                Prim::Image {
+                    min: pt(img.min),
+                    max: pt(img.max),
+                    image: images.len() - 1,
+                },
+                theme.body,
+                Some(Owner::Symbol(si)),
+            );
+        }
+        for tb in &sym.text_boxes {
+            b.text_box(tb, theme.body, Some(Owner::Symbol(si)));
         }
         let mut body = Bounds::EMPTY;
         for item in &b.items[start..] {

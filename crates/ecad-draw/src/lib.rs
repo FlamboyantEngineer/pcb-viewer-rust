@@ -209,54 +209,68 @@ pub enum TextFont {
 
 impl TextFont {
     /// The typeface for a model text style: the stroke font unless the source names a
-    /// TrueType family.
+    /// TrueType family ([`ecad_model::geometry::FontFamily::of`]).
     pub fn of(style: &ecad_model::geometry::TextStyle) -> Self {
-        match style.font.as_deref().map(str::trim) {
-            None | Some("") => TextFont::Stroke,
-            Some(name) => Self::family(name),
-        }
+        ecad_model::geometry::FontFamily::of(style).into()
     }
 
-    /// The outline typeface closest to a font family name.
+    /// The outline typeface closest to a font family name
+    /// ([`ecad_model::geometry::FontFamily::from_name`]).
     pub fn family(name: &str) -> Self {
-        let n = name.to_ascii_lowercase();
-        if ["kicad font", "newstroke"].iter().any(|k| n == *k) {
-            TextFont::Stroke
-        } else if ["mono", "courier", "consol", "fixed", "lucida console"]
-            .iter()
-            .any(|k| n.contains(k))
-        {
-            TextFont::Mono
-        } else if [
-            "times", "serif", "roman", "georgia", "garamond", "cambria", "book",
-        ]
-        .iter()
-        .any(|k| n.contains(k))
-            && !n.contains("sans")
-        {
-            TextFont::Serif
-        } else {
-            TextFont::Sans
-        }
+        ecad_model::geometry::FontFamily::from_name(name).into()
     }
 
-    /// Cap height as a fraction of the em size, for outline fonts (1 for the stroke font).
+    /// Cap height as a fraction of the em size, for outline fonts (1 for the stroke font):
+    /// the model's one table, [`ecad_model::geometry::FontFamily::cap_ratio`], which the
+    /// readers use too.
     pub fn cap_ratio(self) -> f32 {
-        match self {
-            TextFont::Stroke => 1.0,
-            TextFont::Sans => 0.716,
-            TextFont::Serif => 0.662,
-            TextFont::Mono => 0.66,
-        }
+        self.model().cap_ratio() as f32
     }
 
     /// Average advance per character as a fraction of the em size, for outline fonts.
     fn advance_ratio(self) -> f32 {
+        self.model().advance_ratio() as f32
+    }
+
+    /// The model's family for this typeface.
+    fn model(self) -> ecad_model::geometry::FontFamily {
+        use ecad_model::geometry::FontFamily;
         match self {
-            TextFont::Stroke | TextFont::Mono => 0.6,
-            TextFont::Sans => 0.55,
-            TextFont::Serif => 0.5,
+            TextFont::Stroke => FontFamily::Stroke,
+            TextFont::Sans => FontFamily::Sans,
+            TextFont::Serif => FontFamily::Serif,
+            TextFont::Mono => FontFamily::Mono,
         }
+    }
+}
+
+impl From<ecad_model::geometry::FontFamily> for TextFont {
+    fn from(f: ecad_model::geometry::FontFamily) -> Self {
+        use ecad_model::geometry::FontFamily;
+        match f {
+            FontFamily::Stroke => TextFont::Stroke,
+            FontFamily::Sans => TextFont::Sans,
+            FontFamily::Serif => TextFont::Serif,
+            FontFamily::Mono => TextFont::Mono,
+        }
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::TextFont;
+
+    /// DR26 (a): the ratios come from the model's table and keep their exact f32 values.
+    #[test]
+    fn cap_ratios_are_the_models() {
+        assert_eq!(TextFont::Sans.cap_ratio().to_bits(), 0.716f32.to_bits());
+        assert_eq!(TextFont::Serif.cap_ratio().to_bits(), 0.662f32.to_bits());
+        assert_eq!(TextFont::Mono.cap_ratio().to_bits(), 0.66f32.to_bits());
+        assert_eq!(TextFont::Stroke.cap_ratio().to_bits(), 1.0f32.to_bits());
+        assert_eq!(TextFont::Sans.advance_ratio().to_bits(), 0.55f32.to_bits());
+        assert_eq!(TextFont::Serif.advance_ratio().to_bits(), 0.5f32.to_bits());
+        assert_eq!(TextFont::Mono.advance_ratio().to_bits(), 0.6f32.to_bits());
+        assert_eq!(TextFont::family("Courier New"), TextFont::Mono);
     }
 }
 
