@@ -97,6 +97,35 @@ pub fn rigid_inverse(m: &Mat4) -> Mat4 {
     out
 }
 
+/// Difference `a − b` of two 3D vectors.
+pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Dot product.
+pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Cross product `a × b`.
+pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The unit vector along `v`, or +Z for a (near) zero vector.
+pub fn normalize(v: [f64; 3]) -> [f64; 3] {
+    let l = dot(v, v).sqrt();
+    if l < 1e-12 {
+        [0.0, 0.0, 1.0]
+    } else {
+        v.map(|c| c / l)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

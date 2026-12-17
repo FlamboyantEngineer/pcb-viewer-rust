@@ -17,7 +17,7 @@ use truck_stepio::r#in::ruststep::tables::PlaceHolder;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
-use crate::math::{IDENTITY, Mat4, apply, mul, rigid_inverse};
+use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
 
 /// Default chord tolerance for tessellation, millimetres.
@@ -746,27 +746,6 @@ fn predefined(name: &str) -> Option<[f32; 3]> {
         "white" => [1.0, 1.0, 1.0],
         _ => return None,
     })
-}
-
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn normalize(v: [f64; 3]) -> [f64; 3] {
-    let l = dot(v, v).sqrt();
-    if l < 1e-12 {
-        [0.0, 0.0, 1.0]
-    } else {
-        v.map(|c| c / l)
-    }
 }
 
 #[cfg(test)]

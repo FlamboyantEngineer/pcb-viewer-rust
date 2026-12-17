@@ -506,3 +506,37 @@ fn model_opacity_reaches_the_glb_material() {
         .collect();
     assert_eq!(alphas, [0.5, 1.0]);
 }
+
+#[test]
+fn bodies_of_one_colour_share_one_material() {
+    // S3-16: twenty extruded bodies in two colours add two materials, not twenty.
+    let mut b = board();
+    b.components.clear();
+    for i in 0..20 {
+        let x = f64::from(i);
+        b.components.push(Component {
+            designator: format!("U{i}"),
+            position: Point::from_mm(x, 5.0),
+            models: vec![Model3d {
+                source: ModelSource::Extruded {
+                    outline: Contour::rect(Point::from_mm(x, 4.0), Point::from_mm(x + 0.5, 6.0)),
+                    standoff: 0,
+                    height: mm(1.0),
+                    color: Some(if i % 2 == 0 {
+                        ecad_model::geometry::Color::rgb(10, 10, 10)
+                    } else {
+                        ecad_model::geometry::Color::rgb(200, 0, 0)
+                    }),
+                },
+                format: ModelFormat::Extruded,
+                ..Model3d::from_path("")
+            }],
+            ..Component::default()
+        });
+    }
+    let plain = build_scene(&board(), &SceneOptions::default())
+        .materials
+        .len();
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert_eq!(scene.materials.len(), plain + 2);
+}

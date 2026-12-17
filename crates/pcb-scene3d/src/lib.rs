@@ -420,14 +420,22 @@ impl<'a> Builder<'a> {
 
     fn components(&mut self) {
         let board = self.board;
+        // Flatten each region once, not once per component (CX32).
+        let regions: Vec<_> = board
+            .stack_regions
+            .iter()
+            .map(|r| (r, r.flattened()))
+            .collect();
+        let mut body_materials: std::collections::HashMap<Color, usize> =
+            std::collections::HashMap::new();
         for (id, comp) in board.components.iter().enumerate() {
             if comp.do_not_populate && !self.options.show_dnp {
                 continue;
             }
-            self.region = board
-                .stack_regions
+            self.region = regions
                 .iter()
-                .find(|r| r.contains_point(comp.position));
+                .find(|(_, flat)| flat.contains_point(comp.position))
+                .map(|(r, _)| *r);
             let (face, _) = self.face_z(comp.side);
             let at = self.xy(comp.position);
             let mut frame = mul(&translate(at[0], at[1], face), &rotate_z(comp.rotation));
@@ -461,16 +469,20 @@ impl<'a> Builder<'a> {
                             .collect();
                         let material = match color {
                             Some(c) => {
-                                self.scene.materials.push(Material::srgb(
-                                    &format!("body_{}", comp.designator),
-                                    Color {
-                                        a: (m.opacity.clamp(0.0, 1.0) * 255.0) as u8,
-                                        ..*c
-                                    },
-                                    0.0,
-                                    0.6,
-                                ));
-                                self.scene.materials.len() - 1
+                                let rgba = Color {
+                                    a: (m.opacity.clamp(0.0, 1.0) * 255.0) as u8,
+                                    ..*c
+                                };
+                                // One material per distinct body colour.
+                                *body_materials.entry(rgba).or_insert_with(|| {
+                                    self.scene.materials.push(Material::srgb(
+                                        &format!("body_{}", comp.designator),
+                                        rgba,
+                                        0.0,
+                                        0.6,
+                                    ));
+                                    self.scene.materials.len() - 1
+                                })
                             }
                             None => mat::BODY,
                         };

@@ -17,20 +17,21 @@ pub(super) struct Bore<'a> {
     pub span: LayerSpan,
     pub plated: bool,
     pub(super) via: Option<&'a Via>,
+    /// Via centre in scene millimetres (unused for other bores).
+    center: Xy,
     /// A plated hole needs a slightly wider opening in the laminate.
     clearance: Option<Vec<Xy>>,
 }
 
 impl Bore<'_> {
-    /// Outer edge of a via pad. Its centre is the midpoint of opposite bore vertices.
+    /// Outer edge of a via pad, around the via's own centre.
     pub(super) fn via_land(&self) -> Option<Vec<Xy>> {
         let via = self.via?;
-        let opposite = self.ring[self.ring.len() / 2];
-        let center = [
-            self.ring[0][0].midpoint(opposite[0]),
-            self.ring[0][1].midpoint(opposite[1]),
-        ];
-        Some(circle(center, via.diameter as f64 / 2e6, self.ring.len()))
+        Some(circle(
+            self.center,
+            via.diameter as f64 / 2e6,
+            self.ring.len(),
+        ))
     }
 
     fn depths(&self, stack: &[Foil]) -> Option<(f64, f64)> {
@@ -88,6 +89,7 @@ impl<'a> Builder<'a> {
                 span: LayerSpan::THROUGH,
                 plated,
                 via: None,
+                center: [0.0; 2],
                 clearance,
             });
         };
@@ -121,6 +123,7 @@ impl<'a> Builder<'a> {
                     span: v.span,
                     plated: true,
                     via: Some(v),
+                    center,
                     clearance: Some(circle(center, radius + gap, 16)),
                 });
             }
