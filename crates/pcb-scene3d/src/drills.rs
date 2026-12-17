@@ -2,7 +2,7 @@
 
 use ecad_model::board::{Drill, PadKind, Via};
 use ecad_model::geometry::{Contour, Point};
-use ecad_model::layer::LayerSpan;
+use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
@@ -24,14 +24,22 @@ pub(super) struct Bore<'a> {
 }
 
 impl Bore<'_> {
-    /// Outer edge of a via pad, around the via's own centre.
-    pub(super) fn via_land(&self) -> Option<Vec<Xy>> {
+    /// Outer edge of a via's land on `layer`, around the via's own centre: its per-layer
+    /// diameter, none where that is no larger than the drill.
+    pub(super) fn via_land(&self, layer: Layer) -> Option<Vec<Xy>> {
         let via = self.via?;
-        Some(circle(
-            self.center,
-            via.diameter as f64 / 2e6,
-            self.ring.len(),
-        ))
+        let diameter = via.diameter_on(layer).filter(|d| *d > via.drill)?;
+        Some(self.via_disc(diameter))
+    }
+
+    /// The solder mask opening over a via on `side`, `None` when the mask covers it.
+    pub(super) fn via_window(&self, side: Side) -> Option<Vec<Xy>> {
+        let diameter = self.via?.mask_opening(side).filter(|d| *d > 0)?;
+        Some(self.via_disc(diameter))
+    }
+
+    fn via_disc(&self, diameter: i64) -> Vec<Xy> {
+        circle(self.center, diameter as f64 / 2e6, self.ring.len())
     }
 
     fn depths(&self, stack: &[Foil]) -> Option<(f64, f64)> {

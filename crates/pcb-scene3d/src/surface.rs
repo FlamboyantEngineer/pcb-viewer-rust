@@ -265,7 +265,13 @@ impl Builder<'_> {
             let mut outlines: Region = shared
                 .zones
                 .iter()
-                .map(|&i| vec![self.ring(&self.board.zones[i].outline)])
+                .map(|&i| {
+                    // A zone's area is its outline minus its holes (KP18, R5).
+                    let zone = &self.board.zones[i];
+                    let mut rings = vec![self.ring(&zone.outline)];
+                    rings.extend(zone.holes.iter().map(|h| self.ring(h)));
+                    rings
+                })
                 .collect();
             wind(&mut outlines);
             combine(&outlines, area, OverlayRule::Intersect)
@@ -323,23 +329,28 @@ impl Builder<'_> {
                     ));
                 }
                 if pad.has_paste(s) {
-                    paste.extend(placed(
-                        &pad.surface_geometry(s),
-                        pad.paste_margin.unwrap_or(0),
-                    ));
+                    // Each pad axis grows by its own paste margin (KP18, R5).
+                    let geometry = pad.surface_geometry(s);
+                    let (x, y) = pad.paste_margins(&geometry);
+                    paste.extend(
+                        pad.placed_polygons_per_axis(&geometry, x, y)
+                            .iter()
+                            .map(|p| self.polygon_rings(p)),
+                    );
                 }
             }
         }
         for bore in bores.iter().filter(|b| b.span.contains(layer)) {
             holes.push(vec![bore.ring.clone()]);
-            if let Some(outer) = bore.via_land() {
-                if !foil.negative_plane {
-                    metal.push(vec![outer.clone()]);
-                }
-                if let Some(s) = side
-                    && bore.via.is_some_and(|v| !v.tented(s))
+            if bore.via.is_some() {
+                if let Some(outer) = bore.via_land(layer)
+                    && !foil.negative_plane
                 {
-                    windows.push(vec![outer]);
+                    metal.push(vec![outer]);
+                }
+                // The mask opens by the via's own opening diameter (AP8, R2).
+                if let Some(window) = side.and_then(|s| bore.via_window(s)) {
+                    windows.push(vec![window]);
                 }
             } else if side.is_some() {
                 // Drills still open through a pad with a zero or reduced mask aperture.
