@@ -167,6 +167,9 @@ struct LayerMesh {
     min_line: f32,
     /// Outline-font text items, in drawing order.
     outline_texts: Vec<usize>,
+    /// Embedded images, in drawing order. They are not decoded here: each is drawn as a
+    /// framed placeholder naming its type, so the picture's place stays visible.
+    images: Vec<usize>,
 }
 
 struct TextLines {
@@ -240,6 +243,13 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
     let mut lines = Vec::new();
     let mut min_line = f32::INFINITY;
     let mut outline_texts = Vec::new();
+    let images = l
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| matches!(it.prim, Prim::Image { .. }))
+        .map(|(i, _)| i)
+        .collect();
     // A second pass would paint back over cutouts or authored transparent ink.
     let allow_hairlines = !planar
         || (l.color.0[3] == 255
@@ -268,6 +278,7 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
         lines,
         min_line,
         outline_texts,
+        images,
         mesh: mesh.into(),
         text_mesh: text_mesh.into(),
         texts,
@@ -913,6 +924,21 @@ impl DrawingView {
                     shapes.push(s);
                 }
             }
+            let images = self.meshes.get(li).map_or(&[][..], |m| &m.images[..]);
+            for &i in images {
+                let it = &layer.items[i];
+                if let Prim::Image { min, max, image } = it.prim
+                    && self.item_bounds.0[li][i].intersects(&view)
+                {
+                    let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                    let mime = self
+                        .drawing
+                        .images
+                        .get(image)
+                        .map_or("", |m| m.mime.as_str());
+                    image_placeholder(ui, &mut shapes, to(min), to(max), mime, color);
+                }
+            }
         }
         // Dim the composed scene once, before selection feedback. Fading every
         // triangle separately would expose joins even on otherwise opaque ink.
@@ -1143,6 +1169,34 @@ impl DrawingView {
                 }
             }
         }
+    }
+}
+
+/// A frame with both diagonals and the image type, where an embedded image is placed.
+fn image_placeholder(
+    ui: &Ui,
+    shapes: &mut Vec<Shape>,
+    a: Pos2,
+    b: Pos2,
+    mime: &str,
+    color: Color32,
+) {
+    let r = Rect::from_two_pos(a, b);
+    let stroke = Stroke::new(1.0, color);
+    shapes.push(Shape::rect_stroke(r, 0.0, stroke, StrokeKind::Middle));
+    shapes.push(Shape::line_segment(
+        [r.left_top(), r.right_bottom()],
+        stroke,
+    ));
+    shapes.push(Shape::line_segment(
+        [r.right_top(), r.left_bottom()],
+        stroke,
+    ));
+    if r.width() > 60.0 && r.height() > 16.0 && !mime.is_empty() {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(mime.to_owned(), FontId::proportional(11.0), color);
+        shapes.push(Shape::galley(r.left_top() + vec2(3.0, 2.0), galley, color));
     }
 }
 
@@ -1380,6 +1434,57 @@ mod tests {
         v.camera.center = [10_000.0, 10_000.0];
         v.paper_grid(rect, 2.54, &mut shapes);
         assert_eq!(shapes.len(), 0);
+    }
+
+    /// DR11: an embedded image is not silently dropped: its frame is drawn.
+    #[test]
+    fn embedded_images_are_drawn_as_a_framed_placeholder() {
+        use ecad_draw::{DrawLayer, Drawing, Image, Item, LayerKind, Prim, Rgba};
+        let drawing = |with_image: bool| {
+            let mut l = DrawLayer::new("sheet", "s", LayerKind::Schematic, Rgba::hex(0), true);
+            if with_image {
+                l.items.push(Item::new(Prim::Image {
+                    min: [10.0, 10.0],
+                    max: [90.0, 60.0],
+                    image: 0,
+                }));
+            }
+            Drawing {
+                targets: ecad_draw::SelectionTargets::default(),
+                layers: vec![l],
+                frame: ecad_draw::Bounds {
+                    min: [0.0, 0.0],
+                    max: [100.0, 70.0],
+                },
+                background: Rgba::hex(0xff_ffff),
+                substrate: None,
+                substrate_regions: Vec::new(),
+                mirrored: false,
+                images: vec![Image {
+                    mime: "image/png".into(),
+                    data: vec![0; 8],
+                }],
+            }
+        };
+        let vertices = |d: Drawing| {
+            let mut h = Harness::new();
+            let mut v = DrawingView::new(arc(d));
+            let mut n = 0;
+            for _ in 0..3 {
+                n = h
+                    .frame(|ui| {
+                        v.show(ui, &Highlight::default(), &[]);
+                    })
+                    .iter()
+                    .map(|p| match &p.primitive {
+                        egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+            }
+            n
+        };
+        assert!(vertices(drawing(true)) > vertices(drawing(false)) + 8);
     }
 
     #[test]
