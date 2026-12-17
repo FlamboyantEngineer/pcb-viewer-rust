@@ -1,8 +1,9 @@
 //! Loading component model files into meshes.
 //!
-//! [`FileLoader`] reads STEP (with the default `step` feature), VRML and STL. When the named
-//! file is missing or unreadable it tries the same name with the other extensions, since ECAD
-//! libraries often ship a model as both `.step` and `.wrl`. Other sources plug in by
+//! [`FileLoader`] reads STEP (with the `step` feature), VRML and STL, and the gzip-compressed
+//! `.stpz` and `.wrz` forms of STEP and VRML. When the named file is missing or unreadable it
+//! tries the same name with the other extensions, since ECAD libraries often ship a model as
+//! both `.step` and `.wrl`. Other sources plug in by
 //! implementing [`ModelLoader`].
 
 use std::collections::HashMap;
@@ -129,7 +130,7 @@ impl FileLoader {
         let expanded = expand(path, |name| self.variable(name));
         let p = Path::new(&expanded);
         let mut names = vec![p.to_path_buf()];
-        for ext in ["step", "stp", "STEP", "wrl", "stl"] {
+        for ext in ["step", "stp", "STEP", "wrl", "stl", "stpz", "wrz"] {
             let alt = p.with_extension(ext);
             if !names.contains(&alt) {
                 names.push(alt);
@@ -168,11 +169,6 @@ impl FileLoader {
         let root = self.roots.first().map(|r| r.to_string_lossy().into_owned());
         variable(name, known, root.as_deref())
     }
-
-    /// The first existing candidate file, see [`FileLoader::candidates`].
-    pub fn resolve(&self, path: &str) -> Option<PathBuf> {
-        self.candidates(path).into_iter().next()
-    }
 }
 
 impl ModelLoader for FileLoader {
@@ -180,11 +176,11 @@ impl ModelLoader for FileLoader {
         match &model.source {
             ModelSource::Path { path } => self.candidates(path).into_iter().find_map(|file| {
                 let bytes = std::fs::read(&file).ok()?;
-                load_bytes(&bytes, ModelFormat::from_path(&file.to_string_lossy()))
+                load_bytes(&bytes, model_format(&file.to_string_lossy()))
             }),
             ModelSource::Embedded { name, data } => {
                 let format = match model.format {
-                    ModelFormat::Unknown => ModelFormat::from_path(name),
+                    ModelFormat::Unknown => model_format(name),
                     f => f,
                 };
                 load_bytes(data, format)
@@ -194,8 +190,34 @@ impl ModelLoader for FileLoader {
     }
 }
 
-/// Reads model bytes of a known format.
+/// The format of a model file by its name: [`ModelFormat::from_path`], plus the compressed
+/// `.stpz` (STEP) and `.wrz` (VRML) that [`load_bytes`] inflates.
+pub fn model_format(name: &str) -> ModelFormat {
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+    {
+        Some(ext) if ext == "stpz" => ModelFormat::Step,
+        Some(ext) if ext == "wrz" => ModelFormat::Wrl,
+        _ => ModelFormat::from_path(name),
+    }
+}
+
+/// Reads model bytes of a known format. Gzip-compressed bytes (`.stpz`, `.wrz`) are inflated
+/// first, to at most [`crate::gzip::MAX_INFLATED`] bytes; their format is then taken from
+/// the contents when `format` is unknown.
 pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
+    if crate::gzip::is_gzip(bytes) {
+        let inflated = crate::gzip::gunzip(bytes, crate::gzip::MAX_INFLATED)?;
+        let format = match format {
+            ModelFormat::Unknown => sniff(&inflated),
+            f => f,
+        };
+        // A gzip file inside a gzip file is not a model.
+        return (!crate::gzip::is_gzip(&inflated))
+            .then(|| load_bytes(&inflated, format))
+            .flatten();
+    }
     let model = match format {
         ModelFormat::Wrl => crate::vrml::parse(&String::from_utf8_lossy(bytes)),
         ModelFormat::Stl => parse_stl(bytes),
@@ -204,6 +226,21 @@ pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
         _ => return None,
     }?;
     (!model.is_empty()).then_some(model)
+}
+
+/// The format a model file's text announces: a VRML header or a STEP exchange header.
+fn sniff(bytes: &[u8]) -> ModelFormat {
+    let start = bytes
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map_or(&[][..], |i| &bytes[i..]);
+    if start.starts_with(b"#VRML") {
+        ModelFormat::Wrl
+    } else if start.starts_with(b"ISO-10303-21") {
+        ModelFormat::Step
+    } else {
+        ModelFormat::Unknown
+    }
 }
 
 /// The version number of a `KICAD<N>_3DMODEL_DIR` name (0 when there is none).
@@ -358,6 +395,37 @@ mod tests {
             .collect();
         let keys: HashSet<_> = models.iter().filter_map(ModelKey::new).collect();
         assert_eq!(keys.len(), 2);
+    }
+
+    /// S3-15: a gzip-compressed VRML box, named `.wrz` (a format `ecad-model` leaves unknown)
+    /// or sniffed from its contents, loads like the plain file; the same for `.stpz` names.
+    #[test]
+    fn compressed_models_load_like_plain_ones() {
+        use std::sync::Arc;
+        let cube = "#VRML V2.0 utf8\nShape { geometry IndexedFaceSet {\n\
+            coord Coordinate { point [0 0 0, 1 0 0, 1 1 0, 0 1 0, 0 0 1, 1 0 1, 1 1 1, 0 1 1] }\n\
+            coordIndex [0 3 2 1 -1, 4 5 6 7 -1, 0 1 5 4 -1, 1 2 6 5 -1, 2 3 7 6 -1, 3 0 4 7 -1] } }\n";
+        let plain = load_bytes(cube.as_bytes(), ModelFormat::Wrl).unwrap();
+        let triangles = |m: &LoadedModel| m.meshes.iter().map(Mesh::triangle_count).sum::<usize>();
+        assert_eq!(triangles(&plain), 12);
+        let packed: Arc<[u8]> = crate::gzip::tests::gzip(cube.as_bytes(), Some("box.wrl")).into();
+        for name in ["box.wrz", "BOX.WRZ", "box.bin"] {
+            let model = Model3d {
+                source: ModelSource::Embedded {
+                    name: name.into(),
+                    data: Arc::clone(&packed),
+                },
+                ..Model3d::from_path(name)
+            };
+            assert_eq!(model.format, ModelFormat::Unknown);
+            let loaded = FileLoader::default().load(&model).unwrap();
+            assert_eq!(loaded, plain, "{name}");
+        }
+        assert_eq!(model_format("box.wrz"), ModelFormat::Wrl);
+        assert_eq!(model_format("part.STPZ"), ModelFormat::Step);
+        assert_eq!(sniff(b"\n ISO-10303-21;"), ModelFormat::Step);
+        // Damaged compressed data loads nothing.
+        assert!(load_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_none());
     }
 
     #[test]

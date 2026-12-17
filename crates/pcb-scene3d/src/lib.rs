@@ -1,8 +1,10 @@
 //! Builds a 3D scene from an [`ecad_model`] board and writes it as glTF binary (GLB).
 //!
-//! The scene is in millimetres with Z up and the board centred on the origin: the board body
-//! spans `-thickness/2..thickness/2`, the top side faces +Z. Copper, exposed finish, solder paste and
-//! silkscreen are flat meshes stacked just above each face. Components carry their 3D models
+//! The scene is in millimetres with Z up and the board's midplane at Z = 0; the top side faces
+//! +Z. The laminate body is the dielectric plus the inner copper; the outer copper, exposed
+//! finish, solder mask, silkscreen and paste are flat meshes stacked on each face with the
+//! stack-up's thicknesses (defaults without one, keeping the board's total thickness), and
+//! parts are seated on the paste. Components carry their 3D models
 //! as placements; [`glb::write_glb`] loads them through a [`loaders::ModelLoader`] and turns the
 //! scene to the Y-up frame glTF expects.
 //!
@@ -14,6 +16,8 @@
 mod copper;
 mod drills;
 pub mod glb;
+pub mod gzip;
+mod levels;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
@@ -197,9 +201,6 @@ pub struct Scene {
     pub components: Vec<ComponentNode>,
 }
 
-// Heights above each board face, millimetres.
-const Z_COPPER: f64 = 0.018;
-
 /// Builds the scene for a board.
 pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
     let mut b = Builder::new(board, options);
@@ -215,6 +216,10 @@ pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
 struct Builder<'a> {
     board: &'a Board,
     region: Option<&'a StackRegion>,
+    /// Heights of the section being built.
+    levels: levels::Levels,
+    /// Heights of the uniform board.
+    board_levels: levels::Levels,
     options: &'a SceneOptions,
     scene: Scene,
     tol_nm: f64,
@@ -231,9 +236,12 @@ impl<'a> Builder<'a> {
             ecad_model::layer::DEFAULT_BOARD_THICKNESS
         };
         let materials = surface::materials(board, options);
+        let levels = levels::Levels::board(board);
         Self {
             board,
             region: None,
+            levels,
+            board_levels: levels,
             options,
             scene: Scene {
                 origin: board.bbox().center(),
@@ -271,14 +279,6 @@ impl<'a> Builder<'a> {
         let mut rings = vec![self.ring(&p.outline)];
         rings.extend(p.holes.iter().map(|h| self.ring(h)));
         rings
-    }
-
-    fn face_z(&self, side: Side) -> (f64, f64) {
-        let half = self.scene.thickness / 2.0;
-        match side {
-            Side::Top => (self.region.map_or(half, |r| r.top as f64 / 1e6), 1.0),
-            Side::Bottom => (self.region.map_or(-half, |r| r.bottom as f64 / 1e6), -1.0),
-        }
     }
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
@@ -436,11 +436,13 @@ impl<'a> Builder<'a> {
             if comp.do_not_populate && !self.options.show_dnp {
                 continue;
             }
-            self.region = regions
+            let levels = regions
                 .iter()
                 .find(|(_, flat)| flat.contains_point(comp.position))
-                .map(|(r, _)| *r);
-            let (face, _) = self.face_z(comp.side);
+                .map_or(self.board_levels, |(r, _)| {
+                    levels::Levels::region(r, &self.board_levels)
+                });
+            let face = levels.seat(comp.side);
             let at = self.xy(comp.position);
             let mut frame = mul(&translate(at[0], at[1], face), &rotate_z(comp.rotation));
             if comp.side == Side::Bottom {

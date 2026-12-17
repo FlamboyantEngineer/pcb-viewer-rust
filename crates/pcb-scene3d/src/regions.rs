@@ -7,9 +7,11 @@ use ecad_model::layer::StackMaterial;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
+use crate::Builder;
 use crate::copper::{self, Foil};
+use crate::levels::Levels;
 use crate::mesh::{Xy, ring_area};
-use crate::{Builder, Z_COPPER};
+use ecad_model::layer::Side;
 
 type Area = Vec<Vec<Vec<Xy>>>;
 
@@ -30,6 +32,7 @@ impl Builder<'_> {
             if area.is_empty() {
                 continue;
             }
+            self.levels = Levels::region(region, &self.board_levels);
             let stack = self.regional_foils(region);
             if stack.is_empty() {
                 continue;
@@ -39,13 +42,14 @@ impl Builder<'_> {
             remaining = remaining.overlay(&rings, OverlayRule::Difference, FillRule::NonZero);
         }
         self.region = None;
+        self.levels = self.board_levels;
         if !self.board.stack_regions.is_empty() {
             // Rounded intersections along shared arcs can leave sub-micron
             // fragments. Do not extrude these into full-height mask walls.
             remaining.retain(|shape| shape.first().is_some_and(|r| ring_area(r).abs() > 1e-6));
         }
         if !remaining.is_empty() {
-            self.build_section(&copper::stack(self.board, self.scene.thickness), &remaining);
+            self.build_section(&copper::stack(self.board, &self.levels), &remaining);
         }
     }
 
@@ -68,16 +72,22 @@ impl Builder<'_> {
             if entry.material == StackMaterial::Copper
                 && let Some(layer) = entry.layer
             {
-                let z = if height == region.top {
-                    height as f64 / 1e6 + Z_COPPER
+                // The outermost foils form the section's faces, even when they are inner
+                // layers of the board (a flexible tail).
+                let face = if height == region.top {
+                    Some(Side::Top)
                 } else if bottom == region.bottom {
-                    bottom as f64 / 1e6 - Z_COPPER
+                    Some(Side::Bottom)
                 } else {
-                    (height as f64).midpoint(bottom as f64) / 1e6
+                    None
                 };
+                let z = face.map_or((height as f64).midpoint(bottom as f64) / 1e6, |s| {
+                    self.levels.copper(s)
+                });
                 stack.push(Foil {
                     layer,
                     z,
+                    face,
                     negative_plane: ecad_draw::board::is_negative_plane(self.board, layer),
                 });
             }

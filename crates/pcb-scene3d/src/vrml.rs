@@ -336,7 +336,7 @@ fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32;
         return;
     };
     let material = n.child("appearance").and_then(|a| a.child("material"));
-    let color = material
+    let diffuse = material
         .and_then(|m| m.nums("diffuseColor"))
         .filter(|v| v.len() >= 3)
         .map_or([0.6, 0.6, 0.6], |v| [v[0], v[1], v[2]]);
@@ -349,42 +349,174 @@ fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32;
         .and_then(|m| m.nums("shininess"))
         .and_then(|v| v.first().copied())
         .unwrap_or(0.2);
-    let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
-    let key = rgba.map(|v| (v * 1000.0) as u32);
-    let mi = *by_color.entry(key).or_insert_with(|| {
-        out.materials.push(Material::from_srgb_f32(
-            &format!("vrml{}", out.materials.len()),
-            rgba,
-            0.0,
-            (1.0 - shininess as f32).clamp(0.2, 1.0),
-        ));
-        out.meshes.push(Mesh::new(
-            format!("vrml{}", out.meshes.len()),
-            out.materials.len() - 1,
-        ));
-        out.meshes.len() - 1
-    });
-    let mesh = &mut out.meshes[mi];
-    let pt = |i: f64| -> Option<[f64; 3]> {
-        let i = i as usize;
-        let p = points.get(i * 3..i * 3 + 3)?;
-        Some(apply(m, [p[0], p[1], p[2]]))
-    };
+    let roughness = (1.0 - shininess as f32).clamp(0.2, 1.0);
+    // The mesh of one colour; colours of a `Color` node replace the diffuse colour.
+    let mesh_for =
+        |out: &mut LoadedModel, by_color: &mut HashMap<[u32; 4], usize>, color: [f64; 3]| {
+            let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
+            let key = rgba.map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() as u32);
+            *by_color.entry(key).or_insert_with(|| {
+                out.materials.push(Material::from_srgb_f32(
+                    &format!("vrml{}", out.materials.len()),
+                    rgba,
+                    0.0,
+                    roughness,
+                ));
+                out.meshes.push(Mesh::new(
+                    format!("vrml{}", out.meshes.len()),
+                    out.materials.len() - 1,
+                ));
+                out.meshes.len() - 1
+            })
+        };
+    let colors = Colors::of(geom);
+    let world: Vec<[f64; 3]> = points
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| apply(m, *p))
+        .collect();
     // `ccw FALSE` lists vertices clockwise seen from the front. A mirroring transform
     // reverses the winding again.
     let mirrored = det3(m) < 0.0;
     let reverse = (geom.flag("ccw") == Some(false)) != mirrored;
-    let mut face: Vec<[f64; 3]> = Vec::new();
-    for &i in index.iter().chain(std::iter::once(&-1.0)) {
-        if i < 0.0 {
-            if reverse {
-                face.reverse();
+    let faces = faces(index, world.len(), reverse);
+    // Area-weighted face normals (Newell), for flat faces and for smoothing.
+    let normals: Vec<[f64; 3]> = faces
+        .iter()
+        .map(|f| newell(&f.corners.iter().map(|c| world[c.0]).collect::<Vec<_>>()))
+        .collect();
+    let crease = geom
+        .nums("creaseAngle")
+        .and_then(|v| v.first().copied())
+        .filter(|a| *a > 0.0);
+    // The faces around each point, for smoothing.
+    let mut around: HashMap<usize, Vec<usize>> = HashMap::new();
+    if crease.is_some() {
+        for (fi, f) in faces.iter().enumerate() {
+            for c in &f.corners {
+                around.entry(c.0).or_default().push(fi);
             }
-            polygon(mesh, &face);
-            face.clear();
-        } else if let Some(p) = pt(i) {
-            face.push(p);
         }
+    }
+    for (fi, f) in faces.iter().enumerate() {
+        let corners: Vec<[f64; 3]> = f.corners.iter().map(|c| world[c.0]).collect();
+        let own = normalize(normals[fi]);
+        // A corner's normal: the mean of the faces at its point within `creaseAngle` of this
+        // face, weighted by their area (VRML 97, 6.23).
+        let smooth = |point: usize| -> Option<[f64; 3]> {
+            let limit = crease?.cos();
+            let mut sum = [0.0; 3];
+            for &g in &around[&point] {
+                let ng = normals[g];
+                if dot(own, normalize(ng)) >= limit - 1e-12 {
+                    sum = [sum[0] + ng[0], sum[1] + ng[1], sum[2] + ng[2]];
+                }
+            }
+            (dot(sum, sum) > 0.0).then_some(sum)
+        };
+        for t in triangulate(&corners, own) {
+            let [a, b, c] = t.map(|k| f.corners[k]);
+            let color = colors.triangle([a, b, c], f.ordinal).unwrap_or(diffuse);
+            let mi = mesh_for(out, by_color, color);
+            let mesh = &mut out.meshes[mi];
+            let p = [a, b, c].map(|k| world[k.0]);
+            if crease.is_some() {
+                mesh.triangle_with_normals(p, [a, b, c].map(|k| smooth(k.0)));
+            } else {
+                mesh.triangle(p[0], p[1], p[2]);
+            }
+        }
+    }
+}
+
+/// One face of an `IndexedFaceSet`: its corners as (point index, position in `coordIndex`),
+/// in front-facing counter-clockwise order, and its number among the faces.
+struct Face {
+    corners: Vec<(usize, usize)>,
+    ordinal: usize,
+}
+
+/// The faces of `coordIndex`, each ended by `-1` (or the end of the list); corners naming no
+/// point are left out, and faces with fewer than three corners drawn as nothing.
+fn faces(index: &[f64], points: usize, reverse: bool) -> Vec<Face> {
+    let mut out = Vec::new();
+    let mut corners = Vec::new();
+    let mut ordinal = 0;
+    for (j, &i) in index.iter().chain(std::iter::once(&-1.0)).enumerate() {
+        if i < 0.0 {
+            if !corners.is_empty() || j < index.len() {
+                if corners.len() >= 3 {
+                    if reverse {
+                        corners.reverse();
+                    }
+                    out.push(Face {
+                        corners: std::mem::take(&mut corners),
+                        ordinal,
+                    });
+                }
+                corners.clear();
+                ordinal += 1;
+            }
+        } else if (i as usize) < points {
+            corners.push((i as usize, j));
+        }
+    }
+    out
+}
+
+/// The colours of an `IndexedFaceSet`'s `Color` node (VRML 97, 6.23): per vertex (the
+/// default) through `colorIndex` or else `coordIndex`, or per face through `colorIndex` or
+/// else the face's number.
+struct Colors<'a> {
+    rgb: &'a [[f64; 3]],
+    index: &'a [f64],
+    per_vertex: bool,
+}
+
+impl<'a> Colors<'a> {
+    fn of(geom: &'a Node) -> Self {
+        let rgb = geom
+            .child("color")
+            .and_then(|c| c.nums("color"))
+            .map_or(&[][..], |v| v.as_chunks::<3>().0);
+        Self {
+            rgb,
+            index: geom.nums("colorIndex").unwrap_or_default(),
+            per_vertex: geom.flag("colorPerVertex") != Some(false),
+        }
+    }
+
+    fn get(&self, i: Option<f64>) -> Option<[f64; 3]> {
+        let i = i.filter(|i| *i >= 0.0)? as usize;
+        self.rgb.get(i).copied()
+    }
+
+    /// The colour of a triangle: its face's, or the mean of its corners' (a mesh has one
+    /// colour per material, so a per-vertex gradient becomes one colour per triangle).
+    fn triangle(&self, corners: [(usize, usize); 3], ordinal: usize) -> Option<[f64; 3]> {
+        if self.rgb.is_empty() {
+            return None;
+        }
+        if !self.per_vertex {
+            let i = if self.index.is_empty() {
+                Some(ordinal as f64)
+            } else {
+                self.index.get(ordinal).copied()
+            };
+            return self.get(i);
+        }
+        let mut sum = [0.0; 3];
+        for (point, j) in corners {
+            let i = if self.index.is_empty() {
+                Some(point as f64)
+            } else {
+                self.index.get(j).copied()
+            };
+            let c = self.get(i)?;
+            sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
+        }
+        Some(sum.map(|v| v / 3.0))
     }
 }
 
@@ -393,50 +525,55 @@ fn det3(m: &Mat4) -> f64 {
         + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
-/// Triangulates one face: a triangle directly, a larger face with earcut in its own plane
-/// (so a concave face is not fanned across its notch).
-fn polygon(mesh: &mut Mesh, face: &[[f64; 3]]) {
-    match face.len() {
-        0..=2 => {}
-        3 => mesh.triangle(face[0], face[1], face[2]),
-        _ => {
-            // Newell normal, then a 2D frame in the face plane.
-            let mut n = [0.0; 3];
-            for (k, a) in face.iter().enumerate() {
-                let b = face[(k + 1) % face.len()];
-                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
-                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
-                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
-            }
-            let n = normalize(n);
-            let helper = if n[0].abs() < 0.9 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 1.0, 0.0]
-            };
-            let u = normalize(cross(helper, n));
-            let v = cross(n, u);
-            let flat: Vec<[f64; 2]> = face.iter().map(|p| [dot(*p, u), dot(*p, v)]).collect();
-            let mut tris: Vec<u32> = Vec::new();
-            earcut::Earcut::new().earcut(flat.iter().copied(), &[], &mut tris);
-            if tris.is_empty() {
-                for k in 1..face.len() - 1 {
-                    mesh.triangle(face[0], face[k], face[k + 1]);
-                }
-                return;
-            }
-            for t in tris.as_chunks::<3>().0 {
-                let [a, b, c] = t.map(|i| face[i as usize]);
-                // Keep the face's own winding (earcut may return either).
-                let ccw = dot(cross(sub(b, a), sub(c, a)), n) >= 0.0;
-                if ccw {
-                    mesh.triangle(a, b, c);
-                } else {
-                    mesh.triangle(a, c, b);
-                }
-            }
-        }
+/// The Newell normal of a polygon: its area times two along its unit normal.
+fn newell(face: &[[f64; 3]]) -> [f64; 3] {
+    let mut n = [0.0; 3];
+    for (k, a) in face.iter().enumerate() {
+        let b = face[(k + 1) % face.len()];
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
     }
+    n
+}
+
+/// Triangulates one face with unit normal `n` into corner triples: a triangle directly, a
+/// larger face with earcut in its own plane (so a concave face is not fanned across its
+/// notch), keeping the face's winding.
+fn triangulate(face: &[[f64; 3]], n: [f64; 3]) -> Vec<[usize; 3]> {
+    if face.len() < 3 {
+        return Vec::new();
+    }
+    if face.len() == 3 {
+        return vec![[0, 1, 2]];
+    }
+    let fan = || (1..face.len() - 1).map(|k| [0, k, k + 1]).collect();
+    let helper = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = normalize(cross(helper, n));
+    let v = cross(n, u);
+    let flat: Vec<[f64; 2]> = face.iter().map(|p| [dot(*p, u), dot(*p, v)]).collect();
+    let mut tris: Vec<u32> = Vec::new();
+    earcut::Earcut::new().earcut(flat.iter().copied(), &[], &mut tris);
+    if tris.is_empty() {
+        return fan();
+    }
+    tris.as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| i as usize);
+            // Earcut may return either winding.
+            if dot(cross(sub(face[b], face[a]), sub(face[c], face[a])), n) >= 0.0 {
+                [a, b, c]
+            } else {
+                [a, c, b]
+            }
+        })
+        .collect()
 }
 
 fn axis_angle(axis: [f64; 3], angle: f64) -> Mat4 {
@@ -512,6 +649,106 @@ mod tests {
         let p = m.meshes[0].positions[0];
         assert!((f64::from(p[0]) - 1.5 * UNIT_MM).abs() < 1e-4, "{p:?}");
         assert!((f64::from(p[1]) - 0.5 * UNIT_MM).abs() < 1e-4, "{p:?}");
+    }
+
+    /// S3-11: `Color` nodes give per-face and per-vertex colours in place of `diffuseColor`.
+    #[test]
+    fn color_nodes_colour_faces_and_vertices() {
+        let two = "coord Coordinate { point [0 0 0, 1 0 0, 1 1 0, 0 1 0, 2 0 0, 2 1 0] }";
+        let red_blue = "color Color { color [1 0 0, 0 0 1, 0 1 0] }";
+        let colours = |m: &LoadedModel| {
+            let mut c: Vec<_> = m
+                .meshes
+                .iter()
+                .filter(|mesh| !mesh.is_empty())
+                .map(|mesh| (m.materials[mesh.material].color, mesh.triangle_count()))
+                .collect();
+            c.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            c
+        };
+        // Per face, by face number: the quad red, the triangle blue.
+        let m = face_set(
+            "",
+            &format!("colorPerVertex FALSE {red_blue} {two}"),
+            "0,1,2,3,-1,1,4,5,-1",
+        );
+        assert_eq!(
+            colours(&m),
+            [([0.0, 0.0, 1.0, 1.0], 1), ([1.0, 0.0, 0.0, 1.0], 2)]
+        );
+        // Per face through colorIndex: both green.
+        let m = face_set(
+            "",
+            &format!("colorPerVertex FALSE colorIndex [2 2] {red_blue} {two}"),
+            "0,1,2,3,-1,1,4,5,-1",
+        );
+        assert_eq!(colours(&m), [([0.0, 1.0, 0.0, 1.0], 3)]);
+        // Per vertex (the default) by coordIndex: a triangle with two red corners and one
+        // blue is drawn in their mean, sRGB (2/3, 0, 1/3), linearised.
+        let per_point = "color Color { color [1 0 0, 1 0 0, 0 0 1, 0 0 1] }";
+        let m = face_set("", &format!("{per_point} {two}"), "0,1,3,-1");
+        let [(color, 1)] = colours(&m)[..] else {
+            panic!("{:?}", colours(&m))
+        };
+        let expect = [2.0 / 3.0, 0.0, 1.0 / 3.0].map(|v| crate::srgb_to_linear(v as f32));
+        for k in 0..3 {
+            assert!(
+                (color[k] - expect[k]).abs() < 2e-3,
+                "{color:?} vs {expect:?}"
+            );
+        }
+        // Per vertex through colorIndex, which follows coordIndex: all blue.
+        let m = face_set(
+            "",
+            &format!("colorIndex [1 1 1 -1] {red_blue} {two}"),
+            "0,1,3,-1",
+        );
+        assert_eq!(colours(&m), [([0.0, 0.0, 1.0, 1.0], 1)]);
+    }
+
+    /// S3-11: `creaseAngle` smooths the normals across edges flatter than it.
+    #[test]
+    fn crease_angle_smooths_shallow_edges_only() {
+        // Two faces meeting along the Y axis at 30 degrees.
+        let (s, c) = 30f64.to_radians().sin_cos();
+        let roof = format!(
+            "coord Coordinate {{ point [0 0 0, 0 1 0, 1 1 0, 1 0 0, -{c} 1 {s}, -{c} 0 {s}] }}"
+        );
+        let index = "0,3,2,1,-1,0,1,4,5,-1";
+        let normal_at_ridge = |crease: &str| {
+            let m = face_set("", &format!("{crease} {roof}"), index);
+            let mesh = &m.meshes[0];
+            mesh.positions
+                .iter()
+                .zip(&mesh.normals)
+                .filter(|(p, _)| p[0].abs() < 1e-6)
+                .map(|(_, n)| *n)
+                .collect::<Vec<_>>()
+        };
+        // Flat: each face keeps its own normal at the shared edge.
+        let flat = normal_at_ridge("");
+        assert!(flat.iter().any(|n| n[2] > 0.99));
+        assert!(flat.iter().any(|n| n[2] < 0.99 && n[2] > 0.8));
+        // An angle below 30 degrees keeps the edge sharp.
+        assert_eq!(normal_at_ridge("creaseAngle 0.5"), flat);
+        // Above it, both faces share the bisector at the ridge (15 degrees from +Z).
+        let want = 15f32.to_radians().cos();
+        let smooth = normal_at_ridge("creaseAngle 0.6");
+        assert!(!smooth.is_empty(), "{smooth:?}");
+        assert!(
+            smooth.iter().all(|n| (n[2] - want).abs() < 1e-5),
+            "{smooth:?}"
+        );
+        // The outer corners keep their own face's normal.
+        let m = face_set("", &format!("creaseAngle 0.6 {roof}"), index);
+        let mesh = &m.meshes[0];
+        assert!(
+            mesh.positions
+                .iter()
+                .zip(&mesh.normals)
+                .filter(|(p, _)| (p[0] - 2.54).abs() < 1e-5)
+                .all(|(_, n)| n[2] > 0.9999)
+        );
     }
 
     #[test]

@@ -515,3 +515,84 @@ fn board_text_is_placed_at_its_stored_angle_and_mirror_state() {
         }
     }
 }
+
+/// R2/AP8 and R5/KP18: the mask opens by the via's own opening diameter on each side, and each
+/// copper layer gets the via's land of that layer.
+#[test]
+fn vias_open_the_mask_by_their_opening_and_have_per_layer_lands() {
+    use ecad_model::board::ViaMask;
+    let mut b = board();
+    b.vias.push(Via {
+        position: Point::ZERO,
+        diameter: mm(1.2),
+        drill: mm(0.6),
+        span: LayerSpan::THROUGH,
+        net: None,
+        // Top: wider than the land; bottom: smaller than the land.
+        mask: [
+            ViaMask::Open { diameter: mm(2.0) },
+            ViaMask::Open { diameter: mm(0.8) },
+        ],
+        // A wide top land, none on the bottom.
+        layer_diameters: vec![
+            (Layer::TOP_COPPER, mm(1.6)),
+            (Layer::BOTTOM_COPPER, mm(0.6)),
+        ],
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    // Top: copper out to r = 0.8, mask open out to r = 1.0.
+    assert!(covers(&scene, "copper_top", 0.7));
+    assert!(!covers(&scene, "copper_top", 0.85));
+    assert!(!covers(&scene, "mask_top", 0.9));
+    assert!(covers(&scene, "mask_top", 1.1));
+    // Bottom: no land, so no copper at all; the mask is open out to r = 0.4 only.
+    assert!(!covers(&scene, "copper_bottom", 0.45));
+    assert!(!covers(&scene, "mask_bottom", 0.35));
+    assert!(covers(&scene, "mask_bottom", 0.5));
+}
+
+/// R5/KP18: a negative plane's copper is its zone outline minus the zone's holes.
+#[test]
+fn a_zone_hole_leaves_no_plane_copper() {
+    let mut b = board();
+    b.copper_layer_count = 4;
+    let inner = Layer::Copper(1);
+    b.negative_planes.push(inner);
+    b.zones.push(Zone {
+        layer: inner,
+        net: None,
+        outline: Contour::rect(Point::from_mm(-8.0, -4.0), Point::from_mm(8.0, 4.0)),
+        holes: vec![Contour::rect(
+            Point::from_mm(1.0, -1.0),
+            Point::from_mm(3.0, 1.0),
+        )],
+        fill: Vec::new(),
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert!(covers(&scene, "inner_copper_1", 0.0));
+    assert!(!covers(&scene, "inner_copper_1", 2.0));
+    assert!(covers(&scene, "inner_copper_1", 4.0));
+}
+
+/// R5/KP18: with a paste margin ratio each pad axis grows by its own share of the pad size.
+#[test]
+fn paste_grows_each_pad_axis_by_its_own_ratio() {
+    let mut b = board();
+    b.pads.push(Pad {
+        size: Size::new(mm(4.0), mm(2.0)),
+        paste: [true, false],
+        paste_margin: Some(mm(0.1)),
+        paste_margin_ratio: Some(-0.25),
+        ..pad(0.0, 0.0)
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let paste = scene.meshes.iter().find(|m| m.name == "paste_top").unwrap();
+    let (lo, hi) = paste.bounds().unwrap();
+    // X: 4 + 2·(0.1 − 1.0) = 2.2; Y: 2 + 2·(0.1 − 0.5) = 1.2.
+    assert!((hi[0] - lo[0] - 2.2).abs() < 1e-5, "{lo:?} {hi:?}");
+    assert!((hi[1] - lo[1] - 1.2).abs() < 1e-5, "{lo:?} {hi:?}");
+}

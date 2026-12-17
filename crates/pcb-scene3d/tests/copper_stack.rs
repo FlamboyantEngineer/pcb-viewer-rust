@@ -10,6 +10,11 @@ const TOP: Layer = Layer::TOP_COPPER;
 const IN1: Layer = Layer::Copper(1);
 const IN2: Layer = Layer::Copper(2);
 const BOT: Layer = Layer::BOTTOM_COPPER;
+/// Laminate face of the 1.6 mm board without a stack-up: the default outer copper
+/// (0.035 mm) and mask (0.025 mm) are inside the board thickness (S3-13).
+const FACE: f32 = 0.74;
+/// Outer surface of the default outer copper.
+const COPPER: f32 = 0.775;
 
 fn board() -> Board {
     Board {
@@ -97,8 +102,8 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
     assert_eq!(barrels.layer_id(), "vias");
     assert_eq!(barrels.material, mat::COPPER);
     assert!(barrels.normals.iter().all(|n| near(n[2], 0.0)));
-    assert!(z[0] > 0.8 && z[3] < -0.8);
-    assert!(near(z[1], 0.8 / 3.0) && near(z[2], -0.8 / 3.0));
+    assert!(z[0] > FACE && z[3] < -FACE);
+    assert!(near(z[1], FACE / 3.0) && near(z[2], -FACE / 3.0));
     for (x, range) in [(0.0, 0..4), (3.0, 0..2), (-3.0, 1..3), (6.0, 2..4)] {
         assert_eq!(depths(barrels, x), [z[range.end - 1], z[range.start]]);
         for (i, foil) in foils.iter().enumerate() {
@@ -124,25 +129,25 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
         (6.0, true, false),
         (-6.0, true, true),
     ] {
-        assert_eq!(covers(faces, x, 0.0, 0.8), top);
-        assert_eq!(covers(faces, x, 0.0, -0.8), bottom);
+        assert_eq!(covers(faces, x, 0.0, FACE), top);
+        assert_eq!(covers(faces, x, 0.0, -FACE), bottom);
     }
     let edges = mesh(&scene, "board_edges");
     assert_eq!(faces.material, mat::LAMINATE);
     assert_eq!(edges.material, mat::LAMINATE);
-    assert!(!covers(faces, 0.306, 0.0, 0.8));
-    assert!(covers(faces, 0.32, 0.0, 0.8));
+    assert!(!covers(faces, 0.306, 0.0, FACE));
+    assert!(covers(faces, 0.32, 0.0, FACE));
     for (x, low, high) in [
-        (0.0, -0.8, 0.8),
-        (3.0, z[1], 0.8),
+        (0.0, -FACE, FACE),
+        (3.0, z[1], FACE),
         (-3.0, z[2], z[1]),
-        (6.0, -0.8, z[2]),
+        (6.0, -FACE, z[2]),
     ] {
         let levels = depths(edges, x);
         assert_eq!(levels.first(), Some(&low));
         assert_eq!(levels.last(), Some(&high));
-        assert_eq!(covers(faces, x, 0.0, low), low > -0.8);
-        assert_eq!(covers(faces, x, 0.0, high), high < 0.8);
+        assert_eq!(covers(faces, x, 0.0, low), low > -FACE);
+        assert_eq!(covers(faces, x, 0.0, high), high < FACE);
     }
 }
 
@@ -251,7 +256,7 @@ fn tracks_and_via_in_pad_keep_the_drill_open_on_both_faces() {
         let copper = mesh(&scene, &format!("copper_{tag}"));
         let finish = mesh(&scene, &format!("finish_{tag}"));
         let copper_z = copper.positions[0][2];
-        assert!(near(sign * copper_z, 0.818));
+        assert!(near(sign * copper_z, COPPER));
         assert!(sign * finish.positions[0][2] > sign * copper_z);
         for foil in [copper, finish] {
             let z = foil.positions[0][2];
@@ -316,7 +321,7 @@ fn slotted_drill_cuts_only_its_rotated_footprint_and_leaves_no_pad_disc() {
     assert!(near(lo[1], 0.5) && near(hi[1], 3.5));
     assert_eq!(plating.material, mat::COPPER);
     let faces = mesh(&scene, "board_faces");
-    for z in [0.8, -0.8] {
+    for z in [FACE, -FACE] {
         assert!(!covers(faces, 1.506, 2.0, z));
         assert!(covers(faces, 1.52, 2.0, z));
         assert!(!covers(faces, 1.0, 3.506, z));
@@ -637,7 +642,7 @@ fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
     let faces = mesh(&scene, "board_faces");
     assert!(scene.meshes.iter().all(|m| m.layer_id() != "vias"));
     for x in [-3.0, 3.0] {
-        for z in [-0.8, 0.8] {
+        for z in [-FACE, FACE] {
             assert!(!covers(faces, x + 0.49, 0.0, z));
             assert!(covers(faces, x + 0.503, 0.0, z));
         }
@@ -664,7 +669,7 @@ fn overlapping_cutouts_notches_and_concave_edges_share_the_same_walls_and_faces(
     let scene = build_scene(&b, &SceneOptions::default());
     let faces = mesh(&scene, "board_faces");
     let edges = mesh(&scene, "board_edges");
-    for z in [-0.8, 0.8] {
+    for z in [-FACE, FACE] {
         for (x, y) in [
             (6.0, 4.0),
             (-9.0, 0.0),
@@ -732,4 +737,92 @@ fn shaft_walls_end_at_routed_edges_without_closing_castellations() {
                 .any(|&i| !near(shaft.positions[i as usize][0], x))
         }));
     }
+}
+
+/// S3-13: KiCad's `demos/video` stack-up (4 × 35 µm copper, 3 × 480.066 µm dielectric,
+/// 2 × 10 µm mask, 1.600198 mm in all). The laminate is the dielectric plus the inner copper,
+/// the outer foils have the authored thickness, the mask surfaces are the board thickness
+/// apart and parts sit on the paste over the outer copper.
+#[test]
+fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
+    use ecad_model::board::Component;
+    use ecad_model::layer::Side;
+    let mut b = board();
+    b.thickness = mm(1.600_198);
+    let row = |material, layer, t| StackEntry {
+        layer,
+        material,
+        thickness: mm(t),
+        name: String::new(),
+        color: None,
+    };
+    b.stackup = vec![
+        row(
+            StackMaterial::SolderMask,
+            Some(Layer::SolderMask(Side::Top)),
+            0.01,
+        ),
+        row(StackMaterial::Copper, Some(TOP), 0.035),
+        row(StackMaterial::Dielectric, None, 0.480_066),
+        row(StackMaterial::Copper, Some(IN1), 0.035),
+        row(StackMaterial::Dielectric, None, 0.480_066),
+        row(StackMaterial::Copper, Some(IN2), 0.035),
+        row(StackMaterial::Dielectric, None, 0.480_066),
+        row(StackMaterial::Copper, Some(BOT), 0.035),
+        row(
+            StackMaterial::SolderMask,
+            Some(Layer::SolderMask(Side::Bottom)),
+            0.01,
+        ),
+    ];
+    b.pads.push(Pad {
+        size: Size::new(mm(1.0), mm(1.0)),
+        shape: PadShape::Rect,
+        mask: [true, true],
+        ..Pad::default()
+    });
+    b.tracks.push(Track {
+        layer: TOP,
+        width: mm(0.5),
+        shape: Shape::Line {
+            start: Point::from_mm(-5.0, 3.0),
+            end: Point::from_mm(5.0, 3.0),
+        },
+        net: None,
+        component: None,
+    });
+    b.components.push(Component {
+        designator: "U1".into(),
+        position: Point::from_mm(2.0, 0.0),
+        side: Side::Bottom,
+        ..Component::default()
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let (lo, hi) = mesh(&scene, "board_faces").bounds().unwrap();
+    assert!((hi[2] - 0.755_099).abs() < 1e-5 && (lo[2] + 0.755_099).abs() < 1e-5);
+    for (name, z) in [
+        ("copper_top", 0.790_099_f64),
+        ("copper_bottom", -0.790_099),
+        ("mask_relief_top", 0.800_099),
+        ("mask_top", 0.795_099),
+        ("inner_copper_1", 0.755_099 - 0.035 / 2.0 - 0.480_066),
+    ] {
+        let m = mesh(&scene, name);
+        assert!(
+            m.positions
+                .iter()
+                .filter(|p| f64::from(p[2]) * z > 0.0)
+                .any(|p| (f64::from(p[2]) - z).abs() < 1e-5),
+            "{name} not at {z}"
+        );
+    }
+    let (_, hi) = mesh(&scene, "copper_top").bounds().unwrap();
+    assert!((f64::from(hi[2]) - 0.790_099).abs() < 1e-5);
+    // The bottom part's frame: 0.04 mm of paste below the bottom copper.
+    let u1 = &scene.components[0];
+    assert!(
+        (u1.transform[14] + 0.830_099).abs() < 1e-9,
+        "{}",
+        u1.transform[14]
+    );
 }
