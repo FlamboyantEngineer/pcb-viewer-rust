@@ -1,7 +1,11 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
-use ecad_model::board::{Board, Graphic, Pad, PadKind, PadShape, Via, Zone};
-use ecad_model::geometry::{Color, Contour, Point, Polygon, Shape, Size, Stroke, mm};
+use ecad_model::board::{
+    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextRole, Track, Via, Zone,
+};
+use ecad_model::geometry::{
+    Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
+};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use pcb_scene3d::{Material, Scene, SceneOptions, build_scene, mat};
 
@@ -65,8 +69,11 @@ fn plating_requires_both_an_opening_and_a_land() {
     b.pads = vec![
         pad(-3.0, -0.25),
         pad(0.0, 0.25),
+        // An opening without a land. Plating is a property of the hole (CONTRACT D4), so the
+        // land is left out through the copper span, not through the pad kind.
         Pad {
             kind: PadKind::NonPlated,
+            copper: LayerSpan::NONE,
             paste: [true; 2],
             ..pad(3.0, 0.0)
         },
@@ -124,6 +131,70 @@ fn fabrication_artwork_obeys_polarity_cutouts_and_side() {
     for m in &scene.meshes {
         assert!(!covers(&scene, &m.name, 7.0), "{} crosses cutout", m.name);
     }
+}
+
+/// Mask and paste openings that are not pads reach the model as graphics on the mask and
+/// paste layers (a KiCad track that also lists `F.Mask`, Altium pads and expansions on mask
+/// or paste layers). They open the mask and expose the copper under them like a pad's
+/// opening; a graphic with no outline and no fill opens nothing.
+#[test]
+fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
+    let mut b = board();
+    let top_mask = Layer::SolderMask(Side::Top);
+    let line = |x0: f64, x1: f64| Shape::Line {
+        start: Point::from_mm(x0, 0.0),
+        end: Point::from_mm(x1, 0.0),
+    };
+    // A track whose first half is also drawn on the mask layer.
+    b.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(1.0),
+        shape: line(-8.0, -4.0),
+        net: None,
+        component: None,
+    });
+    let square = |x: f64| Shape::Rect {
+        min: Point::from_mm(x - 1.0, -1.0),
+        max: Point::from_mm(x + 1.0, 1.0),
+        corner_radius: 0,
+    };
+    let graphic = |layer, shape, width, filled| Graphic {
+        layer,
+        shape,
+        stroke: Stroke {
+            width,
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net: None,
+        clear: false,
+    };
+    b.graphics = vec![
+        graphic(top_mask, line(-8.0, -6.0), mm(1.0), false),
+        graphic(Layer::SolderPaste(Side::Top), square(3.0), 0, true),
+        // No outline, no fill: nothing, not even a hairline along its edge at x = 6.
+        graphic(top_mask, square(7.0), -1, false),
+    ];
+    b.pads = vec![pad(-1.0, 0.0)];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let hit = |name: &str, x| covers(&scene, name, x);
+    // The graphic's opening, like the pad's: no mask, finish on the copper under it.
+    for x in [-7.0, -1.0] {
+        assert!(!hit("mask_top", x), "mask at {x}");
+        assert!(!hit("mask_relief_top", x), "relief at {x}");
+        assert!(hit("finish_top", x), "finish at {x}");
+    }
+    // The rest of the track stays under the mask.
+    assert!(hit("mask_top", -5.0));
+    assert!(hit("mask_relief_top", -5.0));
+    assert!(!hit("finish_top", -5.0));
+    assert!(hit("paste_top", 3.0));
+    assert!(!hit("paste_top", 5.0));
+    for x in [6.0, 7.0] {
+        assert!(hit("mask_top", x), "unstroked unfilled graphic at {x}");
+    }
+    assert!(hit("mask_bottom", -7.0));
 }
 
 #[test]
@@ -276,5 +347,165 @@ fn mask_region_preserves_holes_and_applies_only_to_its_own_face() {
         assert_eq!(covers(&scene, "mask_bottom", x), !open);
         assert_eq!(covers(&scene, "finish_bottom", x), open);
         assert!(covers(&scene, "mask_top", x));
+    }
+}
+
+// Like `covers`, at any point of the board plane.
+fn covers_xy(scene: &Scene, name: &str, [x, y]: [f32; 2]) -> bool {
+    let Some(mesh) = scene.meshes.iter().find(|m| m.name == name) else {
+        return false;
+    };
+    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
+        let edge =
+            |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+        let d = [edge(a, b), edge(b, c), edge(c, a)];
+        let area = d.iter().sum::<f32>();
+        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
+    })
+}
+
+// Whether the 2D mesh paints `at`.
+fn paints(mesh: &ecad_draw::tess::Mesh2, [x, y]: [f32; 2]) -> bool {
+    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
+        let edge =
+            |p: [f32; 2], q: [f32; 2]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+        let d = [edge(a, b), edge(b, c), edge(c, a)];
+        let area = d.iter().sum::<f32>();
+        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
+    })
+}
+
+fn silk_text(text: &str, rotation: f64, mirrored: bool, knockout: bool) -> BoardText {
+    BoardText {
+        layer: Layer::Silkscreen(Side::Top),
+        text: Text {
+            text: text.into(),
+            position: Point::ZERO,
+            rotation,
+            style: TextStyle {
+                height: mm(2.0),
+                mirrored,
+                ..TextStyle::default()
+            },
+            visible: true,
+        },
+        role: TextRole::Plain,
+        component: None,
+        knockout,
+        frame: None,
+    }
+}
+
+/// DR3 in 3D: knockout stroke text is the 2D drawing's plate with the glyphs removed, also
+/// from silkscreen drawn under it; both views agree at the probes.
+#[test]
+fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
+    for knockout in [false, true] {
+        let mut b = board();
+        let t = silk_text("-", 30.0, false, knockout);
+        let prim = ecad_draw::board::board_text_prim(&t);
+        let stroke = &prim.stroke_text().unwrap().strokes[0];
+        let glyph = [
+            f32::midpoint(stroke[0][0], stroke[1][0]),
+            f32::midpoint(stroke[0][1], stroke[1][1]),
+        ];
+        let Some(ecad_draw::Prim::Fill { rings }) = ecad_draw::board::knockout_plate(&prim) else {
+            panic!("stroke text has a plate");
+        };
+        let ring = &rings[0];
+        let centre = [0, 1].map(|i| ring.iter().map(|p| p[i]).sum::<f32>() / 4.0);
+        // Inside the plate near a corner, away from the glyph.
+        let margin = [0, 1].map(|i| centre[i] + 0.8 * (ring[2][i] - centre[i]));
+        // Silkscreen drawn earlier under the glyph: erased by a knockout glyph too.
+        b.graphics.push(Graphic {
+            layer: Layer::Silkscreen(Side::Top),
+            shape: Shape::Circle {
+                center: Point::from_mm(f64::from(glyph[0]), f64::from(glyph[1])),
+                radius: mm(0.05),
+            },
+            stroke: Stroke::default(),
+            filled: true,
+            component: None,
+            net: None,
+            clear: false,
+        });
+        b.texts.push(t);
+        let scene = build_scene(&b, &SceneOptions::default());
+        let drawing =
+            ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
+        let flat = ecad_draw::tess::Mesh2::board_layer(
+            drawing.layer(&Layer::Silkscreen(Side::Top).key()).unwrap(),
+        );
+        for (at, inked) in [(glyph, !knockout), (margin, knockout)] {
+            assert_eq!(
+                covers_xy(&scene, "silkscreen_top", at),
+                inked,
+                "3D {at:?} knockout {knockout}"
+            );
+            assert_eq!(paints(&flat, at), inked, "2D {at:?} knockout {knockout}");
+        }
+    }
+}
+
+/// CONTRACT D5 in 3D: board text is drawn at its stored angle and mirror state, with no
+/// keep-upright turn (the 3D silkscreen takes its glyphs from `board_text_prim`, as 2D).
+#[test]
+fn board_text_is_placed_at_its_stored_angle_and_mirror_state() {
+    // Midpoints of every glyph stroke of `t` as the 2D drawing lays it out.
+    let midpoints = |t: &BoardText| -> Vec<[f32; 2]> {
+        let prim = ecad_draw::board::board_text_prim(t);
+        let ecad_draw::Prim::Text {
+            rotation, mirrored, ..
+        } = &prim
+        else {
+            panic!("board text is a text primitive");
+        };
+        assert!((f64::from(*rotation) - t.text.rotation.rem_euclid(360.0)).abs() < 1e-4);
+        assert_eq!(*mirrored, t.text.style.mirrored);
+        prim.stroke_text()
+            .unwrap()
+            .strokes
+            .iter()
+            .flat_map(|s| {
+                s.windows(2)
+                    .map(|w| {
+                        [
+                            f32::midpoint(w[0][0], w[1][0]),
+                            f32::midpoint(w[0][1], w[1][1]),
+                        ]
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for (rotation, mirrored) in [(180.0, false), (90.0, true), (200.0, true)] {
+        let mut b = board();
+        let t = silk_text("L7", rotation, mirrored, false);
+        b.texts.push(t.clone());
+        let scene = build_scene(&b, &SceneOptions::default());
+        let ink = midpoints(&t);
+        for at in &ink {
+            assert!(
+                covers_xy(&scene, "silkscreen_top", *at),
+                "{rotation} {mirrored}: glyph at {at:?}"
+            );
+        }
+        // What a keep-upright turn (180°, anchor swapped) or a dropped mirror would draw
+        // instead leaves some of its strokes outside the 3D silkscreen.
+        let mut upright = t.clone();
+        upright.text.rotation = rotation - 180.0;
+        upright.text.style.h_align = HAlign::Right;
+        let mut unmirrored = t.clone();
+        unmirrored.text.style.mirrored = !mirrored;
+        for other in [upright, unmirrored] {
+            assert!(
+                midpoints(&other)
+                    .iter()
+                    .any(|at| !covers_xy(&scene, "silkscreen_top", *at)),
+                "{rotation} {mirrored}: {other:?} would draw the same"
+            );
+        }
     }
 }

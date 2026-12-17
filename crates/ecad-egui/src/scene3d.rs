@@ -102,6 +102,32 @@ fn to_srgb(c: [f32; 4]) -> [f32; 4] {
     [f(c[0]), f(c[1]), f(c[2]), c[3]]
 }
 
+/// The matrix that carries normals of a mesh placed by `m` (column-major 4×4): the inverse
+/// transpose of its upper 3×3, column-major. Rotations and uniform scales give `m`'s own 3×3
+/// up to scale; a non-uniform model scale needs the inverse transpose to keep normals
+/// perpendicular to their faces. A singular matrix falls back to its 3×3.
+fn normal_matrix(m: &[f32; 16]) -> [f32; 9] {
+    let a = |r: usize, c: usize| f64::from(m[c * 4 + r]);
+    // Cofactors; cof[r][c] = (-1)^(r+c) · minor(r, c).
+    let cof = |r: usize, c: usize| {
+        let (r0, r1) = ((r + 1) % 3, (r + 2) % 3);
+        let (c0, c1) = ((c + 1) % 3, (c + 2) % 3);
+        a(r0, c0) * a(r1, c1) - a(r0, c1) * a(r1, c0)
+    };
+    let det = a(0, 0) * cof(0, 0) + a(0, 1) * cof(0, 1) + a(0, 2) * cof(0, 2);
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]];
+    }
+    // (M⁻¹)ᵀ = cof / det; column-major element (r, c) at c * 3 + r.
+    let mut out = [0.0; 9];
+    for c in 0..3 {
+        for r in 0..3 {
+            out[c * 3 + r] = (cof(r, c) / det) as f32;
+        }
+    }
+    out
+}
+
 fn m32(m: &Mat4) -> [f32; 16] {
     m.map(|v| v as f32)
 }
@@ -681,6 +707,33 @@ mod selection_tests {
     }
 
     #[test]
+    fn placements_of_one_model_share_one_gpu_buffer() {
+        // S3-8: two placements with pointer-equal buffers upload once; a mesh with its own
+        // buffers gets its own entry, and resident buffers are not uploaded again.
+        let shared = CpuMesh {
+            vertices: Arc::from(vec![0.0; 6]),
+            indices: Arc::from(vec![0, 0, 0]),
+            ..mesh(Some(1), 0.0)
+        };
+        let other = CpuMesh {
+            vertices: Arc::from(vec![1.0; 6]),
+            indices: Arc::from(vec![0, 0, 0]),
+            ..mesh(Some(3), 0.0)
+        };
+        let placed = CpuMesh {
+            component: Some(2),
+            ..shared.clone()
+        };
+        let meshes = [shared, placed, other];
+        let plan = upload_plan(&meshes, |_| false);
+        assert_eq!(plan.create, [0, 2]);
+        assert_eq!(plan.keep.len(), 2);
+        assert_eq!(plan.order[0], plan.order[1]);
+        let again = upload_plan(&meshes, |k| *k == plan.order[0]);
+        assert_eq!(again.create, [2]);
+    }
+
+    #[test]
     fn each_filter_refreshes_gpu_identity_and_component_hit_boxes() {
         let scene = Scene3dData {
             generation: next_generation(),
@@ -706,20 +759,78 @@ mod selection_tests {
     }
 }
 
+/// Identity of a mesh's shared vertex and index buffers: placements of one model have
+/// the same key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BufferKey(usize, usize);
+
+impl BufferKey {
+    fn of(m: &CpuMesh) -> Self {
+        Self(
+            Arc::as_ptr(&m.vertices).cast::<f32>().addr(),
+            Arc::as_ptr(&m.indices).cast::<u32>().addr(),
+        )
+    }
+}
+
+/// What a GPU upload of a scene does, decided without a GL context.
+#[derive(Debug, Default, PartialEq)]
+struct UploadPlan {
+    /// Buffer key of every mesh, in scene order.
+    order: Vec<BufferKey>,
+    /// Keys the scene uses; resident buffers with other keys are freed.
+    keep: std::collections::HashSet<BufferKey>,
+    /// One mesh index per distinct buffer pair that is not resident yet.
+    create: Vec<usize>,
+}
+
+fn upload_plan(meshes: &[CpuMesh], resident: impl Fn(&BufferKey) -> bool) -> UploadPlan {
+    let mut plan = UploadPlan::default();
+    for (i, m) in meshes.iter().enumerate() {
+        let key = BufferKey::of(m);
+        plan.order.push(key);
+        if plan.keep.insert(key) && !resident(&key) {
+            plan.create.push(i);
+        }
+    }
+    plan
+}
+
 #[allow(unsafe_code)]
 mod gl {
     //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Weak};
 
     use glow::HasContext as _;
 
-    use super::Scene3dData;
+    use super::{BufferKey, Scene3dData, upload_plan};
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Pass {
+        Opaque,
+        Film,
+        Translucent,
+    }
+
+    impl Pass {
+        fn of(m: &super::CpuMesh) -> Self {
+            if m.surface == super::Surface::FlexLaminate {
+                Self::Film
+            } else if m.surface == super::Surface::Model && m.color[3] < 0.999 {
+                Self::Translucent
+            } else {
+                Self::Opaque
+            }
+        }
+    }
 
     struct Uploaded {
-        vertices: Weak<[f32]>,
-        indices: Weak<[u32]>,
+        // Held so the allocation, and with it the key's addresses, stays unique while the
+        // GL objects exist.
+        _vertices: Weak<[f32]>,
+        _indices: Weak<[u32]>,
         vao: glow::VertexArray,
         vbo: glow::Buffer,
         ebo: glow::Buffer,
@@ -731,7 +842,11 @@ mod gl {
         program: Option<glow::Program>,
         failed: bool,
         generation: u64,
-        meshes: Vec<Uploaded>,
+        /// One set of GL objects per distinct CPU buffer pair: placements of one model
+        /// share them and differ only in `u_model`.
+        buffers: HashMap<BufferKey, Uploaded>,
+        /// The buffers of each mesh of the scene last uploaded, in scene order.
+        order: Vec<BufferKey>,
     }
 
     // Raw GL handles are plain integers or JS objects owned by the one GL context; they are
@@ -789,36 +904,33 @@ mod gl {
         }
 
         fn upload(&mut self, gl: &glow::Context, data: &Scene3dData) {
+            let plan = upload_plan(&data.meshes, |k| self.buffers.contains_key(k));
             unsafe {
-                // Progressive snapshots retain the board and previously loaded
-                // placements. A layer filter can shorten or reorder that prefix.
-                let keep = self
-                    .meshes
-                    .iter()
-                    .zip(&data.meshes)
-                    .take_while(|(old, new)| {
-                        Weak::ptr_eq(&old.vertices, &Arc::downgrade(&new.vertices))
-                            && Weak::ptr_eq(&old.indices, &Arc::downgrade(&new.indices))
-                    })
-                    .count();
-                for m in self.meshes.drain(keep..) {
-                    gl.delete_vertex_array(m.vao);
-                    gl.delete_buffer(m.vbo);
-                    gl.delete_buffer(m.ebo);
-                }
-                for m in &data.meshes[keep..] {
-                    // Stop at the first failed upload to keep CPU and GL indices aligned.
+                // Free what the new scene no longer uses: a layer filter or a replaced
+                // scene drops meshes, progressive snapshots keep the earlier ones.
+                self.buffers.retain(|key, up| {
+                    let keep = plan.keep.contains(key);
+                    if !keep {
+                        gl.delete_vertex_array(up.vao);
+                        gl.delete_buffer(up.vbo);
+                        gl.delete_buffer(up.ebo);
+                    }
+                    keep
+                });
+                for &i in &plan.create {
+                    let m = &data.meshes[i];
+                    // A failed upload leaves its meshes undrawn; the rest still draw.
                     let Ok(vao) = gl.create_vertex_array() else {
-                        break;
+                        continue;
                     };
                     let Ok(vbo) = gl.create_buffer() else {
                         gl.delete_vertex_array(vao);
-                        break;
+                        continue;
                     };
                     let Ok(ebo) = gl.create_buffer() else {
                         gl.delete_vertex_array(vao);
                         gl.delete_buffer(vbo);
-                        break;
+                        continue;
                     };
                     gl.bind_vertex_array(Some(vao));
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
@@ -838,16 +950,20 @@ mod gl {
                     gl.enable_vertex_attrib_array(1);
                     gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
                     gl.bind_vertex_array(None);
-                    self.meshes.push(Uploaded {
-                        vertices: Arc::downgrade(&m.vertices),
-                        indices: Arc::downgrade(&m.indices),
-                        vao,
-                        vbo,
-                        ebo,
-                        count: m.indices.len() as i32,
-                    });
+                    self.buffers.insert(
+                        BufferKey::of(m),
+                        Uploaded {
+                            _vertices: Arc::downgrade(&m.vertices),
+                            _indices: Arc::downgrade(&m.indices),
+                            vao,
+                            vbo,
+                            ebo,
+                            count: m.indices.len() as i32,
+                        },
+                    );
                 }
             }
+            self.order = plan.order;
             self.generation = data.generation;
         }
 
@@ -889,24 +1005,39 @@ mod gl {
                 let u_surface = loc("u_surface");
                 let u_finish = loc("u_finish");
                 let u_model = loc("u_model");
+                let u_normal = loc("u_normal");
                 let u_color = loc("u_color");
                 let u_emissive = loc("u_emissive");
                 // Resolve all opaque copper first. A thin laminate is one optical
                 // film, so blend only its near face over the far-side conductors.
-                for film in [false, true] {
-                    if film {
-                        gl.enable(glow::BLEND);
-                        gl.enable(glow::CULL_FACE);
-                        gl.cull_face(glow::BACK);
+                // Translucent models come last, blended without writing depth.
+                for pass in [Pass::Opaque, Pass::Film, Pass::Translucent] {
+                    match pass {
+                        Pass::Opaque => {}
+                        Pass::Film => {
+                            gl.enable(glow::BLEND);
+                            gl.enable(glow::CULL_FACE);
+                            gl.cull_face(glow::BACK);
+                        }
+                        Pass::Translucent => {
+                            gl.disable(glow::CULL_FACE);
+                            gl.depth_mask(false);
+                        }
                     }
-                    for (m, up) in data.meshes.iter().zip(&self.meshes) {
-                        if (m.surface == super::Surface::FlexLaminate) != film
-                            || (m.component.is_some() && !show_components)
-                        {
+                    for (m, key) in data.meshes.iter().zip(&self.order) {
+                        if Pass::of(m) != pass || (m.component.is_some() && !show_components) {
                             continue;
                         }
+                        let Some(up) = self.buffers.get(key) else {
+                            continue;
+                        };
                         let (color, emission) = super::material(m, selected);
                         gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                        gl.uniform_matrix_3_f32_slice(
+                            u_normal.as_ref(),
+                            false,
+                            &super::normal_matrix(&m.transform),
+                        );
                         gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
                         if m.surface != super::Surface::Model {
                             gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
@@ -923,6 +1054,7 @@ mod gl {
                     }
                 }
                 gl.disable(glow::CULL_FACE);
+                gl.depth_mask(true);
                 gl.bind_vertex_array(None);
                 gl.disable(glow::DEPTH_TEST);
             }
@@ -956,13 +1088,24 @@ impl MemoryModels {
         match &model.source {
             ModelSource::Path { path } => {
                 let path = path.replace('\\', "/");
-                let name = path.rsplit('/').next()?;
-                let mut candidates = vec![path.clone()];
-                if let Some((_, ext)) = name.rsplit_once('.') {
-                    let stem = &path[..path.len() - ext.len() - 1];
-                    for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
-                        if !ext.eq_ignore_ascii_case(alternate) {
-                            candidates.push(format!("{stem}.{alternate}"));
+                let mut candidates = Vec::new();
+                // A path that starts with a variable (`${KICAD9_3DMODEL_DIR}/R.3dshapes/…`,
+                // `${KIPRJMOD}/…`, any KiCad version) is also looked up by the part after
+                // it, as files dropped from a library or project folder are keyed.
+                let tail = ["${", "$("]
+                    .iter()
+                    .any(|p| path.starts_with(p))
+                    .then(|| path.split_once('/').map(|(_, t)| t.to_owned()))
+                    .flatten();
+                for base in std::iter::once(path.clone()).chain(tail) {
+                    let name = base.rsplit('/').next()?;
+                    candidates.push(base.clone());
+                    if let Some((_, ext)) = name.rsplit_once('.') {
+                        let stem = &base[..base.len() - ext.len() - 1];
+                        for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
+                            if !ext.eq_ignore_ascii_case(alternate) {
+                                candidates.push(format!("{stem}.{alternate}"));
+                            }
                         }
                     }
                 }
@@ -1025,6 +1168,18 @@ mod tests {
                 .load(&Model3d::from_path("kicad-embed://part.stl"))
                 .is_none()
         );
+        // S3-9: a library or project variable of any KiCad version resolves by the tail.
+        for name in [
+            "${KICAD6_3DMODEL_DIR}/a/Part.stl",
+            "${KISYS3DMOD}/a/Part.step",
+            "$(KIPRJMOD)/a/Part.wrl",
+        ] {
+            let loaded = loader.load(&Model3d::from_path(name)).unwrap();
+            assert!(
+                loaded.meshes[0].positions.contains(&[1.0, 0.0, 0.0]),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1045,16 +1200,20 @@ mod tests {
             let data = format!(
                 "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
             );
+            // The bottom part's frame is Rz(rotation)·Rx(180); a half turn of the model about
+            // its Z axis and a mirrored offset keep the placement the world checks below pin.
+            let bottom = side == Side::Bottom;
             let model = Model3d {
                 source: ModelSource::Embedded {
                     name: "part.stl".into(),
-                    data: data.into_bytes(),
+                    data: data.into_bytes().into(),
                 },
                 offset: Point3 {
-                    x: mm(0.5),
+                    x: if bottom { mm(-0.5) } else { mm(0.5) },
                     y: 0,
                     z: 0,
                 },
+                rotation: [0.0, 0.0, if bottom { 180.0 } else { 0.0 }],
                 scale: [2.0, 1.0, 1.0],
                 ..Model3d::from_path("part.stl")
             };
@@ -1082,6 +1241,71 @@ mod tests {
             assert!((min[1] - y_min).abs() < 1e-5);
             assert!((max[1] - y_max).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn a_model_shows_the_colour_its_file_writes() {
+        // VRML colours are display (sRGB) values; the loader linearises them and the viewer
+        // converts back, so the shaded colour is the file's own (S3-4).
+        let vrml = b"#VRML V2.0 utf8
+            Shape { appearance Appearance { material Material { diffuseColor 0.2 0.4 0.6 } }
+              geometry IndexedFaceSet { coord Coordinate { point [0 0 0, 1 0 0, 0 1 0] }
+                coordIndex [0,1,2,-1] } }";
+        let mut loader = MemoryModels {
+            files: HashMap::from([("m.wrl".into(), Arc::new(vrml.to_vec()))]),
+        };
+        let mut board = Board::default();
+        board.components.push(ecad_model::board::Component {
+            models: vec![ecad_model::board::Model3d::from_path("m.wrl")],
+            ..Default::default()
+        });
+        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
+        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+        for (got, want) in model.color.iter().zip([0.2, 0.4, 0.6, 1.0]) {
+            assert!((got - want).abs() < 1e-5, "{:?}", model.color);
+        }
+    }
+
+    #[test]
+    fn normals_follow_the_inverse_transpose_under_non_uniform_scale() {
+        // S3-14: scale (2, 1, 1) turns the normal (1, 1, 0)/√2 into (1, 2, 0)/√5.
+        let model = m32(&pcb_scene3d::math::mul(
+            &pcb_scene3d::math::rotate_z(30.0),
+            &pcb_scene3d::math::scale(2.0, 1.0, 1.0),
+        ));
+        let n = normal_matrix(&model);
+        let v = [1.0f32, 1.0, 0.0];
+        let t = [0, 1, 2].map(|r| n[r] * v[0] + n[3 + r] * v[1] + n[6 + r] * v[2]);
+        let t = norm(t);
+        let (s, c) = 30f32.to_radians().sin_cos();
+        let want = norm([c - 2.0 * s, s + 2.0 * c, 0.0]);
+        for k in 0..3 {
+            assert!((t[k] - want[k]).abs() < 1e-5, "{t:?} {want:?}");
+        }
+        // A rigid placement keeps its own rotation.
+        let rigid = m32(&pcb_scene3d::math::rotate_x(180.0));
+        let n = normal_matrix(&rigid);
+        assert!((n[4] + 1.0).abs() < 1e-6 && (n[8] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn model_opacity_multiplies_into_the_shown_alpha() {
+        // S3-12: a loaded model with `opacity 0.5` is drawn at half alpha.
+        let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+        let mut loader = MemoryModels {
+            files: HashMap::from([("m.stl".into(), Arc::new(stl.to_vec()))]),
+        };
+        let mut board = Board::default();
+        board.components.push(ecad_model::board::Component {
+            models: vec![ecad_model::board::Model3d {
+                opacity: 0.5,
+                ..ecad_model::board::Model3d::from_path("m.stl")
+            }],
+            ..Default::default()
+        });
+        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
+        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+        assert!((model.color[3] - 0.5).abs() < 1e-6);
     }
 
     #[test]

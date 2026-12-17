@@ -429,6 +429,181 @@ fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
 }
 
 #[test]
+fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
+    // D6, S3-5: a plane zone with an outline and no fill, a pull-back track along its edge,
+    // and two through vias: one on the plane's net, one on another net.
+    let mut b = board();
+    let gnd = b.intern_net("GND");
+    let sig = b.intern_net("SIG");
+    b.negative_planes.push(IN1);
+    b.zones.push(Zone {
+        layer: IN1,
+        net: Some(gnd),
+        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        fill: Vec::new(),
+        priority: 0,
+        keepout: false,
+        component: None,
+        name: None,
+    });
+    b.tracks.push(Track {
+        layer: IN1,
+        width: mm(1.0),
+        shape: Shape::Line {
+            start: Point::from_mm(-8.0, 4.0),
+            end: Point::from_mm(8.0, 4.0),
+        },
+        net: None,
+        component: None,
+    });
+    b.vias = vec![
+        Via {
+            net: Some(gnd),
+            ..via(-4.0, TOP, BOT)
+        },
+        Via {
+            net: Some(sig),
+            ..via(4.0, TOP, BOT)
+        },
+    ];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let plane = mesh(&scene, "inner_copper_1");
+    let z = plane.positions[0][2];
+    // Copper inside the outline away from everything; none on the track or outside the zone.
+    assert!(covers(plane, 0.0, 0.0, z));
+    assert!(covers(plane, 0.0, -4.0, z));
+    assert!(!covers(plane, 0.0, 4.0, z));
+    assert!(!covers(plane, 9.0, 0.0, z));
+    // The same-net via is joined to the plane (only its drill is open); the other is isolated
+    // by an antipad of its drill radius plus the shared plane clearance (0.3 + 0.508 mm).
+    assert!(!covers(plane, -4.0, 0.0, z));
+    assert!(covers(plane, -4.0 + 0.5, 0.0, z));
+    assert!(!covers(plane, 4.0 + 0.5, 0.0, z));
+    assert!(!covers(plane, 4.0 + 0.75, 0.0, z));
+    assert!(covers(plane, 4.0 + 0.9, 0.0, z));
+}
+
+/// Count the 2D triangles of `mesh` that contain `at` (on an edge included).
+fn coats_2d(mesh: &ecad_draw::tess::Mesh2, at: [f32; 2]) -> usize {
+    let cross =
+        |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (at[1] - a[1]) - (at[0] - a[0]) * (b[1] - a[1]);
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+            // A probe on a shared edge counts, as in `covers`.
+            let sides = [cross(a, b), cross(b, c), cross(c, a)];
+            let area = sides.iter().sum::<f32>();
+            area.abs() > 1e-8 && sides.iter().all(|s| s * area.signum() > -1e-7)
+        })
+        .count()
+}
+
+#[test]
+fn negative_planes_cover_the_same_points_in_2d_and_3d() {
+    // D6: one rule for both views. An inner plane with two zones of different nets and
+    // priorities, an outer plane with no zone (board area, no net), pads, vias, a free hole
+    // and a split track. Probes avoid drills (3D drills every hole, the 2D layer does not)
+    // and stay well away from edges.
+    let mut b = board();
+    let gnd = b.intern_net("GND");
+    let pwr = b.intern_net("PWR");
+    b.negative_planes.extend([IN1, TOP]);
+    let zone = |net, x0: f64, x1: f64, priority| Zone {
+        layer: IN1,
+        net: Some(net),
+        outline: Contour::rect(Point::from_mm(x0, -5.0), Point::from_mm(x1, 5.0)),
+        fill: Vec::new(),
+        priority,
+        keepout: false,
+        component: None,
+        name: None,
+    };
+    // PWR overlaps GND on 0..2 and wins there by priority.
+    b.zones
+        .extend([zone(gnd, -9.0, 2.0, 0), zone(pwr, 0.0, 9.0, 1)]);
+    b.tracks.push(Track {
+        layer: IN1,
+        width: mm(0.4),
+        shape: Shape::Line {
+            start: Point::from_mm(-9.0, -3.5),
+            end: Point::from_mm(9.0, -3.5),
+        },
+        net: None,
+        component: None,
+    });
+    let at = |x, y, net| Via {
+        position: Point::from_mm(x, y),
+        net,
+        ..via(0.0, TOP, BOT)
+    };
+    b.vias = vec![
+        at(-6.0, 0.0, Some(gnd)), // joined to the GND zone
+        at(-3.0, 0.0, Some(pwr)), // isolated in the GND zone
+        at(1.0, 0.0, Some(gnd)),  // isolated: PWR wins at this point
+        at(1.0, 3.0, Some(pwr)),  // joined to PWR
+        at(5.0, 0.0, None),       // no net: always isolated
+    ];
+    b.pads.push(Pad {
+        kind: PadKind::ThroughHole,
+        position: Point::from_mm(5.0, 3.0),
+        shape: PadShape::Circle,
+        size: Size::new(mm(1.6), mm(1.6)),
+        drill: Some(Drill {
+            diameter: mm(0.8),
+            plated: true,
+            ..Drill::default()
+        }),
+        net: Some(gnd),
+        ..Pad::default()
+    });
+    b.holes.push(Hole {
+        position: Point::from_mm(-6.0, 3.0),
+        drill: Drill {
+            diameter: mm(1.0),
+            ..Drill::default()
+        },
+        ..Hole::default()
+    });
+    let probes: [([f32; 2], [bool; 2]); 14] = [
+        // [inner plane, outer plane]
+        ([-7.5, 1.5], [true, true]),   // open plane
+        ([0.0, 5.5], [false, true]),   // outside the zones (inner); board area (outer)
+        ([-6.5, 0.0], [true, false]),  // joined GND via; outer plane has no net
+        ([-2.5, 0.0], [false, false]), // PWR via in GND
+        ([-3.0, 0.7], [false, false]),
+        ([1.5, 0.0], [false, false]),  // GND via where PWR wins
+        ([1.5, 3.0], [true, false]),   // PWR via on PWR
+        ([5.5, 0.0], [false, false]),  // via with no net
+        ([5.0, 0.95], [true, true]),   // just outside that antipad (0.808 mm)
+        ([5.6, 3.0], [false, false]),  // GND pad on PWR
+        ([5.0, 4.05], [true, true]),   // beyond its antipad (0.4 + 0.508)
+        ([-6.8, 3.0], [false, false]), // free hole
+        ([3.0, -3.5], [false, true]),  // split track on the inner plane only
+        ([3.0, -3.0], [true, true]),
+    ];
+
+    let drawing = ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
+    let scene = build_scene(&b, &SceneOptions::default());
+    for (index, (layer, name)) in [(IN1, "inner_copper_1"), (TOP, "copper_top")]
+        .into_iter()
+        .enumerate()
+    {
+        let flat = ecad_draw::tess::Mesh2::board_layer(drawing.layer(&layer.key()).unwrap());
+        let foil = mesh(&scene, name);
+        let z = foil.positions[0][2];
+        for ([x, y], expected) in probes {
+            let in_2d = coats_2d(&flat, [x, y]) > 0;
+            let in_3d = covers(foil, x, y, z);
+            assert_eq!(in_2d, expected[index], "2D {name} at ({x}, {y})");
+            assert_eq!(in_3d, expected[index], "3D {name} at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
 fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
     let mut b = board();
     b.pads.push(Pad {
@@ -449,6 +624,7 @@ fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
             offset: Point::from_mm(-1.0, 0.0),
             ..Drill::default()
         },
+        ..Hole::default()
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let faces = mesh(&scene, "board_faces");
@@ -531,6 +707,7 @@ fn shaft_walls_end_at_routed_edges_without_closing_castellations() {
             plated: true,
             ..Drill::default()
         },
+        ..Hole::default()
     });
     let scene = build_scene(&b, &SceneOptions::default());
     // A via on the perimeter opens to the right; a hole on the cutout opens left.

@@ -5,14 +5,14 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    DEFAULT_WIRE_WIDTH, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic,
-    Sheet, SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic, Sheet,
+    SheetSymbol, Wire,
 };
 
 use crate::board::readable;
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, TextFont,
-    dash_pattern, dashed, len, pt, shape_prims, text_prim,
+    dash_pattern, dashed, flatten_shape, len, pt, shape_prims, text_prim,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -150,49 +150,6 @@ impl SheetTheme {
             _ => Self::kicad(),
         }
     }
-
-    /// KiCad's colours; kept for callers that pick a light or dark sheet.
-    pub fn light() -> Self {
-        Self::kicad()
-    }
-
-    /// A dark schematic theme in KiCad's layout.
-    pub fn dark() -> Self {
-        Self {
-            style: SheetStyle::KiCad,
-            background: Rgba::hex(0x1c_1c1f),
-            sheet_background: false,
-            frame: Rgba::hex(0x9a_6b6b),
-            wire: Rgba::hex(0x4f_c26b),
-            bus: Rgba::hex(0x6b_8ce8),
-            junction: Rgba::hex(0x4f_c26b),
-            body: Rgba::hex(0xd0_8a6a),
-            body_fill: Rgba::hex(0x33_3026),
-            pin: Rgba::hex(0xd0_8a6a),
-            pin_name: Rgba::hex(0x6c_d0d0),
-            pin_number: Rgba::hex(0xe0_7a7a),
-            reference: Rgba::hex(0x6c_d0d0),
-            value: Rgba::hex(0x6c_d0d0),
-            field: Rgba::hex(0xc0_80c0),
-            label: Rgba::hex(0xe8_e8e8),
-            global_label: Rgba::hex(0xe0_9a7a),
-            hier_label: Rgba::hex(0xd0_b060),
-            note: Rgba::hex(0x8c_a8ff),
-            sheet: Rgba::hex(0xd0_7ad0),
-            sheet_name: Rgba::hex(0x6c_d0d0),
-            sheet_file: Rgba::hex(0xd0_b060),
-            sheet_pin: Rgba::hex(0x6c_d0d0),
-            no_connect: Rgba::hex(0x7a_8cff),
-            line: 0.1524,
-        }
-    }
-
-    /// This theme in another tool's layout, keeping the colours.
-    #[must_use]
-    pub fn with_style(mut self, style: SheetStyle) -> Self {
-        self.style = style;
-        self
-    }
 }
 
 impl Default for SheetTheme {
@@ -214,6 +171,8 @@ fn col(c: Option<Color>, d: Rgba) -> Rgba {
     c.map_or(d, Rgba::from)
 }
 
+/// The stroke's width, or the theme's for a zero ("default") width. Callers skip strokes
+/// that are not stroked at all ([`Stroke::is_none`]).
 fn width_or(s: Stroke, d: f32) -> f32 {
     if s.width > 0 { len(s.width) } else { d }
 }
@@ -224,7 +183,24 @@ impl B<'_> {
             .push(Item::new(prim).color(Some(color)).owner(owner));
     }
 
+    /// A text from the source: its own metrics decide its typeface.
     fn text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>) {
+        self.text_with(t, color, owner, false, false);
+    }
+
+    /// A net identifier from the source (label, port, sheet entry): Altium's backslash
+    /// overbars apply.
+    fn net_text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>) {
+        self.text_with(t, color, owner, true, false);
+    }
+
+    /// A text the drawer builds itself (pin names and numbers, default sheet symbol names):
+    /// it has no source metrics, so the theme's style picks its typeface.
+    fn drawn_text(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool) {
+        self.text_with(t, color, owner, bars, true);
+    }
+
+    fn text_with(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool, drawn: bool) {
         if !t.visible || t.text.is_empty() {
             return;
         }
@@ -236,12 +212,34 @@ impl B<'_> {
             },
         );
         let mut prim = text_prim(t, rotation, anchor, false);
+        if let Prim::Text { net_bars, .. } = &mut prim {
+            *net_bars = bars;
+        }
+        let altium = if drawn {
+            self.theme.style == SheetStyle::Altium
+        } else {
+            t.style.metrics == TextMetrics::Altium
+        };
         if let Prim::Text { font, .. } = &mut prim
-            && self.theme.style == SheetStyle::Altium
+            && altium
             && matches!(font, TextFont::Stroke)
         {
             // Altium sheets use TrueType text; Times New Roman is the default system font.
             *font = TextFont::Serif;
+        }
+        if let Prim::Text {
+            font: TextFont::Stroke,
+            metrics: TextMetrics::KiCad,
+            bold: false,
+            thickness,
+            height,
+            ..
+        } = &mut prim
+            && *thickness <= 0.0
+        {
+            // KiCad draws schematic text without its own thickness with the default pen,
+            // clamped to a quarter of the size.
+            *thickness = self.theme.line.min(*height * 0.25);
         }
         self.push(prim, color, owner);
     }
@@ -256,11 +254,12 @@ impl B<'_> {
             Fill::Background => Some(self.theme.body_fill),
         };
         if let Some(f) = fill {
-            for p in shape_prims(&g.shape, 0.0, true) {
-                if matches!(p, Prim::Fill { .. } | Prim::Circle { .. }) {
-                    self.push(p, f, owner);
-                }
+            for p in fill_prims(g) {
+                self.push(p, f, owner);
             }
+        }
+        if g.stroke.is_none() {
+            return;
         }
         for p in shape_prims(&g.shape, width, false) {
             self.push_dashed(p, g.stroke.dash, stroke, owner);
@@ -475,6 +474,46 @@ impl B<'_> {
                 Some(owner),
             );
         }
+        // The marks KiCad draws outside the body end (its pin decorations, in decoration
+        // sizes): `out` runs from the body toward the connection point, `up` is +Y for a
+        // horizontal pin and -X for a vertical one.
+        let horizontal = sin.abs() < 0.5;
+        let out = |d: Coord| along(end, -d);
+        let up = |q: Point, d: Coord| {
+            if horizontal {
+                Point::new(q.x, q.y + d)
+            } else {
+                Point::new(q.x - d, q.y)
+            }
+        };
+        let diam = 2 * bubble;
+        match p.decoration {
+            PinDecoration::InputLow | PinDecoration::FallingEdgeClock => {
+                self.polyline(
+                    &[out(diam), up(out(diam), diam), end],
+                    color,
+                    line,
+                    Some(owner),
+                );
+            }
+            PinDecoration::OutputLow => {
+                self.polyline(&[up(end, diam), out(diam)], color, line, Some(owner));
+            }
+            PinDecoration::NonLogic => {
+                for (dx, dy) in [(1, 1), (1, -1)] {
+                    self.polyline(
+                        &[
+                            Point::new(end.x - dx * bubble, end.y - dy * bubble),
+                            Point::new(end.x + dx * bubble, end.y + dy * bubble),
+                        ],
+                        color,
+                        line,
+                        Some(owner),
+                    );
+                }
+            }
+            _ => {}
+        }
         let dir = normalize_degrees(p.direction);
         let vertical = (dir - 90.0).abs() < 1.0 || (dir - 270.0).abs() < 1.0;
         let rotation = if vertical { 90.0 } else { 0.0 };
@@ -528,7 +567,7 @@ impl B<'_> {
                     VAlign::Bottom,
                 )
             };
-            self.text(&t, th.pin_name, Some(owner));
+            self.drawn_text(&t, th.pin_name, Some(owner), true);
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
@@ -537,10 +576,11 @@ impl B<'_> {
             } else {
                 (side_offset(mid, -gap), VAlign::Top)
             };
-            self.text(
+            self.drawn_text(
                 &mk(&p.number, pos, p.number_size, HAlign::Center, v),
                 th.pin_number,
                 Some(owner),
+                false,
             );
         }
     }
@@ -564,10 +604,11 @@ impl B<'_> {
             },
         );
         if let Some(text) = l.artwork_text() {
-            self.text(&text, color, Some(owner));
+            self.net_text(&text, color, Some(owner));
             return;
         }
-        if self.theme.style == SheetStyle::KiCad
+        // The label's own metrics say whose rules place it, whatever the theme's colours.
+        if l.text.style.metrics == TextMetrics::KiCad
             && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
         {
             if shape.len() > 1 {
@@ -581,11 +622,11 @@ impl B<'_> {
                     Some(owner),
                 );
             }
-            self.text(&text, color, Some(owner));
+            self.net_text(&text, color, Some(owner));
             return;
         }
         match label_outline(l) {
-            None => self.text(&l.text, color, Some(owner)),
+            None => self.net_text(&l.text, color, Some(owner)),
             Some((outline, text)) => {
                 self.push(
                     Prim::Stroke {
@@ -596,9 +637,41 @@ impl B<'_> {
                     color,
                     Some(owner),
                 );
-                self.text(&text, color, Some(owner));
+                self.net_text(&text, color, Some(owner));
             }
         }
+    }
+}
+
+/// The filled area of a schematic graphic. Closed shapes fill as drawn. An open polyline or
+/// Bézier fills as closed by its chord (KiCad fills them whether or not the last point repeats
+/// the first); an arc fills as the pie from its centre, as KiCad draws it, and only with a
+/// solid fill (KiCad cannot tell which side of an arc is "inside" for a background fill).
+fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
+    match &g.shape {
+        Shape::Line { .. } => Vec::new(),
+        Shape::Polyline { .. } | Shape::Bezier { .. } => {
+            let mut flat = flatten_shape(&g.shape);
+            let ring = flat.rings.swap_remove(0);
+            if ring.len() >= 3 {
+                vec![Prim::Fill { rings: vec![ring] }]
+            } else {
+                Vec::new()
+            }
+        }
+        Shape::Arc { center, .. } => {
+            if !matches!(g.fill, Fill::Outline | Fill::Color(_)) {
+                return Vec::new();
+            }
+            let mut flat = flatten_shape(&g.shape);
+            let mut ring = vec![pt(*center)];
+            ring.append(&mut flat.rings[0]);
+            vec![Prim::Fill { rings: vec![ring] }]
+        }
+        _ => shape_prims(&g.shape, 0.0, true)
+            .into_iter()
+            .filter(|p| matches!(p, Prim::Fill { .. } | Prim::Circle { .. }))
+            .collect(),
     }
 }
 
@@ -779,7 +852,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     }
     for t in &sheet.texts {
         let mut t = std::borrow::Cow::Borrowed(t);
-        if theme.style == SheetStyle::Altium
+        if t.style.metrics == TextMetrics::Altium
             && let Some(v) = altium_special_string(&t.text, sheet)
         {
             t.to_mut().text = v;
@@ -820,7 +893,12 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         if s.device_sheet {
             b.device_mark(min, max, Owner::SheetSymbol(si));
         }
-        for p in shape_prims(&shape, width_or(s.stroke, theme.line), false) {
+        let border = if s.stroke.is_none() {
+            Vec::new()
+        } else {
+            shape_prims(&shape, width_or(s.stroke, theme.line), false)
+        };
+        for p in border {
             b.push_dashed(
                 p,
                 s.stroke.dash,
@@ -874,17 +952,17 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         for (field, f) in sym.fields.iter().enumerate() {
             let owner = Some(Owner::Field { symbol: si, field });
-            let c = match f.name.as_str() {
-                "Reference" | "Designator" => theme.reference,
-                "Value" | "Comment" => theme.value,
-                "" => theme.body,
+            let c = match f.role {
+                FieldRole::Reference => theme.reference,
+                FieldRole::Value => theme.value,
+                _ if f.name.is_empty() => theme.body,
                 _ => theme.field,
             };
             let multi = sym.unit_count > 1
                 || sym.unit > 1
                 || units.get(sym.designator.as_str()).is_some_and(|&n| n > 1);
             if multi
-                && matches!(f.name.as_str(), "Reference" | "Designator")
+                && f.role == FieldRole::Reference
                 && f.text.text == sym.designator
                 && (1..=26).contains(&sym.unit)
             {
@@ -897,7 +975,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
-        if w.points.len() >= 2 {
+        if w.points.len() >= 2 && !w.stroke.is_none() {
             b.push_dashed(
                 Prim::Stroke {
                     points: w.points.iter().map(|p| pt(*p)).collect(),
@@ -910,7 +988,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             );
         }
     }
-    for w in &sheet.bus_entries {
+    for w in sheet.bus_entries.iter().filter(|w| !w.stroke.is_none()) {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.wire),
@@ -918,11 +996,13 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             None,
         );
     }
-    for w in &sheet.buses {
+    for w in sheet.buses.iter().filter(|w| !w.stroke.is_none()) {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.bus),
-            width_or(w.stroke, theme.line) * 2.5,
+            // An explicit width is drawn as stored; the default bus is twice the default
+            // line (KiCad: 12 mil against 6 mil).
+            width_or(w.stroke, 2.0 * theme.line),
             None,
         );
     }
@@ -978,7 +1058,6 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         c.expand(5.0)
     };
-    let _ = DEFAULT_WIRE_WIDTH;
     Drawing {
         targets,
         layers: vec![layer],
@@ -1064,8 +1143,16 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
     }
     let name_color = col(name.style.color, th.sheet_name);
     let file_color = col(file.style.color, th.sheet_file);
-    b.text(&name, name_color, owner);
-    b.text(&file, file_color, owner);
+    if s.name_text.is_some() {
+        b.text(&name, name_color, owner);
+    } else {
+        b.drawn_text(&name, name_color, owner, false);
+    }
+    if s.file_text.is_some() {
+        b.text(&file, file_color, owner);
+    } else {
+        b.drawn_text(&file, file_color, owner, false);
+    }
 }
 
 /// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
@@ -1124,6 +1211,7 @@ fn frame_text(
             width: height,
             thickness: pen,
             fit: 0.0,
+            net_bars: false,
         },
         color,
         None,
@@ -1276,7 +1364,7 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
     );
     text(
         b,
-        &format!("Rev: {}", tb("rev")),
+        &format!("Rev: {}", tb("revision")),
         22.0,
         4.22,
         1.5,
@@ -1417,11 +1505,15 @@ fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
     frame_line(b, vec![at(50.0, 20.0), at(50.0, 50.0)], false, lw);
     frame_line(b, vec![at(250.0, 20.0), at(250.0, 50.0)], false, lw);
     frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
-    let tb = |key: &str| {
-        sheet
-            .title_block
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+    // Canonical keys first (CONTRACT D9), then Altium's own parameter names.
+    let tb = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| {
+                sheet
+                    .title_block
+                    .iter()
+                    .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.is_empty())
+            })
             .map_or("", |(_, v)| v.as_str())
     };
     let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
@@ -1439,20 +1531,20 @@ fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
         );
     };
     label(b, "Title", 5.0, 70.0);
-    label(b, tb("Title"), 25.0, 55.0);
+    label(b, tb(&["title"]), 25.0, 55.0);
     label(b, "Size", 5.0, 42.0);
     label(b, "Number", 55.0, 42.0);
-    label(b, tb("DocumentNumber"), 60.0, 25.0);
+    label(b, tb(&["DocumentNumber"]), 60.0, 25.0);
     label(b, "Revision", 255.0, 42.0);
-    label(b, tb("Revision"), 260.0, 25.0);
+    label(b, tb(&["revision"]), 260.0, 25.0);
     label(b, "Date:", 5.0, 12.0);
-    label(b, tb("Date"), 40.0, 12.0);
+    label(b, tb(&["date"]), 40.0, 12.0);
     label(b, "Sheet", 205.0, 12.0);
     label(b, "of", 285.0, 12.0);
-    label(b, tb("SheetNumber"), 245.0, 12.0);
-    label(b, tb("SheetTotal"), 305.0, 12.0);
+    label(b, tb(&["sheet_number", "SheetNumber"]), 245.0, 12.0);
+    label(b, tb(&["sheet_count", "SheetTotal"]), 305.0, 12.0);
     label(b, "File:", 5.0, 2.0);
     label(b, &sheet.file_name, 40.0, 2.0);
     label(b, "Drawn By:", 205.0, 2.0);
-    label(b, tb("DrawnBy"), 255.0, 2.0);
+    label(b, tb(&["DrawnBy"]), 255.0, 2.0);
 }

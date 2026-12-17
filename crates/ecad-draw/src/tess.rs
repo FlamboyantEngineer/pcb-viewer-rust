@@ -34,6 +34,9 @@ impl Mesh2 {
 
     /// Adds a filled disc.
     pub fn disc(&mut self, center: Pt, radius: f32, color: Rgba) {
+        if !(radius.is_finite() && center.iter().all(|v| v.is_finite())) {
+            return;
+        }
         let n = segments(radius);
         let c = self.vertex(center, color);
         let first = self.positions.len() as u32;
@@ -51,6 +54,9 @@ impl Mesh2 {
 
     /// Adds a ring between `r0` and `r1`.
     pub fn ring(&mut self, center: Pt, r0: f32, r1: f32, color: Rgba) {
+        if !(r0.is_finite() && r1.is_finite() && center.iter().all(|v| v.is_finite())) {
+            return;
+        }
         let n = segments(r1);
         let first = self.positions.len() as u32;
         for i in 0..n {
@@ -69,7 +75,12 @@ impl Mesh2 {
     /// Adds a polyline of `width` with round joins and caps.
     pub fn polyline(&mut self, points: &[Pt], width: f32, closed: bool, color: Rgba) {
         let hw = width / 2.0;
-        if hw <= 0.0 || points.is_empty() {
+        if hw.is_nan()
+            || hw <= 0.0
+            || hw.is_infinite()
+            || points.is_empty()
+            || !points.iter().flatten().all(|v| v.is_finite())
+        {
             return;
         }
         let n = points.len();
@@ -98,7 +109,14 @@ impl Mesh2 {
     /// Adds an even-odd filled polygon: the first ring is the outline, the rest holes.
     pub fn fill(&mut self, rings: &[Vec<Pt>], color: Rgba) {
         let rings: Vec<&Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).collect();
-        if rings.is_empty() {
+        if rings.is_empty()
+            || !rings
+                .iter()
+                .copied()
+                .flatten()
+                .flatten()
+                .all(|v| v.is_finite())
+        {
             return;
         }
         // Earcut wants coordinates near the origin for precision; offset by the first point.
@@ -129,6 +147,25 @@ impl Mesh2 {
                 first + t[1] as u32,
                 first + t[2] as u32,
             );
+        }
+    }
+
+    /// Adds an area given as even-odd rings in any order (several outlines, holes, islands),
+    /// resolving which ring is a hole of which outline first.
+    pub fn fill_even_odd(&mut self, rings: &[Vec<Pt>], color: Rgba) {
+        use i_overlay::core::fill_rule::FillRule;
+        use i_overlay::float::simplify::SimplifyShape;
+        let rings: Vec<Vec<[f64; 2]>> = rings
+            .iter()
+            .filter(|r| r.len() >= 3)
+            .map(|r| r.iter().map(|p| p.map(f64::from)).collect())
+            .collect();
+        for shape in rings.simplify_shape(FillRule::EvenOdd) {
+            let shape: Vec<Vec<Pt>> = shape
+                .into_iter()
+                .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
+                .collect();
+            self.fill(&shape, color);
         }
     }
 
@@ -170,9 +207,16 @@ impl Mesh2 {
     }
 }
 
+/// Chords for a full circle of `radius` millimetres within the arc flattening tolerance
+/// ([`crate::TOLERANCE`], 5 µm), between 12 and 720, so discs, rings and stroke caps follow
+/// the same circle as flattened arcs and contours.
 fn segments(radius: f32) -> usize {
-    // About one segment per 0.05 mm of circumference, between 12 and 64.
-    ((radius * std::f32::consts::TAU / 0.05) as usize).clamp(12, 64)
+    let tol = (crate::TOLERANCE / 1e6) as f32;
+    if radius.is_nan() || radius <= tol {
+        return 12;
+    }
+    let step = 2.0 * (1.0 - tol / radius).acos();
+    ((std::f32::consts::TAU / step).ceil() as usize).clamp(12, 720)
 }
 
 #[cfg(test)]
@@ -186,6 +230,18 @@ mod tests {
         let hole = vec![[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]];
         m.fill(&[outer, hole], Rgba::hex(0xff_0000));
         assert_eq!(m.triangle_count(), 8);
+    }
+
+    /// DR19: a large circle follows its radius within the flattening tolerance.
+    #[test]
+    fn large_rings_stay_within_the_flattening_tolerance() {
+        let mut m = Mesh2::default();
+        m.ring([0.0, 0.0], 49.95, 50.05, Rgba::hex(0));
+        let outer: Vec<Pt> = m.positions.iter().copied().skip(1).step_by(2).collect();
+        for (a, b) in outer.iter().zip(outer.iter().cycle().skip(1)) {
+            let mid = [f32::midpoint(a[0], b[0]), f32::midpoint(a[1], b[1])];
+            assert!(50.05 - mid[0].hypot(mid[1]) <= 0.0051, "{mid:?}");
+        }
     }
 
     #[test]

@@ -60,7 +60,7 @@ pub(super) fn stack(board: &Board, thickness: f64) -> Vec<Foil> {
             Foil {
                 layer,
                 z,
-                negative_plane: layer.side().is_none() && board.negative_planes.contains(&layer),
+                negative_plane: ecad_draw::board::is_negative_plane(board, layer),
             }
         })
         .collect()

@@ -175,3 +175,272 @@ fn circular_clearances_and_authored_colors_survive_projection_at_large_offsets()
     assert_eq!(coats(&mesh, [1418.79, 831.03]), [ink]);
     assert_eq!(coats(&mesh, [1421.23, 831.03]), [contrast]);
 }
+
+fn area(mesh: &Mesh2) -> f32 {
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+        })
+        .sum()
+}
+
+/// DR1, CONTRACT D7: a clear item erases only what the layer drew before it.
+#[test]
+fn clear_polarity_erases_only_earlier_items() {
+    let ink = Rgba::hex(0xc8_3434);
+    let mut layer = DrawLayer::new("gbr", "Gerber", LayerKind::Copper, ink, true);
+    layer.items.push(Item::new(Prim::Fill {
+        rings: vec![box_ring(0.0, 0.0, 10.0, 10.0)],
+    }));
+    let mut clear = Item::new(Prim::Fill {
+        rings: vec![box_ring(2.0, 2.0, 6.0, 6.0)],
+    });
+    clear.clear = true;
+    layer.items.push(clear);
+    layer.items.push(Item::new(Prim::Fill {
+        rings: vec![box_ring(4.0, 4.0, 2.0, 2.0)],
+    }));
+    let mesh = Mesh2::board_layer(&layer);
+    assert_eq!(coats(&mesh, [5.1, 4.7]), [ink], "later dark item survives");
+    assert_eq!(coats(&mesh, [3.1, 2.7]).len(), 0, "cleared window");
+    assert_eq!(coats(&mesh, [1.1, 0.7]), [ink]);
+    assert!((area(&mesh) - 68.0).abs() < 1e-3, "area {}", area(&mesh));
+
+    // A second clear run cuts through the later dark item as well, and a third dark
+    // item drawn afterwards stays.
+    let mut clear = Item::new(Prim::Fill {
+        rings: vec![box_ring(4.5, 0.0, 1.0, 10.0)],
+    });
+    clear.clear = true;
+    layer.items.push(clear);
+    layer.items.push(Item::new(Prim::Stroke {
+        points: vec![[5.0, 0.5], [5.0, 1.5]],
+        width: 0.4,
+        closed: false,
+    }));
+    let mesh = Mesh2::board_layer(&layer);
+    assert_eq!(coats(&mesh, [5.1, 4.7]).len(), 0);
+    assert_eq!(coats(&mesh, [5.03, 8.2]).len(), 0);
+    assert_eq!(coats(&mesh, [5.07, 1.13]), [ink]);
+    assert_eq!(coats(&mesh, [4.2, 5.3]), [ink]);
+}
+
+/// DR5, S3-6: every outline is substrate, cut-outs are holes, and an island inside a
+/// cut-out is solid again.
+#[test]
+fn substrate_covers_every_outline_and_islands_in_cutouts() {
+    let mut board = Board::default();
+    let r =
+        |x: f64, y: f64, s: f64| Contour::rect(Point::from_mm(x, y), Point::from_mm(x + s, y + s));
+    board.outlines.push(r(0.0, 0.0, 10.0));
+    board.outlines.push(r(20.0, 0.0, 10.0));
+    board.cutouts.push(r(2.0, 2.0, 6.0));
+    board.outlines.push(r(4.0, 4.0, 2.0));
+    let d = board_drawing(&board, &BoardOptions::default());
+    let (rings, color) = d.substrate.clone().unwrap();
+    let mut mesh = Mesh2::default();
+    mesh.fill_even_odd(&rings, color);
+    assert!(
+        (area(&mesh) - (100.0 + 100.0 - 36.0 + 4.0)).abs() < 1e-3,
+        "{}",
+        area(&mesh)
+    );
+    assert_eq!(coats(&mesh, [25.1, 4.7]), [color], "second board");
+    assert_eq!(coats(&mesh, [5.1, 4.7]), [color], "island");
+    assert_eq!(coats(&mesh, [3.1, 2.7]).len(), 0, "cut-out");
+}
+
+/// DR7, CONTRACT D6: a negative plane is the zone area minus the layer's items and the
+/// antipads of vias on another net; no via land is drawn.
+#[test]
+fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
+    use ecad_model::board::Via;
+    let mut board = Board {
+        copper_layer_count: 4,
+        ..Board::default()
+    };
+    board.outlines.push(Contour::rect(
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(20.0, 20.0),
+    ));
+    let gnd = board.intern_net("GND");
+    let sig = board.intern_net("SIG");
+    let plane = Layer::Copper(1);
+    board.negative_planes.push(plane);
+    board.zones.push(Zone {
+        layer: plane,
+        net: Some(gnd),
+        outline: Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(19.0, 19.0)),
+        fill: Vec::new(),
+        priority: 0,
+        keepout: false,
+        component: None,
+        name: None,
+    });
+    for (x, net) in [(5.0, Some(sig)), (15.0, Some(gnd))] {
+        board.vias.push(Via {
+            position: Point::from_mm(x, 10.0),
+            diameter: mm(0.6),
+            drill: mm(0.3),
+            span: LayerSpan::THROUGH,
+            net,
+            tented: [true, true],
+        });
+    }
+    // A split line drawn on the plane removes copper.
+    board.tracks.push(Track {
+        layer: plane,
+        width: mm(0.5),
+        net: None,
+        component: None,
+        shape: Shape::Line {
+            start: Point::from_mm(10.0, 1.0),
+            end: Point::from_mm(10.0, 19.0),
+        },
+    });
+    let d = board_drawing(&board, &BoardOptions::default());
+    let l = d.layer(&plane.key()).unwrap();
+    let mesh = Mesh2::board_layer(l);
+    let ink = l.color;
+    assert_eq!(coats(&mesh, [3.1, 3.3]), [ink], "plane copper");
+    assert_eq!(
+        coats(&mesh, [5.02, 10.03]).len(),
+        0,
+        "via on another net: antipad"
+    );
+    assert_eq!(
+        coats(&mesh, [5.5, 10.03]).len(),
+        0,
+        "antipad reaches past the land"
+    );
+    assert_eq!(
+        coats(&mesh, [15.02, 10.03]),
+        [ink],
+        "via on the plane's net: solid"
+    );
+    assert_eq!(coats(&mesh, [10.02, 7.03]).len(), 0, "split line");
+    assert_eq!(coats(&mesh, [0.5, 0.5]).len(), 0, "outside the zone");
+    assert!(
+        !l.items
+            .iter()
+            .any(|i| i.owner == Some(Owner::Via(0)) && !i.clear)
+    );
+
+    // Without a zone the plane is the board area.
+    board.zones.clear();
+    let d = board_drawing(&board, &BoardOptions::default());
+    let mesh = Mesh2::board_layer(d.layer(&plane.key()).unwrap());
+    assert_eq!(coats(&mesh, [0.5, 0.7]).len(), 1);
+    assert_eq!(
+        coats(&mesh, [15.02, 10.03]).len(),
+        0,
+        "no zone net: every via clears"
+    );
+}
+
+/// Mask and paste openings that are not pads reach the model as graphics on the mask and
+/// paste layers (a KiCad track that also lists `F.Mask`, Altium pads and expansions on mask
+/// or paste layers). The mask layer shows openings, so they are drawn there like a pad's
+/// opening; a graphic with no outline and no fill draws nothing.
+#[test]
+fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
+    use ecad_model::board::Graphic;
+    use ecad_model::geometry::Stroke;
+    use ecad_model::layer::Side;
+    let mut board = Board {
+        copper_layer_count: 2,
+        ..Board::default()
+    };
+    let mask = Layer::SolderMask(Side::Top);
+    let graphic = |layer, shape, width, filled| Graphic {
+        layer,
+        shape,
+        stroke: Stroke {
+            width,
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net: None,
+        clear: false,
+    };
+    let square = |x: f64| Shape::Rect {
+        min: Point::from_mm(x - 1.0, -1.0),
+        max: Point::from_mm(x + 1.0, 1.0),
+        corner_radius: 0,
+    };
+    board.graphics = vec![
+        graphic(
+            mask,
+            Shape::Line {
+                start: Point::from_mm(-8.0, 0.0),
+                end: Point::from_mm(-6.0, 0.0),
+            },
+            mm(1.0),
+            false,
+        ),
+        graphic(Layer::SolderPaste(Side::Top), square(3.0), 0, true),
+        graphic(mask, square(7.0), -1, false),
+    ];
+    board.pads.push(Pad {
+        position: Point::from_mm(-1.0, 0.0),
+        shape: PadShape::Rect,
+        size: Size::new(mm(2.0), mm(2.0)),
+        copper: LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        },
+        mask: [true, false],
+        paste: [true, false],
+        ..Pad::default()
+    });
+    let d = board_drawing(&board, &BoardOptions::default());
+    let layer = d.layer(&mask.key()).unwrap();
+    let opening = Mesh2::board_layer(layer);
+    for at in [[-7.03, 0.07], [-1.03, 0.07]] {
+        assert_eq!(coats(&opening, at), [layer.color], "opening at {at:?}");
+    }
+    let left = coats(&opening, [-5.03, 0.07]);
+    assert!(left.is_empty(), "{left:?}");
+    for at in [[6.0, 0.07], [7.03, 0.07]] {
+        assert!(
+            coats(&opening, at).is_empty(),
+            "no outline, no fill at {at:?}"
+        );
+    }
+    let paste = d.layer(&Layer::SolderPaste(Side::Top).key()).unwrap();
+    let paste_mesh = Mesh2::board_layer(paste);
+    assert_eq!(coats(&paste_mesh, [3.03, 0.07]), [paste.color]);
+    assert_eq!(coats(&paste_mesh, [-1.03, 0.07]), [paste.color]);
+}
+
+/// DR18: an unfilled zone and a keep-out area are drawn as outlines and can be picked.
+#[test]
+fn unfilled_zones_and_keepouts_show_their_outline() {
+    let mut board = Board {
+        copper_layer_count: 2,
+        ..Board::default()
+    };
+    for (keepout, x) in [(false, 0.0), (true, 20.0)] {
+        board.zones.push(Zone {
+            layer: Layer::TOP_COPPER,
+            net: None,
+            outline: Contour::rect(Point::from_mm(x, 0.0), Point::from_mm(x + 10.0, 10.0)),
+            fill: Vec::new(),
+            priority: 0,
+            keepout,
+            component: None,
+            name: None,
+        });
+    }
+    let d = board_drawing(&board, &BoardOptions::default());
+    let visible = |l: &DrawLayer| l.key == Layer::TOP_COPPER.key();
+    for (i, x) in [(0, 0.0), (1, 20.0)] {
+        let hits = d.hit([x + 0.5, 0.0], 0.05, visible);
+        assert!(hits.contains(&Owner::Zone(i)), "{i}: {hits:?}");
+    }
+}

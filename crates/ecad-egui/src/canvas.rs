@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, Rgba, TextFont};
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -158,8 +158,6 @@ struct LayerMesh {
     texts: Vec<TextLines>,
     /// Thinnest pen among `texts`.
     min_pen: f32,
-    /// Clear-polarity items, each in the background colour, drawn over the layer.
-    clears: Vec<Tess>,
     /// Items that become hairlines when thinner than a pixel: strokes of two or more points
     /// and outlined circles, in drawing order.
     lines: Vec<usize>,
@@ -167,6 +165,9 @@ struct LayerMesh {
     min_line: f32,
     /// Outline-font text items, in drawing order.
     outline_texts: Vec<usize>,
+    /// Embedded images, in drawing order. They are not decoded here: each is drawn as a
+    /// framed placeholder naming its type, so the picture's place stays visible.
+    images: Vec<usize>,
 }
 
 struct TextLines {
@@ -177,7 +178,7 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
+fn layer_mesh(l: &DrawLayer) -> LayerMesh {
     let is_stroke_text = |it: &Item| {
         matches!(
             it.prim,
@@ -205,17 +206,9 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
     };
     let mut text_mesh = Mesh2::default();
     let mut texts = Vec::new();
-    let mut clears = Vec::new();
     for (i, it) in l.items.iter().enumerate() {
-        if it.clear {
-            if !planar {
-                let mut clear = Mesh2::default();
-                clear.add(&it.prim, background);
-                clears.push(clear.into());
-            }
-            continue;
-        }
-        if !is_stroke_text(it) || planar {
+        // A layer with clear items is always planar: its coverage mesh has erased them.
+        if it.clear || !is_stroke_text(it) || planar {
             continue;
         }
         let Some(t) = it.prim.stroke_text() else {
@@ -240,6 +233,13 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
     let mut lines = Vec::new();
     let mut min_line = f32::INFINITY;
     let mut outline_texts = Vec::new();
+    let images = l
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| matches!(it.prim, Prim::Image { .. }))
+        .map(|(i, _)| i)
+        .collect();
     // A second pass would paint back over cutouts or authored transparent ink.
     let allow_hairlines = !planar
         || (l.color.0[3] == 255
@@ -268,18 +268,19 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
         lines,
         min_line,
         outline_texts,
+        images,
         mesh: mesh.into(),
         text_mesh: text_mesh.into(),
         texts,
         min_pen,
-        clears,
     }
 }
 
 /// An interactive viewer of one [`Drawing`]. Keep it between frames.
 pub struct DrawingView {
     drawing: Arc<Drawing>,
-    meshes: Vec<LayerMesh>,
+    /// Tessellated layers, by layer index; a layer is prepared the first time it is shown.
+    meshes: Vec<Option<LayerMesh>>,
     /// The substrate fill, tessellated once per drawing.
     substrate: Option<Tess>,
     /// Camera.
@@ -376,10 +377,10 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = prepare::layers(&drawing.layers, |l| layer_mesh(l, drawing.background));
+        self.meshes = drawing.layers.iter().map(|_| None).collect();
         self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
             let mut m = Mesh2::default();
-            m.fill(rings, *color);
+            m.fill_even_odd(rings, *color);
             for (shape, tint) in &drawing.substrate_regions {
                 m.fill(shape, *tint);
             }
@@ -795,7 +796,29 @@ impl DrawingView {
         }
     }
 
+    /// Tessellates the visible layers that have not been prepared yet, in parallel. Hidden
+    /// layers (most of a large board's mechanical and fabrication artwork) cost nothing
+    /// until they are shown.
+    fn prepare_visible(&mut self) {
+        let missing: Vec<usize> = (0..self.drawing.layers.len())
+            .filter(|&i| {
+                self.meshes.get(i).is_some_and(Option::is_none)
+                    && self.is_visible(&self.drawing.layers[i].key)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let drawing = Arc::clone(&self.drawing);
+        let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
+        let made = prepare::layers(&layers, layer_mesh);
+        for (i, m) in missing.into_iter().zip(made) {
+            self.meshes[i] = Some(m);
+        }
+    }
+
     fn build_shapes(&mut self, ui: &Ui, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        self.prepare_visible();
         let cam = self.camera;
         let mut shapes = Vec::new();
         let to = |p: Pt| cam.to_screen(rect, p);
@@ -835,7 +858,7 @@ impl DrawingView {
             // A translucent mesh already contains the complete trace. A second
             // hairline or text pass would reapply its alpha at subpixel zoom.
             let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
-            if let Some(m) = self.meshes.get(li) {
+            if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
                 shapes.extend(self.mesh_shape(rect, &m.mesh, alpha));
                 if m.min_pen * cam.scale >= 1.5 {
                     shapes.extend(self.mesh_shape(rect, &m.text_mesh, alpha));
@@ -860,7 +883,7 @@ impl DrawingView {
             }
             // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
             // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
-            let lines = match self.meshes.get(li) {
+            let lines = match self.meshes.get(li).and_then(Option::as_ref) {
                 Some(m) if hairlines && m.min_line * cam.scale < 1.0 => &m.lines[..],
                 _ => &[],
             };
@@ -894,15 +917,10 @@ impl DrawingView {
                     _ => {}
                 }
             }
-            // Clear-polarity items erase with the background colour.
-            if let Some(m) = self.meshes.get(li) {
-                for c in &m.clears {
-                    shapes.extend(self.mesh_shape(rect, c, 1.0));
-                }
-            }
             let texts = self
                 .meshes
                 .get(li)
+                .and_then(Option::as_ref)
                 .map_or(&[][..], |m| &m.outline_texts[..]);
             for &i in texts {
                 let it = &layer.items[i];
@@ -911,6 +929,25 @@ impl DrawingView {
                     self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, alpha)
                 {
                     shapes.push(s);
+                }
+            }
+            let images = self
+                .meshes
+                .get(li)
+                .and_then(Option::as_ref)
+                .map_or(&[][..], |m| &m.images[..]);
+            for &i in images {
+                let it = &layer.items[i];
+                if let Prim::Image { min, max, image } = it.prim
+                    && self.item_bounds.0[li][i].intersects(&view)
+                {
+                    let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                    let mime = self
+                        .drawing
+                        .images
+                        .get(image)
+                        .map_or("", |m| m.mime.as_str());
+                    image_placeholder(ui, &mut shapes, to(min), to(max), mime, color);
                 }
             }
         }
@@ -942,60 +979,50 @@ impl DrawingView {
             text,
             position,
             height,
-            rotation,
-            anchor,
-            mirrored,
             bold,
             italic,
             font,
-            metrics,
             ..
         } = &it.prim
         else {
             return None;
         };
-        if matches!(font, TextFont::Stroke) {
-            return None;
-        }
+        // One layout shared with the SVG writer and the text bounds.
+        let layout = it.prim.outline_layout(self.camera.mirrored)?;
         // egui sizes fonts by their em; the model gives the cap height.
-        let px = height * self.camera.scale / font.cap_ratio();
+        let px = layout.em * self.camera.scale;
         if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
             return None;
         }
         let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
         // Quantise the font size so zooming reuses laid-out text.
         let size = (px * 4.0).round() / 4.0;
-        let (plain, bars) = ecad_draw::font::overbars(text);
+        let (plain, bars) = ecad_draw::font::overbars(text, layout.net_bars);
         let family = crate::fonts::family(self.fonts_ready, *font);
         let mut job =
             egui::text::LayoutJob::simple(plain, FontId::new(size, family), color, f32::INFINITY);
         job.sections[0].format.italics = *italic;
         let galley = ui.painter().layout_job(job);
-        let flip_h = self.camera.mirrored != *mirrored;
-        let h_align = match (anchor.h, flip_h) {
-            (HAlign::Left, false) | (HAlign::Right, true) => egui::Align::Min,
-            (HAlign::Center, _) => egui::Align::Center,
-            _ => egui::Align::Max,
+        let h_align = match layout.h {
+            HAlign::Left => egui::Align::Min,
+            HAlign::Center => egui::Align::Center,
+            HAlign::Right => egui::Align::Max,
         };
-        let v_align = match anchor.v {
+        let v_align = match layout.v {
             VAlign::Top => egui::Align::Min,
             VAlign::Middle => egui::Align::Center,
             VAlign::Bottom => egui::Align::Max,
         };
-        let angle = if self.camera.mirrored {
-            *rotation
-        } else {
-            -*rotation
-        };
+        let angle = layout.angle;
         // The galley's origin is its top-left corner. Offset the requested anchor
         // before rotating, including an Altium baseline measured from the first line.
         let mut pivot = Align2([h_align, v_align]).pos_in_rect(&galley.rect);
-        if *metrics == TextMetrics::Altium
+        if layout.baseline_on_anchor
             && let Some(row) = galley.rows.first()
             && let Some(g) = row.glyphs.first()
         {
             let baseline = row.pos.y + g.pos.y;
-            match anchor.v {
+            match layout.v {
                 VAlign::Bottom => pivot.y = baseline,
                 VAlign::Middle if galley.rows.len() == 1 => {
                     pivot.y = baseline - height * self.camera.scale * 0.5;
@@ -1143,6 +1170,34 @@ impl DrawingView {
                 }
             }
         }
+    }
+}
+
+/// A frame with both diagonals and the image type, where an embedded image is placed.
+fn image_placeholder(
+    ui: &Ui,
+    shapes: &mut Vec<Shape>,
+    a: Pos2,
+    b: Pos2,
+    mime: &str,
+    color: Color32,
+) {
+    let r = Rect::from_two_pos(a, b);
+    let stroke = Stroke::new(1.0, color);
+    shapes.push(Shape::rect_stroke(r, 0.0, stroke, StrokeKind::Middle));
+    shapes.push(Shape::line_segment(
+        [r.left_top(), r.right_bottom()],
+        stroke,
+    ));
+    shapes.push(Shape::line_segment(
+        [r.right_top(), r.left_bottom()],
+        stroke,
+    ));
+    if r.width() > 60.0 && r.height() > 16.0 && !mime.is_empty() {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(mime.to_owned(), FontId::proportional(11.0), color);
+        shapes.push(Shape::galley(r.left_top() + vec2(3.0, 2.0), galley, color));
     }
 }
 
@@ -1382,6 +1437,76 @@ mod tests {
         assert_eq!(shapes.len(), 0);
     }
 
+    /// DR23: hidden layers are tessellated only once they are shown.
+    #[test]
+    fn hidden_layers_are_prepared_when_first_shown() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let hidden: Vec<usize> = (0..v.drawing.layers.len())
+            .filter(|&i| !v.drawing.layers[i].visible)
+            .collect();
+        assert!(!hidden.is_empty(), "no hidden layer to test");
+        show(&mut h, &mut v);
+        for &i in &hidden {
+            assert!(v.meshes[i].is_none(), "{}", v.drawing.layers[i].key);
+        }
+        let key = v.drawing.layers[hidden[0]].key.clone();
+        v.visible.insert(key, true);
+        show(&mut h, &mut v);
+        assert!(v.meshes[hidden[0]].is_some());
+    }
+
+    /// DR11: an embedded image is not silently dropped: its frame is drawn.
+    #[test]
+    fn embedded_images_are_drawn_as_a_framed_placeholder() {
+        use ecad_draw::{DrawLayer, Drawing, Image, Item, LayerKind, Prim, Rgba};
+        let drawing = |with_image: bool| {
+            let mut l = DrawLayer::new("sheet", "s", LayerKind::Schematic, Rgba::hex(0), true);
+            if with_image {
+                l.items.push(Item::new(Prim::Image {
+                    min: [10.0, 10.0],
+                    max: [90.0, 60.0],
+                    image: 0,
+                }));
+            }
+            Drawing {
+                targets: ecad_draw::SelectionTargets::default(),
+                layers: vec![l],
+                frame: ecad_draw::Bounds {
+                    min: [0.0, 0.0],
+                    max: [100.0, 70.0],
+                },
+                background: Rgba::hex(0xff_ffff),
+                substrate: None,
+                substrate_regions: Vec::new(),
+                mirrored: false,
+                images: vec![Image {
+                    mime: "image/png".into(),
+                    data: vec![0; 8],
+                }],
+            }
+        };
+        let vertices = |d: Drawing| {
+            let mut h = Harness::new();
+            let mut v = DrawingView::new(arc(d));
+            let mut n = 0;
+            for _ in 0..3 {
+                n = h
+                    .frame(|ui| {
+                        v.show(ui, &Highlight::default(), &[]);
+                    })
+                    .iter()
+                    .map(|p| match &p.primitive {
+                        egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+            }
+            n
+        };
+        assert!(vertices(drawing(true)) > vertices(drawing(false)) + 8);
+    }
+
     #[test]
     fn harness_rail_width_scales_with_view_zoom() {
         use ecad_draw::sheet::{SheetTheme, sheet_drawing};
@@ -1402,9 +1527,12 @@ mod tests {
         let mut v = DrawingView::new(arc(sheet_drawing(&sheet, &SheetTheme::altium())));
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
         v.camera.center = [10.0, 0.0];
+        v.prepare_visible();
         for scale in [5.0, 10.0, 20.0] {
             v.camera.scale = scale;
-            let Some(Shape::Mesh(mesh)) = v.mesh_shape(rect, &v.meshes[0].mesh, 1.0) else {
+            let Some(Shape::Mesh(mesh)) =
+                v.mesh_shape(rect, &v.meshes[0].as_ref().unwrap().mesh, 1.0)
+            else {
                 panic!("expected a harness drawing");
             };
             let bounds = mesh

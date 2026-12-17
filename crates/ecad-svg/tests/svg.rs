@@ -185,7 +185,7 @@ fn a_sheet_fills_its_paper_and_keeps_its_text_findable() {
         ..Wire::default()
     });
     s.texts.push(text("Power & <sense>", p(60.0, 60.0)));
-    let svg = render_sheet(&s, &ecad_svg::SchTheme::default());
+    let svg = render_sheet(&s, &ecad_svg::SheetTheme::default());
     balanced(&svg);
     assert!(
         svg.contains(r#"width="297mm" height="210mm""#),
@@ -213,4 +213,78 @@ fn opacity_is_applied_to_the_layer_group_only() {
     assert!(group.starts_with(" opacity=\"0.6667\""));
     assert!(!group.contains("stroke-opacity") && !group.contains("fill-opacity"));
     assert!(group.matches("stroke-linecap").count() >= 2);
+}
+
+/// DR13, CONTRACT D7: a clear item masks only the earlier items of its own layer and is
+/// never painted in the page colour.
+#[test]
+fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
+    use ecad_model::board::Graphic;
+    use ecad_model::geometry::Stroke;
+    let mut b = board();
+    let square = |x: f64, y: f64, s: f64, clear: bool| Graphic {
+        layer: Layer::TOP_COPPER,
+        shape: Shape::Rect {
+            min: p(x, y),
+            max: p(x + s, y + s),
+            corner_radius: 0,
+        },
+        stroke: Stroke::default(),
+        filled: true,
+        component: None,
+        net: None,
+        clear,
+    };
+    b.graphics.push(square(1.0, 1.0, 8.0, false));
+    b.graphics.push(square(2.0, 2.0, 6.0, true));
+    b.graphics.push(square(4.0, 4.0, 2.0, false));
+    let svg = render_board(&b, &PcbOptions::default());
+    balanced(&svg);
+    // The page colour fills the page rectangle only.
+    assert_eq!(svg.matches("#001023").count(), 1, "{svg}");
+    let mask = svg
+        .find("<mask id=\"clear0\"")
+        .expect("a mask for the clear run");
+    let masked = svg.find("<g mask=\"url(#clear0)\">").unwrap();
+    assert!(mask < masked);
+    // The later 2 mm square is drawn after (outside) the masked group.
+    let group_end = masked + svg[masked..].find("</g>").unwrap() + 4;
+    let rest = &svg[group_end..];
+    assert!(
+        rest[..rest.find("</g>").unwrap()].contains("<path"),
+        "{svg}"
+    );
+}
+
+/// DR20: Altium's backslash overbars apply to net identifiers only.
+#[test]
+fn backslash_overbars_only_on_net_identifiers() {
+    use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
+    use ecad_svg::SheetTheme;
+    let mut note = text("C:\\x\\y", p(10.0, 10.0));
+    note.style.font = Some("Arial".into());
+    let mut name = text("R\\S\\T", p(10.0, 30.0));
+    name.style.font = Some("Arial".into());
+    let sheet = Sheet {
+        texts: vec![note],
+        labels: vec![NetLabel {
+            kind: LabelKind::Local,
+            shape: LabelShape::None,
+            text: name,
+            graphics: Vec::new(),
+            length: None,
+        }],
+        ..Sheet::default()
+    };
+    let svg = render_sheet(&sheet, &SheetTheme::altium());
+    assert!(svg.contains("C:\\x\\y"), "{svg}");
+    assert_eq!(
+        svg.matches("text-decoration=\"overline\"").count(),
+        1,
+        "{svg}"
+    );
+    assert!(
+        svg.contains(r#"<tspan text-decoration="overline">RS</tspan>T"#),
+        "{svg}"
+    );
 }

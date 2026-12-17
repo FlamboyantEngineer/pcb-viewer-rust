@@ -21,7 +21,8 @@ pub mod tess;
 use std::collections::HashMap;
 
 use ecad_model::geometry::{
-    Color, Contour, HAlign, Point, Polygon, Shape, Text, TextMetrics, VAlign, flatten_arc_into,
+    Color, Contour, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
+    flatten_arc_into,
 };
 
 /// A 2D point in millimetres, Y up.
@@ -260,7 +261,9 @@ impl TextFont {
 }
 
 /// A text primitive for a model text, already turned to `rotation` and anchored at `anchor`.
+/// A non-finite rotation is drawn as 0 (CONTRACT D9: consumers never panic on one).
 pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Prim {
+    let rotation = if rotation.is_finite() { rotation } else { 0.0 };
     let s = &t.style;
     Prim::Text {
         text: t.text.clone(),
@@ -276,6 +279,7 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
         width: len(s.width),
         thickness: len(s.thickness),
         fit: len(s.fit_width),
+        net_bars: false,
     }
 }
 
@@ -334,6 +338,10 @@ pub enum Prim {
         thickness: f32,
         /// Width the ink of stroke text must span, when the source fixes it; else zero.
         fit: f32,
+        /// Altium's net-identifier overbars apply: a backslash after a character puts a
+        /// bar over it. Set only for pin names, net labels, ports and sheet entries; KiCad's
+        /// `~{…}` markup applies to every text.
+        net_bars: bool,
     },
     /// An embedded image.
     Image {
@@ -396,34 +404,80 @@ impl Prim {
         })
     }
 
-    /// Corners of the box an outline-font text fills, estimated from average glyph widths.
-    pub fn outline_text_box(&self) -> Option<[Pt; 4]> {
+    /// How an outline-font text is placed, shared by every renderer and by
+    /// [`Prim::outline_text_box`] so they cannot drift apart; `None` for other primitives and
+    /// stroke-font text. `view_mirrored` is whether the whole view is mirrored (a board seen
+    /// from below).
+    pub fn outline_layout(&self, view_mirrored: bool) -> Option<OutlineLayout> {
         let Prim::Text {
             text,
-            position,
             height,
             rotation,
             anchor,
+            font,
+            mirrored,
+            net_bars,
+            metrics,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if *font == TextFont::Stroke {
+            return None;
+        }
+        let em = height / font.cap_ratio();
+        // Glyphs stay upright on screen; text mirrored onto the far side runs the other way
+        // from its anchor, so the horizontal alignment flips when exactly one of text and
+        // view is mirrored.
+        let h = match (anchor.h, *mirrored != view_mirrored) {
+            (HAlign::Left, true) => HAlign::Right,
+            (HAlign::Right, true) => HAlign::Left,
+            (h, _) => h,
+        };
+        Some(OutlineLayout {
+            em,
+            h,
+            v: anchor.v,
+            angle: if view_mirrored { *rotation } else { -*rotation },
+            line_pitch: em * OUTLINE_LINE_PITCH,
+            lines: text.split('\n').count(),
+            baseline_on_anchor: *metrics == TextMetrics::Altium,
+            net_bars: *net_bars,
+        })
+    }
+
+    /// Corners of the box an outline-font text fills, estimated from average glyph widths.
+    pub fn outline_text_box(&self) -> Option<[Pt; 4]> {
+        let layout = self.outline_layout(false)?;
+        let Prim::Text {
+            text,
+            position,
+            rotation,
             font,
             ..
         } = self
         else {
             return None;
         };
-        let em = height / font.cap_ratio();
-        let lines = text.split('\n');
-        let n = lines.clone().count() as f32;
-        let chars = lines
-            .map(|l| font::overbars(l).0.chars().count())
+        let chars = text
+            .split('\n')
+            .map(|l| font::overbars(l, layout.net_bars).0.chars().count())
             .max()
             .unwrap_or(0) as f32;
-        let (w, h) = (chars * em * font.advance_ratio(), n * em * 1.15);
-        let x0 = match anchor.h {
+        let em = layout.em;
+        let (w, h) = (
+            chars * em * font.advance_ratio(),
+            layout.lines as f32 * layout.line_pitch,
+        );
+        // In an unmirrored view, screen x runs along model x: the effective alignment already
+        // puts mirrored text on the side it is drawn.
+        let x0 = match layout.h {
             HAlign::Left => 0.0,
             HAlign::Center => -w / 2.0,
             HAlign::Right => -w,
         };
-        let y0 = match anchor.v {
+        let y0 = match layout.v {
             VAlign::Bottom => 0.0,
             VAlign::Middle => -h / 2.0,
             VAlign::Top => -h,
@@ -434,6 +488,31 @@ impl Prim {
                 .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
         )
     }
+}
+
+/// Line pitch of outline-font text, in ems.
+pub const OUTLINE_LINE_PITCH: f32 = 1.15;
+
+/// The placement of an outline-font text, from [`Prim::outline_layout`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineLayout {
+    /// Font size (em) in millimetres: the cap height over the typeface's cap ratio.
+    pub em: f32,
+    /// Horizontal alignment on screen, after mirroring.
+    pub h: HAlign,
+    /// Vertical alignment.
+    pub v: VAlign,
+    /// Screen angle in degrees, clockwise on a Y-down screen (SVG, egui).
+    pub angle: f32,
+    /// Distance between baselines, millimetres.
+    pub line_pitch: f32,
+    /// Number of lines.
+    pub lines: usize,
+    /// A bottom anchor is the first line's baseline (Altium); otherwise it is the bottom of
+    /// the descenders of the last line (KiCad).
+    pub baseline_on_anchor: bool,
+    /// Altium's backslash overbars apply.
+    pub net_bars: bool,
 }
 
 /// A primitive with its colour and owner.
@@ -630,7 +709,9 @@ pub struct Drawing {
     pub frame: Bounds,
     /// Background colour.
     pub background: Rgba,
-    /// Fill drawn under every layer (the board substrate), as even-odd rings.
+    /// Fill drawn under every layer (the board substrate), as even-odd rings of
+    /// non-overlapping shapes ([`board::board_area`]); several outlines and islands inside
+    /// cut-outs are allowed, so fill it with [`tess::Mesh2::fill_even_odd`].
     pub substrate: Option<(Vec<Vec<Pt>>, Rgba)>,
     /// Regional laminate fills above the base substrate and below all artwork.
     pub substrate_regions: Vec<(Vec<Vec<Pt>>, Rgba)>,
@@ -710,6 +791,10 @@ impl Drawing {
             }
             for (i, b) in l.items.iter().zip(lb) {
                 let Some(o) = i.owner else { continue };
+                // The cheap box test first: most items are far from the pointer.
+                if !b.expand(tolerance).contains(p) {
+                    continue;
+                }
                 if self.targets.opposite.contains(&o) || matches!(o, Owner::SheetSymbol(_)) {
                     continue;
                 }
@@ -759,22 +844,6 @@ impl Drawing {
             .collect();
         hits.sort();
         hits
-    }
-
-    /// Owners whose bounds fall entirely inside `area`.
-    pub fn inside(&self, area: &Bounds, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
-        Self::inside_of(&self.owner_bounds(visible), area)
-    }
-
-    /// [`Drawing::inside`] from bounds computed by [`Drawing::owner_bounds_in`].
-    pub fn inside_of(owners: &HashMap<Owner, Bounds>, area: &Bounds) -> Vec<Owner> {
-        let mut v: Vec<Owner> = owners
-            .iter()
-            .filter(|(_, b)| !b.is_empty() && area.contains(b.min) && area.contains(b.max))
-            .map(|(o, _)| *o)
-            .collect();
-        v.sort();
-        v
     }
 }
 
@@ -873,9 +942,43 @@ fn dist_to_segment(a: Pt, b: Pt, p: Pt) -> f32 {
 /// Chord tolerance used when flattening arcs, in nanometres.
 pub const TOLERANCE: f64 = 5_000.0;
 
-/// Flattens a contour into millimetre points.
+/// Flattens a contour into millimetre points. An arc with a non-finite sweep is drawn as its
+/// chord (CONTRACT D9: consumers never panic or loop on one).
 pub fn contour_pts(c: &Contour) -> Vec<Pt> {
-    c.flatten(TOLERANCE).into_iter().map(pt).collect()
+    let finite =
+        |s: &PathSegment| !matches!(s, PathSegment::Arc { sweep, .. } if !sweep.is_finite());
+    // Small arcs (a 0.1 mm drill) keep a fiftieth of their radius as chord tolerance, so
+    // they do not collapse into a few chords at the fixed 5 µm.
+    let mut tolerance = TOLERANCE;
+    let mut from = c.start;
+    for s in &c.segments {
+        if let PathSegment::Arc { center, .. } = s {
+            let r = from.distance(*center);
+            if r > 0.0 {
+                tolerance = tolerance.min(r / 50.0);
+            }
+        }
+        from = s.end();
+    }
+    let tolerance = tolerance.max(1.0);
+    if c.segments.iter().all(finite) {
+        return c.flatten(tolerance).into_iter().map(pt).collect();
+    }
+    let chords = Contour {
+        start: c.start,
+        segments: c
+            .segments
+            .iter()
+            .map(|s| {
+                if finite(s) {
+                    *s
+                } else {
+                    PathSegment::Line { to: s.end() }
+                }
+            })
+            .collect(),
+    };
+    chords.flatten(tolerance).into_iter().map(pt).collect()
 }
 
 /// Flattens a polygon into rings (outline first).
@@ -907,6 +1010,9 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             start_angle,
             sweep,
         } => {
+            // Non-finite angles draw nothing rather than loop or panic (CONTRACT D9).
+            let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+            let (start_angle, sweep) = (&finite(*start_angle), &finite(*sweep));
             let a = start_angle.to_radians();
             let from = Point::from_f64(
                 center.x as f64 + *radius as f64 * a.cos(),
@@ -1053,12 +1159,21 @@ pub fn dashed(points: &[Pt], closed: bool, pattern: &[f32]) -> Vec<Vec<Pt>> {
 }
 
 /// Primitives for a shape drawn with a stroke `width` (millimetres) and optionally filled.
+/// A filled circle with a stroke is one disc out to the outer edge of the stroke.
 pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
     if let Shape::Circle { center, radius } = s {
-        return vec![Prim::Circle {
-            center: pt(*center),
-            radius: len(*radius),
-            width: if filled { 0.0 } else { width },
+        return vec![if filled {
+            Prim::Circle {
+                center: pt(*center),
+                radius: len(*radius) + width.max(0.0) / 2.0,
+                width: 0.0,
+            }
+        } else {
+            Prim::Circle {
+                center: pt(*center),
+                radius: len(*radius),
+                width,
+            }
         }];
     }
     let f = flatten_shape(s);

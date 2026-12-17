@@ -4,7 +4,7 @@
 use ecad_draw::DrawLayer;
 
 pub(super) fn layers<T: Send>(
-    layers: &[DrawLayer],
+    layers: &[&DrawLayer],
     make: impl Fn(&DrawLayer) -> T + Sync,
 ) -> Vec<T> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -17,12 +17,12 @@ pub(super) fn layers<T: Send>(
             return parallel(layers, make, jobs);
         }
     }
-    layers.iter().map(make).collect()
+    layers.iter().map(|l| make(l)).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parallel<T: Send>(
-    layers: &[DrawLayer],
+    layers: &[&DrawLayer],
     make: impl Fn(&DrawLayer) -> T + Sync,
     jobs: usize,
 ) -> Vec<T> {
@@ -37,7 +37,7 @@ fn parallel<T: Send>(
     let run = || {
         let mut results = Vec::new();
         while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            results.push((i, make(&layers[i])));
+            results.push((i, make(layers[i])));
         }
         results
     };
@@ -69,7 +69,8 @@ fn parallel_layer_order_is_stable_for_picking_and_visibility() {
             DrawLayer::new(i.to_string(), "test", kind, Rgba([1, 2, 3, 255]), true)
         })
         .collect::<Vec<_>>();
-    let result = parallel(&layers, |l| l.key.clone(), 4);
+    let refs: Vec<&DrawLayer> = layers.iter().collect();
+    let result = parallel(&refs, |l| l.key.clone(), 4);
     assert_eq!(
         result,
         layers.iter().map(|l| l.key.clone()).collect::<Vec<_>>()
