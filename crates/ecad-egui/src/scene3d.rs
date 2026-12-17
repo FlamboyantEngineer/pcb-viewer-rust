@@ -102,6 +102,32 @@ fn to_srgb(c: [f32; 4]) -> [f32; 4] {
     [f(c[0]), f(c[1]), f(c[2]), c[3]]
 }
 
+/// The matrix that carries normals of a mesh placed by `m` (column-major 4×4): the inverse
+/// transpose of its upper 3×3, column-major. Rotations and uniform scales give `m`'s own 3×3
+/// up to scale; a non-uniform model scale needs the inverse transpose to keep normals
+/// perpendicular to their faces. A singular matrix falls back to its 3×3.
+fn normal_matrix(m: &[f32; 16]) -> [f32; 9] {
+    let a = |r: usize, c: usize| f64::from(m[c * 4 + r]);
+    // Cofactors; cof[r][c] = (-1)^(r+c) · minor(r, c).
+    let cof = |r: usize, c: usize| {
+        let (r0, r1) = ((r + 1) % 3, (r + 2) % 3);
+        let (c0, c1) = ((c + 1) % 3, (c + 2) % 3);
+        a(r0, c0) * a(r1, c1) - a(r0, c1) * a(r1, c0)
+    };
+    let det = a(0, 0) * cof(0, 0) + a(0, 1) * cof(0, 1) + a(0, 2) * cof(0, 2);
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]];
+    }
+    // (M⁻¹)ᵀ = cof / det; column-major element (r, c) at c * 3 + r.
+    let mut out = [0.0; 9];
+    for c in 0..3 {
+        for r in 0..3 {
+            out[c * 3 + r] = (cof(r, c) / det) as f32;
+        }
+    }
+    out
+}
+
 fn m32(m: &Mat4) -> [f32; 16] {
     m.map(|v| v as f32)
 }
@@ -781,6 +807,25 @@ mod gl {
 
     use super::{BufferKey, Scene3dData, upload_plan};
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Pass {
+        Opaque,
+        Film,
+        Translucent,
+    }
+
+    impl Pass {
+        fn of(m: &super::CpuMesh) -> Self {
+            if m.surface == super::Surface::FlexLaminate {
+                Self::Film
+            } else if m.surface == super::Surface::Model && m.color[3] < 0.999 {
+                Self::Translucent
+            } else {
+                Self::Opaque
+            }
+        }
+    }
+
     struct Uploaded {
         // Held so the allocation, and with it the key's addresses, stays unique while the
         // GL objects exist.
@@ -960,20 +1005,27 @@ mod gl {
                 let u_surface = loc("u_surface");
                 let u_finish = loc("u_finish");
                 let u_model = loc("u_model");
+                let u_normal = loc("u_normal");
                 let u_color = loc("u_color");
                 let u_emissive = loc("u_emissive");
                 // Resolve all opaque copper first. A thin laminate is one optical
                 // film, so blend only its near face over the far-side conductors.
-                for film in [false, true] {
-                    if film {
-                        gl.enable(glow::BLEND);
-                        gl.enable(glow::CULL_FACE);
-                        gl.cull_face(glow::BACK);
+                // Translucent models come last, blended without writing depth.
+                for pass in [Pass::Opaque, Pass::Film, Pass::Translucent] {
+                    match pass {
+                        Pass::Opaque => {}
+                        Pass::Film => {
+                            gl.enable(glow::BLEND);
+                            gl.enable(glow::CULL_FACE);
+                            gl.cull_face(glow::BACK);
+                        }
+                        Pass::Translucent => {
+                            gl.disable(glow::CULL_FACE);
+                            gl.depth_mask(false);
+                        }
                     }
                     for (m, key) in data.meshes.iter().zip(&self.order) {
-                        if (m.surface == super::Surface::FlexLaminate) != film
-                            || (m.component.is_some() && !show_components)
-                        {
+                        if Pass::of(m) != pass || (m.component.is_some() && !show_components) {
                             continue;
                         }
                         let Some(up) = self.buffers.get(key) else {
@@ -981,6 +1033,11 @@ mod gl {
                         };
                         let (color, emission) = super::material(m, selected);
                         gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                        gl.uniform_matrix_3_f32_slice(
+                            u_normal.as_ref(),
+                            false,
+                            &super::normal_matrix(&m.transform),
+                        );
                         gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
                         if m.surface != super::Surface::Model {
                             gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
@@ -997,6 +1054,7 @@ mod gl {
                     }
                 }
                 gl.disable(glow::CULL_FACE);
+                gl.depth_mask(true);
                 gl.bind_vertex_array(None);
                 gl.disable(glow::DEPTH_TEST);
             }
@@ -1206,6 +1264,48 @@ mod tests {
         for (got, want) in model.color.iter().zip([0.2, 0.4, 0.6, 1.0]) {
             assert!((got - want).abs() < 1e-5, "{:?}", model.color);
         }
+    }
+
+    #[test]
+    fn normals_follow_the_inverse_transpose_under_non_uniform_scale() {
+        // S3-14: scale (2, 1, 1) turns the normal (1, 1, 0)/√2 into (1, 2, 0)/√5.
+        let model = m32(&pcb_scene3d::math::mul(
+            &pcb_scene3d::math::rotate_z(30.0),
+            &pcb_scene3d::math::scale(2.0, 1.0, 1.0),
+        ));
+        let n = normal_matrix(&model);
+        let v = [1.0f32, 1.0, 0.0];
+        let t = [0, 1, 2].map(|r| n[r] * v[0] + n[3 + r] * v[1] + n[6 + r] * v[2]);
+        let t = norm(t);
+        let (s, c) = 30f32.to_radians().sin_cos();
+        let want = norm([c - 2.0 * s, s + 2.0 * c, 0.0]);
+        for k in 0..3 {
+            assert!((t[k] - want[k]).abs() < 1e-5, "{t:?} {want:?}");
+        }
+        // A rigid placement keeps its own rotation.
+        let rigid = m32(&pcb_scene3d::math::rotate_x(180.0));
+        let n = normal_matrix(&rigid);
+        assert!((n[4] + 1.0).abs() < 1e-6 && (n[8] + 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn model_opacity_multiplies_into_the_shown_alpha() {
+        // S3-12: a loaded model with `opacity 0.5` is drawn at half alpha.
+        let stl = b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+        let mut loader = MemoryModels {
+            files: HashMap::from([("m.stl".into(), Arc::new(stl.to_vec()))]),
+        };
+        let mut board = Board::default();
+        board.components.push(ecad_model::board::Component {
+            models: vec![ecad_model::board::Model3d {
+                opacity: 0.5,
+                ..ecad_model::board::Model3d::from_path("m.stl")
+            }],
+            ..Default::default()
+        });
+        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
+        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+        assert!((model.color[3] - 0.5).abs() < 1e-6);
     }
 
     #[test]

@@ -107,8 +107,17 @@ impl Gltf {
         self.nodes.len() - 1
     }
 
-    fn loaded(&mut self, name: &str, model: &LoadedModel) -> Option<usize> {
-        let mats: Vec<usize> = model.materials.iter().map(|m| self.material(m)).collect();
+    /// A glTF mesh for a loaded model, its material alphas multiplied by `opacity`.
+    fn loaded(&mut self, name: &str, model: &LoadedModel, opacity: f32) -> Option<usize> {
+        let mats: Vec<usize> = model
+            .materials
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                m.color[3] *= opacity;
+                self.material(&m)
+            })
+            .collect();
         let prims: Vec<Value> = model
             .meshes
             .iter()
@@ -136,7 +145,9 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
             children.push(g.node(json!({ "name": mesh.name, "mesh": mi })));
         }
     }
-    let mut cache = HashMap::new();
+    // Each distinct model is loaded once; each opacity it is shown at is one glTF mesh.
+    let mut loaded: HashMap<ModelKey, Option<LoadedModel>> = HashMap::new();
+    let mut meshes: HashMap<(ModelKey, u32), Option<usize>> = HashMap::new();
     for c in &scene.components {
         let comp = &board.components[c.component];
         let mut kids = Vec::new();
@@ -150,9 +161,13 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
                 let Some(key) = ModelKey::new(model) else {
                     continue;
                 };
-                *cache
-                    .entry(key)
-                    .or_insert_with(|| loader.load(model).and_then(|l| g.loaded(key.name(), &l)))
+                *meshes.entry((key, m.opacity.to_bits())).or_insert_with(|| {
+                    loaded
+                        .entry(key)
+                        .or_insert_with(|| loader.load(model))
+                        .as_ref()
+                        .and_then(|l| g.loaded(key.name(), l, m.opacity))
+                })
             };
             if let Some(mi) = gltf_mesh {
                 kids.push(g.node(json!({ "mesh": mi, "matrix": m.transform })));

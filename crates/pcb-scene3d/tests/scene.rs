@@ -468,3 +468,41 @@ fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
     assert!(doc.get("buffers").is_none() && doc.get("meshes").is_none());
     assert_eq!(doc["nodes"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn model_opacity_reaches_the_glb_material() {
+    // S3-12: a loaded model with `opacity 0.5` gets a blended material at half alpha; the
+    // same file shown opaque elsewhere keeps its own material.
+    struct One;
+    impl pcb_scene3d::loaders::ModelLoader for One {
+        fn load(&mut self, _: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
+            pcb_scene3d::loaders::parse_stl(
+                b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n                                        ",
+            )
+        }
+    }
+    let mut b = board();
+    b.components[0].models = vec![Model3d {
+        opacity: 0.5,
+        ..Model3d::from_path("m.stl")
+    }];
+    b.components[1].models = vec![Model3d::from_path("m.stl")];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let glb = write_glb(&scene, &b, &mut One);
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    let alphas: Vec<f64> = doc["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["name"] == "stl")
+        .map(|m| {
+            let a = m["pbrMetallicRoughness"]["baseColorFactor"][3]
+                .as_f64()
+                .unwrap();
+            assert_eq!(a < 1.0, m["alphaMode"] == "BLEND");
+            a
+        })
+        .collect();
+    assert_eq!(alphas, [0.5, 1.0]);
+}

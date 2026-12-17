@@ -177,6 +177,9 @@ pub struct ModelNode {
     pub transform: Mat4,
     /// Mesh for a parametric body, already in the model frame.
     pub generated: Option<Mesh>,
+    /// `Model3d::opacity` in `[0, 1]`, multiplied into the alpha of a loaded model's
+    /// materials (a generated body already carries it in its material).
+    pub opacity: f32,
 }
 
 /// A board as 3D meshes plus component placements.
@@ -492,6 +495,11 @@ impl<'a> Builder<'a> {
                     model: mi,
                     transform,
                     generated,
+                    opacity: if m.opacity.is_finite() {
+                        m.opacity.clamp(0.0, 1.0) as f32
+                    } else {
+                        1.0
+                    },
                 });
             }
             let placeholder = if self.options.placeholders {
