@@ -211,9 +211,12 @@ impl Project {
                         instance: ii,
                         symbol: si,
                     });
-                    row.dnp |= sym.do_not_populate;
-                    row.exclude_from_bom |= sym.exclude_from_bom;
-                    row.exclude_from_board |= sym.exclude_from_board;
+                    // As drawn in this instance (KS16: a sheet used under a DNP sheet and
+                    // elsewhere fits its parts differently per instance).
+                    let states = sym.states_in(&inst.path);
+                    row.dnp |= states.dnp;
+                    row.exclude_from_bom |= states.exclude_from_bom;
+                    row.exclude_from_board |= states.exclude_from_board;
                 }
             }
             out.nets = schematic_nets(sch);
