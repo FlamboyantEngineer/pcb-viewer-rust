@@ -387,3 +387,42 @@ fn face_specific_pad_margins_and_stencil_only_pads() {
     assert_eq!(lo[..2], [-3.0, -1.5]);
     assert_eq!(hi[..2], [-1.0, -0.5]);
 }
+
+/// Whether a triangle of `mesh` facing up at height `z` covers the scene point `(x, y)`.
+fn covers_up(mesh: &pcb_scene3d::mesh::Mesh, x: f64, y: f64, z: f32) -> bool {
+    let inside = |t: [[f32; 3]; 3]| {
+        let s = |a: [f32; 3], b: [f32; 3]| {
+            (f64::from(b[0]) - f64::from(a[0])) * (y - f64::from(a[1]))
+                - (f64::from(b[1]) - f64::from(a[1])) * (x - f64::from(a[0]))
+        };
+        let (d1, d2, d3) = (s(t[0], t[1]), s(t[1], t[2]), s(t[2], t[0]));
+        !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+    };
+    mesh.indices.as_chunks::<3>().0.iter().any(|t| {
+        let tri = t.map(|i| mesh.positions[i as usize]);
+        tri.iter().all(|p| (p[2] - z).abs() < 1e-4) && inside(tri)
+    })
+}
+
+#[test]
+fn a_board_inside_a_panel_frame_cut_out_stays_solid() {
+    // Frame 0..100, slot 10..90, board 20..80: the inner board is an island in the cut-out.
+    let rect = |a: f64, b: f64| Contour::rect(Point::from_mm(a, a), Point::from_mm(b, b));
+    let b = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![rect(0.0, 100.0), rect(20.0, 80.0)],
+        cutouts: vec![rect(10.0, 90.0)],
+        ..Board::default()
+    };
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert_eq!(scene.origin, Point::from_mm(50.0, 50.0));
+    let faces = scene
+        .meshes
+        .iter()
+        .find(|m| m.name == "board_faces")
+        .unwrap();
+    assert!(covers_up(faces, 0.0, 0.0, 0.8), "inner board centre");
+    assert!(covers_up(faces, -45.0, 0.0, 0.8), "frame");
+    assert!(!covers_up(faces, -35.0, 0.0, 0.8), "slot");
+}

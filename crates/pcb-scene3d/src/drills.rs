@@ -128,29 +128,48 @@ impl<'a> Builder<'a> {
         bores
     }
 
-    /// Board material before drilling, with CCW outlines and CW holes. Boolean
-    /// subtraction also handles cutouts that cross an edge or another cutout.
+    /// Board material before drilling, with CCW outlines and CW holes. Each outline loses
+    /// the cut-outs nested directly in it, so a board island inside a cut-out (a board in
+    /// its panel frame) stays solid. Boolean subtraction also handles cut-outs that cross
+    /// an edge or another cut-out; a cut-out that no outline contains is taken out of all.
     pub(super) fn board_area(&self) -> Vec<Vec<Vec<Xy>>> {
-        let mut outlines: Vec<_> = self
-            .board
-            .outlines
-            .iter()
-            .map(|o| ccw(self.ring(o)))
-            .collect();
-        if outlines.is_empty() {
-            let b = self.board.bbox();
+        let board = self.board;
+        if board.outlines.is_empty() {
+            let b = board.bbox();
             if b.is_empty() {
                 return Vec::new();
             }
-            outlines.push(self.ring(&Contour::rect(b.min, b.max)));
+            let outline = vec![vec![self.ring(&Contour::rect(b.min, b.max))]];
+            let cutouts: Vec<_> = board.cutouts.iter().map(|c| ccw(self.ring(c))).collect();
+            return outline.overlay(&cutouts, OverlayRule::Difference, FillRule::NonZero);
         }
-        let cutouts: Vec<_> = self
-            .board
-            .cutouts
-            .iter()
-            .map(|c| ccw(self.ring(c)))
+        let regions = ecad_model::outline::board_regions(&board.outlines, &board.cutouts);
+        let mut assigned = vec![false; board.cutouts.len()];
+        for r in &regions {
+            for &c in &r.cutouts {
+                assigned[c] = true;
+            }
+        }
+        let cutout = |c: usize| ccw(self.ring(&board.cutouts[c]));
+        let orphans: Vec<_> = (0..board.cutouts.len())
+            .filter(|&c| !assigned[c])
+            .map(cutout)
             .collect();
-        outlines.overlay(&cutouts, OverlayRule::Difference, FillRule::NonZero)
+        let mut area: Vec<Vec<Vec<Xy>>> = Vec::new();
+        for r in &regions {
+            let outline = vec![ccw(self.ring(&board.outlines[r.outline]))];
+            let mut holes: Vec<_> = r.cutouts.iter().map(|&c| cutout(c)).collect();
+            holes.extend(orphans.iter().cloned());
+            area.extend(outline.overlay(&holes, OverlayRule::Difference, FillRule::NonZero));
+        }
+        if regions.len() > 1 {
+            area = area.overlay(
+                &Vec::<Vec<Xy>>::new(),
+                OverlayRule::Union,
+                FillRule::NonZero,
+            );
+        }
+        area
     }
 
     pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
