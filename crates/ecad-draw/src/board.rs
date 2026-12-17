@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Pad, PadCopper};
-use ecad_model::geometry::{Dash, HAlign, VAlign, normalize_degrees};
+use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
+use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, Side};
-use ecad_model::outline::board_polygons;
+use ecad_model::outline::{board_polygons, point_in_polygon};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{simplify::SimplifyShape, single::SingleFloatOverlay};
 
@@ -385,34 +385,104 @@ const ZONE_OUTLINE: f32 = 0.05;
 /// default power-plane clearance (20 mil). The model carries no per-design value.
 pub const PLANE_CLEARANCE: i64 = 508_000;
 
-/// A negative plane layer (CONTRACT D6): the plane area first (the zone outlines on the
-/// layer, or the board area when there are none), then everything stored on the layer and
-/// the antipads of through pads and vias on another net as clear items. No positive lands.
-fn negative_plane(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Layer) {
-    let zones: Vec<(usize, &ecad_model::board::Zone)> = on(&by_layer.zones, &board.zones, layer)
-        .filter(|(_, z)| !z.keepout)
-        .collect();
-    let zone_rings: Vec<Vec<ecad_model::geometry::Point>> = zones
+/// Whether `layer` is a negative plane layer (CONTRACT D6): any copper layer listed in
+/// `Board.negative_planes`. The 2D drawing and the 3D scene both use this rule.
+pub fn is_negative_plane(board: &Board, layer: Layer) -> bool {
+    layer.is_copper() && board.negative_planes.contains(&layer)
+}
+
+/// The plane and its voids on a negative plane layer (CONTRACT D6), computed once for
+/// every view so they cannot drift apart. The copper of the layer is the plane area minus
+/// everything stored on the layer (tracks, graphics, texts, which each view outlines with
+/// its own tessellation) minus [`NegativePlane::antipads`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NegativePlane {
+    /// Indices into `Board.zones` of the zones (not keep-outs) on the layer whose outlines
+    /// make up the plane, in board order. Empty: the plane is the board area.
+    pub zones: Vec<usize>,
+    /// Areas removed from the plane, in board coordinates: around the drill of every
+    /// drilled pad and every via whose span contains the layer and that is not connected to
+    /// the plane, and around every free hole that crosses the layer. Each is the hole grown
+    /// radially by [`PLANE_CLEARANCE`] (slots grow both ways).
+    pub antipads: Vec<Contour>,
+}
+
+/// The plane and antipads of `layer`, or `None` when it is not a negative plane
+/// ([`is_negative_plane`]).
+///
+/// A pad or via is connected to the plane (and gets no antipad) when it has a net and that
+/// net is the net of the highest-priority plane zone whose outline contains its position.
+/// Everything else is isolated: items with no net, items outside every zone, and every
+/// item when the plane has no zone (a board-area plane has no net). Free holes always are.
+pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
+    if !is_negative_plane(board, layer) {
+        return None;
+    }
+    let zones: Vec<usize> = board
+        .zones
         .iter()
-        .map(|(_, z)| {
-            contour_pts(&z.outline)
-                .into_iter()
-                .map(|q| ecad_model::geometry::Point::from_mm(f64::from(q[0]), f64::from(q[1])))
-                .collect()
-        })
+        .enumerate()
+        .filter(|(_, z)| z.layer == layer && !z.keepout)
+        .map(|(i, _)| i)
         .collect();
-    // The net of the plane copper at `p`: `None` outside every zone.
-    let plane_net = |p: ecad_model::geometry::Point| -> Option<Option<usize>> {
-        if zones.is_empty() {
-            return Some(None);
-        }
+    let rings: Vec<Vec<Point>> = zones
+        .iter()
+        .map(|&i| board.zones[i].outline.flatten(PLANE_TOLERANCE))
+        .collect();
+    let plane_net = |p: Point| {
         zones
             .iter()
-            .zip(&zone_rings)
-            .find(|(_, ring)| ecad_model::outline::point_in_polygon(p, ring))
-            .map(|((_, z), _)| z.net)
+            .zip(&rings)
+            .filter(|(_, ring)| point_in_polygon(p, ring))
+            .map(|(&i, _)| &board.zones[i])
+            .max_by_key(|z| z.priority)
+            .and_then(|z| z.net)
     };
-    if zones.is_empty() {
+    let connected = |net: Option<usize>, at: Point| net.is_some() && net == plane_net(at);
+    let grown = |d: Drill| Drill {
+        diameter: d.diameter.saturating_add(2 * PLANE_CLEARANCE),
+        slot_length: d.slot_length.map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
+        ..d
+    };
+    let mut antipads = Vec::new();
+    for p in &board.pads {
+        let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
+            continue;
+        };
+        if p.copper.contains(layer) && !connected(p.net, p.position) {
+            antipads.push(grown(d).contour(p.position, p.rotation));
+        }
+    }
+    for v in board.vias.iter().filter(|v| v.span.contains(layer)) {
+        if !connected(v.net, v.position) {
+            let r = (v.drill / 2).saturating_add(PLANE_CLEARANCE);
+            antipads.push(Contour::circle(v.position, r));
+        }
+    }
+    for h in board
+        .holes
+        .iter()
+        .filter(|h| h.drill.diameter > 0 && h.span.is_none_or(|s| s.contains(layer)))
+    {
+        antipads.push(grown(h.drill).contour(h.position, h.rotation));
+    }
+    Some(NegativePlane { zones, antipads })
+}
+
+/// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
+const PLANE_TOLERANCE: f64 = 1_000.0;
+
+/// Draws a negative plane layer (CONTRACT D6): the plane area first (the zone outlines on
+/// the layer, or the board area when there are none), then everything stored on the layer
+/// and the antipads of [`negative_plane`] as clear items. No positive lands.
+fn draw_negative_plane(
+    dl: &mut DrawLayer,
+    board: &Board,
+    by_layer: &ByLayer,
+    layer: Layer,
+    plane: &NegativePlane,
+) {
+    if plane.zones.is_empty() {
         let mut area = board_area(board);
         if area.is_empty() {
             let b = board.bbox();
@@ -426,12 +496,13 @@ fn negative_plane(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: 
             dl.items.push(Item::new(Prim::Fill { rings }));
         }
     }
-    for (i, z) in &zones {
+    for &i in &plane.zones {
+        let z = &board.zones[i];
         dl.items.push(
             Item::new(Prim::Fill {
                 rings: vec![contour_pts(&z.outline)],
             })
-            .owner(Some(Owner::Zone(*i)))
+            .owner(Some(Owner::Zone(i)))
             .net(z.net),
         );
     }
@@ -461,59 +532,19 @@ fn negative_plane(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: 
             Item::new(board_text_prim(t)).owner(t.component.map(Owner::Component)),
         );
     }
-    let grown = |d: ecad_model::board::Drill| ecad_model::board::Drill {
-        diameter: d.diameter.saturating_add(2 * PLANE_CLEARANCE),
-        slot_length: d.slot_length.map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
-        ..d
-    };
-    for p in &board.pads {
-        let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
-            continue;
-        };
-        if !p.copper.contains(layer) {
-            continue;
-        }
-        let at = p.position;
-        if plane_net(at).is_some_and(|net| net == p.net) {
-            continue;
-        }
+    for antipad in &plane.antipads {
         clear(
             dl,
             Item::new(Prim::Fill {
-                rings: vec![contour_pts(&grown(d).contour(at, p.rotation))],
-            }),
-        );
-    }
-    for h in board
-        .holes
-        .iter()
-        .filter(|h| h.drill.diameter > 0 && h.span.is_none_or(|s| s.contains(layer)))
-    {
-        clear(
-            dl,
-            Item::new(Prim::Fill {
-                rings: vec![contour_pts(&grown(h.drill).contour(h.position, h.rotation))],
-            }),
-        );
-    }
-    for v in board.vias.iter().filter(|v| v.span.contains(layer)) {
-        if plane_net(v.position).is_some_and(|net| net == v.net) {
-            continue;
-        }
-        clear(
-            dl,
-            Item::new(Prim::Circle {
-                center: pt(v.position),
-                radius: len(v.drill) / 2.0 + len(PLANE_CLEARANCE),
-                width: 0.0,
+                rings: vec![contour_pts(antipad)],
             }),
         );
     }
 }
 
 fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Layer) {
-    if layer.is_copper() && board.negative_planes.contains(&layer) {
-        negative_plane(dl, board, by_layer, layer);
+    if let Some(plane) = negative_plane(board, layer) {
+        draw_negative_plane(dl, board, by_layer, layer, &plane);
         return;
     }
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {
