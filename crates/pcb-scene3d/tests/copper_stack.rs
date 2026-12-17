@@ -429,6 +429,60 @@ fn negative_plane_skips_through_lands_and_via_rings_but_keeps_the_barrel() {
 }
 
 #[test]
+fn a_negative_plane_is_its_zone_minus_drawn_items_and_foreign_net_antipads() {
+    // D6, S3-5: a plane zone with an outline and no fill, a pull-back track along its edge,
+    // and two through vias: one on the plane's net, one on another net.
+    let mut b = board();
+    let gnd = b.intern_net("GND");
+    let sig = b.intern_net("SIG");
+    b.negative_planes.push(IN1);
+    b.zones.push(Zone {
+        layer: IN1,
+        net: Some(gnd),
+        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        fill: Vec::new(),
+        priority: 0,
+        keepout: false,
+        component: None,
+        name: None,
+    });
+    b.tracks.push(Track {
+        layer: IN1,
+        width: mm(1.0),
+        shape: Shape::Line {
+            start: Point::from_mm(-8.0, 4.0),
+            end: Point::from_mm(8.0, 4.0),
+        },
+        net: None,
+        component: None,
+    });
+    b.vias = vec![
+        Via {
+            net: Some(gnd),
+            ..via(-4.0, TOP, BOT)
+        },
+        Via {
+            net: Some(sig),
+            ..via(4.0, TOP, BOT)
+        },
+    ];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let plane = mesh(&scene, "inner_copper_1");
+    let z = plane.positions[0][2];
+    // Copper inside the outline away from everything; none on the track or outside the zone.
+    assert!(covers(plane, 0.0, 0.0, z));
+    assert!(covers(plane, 0.0, -4.0, z));
+    assert!(!covers(plane, 0.0, 4.0, z));
+    assert!(!covers(plane, 9.0, 0.0, z));
+    // The same-net via is joined to the plane (only its drill is open); the other is isolated.
+    assert!(!covers(plane, -4.0, 0.0, z));
+    assert!(covers(plane, -4.0 + 0.5, 0.0, z));
+    assert!(!covers(plane, 4.0 + 0.5, 0.0, z));
+    assert!(!covers(plane, 4.0 + 1.0, 0.0, z));
+    assert!(covers(plane, 4.0 + 1.3, 0.0, z));
+}
+
+#[test]
 fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
     let mut b = board();
     b.pads.push(Pad {

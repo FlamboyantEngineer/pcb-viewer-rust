@@ -32,11 +32,39 @@ impl LoadedModel {
 
 /// Cache identity of a loadable asset. Placements belong to individual components,
 /// while embedded files with matching names and sizes can still have different meshes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Embedded files are compared by the identity of their shared bytes first
+/// (`ModelSource::Embedded.data` is one `Arc` per file, cloned into every placement), so
+/// building, hashing and comparing keys costs nothing per placement; contents are compared
+/// only for two different buffers of the same name and size.
+#[derive(Clone, Copy)]
 pub struct ModelKey<'a> {
     name: &'a str,
     format: ModelFormat,
     embedded: Option<&'a [u8]>,
+}
+
+impl PartialEq for ModelKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.format == other.format
+            && match (self.embedded, other.embedded) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::ptr::eq(a, b) || a == b,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for ModelKey<'_> {}
+
+impl std::hash::Hash for ModelKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.format.hash(state);
+        // The length only: equal keys must hash alike whether or not they share a buffer.
+        self.embedded.map(<[u8]>::len).hash(state);
+    }
 }
 
 impl<'a> ModelKey<'a> {
@@ -98,7 +126,7 @@ impl FileLoader {
     /// Expands variables and lists the existing files that could hold the model: the named
     /// file first, then the same name with the other model extensions.
     pub fn candidates(&self, path: &str) -> Vec<PathBuf> {
-        let expanded = expand(path, &self.vars);
+        let expanded = expand(path, |name| self.variable(name));
         let p = Path::new(&expanded);
         let mut names = vec![p.to_path_buf()];
         for ext in ["step", "stp", "STEP", "wrl", "stl"] {
@@ -124,6 +152,21 @@ impl FileLoader {
             }
         }
         out
+    }
+
+    /// The value of a path variable: `vars`, then the environment. Like KiCad, a missing
+    /// `KIPRJMOD` is the project directory (the first root), and `KISYS3DMOD` or any
+    /// `KICAD<N>_3DMODEL_DIR` that is not set falls back to the newest
+    /// `KICAD<N>_3DMODEL_DIR` that is.
+    fn variable(&self, name: &str) -> Option<String> {
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let known = self
+            .vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let root = self.roots.first().map(|r| r.to_string_lossy().into_owned());
+        variable(name, known, root.as_deref())
     }
 
     /// The first existing candidate file, see [`FileLoader::candidates`].
@@ -163,7 +206,48 @@ pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
     (!model.is_empty()).then_some(model)
 }
 
-fn expand(path: &str, vars: &HashMap<String, String>) -> String {
+/// The version number of a `KICAD<N>_3DMODEL_DIR` name (0 when there is none).
+fn model_dir_version(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix("KICAD")?.strip_suffix("_3DMODEL_DIR")?;
+    if digits.is_empty() {
+        return Some(0);
+    }
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// Resolves a path variable from `known` (name, value pairs, earlier ones win) with KiCad's
+/// fallbacks: `KIPRJMOD` is `project`, and the 3D library variables of every KiCad version
+/// (`KISYS3DMOD`, `KICAD<N>_3DMODEL_DIR`) stand for the newest one that is set.
+pub fn variable<'a>(
+    name: &str,
+    known: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    project: Option<&str>,
+) -> Option<String> {
+    if let Some((_, v)) = known.clone().find(|(k, _)| *k == name) {
+        return Some(v.to_owned());
+    }
+    if name == "KIPRJMOD" {
+        return project.map(str::to_owned);
+    }
+    if name != "KISYS3DMOD" && model_dir_version(name).is_none() {
+        return None;
+    }
+    let mut best: Option<(u32, &str)> = None;
+    for (k, v) in known {
+        if let Some(n) = model_dir_version(k)
+            && best.is_none_or(|(b, _)| n > b)
+        {
+            best = Some((n, v));
+        }
+    }
+    best.map(|(_, v)| v.to_owned())
+}
+
+fn expand(path: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = path;
     while let Some(i) = rest.find('$') {
@@ -184,7 +268,7 @@ fn expand(path: &str, vars: &HashMap<String, String>) -> String {
             break;
         };
         let name = &after[1..end];
-        match vars.get(name).cloned().or_else(|| std::env::var(name).ok()) {
+        match lookup(name) {
             Some(v) => out.push_str(&v),
             None => out.push_str(&rest[i..=i + end + 1]),
         }
@@ -239,12 +323,12 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
         }
     }
     Some(LoadedModel {
-        materials: vec![Material {
-            name: "stl".into(),
-            color: [0.3, 0.3, 0.32, 1.0],
-            metallic: 0.0,
-            roughness: 0.6,
-        }],
+        materials: vec![Material::from_srgb_f32(
+            "stl",
+            [0.3, 0.3, 0.32, 1.0],
+            0.0,
+            0.6,
+        )],
         meshes: vec![mesh],
     })
 }
@@ -255,14 +339,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embedded_keys_share_by_buffer_and_still_tell_contents_apart() {
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        let embedded = |data: &Arc<[u8]>| Model3d {
+            source: ModelSource::Embedded {
+                name: "m.stl".into(),
+                data: Arc::clone(data),
+            },
+            ..Model3d::from_path("m.stl")
+        };
+        let one: Arc<[u8]> = Arc::from(&b"solid a"[..]);
+        let copy: Arc<[u8]> = Arc::from(&b"solid a"[..]);
+        let other: Arc<[u8]> = Arc::from(&b"solid b"[..]);
+        let models: Vec<_> = [&one, &one, &one, &copy, &other]
+            .into_iter()
+            .map(embedded)
+            .collect();
+        let keys: HashSet<_> = models.iter().filter_map(ModelKey::new).collect();
+        assert_eq!(keys.len(), 2);
+    }
+
+    #[test]
     fn expands_variables() {
         let vars: HashMap<String, String> =
             [("KICAD9_3DMODEL_DIR".to_owned(), "/lib/3d".to_owned())].into();
+        let lookup = |name: &str| vars.get(name).cloned();
         assert_eq!(
-            expand("${KICAD9_3DMODEL_DIR}/R.3dshapes/R.step", &vars),
+            expand("${KICAD9_3DMODEL_DIR}/R.3dshapes/R.step", lookup),
             "/lib/3d/R.3dshapes/R.step"
         );
-        assert_eq!(expand("$(NOPE_X)/a.wrl", &vars), "$(NOPE_X)/a.wrl");
+        assert_eq!(expand("$(NOPE_X)/a.wrl", lookup), "$(NOPE_X)/a.wrl");
+    }
+
+    #[test]
+    fn kicad_path_variables_of_other_versions_and_the_project_resolve() {
+        // S3-9: only KICAD9_3DMODEL_DIR is set; older names and KIPRJMOD still resolve.
+        let loader = FileLoader {
+            roots: vec![PathBuf::from("/board")],
+            vars: [
+                ("KICAD9_3DMODEL_DIR".to_owned(), "/lib/9".to_owned()),
+                ("KICAD7_3DMODEL_DIR".to_owned(), "/lib/7".to_owned()),
+            ]
+            .into(),
+        };
+        let lookup = |name: &str| loader.variable(name);
+        for (path, want) in [
+            (
+                "${KICAD6_3DMODEL_DIR}/R.3dshapes/R.wrl",
+                "/lib/9/R.3dshapes/R.wrl",
+            ),
+            ("${KISYS3DMOD}/R.3dshapes/R.wrl", "/lib/9/R.3dshapes/R.wrl"),
+            ("${KICAD7_3DMODEL_DIR}/R.wrl", "/lib/7/R.wrl"),
+            ("${KICAD_3DMODEL_DIR}/R.wrl", "/lib/9/R.wrl"),
+            ("${KIPRJMOD}/box.wrl", "/board/box.wrl"),
+            (
+                "${KICAD9_3DMODEL_DIRX}/a.wrl",
+                "${KICAD9_3DMODEL_DIRX}/a.wrl",
+            ),
+        ] {
+            assert_eq!(expand(path, lookup), want);
+        }
     }
 
     #[test]

@@ -304,7 +304,9 @@ impl Scene3dData {
                 self.missing_models.push(key.name().to_owned());
             }
             for mesh in meshes.iter() {
-                self.place(mesh.clone(), world, Some(c.component));
+                let mut mesh = mesh.clone();
+                mesh.color[3] *= mn.opacity;
+                self.place(mesh, world, Some(c.component));
             }
         }
         if self.meshes.len() == before

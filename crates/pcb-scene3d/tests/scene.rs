@@ -387,3 +387,156 @@ fn face_specific_pad_margins_and_stencil_only_pads() {
     assert_eq!(lo[..2], [-3.0, -1.5]);
     assert_eq!(hi[..2], [-1.0, -0.5]);
 }
+
+/// Whether a triangle of `mesh` facing up at height `z` covers the scene point `(x, y)`.
+fn covers_up(mesh: &pcb_scene3d::mesh::Mesh, x: f64, y: f64, z: f32) -> bool {
+    let inside = |t: [[f32; 3]; 3]| {
+        let s = |a: [f32; 3], b: [f32; 3]| {
+            (f64::from(b[0]) - f64::from(a[0])) * (y - f64::from(a[1]))
+                - (f64::from(b[1]) - f64::from(a[1])) * (x - f64::from(a[0]))
+        };
+        let (d1, d2, d3) = (s(t[0], t[1]), s(t[1], t[2]), s(t[2], t[0]));
+        !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+    };
+    mesh.indices.as_chunks::<3>().0.iter().any(|t| {
+        let tri = t.map(|i| mesh.positions[i as usize]);
+        tri.iter().all(|p| (p[2] - z).abs() < 1e-4) && inside(tri)
+    })
+}
+
+#[test]
+fn a_board_inside_a_panel_frame_cut_out_stays_solid() {
+    // Frame 0..100, slot 10..90, board 20..80: the inner board is an island in the cut-out.
+    let rect = |a: f64, b: f64| Contour::rect(Point::from_mm(a, a), Point::from_mm(b, b));
+    let b = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![rect(0.0, 100.0), rect(20.0, 80.0)],
+        cutouts: vec![rect(10.0, 90.0)],
+        ..Board::default()
+    };
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert_eq!(scene.origin, Point::from_mm(50.0, 50.0));
+    let faces = scene
+        .meshes
+        .iter()
+        .find(|m| m.name == "board_faces")
+        .unwrap();
+    assert!(covers_up(faces, 0.0, 0.0, 0.8), "inner board centre");
+    assert!(covers_up(faces, -45.0, 0.0, 0.8), "frame");
+    assert!(!covers_up(faces, -35.0, 0.0, 0.8), "slot");
+}
+
+#[test]
+fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
+    fn no_empty_arrays(v: &serde_json::Value) {
+        match v {
+            serde_json::Value::Array(a) => {
+                assert!(!a.is_empty());
+                a.iter().for_each(no_empty_arrays);
+            }
+            serde_json::Value::Object(o) => o.values().for_each(no_empty_arrays),
+            _ => {}
+        }
+    }
+    // S3-10, CX12: no geometry at all; a part on such a board stays near the origin.
+    let scene = build_scene(&Board::default(), &SceneOptions::default());
+    assert!(scene.meshes.is_empty() && scene.components.is_empty());
+    assert_eq!(scene.origin, Point::ZERO);
+    let lone = Board {
+        components: vec![Component {
+            position: Point::from_mm(3.0, 4.0),
+            ..Component::default()
+        }],
+        ..Board::default()
+    };
+    let scene = build_scene(&lone, &SceneOptions::default());
+    let at = math::apply(&scene.components[0].transform, [0.0; 3]);
+    assert!(at.iter().all(|v| v.abs() < 10.0), "{at:?}");
+
+    let glb = write_glb(
+        &pcb_scene3d::Scene::default(),
+        &Board::default(),
+        &mut NoModels,
+    );
+    let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
+    assert_eq!(total, glb.len());
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    assert_eq!(glb.len(), 20 + json_len, "no BIN chunk without data");
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    no_empty_arrays(&doc);
+    assert!(doc.get("buffers").is_none() && doc.get("meshes").is_none());
+    assert_eq!(doc["nodes"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn model_opacity_reaches_the_glb_material() {
+    // S3-12: a loaded model with `opacity 0.5` gets a blended material at half alpha; the
+    // same file shown opaque elsewhere keeps its own material.
+    struct One;
+    impl pcb_scene3d::loaders::ModelLoader for One {
+        fn load(&mut self, _: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
+            pcb_scene3d::loaders::parse_stl(
+                b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n                                        ",
+            )
+        }
+    }
+    let mut b = board();
+    b.components[0].models = vec![Model3d {
+        opacity: 0.5,
+        ..Model3d::from_path("m.stl")
+    }];
+    b.components[1].models = vec![Model3d::from_path("m.stl")];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let glb = write_glb(&scene, &b, &mut One);
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    let alphas: Vec<f64> = doc["materials"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["name"] == "stl")
+        .map(|m| {
+            let a = m["pbrMetallicRoughness"]["baseColorFactor"][3]
+                .as_f64()
+                .unwrap();
+            assert_eq!(a < 1.0, m["alphaMode"] == "BLEND");
+            a
+        })
+        .collect();
+    assert_eq!(alphas, [0.5, 1.0]);
+}
+
+#[test]
+fn bodies_of_one_colour_share_one_material() {
+    // S3-16: twenty extruded bodies in two colours add two materials, not twenty.
+    let mut b = board();
+    b.components.clear();
+    for i in 0..20 {
+        let x = f64::from(i);
+        b.components.push(Component {
+            designator: format!("U{i}"),
+            position: Point::from_mm(x, 5.0),
+            models: vec![Model3d {
+                source: ModelSource::Extruded {
+                    outline: Contour::rect(Point::from_mm(x, 4.0), Point::from_mm(x + 0.5, 6.0)),
+                    standoff: 0,
+                    height: mm(1.0),
+                    color: Some(if i % 2 == 0 {
+                        ecad_model::geometry::Color::rgb(10, 10, 10)
+                    } else {
+                        ecad_model::geometry::Color::rgb(200, 0, 0)
+                    }),
+                },
+                format: ModelFormat::Extruded,
+                ..Model3d::from_path("")
+            }],
+            ..Component::default()
+        });
+    }
+    let plain = build_scene(&board(), &SceneOptions::default())
+        .materials
+        .len();
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert_eq!(scene.materials.len(), plain + 2);
+}
