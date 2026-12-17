@@ -449,6 +449,7 @@ fn unplated_pads_and_mechanical_holes_are_cut_at_the_finished_diameter() {
             offset: Point::from_mm(-1.0, 0.0),
             ..Drill::default()
         },
+        ..Hole::default()
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let faces = mesh(&scene, "board_faces");
@@ -531,6 +532,7 @@ fn shaft_walls_end_at_routed_edges_without_closing_castellations() {
             plated: true,
             ..Drill::default()
         },
+        ..Hole::default()
     });
     let scene = build_scene(&b, &SceneOptions::default());
     // A via on the perimeter opens to the right; a hole on the cutout opens left.

@@ -410,7 +410,8 @@ impl<'a> Builder<'a> {
             let at = self.xy(comp.position);
             let mut frame = mul(&translate(at[0], at[1], face), &rotate_z(comp.rotation));
             if comp.side == Side::Bottom {
-                frame = mul(&frame, &rotate_y(180.0));
+                // Flip about the footprint's own X axis (Y and Z change sign); see `Model3d`.
+                frame = mul(&frame, &rotate_x(180.0));
             }
             let inverse = rigid_inverse(&frame);
             let origin = self.scene.origin;

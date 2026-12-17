@@ -1045,16 +1045,20 @@ mod tests {
             let data = format!(
                 "solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {width} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n"
             );
+            // The bottom part's frame is Rz(rotation)·Rx(180); a half turn of the model about
+            // its Z axis and a mirrored offset keep the placement the world checks below pin.
+            let bottom = side == Side::Bottom;
             let model = Model3d {
                 source: ModelSource::Embedded {
                     name: "part.stl".into(),
-                    data: data.into_bytes(),
+                    data: data.into_bytes().into(),
                 },
                 offset: Point3 {
-                    x: mm(0.5),
+                    x: if bottom { mm(-0.5) } else { mm(0.5) },
                     y: 0,
                     z: 0,
                 },
+                rotation: [0.0, 0.0, if bottom { 180.0 } else { 0.0 }],
                 scale: [2.0, 1.0, 1.0],
                 ..Model3d::from_path("part.stl")
             };

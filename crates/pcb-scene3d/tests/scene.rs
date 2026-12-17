@@ -129,9 +129,81 @@ fn builds_board_meshes_and_component_frames() {
     assert!((lo[2] + 2.8).abs() < 1e-4, "body 2 mm below: {lo:?}");
     assert!((lo[0] - 4.0).abs() < 1e-4 && (hi[0] - 6.0).abs() < 1e-4);
 
-    // Bottom frame: local +X maps to board -Y for a 90 degree component (Rz(90) * Ry(180)).
+    // Bottom frame Rz(90)·Rx(180): the footprint flips about its own X axis, so local +X maps
+    // to board +Y and local +Y to board +X for a 90 degree component, and Z points down.
     let p = math::apply(&j1.transform, [1.0, 0.0, 0.0]);
-    assert!((p[0] - 5.0).abs() < 1e-9 && (p[1] + 1.0).abs() < 1e-9 && (p[2] + 0.8).abs() < 1e-9);
+    assert!((p[0] - 5.0).abs() < 1e-9 && (p[1] - 1.0).abs() < 1e-9 && (p[2] + 0.8).abs() < 1e-9);
+    let p = math::apply(&j1.transform, [0.0, 1.0, 1.0]);
+    assert!((p[0] - 6.0).abs() < 1e-9 && p[1].abs() < 1e-9 && (p[2] + 1.8).abs() < 1e-9);
+    // A proper rotation: no mirrored winding.
+    assert!((det3(&j1.transform) - 1.0).abs() < 1e-12);
+}
+
+/// Determinant of the rotation part of a column-major 4 × 4 matrix.
+fn det3(m: &math::Mat4) -> f64 {
+    let a = |r: usize, c: usize| m[c * 4 + r];
+    a(0, 0) * (a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1))
+        - a(0, 1) * (a(1, 0) * a(2, 2) - a(1, 2) * a(2, 0))
+        + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0))
+}
+
+#[test]
+fn bottom_models_keep_their_kicad_world_placement() {
+    use math::{mul, rotate_x, rotate_y, rotate_z, scale, translate};
+    // A KiCad bottom footprint's model, with the values as the file writes them.
+    let (offset, rotation) = ([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]);
+    let mut b = board();
+    b.components.push(Component {
+        designator: "K1".into(),
+        position: Point::from_mm(12.0, 3.0),
+        rotation: 30.0,
+        side: Side::Bottom,
+        models: vec![Model3d {
+            offset: Point3 {
+                x: mm(offset[0]),
+                y: mm(offset[1]),
+                z: mm(offset[2]),
+            },
+            rotation,
+            scale: [1.0, 2.0, 3.0],
+            ..Model3d::from_path("part.step")
+        }],
+        ..Component::default()
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let k1 = scene
+        .components
+        .iter()
+        .find(|c| c.designator == "K1")
+        .unwrap();
+    let world = mul(&k1.transform, &k1.models[0].transform);
+    // The placement before the bottom frame became Rz·Rx(180): frame Rz·Ry(180), and the
+    // reader stored the model with a half turn about Z and the X/Y offset negated.
+    let model = |o: [f64; 3], r: [f64; 3]| {
+        mul(
+            &translate(o[0], o[1], o[2]),
+            &mul(
+                &mul(&rotate_z(r[2]), &mul(&rotate_y(r[1]), &rotate_x(r[0]))),
+                &scale(1.0, 2.0, 3.0),
+            ),
+        )
+    };
+    let at = [2.0, -2.0, -0.8]; // (12, 3) from the scene origin (10, 5), bottom face
+    let old_frame = mul(
+        &mul(&translate(at[0], at[1], at[2]), &rotate_z(30.0)),
+        &rotate_y(180.0),
+    );
+    let old = mul(
+        &old_frame,
+        &model(
+            [-offset[0], -offset[1], offset[2]],
+            [rotation[0], rotation[1], rotation[2] + 180.0],
+        ),
+    );
+    for (a, e) in world.iter().zip(old) {
+        assert!((a - e).abs() < 1e-9, "{world:?} vs {old:?}");
+    }
+    assert!((det3(&k1.transform) - 1.0).abs() < 1e-12);
 }
 
 #[test]
@@ -227,8 +299,9 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         panic!("pad fill")
     };
     assert_eq!(rings.len(), 2);
-    assert_eq!(rings[0][0], [14.5, 6.0]);
-    assert_eq!(rings[1][0], [14.0, 7.1]);
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6;
+    assert!(near(rings[0][0], [14.5, 6.0]), "{:?}", rings[0][0]);
+    assert!(near(rings[1][0], [14.0, 7.1]), "{:?}", rings[1][0]);
     b.pads = vec![pad];
     b.graphics.push(Graphic {
         layer: Layer::SolderPaste(Side::Top),

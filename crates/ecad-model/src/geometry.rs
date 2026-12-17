@@ -219,12 +219,16 @@ impl BBox {
         }
     }
 
-    /// Center of the box.
+    /// Center of the box; [`Point::ZERO`] for an empty box. Never overflows.
     pub fn center(&self) -> Point {
-        Point::new(
-            self.min.x + (self.max.x - self.min.x) / 2,
-            self.min.y + (self.max.y - self.min.y) / 2,
-        )
+        if self.is_empty() {
+            return Point::ZERO;
+        }
+        // Half the extent, rounded toward `min`, computed wide so huge boxes cannot overflow.
+        let mid = |lo: Coord, hi: Coord| {
+            (i128::from(lo) + (i128::from(hi) - i128::from(lo)) / 2) as Coord
+        };
+        Point::new(mid(self.min.x, self.max.x), mid(self.min.y, self.max.y))
     }
 }
 
@@ -281,6 +285,7 @@ pub enum PathSegment {
         /// End point.
         to: Point,
         /// Signed sweep in degrees; positive is counter-clockwise.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         sweep: f64,
     },
 }
@@ -551,8 +556,10 @@ pub enum Shape {
         /// Radius.
         radius: Coord,
         /// Angle of the start point, degrees.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         start_angle: f64,
         /// Signed sweep in degrees; positive is counter-clockwise.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         sweep: f64,
     },
     /// A full circle.
@@ -571,6 +578,7 @@ pub enum Shape {
         /// Radius along the ellipse's own Y.
         radius_y: Coord,
         /// Rotation of the ellipse, degrees.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         rotation: f64,
     },
     /// An axis-aligned rectangle, optionally with rounded corners.
@@ -601,7 +609,8 @@ impl Shape {
     /// `rotation` (degrees) is added to arc start and ellipse angles; `mirrored` says whether
     /// `f` flips handedness, which reverses arc sweeps. Arc start angles are measured from the
     /// mapped start point, so any mix of rotation and mirroring stays exact. A rectangle turned
-    /// off the axes becomes a polygon.
+    /// off the axes becomes a polygon; with a corner radius, that polygon keeps the four corner
+    /// arcs.
     #[must_use]
     pub fn mapped(&self, f: impl Fn(Point) -> Point, rotation: f64, mirrored: bool) -> Shape {
         // A thin generic shell: the body is compiled once, not once per caller's closure.
@@ -661,6 +670,11 @@ impl Shape {
                         max: Point::new(a.x.max(b.x), a.y.max(b.y)),
                         corner_radius: *corner_radius,
                     }
+                } else if *corner_radius > 0 {
+                    let lo = Point::new(min.x.min(max.x), min.y.min(max.y));
+                    let hi = Point::new(min.x.max(max.x), min.y.max(max.y));
+                    let contour = Contour::rounded_rect(lo, hi, *corner_radius);
+                    Shape::Polygon(Polygon::simple(contour.mapped_dyn(f, mirrored)))
                 } else {
                     let c = f(Point::new(max.x, min.y));
                     let d = f(Point::new(min.x, max.y));
@@ -825,12 +839,21 @@ pub enum Dash {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Stroke {
-    /// Line width; zero means the viewer's thinnest line.
+    /// Line width. Zero means the viewer's default or thinnest line; a negative width means
+    /// the outline is not stroked at all (KiCad writes a negative width for "no outline"),
+    /// see [`Stroke::is_none`].
     pub width: Coord,
     /// Explicit color, or `None` for the layer or theme default.
     pub color: Option<Color>,
     /// Dash style.
     pub dash: Dash,
+}
+
+impl Stroke {
+    /// Whether the outline is not stroked at all (negative width).
+    pub fn is_none(&self) -> bool {
+        self.width < 0
+    }
 }
 
 /// How a closed shape is filled.
@@ -884,7 +907,10 @@ pub enum VAlign {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct TextStyle {
-    /// Cap height of the glyphs.
+    /// Text size. Its meaning is selected by [`TextStyle::metrics`]: for
+    /// [`TextMetrics::KiCad`] it is the tool's text size (the nominal glyph height of KiCad's
+    /// stroke font, which capitals fill); for [`TextMetrics::Altium`] it is the cap height of the
+    /// glyphs, for stroke and TrueType text alike (the reader scales TrueType font heights to it).
     pub height: Coord,
     /// Glyph width for stroke fonts; zero lets the viewer choose.
     pub width: Coord,
@@ -900,11 +926,13 @@ pub struct TextStyle {
     pub h_align: HAlign,
     /// Vertical anchor.
     pub v_align: VAlign,
-    /// Mirrored, as text seen from the bottom side.
+    /// Mirrored, as text seen from the bottom side. Final: readers resolve the tool's rules and
+    /// consumers draw exactly this, whatever the layer.
     pub mirrored: bool,
     /// Explicit color.
     pub color: Option<Color>,
-    /// How stroke text sits around its anchor, which differs between tools.
+    /// How stroke text sits around its anchor, which differs between tools. It selects glyph
+    /// metrics, anchor placement and the meaning of `height`, nothing else.
     #[cfg_attr(feature = "serde", serde(default))]
     pub metrics: TextMetrics,
     /// Width the drawn glyphs span when the source fixes it (Altium stores the autosized
@@ -952,7 +980,10 @@ pub struct Text {
     pub text: String,
     /// Anchor point.
     pub position: Point,
-    /// Rotation about the anchor, degrees counter-clockwise.
+    /// Rotation about the anchor, degrees counter-clockwise: the angle the text is drawn at.
+    /// Readers resolve tool rules such as KiCad's keep-upright for footprint text; consumers
+    /// draw this angle as is.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub rotation: f64,
     /// Font and alignment.
     pub style: TextStyle,
@@ -963,6 +994,65 @@ pub struct Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bbox_center_is_safe_on_empty_and_huge_boxes() {
+        assert_eq!(BBox::EMPTY.center(), Point::ZERO);
+        let huge = BBox {
+            min: Point::new(Coord::MIN, Coord::MIN + 1),
+            max: Point::new(Coord::MAX, Coord::MAX),
+        };
+        assert_eq!(huge.center(), Point::new(-1, 0));
+        let b = BBox {
+            min: Point::new(-3, 2),
+            max: Point::new(4, 9),
+        };
+        assert_eq!(b.center(), Point::new(0, 5));
+    }
+
+    #[test]
+    fn negative_stroke_width_means_no_stroke() {
+        assert!(
+            Stroke {
+                width: -100,
+                ..Stroke::default()
+            }
+            .is_none()
+        );
+        assert!(!Stroke::default().is_none());
+    }
+
+    #[test]
+    fn rounded_rect_keeps_its_corners_off_axis() {
+        let r = Shape::Rect {
+            min: Point::from_mm(0.0, 0.0),
+            max: Point::from_mm(4.0, 2.0),
+            corner_radius: mm(0.5),
+        };
+        let Shape::Polygon(poly) = r.mapped(|p| p.rotated(Point::ZERO, 30.0), 30.0, false) else {
+            panic!("an off-axis rectangle becomes a polygon");
+        };
+        let arcs: Vec<(Point, Point)> = poly
+            .outline
+            .segments
+            .iter()
+            .scan(poly.outline.start, |from, s| {
+                let start = *from;
+                *from = s.end();
+                Some((start, *s))
+            })
+            .filter_map(|(from, s)| match s {
+                PathSegment::Arc { center, .. } => Some((center, from)),
+                PathSegment::Line { .. } => None,
+            })
+            .collect();
+        assert_eq!(arcs.len(), 4);
+        for (center, from) in arcs {
+            assert!((center.distance(from) - mm(0.5) as f64).abs() < 2.0);
+        }
+        let unrounded = 8.0e12 - (4.0 - std::f64::consts::PI) * 0.25e12;
+        assert!((poly.outline.signed_area() - unrounded).abs() / unrounded < 1e-3);
+    }
 
     #[test]
     fn rotation_quarter_turn() {

@@ -65,8 +65,11 @@ fn plating_requires_both_an_opening_and_a_land() {
     b.pads = vec![
         pad(-3.0, -0.25),
         pad(0.0, 0.25),
+        // An opening without a land. Plating is a property of the hole (CONTRACT D4), so the
+        // land is left out through the copper span, not through the pad kind.
         Pad {
             kind: PadKind::NonPlated,
+            copper: LayerSpan::NONE,
             paste: [true; 2],
             ..pad(3.0, 0.0)
         },

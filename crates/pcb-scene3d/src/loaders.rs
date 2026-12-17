@@ -44,7 +44,7 @@ impl<'a> ModelKey<'a> {
     pub fn new(model: &'a Model3d) -> Option<Self> {
         let (name, embedded) = match &model.source {
             ModelSource::Path { path } => (path.as_str(), None),
-            ModelSource::Embedded { name, data } => (name.as_str(), Some(data.as_slice())),
+            ModelSource::Embedded { name, data } => (name.as_str(), Some(&data[..])),
             ModelSource::Extruded { .. } => return None,
         };
         Some(Self {
