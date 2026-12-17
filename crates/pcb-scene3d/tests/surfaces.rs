@@ -4,7 +4,7 @@ use ecad_model::board::{
     Board, BoardText, Graphic, Pad, PadKind, PadShape, TextRole, Track, Via, Zone,
 };
 use ecad_model::geometry::{
-    Color, Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
+    Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
 };
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use pcb_scene3d::{Material, Scene, SceneOptions, build_scene, mat};
@@ -445,6 +445,67 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
                 "3D {at:?} knockout {knockout}"
             );
             assert_eq!(paints(&flat, at), inked, "2D {at:?} knockout {knockout}");
+        }
+    }
+}
+
+/// CONTRACT D5 in 3D: board text is drawn at its stored angle and mirror state, with no
+/// keep-upright turn (the 3D silkscreen takes its glyphs from `board_text_prim`, as 2D).
+#[test]
+fn board_text_is_placed_at_its_stored_angle_and_mirror_state() {
+    // Midpoints of every glyph stroke of `t` as the 2D drawing lays it out.
+    let midpoints = |t: &BoardText| -> Vec<[f32; 2]> {
+        let prim = ecad_draw::board::board_text_prim(t);
+        let ecad_draw::Prim::Text {
+            rotation, mirrored, ..
+        } = &prim
+        else {
+            panic!("board text is a text primitive");
+        };
+        assert_eq!(f64::from(*rotation), t.text.rotation.rem_euclid(360.0));
+        assert_eq!(*mirrored, t.text.style.mirrored);
+        prim.stroke_text()
+            .unwrap()
+            .strokes
+            .iter()
+            .flat_map(|s| {
+                s.windows(2)
+                    .map(|w| {
+                        [
+                            f32::midpoint(w[0][0], w[1][0]),
+                            f32::midpoint(w[0][1], w[1][1]),
+                        ]
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for (rotation, mirrored) in [(180.0, false), (90.0, true), (200.0, true)] {
+        let mut b = board();
+        let t = silk_text("L7", rotation, mirrored, false);
+        b.texts.push(t.clone());
+        let scene = build_scene(&b, &SceneOptions::default());
+        let ink = midpoints(&t);
+        for at in &ink {
+            assert!(
+                covers_xy(&scene, "silkscreen_top", *at),
+                "{rotation} {mirrored}: glyph at {at:?}"
+            );
+        }
+        // What a keep-upright turn (180°, anchor swapped) or a dropped mirror would draw
+        // instead leaves some of its strokes outside the 3D silkscreen.
+        let mut upright = t.clone();
+        upright.text.rotation = rotation - 180.0;
+        upright.text.style.h_align = HAlign::Right;
+        let mut unmirrored = t.clone();
+        unmirrored.text.style.mirrored = !mirrored;
+        for other in [upright, unmirrored] {
+            assert!(
+                midpoints(&other)
+                    .iter()
+                    .any(|at| !covers_xy(&scene, "silkscreen_top", *at)),
+                "{rotation} {mirrored}: {other:?} would draw the same"
+            );
         }
     }
 }
