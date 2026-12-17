@@ -214,3 +214,44 @@ fn opacity_is_applied_to_the_layer_group_only() {
     assert!(!group.contains("stroke-opacity") && !group.contains("fill-opacity"));
     assert!(group.matches("stroke-linecap").count() >= 2);
 }
+
+/// DR13, CONTRACT D7: a clear item masks only the earlier items of its own layer and is
+/// never painted in the page colour.
+#[test]
+fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
+    use ecad_model::board::Graphic;
+    use ecad_model::geometry::Stroke;
+    let mut b = board();
+    let square = |x: f64, y: f64, s: f64, clear: bool| Graphic {
+        layer: Layer::TOP_COPPER,
+        shape: Shape::Rect {
+            min: p(x, y),
+            max: p(x + s, y + s),
+            corner_radius: 0,
+        },
+        stroke: Stroke::default(),
+        filled: true,
+        component: None,
+        net: None,
+        clear,
+    };
+    b.graphics.push(square(1.0, 1.0, 8.0, false));
+    b.graphics.push(square(2.0, 2.0, 6.0, true));
+    b.graphics.push(square(4.0, 4.0, 2.0, false));
+    let svg = render_board(&b, &PcbOptions::default());
+    balanced(&svg);
+    // The page colour fills the page rectangle only.
+    assert_eq!(svg.matches("#001023").count(), 1, "{svg}");
+    let mask = svg
+        .find("<mask id=\"clear0\"")
+        .expect("a mask for the clear run");
+    let masked = svg.find("<g mask=\"url(#clear0)\">").unwrap();
+    assert!(mask < masked);
+    // The later 2 mm square is drawn after (outside) the masked group.
+    let group_end = masked + svg[masked..].find("</g>").unwrap() + 4;
+    let rest = &svg[group_end..];
+    assert!(
+        rest[..rest.find("</g>").unwrap()].contains("<path"),
+        "{svg}"
+    );
+}

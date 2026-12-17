@@ -67,12 +67,33 @@ impl W<'_> {
     }
 
     fn item(&mut self, it: &Item, layer_color: Rgba) {
-        let color = if it.clear {
-            self.drawing.background
-        } else {
-            it.color.unwrap_or(layer_color)
-        };
-        match &it.prim {
+        self.prim(&it.prim, it.color.unwrap_or(layer_color));
+    }
+
+    /// Wraps everything written so far for the current layer in a mask that removes the
+    /// clear items of `run`: they erase only what the layer drew before them (CONTRACT D7),
+    /// and never paint over the layers beneath.
+    fn clear_run(&mut self, run: &[&Item], id: usize) {
+        let body = std::mem::take(&mut self.out);
+        let f = self.drawing.frame;
+        let (w, h) = (f.max[0] - f.min[0], f.max[1] - f.min[1]);
+        let (x0, x1) = (self.x(f.min[0]), self.x(f.max[0]));
+        let _ = write!(
+            self.out,
+            r##"<mask id="clear{id}" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{mw}" height="{mh}"><rect x="{x}" y="{y}" width="{mw}" height="{mh}" fill="#ffffff"/>"##,
+            x = n(x0.min(x1) - w),
+            y = n(-f.max[1] - h),
+            mw = n(3.0 * w),
+            mh = n(3.0 * h),
+        );
+        for it in run {
+            self.prim(&it.prim, Rgba::hex(0));
+        }
+        let _ = write!(self.out, r#"</mask><g mask="url(#clear{id})">{body}</g>"#);
+    }
+
+    fn prim(&mut self, prim: &Prim, color: Rgba) {
+        match prim {
             Prim::Fill { rings } => {
                 let d = self.path(rings, true);
                 let _ = write!(
@@ -117,7 +138,7 @@ impl W<'_> {
                     );
                 }
             }
-            Prim::Text { .. } => self.text(&it.prim, color),
+            Prim::Text { .. } => self.text(prim, color),
             Prim::Image { min, max, image } => {
                 let Some(img) = self.drawing.images.get(*image) else {
                     return;
@@ -289,6 +310,7 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
             paint("fill", *color)
         );
     }
+    let mut masks = 0;
     for l in drawing.layers.iter().filter(|l| visible(l)) {
         // Composite a whole layer at its opacity, so joins and overlapping lands
         // have the same tint as a single uninterrupted trace.
@@ -298,11 +320,30 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         } else {
             String::new()
         };
-        let _ = write!(w.out, r#"<g data-layer="{}"{opacity}>"#, esc(&l.key));
+        let before = std::mem::take(&mut w.out);
+        let mut run: Vec<&Item> = Vec::new();
         for it in &l.items {
+            if it.clear {
+                run.push(it);
+                continue;
+            }
+            if !run.is_empty() {
+                w.clear_run(&run, masks);
+                masks += 1;
+                run.clear();
+            }
             w.item(it, l.color.with_alpha(255));
         }
-        w.out.push_str("</g>");
+        if !run.is_empty() {
+            w.clear_run(&run, masks);
+            masks += 1;
+        }
+        let body = std::mem::replace(&mut w.out, before);
+        let _ = write!(
+            w.out,
+            r#"<g data-layer="{}"{opacity}>{body}</g>"#,
+            esc(&l.key)
+        );
     }
     w.out.push_str("</svg>");
     w.out

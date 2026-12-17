@@ -175,3 +175,56 @@ fn circular_clearances_and_authored_colors_survive_projection_at_large_offsets()
     assert_eq!(coats(&mesh, [1418.79, 831.03]), [ink]);
     assert_eq!(coats(&mesh, [1421.23, 831.03]), [contrast]);
 }
+
+fn area(mesh: &Mesh2) -> f32 {
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+            ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+        })
+        .sum()
+}
+
+/// DR1, CONTRACT D7: a clear item erases only what the layer drew before it.
+#[test]
+fn clear_polarity_erases_only_earlier_items() {
+    let ink = Rgba::hex(0xc8_3434);
+    let mut layer = DrawLayer::new("gbr", "Gerber", LayerKind::Copper, ink, true);
+    layer.items.push(Item::new(Prim::Fill {
+        rings: vec![box_ring(0.0, 0.0, 10.0, 10.0)],
+    }));
+    let mut clear = Item::new(Prim::Fill {
+        rings: vec![box_ring(2.0, 2.0, 6.0, 6.0)],
+    });
+    clear.clear = true;
+    layer.items.push(clear);
+    layer.items.push(Item::new(Prim::Fill {
+        rings: vec![box_ring(4.0, 4.0, 2.0, 2.0)],
+    }));
+    let mesh = Mesh2::board_layer(&layer);
+    assert_eq!(coats(&mesh, [5.1, 4.7]), [ink], "later dark item survives");
+    assert_eq!(coats(&mesh, [3.1, 2.7]).len(), 0, "cleared window");
+    assert_eq!(coats(&mesh, [1.1, 0.7]), [ink]);
+    assert!((area(&mesh) - 68.0).abs() < 1e-3, "area {}", area(&mesh));
+
+    // A second clear run cuts through the later dark item as well, and a third dark
+    // item drawn afterwards stays.
+    let mut clear = Item::new(Prim::Fill {
+        rings: vec![box_ring(4.5, 0.0, 1.0, 10.0)],
+    });
+    clear.clear = true;
+    layer.items.push(clear);
+    layer.items.push(Item::new(Prim::Stroke {
+        points: vec![[5.0, 0.5], [5.0, 1.5]],
+        width: 0.4,
+        closed: false,
+    }));
+    let mesh = Mesh2::board_layer(&layer);
+    assert_eq!(coats(&mesh, [5.1, 4.7]).len(), 0);
+    assert_eq!(coats(&mesh, [5.03, 8.2]).len(), 0);
+    assert_eq!(coats(&mesh, [5.07, 1.13]), [ink]);
+    assert_eq!(coats(&mesh, [4.2, 5.3]), [ink]);
+}
