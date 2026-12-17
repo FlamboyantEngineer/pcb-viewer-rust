@@ -408,6 +408,7 @@ impl Prim {
             rotation,
             anchor,
             font,
+            mirrored,
             ..
         } = self
         else {
@@ -432,8 +433,12 @@ impl Prim {
             VAlign::Top => -h,
         };
         let (s, c) = rotation.to_radians().sin_cos();
+        // Mirrored text runs the other way from its anchor (mirrored in its own frame, then
+        // turned), as both renderers draw it.
+        let m = if *mirrored { -1.0 } else { 1.0 };
         Some(
             [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)]
+                .map(|(x, y)| (m * x, y))
                 .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
         )
     }

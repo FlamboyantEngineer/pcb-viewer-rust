@@ -172,3 +172,22 @@ fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
         assert!(covered(&mesh, at), "margin at {at:?} at {rotation}");
     }
 }
+
+/// DR12: the bounds of mirrored outline-font text lie on the side its glyphs are drawn.
+#[test]
+fn mirrored_outline_text_bounds_lie_on_the_drawn_side() {
+    let mut t = board_text(
+        Layer::Silkscreen(Side::Bottom),
+        0.0,
+        HAlign::Left,
+        VAlign::Bottom,
+        true,
+    );
+    t.text.text = "ABCDEF".into();
+    t.text.style.font = Some("Arial".into());
+    let b = Item::new(board_text_prim(&t)).bounds();
+    assert!(b.max[0] <= 10.0 + 1e-4 && b.min[0] < 8.0, "{b:?}");
+    t.text.style.mirrored = false;
+    let b = Item::new(board_text_prim(&t)).bounds();
+    assert!(b.min[0] >= 10.0 - 1e-4 && b.max[0] > 12.0, "{b:?}");
+}
