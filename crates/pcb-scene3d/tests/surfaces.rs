@@ -1,6 +1,6 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
-use ecad_model::board::{Board, Graphic, Pad, PadKind, PadShape, Via, Zone};
+use ecad_model::board::{Board, Graphic, Pad, PadKind, PadShape, Track, Via, Zone};
 use ecad_model::geometry::{Color, Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use pcb_scene3d::{Material, Scene, SceneOptions, build_scene, mat};
@@ -127,6 +127,70 @@ fn fabrication_artwork_obeys_polarity_cutouts_and_side() {
     for m in &scene.meshes {
         assert!(!covers(&scene, &m.name, 7.0), "{} crosses cutout", m.name);
     }
+}
+
+/// Mask and paste openings that are not pads reach the model as graphics on the mask and
+/// paste layers (a KiCad track that also lists `F.Mask`, Altium pads and expansions on mask
+/// or paste layers). They open the mask and expose the copper under them like a pad's
+/// opening; a graphic with no outline and no fill opens nothing.
+#[test]
+fn mask_and_paste_graphics_open_the_coat_like_pad_openings() {
+    let mut b = board();
+    let top_mask = Layer::SolderMask(Side::Top);
+    let line = |x0: f64, x1: f64| Shape::Line {
+        start: Point::from_mm(x0, 0.0),
+        end: Point::from_mm(x1, 0.0),
+    };
+    // A track whose first half is also drawn on the mask layer.
+    b.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(1.0),
+        shape: line(-8.0, -4.0),
+        net: None,
+        component: None,
+    });
+    let square = |x: f64| Shape::Rect {
+        min: Point::from_mm(x - 1.0, -1.0),
+        max: Point::from_mm(x + 1.0, 1.0),
+        corner_radius: 0,
+    };
+    let graphic = |layer, shape, width, filled| Graphic {
+        layer,
+        shape,
+        stroke: Stroke {
+            width,
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net: None,
+        clear: false,
+    };
+    b.graphics = vec![
+        graphic(top_mask, line(-8.0, -6.0), mm(1.0), false),
+        graphic(Layer::SolderPaste(Side::Top), square(3.0), 0, true),
+        // No outline, no fill: nothing, not even a hairline along its edge at x = 6.
+        graphic(top_mask, square(7.0), -1, false),
+    ];
+    b.pads = vec![pad(-1.0, 0.0)];
+    let scene = build_scene(&b, &SceneOptions::default());
+    let hit = |name: &str, x| covers(&scene, name, x);
+    // The graphic's opening, like the pad's: no mask, finish on the copper under it.
+    for x in [-7.0, -1.0] {
+        assert!(!hit("mask_top", x), "mask at {x}");
+        assert!(!hit("mask_relief_top", x), "relief at {x}");
+        assert!(hit("finish_top", x), "finish at {x}");
+    }
+    // The rest of the track stays under the mask.
+    assert!(hit("mask_top", -5.0));
+    assert!(hit("mask_relief_top", -5.0));
+    assert!(!hit("finish_top", -5.0));
+    assert!(hit("paste_top", 3.0));
+    assert!(!hit("paste_top", 5.0));
+    for x in [6.0, 7.0] {
+        assert!(hit("mask_top", x), "unstroked unfilled graphic at {x}");
+    }
+    assert!(hit("mask_bottom", -7.0));
 }
 
 #[test]

@@ -165,7 +165,14 @@ impl Builder<'_> {
             };
             run.clear();
         };
-        for g in self.board.graphics.iter().filter(|g| g.layer == layer) {
+        // A graphic with no outline (negative stroke width, CONTRACT D8) and no fill draws
+        // nothing, as in the 2D drawing.
+        for g in self
+            .board
+            .graphics
+            .iter()
+            .filter(|g| g.layer == layer && (g.filled || !g.stroke.is_none()))
+        {
             if g.clear != clear {
                 flush(&mut merged, &mut run, clear);
                 clear = g.clear;

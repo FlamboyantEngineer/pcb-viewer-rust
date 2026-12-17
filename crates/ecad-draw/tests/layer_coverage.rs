@@ -342,6 +342,81 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
     );
 }
 
+/// Mask and paste openings that are not pads reach the model as graphics on the mask and
+/// paste layers (a KiCad track that also lists `F.Mask`, Altium pads and expansions on mask
+/// or paste layers). The mask layer shows openings, so they are drawn there like a pad's
+/// opening; a graphic with no outline and no fill draws nothing.
+#[test]
+fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
+    use ecad_model::board::Graphic;
+    use ecad_model::geometry::Stroke;
+    use ecad_model::layer::Side;
+    let mut board = Board {
+        copper_layer_count: 2,
+        ..Board::default()
+    };
+    let mask = Layer::SolderMask(Side::Top);
+    let graphic = |layer, shape, width, filled| Graphic {
+        layer,
+        shape,
+        stroke: Stroke {
+            width,
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net: None,
+        clear: false,
+    };
+    let square = |x: f64| Shape::Rect {
+        min: Point::from_mm(x - 1.0, -1.0),
+        max: Point::from_mm(x + 1.0, 1.0),
+        corner_radius: 0,
+    };
+    board.graphics = vec![
+        graphic(
+            mask,
+            Shape::Line {
+                start: Point::from_mm(-8.0, 0.0),
+                end: Point::from_mm(-6.0, 0.0),
+            },
+            mm(1.0),
+            false,
+        ),
+        graphic(Layer::SolderPaste(Side::Top), square(3.0), 0, true),
+        graphic(mask, square(7.0), -1, false),
+    ];
+    board.pads.push(Pad {
+        position: Point::from_mm(-1.0, 0.0),
+        shape: PadShape::Rect,
+        size: Size::new(mm(2.0), mm(2.0)),
+        copper: LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        },
+        mask: [true, false],
+        paste: [true, false],
+        ..Pad::default()
+    });
+    let d = board_drawing(&board, &BoardOptions::default());
+    let layer = d.layer(&mask.key()).unwrap();
+    let opening = Mesh2::board_layer(layer);
+    for at in [[-7.03, 0.07], [-1.03, 0.07]] {
+        assert_eq!(coats(&opening, at), [layer.color], "opening at {at:?}");
+    }
+    assert!(coats(&opening, [-5.03, 0.07]).is_empty());
+    for at in [[6.0, 0.07], [7.03, 0.07]] {
+        assert!(
+            coats(&opening, at).is_empty(),
+            "no outline, no fill at {at:?}"
+        );
+    }
+    let paste = d.layer(&Layer::SolderPaste(Side::Top).key()).unwrap();
+    let paste_mesh = Mesh2::board_layer(paste);
+    assert_eq!(coats(&paste_mesh, [3.03, 0.07]), [paste.color]);
+    assert_eq!(coats(&paste_mesh, [-1.03, 0.07]), [paste.color]);
+}
+
 /// DR18: an unfilled zone and a keep-out area are drawn as outlines and can be picked.
 #[test]
 fn unfilled_zones_and_keepouts_show_their_outline() {
