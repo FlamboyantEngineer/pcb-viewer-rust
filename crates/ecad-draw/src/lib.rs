@@ -21,7 +21,8 @@ pub mod tess;
 use std::collections::HashMap;
 
 use ecad_model::geometry::{
-    Color, Contour, HAlign, Point, Polygon, Shape, Text, TextMetrics, VAlign, flatten_arc_into,
+    Color, Contour, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
+    flatten_arc_into,
 };
 
 /// A 2D point in millimetres, Y up.
@@ -260,7 +261,9 @@ impl TextFont {
 }
 
 /// A text primitive for a model text, already turned to `rotation` and anchored at `anchor`.
+/// A non-finite rotation is drawn as 0 (CONTRACT D9: consumers never panic on one).
 pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Prim {
+    let rotation = if rotation.is_finite() { rotation } else { 0.0 };
     let s = &t.style;
     Prim::Text {
         text: t.text.clone(),
@@ -875,9 +878,29 @@ fn dist_to_segment(a: Pt, b: Pt, p: Pt) -> f32 {
 /// Chord tolerance used when flattening arcs, in nanometres.
 pub const TOLERANCE: f64 = 5_000.0;
 
-/// Flattens a contour into millimetre points.
+/// Flattens a contour into millimetre points. An arc with a non-finite sweep is drawn as its
+/// chord (CONTRACT D9: consumers never panic or loop on one).
 pub fn contour_pts(c: &Contour) -> Vec<Pt> {
-    c.flatten(TOLERANCE).into_iter().map(pt).collect()
+    let finite =
+        |s: &PathSegment| !matches!(s, PathSegment::Arc { sweep, .. } if !sweep.is_finite());
+    if c.segments.iter().all(finite) {
+        return c.flatten(TOLERANCE).into_iter().map(pt).collect();
+    }
+    let chords = Contour {
+        start: c.start,
+        segments: c
+            .segments
+            .iter()
+            .map(|s| {
+                if finite(s) {
+                    *s
+                } else {
+                    PathSegment::Line { to: s.end() }
+                }
+            })
+            .collect(),
+    };
+    chords.flatten(TOLERANCE).into_iter().map(pt).collect()
 }
 
 /// Flattens a polygon into rings (outline first).
@@ -909,6 +932,9 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             start_angle,
             sweep,
         } => {
+            // Non-finite angles draw nothing rather than loop or panic (CONTRACT D9).
+            let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+            let (start_angle, sweep) = (&finite(*start_angle), &finite(*sweep));
             let a = start_angle.to_radians();
             let from = Point::from_f64(
                 center.x as f64 + *radius as f64 * a.cos(),

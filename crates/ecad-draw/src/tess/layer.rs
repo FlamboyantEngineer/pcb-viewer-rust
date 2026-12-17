@@ -120,6 +120,13 @@ fn contours(prim: &Prim, out: &mut Vec<Ring>) {
                     .zip(r.iter().cycle().skip(1))
                     .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
                     .sum::<f64>();
+                if !signed.is_finite() {
+                    // A non-finite coordinate would abort the boolean operations.
+                    if index == 0 {
+                        return;
+                    }
+                    continue;
+                }
                 if (signed < 0.0) == (index == 0) {
                     r.reverse();
                 }
@@ -137,6 +144,9 @@ fn contours(prim: &Prim, out: &mut Vec<Ring>) {
             width,
         } => {
             let half = width.max(0.0) / 2.0;
+            if !center.iter().all(|v| v.is_finite()) || !(radius + half).is_finite() {
+                return;
+            }
             if radius + half > 0.0 {
                 out.push(disc(*center, radius + half));
             }
@@ -172,7 +182,11 @@ fn disc(center: Pt, radius: f32) -> Ring {
 /// A segment is one capsule. This avoids two intersecting full circles and
 /// a rectangle at every joint while keeping the same round-ended trace.
 fn stroke(points: &[Pt], width: f32, closed: bool, out: &mut Vec<Ring>) {
-    if width <= 0.0 || points.is_empty() {
+    if !(width > 0.0 && width.is_finite()) || points.is_empty() {
+        return;
+    }
+    if !points.iter().flatten().all(|v| v.is_finite()) {
+        // A non-finite coordinate would abort the boolean operations.
         return;
     }
     let half = width * 0.5;

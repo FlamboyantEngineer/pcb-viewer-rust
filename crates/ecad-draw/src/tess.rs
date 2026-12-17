@@ -34,6 +34,9 @@ impl Mesh2 {
 
     /// Adds a filled disc.
     pub fn disc(&mut self, center: Pt, radius: f32, color: Rgba) {
+        if !(radius.is_finite() && center.iter().all(|v| v.is_finite())) {
+            return;
+        }
         let n = segments(radius);
         let c = self.vertex(center, color);
         let first = self.positions.len() as u32;
@@ -51,6 +54,9 @@ impl Mesh2 {
 
     /// Adds a ring between `r0` and `r1`.
     pub fn ring(&mut self, center: Pt, r0: f32, r1: f32, color: Rgba) {
+        if !(r0.is_finite() && r1.is_finite() && center.iter().all(|v| v.is_finite())) {
+            return;
+        }
         let n = segments(r1);
         let first = self.positions.len() as u32;
         for i in 0..n {
@@ -69,7 +75,10 @@ impl Mesh2 {
     /// Adds a polyline of `width` with round joins and caps.
     pub fn polyline(&mut self, points: &[Pt], width: f32, closed: bool, color: Rgba) {
         let hw = width / 2.0;
-        if hw <= 0.0 || points.is_empty() {
+        if !(hw > 0.0 && hw.is_finite())
+            || points.is_empty()
+            || !points.iter().flatten().all(|v| v.is_finite())
+        {
             return;
         }
         let n = points.len();
@@ -98,7 +107,14 @@ impl Mesh2 {
     /// Adds an even-odd filled polygon: the first ring is the outline, the rest holes.
     pub fn fill(&mut self, rings: &[Vec<Pt>], color: Rgba) {
         let rings: Vec<&Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).collect();
-        if rings.is_empty() {
+        if rings.is_empty()
+            || !rings
+                .iter()
+                .copied()
+                .flatten()
+                .flatten()
+                .all(|v| v.is_finite())
+        {
             return;
         }
         // Earcut wants coordinates near the origin for precision; offset by the first point.

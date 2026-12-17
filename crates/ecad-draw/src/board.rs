@@ -349,16 +349,25 @@ fn negative_plane(dl: &mut DrawLayer, board: &Board, layer: Layer) {
         .enumerate()
         .filter(|(_, z)| z.layer == layer && !z.keepout)
         .collect();
+    let zone_rings: Vec<Vec<ecad_model::geometry::Point>> = zones
+        .iter()
+        .map(|(_, z)| {
+            contour_pts(&z.outline)
+                .into_iter()
+                .map(|q| ecad_model::geometry::Point::from_mm(f64::from(q[0]), f64::from(q[1])))
+                .collect()
+        })
+        .collect();
+    // The net of the plane copper at `p`: `None` outside every zone.
     let plane_net = |p: ecad_model::geometry::Point| -> Option<Option<usize>> {
         if zones.is_empty() {
             return Some(None);
         }
         zones
             .iter()
-            .find(|(_, z)| {
-                ecad_model::outline::point_in_polygon(p, &z.outline.flatten(crate::TOLERANCE))
-            })
-            .map(|(_, z)| z.net)
+            .zip(&zone_rings)
+            .find(|(_, ring)| ecad_model::outline::point_in_polygon(p, ring))
+            .map(|((_, z), _)| z.net)
     };
     if zones.is_empty() {
         let mut area = board_area(board);
