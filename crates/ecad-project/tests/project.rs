@@ -238,3 +238,404 @@ fn net_rows_list_pins_and_wires() {
     let with_wires = project.nets.iter().filter(|n| !n.wires.is_empty()).count();
     assert!(with_wires > 0, "some net carries a wire");
 }
+
+fn sheet(name: &str) -> Sheet {
+    Sheet {
+        name: name.into(),
+        file_name: format!("{name}.sch"),
+        ..Sheet::default()
+    }
+}
+
+fn flat(sheets: Vec<Sheet>, board: Option<Board>) -> Design {
+    let mut schematic = Schematic {
+        sheets,
+        instances: Vec::new(),
+    };
+    schematic.build_instances();
+    let mut d = Design::new(SourceFormat::KiCad, "test");
+    d.schematic = Some(schematic);
+    d.board = board;
+    d
+}
+
+/// A board with the given parts, each pad `(designator, number, net)`.
+fn board_of(pads: &[(&str, &str, &str)]) -> Board {
+    let mut b = Board::default();
+    for &(des, number, net) in pads {
+        let ci = match b.components.iter().position(|c| c.designator == des) {
+            Some(i) => i,
+            None => {
+                b.components.push(Component {
+                    designator: des.into(),
+                    ..Component::default()
+                });
+                b.components.len() - 1
+            }
+        };
+        let net = b.intern_net(net);
+        b.pads.push(Pad {
+            component: Some(ci),
+            number: number.into(),
+            net: Some(net),
+            ..Pad::default()
+        });
+    }
+    b
+}
+
+fn net_of(project: &Project, des: &str, number: &str) -> Option<String> {
+    project
+        .pins
+        .iter()
+        .find(|r| r.designator == des && r.number == number)
+        .and_then(|r| r.schematic_net.clone())
+}
+
+fn codes(project: &Project, code: &str) -> Vec<String> {
+    project
+        .checks
+        .iter()
+        .filter(|c| c.code == code)
+        .map(|c| c.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_board_net_fed_by_two_schematic_nets_is_reported() {
+    // CX7 (a): R1.2 and R2.1 are apart in the schematic but share a board net.
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R2", "1k", p(30.0, 0.0), p(40.0, 0.0)));
+    s.labels.push(label(LabelKind::Local, "A", p(10.0, 0.0)));
+    s.labels.push(label(LabelKind::Local, "B", p(30.0, 0.0)));
+    let board = board_of(&[
+        ("R1", "1", "X"),
+        ("R1", "2", "AB"),
+        ("R2", "1", "AB"),
+        ("R2", "2", "Y"),
+    ]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let found = codes(&project, "NET_MISMATCH");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("Board net AB"), "{found:?}");
+}
+
+#[test]
+fn stacked_pins_under_a_no_connect_stay_apart() {
+    // CX7 (b): two stacked pins of U8 under one no-connect marker; KiCad gives each its own
+    // `unconnected-(…)` net on the board, so nothing is reported.
+    let mut s = sheet("root");
+    s.symbols.push(SchSymbol {
+        designator: "U8".into(),
+        value: "X".into(),
+        pins: vec![pin("10", p(0.0, 0.0)), pin("11", p(0.0, 0.0))],
+        ..SchSymbol::default()
+    });
+    s.no_connects.push(p(0.0, 0.0));
+    let board = board_of(&[
+        ("U8", "10", "unconnected-(U8-GL-Pad10)"),
+        ("U8", "11", "unconnected-(U8-GL-Pad11)"),
+    ]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    assert!(codes(&project, "NET_MISMATCH").is_empty());
+    assert!(project.nets.is_empty(), "{:?}", project.nets);
+}
+
+/// Root sheet with a bus sheet pin `bus_pin` into `child`, where R2.1 sits on a local label
+/// `member`. In the root, R1.1 is on a local label `member` too.
+fn bus_design(bus_pin: &str, member: &str, aliases: &[(&str, &[&str])]) -> Design {
+    let mut root = sheet("root");
+    root.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    root.labels
+        .push(label(LabelKind::Local, member, p(0.0, 0.0)));
+    root.sheet_symbols.push(SheetSymbol {
+        name: "sub".into(),
+        file_name: "child.sch".into(),
+        uid: Some("s".into()),
+        pins: vec![label(LabelKind::SheetPin, bus_pin, p(50.0, 50.0))],
+        ..SheetSymbol::default()
+    });
+    for (name, members) in aliases {
+        root.bus_aliases.insert(
+            (*name).into(),
+            members.iter().map(|m| (*m).to_owned()).collect(),
+        );
+    }
+    let mut child = sheet("child");
+    child
+        .symbols
+        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    child
+        .labels
+        .push(label(LabelKind::Local, member, p(0.0, 0.0)));
+    child
+        .labels
+        .push(label(LabelKind::Hierarchical, bus_pin, p(50.0, 50.0)));
+    flat(vec![root, child], None)
+}
+
+#[test]
+fn group_buses_and_aliases_cross_sheet_pins() {
+    // CX9: a group bus, a named group with an alias inside, and a bare alias.
+    for (pin_name, member, aliases) in [
+        ("{D_P D_N}", "D_N", &[][..]),
+        (
+            "HDMI{CLK USB}",
+            "HDMI.D_N",
+            &[("USB", &["D_P", "D_N"][..])][..],
+        ),
+        ("USB", "D_N", &[("USB", &["D_P", "D_N"][..])][..]),
+        ("D[0..3]", "D2", &[][..]),
+    ] {
+        let project = Project::analyze(&bus_design(pin_name, member, aliases), None);
+        let a = net_of(&project, "R1", "1");
+        assert!(a.is_some(), "{pin_name}");
+        assert_eq!(a, net_of(&project, "R2", "1"), "{pin_name}");
+        // CX10: a bus member that reaches the parent through a sheet pin is named there.
+        assert_eq!(
+            a.as_deref(),
+            Some(format!("/{member}").as_str()),
+            "{pin_name}"
+        );
+    }
+}
+
+#[test]
+fn net_names_prefer_the_shallower_sheet_before_the_alphabet() {
+    // CX10: the child's `/sub/A` sorts before the root's `/zz`, but the root is shallower,
+    // so the net is `/zz` as KiCad names it.
+    let mut root = sheet("root");
+    root.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    root.labels.push(label(LabelKind::Local, "zz", p(0.0, 0.0)));
+    root.sheet_symbols.push(SheetSymbol {
+        name: "sub".into(),
+        file_name: "child.sch".into(),
+        uid: Some("s".into()),
+        pins: vec![label(LabelKind::SheetPin, "P", p(0.0, 0.0))],
+        ..SheetSymbol::default()
+    });
+    let mut child = sheet("child");
+    child
+        .symbols
+        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    child
+        .labels
+        .push(label(LabelKind::Hierarchical, "P", p(0.0, 0.0)));
+    child.labels.push(label(LabelKind::Local, "A", p(0.0, 0.0)));
+    let project = Project::analyze(&flat(vec![root, child], None), None);
+    assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("/zz"));
+    assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("/zz"));
+}
+
+#[test]
+fn board_only_and_unannotated_parts_raise_no_reconciliation_noise() {
+    // CX13: a board-only logo, two unannotated `REF**` footprints, an unannotated symbol.
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R?", "1k", p(0.0, 20.0), p(10.0, 20.0)));
+    s.symbols
+        .push(resistor("R?", "2k", p(0.0, 40.0), p(10.0, 40.0)));
+    let mut board = Board::default();
+    for (des, value, board_only) in [
+        ("R1", "1k", false),
+        ("LOGO1", "", true),
+        ("REF**", "a", false),
+        ("REF**", "b", false),
+    ] {
+        board.components.push(Component {
+            designator: des.into(),
+            value: value.into(),
+            board_only,
+            ..Component::default()
+        });
+    }
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    assert!(project.component("LOGO1").is_none());
+    let ambiguous = codes(&project, "AMBIGUOUS_REFERENCE");
+    assert!(ambiguous.is_empty(), "{ambiguous:?}");
+    assert!(codes(&project, "VALUE_MISMATCH").is_empty());
+    let unmatched = codes(&project, "UNMATCHED_REFERENCE");
+    assert!(
+        unmatched.iter().all(|m| !m.contains("LOGO1")),
+        "{unmatched:?}"
+    );
+}
+
+#[test]
+fn generated_net_names_show_the_board_name_when_one_to_one() {
+    // CX14: R1.2–R2.1 are joined by a bare wire; the board calls that net `Net-(U1-CAP+)`.
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
+    s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    let board = board_of(&[("R1", "2", "Net-(U1-CAP+)"), ("R2", "1", "Net-(U1-CAP+)")]);
+    let project = Project::analyze(&flat(vec![s.clone()], Some(board)), None);
+    let rows = project.net_rows();
+    let row = rows
+        .iter()
+        .find(|r| r.pins.contains(&("R1".into(), "2".into())))
+        .unwrap();
+    assert_eq!(row.name, "Net-(U1-CAP+)");
+    assert_eq!(row.schematic_name.as_deref(), Some("Net-(R1-Pad2)"));
+    // Without a board the generated name stays.
+    let alone = Project::analyze(&flat(vec![s], None), None);
+    assert!(alone.net_rows().iter().any(|r| r.name == "Net-(R1-Pad2)"));
+}
+
+#[test]
+fn generated_names_are_unique_across_sheet_instances() {
+    // CX3: one sheet placed twice without per-instance designators.
+    let mut root = sheet("root");
+    for (i, uid) in ["a", "b"].iter().enumerate() {
+        root.sheet_symbols.push(SheetSymbol {
+            name: format!("CH{i}"),
+            file_name: "child.sch".into(),
+            uid: Some((*uid).into()),
+            ..SheetSymbol::default()
+        });
+    }
+    let mut child = sheet("child");
+    child
+        .symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    child
+        .symbols
+        .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
+    child.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    let project = Project::analyze(&flat(vec![root, child], None), None);
+    let mut names: Vec<&str> = project.nets.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    names.dedup();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+#[test]
+fn label_kinds_keep_their_scope() {
+    // A `Local` label on a (local) power symbol stays on its sheet; `Global` and `Power`
+    // join across sheets; an Altium-style port emitted as `Hierarchical` meets its sheet
+    // entry (CX2, CX8, KS8).
+    let mut root = sheet("root");
+    root.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    root.labels
+        .push(label(LabelKind::Local, "VCC", p(0.0, 0.0)));
+    root.labels
+        .push(label(LabelKind::Power, "GND", p(10.0, 0.0)));
+    root.symbols
+        .push(resistor("R3", "1k", p(0.0, 20.0), p(10.0, 20.0)));
+    root.labels
+        .push(label(LabelKind::Global, "SIG", p(0.0, 20.0)));
+    root.sheet_symbols.push(SheetSymbol {
+        name: "sub".into(),
+        file_name: "child.sch".into(),
+        uid: Some("s".into()),
+        pins: vec![label(LabelKind::SheetPin, "PORT", p(10.0, 20.0))],
+        ..SheetSymbol::default()
+    });
+    let mut child = sheet("child");
+    child.symbols.push(SchSymbol {
+        designator: "#PWR1".into(),
+        power: true,
+        pins: vec![pin("1", p(0.0, 0.0))],
+        ..SchSymbol::default()
+    });
+    child
+        .labels
+        .push(label(LabelKind::Local, "VCC", p(0.0, 0.0)));
+    child
+        .symbols
+        .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    child
+        .labels
+        .push(label(LabelKind::Power, "GND", p(10.0, 0.0)));
+    child
+        .symbols
+        .push(resistor("R4", "1k", p(0.0, 20.0), p(10.0, 20.0)));
+    child
+        .labels
+        .push(label(LabelKind::Global, "SIG", p(0.0, 20.0)));
+    child
+        .labels
+        .push(label(LabelKind::Hierarchical, "PORT", p(10.0, 20.0)));
+    let project = Project::analyze(&flat(vec![root, child], None), None);
+    assert_ne!(net_of(&project, "R1", "1"), net_of(&project, "R2", "1"));
+    assert_eq!(net_of(&project, "R1", "2"), net_of(&project, "R2", "2"));
+    assert_eq!(net_of(&project, "R1", "2").as_deref(), Some("GND"));
+    assert_eq!(net_of(&project, "R3", "1"), net_of(&project, "R4", "1"));
+    assert_eq!(net_of(&project, "R3", "2"), net_of(&project, "R4", "2"));
+    assert!(project.component("#PWR1").is_none());
+}
+
+#[test]
+fn a_wired_hidden_power_pin_does_not_join_the_global_net() {
+    // KiCad joins a hidden power-input pin of an ordinary symbol to the net named after the
+    // pin only while nothing is wired to it.
+    use ecad_model::schematic::PinElectrical;
+    let hidden = |at: Point| Pin {
+        name: "VDD".into(),
+        hidden: true,
+        electrical: PinElectrical::PowerIn,
+        ..pin("8", at)
+    };
+    let mut s = sheet("root");
+    s.symbols.push(SchSymbol {
+        designator: "U1".into(),
+        pins: vec![hidden(p(0.0, 0.0))],
+        ..SchSymbol::default()
+    });
+    s.symbols.push(SchSymbol {
+        designator: "U2".into(),
+        pins: vec![hidden(p(50.0, 0.0))],
+        ..SchSymbol::default()
+    });
+    s.symbols.push(SchSymbol {
+        designator: "U3".into(),
+        pins: vec![hidden(p(100.0, 0.0))],
+        ..SchSymbol::default()
+    });
+    s.symbols
+        .push(resistor("R1", "1k", p(100.0, 10.0), p(100.0, 20.0)));
+    s.wires.push(wire(p(100.0, 0.0), p(100.0, 10.0)));
+    let project = Project::analyze(&flat(vec![s], None), None);
+    assert_eq!(net_of(&project, "U1", "8").as_deref(), Some("VDD"));
+    assert_eq!(net_of(&project, "U2", "8").as_deref(), Some("VDD"));
+    assert_ne!(net_of(&project, "U3", "8").as_deref(), Some("VDD"));
+    assert_eq!(net_of(&project, "U3", "8"), net_of(&project, "R1", "1"));
+}
+
+#[test]
+fn a_large_flat_sheet_is_analysed_in_near_linear_time() {
+    // CX31: 4000 parts of 8 pins on one sheet, each pin on its own wire stub. The quadratic
+    // version took 7 s in a release build for this size.
+    let mut s = sheet("root");
+    for i in 0..4000 {
+        let x = f64::from(i % 100) * 20.0;
+        let y = f64::from(i / 100) * 20.0;
+        let pins = (0..8)
+            .map(|k| pin(&(k + 1).to_string(), p(x + f64::from(k), y)))
+            .collect();
+        s.symbols.push(SchSymbol {
+            designator: format!("U{i}"),
+            pins,
+            ..SchSymbol::default()
+        });
+        for k in 0..8 {
+            s.wires
+                .push(wire(p(x + f64::from(k), y), p(x + f64::from(k), y + 5.0)));
+        }
+    }
+    let start = std::time::Instant::now();
+    let project = Project::analyze(&flat(vec![s], None), None);
+    assert_eq!(project.components.len(), 4000);
+    let _ = project.net_rows();
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

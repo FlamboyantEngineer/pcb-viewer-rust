@@ -7,8 +7,10 @@
 
 pub mod connectivity;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use ecad_model::schematic::{FieldRole, Schematic};
 use ecad_model::{Design, Severity};
 
 #[cfg(feature = "serde")]
@@ -158,22 +160,30 @@ impl Project {
         let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
         let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
 
-        if let Some(sch) = &design.schematic {
-            let mut sch = sch.clone();
-            if sch.instances.is_empty() {
-                sch.build_instances();
+        // The schematic with its instance list, borrowed when the reader built it.
+        let schematic = design.schematic.as_ref().map(|s| {
+            if s.instances.is_empty() {
+                let mut s = s.clone();
+                s.build_instances();
+                Cow::Owned(s)
+            } else {
+                Cow::Borrowed(s)
             }
+        });
+        if let Some(sch) = &schematic {
             for (ii, inst) in sch.instances.iter().enumerate() {
                 for (si, sym) in sch.sheets[inst.sheet].symbols.iter().enumerate() {
                     let des = sym.designator_in(&inst.path).to_owned();
                     // Power and other virtual symbols carry a leading '#'.
-                    if des.is_empty() || des.starts_with('#') {
+                    if des.is_empty() || des.starts_with('#') || sym.power {
                         continue;
                     }
-                    identities
-                        .entry(des.clone())
-                        .or_default()
-                        .insert((sym.lib_id.clone(), sym.value.clone()));
+                    if annotated(&des) {
+                        identities
+                            .entry(des.clone())
+                            .or_default()
+                            .insert((sym.lib_id.clone(), sym.value.clone()));
+                    }
                     let row = rows.entry(des.clone()).or_insert_with(|| ComponentRow {
                         designator: des.clone(),
                         value: sym.value.clone(),
@@ -196,7 +206,7 @@ impl Project {
                     row.exclude_from_board |= sym.exclude_from_board;
                 }
             }
-            out.nets = schematic_nets(&sch);
+            out.nets = schematic_nets(sch);
             for (des, ids) in &identities {
                 if ids.len() > 1 {
                     out.checks.push(check(
@@ -213,10 +223,13 @@ impl Project {
         let mut board_seen: BTreeMap<String, usize> = BTreeMap::new();
         if let Some(board) = &design.board {
             for (bi, c) in board.components.iter().enumerate() {
-                if c.designator.is_empty() {
+                // Board-only footprints (logos, fiducials, graphics) have no schematic side.
+                if c.designator.is_empty() || c.board_only {
                     continue;
                 }
-                *board_seen.entry(c.designator.clone()).or_default() += 1;
+                if annotated(&c.designator) {
+                    *board_seen.entry(c.designator.clone()).or_default() += 1;
+                }
                 match rows.get_mut(&c.designator) {
                     Some(row) => {
                         row.board = Some(bi);
@@ -224,7 +237,11 @@ impl Project {
                         if row.footprint.is_empty() {
                             row.footprint.clone_from(&c.footprint);
                         }
-                        if !row.value.is_empty() && !c.value.is_empty() && row.value != c.value {
+                        if annotated(&c.designator)
+                            && !row.value.is_empty()
+                            && !c.value.is_empty()
+                            && row.value != c.value
+                        {
                             out.checks.push(check(
                                 Severity::Warning,
                                 "VALUE_MISMATCH",
@@ -300,7 +317,7 @@ impl Project {
                 }
                 if let Some(over) = v.overrides.get(&row.designator) {
                     for (k, val) in over {
-                        if k.eq_ignore_ascii_case("value") || k.eq_ignore_ascii_case("comment") {
+                        if FieldRole::from_name(k) == FieldRole::Value {
                             row.value.clone_from(val);
                         }
                         row.properties.insert(k.clone(), val.clone());
@@ -312,7 +329,7 @@ impl Project {
         out.components = rows.into_values().collect();
         out.components
             .sort_by(|a, b| natural_cmp(&a.designator, &b.designator));
-        out.pins = pins(design, &out.components, &out.nets);
+        out.pins = pins(design, schematic.as_deref(), &out.components, &out.nets);
         out.bom = bom(&out.components);
         if has_schematic && design.board.is_some() {
             let mismatches = out.net_mismatches();
@@ -334,39 +351,69 @@ impl Project {
 
     /// Nets across schematic and board, grouped by schematic name (board name for pins only on
     /// the board), with board nets that no pin carries in the schematic listed by board name.
+    ///
+    /// A schematic net with a generated name (`Net-(R1-Pad2)`) that maps to exactly one board
+    /// net, which in turn carries no other schematic net, is shown under the board's name: the
+    /// tools generate those names differently and the board's is the one users search for.
     pub fn net_rows(&self) -> Vec<NetRow> {
-        let mut rows: BTreeMap<String, NetRow> = BTreeMap::new();
+        let generated: BTreeSet<&str> = self
+            .nets
+            .iter()
+            .filter(|n| !n.named)
+            .map(|n| n.name.as_str())
+            .collect();
+        let (sch_to_board, board_to_sch) = self.net_maps();
+        let shown = |sch: &str| -> String {
+            if generated.contains(sch)
+                && let Some(boards) = sch_to_board.get(sch)
+                && boards.len() == 1
+                && let Some(b) = boards.first()
+                && board_to_sch.get(b.as_str()).is_some_and(|s| s.len() == 1)
+            {
+                return b.clone();
+            }
+            sch.to_owned()
+        };
+        struct Acc {
+            row: NetRow,
+            boards: BTreeSet<String>,
+            designators: BTreeSet<String>,
+        }
+        let mut rows: BTreeMap<String, Acc> = BTreeMap::new();
+        let new_row = |name: String, schematic_name: Option<String>| Acc {
+            row: NetRow {
+                name,
+                schematic_name,
+                board_names: Vec::new(),
+                designators: Vec::new(),
+                pins: Vec::new(),
+            },
+            boards: BTreeSet::new(),
+            designators: BTreeSet::new(),
+        };
         for p in &self.pins {
-            let Some(name) = p.schematic_net.clone().or_else(|| p.board_net.clone()) else {
+            let Some(key) = p.schematic_net.clone().or_else(|| p.board_net.clone()) else {
                 continue;
             };
-            let row = rows.entry(name.clone()).or_insert_with(|| NetRow {
-                name,
-                schematic_name: p.schematic_net.clone(),
-                board_names: Vec::new(),
-                designators: Vec::new(),
-                pins: Vec::new(),
+            let acc = rows.entry(key.clone()).or_insert_with(|| {
+                let name = p.schematic_net.as_deref().map_or(key, shown);
+                new_row(name, p.schematic_net.clone())
             });
             if let Some(b) = &p.board_net
-                && !row.board_names.contains(b)
+                && acc.boards.insert(b.clone())
             {
-                row.board_names.push(b.clone());
+                acc.row.board_names.push(b.clone());
             }
-            if !row.designators.contains(&p.designator) {
-                row.designators.push(p.designator.clone());
+            if acc.designators.insert(p.designator.clone()) {
+                acc.row.designators.push(p.designator.clone());
             }
-            row.pins.push((p.designator.clone(), p.number.clone()));
+            acc.row.pins.push((p.designator.clone(), p.number.clone()));
         }
         for n in &self.nets {
-            rows.entry(n.name.clone()).or_insert_with(|| NetRow {
-                name: n.name.clone(),
-                schematic_name: Some(n.name.clone()),
-                board_names: Vec::new(),
-                designators: Vec::new(),
-                pins: Vec::new(),
-            });
+            rows.entry(n.name.clone())
+                .or_insert_with(|| new_row(shown(&n.name), Some(n.name.clone())));
         }
-        let mut out: Vec<NetRow> = rows.into_values().collect();
+        let mut out: Vec<NetRow> = rows.into_values().map(|a| a.row).collect();
         for r in &mut out {
             r.designators.sort_by(|a, b| natural_cmp(a, b));
             r.pins
@@ -376,21 +423,59 @@ impl Project {
         out
     }
 
-    /// Checks that schematic and board agree on connectivity: a pin whose board net differs
-    /// from the net its schematic neighbours share on the board.
+    /// Schematic net name to the board nets its pins carry, and board net name to the
+    /// schematic nets of its pins, both in first-seen order.
+    fn net_maps(&self) -> (BTreeMap<&str, Vec<String>>, BTreeMap<&str, Vec<String>>) {
+        let mut sch_to_board: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut board_to_sch: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut pairs: BTreeSet<(&str, &str)> = BTreeSet::new();
+        for p in &self.pins {
+            if let (Some(s), Some(b)) = (&p.schematic_net, &p.board_net)
+                && pairs.insert((s, b))
+            {
+                sch_to_board.entry(s).or_default().push(b.clone());
+                board_to_sch.entry(b).or_default().push(s.clone());
+            }
+        }
+        (sch_to_board, board_to_sch)
+    }
+
+    /// Checks that schematic and board agree on connectivity, in both directions: a
+    /// schematic net whose pins sit on several board nets, and a board net whose pins belong
+    /// to several schematic nets.
     pub fn net_mismatches(&self) -> Vec<Check> {
         let mut out = Vec::new();
-        for r in self.net_rows() {
-            if r.schematic_name.is_some() && r.board_names.len() > 1 {
+        let first_designator = |pred: &dyn Fn(&PinRow) -> bool| {
+            self.pins
+                .iter()
+                .filter(|p| pred(p))
+                .map(|p| p.designator.clone())
+                .min_by(|a, b| natural_cmp(a, b))
+        };
+        let (sch_to_board, board_to_sch) = self.net_maps();
+        for (sch, boards) in &sch_to_board {
+            if boards.len() > 1 {
                 out.push(Check {
                     severity: Severity::Warning,
                     code: "NET_MISMATCH".into(),
                     message: format!(
-                        "Schematic net {} is split on the board between {}.",
-                        r.name,
-                        r.board_names.join(", ")
+                        "Schematic net {sch} is split on the board between {}.",
+                        boards.join(", ")
                     ),
-                    designator: r.designators.first().cloned(),
+                    designator: first_designator(&|p| p.schematic_net.as_deref() == Some(sch)),
+                });
+            }
+        }
+        for (board, schs) in &board_to_sch {
+            if schs.len() > 1 {
+                out.push(Check {
+                    severity: Severity::Warning,
+                    code: "NET_MISMATCH".into(),
+                    message: format!(
+                        "Board net {board} joins schematic nets {}.",
+                        schs.join(", ")
+                    ),
+                    designator: first_designator(&|p| p.board_net.as_deref() == Some(board)),
                 });
             }
         }
@@ -416,24 +501,39 @@ fn check(severity: Severity, code: &str, message: String, designator: Option<&St
     }
 }
 
-fn pins(design: &Design, components: &[ComponentRow], nets: &[SchNet]) -> Vec<PinRow> {
+/// Whether a designator has been annotated: unannotated ones (`R?`, `REF**`, `G***`, empty)
+/// carry no number and do not name one part.
+fn annotated(designator: &str) -> bool {
+    designator.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn pins(
+    design: &Design,
+    sch: Option<&Schematic>,
+    components: &[ComponentRow],
+    nets: &[SchNet],
+) -> Vec<PinRow> {
     let mut net_of: BTreeMap<PinRef, &str> = BTreeMap::new();
     for n in nets {
         for p in &n.pins {
             net_of.insert(*p, &n.name);
         }
     }
-    let sch = design.schematic.as_ref().map(|s| {
-        let mut s = s.clone();
-        if s.instances.is_empty() {
-            s.build_instances();
+    // Pads by component, once.
+    let mut pads_of: HashMap<usize, Vec<&ecad_model::board::Pad>> = HashMap::new();
+    if let Some(board) = &design.board {
+        for pad in &board.pads {
+            if let Some(c) = pad.component
+                && !pad.number.is_empty()
+            {
+                pads_of.entry(c).or_default().push(pad);
+            }
         }
-        s
-    });
+    }
     let mut out = Vec::new();
     for c in components {
         let mut rows: BTreeMap<String, PinRow> = BTreeMap::new();
-        if let Some(sch) = &sch {
+        if let Some(sch) = sch {
             for r in &c.symbols {
                 let inst = &sch.instances[r.instance];
                 let sym = &sch.sheets[inst.sheet].symbols[r.symbol];
@@ -457,11 +557,7 @@ fn pins(design: &Design, components: &[ComponentRow], nets: &[SchNet]) -> Vec<Pi
             }
         }
         if let (Some(board), Some(bi)) = (&design.board, c.board) {
-            for pad in board
-                .pads
-                .iter()
-                .filter(|p| p.component == Some(bi) && !p.number.is_empty())
-            {
+            for pad in pads_of.get(&bi).into_iter().flatten() {
                 let net = pad
                     .net
                     .and_then(|n| board.nets.get(n))
