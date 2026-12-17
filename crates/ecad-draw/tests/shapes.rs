@@ -170,8 +170,10 @@ fn zero_width_strokes_are_hairlines() {
         shape_prims(&circle, 0.0, false)[..],
         [Prim::Circle { width, .. }] if width == HAIRLINE
     ));
-    assert!(shape_prims(&circle, -1.0, false).is_empty());
-    assert!(shape_prims(&line, -1.0, true).is_empty());
+    let none = shape_prims(&circle, -1.0, false);
+    assert!(none.is_empty(), "{none:?}");
+    let none = shape_prims(&line, -1.0, true);
+    assert!(none.is_empty(), "{none:?}");
     // A filled closed shape keeps only its fill at width 0, as KiCad draws it.
     assert!(
         matches!(shape_prims(&circle, 0.0, true)[..], [Prim::Circle { width, .. }] if width == 0.0)

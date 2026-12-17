@@ -603,7 +603,8 @@ fn via_lands_per_layer_and_paste_per_axis() {
     };
     assert_eq!(land(Layer::TOP_COPPER), [0.3]);
     assert_eq!(land(Layer::Copper(1)), [0.45]);
-    assert!(land(Layer::Copper(2)).is_empty());
+    let none = land(Layer::Copper(2));
+    assert!(none.is_empty(), "{none:?}");
     assert_eq!(land(Layer::BOTTOM_COPPER), [0.3]);
 
     // 2 x 1 mm grows by 0.1 + 0.2 per side in x and 0.1 + 0.1 in y: 2.6 x 1.4 mm.
@@ -660,6 +661,6 @@ fn negative_plane_zones_keep_their_holes() {
     assert_eq!(plane.antipads.len(), 1);
     let d = board_drawing(&board, &BoardOptions::default());
     let mesh = Mesh2::board_layer(d.layer(&Layer::Copper(1).key()).unwrap());
-    assert!(!coats(&mesh, [1.0, 2.3]).is_empty());
-    assert!(coats(&mesh, [8.0, 9.3]).is_empty());
+    assert!(!coats(&mesh, [1.0, 2.3]).is_empty(), "plane copper");
+    assert!(coats(&mesh, [8.0, 9.3]).is_empty(), "hole");
 }

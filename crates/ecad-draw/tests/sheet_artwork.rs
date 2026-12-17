@@ -502,7 +502,7 @@ fn sheet_areas_have_their_own_styles() {
                     fill: Fill::Color(Color::rgb(200, 200, 200)),
                 },
                 region: region.clone(),
-                parameters: Default::default(),
+                parameters: std::collections::BTreeMap::new(),
                 collapsed,
             }],
             ..Sheet::default()
