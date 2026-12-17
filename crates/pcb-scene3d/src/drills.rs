@@ -25,10 +25,10 @@ pub(super) struct Bore<'a> {
 
 impl Bore<'_> {
     /// Outer edge of a via's land on `layer`, around the via's own centre: its per-layer
-    /// diameter, none where that is no larger than the drill.
+    /// diameter, none where that is no larger than the drill ([`Via::land_on`], as in 2D).
     pub(super) fn via_land(&self, layer: Layer) -> Option<Vec<Xy>> {
         let via = self.via?;
-        let diameter = via.diameter_on(layer).filter(|d| *d > via.drill)?;
+        let diameter = via.land_on(layer)?;
         Some(self.via_disc(diameter))
     }
 

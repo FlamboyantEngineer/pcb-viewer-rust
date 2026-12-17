@@ -446,16 +446,15 @@ pub enum ModelFormat {
 
 impl ModelFormat {
     /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
-    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`. Anything else is `Unknown`, including the
-    /// gzip-compressed `stpz` and `wrz` that KiCad also reads: no loader in this workspace
-    /// inflates them, so they are not named as a format they cannot be read as (a loader
-    /// treats them as a model it cannot load).
+    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the gzip-compressed `stpz` (STEP) and
+    /// `wrz` (VRML) that KiCad also reads and `pcb-scene3d` inflates (S3-15). Anything else
+    /// is `Unknown`.
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or("");
         match ext {
-            "step" | "stp" => ModelFormat::Step,
-            "wrl" | "vrml" => ModelFormat::Wrl,
+            "step" | "stp" | "stpz" => ModelFormat::Step,
+            "wrl" | "vrml" | "wrz" => ModelFormat::Wrl,
             "gltf" | "glb" => ModelFormat::Gltf,
             "stl" => ModelFormat::Stl,
             "obj" => ModelFormat::Obj,
@@ -955,6 +954,18 @@ impl Pad {
     pub fn has_paste(&self, side: Side) -> bool {
         self.paste[side as usize]
     }
+
+    /// The stencil aperture on `side` in board coordinates: empty without paste there,
+    /// otherwise [`Pad::surface_geometry`] grown per axis by [`Pad::paste_margins`]. The one
+    /// rule the 2D paste layer and the 3D paste share.
+    pub fn paste_polygons(&self, side: Side) -> Vec<Polygon> {
+        if !self.has_paste(side) {
+            return Vec::new();
+        }
+        let geometry = self.surface_geometry(side);
+        let (x, y) = self.paste_margins(&geometry);
+        self.placed_polygons_per_axis(&geometry, x, y)
+    }
 }
 
 /// Whether a land lies entirely inside its hole, so that it leaves no copper behind.
@@ -1056,6 +1067,13 @@ impl Via {
                 .find(|(l, _)| *l == layer)
                 .map_or(self.diameter, |(_, d)| *d),
         )
+    }
+
+    /// The annular land diameter on copper `layer`: [`Via::diameter_on`] when it is larger
+    /// than the drill, `None` where the via has no land (outside its span, or a removed
+    /// unused-layer land). The one rule the 2D copper layers and the 3D foils share.
+    pub fn land_on(&self, layer: Layer) -> Option<Coord> {
+        self.diameter_on(layer).filter(|&d| d > self.drill)
     }
 
     /// The diameter of the solder mask opening on `side`, or `None` when the mask covers the
@@ -1521,6 +1539,10 @@ mod model_tests {
         assert_eq!(v.diameter_on(Layer::TOP_COPPER), Some(mm(0.6)));
         assert_eq!(v.diameter_on(Layer::Copper(1)), Some(mm(0.3)));
         assert_eq!(v.diameter_on(Layer::BOTTOM_COPPER), None);
+        // A land no larger than the drill is no land (unused-layer removal).
+        assert_eq!(v.land_on(Layer::TOP_COPPER), Some(mm(0.6)));
+        assert_eq!(v.land_on(Layer::Copper(1)), None);
+        assert_eq!(v.land_on(Layer::BOTTOM_COPPER), None);
         assert_eq!(v.mask_opening(Side::Top), Some(mm(0.36)));
         assert!(!v.tented(Side::Top) && v.tented(Side::Bottom));
         assert_eq!(
@@ -1538,6 +1560,7 @@ mod model_tests {
                 from: Layer::TOP_COPPER,
                 to: Layer::TOP_COPPER,
             }),
+            paste: [true, false],
             paste_margin: Some(-mm(0.05)),
             paste_margin_ratio: Some(-0.1),
             ..Pad::default()
@@ -1549,6 +1572,14 @@ mod model_tests {
             .outline
             .bbox();
         assert_eq!((b.width(), b.height()), (mm(1.5), mm(0.7)));
+        assert_eq!(
+            pad.paste_polygons(Side::Top),
+            pad.placed_polygons_per_axis(&copper, mx, my)
+        );
+        assert!(
+            pad.paste_polygons(Side::Bottom).is_empty(),
+            "no paste below"
+        );
         // Without a ratio both margins equal the absolute one and match the isotropic path.
         let plain = Pad {
             paste_margin_ratio: None,
@@ -1567,7 +1598,7 @@ mod model_tests {
         assert!(none.copper_on(Layer::TOP_COPPER).is_none());
     }
 
-    /// S3-15: compressed model files are not classified as a format no loader can read.
+    /// S3-15: compressed model files name the format they hold.
     #[test]
     fn model_formats_name_only_what_loaders_read() {
         for (path, format) in [
@@ -1578,13 +1609,13 @@ mod model_tests {
             ("b.glb", ModelFormat::Gltf),
             ("b.stl", ModelFormat::Stl),
             ("b.obj", ModelFormat::Obj),
-            ("b.stpz", ModelFormat::Unknown),
-            ("b.wrz", ModelFormat::Unknown),
+            ("b.stpz", ModelFormat::Step),
+            ("b.WRZ", ModelFormat::Wrl),
             ("b", ModelFormat::Unknown),
         ] {
             assert_eq!(ModelFormat::from_path(path), format, "{path}");
         }
-        assert_eq!(Model3d::from_path("x.stpz").format, ModelFormat::Unknown);
+        assert_eq!(Model3d::from_path("x.stpz").format, ModelFormat::Step);
     }
 }
 

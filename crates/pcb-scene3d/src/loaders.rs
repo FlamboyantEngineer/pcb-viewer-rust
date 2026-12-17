@@ -190,17 +190,10 @@ impl ModelLoader for FileLoader {
     }
 }
 
-/// The format of a model file by its name: [`ModelFormat::from_path`], plus the compressed
-/// `.stpz` (STEP) and `.wrz` (VRML) that [`load_bytes`] inflates.
+/// The format of a model file by its name: [`ModelFormat::from_path`], which also names the
+/// compressed `.stpz` (STEP) and `.wrz` (VRML) that [`load_bytes`] inflates.
 pub fn model_format(name: &str) -> ModelFormat {
-    match name
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase())
-    {
-        Some(ext) if ext == "stpz" => ModelFormat::Step,
-        Some(ext) if ext == "wrz" => ModelFormat::Wrl,
-        _ => ModelFormat::from_path(name),
-    }
+    ModelFormat::from_path(name)
 }
 
 /// Reads model bytes of a known format. Gzip-compressed bytes (`.stpz`, `.wrz`) are inflated
@@ -397,7 +390,7 @@ mod tests {
         assert_eq!(keys.len(), 2);
     }
 
-    /// S3-15: a gzip-compressed VRML box, named `.wrz` (a format `ecad-model` leaves unknown)
+    /// S3-15: a gzip-compressed VRML box, named `.wrz`
     /// or sniffed from its contents, loads like the plain file; the same for `.stpz` names.
     #[test]
     fn compressed_models_load_like_plain_ones() {
@@ -409,7 +402,11 @@ mod tests {
         let triangles = |m: &LoadedModel| m.meshes.iter().map(Mesh::triangle_count).sum::<usize>();
         assert_eq!(triangles(&plain), 12);
         let packed: Arc<[u8]> = crate::gzip::tests::gzip(cube.as_bytes(), Some("box.wrl")).into();
-        for name in ["box.wrz", "BOX.WRZ", "box.bin"] {
+        for (name, named) in [
+            ("box.wrz", ModelFormat::Wrl),
+            ("BOX.WRZ", ModelFormat::Wrl),
+            ("box.bin", ModelFormat::Unknown),
+        ] {
             let model = Model3d {
                 source: ModelSource::Embedded {
                     name: name.into(),
@@ -417,7 +414,7 @@ mod tests {
                 },
                 ..Model3d::from_path(name)
             };
-            assert_eq!(model.format, ModelFormat::Unknown);
+            assert_eq!(model.format, named, "{name}");
             let loaded = FileLoader::default().load(&model).unwrap();
             assert_eq!(loaded, plain, "{name}");
         }

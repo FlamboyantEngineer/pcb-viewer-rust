@@ -533,9 +533,14 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         component: None,
         name: None,
     };
-    // PWR overlaps GND on 0..2 and wins there by priority.
-    b.zones
-        .extend([zone(gnd, -9.0, 2.0, 0), zone(pwr, 0.0, 9.0, 1)]);
+    // PWR overlaps GND on 0..2 and wins there by priority. The GND zone has a hole (KP18):
+    // no plane copper there in either view, through the shared `zone_area` rule.
+    let mut ground = zone(gnd, -9.0, 2.0, 0);
+    ground.holes.push(Contour::rect(
+        Point::from_mm(-8.5, -2.0),
+        Point::from_mm(-7.0, -0.5),
+    ));
+    b.zones.extend([ground, zone(pwr, 0.0, 9.0, 1)]);
     b.tracks.push(Track {
         layer: IN1,
         width: mm(0.4),
@@ -579,12 +584,14 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         },
         ..Hole::default()
     });
-    let probes: [([f32; 2], [bool; 2]); 14] = [
+    let probes: [([f32; 2], [bool; 2]); 16] = [
         // [inner plane, outer plane]
-        ([-7.5, 1.5], [true, true]),   // open plane
-        ([0.0, 5.5], [false, true]),   // outside the zones (inner); board area (outer)
-        ([-6.5, 0.0], [true, false]),  // joined GND via; outer plane has no net
-        ([-2.5, 0.0], [false, false]), // PWR via in GND
+        ([-7.5, 1.5], [true, true]),     // open plane
+        ([-7.75, -1.25], [false, true]), // in the GND zone's hole
+        ([-7.75, -0.2], [true, true]),   // just outside it
+        ([0.0, 5.5], [false, true]),     // outside the zones (inner); board area (outer)
+        ([-6.5, 0.0], [true, false]),    // joined GND via; outer plane has no net
+        ([-2.5, 0.0], [false, false]),   // PWR via in GND
         ([-3.0, 0.7], [false, false]),
         ([1.5, 0.0], [false, false]),  // GND via where PWR wins
         ([1.5, 3.0], [true, false]),   // PWR via on PWR

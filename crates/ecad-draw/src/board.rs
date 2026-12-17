@@ -427,9 +427,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     let rings: Vec<Vec<Vec<Point>>> = zones
         .iter()
         .map(|&i| {
-            let z = &board.zones[i];
-            std::iter::once(&z.outline)
-                .chain(&z.holes)
+            zone_area(&board.zones[i])
                 .map(|c| c.flatten(PLANE_TOLERANCE))
                 .collect()
         })
@@ -478,6 +476,13 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     Some(NegativePlane { zones, antipads })
 }
 
+/// The rings of a plane zone's area: its outline, then its holes (KP18), which are not
+/// part of the plane. Every view draws a [`NegativePlane`] zone from these rings (even-odd),
+/// and [`negative_plane`] finds the plane net at a point with the same rule.
+pub fn zone_area(zone: &ecad_model::board::Zone) -> impl Iterator<Item = &Contour> {
+    std::iter::once(&zone.outline).chain(&zone.holes)
+}
+
 /// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
 const PLANE_TOLERANCE: f64 = 1_000.0;
 
@@ -509,10 +514,7 @@ fn draw_negative_plane(
         let z = &board.zones[i];
         dl.items.push(
             Item::new(Prim::Fill {
-                rings: std::iter::once(&z.outline)
-                    .chain(&z.holes)
-                    .map(contour_pts)
-                    .collect(),
+                rings: zone_area(z).map(contour_pts).collect(),
             })
             .owner(Some(Owner::Zone(i)))
             .net(z.net),
@@ -604,10 +606,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         if z.keepout.is_some() || z.fill.is_empty() {
             // A keep-out or a zone saved unfilled: its outline and holes as dashed hairlines
             // (R10), so it can be seen and picked.
-            let rings = std::iter::once(&z.outline)
-                .chain(&z.holes)
-                .map(contour_pts)
-                .collect();
+            let rings = zone_area(z).map(contour_pts).collect();
             keepout_style(dl, rings, Some(Owner::Zone(i)), z.net);
             continue;
         }
@@ -653,7 +652,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         for (i, v) in board.vias.iter().enumerate() {
             // The land on this layer (KP18: per-layer diameters); none where it is no larger
             // than the drill.
-            let Some(d) = v.diameter_on(layer).filter(|&d| d > v.drill) else {
+            let Some(d) = v.land_on(layer) else {
                 continue;
             };
             dl.items.push(
@@ -699,22 +698,11 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         }
     }
     if let Layer::SolderPaste(side) = layer {
-        for (i, p) in board
-            .pads
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.has_paste(side))
-        {
-            let c = p.surface_geometry(side);
+        for (i, p) in board.pads.iter().enumerate() {
             // Each axis grows by the margin plus its own share of the ratio (KP18).
-            let (mx, my) = p.paste_margins(&c);
-            for prim in p
-                .placed_polygons_per_axis(&c, mx, my)
-                .iter()
-                .map(|poly| Prim::Fill {
-                    rings: polygon_rings(poly),
-                })
-            {
+            for prim in p.paste_polygons(side).iter().map(|poly| Prim::Fill {
+                rings: polygon_rings(poly),
+            }) {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }
         }

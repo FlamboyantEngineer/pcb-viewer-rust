@@ -266,11 +266,10 @@ impl Builder<'_> {
                 .zones
                 .iter()
                 .map(|&i| {
-                    // A zone's area is its outline minus its holes (KP18, R5).
-                    let zone = &self.board.zones[i];
-                    let mut rings = vec![self.ring(&zone.outline)];
-                    rings.extend(zone.holes.iter().map(|h| self.ring(h)));
-                    rings
+                    // A zone's area is its outline minus its holes (KP18, R5), as in 2D.
+                    ecad_draw::board::zone_area(&self.board.zones[i])
+                        .map(|c| self.ring(c))
+                        .collect()
                 })
                 .collect();
             wind(&mut outlines);
@@ -328,16 +327,8 @@ impl Builder<'_> {
                         pad.mask_margin.unwrap_or(0),
                     ));
                 }
-                if pad.has_paste(s) {
-                    // Each pad axis grows by its own paste margin (KP18, R5).
-                    let geometry = pad.surface_geometry(s);
-                    let (x, y) = pad.paste_margins(&geometry);
-                    paste.extend(
-                        pad.placed_polygons_per_axis(&geometry, x, y)
-                            .iter()
-                            .map(|p| self.polygon_rings(p)),
-                    );
-                }
+                // Each pad axis grows by its own paste margin (KP18, R5), as in 2D.
+                paste.extend(pad.paste_polygons(s).iter().map(|p| self.polygon_rings(p)));
             }
         }
         for bore in bores.iter().filter(|b| b.span.contains(layer)) {
