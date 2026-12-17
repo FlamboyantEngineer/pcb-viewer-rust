@@ -12,14 +12,6 @@ use crate::drills::Bore;
 use crate::mesh::{Mesh, Xy, ring_area};
 use crate::{Builder, Material, SceneOptions, mat};
 
-// Distance from the bare substrate face in mm. The base coat is continuous
-// wherever there is no aperture, including above a tented via drill.
-const PLATING: f64 = 0.024;
-const MASK: f64 = 0.030;
-const RELIEF: f64 = 0.012;
-const PASTE: f64 = 0.048;
-const SILK: f64 = 0.054;
-
 type Region = Vec<Vec<Vec<Xy>>>;
 
 pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> {
@@ -293,16 +285,7 @@ impl Builder<'_> {
         // A continuous internal foil can become either outer surface when the
         // enclosing layers stop. Artwork belongs to the physical face, while
         // foil, edge and plating visibility stay with the original copper ID.
-        let side = layer.side().or_else(|| {
-            let region = self.region?;
-            if foil.z > region.top as f64 / 1e6 {
-                Some(Side::Top)
-            } else if foil.z < region.bottom as f64 / 1e6 {
-                Some(Side::Bottom)
-            } else {
-                None
-            }
-        });
+        let side = foil.face;
         let mut metal = if foil.negative_plane {
             self.negative_plane(layer, area)
         } else {
@@ -373,7 +356,8 @@ impl Builder<'_> {
             self.scene.meshes.push(inner);
             return;
         };
-        let (base, sign) = self.face_z(s);
+        let levels = self.levels;
+        let base = levels.laminate(s);
         let up = s == Side::Top;
         let (tag, mask_index, relief_index, silk_index) = if up {
             ("top", mat::MASK, mat::COVERED_COPPER, mat::SILK)
@@ -385,7 +369,6 @@ impl Builder<'_> {
                 mat::BOTTOM_SILK,
             )
         };
-        let z = |height| base + sign * height;
         let foil_name = |kind| {
             if layer.side().is_some() {
                 format!("{kind}_{tag}")
@@ -419,17 +402,24 @@ impl Builder<'_> {
         );
         let covered = combine(&metal, &mask, OverlayRule::Intersect);
         let mut finish = Mesh::new(foil_name("finish"), mat::FINISH);
-        face(&mut finish, &plated, z(PLATING), up);
+        face(&mut finish, &plated, levels.finish(s), up);
+        // The base coat is continuous wherever there is no aperture, including above a
+        // tented via drill; over copper it is raised to the mask's full thickness.
         let mut film = Mesh::new(format!("mask_{tag}"), mask_index);
-        face(&mut film, &mask, z(MASK), up);
+        face(&mut film, &mask, levels.film(s), up);
         let mut relief = Mesh::new(format!("mask_relief_{tag}"), relief_index);
-        face(&mut relief, &covered, z(MASK + RELIEF), up);
-        walls(&mut relief, &covered, z(MASK), z(MASK + RELIEF));
+        face(&mut relief, &covered, levels.mask(s), up);
+        walls(&mut relief, &covered, levels.film(s), levels.mask(s));
 
         let mut stencil = Mesh::new(format!("paste_{tag}"), mat::PASTE);
         if present(Layer::SolderPaste(s)) {
             paste.extend(self.artwork(Layer::SolderPaste(s)));
-            face(&mut stencil, &clipped(paste, area, &holes), z(PASTE), up);
+            face(
+                &mut stencil,
+                &clipped(paste, area, &holes),
+                levels.paste(s),
+                up,
+            );
         }
         let mut silk = Mesh::new(format!("silkscreen_{tag}"), silk_index);
         if present(Layer::Silkscreen(s)) {
@@ -442,7 +432,7 @@ impl Builder<'_> {
             face(
                 &mut silk,
                 &clipped(ink, substrate, &Region::new()),
-                z(SILK),
+                levels.silk(s),
                 up,
             );
         }

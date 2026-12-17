@@ -239,8 +239,11 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
             [40.0, -10.0, z].map(f32::to_bits)
         );
     }
-    assert!((data.components[&1].0[2] - 1.0).abs() < 1e-6);
-    assert!((data.components[&6].0[2] + 1.0).abs() < 1e-6);
+    // Parts sit on the paste over the outer copper (S3-13): the 2 mm board's mask surfaces are
+    // at ±1 mm, its default 0.025 mm mask over the copper surface at ±0.975 mm, and the paste
+    // 0.04 mm over that.
+    assert!((data.components[&1].0[2] - 1.015).abs() < 1e-6);
+    assert!((data.components[&6].0[2] + 1.015).abs() < 1e-6);
 }
 
 #[test]
