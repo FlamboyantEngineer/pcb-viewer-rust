@@ -726,6 +726,10 @@ impl Drawing {
             }
             for (i, b) in l.items.iter().zip(lb) {
                 let Some(o) = i.owner else { continue };
+                // The cheap box test first: most items are far from the pointer.
+                if !b.expand(tolerance).contains(p) {
+                    continue;
+                }
                 if self.targets.opposite.contains(&o) || matches!(o, Owner::SheetSymbol(_)) {
                     continue;
                 }
