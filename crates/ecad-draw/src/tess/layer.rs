@@ -36,26 +36,34 @@ impl Mesh2 {
     pub fn board_layer(layer: &DrawLayer) -> Self {
         let mut paints: Vec<(Rgba, Vec<Ring>)> = Vec::new();
         let mut slots = HashMap::new();
-        let mut covered = Vec::new();
+        // Clear items erase only what the layer drew before them: a run of clear items is
+        // subtracted from everything accumulated so far, and later dark items draw again.
+        let mut clearing: Vec<Ring> = Vec::new();
         for item in &layer.items {
-            let rings = if item.clear {
-                &mut covered
-            } else {
-                // Authored ink has the same group opacity as its layer.
-                let color = item.color.map_or(layer.color, |ink| {
-                    let alpha = u16::from(ink.0[3]) * u16::from(layer.color.0[3]);
-                    ink.with_alpha(((alpha + 127) / 255) as u8)
-                });
-                let slot = *slots.entry(color.0).or_insert_with(|| {
-                    paints.push((color, Vec::new()));
-                    paints.len() - 1
-                });
-                &mut paints[slot].1
-            };
-            contours(&item.prim, rings);
+            if item.clear {
+                contours(&item.prim, &mut clearing);
+                continue;
+            }
+            if !clearing.is_empty() {
+                erase(&mut paints, &std::mem::take(&mut clearing));
+            }
+            // Authored ink has the same group opacity as its layer.
+            let color = item.color.map_or(layer.color, |ink| {
+                let alpha = u16::from(ink.0[3]) * u16::from(layer.color.0[3]);
+                ink.with_alpha(((alpha + 127) / 255) as u8)
+            });
+            let slot = *slots.entry(color.0).or_insert_with(|| {
+                paints.push((color, Vec::new()));
+                paints.len() - 1
+            });
+            contours(&item.prim, &mut paints[slot].1);
+        }
+        if !clearing.is_empty() {
+            erase(&mut paints, &clearing);
         }
 
         let mut mesh = Self::default();
+        let mut covered: Vec<Ring> = Vec::new();
         // A later, differently coloured paint (for instance, explicit lettering)
         // covers the earlier paint. Most board layers have just one colour.
         while let Some((paint, rings)) = paints.pop() {
@@ -82,6 +90,18 @@ impl Mesh2 {
     }
 }
 
+/// Subtracts `clear` from every paint accumulated so far. The result keeps positive
+/// winding for solid areas (holes wind the other way), so later items can be added to it.
+fn erase(paints: &mut [(Rgba, Vec<Ring>)], clear: &[Ring]) {
+    for (_, rings) in paints.iter_mut().filter(|(_, r)| !r.is_empty()) {
+        *rings = rings
+            .overlay(&clear, OverlayRule::Difference, FillRule::Positive)
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+}
+
 fn contours(prim: &Prim, out: &mut Vec<Ring>) {
     match prim {
         Prim::Fill { rings } => {
@@ -100,6 +120,13 @@ fn contours(prim: &Prim, out: &mut Vec<Ring>) {
                     .zip(r.iter().cycle().skip(1))
                     .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
                     .sum::<f64>();
+                if !signed.is_finite() {
+                    // A non-finite coordinate would abort the boolean operations.
+                    if index == 0 {
+                        return;
+                    }
+                    continue;
+                }
                 if (signed < 0.0) == (index == 0) {
                     r.reverse();
                 }
@@ -117,6 +144,9 @@ fn contours(prim: &Prim, out: &mut Vec<Ring>) {
             width,
         } => {
             let half = width.max(0.0) / 2.0;
+            if !center.iter().all(|v| v.is_finite()) || !(radius + half).is_finite() {
+                return;
+            }
             if radius + half > 0.0 {
                 out.push(disc(*center, radius + half));
             }
@@ -152,7 +182,11 @@ fn disc(center: Pt, radius: f32) -> Ring {
 /// A segment is one capsule. This avoids two intersecting full circles and
 /// a rectangle at every joint while keeping the same round-ended trace.
 fn stroke(points: &[Pt], width: f32, closed: bool, out: &mut Vec<Ring>) {
-    if width <= 0.0 || points.is_empty() {
+    if width.is_nan() || width <= 0.0 || width.is_infinite() || points.is_empty() {
+        return;
+    }
+    if !points.iter().flatten().all(|v| v.is_finite()) {
+        // A non-finite coordinate would abort the boolean operations.
         return;
     }
     let half = width * 0.5;

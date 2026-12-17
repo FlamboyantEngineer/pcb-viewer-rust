@@ -207,7 +207,11 @@ fn altium_sheet_uses_its_paper_zones_and_serif_text() {
         text: "=Title".into(),
         position: p(20.0, 20.0),
         rotation: 0.0,
-        style: ecad_model::geometry::TextStyle::default(),
+        // As the Altium reader stores sheet text.
+        style: ecad_model::geometry::TextStyle {
+            metrics: ecad_model::geometry::TextMetrics::Altium,
+            ..ecad_model::geometry::TextStyle::default()
+        },
         visible: true,
     });
     let d = sheet_drawing(&s, &SheetTheme::altium());
@@ -281,4 +285,145 @@ fn kicad_sheet_pins_and_hierarchical_labels_are_a_small_flag_and_plain_text() {
     assert_eq!(none, Vec::new());
     assert_eq!((text.rotation, text.style.v_align), (90.0, VAlign::Bottom));
     assert!(text.position.x < mm(10.0) - mm(0.2));
+}
+
+/// CX18, CONTRACT D9: title blocks read the canonical keys.
+#[test]
+fn title_blocks_read_the_canonical_keys() {
+    use ecad_model::schematic::PageFrame;
+    let mut s = Sheet {
+        paper: Some(Size::new(mm(297.0), mm(210.0))),
+        ..Sheet::default()
+    };
+    for (k, v) in [
+        ("title", "T"),
+        ("revision", "B"),
+        ("date", "2026-01-02"),
+        ("company", "Co"),
+        ("comment1", "c1"),
+        ("sheet_number", "2"),
+        ("sheet_count", "5"),
+    ] {
+        s.title_block.insert(k.into(), v.into());
+    }
+    let t = texts(&sheet_drawing(&s, &SheetTheme::kicad()));
+    for want in [
+        "Title: T",
+        "Rev: B",
+        "Date: 2026-01-02",
+        "Co",
+        "c1",
+        "Id: 2/5",
+    ] {
+        assert!(
+            t.iter().any(|(s, _)| s == want),
+            "kicad missing {want}: {t:?}"
+        );
+    }
+    s.frame = Some(PageFrame {
+        border: true,
+        title_block: true,
+        zones_x: 4,
+        zones_y: 4,
+        margin: mm(5.08),
+        color: None,
+    });
+    let t = texts(&sheet_drawing(&s, &SheetTheme::altium()));
+    for want in ["T", "B", "2026-01-02", "2", "5"] {
+        assert!(
+            t.iter().any(|(s, _)| s == want),
+            "altium missing {want}: {t:?}"
+        );
+    }
+}
+
+/// CX17: reference and value fields are recognised by role, not by name, and hidden fields
+/// are not drawn.
+#[test]
+fn symbol_fields_are_picked_by_role_and_hidden_ones_are_skipped() {
+    use ecad_model::geometry::Text;
+    use ecad_model::schematic::{Field, FieldRole};
+    let field = |name: &str, value: &str, role, visible| Field {
+        name: name.into(),
+        text: Text {
+            text: value.into(),
+            position: p(10.0, 10.0),
+            rotation: 0.0,
+            style: ecad_model::geometry::TextStyle::default(),
+            visible,
+        },
+        role,
+    };
+    let theme = SheetTheme::kicad();
+    let mut s = Sheet::default();
+    s.symbols.push(SchSymbol {
+        designator: "U1".into(),
+        unit: 2,
+        unit_count: 2,
+        fields: vec![
+            field("Ref", "U1", FieldRole::Reference, true),
+            field("Val", "LM358", FieldRole::Value, true),
+            field("Footprint", "SOIC-8", FieldRole::Footprint, false),
+        ],
+        ..SchSymbol::default()
+    });
+    let d = sheet_drawing(&s, &theme);
+    let drawn: Vec<(String, Option<ecad_draw::Rgba>)> = d.layers[0]
+        .items
+        .iter()
+        .filter_map(|i| match &i.prim {
+            Prim::Text { text, .. } => Some((text.clone(), i.color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [
+            ("U1B".to_owned(), Some(theme.reference)),
+            ("LM358".to_owned(), Some(theme.value)),
+        ]
+    );
+}
+
+/// DR21: how a label and a text are laid out follows their own metrics, not the theme.
+#[test]
+fn label_layout_follows_the_data_not_the_theme() {
+    use ecad_model::geometry::{Text, TextStyle};
+    use ecad_model::schematic::{LabelKind, LabelShape, NetLabel};
+    let mut s = Sheet::default();
+    s.labels.push(NetLabel {
+        kind: LabelKind::Hierarchical,
+        shape: LabelShape::Input,
+        text: Text {
+            text: "CLK".into(),
+            position: p(10.0, 10.0),
+            rotation: 180.0,
+            style: TextStyle {
+                height: mm(1.27),
+                ..TextStyle::default()
+            },
+            visible: true,
+        },
+        graphics: Vec::new(),
+        length: None,
+    });
+    let placed = |theme: &SheetTheme| -> Vec<Prim> {
+        sheet_drawing(&s, theme).layers[0]
+            .items
+            .iter()
+            .map(|i| {
+                let mut p = i.prim.clone();
+                // The pen follows the theme's line width; geometry, anchor and font
+                // follow the data.
+                if let Prim::Text { thickness, .. } = &mut p {
+                    *thickness = 0.0;
+                }
+                p
+            })
+            .collect()
+    };
+    let kicad = placed(&SheetTheme::kicad());
+    let mut altium_colours = SheetTheme::altium();
+    altium_colours.line = SheetTheme::kicad().line;
+    assert_eq!(kicad, placed(&altium_colours));
 }

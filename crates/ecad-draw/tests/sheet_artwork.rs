@@ -157,3 +157,196 @@ fn only_device_sheet_symbols_get_a_scaled_reuse_mark() {
     assert!((bounds.center()[1] - 20.0).abs() < 0.6);
     assert!((bounds.size()[1] - 12.0).abs() < 0.5);
 }
+
+fn graphic(shape: Shape, width: i64, fill: Fill) -> SchGraphic {
+    SchGraphic {
+        shape,
+        stroke: Stroke {
+            width,
+            ..Default::default()
+        },
+        fill,
+    }
+}
+
+fn kinds(sheet: &Sheet) -> Vec<&'static str> {
+    sheet_drawing(sheet, &SheetTheme::kicad()).layers[0]
+        .items
+        .iter()
+        .map(|i| match &i.prim {
+            Prim::Fill { .. } => "fill",
+            Prim::Stroke { .. } => "stroke",
+            Prim::Circle { .. } => "circle",
+            Prim::Text { .. } => "text",
+            Prim::Image { .. } => "image",
+        })
+        .collect()
+}
+
+/// DR6, KS12: open polylines, Béziers and arcs with a fill are filled (chord or pie).
+#[test]
+fn fills_on_open_shapes_are_drawn() {
+    let p = |x: f64, y: f64| Point::new(mm(x), mm(y));
+    let polyline = graphic(
+        Shape::Polyline {
+            points: vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0)],
+        },
+        0,
+        Fill::Outline,
+    );
+    let sheet = Sheet {
+        graphics: vec![polyline],
+        ..Sheet::default()
+    };
+    let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+    let items = &d.layers[0].items;
+    assert_eq!(kinds(&sheet), ["fill", "stroke"]);
+    let Prim::Fill { rings } = &items[0].prim else {
+        unreachable!()
+    };
+    assert_eq!(rings[0], vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]);
+
+    let arc = |fill| {
+        graphic(
+            Shape::Arc {
+                center: p(0.0, 0.0),
+                radius: mm(1.0),
+                start_angle: 0.0,
+                sweep: 180.0,
+            },
+            0,
+            fill,
+        )
+    };
+    let bezier = graphic(
+        Shape::Bezier {
+            points: [p(0.0, 0.0), p(0.0, 1.0), p(1.0, 1.0), p(1.0, 0.0)],
+        },
+        0,
+        Fill::Background,
+    );
+    for (g, want) in [
+        (arc(Fill::Outline), &["fill", "stroke"][..]),
+        (arc(Fill::Color(Color::rgb(1, 2, 3))), &["fill", "stroke"]),
+        (arc(Fill::Background), &["stroke"]),
+        (bezier, &["fill", "stroke"]),
+    ] {
+        let sheet = Sheet {
+            graphics: vec![g.clone()],
+            ..Sheet::default()
+        };
+        assert_eq!(kinds(&sheet), want, "{g:?}");
+    }
+}
+
+/// KS11, CONTRACT D8: a negative stroke width is not stroked.
+#[test]
+fn a_negative_stroke_width_draws_no_outline() {
+    let p = |x: f64, y: f64| Point::new(mm(x), mm(y));
+    let square = graphic(
+        Shape::Rect {
+            min: p(0.0, 0.0),
+            max: p(1.0, 1.0),
+            corner_radius: 0,
+        },
+        -100,
+        Fill::Outline,
+    );
+    let mut sheet = Sheet {
+        graphics: vec![square],
+        ..Sheet::default()
+    };
+    assert_eq!(kinds(&sheet), ["fill"]);
+    sheet.wires.push(Wire {
+        points: vec![p(0.0, 0.0), p(5.0, 0.0)],
+        stroke: Stroke {
+            width: -1,
+            ..Default::default()
+        },
+    });
+    assert_eq!(kinds(&sheet), ["fill"]);
+}
+
+/// DR14: an explicit bus width is drawn as stored; KiCad's default bus is 12 mil.
+#[test]
+fn buses_use_their_own_width_or_twice_the_default_line() {
+    let p = |x: f64, y: f64| Point::new(mm(x), mm(y));
+    let bus = |width| Wire {
+        points: vec![p(0.0, 0.0), p(10.0, 0.0)],
+        stroke: Stroke {
+            width,
+            ..Default::default()
+        },
+    };
+    let sheet = Sheet {
+        buses: vec![bus(0), bus(mm(0.5))],
+        ..Sheet::default()
+    };
+    let widths: Vec<f32> = sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+        .items
+        .iter()
+        .filter_map(|i| match i.prim {
+            Prim::Stroke { width, .. } => Some(width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths.len(), 2);
+    assert!(
+        (widths[0] - 0.3048).abs() < 1e-6 && (widths[1] - 0.5).abs() < 1e-6,
+        "{widths:?}"
+    );
+}
+
+/// DR15: KiCad sheet text without a thickness uses the default pen, clamped to size / 4.
+#[test]
+fn kicad_sheet_text_without_thickness_uses_the_default_pen() {
+    let pen = |height: f64| {
+        let mut t = text("A", 0.0, 0.0);
+        t.style.metrics = TextMetrics::KiCad;
+        t.style.font = None;
+        t.style.height = mm(height);
+        let sheet = Sheet {
+            texts: vec![t],
+            ..Sheet::default()
+        };
+        let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+        d.layers[0].items[0].prim.stroke_text().unwrap().pen
+    };
+    assert!((pen(2.54) - 0.1524).abs() < 1e-6, "{}", pen(2.54));
+    assert!((pen(0.4) - 0.1).abs() < 1e-6, "{}", pen(0.4));
+}
+
+/// DR16: every pin decoration adds its own mark to the plain pin.
+#[test]
+fn pin_decorations_add_their_marks() {
+    use ecad_model::schematic::{Pin, PinDecoration, SchSymbol};
+    let strokes = |decoration| {
+        let sheet = Sheet {
+            symbols: vec![SchSymbol {
+                pins: vec![Pin {
+                    position: Point::new(0, 0),
+                    length: mm(2.54),
+                    decoration,
+                    ..Pin::default()
+                }],
+                ..SchSymbol::default()
+            }],
+            ..Sheet::default()
+        };
+        sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i.prim, Prim::Stroke { .. } | Prim::Circle { .. }))
+            .count()
+    };
+    let plain = strokes(PinDecoration::Line);
+    for d in [
+        PinDecoration::InputLow,
+        PinDecoration::OutputLow,
+        PinDecoration::NonLogic,
+        PinDecoration::FallingEdgeClock,
+    ] {
+        assert!(strokes(d) > plain, "{d:?}");
+    }
+    assert!(strokes(PinDecoration::FallingEdgeClock) > strokes(PinDecoration::Clock));
+}

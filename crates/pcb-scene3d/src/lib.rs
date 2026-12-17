@@ -46,20 +46,39 @@ pub struct Material {
 impl Material {
     /// A material from an sRGB colour.
     pub fn srgb(name: &str, c: Color, metallic: f32, roughness: f32) -> Self {
-        let lin = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
+        Self::from_srgb_f32(
+            name,
+            [c.r, c.g, c.b, c.a].map(|v| f32::from(v) / 255.0),
+            metallic,
+            roughness,
+        )
+    }
+
+    /// A material from sRGB components in `[0, 1]` and a linear alpha, as model files
+    /// (VRML `diffuseColor`, STEP `COLOUR_RGB`) write them: KiCad shows those numbers as
+    /// display colours, so they are linearised here.
+    pub fn from_srgb_f32(name: &str, c: [f32; 4], metallic: f32, roughness: f32) -> Self {
         Self {
             name: name.to_owned(),
-            color: [lin(c.r), lin(c.g), lin(c.b), f32::from(c.a) / 255.0],
+            color: [
+                srgb_to_linear(c[0]),
+                srgb_to_linear(c[1]),
+                srgb_to_linear(c[2]),
+                c[3].clamp(0.0, 1.0),
+            ],
             metallic,
             roughness,
         }
+    }
+}
+
+/// One sRGB component in `[0, 1]` to linear light.
+pub fn srgb_to_linear(v: f32) -> f32 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
     }
 }
 
@@ -158,6 +177,9 @@ pub struct ModelNode {
     pub transform: Mat4,
     /// Mesh for a parametric body, already in the model frame.
     pub generated: Option<Mesh>,
+    /// `Model3d::opacity` in `[0, 1]`, multiplied into the alpha of a loaded model's
+    /// materials (a generated body already carries it in its material).
+    pub opacity: f32,
 }
 
 /// A board as 3D meshes plus component placements.
@@ -328,6 +350,10 @@ impl<'a> Builder<'a> {
                 sweep,
             } => {
                 let steps = arc_steps(*radius as f64, *sweep, tol);
+                if steps == 0 || !start_angle.is_finite() {
+                    // A non-finite arc has no points.
+                    return (Vec::new(), false);
+                }
                 let r = *radius as f64 / 1e6;
                 let c = self.xy(*center);
                 let pts = (0..=steps)
@@ -398,19 +424,28 @@ impl<'a> Builder<'a> {
 
     fn components(&mut self) {
         let board = self.board;
+        // Flatten each region once, not once per component (CX32).
+        let regions: Vec<_> = board
+            .stack_regions
+            .iter()
+            .map(|r| (r, r.flattened()))
+            .collect();
+        let mut body_materials: std::collections::HashMap<Color, usize> =
+            std::collections::HashMap::new();
         for (id, comp) in board.components.iter().enumerate() {
             if comp.do_not_populate && !self.options.show_dnp {
                 continue;
             }
-            self.region = board
-                .stack_regions
+            self.region = regions
                 .iter()
-                .find(|r| r.contains_point(comp.position));
+                .find(|(_, flat)| flat.contains_point(comp.position))
+                .map(|(r, _)| *r);
             let (face, _) = self.face_z(comp.side);
             let at = self.xy(comp.position);
             let mut frame = mul(&translate(at[0], at[1], face), &rotate_z(comp.rotation));
             if comp.side == Side::Bottom {
-                frame = mul(&frame, &rotate_y(180.0));
+                // Flip about the footprint's own X axis (Y and Z change sign); see `Model3d`.
+                frame = mul(&frame, &rotate_x(180.0));
             }
             let inverse = rigid_inverse(&frame);
             let origin = self.scene.origin;
@@ -438,16 +473,20 @@ impl<'a> Builder<'a> {
                             .collect();
                         let material = match color {
                             Some(c) => {
-                                self.scene.materials.push(Material::srgb(
-                                    &format!("body_{}", comp.designator),
-                                    Color {
-                                        a: (m.opacity.clamp(0.0, 1.0) * 255.0) as u8,
-                                        ..*c
-                                    },
-                                    0.0,
-                                    0.6,
-                                ));
-                                self.scene.materials.len() - 1
+                                let rgba = Color {
+                                    a: (m.opacity.clamp(0.0, 1.0) * 255.0) as u8,
+                                    ..*c
+                                };
+                                // One material per distinct body colour.
+                                *body_materials.entry(rgba).or_insert_with(|| {
+                                    self.scene.materials.push(Material::srgb(
+                                        &format!("body_{}", comp.designator),
+                                        rgba,
+                                        0.0,
+                                        0.6,
+                                    ));
+                                    self.scene.materials.len() - 1
+                                })
                             }
                             None => mat::BODY,
                         };
@@ -472,6 +511,11 @@ impl<'a> Builder<'a> {
                     model: mi,
                     transform,
                     generated,
+                    opacity: if m.opacity.is_finite() {
+                        m.opacity.clamp(0.0, 1.0) as f32
+                    } else {
+                        1.0
+                    },
                 });
             }
             let placeholder = if self.options.placeholders {

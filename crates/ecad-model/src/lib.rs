@@ -9,7 +9,13 @@
 //! - lengths are integer nanometres ([`geometry::Coord`]);
 //! - the frame is Y-up, angles are degrees counter-clockwise;
 //! - primitives are stored flat, already transformed into board or sheet coordinates, and point
-//!   back at their owning component or symbol.
+//!   back at their owning component or symbol;
+//! - a component's frame is `T(position) · Rz(rotation)` on the top side and
+//!   `T(position) · Rz(rotation) · Rx(180°)` on the bottom side (flipped about the footprint's
+//!   own X axis), with `rotation` counter-clockwise as seen from the top
+//!   ([`board::Component::local_to_board`]);
+//! - readers reject non-finite numbers; the serde form writes a non-finite number as 0 so a
+//!   serialised model always reads back.
 
 pub mod board;
 pub mod geometry;
@@ -47,11 +53,14 @@ pub enum SourceFormat {
 pub struct SourceInfo {
     /// Source tool.
     pub format: SourceFormat,
-    /// File name as given to the reader.
+    /// File name as given to the reader (the first file of a multi-file set).
     pub file_name: String,
-    /// File format version, as the source spells it.
+    /// File-format version as the tool writes it in the file (KiCad's `version` number such as
+    /// `20240108`, Altium's `VERSION` string such as `5.00`); `None` when the file names none.
+    /// Not comparable across formats.
     pub version: Option<String>,
-    /// Program that wrote the file.
+    /// Program that wrote the file, as the file names it (KiCad `generator`, Gerber `TF` or
+    /// header comment, …), wherever the file names one; `None` otherwise.
     pub generator: Option<String>,
 }
 
@@ -88,7 +97,12 @@ pub enum Severity {
 pub struct Diagnostic {
     /// Severity.
     pub severity: Severity,
-    /// Stable machine-readable code, such as `kicad.pcb.unknown-pad-shape`.
+    /// Stable machine-readable code, `format.document.kebab-name`: the source format
+    /// (`kicad`, `altium`, `gerber`), the document kind (`pcb`, `sch`, `project`, `lib`,
+    /// `drill`, …) and a lower-case kebab-case name, separated by dots, such as
+    /// `kicad.pcb.unknown-pad-shape`, `altium.sch.image-missing` or `gerber.drill.syntax`.
+    /// Consumers can filter by prefix. (Checks of `ecad-project` use their own upper-case ids
+    /// in a separate namespace.)
     pub code: String,
     /// Human-readable message.
     pub message: String,
@@ -135,7 +149,8 @@ pub struct Design {
     pub schematic: Option<Schematic>,
     /// Footprints, when a footprint library was read. Each is a board holding one component.
     pub footprints: Vec<Board>,
-    /// Symbols, when a symbol library was read. Each sheet holds one symbol at the origin.
+    /// Symbols, when a symbol library was read: one [`schematic::SchSymbol`] per library
+    /// symbol, its first unit placed at the origin, unrotated (there is no sheet around it).
     pub symbols: Vec<schematic::SchSymbol>,
     /// Assembly variants defined by the project.
     pub variants: Vec<Variant>,
@@ -154,5 +169,39 @@ impl Design {
             },
             ..Self::default()
         }
+    }
+}
+
+/// Serde helpers that write a non-finite `f64` as 0 and read `null` back as 0, so that a
+/// serialised model always deserialises (JSON has no NaN or infinity).
+#[cfg(feature = "serde")]
+mod finite {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes fields by reference
+    pub fn serialize<S: Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f64(if value.is_finite() { *value } else { 0.0 })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        Ok(Option::<f64>::deserialize(d)?
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0))
+    }
+}
+
+/// [`finite`] for three-component values such as rotations and scales.
+#[cfg(feature = "serde")]
+mod finite3 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &[f64; 3], s: S) -> Result<S::Ok, S::Error> {
+        value
+            .map(|v| if v.is_finite() { v } else { 0.0 })
+            .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[f64; 3], D::Error> {
+        Ok(<[Option<f64>; 3]>::deserialize(d)?.map(|v| v.filter(|v| v.is_finite()).unwrap_or(0.0)))
     }
 }

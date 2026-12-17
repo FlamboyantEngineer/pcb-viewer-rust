@@ -4,7 +4,8 @@
 //! points at its [`Component`] through `component`, so renderers never need to apply footprint
 //! transforms and tools can still group by component.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -48,10 +49,40 @@ impl StackRegion {
         self.layers.iter().any(|row| row.layer == Some(layer))
     }
 
-    /// Whether a board point lies in this region, excluding holes.
+    /// Whether a board point lies in this region, excluding holes. This flattens the polygon
+    /// on every call; to test many points, flatten once with [`StackRegion::flattened`].
     pub fn contains_point(&self, point: Point) -> bool {
-        let inside = |contour: &Contour| {
-            let bounds = contour.bbox();
+        self.flattened().contains_point(point)
+    }
+
+    /// The region's polygon flattened once, for repeated point tests.
+    pub fn flattened(&self) -> FlatRegion {
+        let ring = |c: &Contour| {
+            let points = c.flatten(250.0);
+            let mut bbox = BBox::EMPTY;
+            for p in &points {
+                bbox.include(*p);
+            }
+            (points, bbox)
+        };
+        FlatRegion {
+            outline: ring(&self.polygon.outline),
+            holes: self.polygon.holes.iter().map(ring).collect(),
+        }
+    }
+}
+
+/// A [`StackRegion`] polygon flattened to vertex rings, from [`StackRegion::flattened`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FlatRegion {
+    outline: (Vec<Point>, BBox),
+    holes: Vec<(Vec<Point>, BBox)>,
+}
+
+impl FlatRegion {
+    /// Whether a board point lies inside the outline and outside every hole.
+    pub fn contains_point(&self, point: Point) -> bool {
+        let inside = |(points, bounds): &(Vec<Point>, BBox)| {
             if point.x < bounds.min.x
                 || point.x > bounds.max.x
                 || point.y < bounds.min.y
@@ -59,7 +90,6 @@ impl StackRegion {
             {
                 return false;
             }
-            let points = contour.flatten(250.0);
             points
                 .iter()
                 .zip(points.iter().cycle().skip(1))
@@ -69,7 +99,7 @@ impl StackRegion {
                             < (point.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64)
                 })
         };
-        inside(&self.polygon.outline) && !self.polygon.holes.iter().any(inside)
+        inside(&self.outline) && !self.holes.iter().any(inside)
     }
 }
 
@@ -91,16 +121,25 @@ pub struct Board {
     pub layers: Vec<LayerInfo>,
     /// Number of copper layers.
     pub copper_layer_count: u8,
-    /// Inner copper layers stored as negative planes. A through pad or via crosses
-    /// these layers without an explicit annular land. Layer names alone carry no polarity.
+    /// Copper layers stored as negative planes. Layer names alone carry no polarity.
+    ///
+    /// On a layer listed here, tracks, arcs, fills and graphics stored on that layer are
+    /// REMOVED copper. The copper of the layer is the union of the zone outlines on it (the
+    /// board area when there is none), minus those items, minus antipads around through pads
+    /// and vias that are on another net. A through pad or via crosses the layer without an
+    /// explicit annular land. Readers store the items as they read them and only list the
+    /// layer; consumers (2D drawing, 3D scene) implement the rule.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub negative_planes: Vec<Layer>,
-    /// Board outlines. Usually one; panels and multi-board files have several.
+    /// Board outlines. Usually one; panels and multi-board files have several. An outline may
+    /// lie inside a cut-out (a board island in a panel frame, nesting depth 2, 4, …): it is
+    /// solid board again. Use [`crate::outline::board_regions`] to pair every outline with the
+    /// cut-outs that lie directly inside it.
     pub outlines: Vec<Contour>,
-    /// Internal cut-outs through the board.
+    /// Internal cut-outs through the board (odd nesting depth).
     pub cutouts: Vec<Contour>,
     /// Nets; primitives refer to them by index.
     pub nets: Vec<Net>,
@@ -129,12 +168,14 @@ pub struct Board {
 }
 
 impl Board {
-    /// Finds a net by name.
+    /// Finds a net by name. This is a linear scan; readers that look up many names use a
+    /// [`NetInterner`].
     pub fn net_by_name(&self, name: &str) -> Option<NetId> {
         self.nets.iter().position(|n| n.name == name)
     }
 
-    /// Returns the id of the net called `name`, adding it when missing.
+    /// Returns the id of the net called `name`, adding it when missing. This is a linear scan
+    /// per call; readers that intern many names use a [`NetInterner`].
     pub fn intern_net(&mut self, name: &str) -> NetId {
         if let Some(id) = self.net_by_name(name) {
             return id;
@@ -146,7 +187,9 @@ impl Board {
         self.nets.len() - 1
     }
 
-    /// Bounding box of the board outlines, or of every primitive when there is no outline.
+    /// Bounding box of the board outlines, or, when there is no outline, of every primitive
+    /// (pads, tracks, vias, graphics, zones, texts, holes and cut-outs). Empty only for a board
+    /// without any geometry. Texts contribute their anchor point.
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
         for o in &self.outlines {
@@ -154,6 +197,21 @@ impl Board {
         }
         if !b.is_empty() {
             return b;
+        }
+        for c in &self.cutouts {
+            b.union(&c.bbox());
+        }
+        for t in &self.texts {
+            b.include(t.text.position);
+        }
+        for h in &self.holes {
+            let reach = h
+                .drill
+                .slot_length
+                .unwrap_or(0)
+                .max(h.drill.diameter)
+                .saturating_add(2 * h.drill.offset.x.abs().max(h.drill.offset.y.abs()));
+            b.include_circle(h.position, reach / 2);
         }
         for p in &self.pads {
             b.include_circle(p.position, p.size.width.max(p.size.height) / 2);
@@ -187,11 +245,69 @@ impl Board {
     }
 }
 
+/// Interns nets by name in constant time per lookup, for readers that resolve many names.
+///
+/// It keeps `Board::nets` as the single list (ids are indices into it) and only adds a
+/// `HashMap` beside it. Build it from a board that may already hold nets, intern names while
+/// reading, and drop it when done:
+///
+/// ```
+/// use ecad_model::board::{Board, NetInterner};
+/// let mut board = Board::default();
+/// let mut nets = NetInterner::new(&board);
+/// let gnd = nets.intern(&mut board, "GND");
+/// assert_eq!(nets.intern(&mut board, "GND"), gnd);
+/// assert_eq!(nets.intern(&mut board, ""), None);
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct NetInterner {
+    ids: HashMap<String, NetId>,
+}
+
+impl NetInterner {
+    /// An interner that knows the nets `board` already has (the first of duplicate names wins,
+    /// as with [`Board::net_by_name`]).
+    pub fn new(board: &Board) -> Self {
+        let mut ids = HashMap::with_capacity(board.nets.len());
+        for (i, n) in board.nets.iter().enumerate() {
+            ids.entry(n.name.clone()).or_insert(i);
+        }
+        Self { ids }
+    }
+
+    /// The id of the net called `name`, adding it to `board.nets` when missing. An empty name
+    /// is "no net" and gives `None` without adding anything. `board` must be the board this
+    /// interner was made for, and its nets must only grow through this interner meanwhile.
+    pub fn intern(&mut self, board: &mut Board, name: &str) -> Option<NetId> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(&id) = self.ids.get(name) {
+            return Some(id);
+        }
+        board.nets.push(Net {
+            name: name.to_owned(),
+            class: None,
+        });
+        let id = board.nets.len() - 1;
+        self.ids.insert(name.to_owned(), id);
+        Some(id)
+    }
+
+    /// The id of an already interned net.
+    pub fn get(&self, name: &str) -> Option<NetId> {
+        self.ids.get(name).copied()
+    }
+}
+
 /// An electrical net.
+///
+/// Readers never store a net with an empty name: "no net" is `None` in the primitive's `net`
+/// field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Net {
-    /// Net name.
+    /// Net name, as the source writes it; never empty.
     pub name: String,
     /// Net class, when known.
     pub class: Option<String>,
@@ -211,11 +327,15 @@ pub struct Component {
     pub library: Option<String>,
     /// Placement origin.
     pub position: Point,
-    /// Rotation, degrees counter-clockwise as seen from the top.
+    /// Rotation, degrees counter-clockwise as seen from the top, on both sides. Readers
+    /// normalise it to `[0, 360)`. See [`Component::local_to_board`] for the frame it defines.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub rotation: f64,
     /// Mounting side.
     pub side: Side,
-    /// Free-form properties (manufacturer, part number, …).
+    /// Free-form properties (manufacturer, part number, …), under the tool's own key names.
+    /// Readers also set the canonical lower-case keys `description` and `datasheet` when the
+    /// source has those facts, in addition to the tool's own keys.
     pub properties: BTreeMap<String, String>,
     /// 3D models attached to the footprint.
     pub models: Vec<Model3d>,
@@ -225,8 +345,42 @@ pub struct Component {
     pub exclude_from_bom: bool,
     /// Not populated on the board (do not place).
     pub do_not_populate: bool,
-    /// Stable identifier from the source file, if any.
+    /// The id that links this part to its schematic symbol ([`crate::schematic::SchSymbol::uid`])
+    /// when the source has one: KiCad, the last segment of the footprint's `(path …)`; Altium,
+    /// `SOURCEUNIQUEID`. Otherwise the part's own stable id from the source file, if any.
     pub uid: Option<String>,
+    /// Exists on the board only and has no schematic symbol (KiCad `board_only`), such as a
+    /// logo or a fiducial. Reconciliation with a schematic skips such parts.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub board_only: bool,
+}
+
+impl Component {
+    /// Maps a point of the footprint's own frame (as drawn in the library, Y-up) to board
+    /// coordinates.
+    ///
+    /// The component frame is `T(position) · Rz(rotation)` on the top side and
+    /// `T(position) · Rz(rotation) · Rx(180°)` on the bottom side: a bottom part is flipped about
+    /// the footprint's own X axis (its Y and Z change sign) and then turned by `rotation`,
+    /// counter-clockwise as seen from the top. In 2D that is `position + Rz(rotation)·(x, y)` on
+    /// top and `position + Rz(rotation)·(x, −y)` on the bottom. Both KiCad and Altium place
+    /// bottom footprints this way for the rotation they store.
+    pub fn local_to_board(&self, local: Point) -> Point {
+        let p = match self.side {
+            Side::Top => local,
+            Side::Bottom => Point::new(local.x, -local.y),
+        };
+        self.position + p.rotated(Point::ZERO, self.rotation)
+    }
+
+    /// The inverse of [`Component::local_to_board`]: a board point in the footprint's own frame.
+    pub fn board_to_local(&self, board: Point) -> Point {
+        let p = (board - self.position).rotated(Point::ZERO, -self.rotation);
+        match self.side {
+            Side::Top => p,
+            Side::Bottom => Point::new(p.x, -p.y),
+        }
+    }
 }
 
 /// Where 3D model data comes from.
@@ -243,9 +397,14 @@ pub enum ModelSource {
     Embedded {
         /// Name of the embedded model.
         name: String,
-        /// File bytes (STEP text, possibly compressed by the source; see `format`).
+        /// File bytes (STEP text, possibly compressed by the source; see `format`). Shared, so
+        /// every placement of one embedded file points at the same buffer: readers clone the
+        /// `Arc`, not the bytes.
+        ///
+        /// The serde form leaves the bytes out (the JSON form is lossy for payloads): a model
+        /// read back from it has the name and an empty `data`.
         #[cfg_attr(feature = "serde", serde(skip))]
-        data: Vec<u8>,
+        data: Arc<[u8]>,
     },
     /// A model generated from parameters, such as an extruded Altium body.
     Extruded {
@@ -283,12 +442,16 @@ pub enum ModelFormat {
 }
 
 impl ModelFormat {
-    /// Guesses the format from a file name.
+    /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
+    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`. Anything else is `Unknown`, including the
+    /// gzip-compressed `stpz` and `wrz` that KiCad also reads: no loader in this workspace
+    /// inflates them, so they are not named as a format they cannot be read as (a loader
+    /// treats them as a model it cannot load).
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or("");
         match ext {
-            "step" | "stp" | "stpz" => ModelFormat::Step,
+            "step" | "stp" => ModelFormat::Step,
             "wrl" | "vrml" => ModelFormat::Wrl,
             "gltf" | "glb" => ModelFormat::Gltf,
             "stl" => ModelFormat::Stl,
@@ -301,9 +464,12 @@ impl ModelFormat {
 /// A 3D model placed with a component.
 ///
 /// The model is placed in the component frame: origin at the component position on the surface
-/// of its side, X and Y turned by the component rotation, Z pointing away from the board. A
-/// bottom-side component's frame is the top-side frame turned 180 degrees about its own Y axis,
-/// so X and Z flip. Model units are millimetres before `scale`; the model's own transform is
+/// of its side, X and Y turned by the component rotation, Z pointing away from the board. In 3D
+/// the frame is `T(position, surface) · Rz(rotation)` on the top side and
+/// `T(position, surface) · Rz(rotation) · Rx(180°)` on the bottom side: a bottom-side frame is
+/// the top-side frame flipped about the footprint's own X axis, so its Y and Z change sign (a
+/// proper rotation, determinant +1). This is the frame [`Component::local_to_board`] uses in 2D.
+/// Model units are millimetres before `scale`; the model's own transform inside that frame is
 /// `translate(offset) * rotate_z * rotate_y * rotate_x * scale`, all angles counter-clockwise.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -315,10 +481,13 @@ pub struct Model3d {
     /// Offset from the component origin, in the component's frame.
     pub offset: Point3,
     /// Rotation about X, Y and Z in degrees, applied in that order, in the component's frame.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite3"))]
     pub rotation: [f64; 3],
     /// Scale along X, Y and Z.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite3"))]
     pub scale: [f64; 3],
     /// Opacity in `[0, 1]`.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub opacity: f64,
     /// Whether the model is shown.
     pub visible: bool,
@@ -346,7 +515,7 @@ impl Model3d {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
 pub enum PadShape {
-    /// Circle of diameter `size.width`.
+    /// Circle of diameter `max(size.width, size.height)`; readers store equal sizes.
     #[default]
     Circle,
     /// Rectangle.
@@ -367,9 +536,17 @@ pub enum PadShape {
     },
     /// Altium octagon with corners cut by one quarter of the shorter side.
     Octagon,
-    /// Trapezoid; `delta` is the difference between the two parallel sides.
+    /// Trapezoid, in the pad's own frame (Y-up). `size` is the bounding rectangle before the
+    /// sides slant; `delta` is the difference between the two parallel sides.
+    ///
+    /// A positive `delta.width` makes the −X side longer than the +X side (the −X side spans
+    /// `size.height + delta.width`, the +X side `size.height − delta.width`); a positive
+    /// `delta.height` makes the −Y side longer (`size.width + delta.height` against
+    /// `size.width − delta.height`). Only one of the two is normally non-zero. This is KiCad's
+    /// `rect_delta` after its Y axis is flipped into the model frame.
     Trapezoid {
-        /// Width difference along X and Y.
+        /// Side length difference: `width` between the −X and +X sides, `height` between the
+        /// −Y and +Y sides.
         delta: Size,
     },
     /// Free-form copper, in the pad's own frame (origin at the pad center, unrotated).
@@ -471,12 +648,13 @@ impl PadCopper {
                 ])
             }
             PadShape::Trapezoid { delta } => {
+                // Positive `dx` lengthens the -X side, positive `dy` the -Y side.
                 let (dx, dy) = (delta.width / 2, delta.height / 2);
                 Contour::from_points(&[
-                    Point::new(min.x - dy, min.y + dx),
-                    Point::new(max.x + dy, min.y - dx),
-                    Point::new(max.x - dy, max.y + dx),
-                    Point::new(min.x + dy, max.y - dx),
+                    Point::new(min.x - dy, min.y - dx),
+                    Point::new(max.x + dy, min.y + dx),
+                    Point::new(max.x - dy, max.y - dx),
+                    Point::new(min.x + dy, max.y + dx),
                 ])
             }
             PadShape::Custom { polygons } => {
@@ -542,7 +720,9 @@ pub enum PadKind {
     Smd,
     /// Plated through-hole.
     ThroughHole,
-    /// Non-plated hole with no copper.
+    /// The hole is not plated. The pad may still carry a copper land around it (KiCad
+    /// `np_thru_hole` with a pad larger than the drill); [`Pad::copper_on`] decides from the
+    /// geometry whether there is copper.
     NonPlated,
     /// Edge connector or other copper-only contact without paste.
     Connector,
@@ -556,9 +736,14 @@ pub struct Drill {
     pub diameter: Coord,
     /// Slot length end to end; `None` for a round hole.
     pub slot_length: Option<Coord>,
-    /// Slot direction relative to the pad, degrees.
+    /// Slot direction relative to the parent, degrees counter-clockwise: relative to the pad
+    /// for a pad's drill, relative to [`Hole::rotation`] for a free hole. The direction on the
+    /// board is the parent's rotation plus this value (see [`Drill::contour`]).
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub slot_rotation: f64,
-    /// Hole offset from the pad origin, in the pad frame.
+    /// Hole centre measured from [`Pad::position`] (the centre of the copper shape), in the
+    /// pad's own unrotated frame. Zero for a hole centred in its copper. For a [`Hole`] it is
+    /// measured from [`Hole::position`] and is normally zero.
     pub offset: Point,
     /// Whether the hole wall is plated.
     pub plated: bool,
@@ -574,9 +759,12 @@ pub struct Pad {
     pub number: String,
     /// Kind of pad.
     pub kind: PadKind,
-    /// Pad origin in board coordinates.
+    /// Centre of the copper shape in board coordinates. The hole, if any, is at
+    /// `position + rotate(drill.offset, rotation)`.
     pub position: Point,
-    /// Rotation in degrees counter-clockwise, board frame.
+    /// Rotation in degrees counter-clockwise, board frame (absolute, the component rotation
+    /// included). Readers normalise it to `[0, 360)`.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub rotation: f64,
     /// Shape on the outer layers (and inner layers unless overridden).
     pub shape: PadShape,
@@ -586,13 +774,18 @@ pub struct Pad {
     pub layer_overrides: Vec<(Layer, PadCopper)>,
     /// Copper layers the pad spans. SMD pads span one layer.
     pub copper: LayerSpan,
-    /// Solder mask openings on each side.
+    /// Solder mask openings on [top, bottom]: `true` means the mask is OPEN over the pad.
+    /// Note the opposite sense of [`Via::tented`], where `true` means covered.
     pub mask: [bool; 2],
     /// Solder paste on each side.
     pub paste: [bool; 2],
-    /// Solder mask expansion, when the pad overrides the board rule.
+    /// Effective solder mask expansion for this pad, after the tool's inheritance (pad, then
+    /// footprint, then board rule). `None` means the source has no value anywhere; treat it
+    /// as 0.
     pub mask_margin: Option<Coord>,
-    /// Paste expansion (usually negative), when the pad overrides the board rule.
+    /// Effective paste expansion (usually negative) for this pad, after the tool's inheritance
+    /// (pad, then footprint, then board rule). `None` means the source has no value anywhere;
+    /// treat it as 0.
     pub paste_margin: Option<Coord>,
     /// The hole, for through-hole pads.
     pub drill: Option<Drill>,
@@ -602,18 +795,29 @@ pub struct Pad {
 
 impl Pad {
     /// Copper geometry on `layer`, or `None` when the pad has no copper there.
+    ///
+    /// Plating is a property of the hole, not of the land: a pad with an unplated hole
+    /// ([`PadKind::NonPlated`] or `drill.plated == false`) has copper on the layers it spans
+    /// unless the land does not extend past the hole on that layer.
     pub fn copper_on(&self, layer: Layer) -> Option<PadCopper> {
-        if !self.copper.contains(layer) || self.kind == PadKind::NonPlated {
+        if !self.copper.contains(layer) {
             return None;
         }
-        if let Some((_, c)) = self.layer_overrides.iter().find(|(l, _)| *l == layer) {
-            return Some(c.clone());
+        let copper = match self.layer_overrides.iter().find(|(l, _)| *l == layer) {
+            Some((_, c)) => c.clone(),
+            None => PadCopper {
+                shape: self.shape.clone(),
+                size: self.size,
+                offset: Point::ZERO,
+            },
+        };
+        if let Some(drill) = &self.drill
+            && (self.kind == PadKind::NonPlated || !drill.plated)
+            && land_within_hole(&copper, drill)
+        {
+            return None;
         }
-        Some(PadCopper {
-            shape: self.shape.clone(),
-            size: self.size,
-            offset: Point::ZERO,
-        })
+        Some(copper)
     }
 
     /// Shape for the solder mask and stencil on this side, including layer overrides.
@@ -668,6 +872,43 @@ impl Pad {
     }
 }
 
+/// Whether a land lies entirely inside its hole, so that it leaves no copper behind.
+/// Both are measured in the pad's own frame; slots at an angle that is not a multiple of 90
+/// degrees count as round holes of their width (the land then counts as copper).
+fn land_within_hole(copper: &PadCopper, drill: &Drill) -> bool {
+    let d = drill.diameter;
+    let (mut hw, mut hh) = (d, d);
+    if let Some(len) = drill.slot_length.filter(|&len| len > d) {
+        let a = crate::geometry::normalize_degrees(drill.slot_rotation);
+        if (a % 180.0).abs() < 1e-6 || (180.0 - a % 180.0).abs() < 1e-6 {
+            hw = len;
+        } else if ((a % 180.0) - 90.0).abs() < 1e-6 {
+            hh = len;
+        }
+    }
+    let (w, h, center) = match &copper.shape {
+        PadShape::Custom { polygons } => {
+            let mut b = BBox::EMPTY;
+            for p in polygons {
+                b.union(&p.outline.bbox());
+            }
+            if b.is_empty() {
+                return true;
+            }
+            (b.width(), b.height(), b.center() + copper.offset)
+        }
+        PadShape::Circle => {
+            let r = copper.size.width.max(copper.size.height);
+            (r, r, copper.offset)
+        }
+        _ => (copper.size.width, copper.size.height, copper.offset),
+    };
+    let off = center - drill.offset;
+    // Compare doubled values to stay in integers.
+    off.x.abs().saturating_mul(2).saturating_add(w) <= hw
+        && off.y.abs().saturating_mul(2).saturating_add(h) <= hh
+}
+
 /// A copper track segment or arc.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -698,7 +939,8 @@ pub struct Via {
     pub span: LayerSpan,
     /// Net.
     pub net: Option<NetId>,
-    /// Solder mask covers the via on [top, bottom].
+    /// Solder mask COVERS the via on [top, bottom]. Note the opposite sense of [`Pad::mask`],
+    /// where `true` means an opening.
     pub tented: [bool; 2],
 }
 
@@ -714,9 +956,12 @@ pub struct Zone {
     pub outline: Contour,
     /// The computed fill, ready to draw. Empty when the source stored no fill.
     pub fill: Vec<Polygon>,
-    /// Priority, higher pours over lower.
+    /// Fill priority: a higher value fills first and wins where pours overlap (KiCad's
+    /// meaning; the Altium reader inverts its pour index to match).
     pub priority: i32,
-    /// A rule area or keep-out rather than copper.
+    /// A rule area or keep-out rather than copper. A closed keep-out area is a `Zone` with
+    /// `keepout = true` on the layer it restricts; [`Layer::KeepOut`] only holds artwork drawn
+    /// on a keep-out layer.
     pub keepout: bool,
     /// Owning component.
     pub component: Option<ComponentId>,
@@ -740,7 +985,9 @@ pub struct Graphic {
     pub component: Option<ComponentId>,
     /// Net, for copper graphics.
     pub net: Option<NetId>,
-    /// Gerber clear polarity: the shape erases what was drawn before it on the same layer.
+    /// Clear polarity: the shape erases only what was drawn BEFORE it on the same layer, in
+    /// [`Board::graphics`] order (Gerber `LPC`, Altium plane voids and cut-out regions).
+    /// Consumers must honour that order; later shapes draw over the cleared area again.
     pub clear: bool,
 }
 
@@ -795,20 +1042,314 @@ pub struct BoardText {
 }
 
 /// A hole that is not part of a pad or via, such as a mounting hole drawn as a hole.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Hole {
     /// Center.
     pub position: Point,
-    /// Hole geometry.
+    /// Hole geometry. Its `slot_rotation` is relative to [`Hole::rotation`].
     pub drill: Drill,
-    /// Rotation of a slot, degrees.
+    /// Rotation of the hole's frame, degrees counter-clockwise. The slot direction on the
+    /// board is `rotation + drill.slot_rotation`; a reader that knows only one absolute slot
+    /// angle stores it in one of the two and leaves the other 0. Consumers add both, as
+    /// [`Drill::contour`] does when given `rotation`.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub rotation: f64,
+    /// Copper layers the hole is drilled through; `None` is a through hole (all layers).
+    /// Blind and buried drill files fill it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub span: Option<LayerSpan>,
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+    use crate::geometry::{Text, mm};
+
+    fn corners(pad: &PadCopper) -> Vec<Point> {
+        pad.polygons()[0].outline.flatten(1.0)
+    }
+
+    #[test]
+    fn trapezoid_delta_width_lengthens_the_minus_x_side() {
+        // qa/data/pcbnew/padstacks.kicad_pcb pad "2": size 3 x 2 mm, rect_delta 1 0.
+        let pad = PadCopper {
+            shape: PadShape::Trapezoid {
+                delta: Size::new(mm(1.0), 0),
+            },
+            size: Size::new(mm(3.0), mm(2.0)),
+            offset: Point::ZERO,
+        };
+        assert_eq!(
+            corners(&pad),
+            [
+                Point::from_mm(-1.5, -1.5),
+                Point::from_mm(1.5, -0.5),
+                Point::from_mm(1.5, 0.5),
+                Point::from_mm(-1.5, 1.5),
+            ]
+        );
+        // A positive delta.height makes the -Y side the long one.
+        let pad = PadCopper {
+            shape: PadShape::Trapezoid {
+                delta: Size::new(0, mm(1.0)),
+            },
+            ..pad
+        };
+        assert_eq!(
+            corners(&pad),
+            [
+                Point::from_mm(-2.0, -1.0),
+                Point::from_mm(2.0, -1.0),
+                Point::from_mm(1.0, 1.0),
+                Point::from_mm(-1.0, 1.0),
+            ]
+        );
+    }
+
+    fn npth(size: f64, drill: Drill) -> Pad {
+        Pad {
+            kind: PadKind::NonPlated,
+            size: Size::new(mm(size), mm(size)),
+            copper: LayerSpan::THROUGH,
+            drill: Some(drill),
+            ..Pad::default()
+        }
+    }
+
+    #[test]
+    fn unplated_pads_keep_a_land_larger_than_the_hole() {
+        let round = |d: f64| Drill {
+            diameter: mm(d),
+            ..Drill::default()
+        };
+        // jetson / npth_mask_bridge_test: 6 mm land around a 3.2 mm hole.
+        let pad = npth(6.0, round(3.2));
+        assert!(pad.copper_on(Layer::TOP_COPPER).is_some());
+        assert!(pad.copper_on(Layer::BOTTOM_COPPER).is_some());
+        assert!(pad.copper_on(Layer::Silkscreen(Side::Top)).is_none());
+        // The land is the hole: no copper.
+        assert!(npth(3.2, round(3.2)).copper_on(Layer::TOP_COPPER).is_none());
+        assert!(npth(3.0, round(3.2)).copper_on(Layer::TOP_COPPER).is_none());
+        // A plated through pad of the hole's size keeps its copper (the barrel).
+        let mut plated = npth(1.0, round(1.0));
+        plated.kind = PadKind::ThroughHole;
+        plated.drill.as_mut().unwrap().plated = true;
+        assert!(plated.copper_on(Layer::TOP_COPPER).is_some());
+        // An oval land that equals a slot along the pad X axis leaves nothing; turned across
+        // the slot it sticks out.
+        let slot = |rot: f64| Drill {
+            diameter: mm(1.0),
+            slot_length: Some(mm(3.0)),
+            slot_rotation: rot,
+            ..Drill::default()
+        };
+        let mut oval = npth(0.0, slot(0.0));
+        oval.shape = PadShape::Oval;
+        oval.size = Size::new(mm(3.0), mm(1.0));
+        assert!(oval.copper_on(Layer::TOP_COPPER).is_none());
+        oval.drill = Some(slot(90.0));
+        assert!(oval.copper_on(Layer::TOP_COPPER).is_some());
+        // A land offset from the hole sticks out.
+        let mut shifted = npth(3.2, round(3.2));
+        shifted.drill.as_mut().unwrap().offset = Point::from_mm(0.5, 0.0);
+        assert!(shifted.copper_on(Layer::TOP_COPPER).is_some());
+    }
+
+    #[test]
+    fn component_frame_flips_bottom_parts_about_their_own_x_axis() {
+        let mut c = Component {
+            position: Point::from_mm(10.0, 0.0),
+            rotation: 90.0,
+            ..Component::default()
+        };
+        assert_eq!(
+            c.local_to_board(Point::from_mm(1.0, 0.0)),
+            Point::from_mm(10.0, 1.0)
+        );
+        assert_eq!(
+            c.local_to_board(Point::from_mm(0.0, 1.0)),
+            Point::from_mm(9.0, 0.0)
+        );
+        c.side = Side::Bottom;
+        // position + Rz(90)·(x, −y)
+        assert_eq!(
+            c.local_to_board(Point::from_mm(1.0, 0.0)),
+            Point::from_mm(10.0, 1.0)
+        );
+        assert_eq!(
+            c.local_to_board(Point::from_mm(0.0, 1.0)),
+            Point::from_mm(11.0, 0.0)
+        );
+        for side in [Side::Top, Side::Bottom] {
+            c.side = side;
+            c.rotation = 37.0;
+            let local = Point::from_mm(1.25, -0.75);
+            assert!(c.board_to_local(c.local_to_board(local)).distance(local) <= 2.0);
+        }
+    }
+
+    #[test]
+    fn bbox_covers_holes_and_texts_without_an_outline() {
+        let mut b = Board::default();
+        assert!(b.bbox().is_empty());
+        assert_eq!(b.bbox().center(), Point::ZERO);
+        b.holes.push(Hole {
+            position: Point::from_mm(5.0, 5.0),
+            drill: Drill {
+                diameter: mm(2.0),
+                ..Drill::default()
+            },
+            ..Hole::default()
+        });
+        let bb = b.bbox();
+        assert_eq!(
+            (bb.min, bb.max),
+            (Point::from_mm(4.0, 4.0), Point::from_mm(6.0, 6.0))
+        );
+        let mut t = Board::default();
+        t.texts.push(BoardText {
+            layer: Layer::Silkscreen(Side::Top),
+            text: Text {
+                text: "X".into(),
+                position: Point::from_mm(1.0, 2.0),
+                rotation: 0.0,
+                style: crate::geometry::TextStyle::default(),
+                visible: true,
+            },
+            role: TextRole::Plain,
+            component: None,
+            knockout: false,
+            frame: None,
+        });
+        assert_eq!(t.bbox().center(), Point::from_mm(1.0, 2.0));
+    }
+
+    #[test]
+    fn net_interner_agrees_with_intern_net() {
+        let mut a = Board::default();
+        a.intern_net("GND");
+        let mut b = a.clone();
+        let mut nets = NetInterner::new(&b);
+        for name in ["VCC", "GND", "VCC", "SDA"] {
+            assert_eq!(nets.intern(&mut b, name), Some(a.intern_net(name)));
+        }
+        assert_eq!(a.nets, b.nets);
+        assert_eq!(nets.intern(&mut b, ""), None);
+        assert_eq!(nets.get("SDA"), Some(2));
+        assert_eq!(b.nets.len(), 3);
+    }
+
+    #[test]
+    fn flattened_region_answers_like_the_region() {
+        let region = StackRegion {
+            name: "flex".into(),
+            stack_name: "flex".into(),
+            is_flex: true,
+            polygon: Polygon {
+                outline: Contour::circle(Point::ZERO, mm(5.0)),
+                holes: vec![Contour::rect(
+                    Point::from_mm(-1.0, -1.0),
+                    Point::from_mm(1.0, 1.0),
+                )],
+            },
+            layers: Vec::new(),
+            materials: Vec::new(),
+            top: 0,
+            bottom: 0,
+        };
+        let flat = region.flattened();
+        for (x, y, inside) in [
+            (0.0, 0.0, false),
+            (3.0, 0.0, true),
+            (6.0, 0.0, false),
+            (3.6, 3.6, false),
+        ] {
+            let p = Point::from_mm(x, y);
+            assert_eq!(flat.contains_point(p), inside, "{x} {y}");
+            assert_eq!(region.contains_point(p), inside, "{x} {y}");
+        }
+    }
+
+    /// S3-15: compressed model files are not classified as a format no loader can read.
+    #[test]
+    fn model_formats_name_only_what_loaders_read() {
+        for (path, format) in [
+            ("a/b.STEP", ModelFormat::Step),
+            ("b.stp", ModelFormat::Step),
+            ("b.wrl", ModelFormat::Wrl),
+            ("b.VRML", ModelFormat::Wrl),
+            ("b.glb", ModelFormat::Gltf),
+            ("b.stl", ModelFormat::Stl),
+            ("b.obj", ModelFormat::Obj),
+            ("b.stpz", ModelFormat::Unknown),
+            ("b.wrz", ModelFormat::Unknown),
+            ("b", ModelFormat::Unknown),
+        ] {
+            assert_eq!(ModelFormat::from_path(path), format, "{path}");
+        }
+        assert_eq!(Model3d::from_path("x.stpz").format, ModelFormat::Unknown);
+    }
 }
 
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_finite_angles_and_embedded_bytes_still_read_back() {
+        let mut board = Board::default();
+        board.pads.push(Pad {
+            rotation: f64::NAN,
+            ..Pad::default()
+        });
+        board.components.push(Component {
+            rotation: f64::INFINITY,
+            models: vec![Model3d {
+                source: ModelSource::Embedded {
+                    name: "part.step".into(),
+                    data: Arc::from(&b"ISO-10303-21;"[..]),
+                },
+                rotation: [f64::NAN, 0.0, 90.0],
+                ..Model3d::from_path("part.step")
+            }],
+            ..Component::default()
+        });
+        board.graphics.push(Graphic {
+            layer: Layer::BoardOutline,
+            shape: Shape::Arc {
+                center: Point::ZERO,
+                radius: 10,
+                start_angle: f64::NAN,
+                sweep: f64::NEG_INFINITY,
+            },
+            stroke: Stroke::default(),
+            filled: false,
+            component: None,
+            net: None,
+            clear: false,
+        });
+        let json = serde_json::to_string(&board).unwrap();
+        let back: Board = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pads[0].rotation.to_bits(), 0.0f64.to_bits());
+        assert_eq!(back.components[0].rotation.to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            back.components[0].models[0].rotation.map(f64::to_bits),
+            [0.0, 0.0, 90.0].map(f64::to_bits)
+        );
+        let ModelSource::Embedded { name, data } = &back.components[0].models[0].source else {
+            panic!("embedded model expected");
+        };
+        assert_eq!((name.as_str(), data.len()), ("part.step", 0));
+        assert!(matches!(
+            back.graphics[0].shape,
+            Shape::Arc { start_angle, sweep, .. } if start_angle == 0.0 && sweep == 0.0
+        ));
+        // `null`, as older versions wrote a NaN, reads as 0 too.
+        let old = json.replace("\"rotation\":0.0", "\"rotation\":null");
+        assert_ne!(old, json);
+        assert!(serde_json::from_str::<Board>(&old).is_ok());
+    }
 
     #[test]
     fn plane_identity_roundtrips_and_missing_planes_default_to_signal_copper() {

@@ -78,8 +78,7 @@ impl Builder<'_> {
                 stack.push(Foil {
                     layer,
                     z,
-                    negative_plane: layer.side().is_none()
-                        && self.board.negative_planes.contains(&layer),
+                    negative_plane: ecad_draw::board::is_negative_plane(self.board, layer),
                 });
             }
             height = bottom;

@@ -219,12 +219,16 @@ impl BBox {
         }
     }
 
-    /// Center of the box.
+    /// Center of the box; [`Point::ZERO`] for an empty box. Never overflows.
     pub fn center(&self) -> Point {
-        Point::new(
-            self.min.x + (self.max.x - self.min.x) / 2,
-            self.min.y + (self.max.y - self.min.y) / 2,
-        )
+        if self.is_empty() {
+            return Point::ZERO;
+        }
+        // Half the extent, rounded toward `min`, computed wide so huge boxes cannot overflow.
+        let mid = |lo: Coord, hi: Coord| {
+            (i128::from(lo) + (i128::from(hi) - i128::from(lo)) / 2) as Coord
+        };
+        Point::new(mid(self.min.x, self.max.x), mid(self.min.y, self.max.y))
     }
 }
 
@@ -281,6 +285,7 @@ pub enum PathSegment {
         /// End point.
         to: Point,
         /// Signed sweep in degrees; positive is counter-clockwise.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         sweep: f64,
     },
 }
@@ -421,9 +426,16 @@ impl Contour {
             match *seg {
                 PathSegment::Line { to } => out.push(to),
                 PathSegment::Arc { center, to, sweep } => {
+                    let before = out.len();
                     flatten_arc_into(&mut out, center, cursor, sweep, tolerance);
-                    if let Some(last) = out.last_mut() {
+                    // The last chord ends exactly at `to`; an arc with no chords (non-finite
+                    // sweep) becomes a straight edge to it.
+                    if out.len() > before
+                        && let Some(last) = out.last_mut()
+                    {
                         *last = to;
+                    } else {
+                        out.push(to);
                     }
                 }
             }
@@ -481,7 +493,7 @@ pub fn signed_area(points: &[Point]) -> f64 {
 }
 
 /// Appends the vertices of an arc that starts at `from` (already in `out`) and sweeps `sweep`
-/// degrees counter-clockwise around `center`.
+/// degrees counter-clockwise around `center`. Appends nothing for a non-finite sweep.
 pub fn flatten_arc_into(
     out: &mut Vec<Point>,
     center: Point,
@@ -502,14 +514,21 @@ pub fn flatten_arc_into(
     }
 }
 
-/// How many chords approximate an arc within `tolerance`.
+/// Upper bound of [`arc_steps`].
+const MAX_ARC_STEPS: usize = 720;
+
+/// How many chords approximate an arc within `tolerance`: at least 1 and at most 720, or 0
+/// when the radius or the sweep is not finite (such an arc has no defined points).
 pub fn arc_steps(radius: f64, sweep_degrees: f64, tolerance: f64) -> usize {
+    if !radius.is_finite() || !sweep_degrees.is_finite() {
+        return 0;
+    }
     if radius <= tolerance || radius <= 0.0 {
-        return (sweep_degrees.abs() / 90.0).ceil().max(1.0) as usize;
+        return ((sweep_degrees.abs() / 90.0).ceil().max(1.0) as usize).min(MAX_ARC_STEPS);
     }
     let max_step = 2.0 * (1.0 - tolerance / radius).clamp(-1.0, 1.0).acos();
     let max_step = if max_step <= 1e-6 { 0.1 } else { max_step };
-    ((sweep_degrees.abs().to_radians() / max_step).ceil() as usize).clamp(1, 720)
+    ((sweep_degrees.abs().to_radians() / max_step).ceil() as usize).clamp(1, MAX_ARC_STEPS)
 }
 
 /// A filled area: one outer contour minus any holes.
@@ -551,8 +570,10 @@ pub enum Shape {
         /// Radius.
         radius: Coord,
         /// Angle of the start point, degrees.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         start_angle: f64,
         /// Signed sweep in degrees; positive is counter-clockwise.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         sweep: f64,
     },
     /// A full circle.
@@ -571,6 +592,7 @@ pub enum Shape {
         /// Radius along the ellipse's own Y.
         radius_y: Coord,
         /// Rotation of the ellipse, degrees.
+        #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
         rotation: f64,
     },
     /// An axis-aligned rectangle, optionally with rounded corners.
@@ -601,7 +623,8 @@ impl Shape {
     /// `rotation` (degrees) is added to arc start and ellipse angles; `mirrored` says whether
     /// `f` flips handedness, which reverses arc sweeps. Arc start angles are measured from the
     /// mapped start point, so any mix of rotation and mirroring stays exact. A rectangle turned
-    /// off the axes becomes a polygon.
+    /// off the axes becomes a polygon; with a corner radius, that polygon keeps the four corner
+    /// arcs.
     #[must_use]
     pub fn mapped(&self, f: impl Fn(Point) -> Point, rotation: f64, mirrored: bool) -> Shape {
         // A thin generic shell: the body is compiled once, not once per caller's closure.
@@ -661,6 +684,11 @@ impl Shape {
                         max: Point::new(a.x.max(b.x), a.y.max(b.y)),
                         corner_radius: *corner_radius,
                     }
+                } else if *corner_radius > 0 {
+                    let lo = Point::new(min.x.min(max.x), min.y.min(max.y));
+                    let hi = Point::new(min.x.max(max.x), min.y.max(max.y));
+                    let contour = Contour::rounded_rect(lo, hi, *corner_radius);
+                    Shape::Polygon(Polygon::simple(contour.mapped_dyn(f, mirrored)))
                 } else {
                     let c = f(Point::new(max.x, min.y));
                     let d = f(Point::new(min.x, max.y));
@@ -754,6 +782,11 @@ impl Shape {
                 start_angle,
                 sweep,
             } => {
+                if !start_angle.is_finite() || !sweep.is_finite() {
+                    // No defined points: a degenerate box at the centre.
+                    b.include(*center);
+                    return b;
+                }
                 let from = Point::new(center.x + radius, center.y).rotated(*center, *start_angle);
                 let mut pts = vec![from];
                 flatten_arc_into(&mut pts, *center, from, *sweep, 1000.0);
@@ -825,12 +858,21 @@ pub enum Dash {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Stroke {
-    /// Line width; zero means the viewer's thinnest line.
+    /// Line width. Zero means the viewer's default or thinnest line; a negative width means
+    /// the outline is not stroked at all (KiCad writes a negative width for "no outline"),
+    /// see [`Stroke::is_none`].
     pub width: Coord,
     /// Explicit color, or `None` for the layer or theme default.
     pub color: Option<Color>,
     /// Dash style.
     pub dash: Dash,
+}
+
+impl Stroke {
+    /// Whether the outline is not stroked at all (negative width).
+    pub fn is_none(&self) -> bool {
+        self.width < 0
+    }
 }
 
 /// How a closed shape is filled.
@@ -884,7 +926,10 @@ pub enum VAlign {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct TextStyle {
-    /// Cap height of the glyphs.
+    /// Text size. Its meaning is selected by [`TextStyle::metrics`]: for
+    /// [`TextMetrics::KiCad`] it is the tool's text size (the nominal glyph height of KiCad's
+    /// stroke font, which capitals fill); for [`TextMetrics::Altium`] it is the cap height of the
+    /// glyphs, for stroke and TrueType text alike (the reader scales TrueType font heights to it).
     pub height: Coord,
     /// Glyph width for stroke fonts; zero lets the viewer choose.
     pub width: Coord,
@@ -900,11 +945,13 @@ pub struct TextStyle {
     pub h_align: HAlign,
     /// Vertical anchor.
     pub v_align: VAlign,
-    /// Mirrored, as text seen from the bottom side.
+    /// Mirrored, as text seen from the bottom side. Final: readers resolve the tool's rules and
+    /// consumers draw exactly this, whatever the layer.
     pub mirrored: bool,
     /// Explicit color.
     pub color: Option<Color>,
-    /// How stroke text sits around its anchor, which differs between tools.
+    /// How stroke text sits around its anchor, which differs between tools. It selects glyph
+    /// metrics, anchor placement and the meaning of `height`, nothing else.
     #[cfg_attr(feature = "serde", serde(default))]
     pub metrics: TextMetrics,
     /// Width the drawn glyphs span when the source fixes it (Altium stores the autosized
@@ -952,7 +999,10 @@ pub struct Text {
     pub text: String,
     /// Anchor point.
     pub position: Point,
-    /// Rotation about the anchor, degrees counter-clockwise.
+    /// Rotation about the anchor, degrees counter-clockwise: the angle the text is drawn at.
+    /// Readers resolve tool rules such as KiCad's keep-upright for footprint text; consumers
+    /// draw this angle as is.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub rotation: f64,
     /// Font and alignment.
     pub style: TextStyle,
@@ -963,6 +1013,65 @@ pub struct Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bbox_center_is_safe_on_empty_and_huge_boxes() {
+        assert_eq!(BBox::EMPTY.center(), Point::ZERO);
+        let huge = BBox {
+            min: Point::new(Coord::MIN, Coord::MIN + 1),
+            max: Point::new(Coord::MAX, Coord::MAX),
+        };
+        assert_eq!(huge.center(), Point::new(-1, 0));
+        let b = BBox {
+            min: Point::new(-3, 2),
+            max: Point::new(4, 9),
+        };
+        assert_eq!(b.center(), Point::new(0, 5));
+    }
+
+    #[test]
+    fn negative_stroke_width_means_no_stroke() {
+        assert!(
+            Stroke {
+                width: -100,
+                ..Stroke::default()
+            }
+            .is_none()
+        );
+        assert!(!Stroke::default().is_none());
+    }
+
+    #[test]
+    fn rounded_rect_keeps_its_corners_off_axis() {
+        let r = Shape::Rect {
+            min: Point::from_mm(0.0, 0.0),
+            max: Point::from_mm(4.0, 2.0),
+            corner_radius: mm(0.5),
+        };
+        let Shape::Polygon(poly) = r.mapped(|p| p.rotated(Point::ZERO, 30.0), 30.0, false) else {
+            panic!("an off-axis rectangle becomes a polygon");
+        };
+        let arcs: Vec<(Point, Point)> = poly
+            .outline
+            .segments
+            .iter()
+            .scan(poly.outline.start, |from, s| {
+                let start = *from;
+                *from = s.end();
+                Some((start, *s))
+            })
+            .filter_map(|(from, s)| match s {
+                PathSegment::Arc { center, .. } => Some((center, from)),
+                PathSegment::Line { .. } => None,
+            })
+            .collect();
+        assert_eq!(arcs.len(), 4);
+        for (center, from) in arcs {
+            assert!((center.distance(from) - mm(0.5) as f64).abs() < 2.0);
+        }
+        let unrounded = 8.0e12 - (4.0 - std::f64::consts::PI) * 0.25e12;
+        assert!((poly.outline.signed_area() - unrounded).abs() / unrounded < 1e-3);
+    }
 
     #[test]
     fn rotation_quarter_turn() {
@@ -1073,5 +1182,95 @@ mod tests {
                 end: Point::new(13, 14)
             }
         );
+    }
+
+    /// A sweep that is not finite (the radius tiny or zero) used to ask for `usize::MAX`
+    /// chords, so every bounding box over such an arc ran out of memory.
+    #[test]
+    fn non_finite_arcs_have_no_steps_and_a_degenerate_box() {
+        for radius in [0.0, 10.0, 1e6] {
+            for sweep in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+                assert_eq!(arc_steps(radius, sweep, 1000.0), 0, "{radius} {sweep}");
+            }
+        }
+        assert_eq!(arc_steps(f64::NAN, 90.0, 1000.0), 0);
+        assert_eq!(arc_steps(f64::INFINITY, 90.0, 1000.0), 0);
+        // Zero radius and finite sweeps keep at least one step, huge sweeps a bounded number.
+        assert_eq!(arc_steps(0.0, 90.0, 1000.0), 1);
+        assert_eq!(arc_steps(0.0, 0.0, 1000.0), 1);
+        assert_eq!(arc_steps(0.0, 1e300, 1000.0), 720);
+        assert_eq!(arc_steps(1e6, 1e300, 1000.0), 720);
+
+        let center = Point::new(5, 7);
+        let arc = |radius, start_angle, sweep| Shape::Arc {
+            center,
+            radius,
+            start_angle,
+            sweep,
+        };
+        for shape in [
+            arc(0, 0.0, f64::INFINITY),
+            arc(10, f64::NAN, f64::NEG_INFINITY),
+            arc(10, 0.0, f64::NAN),
+            arc(1_000_000, f64::INFINITY, 90.0),
+        ] {
+            assert_eq!(
+                shape.bbox(),
+                BBox {
+                    min: center,
+                    max: center
+                },
+                "{shape:?}"
+            );
+        }
+        // A zero-radius arc with a finite sweep sits on its centre.
+        let b = arc(0, 30.0, 90.0).bbox();
+        assert_eq!((b.min, b.max), (center, center));
+
+        let mut out = vec![Point::ZERO];
+        flatten_arc_into(&mut out, center, Point::ZERO, f64::INFINITY, 1000.0);
+        assert_eq!(out, [Point::ZERO]);
+        // In a contour the arc becomes a straight edge to its end.
+        let c = Contour {
+            start: Point::new(0, 0),
+            segments: vec![
+                PathSegment::Arc {
+                    center: Point::new(5, 0),
+                    to: Point::new(10, 0),
+                    sweep: f64::INFINITY,
+                },
+                PathSegment::Line {
+                    to: Point::new(10, 10),
+                },
+            ],
+        };
+        assert_eq!(
+            c.flatten(1.0),
+            [Point::new(0, 0), Point::new(10, 0), Point::new(10, 10)]
+        );
+        assert_eq!(
+            crate::outline::arc_points(center, 10, f64::NAN, 90.0, 1000.0),
+            [center]
+        );
+
+        // The board and sheet boxes over such arcs finish.
+        let mut board = crate::board::Board::default();
+        board.graphics.push(crate::board::Graphic {
+            layer: crate::layer::Layer::User(0),
+            shape: arc(0, 0.0, f64::INFINITY),
+            stroke: Stroke::default(),
+            filled: false,
+            component: None,
+            net: None,
+            clear: false,
+        });
+        assert_eq!(board.bbox().min, center);
+        let mut sheet = crate::schematic::Sheet::default();
+        sheet.graphics.push(crate::schematic::SchGraphic {
+            shape: arc(0, f64::NAN, f64::INFINITY),
+            stroke: Stroke::default(),
+            fill: Fill::default(),
+        });
+        assert_eq!(sheet.page_bbox().max, center);
     }
 }

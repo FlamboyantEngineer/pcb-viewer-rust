@@ -192,6 +192,7 @@ void main() {
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
     // egui's blend function expects premultiplied display colours.
-    float opacity = u_surface == FLEX_LAMINATE ? u_color.a : 1.0;
+    // Models keep their material alpha (VRML transparency, STEP transparency, model opacity).
+    float opacity = (u_surface == FLEX_LAMINATE || u_surface == MODEL) ? u_color.a : 1.0;
     out_color = vec4(color * opacity, opacity);
 }

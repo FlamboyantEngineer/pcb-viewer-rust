@@ -1,6 +1,6 @@
 //! Triangle meshes and the few solids a board needs: flat faces, walls and prisms.
 
-use crate::math::{Mat4, apply};
+use crate::math::{Mat4, apply, cross, normalize, sub};
 
 /// A 2D point in millimetres.
 pub type Xy = [f64; 2];
@@ -47,9 +47,7 @@ impl Mesh {
             "paste_bottom" => "bottom_paste",
             "silkscreen_top" => "top_silkscreen",
             "silkscreen_bottom" => "bottom_silkscreen",
-            name if name.starts_with("inner_copper_") => {
-                name.strip_suffix("_clear").unwrap_or(name)
-            }
+            name if name.starts_with("inner_copper_") => name,
             _ => "board",
         }
     }
@@ -298,32 +296,6 @@ pub fn circle(center: Xy, radius: f64, segments: usize) -> Vec<Xy> {
             [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
         })
         .collect()
-}
-
-/// Adds a cylinder wall (a hole barrel) between `z0` and `z1`, facing into the hole.
-pub fn barrel(mesh: &mut Mesh, ring: &[Xy], z0: f64, z1: f64) {
-    mesh.wall(ring, z0, z1, false);
-}
-
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn normalize(v: [f64; 3]) -> [f64; 3] {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l < 1e-12 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [v[0] / l, v[1] / l, v[2] / l]
-    }
 }
 
 #[cfg(test)]

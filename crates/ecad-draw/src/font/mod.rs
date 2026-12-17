@@ -232,7 +232,8 @@ fn runs(line: &str) -> Vec<Run> {
 }
 
 /// Text with KiCad markup removed, as it reads.
-pub fn plain(text: &str) -> String {
+#[cfg(test)]
+fn plain(text: &str) -> String {
     text.lines()
         .map(|l| runs(l).into_iter().map(|r| r.text).collect::<String>())
         .collect::<Vec<_>>()
@@ -243,14 +244,36 @@ fn script_scale(s: Script) -> f32 {
     if s == Script::Normal { 1.0 } else { 0.8 }
 }
 
+/// Where a tab moves the pen, as KiCad's stroke font does: to the next column that is a
+/// multiple of four glyph widths (counted in characters of the line, less one, plus a
+/// space), never backwards. `count` is the number of characters before the tab and becomes
+/// the column the tab ends on.
+fn tab_stop(font: &StrokeFont, x: f32, count: &mut usize, glyph_w: f32) -> f32 {
+    const TAB: usize = 4;
+    *count = (*count / TAB + 1) * TAB - 1;
+    let mut to = glyph_w * (*count as f32 + font.advance(' '));
+    while glyph_w > 0.0 && to <= x {
+        *count += TAB;
+        to += glyph_w * TAB as f32;
+    }
+    to
+}
+
 /// Width of one line's advances, in millimetres.
 fn line_advance(font: &StrokeFont, line: &str, glyph_w: f32) -> f32 {
-    runs(line)
-        .iter()
-        .map(|r| {
-            r.text.chars().map(|c| font.advance(c)).sum::<f32>() * glyph_w * script_scale(r.script)
-        })
-        .sum()
+    let (mut x, mut count) = (0.0, 0);
+    for r in runs(line) {
+        let k = glyph_w * script_scale(r.script);
+        for c in r.text.chars() {
+            if c == '\t' {
+                x = tab_stop(font, x, &mut count, glyph_w);
+            } else if !c.is_control() {
+                x += font.advance(c) * k;
+            }
+            count += 1;
+        }
+    }
+    x
 }
 
 /// Lays out `text` (lines split on `\n`) anchored at `position`.
@@ -286,6 +309,7 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
         let baseline = first_baseline - li as f32 * pitch;
         let mut local: Vec<Vec<[f32; 2]>> = Vec::new();
         let mut x = 0.0;
+        let mut count = 0;
         for r in runs(line) {
             let k = script_scale(r.script);
             let (sx, sy) = (gw * k / UNITS, h * k / UNITS);
@@ -296,6 +320,16 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             };
             let start = x;
             for c in r.text.chars() {
+                count += 1;
+                if c == '\t' {
+                    count -= 1;
+                    x = tab_stop(font, x, &mut count, gw);
+                    count += 1;
+                    continue;
+                }
+                if c.is_control() {
+                    continue;
+                }
                 let g = font.glyph(c);
                 for s in &g.strokes {
                     local.push(
@@ -427,8 +461,9 @@ fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
 }
 
 /// Splits text with overbar markup into plain text and a flag per character: KiCad's
-/// `~{…}` or Altium's backslash after each barred character.
-pub fn overbars(text: &str) -> (String, Vec<bool>) {
+/// `~{…}`, or Altium's backslash after each barred character when `backslash` is set (net
+/// identifiers only; elsewhere a backslash is a character, as in a Windows path).
+pub fn overbars(text: &str, backslash: bool) -> (String, Vec<bool>) {
     let mut out = String::new();
     let mut flags = Vec::new();
     if text.contains("~{") || text.contains("_{") || text.contains("^{") {
@@ -438,7 +473,7 @@ pub fn overbars(text: &str) -> (String, Vec<bool>) {
                 flags.push(r.overbar);
             }
         }
-    } else if text.contains('\\') {
+    } else if backslash && text.contains('\\') {
         for c in text.chars() {
             if c == '\\' {
                 if let Some(f) = flags.last_mut() {
@@ -454,19 +489,6 @@ pub fn overbars(text: &str) -> (String, Vec<bool>) {
         flags = vec![false; text.chars().count()];
     }
     (out, flags)
-}
-
-/// Size of the anchor box of `text` in its own frame (width along the text, height across).
-pub fn extent(text: &str, style: &StrokeStyle) -> [f32; 2] {
-    let font = StrokeFont::get();
-    let gw = style.glyph_width();
-    let w = text
-        .split('\n')
-        .map(|l| line_advance(font, l, gw))
-        .fold(0.0, f32::max);
-    let n = text.split('\n').count() as f32;
-    let pitch = 1.61 * style.height;
-    [w, style.height + (n - 1.0) * pitch]
 }
 
 #[cfg(test)]
@@ -494,6 +516,35 @@ mod tests {
             xs.clone().fold(f32::INFINITY, f32::min),
             xs.fold(f32::NEG_INFINITY, f32::max),
         )
+    }
+
+    /// DR17: a tab draws nothing and moves to KiCad's next tab column.
+    #[test]
+    fn tabs_advance_to_the_next_column_and_draw_nothing() {
+        let st = style(HAlign::Left, VAlign::Bottom);
+        let tab = layout("A\tB", [0.0, 0.0], &st);
+        let plain = layout("AB", [0.0, 0.0], &st);
+        assert_eq!(tab.strokes.len(), plain.strokes.len());
+        let spaced = layout("A B", [0.0, 0.0], &st);
+        assert!(
+            ink_x(&tab).1 > ink_x(&spaced).1 + 0.5,
+            "{:?} {:?}",
+            ink_x(&tab),
+            ink_x(&spaced)
+        );
+        // B starts at column 3 plus a space: 3 glyph widths plus the space advance.
+        let font = StrokeFont::get();
+        let b_left = ink_x(&tab).1 - (ink_x(&plain).1 - ink_x(&layout("A", [0.0, 0.0], &st)).1);
+        let want = 3.0 + font.advance(' ') + st.pen() / 2.0;
+        assert!(
+            b_left > want - 0.5 && b_left < want + 0.5,
+            "{b_left} {want}"
+        );
+        // Bounds and layout agree on the width.
+        let b = bounds("A\tB", [0.0, 0.0], &st);
+        assert!(b.max[0] >= ink_x(&tab).1);
+        // Other control characters are zero-width and draw nothing.
+        assert_eq!(layout("A\u{7}B", [0.0, 0.0], &st), plain);
     }
 
     fn baseline(t: &StrokeText) -> f32 {
@@ -540,11 +591,11 @@ mod tests {
     #[test]
     fn overbar_markup() {
         assert_eq!(
-            overbars("R\\S\\T"),
+            overbars("R\\S\\T", true),
             ("RST".to_owned(), vec![true, true, false])
         );
         assert_eq!(
-            overbars("~{CS}x"),
+            overbars("~{CS}x", true),
             ("CSx".to_owned(), vec![true, true, false])
         );
     }

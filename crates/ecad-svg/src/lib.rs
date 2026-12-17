@@ -16,9 +16,6 @@ use ecad_model::geometry::Coord;
 use ecad_model::layer::{Layer, Side};
 use ecad_model::schematic::Sheet;
 
-/// The colours and layout of a schematic; see [`SheetTheme`].
-pub type SchTheme = SheetTheme;
-
 /// Which way the board is viewed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {

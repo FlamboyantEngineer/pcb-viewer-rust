@@ -3,7 +3,7 @@
 
 use ecad_model::board::Board;
 use ecad_model::geometry::{Color, Point, Shape};
-use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::layer::{Layer, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
@@ -142,6 +142,12 @@ impl Builder<'_> {
     /// Compose runs of positive and negative artwork before combining them
     /// with pads. Clear areas are empty even when the substrate is hidden.
     fn artwork(&self, layer: Layer) -> Region {
+        self.drawn(layer, true)
+    }
+
+    /// The layer's drawn items: graphics in order (clear ones erase what came before),
+    /// tracks, texts and, with `zones`, the stored zone fills.
+    fn drawn(&self, layer: Layer, zones: bool) -> Region {
         let mut merged = Region::new();
         let mut run = Region::new();
         let mut clear = false;
@@ -159,7 +165,14 @@ impl Builder<'_> {
             };
             run.clear();
         };
-        for g in self.board.graphics.iter().filter(|g| g.layer == layer) {
+        // A graphic with no outline (negative stroke width, CONTRACT D8) and no fill draws
+        // nothing, as in the 2D drawing.
+        for g in self
+            .board
+            .graphics
+            .iter()
+            .filter(|g| g.layer == layer && (g.filled || !g.stroke.is_none()))
+        {
             if g.clear != clear {
                 flush(&mut merged, &mut run, clear);
                 clear = g.clear;
@@ -171,7 +184,7 @@ impl Builder<'_> {
             .board
             .zones
             .iter()
-            .filter(|z| z.layer == layer && !z.keepout)
+            .filter(|z| zones && z.layer == layer && !z.keepout)
         {
             merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
         }
@@ -211,14 +224,67 @@ impl Builder<'_> {
             };
             let to_nm = |p: [f32; 2]| Point::from_mm(f64::from(p[0]), f64::from(p[1]));
             let pen = Point::from_mm(f64::from(stroked.pen), 0.0).x;
+            let mut glyphs = Region::new();
             for stroke in stroked.strokes {
                 let shape = Shape::Polyline {
                     points: stroke.into_iter().map(to_nm).collect(),
                 };
-                merged.extend(self.shape_polygons(&shape, false, pen));
+                glyphs.extend(self.shape_polygons(&shape, false, pen));
+            }
+            // Knockout text (DR3), as the 2D drawing builds it: the plate, with the glyphs
+            // removed from it and from everything drawn on the layer before it.
+            let plate = t
+                .knockout
+                .then(|| ecad_draw::board::knockout_plate(&prim))
+                .flatten();
+            if let Some(ecad_draw::Prim::Fill { rings }) = plate {
+                let mut plate: Region = vec![
+                    rings
+                        .into_iter()
+                        .map(|ring| ring.into_iter().map(|p| self.xy(to_nm(p))).collect())
+                        .collect(),
+                ];
+                wind(&mut plate);
+                wind(&mut merged);
+                wind(&mut glyphs);
+                merged = combine(
+                    &combine(&merged, &plate, OverlayRule::Union),
+                    &glyphs,
+                    OverlayRule::Difference,
+                );
+            } else {
+                merged.extend(glyphs);
             }
         }
         merged
+    }
+
+    /// The copper of a negative plane layer (CONTRACT D6): the zone outlines of
+    /// [`ecad_draw::board::negative_plane`] within the section, or the section's board area
+    /// when there are none, minus everything drawn on the layer and minus the antipads that
+    /// function returns, the same ones the 2D drawing clears.
+    fn negative_plane(&self, layer: Layer, area: &Region) -> Region {
+        let Some(shared) = ecad_draw::board::negative_plane(self.board, layer) else {
+            return self.artwork(layer);
+        };
+        let mut plane = if shared.zones.is_empty() {
+            area.clone()
+        } else {
+            let mut outlines: Region = shared
+                .zones
+                .iter()
+                .map(|&i| vec![self.ring(&self.board.zones[i].outline)])
+                .collect();
+            wind(&mut outlines);
+            combine(&outlines, area, OverlayRule::Intersect)
+        };
+        let mut removed = self.drawn(layer, false);
+        removed.extend(shared.antipads.iter().map(|c| vec![self.ring(c)]));
+        if !removed.is_empty() {
+            wind(&mut removed);
+            plane = combine(&plane, &removed, OverlayRule::Difference);
+        }
+        plane
     }
 
     pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore<'_>], area: &Region) {
@@ -237,15 +303,16 @@ impl Builder<'_> {
                 None
             }
         });
-        let mut metal = self.artwork(layer);
+        let mut metal = if foil.negative_plane {
+            self.negative_plane(layer, area)
+        } else {
+            self.artwork(layer)
+        };
         let mut holes = Region::new();
         let mut windows = Region::new();
         let mut lands = Region::new();
         let mut paste = Region::new();
         for pad in &self.board.pads {
-            if foil.negative_plane && pad.copper == LayerSpan::THROUGH {
-                continue;
-            }
             let placed = |geometry: &ecad_model::board::PadCopper, margin| {
                 pad.placed_polygons(geometry, margin)
                     .iter()
@@ -259,7 +326,11 @@ impl Builder<'_> {
                 if side.is_some() {
                     lands.extend(copper.iter().cloned());
                 }
-                metal.extend(copper);
+                // A negative plane has no lands (D6): its copper is the plane alone, as in
+                // the 2D drawing; the land still marks where an outer face gets its finish.
+                if !foil.negative_plane {
+                    metal.extend(copper);
+                }
             }
             if let Some(s) = side {
                 if pad.mask_open(s) {

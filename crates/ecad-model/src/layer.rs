@@ -34,6 +34,18 @@ impl Side {
 /// [`Layer::BOTTOM_COPPER`] is always the bottom layer, whatever the layer count, so that a
 /// two-layer board needs no renumbering. Inner layers are `Copper(1)`, `Copper(2)`, … in stack
 /// order.
+///
+/// Identity of the other layers across readers: the well-known technical layers
+/// (`Silkscreen`, `SolderMask`, `SolderPaste`, `Adhesive`, `Courtyard`, `Fabrication`,
+/// `BoardOutline`) mean the same thing for every reader, whether the tool has a fixed layer for
+/// them (KiCad `F.SilkS`, `F.CrtYd`, …) or a mechanical layer whose kind says so (Altium).
+/// `Mechanical(n)` is the tool's numbered user or mechanical layer `n`, 1-based (KiCad
+/// `User.n`, Altium `Mechanical n`); `Mechanical(0)` is KiCad's `Margin` layer. `User(n)` are
+/// the remaining drawing layers that have no counterpart elsewhere (KiCad `Dwgs.User`,
+/// `Cmts.User`, `Eco1.User`, `Eco2.User` as `User(0)` … `User(3)`).
+///
+/// In the serde form a side-carrying layer is `{"kind": "silkscreen", "index": "top"}`: the
+/// `index` key holds the side for those layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(
@@ -61,7 +73,8 @@ pub enum Layer {
     Mechanical(u8),
     /// A numbered user drawing or comment layer.
     User(u8),
-    /// Keep-out definitions.
+    /// Artwork drawn on a keep-out layer. A closed keep-out AREA is a
+    /// [`crate::board::Zone`] with `keepout = true` on the layer it restricts, not this layer.
     KeepOut,
     /// Drill drawing and drill guide.
     Drill,
@@ -155,7 +168,9 @@ impl Default for LayerSpan {
 
 impl LayerSpan {
     /// No copper, for example a stencil aperture defined as a surface mount pad.
-    /// Non-copper endpoints never participate in an inclusive copper range.
+    /// Non-copper endpoints never participate in an inclusive copper range, so this span
+    /// contains no layer at all (not even [`Layer::Drill`]); any span with a non-copper end
+    /// behaves the same.
     pub const NONE: LayerSpan = LayerSpan {
         from: Layer::Drill,
         to: Layer::Drill,

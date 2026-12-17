@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
-use crate::math::{IDENTITY, Mat4, apply, mul, scale, translate};
+use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, scale, sub, translate};
 use crate::mesh::Mesh;
 
 /// Millimetres per VRML unit in KiCad models.
@@ -88,6 +88,8 @@ struct Node {
 enum Value {
     Nums(Vec<f64>),
     Nodes(Vec<Node>),
+    /// A single word, such as `TRUE` or `FALSE`.
+    Word(String),
     Other,
 }
 
@@ -206,7 +208,7 @@ impl Parser {
                     }
                 } else {
                     self.pos += 1;
-                    Value::Other
+                    Value::Word(w)
                 }
             }
             Some(Tok::Str) => {
@@ -231,6 +233,15 @@ impl Node {
         }
     }
 
+    /// A boolean field (`TRUE` / `FALSE`), when present.
+    fn flag(&self, name: &str) -> Option<bool> {
+        match self.fields.get(name) {
+            Some(Value::Word(w)) if w == "TRUE" => Some(true),
+            Some(Value::Word(w)) if w == "FALSE" => Some(false),
+            _ => None,
+        }
+    }
+
     fn nodes(&self, name: &str) -> &[Node] {
         match self.fields.get(name) {
             Some(Value::Nodes(v)) => v,
@@ -243,8 +254,12 @@ impl Node {
     }
 }
 
-/// Parses a VRML 2 file into meshes in millimetres (scaled by [`UNIT_MM`]).
+/// Parses a VRML 2 file into meshes in millimetres (scaled by [`UNIT_MM`]). VRML 1 files
+/// (`#VRML V1.0`) are not read: `None`, so the caller reports the model as missing.
 pub fn parse(text: &str) -> Option<LoadedModel> {
+    if text.trim_start().starts_with("#VRML V1.") {
+        return None;
+    }
     let mut p = Parser {
         toks: tokenize(text),
         pos: 0,
@@ -283,12 +298,18 @@ fn walk(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32; 
                 .nums("rotation")
                 .filter(|v| v.len() >= 4)
                 .map_or(IDENTITY, |v| axis_angle([v[0], v[1], v[2]], v[3]));
+            // The scale acts along axes turned by `scaleOrientation`: SR·S·SR⁻¹.
+            let (sr, sr_inv) = n.nums("scaleOrientation").filter(|v| v.len() >= 4).map_or(
+                (IDENTITY, IDENTITY),
+                |v| {
+                    let axis = [v[0], v[1], v[2]];
+                    (axis_angle(axis, v[3]), axis_angle(axis, -v[3]))
+                },
+            );
+            let scaled = mul(&sr, &mul(&scale(s[0], s[1], s[2]), &sr_inv));
             let local = mul(
                 &translate(t[0] + c[0], t[1] + c[1], t[2] + c[2]),
-                &mul(
-                    &r,
-                    &mul(&scale(s[0], s[1], s[2]), &translate(-c[0], -c[1], -c[2])),
-                ),
+                &mul(&r, &mul(&scaled, &translate(-c[0], -c[1], -c[2]))),
             );
             let m = mul(m, &local);
             for child in n.nodes("children") {
@@ -331,12 +352,12 @@ fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32;
     let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
     let key = rgba.map(|v| (v * 1000.0) as u32);
     let mi = *by_color.entry(key).or_insert_with(|| {
-        out.materials.push(Material {
-            name: format!("vrml{}", out.materials.len()),
-            color: rgba,
-            metallic: 0.0,
-            roughness: (1.0 - shininess as f32).clamp(0.2, 1.0),
-        });
+        out.materials.push(Material::from_srgb_f32(
+            &format!("vrml{}", out.materials.len()),
+            rgba,
+            0.0,
+            (1.0 - shininess as f32).clamp(0.2, 1.0),
+        ));
         out.meshes.push(Mesh::new(
             format!("vrml{}", out.meshes.len()),
             out.materials.len() - 1,
@@ -349,15 +370,71 @@ fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32;
         let p = points.get(i * 3..i * 3 + 3)?;
         Some(apply(m, [p[0], p[1], p[2]]))
     };
+    // `ccw FALSE` lists vertices clockwise seen from the front. A mirroring transform
+    // reverses the winding again.
+    let mirrored = det3(m) < 0.0;
+    let reverse = (geom.flag("ccw") == Some(false)) != mirrored;
     let mut face: Vec<[f64; 3]> = Vec::new();
     for &i in index.iter().chain(std::iter::once(&-1.0)) {
         if i < 0.0 {
-            for k in 1..face.len().saturating_sub(1) {
-                mesh.triangle(face[0], face[k], face[k + 1]);
+            if reverse {
+                face.reverse();
             }
+            polygon(mesh, &face);
             face.clear();
         } else if let Some(p) = pt(i) {
             face.push(p);
+        }
+    }
+}
+
+fn det3(m: &Mat4) -> f64 {
+    m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
+        + m[8] * (m[1] * m[6] - m[5] * m[2])
+}
+
+/// Triangulates one face: a triangle directly, a larger face with earcut in its own plane
+/// (so a concave face is not fanned across its notch).
+fn polygon(mesh: &mut Mesh, face: &[[f64; 3]]) {
+    match face.len() {
+        0..=2 => {}
+        3 => mesh.triangle(face[0], face[1], face[2]),
+        _ => {
+            // Newell normal, then a 2D frame in the face plane.
+            let mut n = [0.0; 3];
+            for (k, a) in face.iter().enumerate() {
+                let b = face[(k + 1) % face.len()];
+                n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+                n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+                n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+            }
+            let n = normalize(n);
+            let helper = if n[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let u = normalize(cross(helper, n));
+            let v = cross(n, u);
+            let flat: Vec<[f64; 2]> = face.iter().map(|p| [dot(*p, u), dot(*p, v)]).collect();
+            let mut tris: Vec<u32> = Vec::new();
+            earcut::Earcut::new().earcut(flat.iter().copied(), &[], &mut tris);
+            if tris.is_empty() {
+                for k in 1..face.len() - 1 {
+                    mesh.triangle(face[0], face[k], face[k + 1]);
+                }
+                return;
+            }
+            for t in tris.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|i| face[i as usize]);
+                // Keep the face's own winding (earcut may return either).
+                let ccw = dot(cross(sub(b, a), sub(c, a)), n) >= 0.0;
+                if ccw {
+                    mesh.triangle(a, b, c);
+                } else {
+                    mesh.triangle(a, c, b);
+                }
+            }
         }
     }
 }
@@ -394,6 +471,54 @@ fn axis_angle(axis: [f64; 3], angle: f64) -> Mat4 {
 mod tests {
     use super::*;
 
+    fn face_set(fields: &str, points: &str, index: &str) -> LoadedModel {
+        parse(&format!(
+            "#VRML V2.0 utf8
+            Transform {{ {fields} children [ Shape {{ geometry IndexedFaceSet {{ {points}
+              coordIndex [{index}] }} }} ] }}"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn clockwise_faces_concave_faces_and_scale_orientation() {
+        // S3-11: `ccw FALSE` flips the normal.
+        let quad = "coord Coordinate { point [0 0 0, 1 0 0, 1 1 0, 0 1 0] }";
+        let m = face_set("", &format!("ccw FALSE {quad}"), "0,1,2,3,-1");
+        assert!(m.meshes[0].normals.iter().all(|n| n[2] < -0.99));
+        let m = face_set("", quad, "0,1,2,3,-1");
+        assert!(m.meshes[0].normals.iter().all(|n| n[2] > 0.99));
+        // A concave arrow head (area 1.25 units², 8.064 mm²) is not fanned across its notch.
+        let arrow = "convex FALSE coord Coordinate { point [0 0 0, 2 1 0, 0 2 0, 0.75 1 0] }";
+        let m = face_set("", arrow, "0,1,2,3,-1");
+        let mesh = &m.meshes[0];
+        let area: f64 = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| mesh.positions[i as usize].map(f64::from));
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0
+            })
+            .sum();
+        assert!((area - 1.25 * UNIT_MM * UNIT_MM).abs() < 1e-3, "{area}");
+        // scaleOrientation turns the scale axes: (1, 0, 0) goes to (1.5, 0.5, 0) units.
+        let m = face_set(
+            "scale 2 1 1 scaleOrientation 0 0 1 0.785398163",
+            "coord Coordinate { point [1 0 0, 1 0 0, 1 0 0] }",
+            "0,1,2,-1",
+        );
+        let p = m.meshes[0].positions[0];
+        assert!((f64::from(p[0]) - 1.5 * UNIT_MM).abs() < 1e-4, "{p:?}");
+        assert!((f64::from(p[1]) - 0.5 * UNIT_MM).abs() < 1e-4, "{p:?}");
+    }
+
+    #[test]
+    fn vrml_1_is_reported_unreadable() {
+        assert!(parse("#VRML V1.0 ascii\nSeparator { Coordinate3 { point [0 0 0] } }").is_none());
+    }
+
     #[test]
     fn reads_shapes_with_def_use() {
         let text = r"#VRML V2.0 utf8
@@ -406,7 +531,8 @@ mod tests {
             ] }";
         let m = parse(text).unwrap();
         assert_eq!(m.materials.len(), 1);
-        assert!((m.materials[0].color[2] - 0.3).abs() < 1e-6);
+        // sRGB 0.3 in the file is linear 0.0732 (S3-4).
+        assert!((m.materials[0].color[2] - 0.073_239).abs() < 1e-5);
         assert_eq!(m.meshes[0].triangle_count(), 2);
         let (lo, hi) = m.meshes[0].bounds().unwrap();
         assert!((lo[0] - 2.54).abs() < 1e-5 && (hi[0] - 5.08).abs() < 1e-5);

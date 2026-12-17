@@ -107,8 +107,17 @@ impl Gltf {
         self.nodes.len() - 1
     }
 
-    fn loaded(&mut self, name: &str, model: &LoadedModel) -> Option<usize> {
-        let mats: Vec<usize> = model.materials.iter().map(|m| self.material(m)).collect();
+    /// A glTF mesh for a loaded model, its material alphas multiplied by `opacity`.
+    fn loaded(&mut self, name: &str, model: &LoadedModel, opacity: f32) -> Option<usize> {
+        let mats: Vec<usize> = model
+            .materials
+            .iter()
+            .map(|m| {
+                let mut m = m.clone();
+                m.color[3] *= opacity;
+                self.material(&m)
+            })
+            .collect();
         let prims: Vec<Value> = model
             .meshes
             .iter()
@@ -136,7 +145,9 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
             children.push(g.node(json!({ "name": mesh.name, "mesh": mi })));
         }
     }
-    let mut cache = HashMap::new();
+    // Each distinct model is loaded once; each opacity it is shown at is one glTF mesh.
+    let mut loaded: HashMap<ModelKey, Option<LoadedModel>> = HashMap::new();
+    let mut meshes: HashMap<(ModelKey, u32), Option<usize>> = HashMap::new();
     for c in &scene.components {
         let comp = &board.components[c.component];
         let mut kids = Vec::new();
@@ -150,9 +161,13 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
                 let Some(key) = ModelKey::new(model) else {
                     continue;
                 };
-                *cache
-                    .entry(key)
-                    .or_insert_with(|| loader.load(model).and_then(|l| g.loaded(key.name(), &l)))
+                *meshes.entry((key, m.opacity.to_bits())).or_insert_with(|| {
+                    loaded
+                        .entry(key)
+                        .or_insert_with(|| loader.load(model))
+                        .as_ref()
+                        .and_then(|l| g.loaded(key.name(), l, m.opacity))
+                })
             };
             if let Some(mi) = gltf_mesh {
                 kids.push(g.node(json!({ "mesh": mi, "matrix": m.transform })));
@@ -189,35 +204,49 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
         })));
     }
     let h = std::f64::consts::FRAC_1_SQRT_2;
-    let root = g.node(json!({
+    let mut root = json!({
         "name": "pcb",
         "rotation": [-h, 0.0, 0.0, h],
-        "children": children,
         "extras": {
             "units": "mm",
             "origin_nm": [scene.origin.x, scene.origin.y],
             "thickness_mm": scene.thickness,
         }
-    }));
+    });
+    // glTF requires every array it carries to be non-empty: leave out what an empty scene
+    // does not have.
+    if !children.is_empty() {
+        root["children"] = json!(children);
+    }
+    let root = g.node(root);
     while !g.bin.len().is_multiple_of(4) {
         g.bin.push(0);
     }
-    let doc = json!({
+    let mut doc = json!({
         "asset": { "version": "2.0", "generator": "pcb-scene3d" },
         "scene": 0,
         "scenes": [{ "nodes": [root] }],
         "nodes": g.nodes,
-        "meshes": g.meshes,
-        "materials": g.materials,
-        "accessors": g.accessors,
-        "bufferViews": g.views,
-        "buffers": [{ "byteLength": g.bin.len() }],
     });
+    for (key, items) in [
+        ("meshes", g.meshes),
+        ("materials", g.materials),
+        ("accessors", g.accessors),
+        ("bufferViews", g.views),
+    ] {
+        if !items.is_empty() {
+            doc[key] = Value::Array(items);
+        }
+    }
+    if !g.bin.is_empty() {
+        doc["buffers"] = json!([{ "byteLength": g.bin.len() }]);
+    }
     let mut text = serde_json::to_vec(&doc).unwrap_or_default();
     while !text.len().is_multiple_of(4) {
         text.push(b' ');
     }
-    let total = 12 + 8 + text.len() + 8 + g.bin.len();
+    let bin_chunk = if g.bin.is_empty() { 0 } else { 8 + g.bin.len() };
+    let total = 12 + 8 + text.len() + bin_chunk;
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(b"glTF");
     out.extend_from_slice(&2u32.to_le_bytes());
@@ -225,8 +254,10 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
     out.extend_from_slice(&(text.len() as u32).to_le_bytes());
     out.extend_from_slice(b"JSON");
     out.extend_from_slice(&text);
-    out.extend_from_slice(&(g.bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(b"BIN\0");
-    out.extend_from_slice(&g.bin);
+    if !g.bin.is_empty() {
+        out.extend_from_slice(&(g.bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&g.bin);
+    }
     out
 }
