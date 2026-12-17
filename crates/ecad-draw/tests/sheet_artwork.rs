@@ -349,5 +349,57 @@ fn pin_decorations_add_their_marks() {
     ] {
         assert!(strokes(d) > plain, "{d:?}");
     }
-    assert!(strokes(PinDecoration::FallingEdgeClock) > strokes(PinDecoration::Clock));
+    assert!(strokes(PinDecoration::ClockLow) > strokes(PinDecoration::Clock));
+}
+
+/// KS24: `ClockLow` is the clock wedge inside the body plus the active-low triangle outside;
+/// `FallingEdgeClock` is a wedge outside the body on the pin, its tip where the pin line
+/// starts, with nothing inside the body (KiCad `clock_low` and `edge_clock_high`).
+#[test]
+fn falling_edge_and_low_clocks_have_their_own_shapes() {
+    use ecad_model::schematic::{Pin, PinDecoration, SchSymbol};
+    // A pin from (0, 0) to its body end at x = 2.54 mm, the body beyond.
+    let points = |decoration| -> Vec<[f32; 2]> {
+        let sheet = Sheet {
+            symbols: vec![SchSymbol {
+                pins: vec![Pin {
+                    position: Point::new(0, 0),
+                    length: mm(2.54),
+                    decoration,
+                    ..Pin::default()
+                }],
+                ..SchSymbol::default()
+            }],
+            ..Sheet::default()
+        };
+        sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Stroke { points, .. } => Some(points.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let has = |pts: &[[f32; 2]], x: f32, y: f32| {
+        pts.iter()
+            .any(|p| (p[0] - x).abs() < 1e-3 && (p[1] - y).abs() < 1e-3)
+    };
+    let inside = |pts: &[[f32; 2]]| pts.iter().any(|p| p[0] > 2.54 + 1e-3);
+
+    let falling = points(PinDecoration::FallingEdgeClock);
+    assert!(!inside(&falling), "{falling:?}");
+    assert!(has(&falling, 1.905, 0.0), "tip outside the body");
+    assert!(has(&falling, 2.54, 0.635) && has(&falling, 2.54, -0.635));
+    // The pin line stops at the tip instead of running through the wedge.
+    assert!(!has(&falling, 2.54, 0.0), "{falling:?}");
+
+    let low = points(PinDecoration::ClockLow);
+    assert!(has(&low, 3.175, 0.0), "clock wedge inside the body");
+    assert!(has(&low, 1.27, 1.27), "active-low triangle outside");
+
+    let clock = points(PinDecoration::Clock);
+    assert!(has(&clock, 3.175, 0.0) && !has(&clock, 1.27, 1.27));
+    assert!(!has(&clock, 1.905, 0.0));
 }

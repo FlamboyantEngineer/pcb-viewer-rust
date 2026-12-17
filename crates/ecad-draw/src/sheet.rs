@@ -461,8 +461,14 @@ impl B<'_> {
             p.decoration,
             PinDecoration::Inverted | PinDecoration::InvertedClock
         );
+        // A falling-edge clock's wedge sits outside the body on the pin, with its tip where
+        // the pin line starts (KiCad `edge_clock_high`, as its plotter draws it).
+        let falling = p.decoration == PinDecoration::FallingEdgeClock;
+        let k = mm(0.635);
         let line_end = if inverted {
             along(end, -2 * bubble)
+        } else if falling {
+            along(end, -k)
         } else {
             end
         };
@@ -478,14 +484,19 @@ impl B<'_> {
                 Some(owner),
             );
         }
+        if falling {
+            self.polyline(
+                &[side(end, k), along(end, -k), side(end, -k)],
+                color,
+                line,
+                Some(owner),
+            );
+        }
+        // A clock wedge inside the body; `ClockLow` adds the active-low triangle outside.
         if matches!(
             p.decoration,
-            PinDecoration::Clock
-                | PinDecoration::InvertedClock
-                | PinDecoration::FallingEdgeClock
-                | PinDecoration::ClockLow
+            PinDecoration::Clock | PinDecoration::InvertedClock | PinDecoration::ClockLow
         ) {
-            let k = mm(0.635);
             self.polyline(
                 &[side(end, k), along(end, k), side(end, -k)],
                 color,
@@ -507,7 +518,7 @@ impl B<'_> {
         };
         let diam = 2 * bubble;
         match p.decoration {
-            PinDecoration::InputLow | PinDecoration::FallingEdgeClock | PinDecoration::ClockLow => {
+            PinDecoration::InputLow | PinDecoration::ClockLow => {
                 self.polyline(
                     &[out(diam), up(out(diam), diam), end],
                     color,
