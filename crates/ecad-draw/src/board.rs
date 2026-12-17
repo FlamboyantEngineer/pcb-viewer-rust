@@ -700,8 +700,9 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
 
 /// The filled box behind knockout stroke text: the ink's box in the text's own frame, grown
 /// by KiCad's knockout margin (the larger of half the pen and a ninth of the text size), then
-/// turned with the text. `None` for outline-font text.
-fn knockout_plate(prim: &Prim) -> Option<Prim> {
+/// turned with the text. `None` for outline-font text and for anything but `Prim::Text`.
+/// The glyphs are then removed from it; the 2D drawing and the 3D silkscreen both use it.
+pub fn knockout_plate(prim: &Prim) -> Option<Prim> {
     let Prim::Text {
         position,
         height,

@@ -224,11 +224,36 @@ impl Builder<'_> {
             };
             let to_nm = |p: [f32; 2]| Point::from_mm(f64::from(p[0]), f64::from(p[1]));
             let pen = Point::from_mm(f64::from(stroked.pen), 0.0).x;
+            let mut glyphs = Region::new();
             for stroke in stroked.strokes {
                 let shape = Shape::Polyline {
                     points: stroke.into_iter().map(to_nm).collect(),
                 };
-                merged.extend(self.shape_polygons(&shape, false, pen));
+                glyphs.extend(self.shape_polygons(&shape, false, pen));
+            }
+            // Knockout text (DR3), as the 2D drawing builds it: the plate, with the glyphs
+            // removed from it and from everything drawn on the layer before it.
+            let plate = t
+                .knockout
+                .then(|| ecad_draw::board::knockout_plate(&prim))
+                .flatten();
+            if let Some(ecad_draw::Prim::Fill { rings }) = plate {
+                let mut plate: Region = vec![
+                    rings
+                        .into_iter()
+                        .map(|ring| ring.into_iter().map(|p| self.xy(to_nm(p))).collect())
+                        .collect(),
+                ];
+                wind(&mut plate);
+                wind(&mut merged);
+                wind(&mut glyphs);
+                merged = combine(
+                    &combine(&merged, &plate, OverlayRule::Union),
+                    &glyphs,
+                    OverlayRule::Difference,
+                );
+            } else {
+                merged.extend(glyphs);
             }
         }
         merged
