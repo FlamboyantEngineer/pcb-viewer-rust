@@ -5,8 +5,8 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    DEFAULT_WIRE_WIDTH, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic,
-    Sheet, SheetSymbol, Wire,
+    DEFAULT_WIRE_WIDTH, FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration,
+    SchGraphic, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -914,17 +914,17 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         for (field, f) in sym.fields.iter().enumerate() {
             let owner = Some(Owner::Field { symbol: si, field });
-            let c = match f.name.as_str() {
-                "Reference" | "Designator" => theme.reference,
-                "Value" | "Comment" => theme.value,
-                "" => theme.body,
+            let c = match f.role {
+                FieldRole::Reference => theme.reference,
+                FieldRole::Value => theme.value,
+                _ if f.name.is_empty() => theme.body,
                 _ => theme.field,
             };
             let multi = sym.unit_count > 1
                 || sym.unit > 1
                 || units.get(sym.designator.as_str()).is_some_and(|&n| n > 1);
             if multi
-                && matches!(f.name.as_str(), "Reference" | "Designator")
+                && f.role == FieldRole::Reference
                 && f.text.text == sym.designator
                 && (1..=26).contains(&sym.unit)
             {
@@ -1316,7 +1316,7 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
     );
     text(
         b,
-        &format!("Rev: {}", tb("rev")),
+        &format!("Rev: {}", tb("revision")),
         22.0,
         4.22,
         1.5,
@@ -1457,11 +1457,15 @@ fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
     frame_line(b, vec![at(50.0, 20.0), at(50.0, 50.0)], false, lw);
     frame_line(b, vec![at(250.0, 20.0), at(250.0, 50.0)], false, lw);
     frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
-    let tb = |key: &str| {
-        sheet
-            .title_block
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+    // Canonical keys first (CONTRACT D9), then Altium's own parameter names.
+    let tb = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| {
+                sheet
+                    .title_block
+                    .iter()
+                    .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.is_empty())
+            })
             .map_or("", |(_, v)| v.as_str())
     };
     let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
@@ -1479,20 +1483,20 @@ fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
         );
     };
     label(b, "Title", 5.0, 70.0);
-    label(b, tb("Title"), 25.0, 55.0);
+    label(b, tb(&["title"]), 25.0, 55.0);
     label(b, "Size", 5.0, 42.0);
     label(b, "Number", 55.0, 42.0);
-    label(b, tb("DocumentNumber"), 60.0, 25.0);
+    label(b, tb(&["DocumentNumber"]), 60.0, 25.0);
     label(b, "Revision", 255.0, 42.0);
-    label(b, tb("Revision"), 260.0, 25.0);
+    label(b, tb(&["revision"]), 260.0, 25.0);
     label(b, "Date:", 5.0, 12.0);
-    label(b, tb("Date"), 40.0, 12.0);
+    label(b, tb(&["date"]), 40.0, 12.0);
     label(b, "Sheet", 205.0, 12.0);
     label(b, "of", 285.0, 12.0);
-    label(b, tb("SheetNumber"), 245.0, 12.0);
-    label(b, tb("SheetTotal"), 305.0, 12.0);
+    label(b, tb(&["sheet_number", "SheetNumber"]), 245.0, 12.0);
+    label(b, tb(&["sheet_count", "SheetTotal"]), 305.0, 12.0);
     label(b, "File:", 5.0, 2.0);
     label(b, &sheet.file_name, 40.0, 2.0);
     label(b, "Drawn By:", 205.0, 2.0);
-    label(b, tb("DrawnBy"), 255.0, 2.0);
+    label(b, tb(&["DrawnBy"]), 255.0, 2.0);
 }
