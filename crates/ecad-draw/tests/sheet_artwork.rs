@@ -267,3 +267,34 @@ fn a_negative_stroke_width_draws_no_outline() {
     });
     assert_eq!(kinds(&sheet), ["fill"]);
 }
+
+/// DR14: an explicit bus width is drawn as stored; KiCad's default bus is 12 mil.
+#[test]
+fn buses_use_their_own_width_or_twice_the_default_line() {
+    let p = |x: f64, y: f64| Point::new(mm(x), mm(y));
+    let bus = |width| Wire {
+        points: vec![p(0.0, 0.0), p(10.0, 0.0)],
+        stroke: Stroke {
+            width,
+            ..Default::default()
+        },
+        ..Wire::default()
+    };
+    let sheet = Sheet {
+        buses: vec![bus(0), bus(mm(0.5))],
+        ..Sheet::default()
+    };
+    let widths: Vec<f32> = sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+        .items
+        .iter()
+        .filter_map(|i| match i.prim {
+            Prim::Stroke { width, .. } => Some(width),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(widths.len(), 2);
+    assert!(
+        (widths[0] - 0.3048).abs() < 1e-6 && (widths[1] - 0.5).abs() < 1e-6,
+        "{widths:?}"
+    );
+}

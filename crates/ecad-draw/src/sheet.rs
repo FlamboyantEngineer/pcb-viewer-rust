@@ -962,7 +962,9 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.bus),
-            width_or(w.stroke, theme.line) * 2.5,
+            // An explicit width is drawn as stored; the default bus is twice the default
+            // line (KiCad: 12 mil against 6 mil).
+            width_or(w.stroke, 2.0 * theme.line),
             None,
         );
     }
