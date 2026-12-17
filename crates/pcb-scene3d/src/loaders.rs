@@ -169,11 +169,6 @@ impl FileLoader {
         let root = self.roots.first().map(|r| r.to_string_lossy().into_owned());
         variable(name, known, root.as_deref())
     }
-
-    /// The first existing candidate file, see [`FileLoader::candidates`].
-    pub fn resolve(&self, path: &str) -> Option<PathBuf> {
-        self.candidates(path).into_iter().next()
-    }
 }
 
 impl ModelLoader for FileLoader {

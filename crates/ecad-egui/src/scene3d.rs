@@ -17,7 +17,7 @@ use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
 use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
-use pcb_scene3d::math::Mat4;
+use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
@@ -130,14 +130,6 @@ fn normal_matrix(m: &[f32; 16]) -> [f32; 9] {
 
 fn m32(m: &Mat4) -> [f32; 16] {
     m.map(|v| v as f32)
-}
-
-fn apply(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
-    [
-        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
-        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
-        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
-    ]
 }
 
 #[allow(clippy::needless_range_loop)]
@@ -297,13 +289,13 @@ impl OrbitCamera {
             self.target[1] + dir[1] * self.distance,
             self.target[2] + dir[2] * self.distance,
         ];
-        let fwd = norm([-dir[0], -dir[1], -dir[2]]);
+        let fwd = normalize([-dir[0], -dir[1], -dir[2]]);
         let world_up = if p.cos().abs() < 1e-3 {
             [-y.cos(), -y.sin(), 0.0]
         } else {
             [0.0, 0.0, 1.0]
         };
-        let right = norm(cross(fwd, world_up));
+        let right = normalize(cross(fwd, world_up));
         let up = cross(right, fwd);
         (eye, fwd, right, up)
     }
@@ -348,7 +340,7 @@ impl OrbitCamera {
             2.0 * far * near / (near - far),
             0.0,
         ];
-        mat_mul(&proj, &view)
+        mul(&proj, &view)
     }
 
     /// Ray from the eye through a point in normalised device coordinates.
@@ -360,7 +352,7 @@ impl OrbitCamera {
             f[1] + r[1] * ndc[0] * t * aspect + u[1] * ndc[1] * t,
             f[2] + r[2] * ndc[0] * t * aspect + u[2] * ndc[1] * t,
         ];
-        (eye, norm(d))
+        (eye, normalize(d))
     }
 
     /// Frames a box.
@@ -388,30 +380,6 @@ impl OrbitCamera {
             ViewPreset::Iso => (-60.0, 45.0),
         };
     }
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-fn norm(a: [f32; 3]) -> [f32; 3] {
-    let l = dot(a, a).sqrt().max(1e-12);
-    [a[0] / l, a[1] / l, a[2] / l]
-}
-fn mat_mul(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
-    let mut o = [0.0; 16];
-    for c in 0..4 {
-        for r in 0..4 {
-            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
-        }
-    }
-    o
 }
 
 fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<f32> {
@@ -1304,9 +1272,9 @@ mod tests {
         let n = normal_matrix(&model);
         let v = [1.0f32, 1.0, 0.0];
         let t = [0, 1, 2].map(|r| n[r] * v[0] + n[3 + r] * v[1] + n[6 + r] * v[2]);
-        let t = norm(t);
+        let t = normalize(t);
         let (s, c) = 30f32.to_radians().sin_cos();
-        let want = norm([c - 2.0 * s, s + 2.0 * c, 0.0]);
+        let want = normalize([c - 2.0 * s, s + 2.0 * c, 0.0]);
         for k in 0..3 {
             assert!((t[k] - want[k]).abs() < 1e-5, "{t:?} {want:?}");
         }

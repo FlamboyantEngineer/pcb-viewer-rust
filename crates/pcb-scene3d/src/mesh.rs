@@ -191,14 +191,6 @@ impl Mesh {
         }
     }
 
-    /// Appends another mesh's triangles, ignoring its material.
-    pub fn append(&mut self, other: &Mesh) {
-        let base = self.positions.len() as u32;
-        self.positions.extend_from_slice(&other.positions);
-        self.normals.extend_from_slice(&other.normals);
-        self.indices.extend(other.indices.iter().map(|i| i + base));
-    }
-
     /// Transforms positions and normals in place. `m` must not shear.
     pub fn transform(&mut self, m: &Mat4) {
         let mut linear = *m;
@@ -249,23 +241,6 @@ pub fn ring_area(ring: &[Xy]) -> f64 {
         s += a[0] * b[1] - b[0] * a[1];
     }
     s / 2.0
-}
-
-/// Whether `p` lies inside the ring (even-odd rule).
-pub fn ring_contains(ring: &[Xy], p: Xy) -> bool {
-    let mut inside = false;
-    let n = ring.len();
-    let mut j = n.wrapping_sub(1);
-    for i in 0..n {
-        let (a, b) = (ring[i], ring[j]);
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
 }
 
 /// A stadium (a segment `a`–`b` thickened to `width` with round ends), as a ring.
@@ -320,6 +295,23 @@ mod tests {
             let z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             assert!(z > 0.0);
         }
+    }
+
+    /// Whether `p` lies inside the ring (even-odd rule).
+    fn ring_contains(ring: &[Xy], p: Xy) -> bool {
+        let mut inside = false;
+        let n = ring.len();
+        let mut j = n.wrapping_sub(1);
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[j]);
+            if (a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+            {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
     }
 
     #[test]
