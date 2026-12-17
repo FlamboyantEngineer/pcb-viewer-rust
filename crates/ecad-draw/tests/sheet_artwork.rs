@@ -263,7 +263,6 @@ fn a_negative_stroke_width_draws_no_outline() {
             width: -1,
             ..Default::default()
         },
-        ..Wire::default()
     });
     assert_eq!(kinds(&sheet), ["fill"]);
 }
@@ -278,7 +277,6 @@ fn buses_use_their_own_width_or_twice_the_default_line() {
             width,
             ..Default::default()
         },
-        ..Wire::default()
     };
     let sheet = Sheet {
         buses: vec![bus(0), bus(mm(0.5))],

@@ -75,7 +75,9 @@ impl Mesh2 {
     /// Adds a polyline of `width` with round joins and caps.
     pub fn polyline(&mut self, points: &[Pt], width: f32, closed: bool, color: Rgba) {
         let hw = width / 2.0;
-        if !(hw > 0.0 && hw.is_finite())
+        if hw.is_nan()
+            || hw <= 0.0
+            || hw.is_infinite()
             || points.is_empty()
             || !points.iter().flatten().all(|v| v.is_finite())
         {
@@ -210,7 +212,7 @@ impl Mesh2 {
 /// the same circle as flattened arcs and contours.
 fn segments(radius: f32) -> usize {
     let tol = (crate::TOLERANCE / 1e6) as f32;
-    if !(radius > tol) {
+    if radius.is_nan() || radius <= tol {
         return 12;
     }
     let step = 2.0 * (1.0 - tol / radius).acos();

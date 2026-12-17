@@ -182,7 +182,7 @@ fn disc(center: Pt, radius: f32) -> Ring {
 /// A segment is one capsule. This avoids two intersecting full circles and
 /// a rectangle at every joint while keeping the same round-ended trace.
 fn stroke(points: &[Pt], width: f32, closed: bool, out: &mut Vec<Ring>) {
-    if !(width > 0.0 && width.is_finite()) || points.is_empty() {
+    if width.is_nan() || width <= 0.0 || width.is_infinite() || points.is_empty() {
         return;
     }
     if !points.iter().flatten().all(|v| v.is_finite()) {
