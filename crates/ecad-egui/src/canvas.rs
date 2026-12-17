@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, Rgba, TextFont};
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
     Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -158,8 +158,6 @@ struct LayerMesh {
     texts: Vec<TextLines>,
     /// Thinnest pen among `texts`.
     min_pen: f32,
-    /// Clear-polarity items, each in the background colour, drawn over the layer.
-    clears: Vec<Tess>,
     /// Items that become hairlines when thinner than a pixel: strokes of two or more points
     /// and outlined circles, in drawing order.
     lines: Vec<usize>,
@@ -180,7 +178,7 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
+fn layer_mesh(l: &DrawLayer) -> LayerMesh {
     let is_stroke_text = |it: &Item| {
         matches!(
             it.prim,
@@ -208,17 +206,9 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
     };
     let mut text_mesh = Mesh2::default();
     let mut texts = Vec::new();
-    let mut clears = Vec::new();
     for (i, it) in l.items.iter().enumerate() {
-        if it.clear {
-            if !planar {
-                let mut clear = Mesh2::default();
-                clear.add(&it.prim, background);
-                clears.push(clear.into());
-            }
-            continue;
-        }
-        if !is_stroke_text(it) || planar {
+        // A layer with clear items is always planar: its coverage mesh has erased them.
+        if it.clear || !is_stroke_text(it) || planar {
             continue;
         }
         let Some(t) = it.prim.stroke_text() else {
@@ -283,7 +273,6 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
         text_mesh: text_mesh.into(),
         texts,
         min_pen,
-        clears,
     }
 }
 
@@ -822,7 +811,7 @@ impl DrawingView {
         }
         let drawing = Arc::clone(&self.drawing);
         let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
-        let made = prepare::layers(&layers, |l| layer_mesh(l, drawing.background));
+        let made = prepare::layers(&layers, layer_mesh);
         for (i, m) in missing.into_iter().zip(made) {
             self.meshes[i] = Some(m);
         }
@@ -928,12 +917,6 @@ impl DrawingView {
                     _ => {}
                 }
             }
-            // Clear-polarity items erase with the background colour.
-            if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
-                for c in &m.clears {
-                    shapes.extend(self.mesh_shape(rect, c, 1.0));
-                }
-            }
             let texts = self
                 .meshes
                 .get(li)
@@ -996,61 +979,50 @@ impl DrawingView {
             text,
             position,
             height,
-            rotation,
-            anchor,
-            mirrored,
             bold,
             italic,
             font,
-            metrics,
-            net_bars,
             ..
         } = &it.prim
         else {
             return None;
         };
-        if matches!(font, TextFont::Stroke) {
-            return None;
-        }
+        // One layout shared with the SVG writer and the text bounds.
+        let layout = it.prim.outline_layout(self.camera.mirrored)?;
         // egui sizes fonts by their em; the model gives the cap height.
-        let px = height * self.camera.scale / font.cap_ratio();
+        let px = layout.em * self.camera.scale;
         if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
             return None;
         }
         let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
         // Quantise the font size so zooming reuses laid-out text.
         let size = (px * 4.0).round() / 4.0;
-        let (plain, bars) = ecad_draw::font::overbars(text, *net_bars);
+        let (plain, bars) = ecad_draw::font::overbars(text, layout.net_bars);
         let family = crate::fonts::family(self.fonts_ready, *font);
         let mut job =
             egui::text::LayoutJob::simple(plain, FontId::new(size, family), color, f32::INFINITY);
         job.sections[0].format.italics = *italic;
         let galley = ui.painter().layout_job(job);
-        let flip_h = self.camera.mirrored != *mirrored;
-        let h_align = match (anchor.h, flip_h) {
-            (HAlign::Left, false) | (HAlign::Right, true) => egui::Align::Min,
-            (HAlign::Center, _) => egui::Align::Center,
-            _ => egui::Align::Max,
+        let h_align = match layout.h {
+            HAlign::Left => egui::Align::Min,
+            HAlign::Center => egui::Align::Center,
+            HAlign::Right => egui::Align::Max,
         };
-        let v_align = match anchor.v {
+        let v_align = match layout.v {
             VAlign::Top => egui::Align::Min,
             VAlign::Middle => egui::Align::Center,
             VAlign::Bottom => egui::Align::Max,
         };
-        let angle = if self.camera.mirrored {
-            *rotation
-        } else {
-            -*rotation
-        };
+        let angle = layout.angle;
         // The galley's origin is its top-left corner. Offset the requested anchor
         // before rotating, including an Altium baseline measured from the first line.
         let mut pivot = Align2([h_align, v_align]).pos_in_rect(&galley.rect);
-        if *metrics == TextMetrics::Altium
+        if layout.baseline_on_anchor
             && let Some(row) = galley.rows.first()
             && let Some(g) = row.glyphs.first()
         {
             let baseline = row.pos.y + g.pos.y;
-            match anchor.v {
+            match layout.v {
                 VAlign::Bottom => pivot.y = baseline,
                 VAlign::Middle if galley.rows.len() == 1 => {
                     pivot.y = baseline - height * self.camera.scale * 0.5;

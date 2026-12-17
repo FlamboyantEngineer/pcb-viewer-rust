@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 use ecad_draw::{DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign};
+use ecad_model::geometry::{HAlign, VAlign};
 
 /// Formats a number compactly.
 fn n(v: f32) -> String {
@@ -163,15 +163,9 @@ impl W<'_> {
         let Prim::Text {
             text,
             position,
-            height,
-            rotation,
-            anchor,
-            mirrored,
             bold,
             italic,
             font,
-            metrics,
-            net_bars,
             ..
         } = prim
         else {
@@ -191,19 +185,20 @@ impl W<'_> {
             }
             return;
         }
-        // Outline text, placed as the viewer places it: glyphs upright, alignment flipped for
-        // text mirrored onto the far side.
-        let em = height / font.cap_ratio();
-        let flip_h = *mirrored != self.mirrored;
-        let h = match (anchor.h, flip_h) {
-            (HAlign::Left, false) | (HAlign::Right, true) => "start",
-            (HAlign::Center, _) => "middle",
-            _ => "end",
+        // Outline text, placed as the viewer places it (one shared layout).
+        let Some(layout) = prim.outline_layout(self.mirrored) else {
+            return;
         };
-        let baseline = match anchor.v {
+        let em = layout.em;
+        let h = match layout.h {
+            HAlign::Left => "start",
+            HAlign::Center => "middle",
+            HAlign::Right => "end",
+        };
+        let baseline = match layout.v {
             VAlign::Top => "text-before-edge",
             VAlign::Middle => "central",
-            VAlign::Bottom if *metrics == TextMetrics::Altium => "alphabetic",
+            VAlign::Bottom if layout.baseline_on_anchor => "alphabetic",
             VAlign::Bottom => "text-after-edge",
         };
         let family = match font {
@@ -211,7 +206,7 @@ impl W<'_> {
             TextFont::Mono => "monospace",
             _ => "Liberation Sans, Arial, sans-serif",
         };
-        let angle = if self.mirrored { *rotation } else { -*rotation };
+        let angle = layout.angle;
         let mut transform = format!("translate({})", self.pt(*position));
         if angle.abs() > 1e-6 {
             let _ = write!(transform, " rotate({})", n(angle));
@@ -229,11 +224,11 @@ impl W<'_> {
             paint("fill", color)
         );
         let lines: Vec<&str> = text.split('\n').collect();
-        let line_h = em * 1.15;
-        let first = match anchor.v {
+        let line_h = layout.line_pitch;
+        let first = match layout.v {
             VAlign::Top => 0.0,
             VAlign::Middle => -line_h * (lines.len() - 1) as f32 / 2.0,
-            VAlign::Bottom if *metrics == TextMetrics::Altium => 0.0,
+            VAlign::Bottom if layout.baseline_on_anchor => 0.0,
             VAlign::Bottom => -line_h * (lines.len() - 1) as f32,
         };
         for (i, line) in lines.iter().enumerate() {
@@ -242,7 +237,7 @@ impl W<'_> {
                 r#"<tspan x="0" y="{}">"#,
                 n(first + line_h * i as f32)
             );
-            let (plain, bars) = ecad_draw::font::overbars(line, *net_bars);
+            let (plain, bars) = ecad_draw::font::overbars(line, layout.net_bars);
             let mut run = String::new();
             let mut barred = false;
             for (c, bar) in plain

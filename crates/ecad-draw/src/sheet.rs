@@ -5,8 +5,8 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    DEFAULT_WIRE_WIDTH, FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration,
-    SchGraphic, Sheet, SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic, Sheet,
+    SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -149,49 +149,6 @@ impl SheetTheme {
             ecad_model::SourceFormat::Altium => Self::altium(),
             _ => Self::kicad(),
         }
-    }
-
-    /// KiCad's colours; kept for callers that pick a light or dark sheet.
-    pub fn light() -> Self {
-        Self::kicad()
-    }
-
-    /// A dark schematic theme in KiCad's layout.
-    pub fn dark() -> Self {
-        Self {
-            style: SheetStyle::KiCad,
-            background: Rgba::hex(0x1c_1c1f),
-            sheet_background: false,
-            frame: Rgba::hex(0x9a_6b6b),
-            wire: Rgba::hex(0x4f_c26b),
-            bus: Rgba::hex(0x6b_8ce8),
-            junction: Rgba::hex(0x4f_c26b),
-            body: Rgba::hex(0xd0_8a6a),
-            body_fill: Rgba::hex(0x33_3026),
-            pin: Rgba::hex(0xd0_8a6a),
-            pin_name: Rgba::hex(0x6c_d0d0),
-            pin_number: Rgba::hex(0xe0_7a7a),
-            reference: Rgba::hex(0x6c_d0d0),
-            value: Rgba::hex(0x6c_d0d0),
-            field: Rgba::hex(0xc0_80c0),
-            label: Rgba::hex(0xe8_e8e8),
-            global_label: Rgba::hex(0xe0_9a7a),
-            hier_label: Rgba::hex(0xd0_b060),
-            note: Rgba::hex(0x8c_a8ff),
-            sheet: Rgba::hex(0xd0_7ad0),
-            sheet_name: Rgba::hex(0x6c_d0d0),
-            sheet_file: Rgba::hex(0xd0_b060),
-            sheet_pin: Rgba::hex(0x6c_d0d0),
-            no_connect: Rgba::hex(0x7a_8cff),
-            line: 0.1524,
-        }
-    }
-
-    /// This theme in another tool's layout, keeping the colours.
-    #[must_use]
-    pub fn with_style(mut self, style: SheetStyle) -> Self {
-        self.style = style;
-        self
     }
 }
 
@@ -1101,7 +1058,6 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
         c.expand(5.0)
     };
-    let _ = DEFAULT_WIRE_WIDTH;
     Drawing {
         targets,
         layers: vec![layer],

@@ -404,50 +404,115 @@ impl Prim {
         })
     }
 
-    /// Corners of the box an outline-font text fills, estimated from average glyph widths.
-    pub fn outline_text_box(&self) -> Option<[Pt; 4]> {
+    /// How an outline-font text is placed, shared by every renderer and by
+    /// [`Prim::outline_text_box`] so they cannot drift apart; `None` for other primitives and
+    /// stroke-font text. `view_mirrored` is whether the whole view is mirrored (a board seen
+    /// from below).
+    pub fn outline_layout(&self, view_mirrored: bool) -> Option<OutlineLayout> {
         let Prim::Text {
             text,
-            position,
             height,
             rotation,
             anchor,
             font,
             mirrored,
             net_bars,
+            metrics,
             ..
         } = self
         else {
             return None;
         };
+        if *font == TextFont::Stroke {
+            return None;
+        }
         let em = height / font.cap_ratio();
-        let lines = text.split('\n');
-        let n = lines.clone().count() as f32;
-        let chars = lines
-            .map(|l| font::overbars(l, *net_bars).0.chars().count())
+        // Glyphs stay upright on screen; text mirrored onto the far side runs the other way
+        // from its anchor, so the horizontal alignment flips when exactly one of text and
+        // view is mirrored.
+        let h = match (anchor.h, *mirrored != view_mirrored) {
+            (HAlign::Left, true) => HAlign::Right,
+            (HAlign::Right, true) => HAlign::Left,
+            (h, _) => h,
+        };
+        Some(OutlineLayout {
+            em,
+            h,
+            v: anchor.v,
+            angle: if view_mirrored { *rotation } else { -*rotation },
+            line_pitch: em * OUTLINE_LINE_PITCH,
+            lines: text.split('\n').count(),
+            baseline_on_anchor: *metrics == TextMetrics::Altium,
+            net_bars: *net_bars,
+        })
+    }
+
+    /// Corners of the box an outline-font text fills, estimated from average glyph widths.
+    pub fn outline_text_box(&self) -> Option<[Pt; 4]> {
+        let layout = self.outline_layout(false)?;
+        let Prim::Text {
+            text,
+            position,
+            rotation,
+            font,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let chars = text
+            .split('\n')
+            .map(|l| font::overbars(l, layout.net_bars).0.chars().count())
             .max()
             .unwrap_or(0) as f32;
-        let (w, h) = (chars * em * font.advance_ratio(), n * em * 1.15);
-        let x0 = match anchor.h {
+        let em = layout.em;
+        let (w, h) = (
+            chars * em * font.advance_ratio(),
+            layout.lines as f32 * layout.line_pitch,
+        );
+        // In an unmirrored view, screen x runs along model x: the effective alignment already
+        // puts mirrored text on the side it is drawn.
+        let x0 = match layout.h {
             HAlign::Left => 0.0,
             HAlign::Center => -w / 2.0,
             HAlign::Right => -w,
         };
-        let y0 = match anchor.v {
+        let y0 = match layout.v {
             VAlign::Bottom => 0.0,
             VAlign::Middle => -h / 2.0,
             VAlign::Top => -h,
         };
         let (s, c) = rotation.to_radians().sin_cos();
-        // Mirrored text runs the other way from its anchor (mirrored in its own frame, then
-        // turned), as both renderers draw it.
-        let m = if *mirrored { -1.0 } else { 1.0 };
         Some(
             [(x0, y0), (x0 + w, y0), (x0 + w, y0 + h), (x0, y0 + h)]
-                .map(|(x, y)| (m * x, y))
                 .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
         )
     }
+}
+
+/// Line pitch of outline-font text, in ems.
+pub const OUTLINE_LINE_PITCH: f32 = 1.15;
+
+/// The placement of an outline-font text, from [`Prim::outline_layout`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineLayout {
+    /// Font size (em) in millimetres: the cap height over the typeface's cap ratio.
+    pub em: f32,
+    /// Horizontal alignment on screen, after mirroring.
+    pub h: HAlign,
+    /// Vertical alignment.
+    pub v: VAlign,
+    /// Screen angle in degrees, clockwise on a Y-down screen (SVG, egui).
+    pub angle: f32,
+    /// Distance between baselines, millimetres.
+    pub line_pitch: f32,
+    /// Number of lines.
+    pub lines: usize,
+    /// A bottom anchor is the first line's baseline (Altium); otherwise it is the bottom of
+    /// the descenders of the last line (KiCad).
+    pub baseline_on_anchor: bool,
+    /// Altium's backslash overbars apply.
+    pub net_bars: bool,
 }
 
 /// A primitive with its colour and owner.
@@ -779,22 +844,6 @@ impl Drawing {
             .collect();
         hits.sort();
         hits
-    }
-
-    /// Owners whose bounds fall entirely inside `area`.
-    pub fn inside(&self, area: &Bounds, visible: impl Fn(&DrawLayer) -> bool) -> Vec<Owner> {
-        Self::inside_of(&self.owner_bounds(visible), area)
-    }
-
-    /// [`Drawing::inside`] from bounds computed by [`Drawing::owner_bounds_in`].
-    pub fn inside_of(owners: &HashMap<Owner, Bounds>, area: &Bounds) -> Vec<Owner> {
-        let mut v: Vec<Owner> = owners
-            .iter()
-            .filter(|(_, b)| !b.is_empty() && area.contains(b.min) && area.contains(b.max))
-            .map(|(o, _)| *o)
-            .collect();
-        v.sort();
-        v
     }
 }
 

@@ -185,7 +185,7 @@ fn a_sheet_fills_its_paper_and_keeps_its_text_findable() {
         ..Wire::default()
     });
     s.texts.push(text("Power & <sense>", p(60.0, 60.0)));
-    let svg = render_sheet(&s, &ecad_svg::SchTheme::default());
+    let svg = render_sheet(&s, &ecad_svg::SheetTheme::default());
     balanced(&svg);
     assert!(
         svg.contains(r#"width="297mm" height="210mm""#),

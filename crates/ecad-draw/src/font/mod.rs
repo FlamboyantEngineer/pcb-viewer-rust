@@ -232,7 +232,8 @@ fn runs(line: &str) -> Vec<Run> {
 }
 
 /// Text with KiCad markup removed, as it reads.
-pub fn plain(text: &str) -> String {
+#[cfg(test)]
+fn plain(text: &str) -> String {
     text.lines()
         .map(|l| runs(l).into_iter().map(|r| r.text).collect::<String>())
         .collect::<Vec<_>>()
@@ -488,19 +489,6 @@ pub fn overbars(text: &str, backslash: bool) -> (String, Vec<bool>) {
         flags = vec![false; text.chars().count()];
     }
     (out, flags)
-}
-
-/// Size of the anchor box of `text` in its own frame (width along the text, height across).
-pub fn extent(text: &str, style: &StrokeStyle) -> [f32; 2] {
-    let font = StrokeFont::get();
-    let gw = style.glyph_width();
-    let w = text
-        .split('\n')
-        .map(|l| line_advance(font, l, gw))
-        .fold(0.0, f32::max);
-    let n = text.split('\n').count() as f32;
-    let pitch = 1.61 * style.height;
-    [w, style.height + (n - 1.0) * pitch]
 }
 
 #[cfg(test)]

@@ -191,3 +191,33 @@ fn mirrored_outline_text_bounds_lie_on_the_drawn_side() {
     let b = Item::new(board_text_prim(&t)).bounds();
     assert!(b.min[0] >= 10.0 - 1e-4 && b.max[0] > 12.0, "{b:?}");
 }
+
+/// DR26: the shared outline layout and the text box agree in both views.
+#[test]
+fn outline_layout_and_box_agree_in_both_views() {
+    for mirrored in [false, true] {
+        let mut t = board_text(
+            Layer::Silkscreen(Side::Top),
+            0.0,
+            HAlign::Left,
+            VAlign::Bottom,
+            mirrored,
+        );
+        t.text.style.font = Some("Arial".into());
+        let prim = board_text_prim(&t);
+        let b = Item::new(prim.clone()).bounds();
+        // +1 when the box lies right of the anchor in model x.
+        let side = if b.min[0] >= 10.0 - 1e-4 { 1 } else { -1 };
+        for view_mirrored in [false, true] {
+            let l = prim.outline_layout(view_mirrored).unwrap();
+            // On screen a mirrored view turns model +x to the left.
+            let screen_side = if view_mirrored { -side } else { side };
+            let want = if screen_side > 0 {
+                HAlign::Left
+            } else {
+                HAlign::Right
+            };
+            assert_eq!(l.h, want, "mirrored {mirrored} view {view_mirrored}");
+        }
+    }
+}
