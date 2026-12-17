@@ -386,6 +386,11 @@ impl Prim {
         Some(font::bounds(text, *position, &self.stroke_style()?))
     }
 
+    /// The pen width of stroke text, millimetres; zero for anything else.
+    pub fn pen(&self) -> f32 {
+        self.stroke_style().map_or(0.0, |s| s.pen())
+    }
+
     fn stroke_style(&self) -> Option<font::StrokeStyle> {
         let Prim::Text {
             height,
@@ -507,6 +512,102 @@ impl Prim {
                 .map(|(x, y)| [position[0] + x * c - y * s, position[1] + x * s + y * c]),
         )
     }
+}
+
+/// Width of one line of a text primitive as drawn, millimetres (markup and overbar marks
+/// removed): stroke text from the stroke font's advances, outline text from the bundled
+/// face's advances (with the `liberation-fonts` feature) or else from the typeface's average
+/// advance. `None` for other primitives.
+pub fn line_width(prim: &Prim, line: &str) -> Option<f32> {
+    if let Some(style) = prim.stroke_style() {
+        return Some(font::line_width(line, &style));
+    }
+    let layout = prim.outline_layout(false)?;
+    let Prim::Text { font, .. } = prim else {
+        return None;
+    };
+    let plain = font::overbars(line, layout.net_bars).0;
+    #[cfg(feature = "liberation-fonts")]
+    if let Some(w) = lettering::line_width(&plain, *font, layout.em) {
+        return Some(w);
+    }
+    Some(plain.chars().count() as f32 * layout.em * font.advance_ratio())
+}
+
+/// Breaks `text` into lines no longer than `column` the way KiCad wraps text boxes: explicit
+/// `\n` stay; within a line, words are separated by spaces (a space inside KiCad markup such
+/// as `~{A B}` does not separate); a line breaks at the spaces before a word that would make
+/// it longer than `column - pen`, and those spaces are dropped; a word longer than the column
+/// is not broken. `width` measures a string as drawn.
+pub fn wrap_words(text: &str, column: f32, pen: f32, width: impl Fn(&str) -> f32) -> String {
+    let space = width(" ");
+    let limit = column - pen;
+    let mut out = String::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let (mut line_width, mut pending, mut buried) = (0.0_f32, 0usize, false);
+        let mut after_word = false;
+        for word in words(line) {
+            if word.is_empty() && after_word {
+                // The space that ends a word waits for the next word.
+                pending += 1;
+                after_word = false;
+                continue;
+            }
+            let w = if word.is_empty() { space } else { width(word) };
+            if line_width + pending as f32 * space + w > limit && pending > 0 {
+                out.push('\n');
+                line_width = 0.0;
+                pending = 0;
+                buried = true;
+            }
+            if word.is_empty() {
+                // Further spaces wait too, and may themselves start a new line.
+                pending += 1;
+                continue;
+            }
+            after_word = true;
+            if buried {
+                buried = false;
+            } else {
+                out.extend(std::iter::repeat_n(' ', pending));
+                line_width += pending as f32 * space;
+            }
+            out.push_str(word);
+            line_width += w;
+            pending = 0;
+        }
+    }
+    out
+}
+
+/// The words of a line, one empty entry per space between them (a word's single trailing
+/// space and every further space each count once), keeping KiCad markup groups whole.
+fn words(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    let bytes = line.as_bytes();
+    for (i, c) in line.char_indices() {
+        match c {
+            '{' if i > 0 && matches!(bytes[i - 1], b'~' | b'_' | b'^') => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            ' ' if depth == 0 => {
+                if start < i {
+                    out.push(&line[start..i]);
+                }
+                out.push("");
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < line.len() {
+        out.push(&line[start..]);
+    }
+    out
 }
 
 /// Line pitch of outline-font text, in ems.

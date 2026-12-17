@@ -12,7 +12,7 @@ use ecad_model::schematic::{
 use crate::board::readable;
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, TextFont,
-    dash_pattern, dashed, flatten_shape, len, pt, shape_prims, text_prim,
+    dash_pattern, dashed, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -201,8 +201,15 @@ impl B<'_> {
     }
 
     fn text_with(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool, drawn: bool) {
+        if let Some(prim) = self.sheet_text(t, bars, drawn) {
+            self.push(prim, color, owner);
+        }
+    }
+
+    /// The primitive a sheet text draws as, `None` when hidden or empty.
+    fn sheet_text(&self, t: &Text, bars: bool, drawn: bool) -> Option<Prim> {
         if !t.visible || t.text.is_empty() {
-            return;
+            return None;
         }
         let (rotation, anchor) = readable(
             t.rotation,
@@ -241,7 +248,7 @@ impl B<'_> {
             // clamped to a quarter of the size.
             *thickness = self.theme.line.min(*height * 0.25);
         }
-        self.push(prim, color, owner);
+        Some(prim)
     }
 
     fn graphic(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
@@ -316,7 +323,8 @@ impl B<'_> {
     }
 
     /// A text box: its rectangle with the box's stroke and fill, then its text from the
-    /// anchor the reader placed. Lines are not wrapped to [`SchTextBox::wrap_width`] yet.
+    /// anchor the reader placed, its words wrapped to [`SchTextBox::wrap_width`] as KiCad
+    /// wraps them ([`crate::wrap_words`], measured in the typeface the text is drawn in).
     fn text_box(&mut self, tb: &SchTextBox, default: Rgba, owner: Option<Owner>) {
         let g = SchGraphic {
             shape: Shape::Rect {
@@ -328,7 +336,17 @@ impl B<'_> {
             fill: tb.fill,
         };
         self.graphic(&g, default, owner);
-        self.text(&tb.text, col(tb.text.style.color, default), owner);
+        let Some(mut prim) = self.sheet_text(&tb.text, false, false) else {
+            return;
+        };
+        let pen = prim.pen();
+        let wrapped = wrap_words(&tb.text.text, len(tb.wrap_width()), pen, |s| {
+            line_width(&prim, s).unwrap_or(0.0)
+        });
+        if let Prim::Text { text, .. } = &mut prim {
+            *text = wrapped;
+        }
+        self.push(prim, col(tb.text.style.color, default), owner);
     }
 
     fn polyline(&mut self, pts: &[Point], color: Rgba, width: f32, owner: Option<Owner>) {

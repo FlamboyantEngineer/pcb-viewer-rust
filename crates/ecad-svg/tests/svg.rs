@@ -291,3 +291,33 @@ fn backslash_overbars_only_on_net_identifiers() {
         "{svg}"
     );
 }
+
+/// KS7, R7: the SVG writes a text box's text wrapped, line by line, as the canvas draws it
+/// (both take the lines from the drawing).
+#[test]
+fn text_box_text_is_written_wrapped() {
+    use ecad_model::geometry::{Fill, Stroke, TextMetrics};
+    use ecad_model::schematic::{BoxMargins, SchTextBox};
+    let mut t = text("alpha beta gamma delta epsilon", p(11.0, 19.0));
+    t.style.metrics = TextMetrics::Altium;
+    t.style.font = Some("Arial".into());
+    t.style.h_align = HAlign::Left;
+    t.style.v_align = VAlign::Top;
+    let sheet = Sheet {
+        text_boxes: vec![SchTextBox {
+            min: p(10.0, 10.0),
+            max: p(22.0, 20.0),
+            margins: BoxMargins::uniform(mm(1.0)),
+            text: t,
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        }],
+        ..Sheet::default()
+    };
+    let svg = render_sheet(&sheet, &ecad_svg::SheetTheme::altium());
+    let start = svg.find("<text").unwrap();
+    let end = start + svg[start..].find("</text>").unwrap();
+    let lines = svg[start..end].matches("<tspan x=\"0\"").count();
+    assert!(lines >= 2, "{}", &svg[start..end]);
+    assert!(svg[start..end].contains(">alpha "), "{}", &svg[start..end]);
+}
