@@ -341,3 +341,30 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
         "no zone net: every via clears"
     );
 }
+
+/// DR18: an unfilled zone and a keep-out area are drawn as outlines and can be picked.
+#[test]
+fn unfilled_zones_and_keepouts_show_their_outline() {
+    let mut board = Board {
+        copper_layer_count: 2,
+        ..Board::default()
+    };
+    for (keepout, x) in [(false, 0.0), (true, 20.0)] {
+        board.zones.push(Zone {
+            layer: Layer::TOP_COPPER,
+            net: None,
+            outline: Contour::rect(Point::from_mm(x, 0.0), Point::from_mm(x + 10.0, 10.0)),
+            fill: Vec::new(),
+            priority: 0,
+            keepout,
+            component: None,
+            name: None,
+        });
+    }
+    let d = board_drawing(&board, &BoardOptions::default());
+    let visible = |l: &DrawLayer| l.key == Layer::TOP_COPPER.key();
+    for (i, x) in [(0, 0.0), (1, 20.0)] {
+        let hits = d.hit([x + 0.5, 0.0], 0.05, visible);
+        assert!(hits.contains(&Owner::Zone(i)), "{i}: {hits:?}");
+    }
+}

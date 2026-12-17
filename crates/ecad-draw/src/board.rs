@@ -2,15 +2,15 @@
 
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Pad, PadCopper};
-use ecad_model::geometry::{HAlign, VAlign, normalize_degrees};
+use ecad_model::geometry::{Dash, HAlign, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, Side};
 use ecad_model::outline::board_polygons;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{simplify::SimplifyShape, single::SingleFloatOverlay};
 
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba, contour_pts, len,
-    polygon_rings, pt, shape_prims, text_prim,
+    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba, contour_pts,
+    dash_pattern, dashed, len, polygon_rings, pt, shape_prims, text_prim,
 };
 
 mod regions;
@@ -335,6 +335,9 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
     result
 }
 
+/// Width of the dashed outline of an unfilled zone or a keep-out area, millimetres.
+const ZONE_OUTLINE: f32 = 0.05;
+
 /// Radial clearance of an antipad on a negative plane beyond the hole's edge: Altium's
 /// default power-plane clearance (20 mil). The model carries no per-design value.
 pub const PLANE_CLEARANCE: i64 = 508_000;
@@ -486,8 +489,26 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
         .zones
         .iter()
         .enumerate()
-        .filter(|(_, z)| z.layer == layer && !z.keepout)
+        .filter(|(_, z)| z.layer == layer)
     {
+        if z.keepout || z.fill.is_empty() {
+            // A keep-out or a zone saved unfilled: its outline, dashed and thin, so it can
+            // be seen and picked.
+            let ring = contour_pts(&z.outline);
+            let pattern = dash_pattern(Dash::Dash, ZONE_OUTLINE).unwrap_or_default();
+            for points in dashed(&ring, true, &pattern) {
+                dl.items.push(
+                    Item::new(Prim::Stroke {
+                        points,
+                        width: ZONE_OUTLINE,
+                        closed: false,
+                    })
+                    .owner(Some(Owner::Zone(i)))
+                    .net(z.net),
+                );
+            }
+            continue;
+        }
         for p in &z.fill {
             dl.items.push(
                 Item::new(Prim::Fill {
