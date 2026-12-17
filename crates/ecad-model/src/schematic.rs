@@ -42,6 +42,10 @@ pub struct SheetInstance {
 impl Schematic {
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
     /// symbol's file name against [`Sheet::file_name`]. Cycles and missing files are skipped.
+    ///
+    /// Roots are sheet 0 and every sheet that no sheet symbol of any sheet places, in sheet
+    /// order. A sheet that is still unreached after all roots were walked (it is only placed
+    /// from inside a cycle) becomes a root too.
     pub fn build_instances(&mut self) {
         self.instances.clear();
         if self.sheets.is_empty() {
@@ -57,13 +61,28 @@ impl Schematic {
         let find = |file: &str| {
             let f = norm(file);
             by_file.get(&f).copied().or_else(|| {
-                // Match on the bare file name when paths differ.
+                // Match on the bare file name when paths differ, but only when that name is
+                // unambiguous: two files of one name in different folders are different sheets.
                 let base = f.rsplit('/').next().unwrap_or(&f).to_owned();
-                by_file
+                let mut hits = by_file
                     .iter()
-                    .find(|(k, _)| k.rsplit('/').next() == Some(base.as_str()))
-                    .map(|(_, &v)| v)
+                    .filter(|(k, _)| k.rsplit('/').next() == Some(base.as_str()));
+                match (hits.next(), hits.next()) {
+                    (Some((_, &v)), None) => Some(v),
+                    _ => None,
+                }
             })
+        };
+        let placed: Vec<bool> = {
+            let mut placed = vec![false; self.sheets.len()];
+            for sheet in &self.sheets {
+                for sym in &sheet.sheet_symbols {
+                    if let Some(child) = find(&sym.file_name) {
+                        placed[child] = true;
+                    }
+                }
+            }
+            placed
         };
         self.instances.push(SheetInstance {
             path: "/".to_owned(),
@@ -72,6 +91,8 @@ impl Schematic {
             parent: None,
             symbol: None,
         });
+        // Further roots: sheets nothing places, walked after the first root in sheet order.
+        let mut roots = (1..self.sheets.len()).filter(|&i| !placed[i]);
         let mut next = 0;
         while next < self.instances.len() {
             let inst = self.instances[next].clone();
@@ -107,11 +128,15 @@ impl Schematic {
                 });
             }
             next += 1;
-            // Flat designs have several top sheets: any sheet nothing placed becomes a root too.
-            if next == self.instances.len()
-                && let Some(orphan) =
-                    (0..self.sheets.len()).find(|&i| !self.instances.iter().any(|x| x.sheet == i))
-            {
+            if next < self.instances.len() {
+                continue;
+            }
+            // Flat designs have several top sheets: walk the next sheet nothing places, then
+            // any sheet left unreached (only placed from within a cycle).
+            let orphan = roots.next().or_else(|| {
+                (0..self.sheets.len()).find(|&i| !self.instances.iter().any(|x| x.sheet == i))
+            });
+            if let Some(orphan) = orphan {
                 self.instances.push(SheetInstance {
                     path: format!("/{}", self.sheets[orphan].name),
                     name: self.sheets[orphan].name.clone(),
@@ -137,7 +162,10 @@ pub struct Sheet {
     pub paper: Option<Size>,
     /// Lower-left corner of the paper in sheet coordinates.
     pub paper_origin: Point,
-    /// Title block fields (title, date, revision, company, comments).
+    /// Title block fields. Readers set the canonical lower-case keys `title`, `revision`,
+    /// `date`, `company`, `comment1` … `comment9`, `sheet_number` and `sheet_count` when the
+    /// source has those facts; a reader may also keep the tool's own parameter names beside
+    /// them (Altium keeps every parameter under its own name for special strings).
     pub title_block: BTreeMap<String, String>,
     /// Placed symbols.
     pub symbols: Vec<SchSymbol>,
@@ -183,6 +211,13 @@ pub struct Sheet {
     /// when the source sets one (KiCad's project "text offset ratio").
     #[cfg_attr(feature = "serde", serde(default))]
     pub label_offset_ratio: Option<f64>,
+    /// Bus aliases defined on this sheet: alias name to member names, as written (KiCad
+    /// `bus_alias`). A bus label or sheet pin that names an alias carries these members.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub bus_aliases: BTreeMap<String, Vec<String>>,
 }
 
 /// The border, reference zones and title block a sheet asks for.
@@ -286,10 +321,15 @@ pub struct SchSymbol {
     /// Placement origin.
     pub position: Point,
     /// Rotation, degrees counter-clockwise.
+    ///
+    /// The library symbol is first turned by `rotation`, then mirrored in sheet axes by
+    /// `mirror_x` / `mirror_y`. [`SchSymbol::graphics`], [`SchSymbol::pins`] and
+    /// [`SchSymbol::fields`] are already transformed; these three fields are informational.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub rotation: f64,
-    /// Mirrored about the symbol's own Y axis (before rotation).
+    /// Mirrored about the sheet's X axis after rotation (Y changes sign).
     pub mirror_x: bool,
-    /// Mirrored about the symbol's own X axis (before rotation).
+    /// Mirrored about the sheet's Y axis after rotation (X changes sign).
     pub mirror_y: bool,
     /// Unit (part) number for multi-unit parts, starting at 1.
     pub unit: u32,
@@ -300,9 +340,11 @@ pub struct SchSymbol {
     pub graphics: Vec<SchGraphic>,
     /// Pins in sheet coordinates.
     pub pins: Vec<Pin>,
-    /// Visible fields (designator, value, others) in sheet coordinates.
+    /// Fields (designator, value, others) in sheet coordinates. Hidden fields are kept with
+    /// `text.visible == false`.
     pub fields: Vec<Field>,
-    /// All properties, visible or not.
+    /// All properties, visible or not, under the tool's own key names. Readers also set the
+    /// canonical lower-case keys `description` and `datasheet` when the source has those facts.
     pub properties: BTreeMap<String, String>,
     /// Excluded from the bill of materials.
     pub exclude_from_bom: bool,
@@ -315,6 +357,11 @@ pub struct SchSymbol {
     /// Designators by sheet instance path, for sheets used more than once. Instances not listed
     /// use [`SchSymbol::designator`].
     pub instance_designators: BTreeMap<String, String>,
+    /// A power symbol (KiCad `(power)` / `(power local)`): it names a net by its value through
+    /// a label the reader emits ([`LabelKind::Power`], or [`LabelKind::Local`] for a local power
+    /// symbol), and its hidden power pins do not join a global net by pin name.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub power: bool,
 }
 
 impl SchSymbol {
@@ -330,10 +377,54 @@ impl SchSymbol {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Field {
-    /// Field name, such as `Reference` or `Value`.
+    /// Field name as the tool writes it, such as `Reference` (KiCad) or `Designator` (Altium).
     pub name: String,
-    /// Text and placement.
+    /// Text and placement; `text.visible` is false for a hidden field.
     pub text: Text,
+    /// What the field means, independent of the tool's spelling. Readers set it with
+    /// [`FieldRole::from_name`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub role: FieldRole,
+}
+
+/// What a symbol field represents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum FieldRole {
+    /// The reference designator (KiCad `Reference`, Altium `Designator`).
+    Reference,
+    /// The value (KiCad `Value`, Altium `Comment`).
+    Value,
+    /// The footprint (KiCad `Footprint`).
+    Footprint,
+    /// The datasheet link (KiCad and Altium `Datasheet`).
+    Datasheet,
+    /// Any other field.
+    #[default]
+    Other,
+}
+
+impl FieldRole {
+    /// The role of a field by its name, case-insensitively: `Reference` and `Designator` are
+    /// [`FieldRole::Reference`], `Value` and `Comment` are [`FieldRole::Value`], `Footprint` and
+    /// `Datasheet` their own roles, anything else [`FieldRole::Other`]. Readers share this one
+    /// mapping.
+    pub fn from_name(name: &str) -> Self {
+        let name = name.trim();
+        let is = |s: &str| name.eq_ignore_ascii_case(s);
+        if is("reference") || is("designator") {
+            FieldRole::Reference
+        } else if is("value") || is("comment") {
+            FieldRole::Value
+        } else if is("footprint") {
+            FieldRole::Footprint
+        } else if is("datasheet") {
+            FieldRole::Datasheet
+        } else {
+            FieldRole::Other
+        }
+    }
 }
 
 /// Electrical type of a pin.
@@ -403,6 +494,7 @@ pub struct Pin {
     /// The electrical connection point (the outer end of the pin).
     pub position: Point,
     /// Direction from the connection point toward the symbol body, degrees.
+    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
     pub direction: f64,
     /// Pin length.
     pub length: Coord,
@@ -623,10 +715,96 @@ pub struct SchImage {
     pub max: Point,
     /// MIME type such as `image/png`.
     pub mime: String,
-    /// Image bytes.
+    /// Image bytes. The serde form leaves them out (lossy for payloads): an image read back
+    /// from it has an empty `data`.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub data: Vec<u8>,
 }
 
 /// The default wire width when a source leaves it at zero, 6 mil like KiCad.
 pub const DEFAULT_WIRE_WIDTH: Coord = 152_400;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(name: &str, children: &[&str]) -> Sheet {
+        Sheet {
+            name: name.into(),
+            file_name: format!("{name}.sch"),
+            sheet_symbols: children
+                .iter()
+                .map(|c| SheetSymbol {
+                    name: (*c).into(),
+                    file_name: format!("{c}.sch"),
+                    ..SheetSymbol::default()
+                })
+                .collect(),
+            ..Sheet::default()
+        }
+    }
+
+    #[test]
+    fn a_sheet_placed_by_a_later_root_is_not_a_root() {
+        let mut s = Schematic {
+            sheets: vec![
+                sheet("Top1", &[]),
+                sheet("Child2", &[]),
+                sheet("Top2", &["Child2"]),
+            ],
+            instances: Vec::new(),
+        };
+        s.build_instances();
+        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/Top2", "/Top2/Child2"]);
+        assert_eq!(s.instances.iter().filter(|i| i.sheet == 1).count(), 1);
+    }
+
+    #[test]
+    fn a_sheet_reached_only_through_a_cycle_still_gets_an_instance() {
+        let mut s = Schematic {
+            sheets: vec![sheet("Root", &[]), sheet("A", &["B"]), sheet("B", &["A"])],
+            instances: Vec::new(),
+        };
+        s.build_instances();
+        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/A", "/A/B"]);
+    }
+
+    #[test]
+    fn bare_file_names_only_match_when_unambiguous() {
+        let mut a = sheet("A", &[]);
+        a.file_name = "x/child.sch".into();
+        let mut b = sheet("B", &[]);
+        b.file_name = "y/child.sch".into();
+        let mut root = sheet("Root", &["child"]);
+        root.sheet_symbols[0].file_name = "z/child.sch".into();
+        let mut s = Schematic {
+            sheets: vec![root, a, b],
+            instances: Vec::new(),
+        };
+        s.build_instances();
+        // Neither A nor B is the root's child: both become roots of their own.
+        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/A", "/B"]);
+        s.sheets.pop();
+        s.build_instances();
+        let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/child"]);
+    }
+
+    #[test]
+    fn field_roles_by_name() {
+        for (name, role) in [
+            ("Reference", FieldRole::Reference),
+            ("DESIGNATOR", FieldRole::Reference),
+            ("value", FieldRole::Value),
+            ("Comment", FieldRole::Value),
+            ("Footprint", FieldRole::Footprint),
+            ("Datasheet", FieldRole::Datasheet),
+            ("MPN", FieldRole::Other),
+        ] {
+            assert_eq!(FieldRole::from_name(name), role, "{name}");
+        }
+    }
+}

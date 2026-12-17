@@ -125,8 +125,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                 ));
                 // Hidden power pins join the net named after the pin.
                 // Power symbols name their net by value instead (a label at the pin).
-                let power_symbol = sym.properties.get("power").is_some_and(|v| v == "yes");
-                if !power_symbol
+                if !sym.power
                     && pin.hidden
                     && pin.electrical == PinElectrical::PowerIn
                     && !pin.name.is_empty()
