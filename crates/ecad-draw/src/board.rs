@@ -1,5 +1,7 @@
 //! Boards as layered display lists.
 
+use std::collections::HashMap;
+
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Pad, PadCopper};
 use ecad_model::geometry::{Dash, HAlign, VAlign, normalize_degrees};
@@ -146,6 +148,11 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     order.extend(extra);
     order.push(Layer::BoardOutline);
 
+    let by_layer = ByLayer::new(board);
+    let silk_graphics = by_layer
+        .graphics
+        .keys()
+        .any(|l| matches!(l, Layer::Silkscreen(_)));
     let mut layers = Vec::new();
     for layer in order {
         let source = board.layers.iter().find(|i| i.layer == layer);
@@ -157,13 +164,9 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             .map_or_else(|| layer_color(layer), Rgba::from);
         let visible = layer.is_copper()
             || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
-            || (layer == Layer::Fabrication(front)
-                && board
-                    .graphics
-                    .iter()
-                    .all(|g| !matches!(g.layer, Layer::Silkscreen(_))));
+            || (layer == Layer::Fabrication(front) && !silk_graphics);
         let mut dl = DrawLayer::new(layer.key(), name, kind_of(layer), color, visible);
-        fill_layer(&mut dl, board, layer, front);
+        fill_layer(&mut dl, board, &by_layer, layer);
         regions::clip(board, layer, &mut dl);
         if layer.is_copper() && layer.side() != Some(front) {
             dl.color = dl.color.with_alpha(170);
@@ -335,6 +338,46 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
     result
 }
 
+/// Indices of a board's zones, tracks, graphics and texts by layer, built once so each layer
+/// visits only its own items (in their original order).
+struct ByLayer {
+    zones: HashMap<Layer, Vec<usize>>,
+    tracks: HashMap<Layer, Vec<usize>>,
+    graphics: HashMap<Layer, Vec<usize>>,
+    texts: HashMap<Layer, Vec<usize>>,
+}
+
+impl ByLayer {
+    fn new(board: &Board) -> Self {
+        fn bucket(layers: impl Iterator<Item = Layer>) -> HashMap<Layer, Vec<usize>> {
+            let mut m: HashMap<Layer, Vec<usize>> = HashMap::new();
+            for (i, l) in layers.enumerate() {
+                m.entry(l).or_default().push(i);
+            }
+            m
+        }
+        Self {
+            zones: bucket(board.zones.iter().map(|z| z.layer)),
+            tracks: bucket(board.tracks.iter().map(|t| t.layer)),
+            graphics: bucket(board.graphics.iter().map(|g| g.layer)),
+            texts: bucket(board.texts.iter().map(|t| t.layer)),
+        }
+    }
+}
+
+/// The items of `items` on `layer`, with their indices, in their original order.
+fn on<'a, T>(
+    index: &'a HashMap<Layer, Vec<usize>>,
+    items: &'a [T],
+    layer: Layer,
+) -> impl Iterator<Item = (usize, &'a T)> + 'a {
+    index
+        .get(&layer)
+        .into_iter()
+        .flatten()
+        .map(move |&i| (i, &items[i]))
+}
+
 /// Width of the dashed outline of an unfilled zone or a keep-out area, millimetres.
 const ZONE_OUTLINE: f32 = 0.05;
 
@@ -345,12 +388,9 @@ pub const PLANE_CLEARANCE: i64 = 508_000;
 /// A negative plane layer (CONTRACT D6): the plane area first (the zone outlines on the
 /// layer, or the board area when there are none), then everything stored on the layer and
 /// the antipads of through pads and vias on another net as clear items. No positive lands.
-fn negative_plane(dl: &mut DrawLayer, board: &Board, layer: Layer) {
-    let zones: Vec<(usize, &ecad_model::board::Zone)> = board
-        .zones
-        .iter()
-        .enumerate()
-        .filter(|(_, z)| z.layer == layer && !z.keepout)
+fn negative_plane(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Layer) {
+    let zones: Vec<(usize, &ecad_model::board::Zone)> = on(&by_layer.zones, &board.zones, layer)
+        .filter(|(_, z)| !z.keepout)
         .collect();
     let zone_rings: Vec<Vec<ecad_model::geometry::Point>> = zones
         .iter()
@@ -400,17 +440,12 @@ fn negative_plane(dl: &mut DrawLayer, board: &Board, layer: Layer) {
         item.clear = true;
         dl.items.push(item);
     };
-    for (i, t) in board
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.layer == layer)
-    {
+    for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
         for prim in shape_prims(&t.shape, len(t.width), false) {
             clear(dl, Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
-    for g in board.graphics.iter().filter(|g| g.layer == layer) {
+    for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
         let width = if g.stroke.width > 0 {
             len(g.stroke.width)
         } else {
@@ -420,11 +455,7 @@ fn negative_plane(dl: &mut DrawLayer, board: &Board, layer: Layer) {
             clear(dl, Item::new(prim).owner(g.component.map(Owner::Component)));
         }
     }
-    for t in board
-        .texts
-        .iter()
-        .filter(|t| t.layer == layer && t.text.visible)
-    {
+    for (_, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
         clear(
             dl,
             Item::new(board_text_prim(t)).owner(t.component.map(Owner::Component)),
@@ -480,17 +511,12 @@ fn negative_plane(dl: &mut DrawLayer, board: &Board, layer: Layer) {
     }
 }
 
-fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
+fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Layer) {
     if layer.is_copper() && board.negative_planes.contains(&layer) {
-        negative_plane(dl, board, layer);
+        negative_plane(dl, board, by_layer, layer);
         return;
     }
-    for (i, z) in board
-        .zones
-        .iter()
-        .enumerate()
-        .filter(|(_, z)| z.layer == layer)
-    {
+    for (i, z) in on(&by_layer.zones, &board.zones, layer) {
         if z.keepout || z.fill.is_empty() {
             // A keep-out or a zone saved unfilled: its outline, dashed and thin, so it can
             // be seen and picked.
@@ -519,18 +545,13 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
             );
         }
     }
-    for (i, t) in board
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.layer == layer)
-    {
+    for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
         for prim in shape_prims(&t.shape, len(t.width), false) {
             dl.items
                 .push(Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
-    for g in board.graphics.iter().filter(|g| g.layer == layer) {
+    for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
         if g.stroke.is_none() && !g.filled {
             continue;
         }
@@ -618,12 +639,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
             }
         }
     }
-    for t in board
-        .texts
-        .iter()
-        .filter(|t| t.layer == layer && t.text.visible)
-    {
-        let _ = front;
+    for (_, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
         #[cfg(feature = "liberation-fonts")]
         if let Some(ink) = crate::lettering::ink(t) {
             dl.items.extend(ink.into_iter().map(|rings| {
