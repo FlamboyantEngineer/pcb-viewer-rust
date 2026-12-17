@@ -2,7 +2,7 @@
 
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Pad, PadCopper};
-use ecad_model::geometry::{HAlign, TextMetrics, VAlign, normalize_degrees};
+use ecad_model::geometry::{HAlign, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, Side};
 
 use crate::{
@@ -444,20 +444,21 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
     }
 }
 
-/// The text primitive for a piece of board text, placed the way its source tool draws it:
-/// bottom-side text mirrored, KiCad text kept upright, Altium text at its true angle.
+/// The text primitive for a piece of board text, drawn as the model stores it: at
+/// `Text.rotation`, anchored by its stored alignment, mirrored exactly when
+/// `TextStyle.mirrored` says so (CONTRACT D5; readers resolve tool rules such as KiCad's
+/// keep-upright). `TextStyle.metrics` only selects glyph metrics and anchor placement.
 pub fn board_text_prim(t: &BoardText) -> Prim {
-    let mirrored = t.text.style.mirrored
-        || (t.text.style.metrics == TextMetrics::KiCad && t.layer.side() == Some(Side::Bottom));
     let anchor = Anchor {
         h: t.text.style.h_align,
         v: t.text.style.v_align,
     };
-    let (rotation, anchor) = match t.text.style.metrics {
-        TextMetrics::KiCad => readable(t.text.rotation, anchor),
-        TextMetrics::Altium => (normalize_degrees(t.text.rotation) as f32, anchor),
-    };
-    text_prim(&t.text, rotation, anchor, mirrored)
+    text_prim(
+        &t.text,
+        normalize_degrees(t.text.rotation) as f32,
+        anchor,
+        t.text.style.mirrored,
+    )
 }
 
 fn side_copper(side: Side) -> Layer {
@@ -480,7 +481,7 @@ pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
 }
 
 /// Turns text so it reads left to right or bottom to top, flipping the anchor to keep the
-/// text in place.
+/// text in place. Schematic sheets use it; board text is drawn at its stored angle.
 pub fn readable(rotation: f64, anchor: Anchor) -> (f32, Anchor) {
     let r = normalize_degrees(rotation);
     if r > 90.0 + 1e-3 && r <= 270.0 + 1e-3 {
