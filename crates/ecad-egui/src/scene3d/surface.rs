@@ -22,6 +22,8 @@ pub enum Surface {
     Silkscreen = 7,
     /// Solder paste before reflow.
     SolderPaste = 8,
+    /// Flexible dielectric film, composited over the far-side conductors.
+    FlexLaminate = 9,
 }
 
 impl Surface {
@@ -32,6 +34,7 @@ impl Surface {
             .unwrap_or(name);
         match base {
             "laminate" => Self::Laminate,
+            "flex_laminate" => Self::FlexLaminate,
             "copper" => Self::Copper,
             "mask" | "solder_mask" => Self::Mask,
             "covered_copper" => Self::CoveredCopper,
@@ -66,6 +69,7 @@ mod tests {
         for (name, surface) in [
             ("model", Surface::Model),
             ("laminate", Surface::Laminate),
+            ("flex_laminate", Surface::FlexLaminate),
             ("copper", Surface::Copper),
             ("mask", Surface::Mask),
             ("covered_copper", Surface::CoveredCopper),
@@ -87,6 +91,23 @@ mod tests {
             }
         }
         assert_eq!(Surface::from_name("unrecognized"), Surface::Model);
+    }
+
+    #[test]
+    fn flexible_film_preserves_opacity_during_upload_and_filtering() {
+        let scene = Scene {
+            materials: vec![
+                Material::srgb("flex_laminate", Color::rgba(219, 185, 119, 210), 0.0, 0.65),
+                Material::srgb("laminate", Color::rgb(210, 180, 130), 0.0, 0.65),
+            ],
+            meshes: vec![triangle(0), triangle(1)],
+            ..Scene::default()
+        };
+        let data = Scene3dData::from_scene(&scene, &Board::default(), &mut MemoryModels::default());
+        let filtered = data.filtered(|mesh| mesh.surface == Surface::FlexLaminate);
+        assert_eq!(filtered.meshes.len(), 1);
+        let (color, _) = material(&filtered.meshes[0], &BTreeSet::new());
+        assert!((color[3] - 210.0 / 255.0).abs() < 1e-6);
     }
 
     #[test]

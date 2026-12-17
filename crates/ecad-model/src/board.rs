@@ -19,6 +19,60 @@ pub type NetId = usize;
 /// Index into [`Board::components`].
 pub type ComponentId = usize;
 
+/// A routed area with its own ordered physical stack, such as a flexible tail.
+/// Heights use the primary board's midplane as the datum, positive toward the top.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct StackRegion {
+    /// Region name in the document.
+    pub name: String,
+    /// Name of the stack used in this area.
+    pub stack_name: String,
+    /// Whether this area bends.
+    pub is_flex: bool,
+    /// Boundary and optional routed holes in board coordinates.
+    pub polygon: Polygon,
+    /// Physical members of the regional stack, top to bottom.
+    pub layers: Vec<StackEntry>,
+    /// Source material names at the corresponding layer indices, empty if unspecified.
+    pub materials: Vec<String>,
+    /// Upper structural face, excluding surface coatings.
+    pub top: Coord,
+    /// Lower structural face, excluding surface coatings.
+    pub bottom: Coord,
+}
+
+impl StackRegion {
+    /// Whether this layer is present in the regional stack.
+    pub fn contains_layer(&self, layer: Layer) -> bool {
+        self.layers.iter().any(|row| row.layer == Some(layer))
+    }
+
+    /// Whether a board point lies in this region, excluding holes.
+    pub fn contains_point(&self, point: Point) -> bool {
+        let inside = |contour: &Contour| {
+            let bounds = contour.bbox();
+            if point.x < bounds.min.x
+                || point.x > bounds.max.x
+                || point.y < bounds.min.y
+                || point.y > bounds.max.y
+            {
+                return false;
+            }
+            let points = contour.flatten(250.0);
+            points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .fold(false, |hit, (a, b)| {
+                    hit ^ ((a.y > point.y) != (b.y > point.y)
+                        && ((point.x - a.x) as f64)
+                            < (point.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64)
+                })
+        };
+        inside(&self.polygon.outline) && !self.polygon.holes.iter().any(inside)
+    }
+}
+
 /// A whole board.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -27,6 +81,12 @@ pub struct Board {
     pub thickness: Coord,
     /// Physical layers, top to bottom. May be empty when the source has no stack-up.
     pub stackup: Vec<StackEntry>,
+    /// Areas using distinct physical stacks. Empty for a uniform board.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub stack_regions: Vec<StackRegion>,
     /// Layers used by the design, with their source names, in display order.
     pub layers: Vec<LayerInfo>,
     /// Number of copper layers.
@@ -698,6 +758,20 @@ pub enum TextRole {
     Value,
 }
 
+/// Fixed backdrop of a framed board inscription, in local, pre-rotation coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct TextFrame {
+    /// Size of the rectangle, including the clear border.
+    pub size: Size,
+    /// Inset from the rectangle when aligned to an edge.
+    pub border: Coord,
+    /// Alignment of the inscription inside its rectangle.
+    pub horizontal: crate::geometry::HAlign,
+    /// Vertical alignment inside the rectangle.
+    pub vertical: crate::geometry::VAlign,
+}
+
 /// Text on a board layer.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -712,6 +786,12 @@ pub struct BoardText {
     pub component: Option<ComponentId>,
     /// Knockout (inverted) text, drawn as a filled box with the glyphs removed.
     pub knockout: bool,
+    /// Fixed-size knockout rectangle, when specified by the author.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub frame: Option<TextFrame>,
 }
 
 /// A hole that is not part of a pad or via, such as a mounting hole drawn as a hole.

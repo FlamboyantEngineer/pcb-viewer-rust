@@ -17,12 +17,13 @@ pub mod glb;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
+mod regions;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId};
+use ecad_model::board::{Board, ComponentId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::Side;
 
@@ -88,6 +89,8 @@ pub mod mat {
     pub const BOTTOM_COVERED_COPPER: usize = 10;
     /// Bottom silkscreen ink.
     pub const BOTTOM_SILK: usize = 11;
+    /// Flexible insulating film visible between the exposed conductors.
+    pub const FLEX: usize = 12;
 }
 
 /// What to put in the scene and how it looks.
@@ -178,16 +181,7 @@ const Z_COPPER: f64 = 0.018;
 /// Builds the scene for a board.
 pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
     let mut b = Builder::new(board, options);
-    let stack = copper::stack(board, b.scene.thickness);
-    let bores = b.drills(&stack);
-    let area = b.board_area();
-    b.body(&stack, &bores, &area);
-    if options.surface {
-        for foil in &stack {
-            b.surface(foil, &bores, &area);
-        }
-        b.barrels(&stack, &bores, &area);
-    }
+    b.build_stack_regions();
     if options.components {
         b.components();
     }
@@ -198,6 +192,7 @@ pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
 
 struct Builder<'a> {
     board: &'a Board,
+    region: Option<&'a StackRegion>,
     options: &'a SceneOptions,
     scene: Scene,
     tol_nm: f64,
@@ -216,6 +211,7 @@ impl<'a> Builder<'a> {
         let materials = surface::materials(board, options);
         Self {
             board,
+            region: None,
             options,
             scene: Scene {
                 origin: board.bbox().center(),
@@ -258,8 +254,8 @@ impl<'a> Builder<'a> {
     fn face_z(&self, side: Side) -> (f64, f64) {
         let half = self.scene.thickness / 2.0;
         match side {
-            Side::Top => (half, 1.0),
-            Side::Bottom => (-half, -1.0),
+            Side::Top => (self.region.map_or(half, |r| r.top as f64 / 1e6), 1.0),
+            Side::Bottom => (self.region.map_or(-half, |r| r.bottom as f64 / 1e6), -1.0),
         }
     }
 
@@ -406,6 +402,10 @@ impl<'a> Builder<'a> {
             if comp.do_not_populate && !self.options.show_dnp {
                 continue;
             }
+            self.region = board
+                .stack_regions
+                .iter()
+                .find(|r| r.contains_point(comp.position));
             let (face, _) = self.face_z(comp.side);
             let at = self.xy(comp.position);
             let mut frame = mul(&translate(at[0], at[1], face), &rotate_z(comp.rotation));

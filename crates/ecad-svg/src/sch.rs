@@ -417,6 +417,10 @@ fn label(svg: &mut Svg, l: &NetLabel, theme: &SchTheme) {
         _ => &theme.global_label,
     };
     let color = color_or(l.text.style.color, color);
+    if let Some(t) = l.artwork_text() {
+        writer::text(svg, &t, &color, r#" stroke="none""#);
+        return;
+    }
     let has_outline = !matches!(l.shape, LabelShape::None)
         && l.kind != LabelKind::Local
         && l.kind != LabelKind::Power;

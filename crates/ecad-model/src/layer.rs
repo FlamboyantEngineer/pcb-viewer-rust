@@ -191,6 +191,24 @@ pub enum StackMaterial {
     SolderMask,
     /// Silkscreen ink.
     Silkscreen,
+    /// Solder paste stencil.
+    SolderPaste,
+    /// Insulating cover film on a flexible circuit.
+    Coverlay,
+    /// Structural bonding film.
+    Adhesive,
+    /// Reinforcement backing on a flexible circuit.
+    Stiffener,
+}
+
+impl StackMaterial {
+    /// Whether the material contributes to the core's finished thickness.
+    pub fn structural(self) -> bool {
+        matches!(
+            self,
+            Self::Copper | Self::Dielectric | Self::Adhesive | Self::Stiffener
+        )
+    }
 }
 
 /// One physical layer of the board, top to bottom.

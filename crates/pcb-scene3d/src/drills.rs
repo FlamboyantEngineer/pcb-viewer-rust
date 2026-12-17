@@ -154,18 +154,24 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
-        let half = self.scene.thickness / 2.0;
-        let mut faces = Mesh::new("board_faces", mat::LAMINATE);
-        let mut edges = Mesh::new("board_edges", mat::LAMINATE);
+        let top_face = self.face_z(ecad_model::layer::Side::Top).0;
+        let bottom_face = self.face_z(ecad_model::layer::Side::Bottom).0;
+        let substrate = if self.region.is_some_and(|r| r.is_flex) {
+            mat::FLEX
+        } else {
+            mat::LAMINATE
+        };
+        let mut faces = Mesh::new("board_faces", substrate);
+        let mut edges = Mesh::new("board_edges", substrate);
 
         // Cut only the material a drill crosses. Through drills need a single
         // section; blind and buried drills introduce breaks at their endpoints.
-        let mut levels = vec![-half, half];
+        let mut levels = vec![bottom_face, top_face];
         let mut cuts = Vec::with_capacity(bores.len());
         for bore in bores {
             if let Some((bottom, top)) = bore.depths(stack) {
-                let lo = bottom.max(-half);
-                let hi = top.min(half);
+                let lo = bottom.max(bottom_face);
+                let hi = top.min(top_face);
                 if lo < hi {
                     levels.extend([lo, hi]);
                     cuts.push((lo, hi, bore.clearance.as_ref().unwrap_or(&bore.ring)));
@@ -206,7 +212,7 @@ impl<'a> Builder<'a> {
             previous = current;
         }
         for shape in &previous {
-            faces.flat(shape, half, true);
+            faces.flat(shape, top_face, true);
         }
         self.scene.meshes.extend([faces, edges]);
     }

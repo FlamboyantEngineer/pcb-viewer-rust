@@ -13,6 +13,7 @@
 
 pub mod board;
 pub mod font;
+pub mod lettering;
 pub mod sheet;
 pub mod tess;
 
@@ -561,6 +562,8 @@ pub struct DrawLayer {
     pub color: Rgba,
     /// Shown when the drawing opens.
     pub visible: bool,
+    /// Optional background grid pitch in millimetres, relative to the drawing frame.
+    pub grid_pitch: Option<f32>,
     /// Items in drawing order.
     pub items: Vec<Item>,
 }
@@ -580,6 +583,7 @@ impl DrawLayer {
             kind,
             color,
             visible,
+            grid_pitch: None,
             items: Vec::new(),
         }
     }
@@ -627,6 +631,8 @@ pub struct Drawing {
     pub background: Rgba,
     /// Fill drawn under every layer (the board substrate), as even-odd rings.
     pub substrate: Option<(Vec<Vec<Pt>>, Rgba)>,
+    /// Regional laminate fills above the base substrate and below all artwork.
+    pub substrate_regions: Vec<(Vec<Vec<Pt>>, Rgba)>,
     /// Mirrored left to right (a board seen from below).
     pub mirrored: bool,
     /// Images referenced by [`Prim::Image`].
