@@ -1,0 +1,102 @@
+# Viewer build workflows
+
+Run at the repository root with Python 3.11 or newer. The commands below work in
+PowerShell. In a Linux or WSL shell use `python3` in place of `python`.
+Each wrapper invocation starts a cold build. A command with `:::` between stages
+keeps the same lease and the files produced by its earlier stages.
+
+## Entry points
+
+| Task | Command |
+| --- | --- |
+| Check the six workspace crates | `python scripts/clean-build.py check --locked --workspace` |
+| Lint both feature sets | `python scripts/clean-build.py clippy --locked --workspace --all-targets -- -D warnings ::: clippy --locked --workspace --all-targets --all-features -- -D warnings` |
+| Test both feature sets | `python scripts/clean-build.py test --locked --workspace ::: test --locked --workspace --all-features` |
+| Check interactive drawing and picking against the bundled-font digests | `python scripts/clean-build.py test --locked -p ecad-egui --features liberation-fonts --test view_output` |
+| Measure synthetic large-board frame times | `python scripts/clean-build.py test --locked --release -p ecad-egui --test view_speed -- --ignored --nocapture` |
+| Compile benchmark targets | `python scripts/clean-build.py bench --locked --workspace --no-run` |
+| Run STEP model regressions | `python scripts/clean-build.py test --locked -p pcb-scene3d --features step` |
+| Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step --example model2glb -- "part.step" "part.glb"` |
+| Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
+| Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
+| Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps` |
+
+The native interactive viewer and the WebGL 2 viewer are libraries. The application
+embedding the viewer owns launch and packaging. Install the web target with
+`rustup target add wasm32-unknown-unknown`. The web build resolves to
+`target/wasm32-unknown-unknown/debug/`, including `libecad_egui.rlib`.
+The model converter writes the specified output file. Choose an unused destination
+outside `target/` for a GLB you want to keep.
+
+The timing benchmark runs as an ignored release test. Keep measurement logs outside
+`target/`. To print the rendering digest table for review, set `PRINT_DIGESTS=1`
+for the rendering test and append `-- --nocapture`. Review any differences before
+editing the expected values. The table is evidence, never a cleanup input.
+
+## Workspace ownership
+
+The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-draw`,
+`ecad-svg`, `ecad-egui` and `pcb-scene3d`. Both Cargo target and build directories
+resolve to the workspace's own `target/`. This project has no checked-in Cargo
+output overrides, IDE tasks, separate native launch script or packaging pipeline.
+The GitHub Actions workflow runs lint, tests and the web build as one invocation.
+It restores no target cache. Formatting with `cargo fmt --all --check` does not
+compile anything.
+
+The managed command owns Cargo outputs for every profile and target, including
+incremental files, test and example executables, symbols, build scripts, generated
+documentation and fingerprints. The runner pins `CARGO_TARGET_DIR`,
+`CARGO_BUILD_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` to this workspace's `target/`
+and rejects command-line overrides such as `--target-dir` and `--build-dir`.
+Sibling checkouts and their independent
+outputs, the registry, installed toolchains, tracked source and test fixtures,
+font files and licences, reference geometry, baselines, user CAD files and exported
+artifacts stay outside cleanup. Building this library as a path dependency does
+not launch its cleaner. The optional `--suite` controller runs only from PCB
+Copilot. This library's own commands always work independently of that controller.
+
+### Earlier local probes
+
+The following names came from one-off development checks. No workspace target or
+regular CI step creates them. A directory name alone is insufficient proof that
+its contents are disposable.
+
+| Location under `target/` | Producer and contents |
+| --- | --- |
+| `opacity-perf-*` | A temporary Cargo timing harness for Altium layer preparation and copper coverage. The nested Cargo target is generated. Preserve source and timings. |
+| `verify-merge-*` | A temporary canvas comparison project used during merge verification. Its source snapshots and expected digests are comparison evidence. |
+| `viewer-altium-profile-*` | A temporary Cargo diagnostic for embedded STEP models. Its timings, mesh bounds, diagnostics and source explain a model loading failure. |
+| `viewer-step-profile-*` | A temporary STEP diagnostic for assembly placement and spline evaluation. Preserve its records and source. |
+
+The wrapper can move recognized probe evidence under `target/evidence/` before
+cleaning generated outputs. Existing top-level profiling reports, captures and
+other evidence stay separate from Cargo products. Keep future scratch projects
+in private temporary directories. Preserve reports and reference images in a
+durable location outside the build output tree.
+
+## Coordination and checks
+
+A managed invocation holds `.pcb-build.lock` in the repository root through the
+last consuming stage. Start a profiler using a managed `run` or `test` command.
+If another invocation is active, let it finish or stop it from its own terminal.
+For a locked or unexpected path, inspect the diagnostic and preserve any work
+before retrying. Leave the lock file in place. Run `--preview` before retrying
+when ownership is unclear.
+
+```powershell
+python -B scripts/test_clean_build.py
+python -B scripts/test_viewer_cleanup.py
+```
+
+```sh
+python3 -B scripts/test_clean_build.py
+python3 -B scripts/test_viewer_cleanup.py
+```
+
+The viewer-specific check creates a temporary Git repository with spaces in its
+path and an offline Rust program. Once the program signals readiness, a second
+managed invocation must fail while the running executable stays available. After
+release, a fresh check must remove that executable and retain the recorded
+measurement. This fixture also checks that stale binaries from the four historical
+probe layouts are removed while their source and measurements survive. The test
+never points cleanup at this workspace.

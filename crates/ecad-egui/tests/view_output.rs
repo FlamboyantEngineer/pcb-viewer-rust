@@ -1,6 +1,6 @@
 //! Guards what `DrawingView` draws and reports. Each scenario's tessellated output is
 //! digested; a refactor of the view must leave every digest and every event unchanged.
-//! Run with `PRINT_DIGESTS=1 cargo test -p ecad-egui --test view_output -- --nocapture` to
+//! Run with `PRINT_DIGESTS=1 python3 scripts/clean-build.py test --locked -p ecad-egui --features liberation-fonts --test view_output -- --nocapture` to
 //! print the table after an intended rendering change.
 
 mod fixture;
