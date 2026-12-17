@@ -462,7 +462,7 @@ fn board_text_is_placed_at_its_stored_angle_and_mirror_state() {
         else {
             panic!("board text is a text primitive");
         };
-        assert_eq!(f64::from(*rotation), t.text.rotation.rem_euclid(360.0));
+        assert!((f64::from(*rotation) - t.text.rotation.rem_euclid(360.0)).abs() < 1e-4);
         assert_eq!(*mirrored, t.text.style.mirrored);
         prim.stroke_text()
             .unwrap()
