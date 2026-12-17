@@ -17,8 +17,10 @@ truck-stepio = { version = "0.3", optional = true }
 i_overlay = { version = "9.3.0", default-features = false }
 
 [features]
-default = ["step"]
-## STEP model support (pulls in the truck B-rep crates).
+default = []
+liberation-fonts = ["ecad-draw/liberation-fonts"]
+## STEP model support (pulls in the truck B-rep crates). Off by default:
+## applications that show STEP models turn it on.
 step = ["dep:truck-meshalgo", "dep:truck-stepio"]
 
 [lints]
@@ -26,3 +28,7 @@ workspace = true
 
 [dev-dependencies]
 truck-modeling = "0.6"
+
+[[example]]
+name = "model2glb"
+required-features = ["step"]

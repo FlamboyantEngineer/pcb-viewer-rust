@@ -436,6 +436,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
         .filter(|t| t.layer == layer && t.text.visible)
     {
         let _ = front;
+        #[cfg(feature = "liberation-fonts")]
         if let Some(ink) = crate::lettering::ink(t) {
             dl.items.extend(ink.into_iter().map(|rings| {
                 Item::new(Prim::Fill { rings })

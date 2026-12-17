@@ -1,6 +1,6 @@
 [package]
 name = "ecad-svg"
-description = "Renders ecad-model boards and schematic sheets to SVG"
+description = "Renders ecad-model boards and schematic sheets to SVG through ecad-draw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,11 @@ repository.workspace = true
 
 [dependencies]
 ecad-model = { workspace = true }
+ecad-draw = { workspace = true }
+
+[features]
+default = []
+liberation-fonts = ["ecad-draw/liberation-fonts"]
 
 [lints]
 workspace = true
