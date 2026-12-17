@@ -436,12 +436,55 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
             }));
             continue;
         }
-        dl.items.push(
-            Item::new(board_text_prim(t))
-                .owner(t.component.map(Owner::Component))
-                .color(t.text.style.color.map(Rgba::from)),
-        );
+        let owner = t.component.map(Owner::Component);
+        let color = t.text.style.color.map(Rgba::from);
+        let prim = board_text_prim(t);
+        if t.knockout
+            && let Some(plate) = knockout_plate(&prim)
+        {
+            // The plate, then the glyphs as clear items: they erase only the plate and what
+            // the layer drew before it (CONTRACT D7).
+            dl.items.push(Item::new(plate).owner(owner).color(color));
+            let mut glyphs = Item::new(prim).owner(owner).color(color);
+            glyphs.clear = true;
+            dl.items.push(glyphs);
+            continue;
+        }
+        dl.items.push(Item::new(prim).owner(owner).color(color));
     }
+}
+
+/// The filled box behind knockout stroke text: the ink's box in the text's own frame, grown
+/// by KiCad's knockout margin (the larger of half the pen and a ninth of the text size), then
+/// turned with the text. `None` for outline-font text.
+fn knockout_plate(prim: &Prim) -> Option<Prim> {
+    let Prim::Text {
+        position,
+        height,
+        rotation,
+        ..
+    } = prim
+    else {
+        return None;
+    };
+    let mut upright = prim.clone();
+    if let Prim::Text { rotation, .. } = &mut upright {
+        *rotation = 0.0;
+    }
+    let laid = upright.stroke_text()?;
+    if laid.bounds.is_empty() {
+        return None;
+    }
+    let b = laid.bounds.expand((laid.pen / 2.0).max(height / 9.0));
+    let (s, c) = rotation.to_radians().sin_cos();
+    let [ox, oy] = *position;
+    let ring = [b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]]
+        .map(|[x, y]| {
+            let (x, y) = (x - ox, y - oy);
+            [ox + x * c - y * s, oy + x * s + y * c]
+        })
+        .to_vec();
+    Some(Prim::Fill { rings: vec![ring] })
 }
 
 /// The text primitive for a piece of board text, drawn as the model stores it: at

@@ -75,7 +75,10 @@ fn kicad_text_keeps_its_stored_angle_and_anchor() {
     assert!((rotation - 180.0).abs() < 1e-4);
     assert_eq!(anchor.h, HAlign::Left);
     let b = Item::new(prim).bounds();
-    assert!(b.max[0] <= 10.2 && b.max[1] <= 20.3 && b.min[1] < 19.0, "{b:?}");
+    assert!(
+        b.max[0] <= 10.2 && b.max[1] <= 20.3 && b.min[1] < 19.0,
+        "{b:?}"
+    );
 }
 
 /// DR9: text on a back layer is mirrored only when the model says so.
@@ -107,4 +110,65 @@ fn back_layer_text_is_mirrored_only_when_the_model_says_so() {
         b.max[0] <= 10.0 + 0.2,
         "mirrored ink left of the anchor: {b:?}"
     );
+}
+
+fn covered(mesh: &ecad_draw::tess::Mesh2, at: [f32; 2]) -> bool {
+    let cross =
+        |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (at[1] - a[1]) - (at[0] - a[0]) * (b[1] - a[1]);
+    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+        let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+        let sides = [cross(a, b), cross(b, c), cross(c, a)];
+        sides.iter().all(|d| *d > 0.0) || sides.iter().all(|d| *d < 0.0)
+    })
+}
+
+/// DR3: KiCad knockout text is a filled plate with the glyph strokes removed.
+#[test]
+fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
+    use ecad_draw::board::{BoardOptions, board_drawing};
+    use ecad_draw::tess::Mesh2;
+    for rotation in [0.0, 30.0] {
+        let mut board = ecad_model::Board::default();
+        let mut t = board_text(
+            Layer::Silkscreen(Side::Top),
+            rotation,
+            HAlign::Left,
+            VAlign::Bottom,
+            false,
+        );
+        t.text.text = "AB".into();
+        t.knockout = true;
+        board.texts.push(t.clone());
+        let d = board_drawing(&board, &BoardOptions::default());
+        let layer = d.layer(&Layer::Silkscreen(Side::Top).key()).unwrap();
+        assert_eq!(layer.items.len(), 2);
+        assert!(matches!(layer.items[0].prim, Prim::Fill { .. }));
+        assert!(layer.items[1].clear);
+        let mesh = Mesh2::board_layer(layer);
+        let laid = board_text_prim(&t).stroke_text().unwrap();
+        // Every stroke's segment midpoints are erased.
+        for s in &laid.strokes {
+            for w in s.windows(2) {
+                let m = [
+                    f32::midpoint(w[0][0], w[1][0]),
+                    f32::midpoint(w[0][1], w[1][1]),
+                ];
+                assert!(!covered(&mesh, m), "glyph ink at {m:?} must be removed");
+            }
+        }
+        // The margin before the first glyph is solid, in the text's own frame.
+        let (s, c) = (rotation as f32).to_radians().sin_cos();
+        let mut upright = t.clone();
+        upright.text.rotation = 0.0;
+        let ub = board_text_prim(&upright).stroke_text().unwrap().bounds;
+        let local = [
+            ub.min[0] - 0.04 - 10.0,
+            f32::midpoint(ub.min[1], ub.max[1]) - 20.0,
+        ];
+        let at = [
+            10.0 + local[0] * c - local[1] * s,
+            20.0 + local[0] * s + local[1] * c,
+        ];
+        assert!(covered(&mesh, at), "margin at {at:?} at {rotation}");
+    }
 }
