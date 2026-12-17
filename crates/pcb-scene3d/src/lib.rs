@@ -16,6 +16,7 @@
 mod copper;
 mod drills;
 pub mod glb;
+pub mod gzip;
 mod levels;
 pub mod loaders;
 pub mod math;

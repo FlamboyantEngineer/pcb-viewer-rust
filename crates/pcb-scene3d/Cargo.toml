@@ -16,6 +16,7 @@ truck-meshalgo = { version = "0.4", optional = true }
 truck-stepio = { version = "0.3", optional = true }
 truck-topology = { version = "0.6", optional = true }
 i_overlay = { version = "9.3.0", default-features = false }
+miniz_oxide = "0.9"
 
 [features]
 default = []

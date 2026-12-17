@@ -1102,7 +1102,7 @@ impl MemoryModels {
                     candidates.push(base.clone());
                     if let Some((_, ext)) = name.rsplit_once('.') {
                         let stem = &base[..base.len() - ext.len() - 1];
-                        for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
+                        for alternate in ["step", "stp", "wrl", "vrml", "stl", "stpz", "wrz"] {
                             if !ext.eq_ignore_ascii_case(alternate) {
                                 candidates.push(format!("{stem}.{alternate}"));
                             }
@@ -1114,7 +1114,7 @@ impl MemoryModels {
                         .files
                         .get(candidate)
                         .or_else(|| self.files.get(&candidate.to_ascii_lowercase()))?;
-                    decode(bytes, ModelFormat::from_path(candidate))
+                    decode(bytes, pcb_scene3d::loaders::model_format(candidate))
                 };
                 candidates.iter().find_map(|c| read(c)).or_else(|| {
                     // Try flat drops only after all directory-qualified alternatives.
@@ -1126,7 +1126,7 @@ impl MemoryModels {
             }
             ModelSource::Embedded { name, data } => {
                 let format = match model.format {
-                    ModelFormat::Unknown => ModelFormat::from_path(name),
+                    ModelFormat::Unknown => pcb_scene3d::loaders::model_format(name),
                     f => f,
                 };
                 decode(data, format)
@@ -1179,6 +1179,34 @@ mod tests {
                 loaded.meshes[0].positions.contains(&[1.0, 0.0, 0.0]),
                 "{name}"
             );
+        }
+    }
+
+    /// S3-15: a dropped `.wrz` (gzip VRML) answers for a model named `.wrl` and for itself.
+    #[test]
+    fn memory_models_read_compressed_vrml() {
+        use ecad_model::board::Model3d;
+        // `gzip` of a one-triangle VRML with a point at x = 7 (VRML units of 2.54 mm).
+        let wrz: Vec<u8> = vec![
+            0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x53, 0x0e, 0x0b, 0xf2,
+            0xf5, 0x51, 0x08, 0x33, 0xd2, 0x33, 0x50, 0x28, 0x2d, 0x49, 0xb3, 0xe0, 0x0a, 0xce,
+            0x48, 0x2c, 0x48, 0x55, 0xa8, 0x56, 0x48, 0x4f, 0xcd, 0xcf, 0x4d, 0x2d, 0x29, 0xaa,
+            0x54, 0xf0, 0xcc, 0x4b, 0x49, 0xad, 0x48, 0x4d, 0x71, 0x4b, 0x4c, 0x4e, 0x0d, 0x4e,
+            0x2d, 0x01, 0xca, 0x24, 0xe7, 0xe7, 0x17, 0xa5, 0x28, 0x38, 0x83, 0xc8, 0xcc, 0xbc,
+            0xc4, 0x12, 0x90, 0xe2, 0x82, 0xfc, 0xcc, 0xbc, 0x12, 0x85, 0x68, 0x03, 0x05, 0x20,
+            0xd4, 0x51, 0x30, 0x87, 0x50, 0x06, 0x0a, 0x86, 0x0a, 0x06, 0xb1, 0x0a, 0xb5, 0x10,
+            0x0d, 0x60, 0x63, 0x40, 0x4a, 0x0c, 0x15, 0x8c, 0x14, 0x74, 0x0d, 0x41, 0xe2, 0xb5,
+            0x5c, 0x00, 0xb1, 0x77, 0xd2, 0x97, 0x7d, 0x00, 0x00, 0x00,
+        ];
+        let mut loader = MemoryModels {
+            files: HashMap::from([("lib/Box.wrz".into(), Arc::new(wrz))]),
+        };
+        for name in ["lib/Box.wrl", "lib/Box.wrz", "lib/Box.step"] {
+            let loaded = loader.load(&Model3d::from_path(name)).expect(name);
+            let mesh = &loaded.meshes[0];
+            assert_eq!(mesh.triangle_count(), 1, "{name}");
+            let x = mesh.positions.iter().map(|p| p[0]).fold(0.0, f32::max);
+            assert!((x - 7.0 * 2.54).abs() < 1e-4, "{name}: {x}");
         }
     }
 
