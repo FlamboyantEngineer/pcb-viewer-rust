@@ -492,6 +492,46 @@ impl B<'_> {
                 Some(owner),
             );
         }
+        // The marks KiCad draws outside the body end (its pin decorations, in decoration
+        // sizes): `out` runs from the body toward the connection point, `up` is +Y for a
+        // horizontal pin and -X for a vertical one.
+        let horizontal = sin.abs() < 0.5;
+        let out = |d: Coord| along(end, -d);
+        let up = |q: Point, d: Coord| {
+            if horizontal {
+                Point::new(q.x, q.y + d)
+            } else {
+                Point::new(q.x - d, q.y)
+            }
+        };
+        let diam = 2 * bubble;
+        match p.decoration {
+            PinDecoration::InputLow | PinDecoration::FallingEdgeClock => {
+                self.polyline(
+                    &[out(diam), up(out(diam), diam), end],
+                    color,
+                    line,
+                    Some(owner),
+                );
+            }
+            PinDecoration::OutputLow => {
+                self.polyline(&[up(end, diam), out(diam)], color, line, Some(owner));
+            }
+            PinDecoration::NonLogic => {
+                for (dx, dy) in [(1, 1), (1, -1)] {
+                    self.polyline(
+                        &[
+                            Point::new(end.x - dx * bubble, end.y - dy * bubble),
+                            Point::new(end.x + dx * bubble, end.y + dy * bubble),
+                        ],
+                        color,
+                        line,
+                        Some(owner),
+                    );
+                }
+            }
+            _ => {}
+        }
         let dir = normalize_degrees(p.direction);
         let vertical = (dir - 90.0).abs() < 1.0 || (dir - 270.0).abs() < 1.0;
         let rotation = if vertical { 90.0 } else { 0.0 };

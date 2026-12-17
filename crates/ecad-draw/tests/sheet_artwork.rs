@@ -317,3 +317,38 @@ fn kicad_sheet_text_without_thickness_uses_the_default_pen() {
     assert!((pen(2.54) - 0.1524).abs() < 1e-6, "{}", pen(2.54));
     assert!((pen(0.4) - 0.1).abs() < 1e-6, "{}", pen(0.4));
 }
+
+/// DR16: every pin decoration adds its own mark to the plain pin.
+#[test]
+fn pin_decorations_add_their_marks() {
+    use ecad_model::schematic::{Pin, PinDecoration, SchSymbol};
+    let strokes = |decoration| {
+        let sheet = Sheet {
+            symbols: vec![SchSymbol {
+                pins: vec![Pin {
+                    position: Point::new(0, 0),
+                    length: mm(2.54),
+                    decoration,
+                    ..Pin::default()
+                }],
+                ..SchSymbol::default()
+            }],
+            ..Sheet::default()
+        };
+        sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i.prim, Prim::Stroke { .. } | Prim::Circle { .. }))
+            .count()
+    };
+    let plain = strokes(PinDecoration::Line);
+    for d in [
+        PinDecoration::InputLow,
+        PinDecoration::OutputLow,
+        PinDecoration::NonLogic,
+        PinDecoration::FallingEdgeClock,
+    ] {
+        assert!(strokes(d) > plain, "{d:?}");
+    }
+    assert!(strokes(PinDecoration::FallingEdgeClock) > strokes(PinDecoration::Clock));
+}
