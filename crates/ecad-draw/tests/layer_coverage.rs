@@ -1,0 +1,177 @@
+//! A single PCB layer deposits one coat everywhere, regardless of primitive overlap.
+
+use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_draw::tess::Mesh2;
+use ecad_draw::{DrawLayer, Item, LayerKind, Owner, Prim, Pt, Rgba};
+use ecad_model::Board;
+use ecad_model::board::{Pad, PadShape, Track, Zone};
+use ecad_model::geometry::{Color, Contour, Point, Polygon, Shape, Size, mm};
+use ecad_model::layer::{Layer, LayerInfo, LayerSpan};
+
+fn box_ring(x: f32, y: f32, w: f32, h: f32) -> Vec<Pt> {
+    vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+}
+
+/// Count actual painted triangles at a sample away from edges.
+fn coats(mesh: &Mesh2, at: Pt) -> Vec<Rgba> {
+    let cross = |a: Pt, b: Pt| (b[0] - a[0]) * (at[1] - a[1]) - (at[0] - a[0]) * (b[1] - a[1]);
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+            let sides = [cross(a, b), cross(b, c), cross(c, a)];
+            if sides.iter().all(|d| *d > 0.0) || sides.iter().all(|d| *d < 0.0) {
+                Some(mesh.colors[tri[0] as usize])
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
+    let mut board = Board {
+        copper_layer_count: 2,
+        ..Board::default()
+    };
+    let layer = Layer::BOTTOM_COPPER;
+    board.layers.push(LayerInfo {
+        layer,
+        name: "Bottom".into(),
+        color: Some(Color::rgb(0, 0, 0)),
+    });
+    let zone = Contour::rect(Point::from_mm(5.0, 4.0), Point::from_mm(10.0, 6.0));
+    board.zones.push(Zone {
+        layer,
+        net: None,
+        outline: zone.clone(),
+        fill: vec![Polygon::simple(zone)],
+        priority: 0,
+        keepout: false,
+        component: None,
+        name: None,
+    });
+    board.pads.push(Pad {
+        shape: PadShape::Rect,
+        position: Point::from_mm(5.0, 5.0),
+        size: Size::new(mm(1.8), mm(1.8)),
+        copper: LayerSpan::THROUGH,
+        ..Pad::default()
+    });
+    for (from, to) in [(1.0, 5.0), (5.0, 8.0)] {
+        board.tracks.push(Track {
+            layer,
+            width: mm(1.0),
+            net: None,
+            component: None,
+            shape: Shape::Line {
+                start: Point::from_mm(from, 5.0),
+                end: Point::from_mm(to, 5.0),
+            },
+        });
+    }
+    let d = board_drawing(&board, &BoardOptions::default());
+    let bottom = d.layer(&layer.key()).unwrap();
+    assert!(bottom.needs_coverage_mesh());
+    let expected = Rgba([0, 0, 0, 170]);
+    assert_eq!(bottom.color, expected);
+    assert!(bottom.items.iter().all(|i| i.color.is_none()));
+    let original = bottom.items.clone();
+    let mesh = Mesh2::board_layer(bottom);
+    for p in [
+        [0.731, 5.023],
+        [1.213, 4.902],
+        [4.861, 5.057],
+        [5.127, 5.283],
+        [8.23, 5.031],
+        [9.62, 5.135],
+    ] {
+        assert_eq!(coats(&mesh, p), [expected], "overlap at {p:?}");
+    }
+    assert_eq!(bottom.items, original);
+    let visible = |l: &DrawLayer| l.key == bottom.key;
+    let hits = d.hit([5.12, 5.1], 0.05, visible);
+    assert!(hits.contains(&Owner::Pad(0)));
+    assert!(hits.contains(&Owner::Track(1)));
+    assert_eq!(d.hit([5.12, 5.1], 0.05, |_| false).len(), 0);
+    assert_ne!(
+        d.layer(&Layer::TOP_COPPER.key()).unwrap().color,
+        bottom.color
+    );
+}
+
+#[test]
+fn overlapping_mask_and_overlay_shapes_do_not_cancel_holes_or_repaint_joins() {
+    for kind in [
+        LayerKind::SolderMask,
+        LayerKind::Silkscreen,
+        LayerKind::Other,
+    ] {
+        let ink = Rgba([210, 43, 142, 130]);
+        let mut layer = DrawLayer::new("overlay", "Test", kind, ink, true);
+        assert!(layer.needs_coverage_mesh());
+        let outer = box_ring(0.0, 0.0, 9.0, 6.0);
+        let hole = box_ring(1.0, 1.0, 3.0, 3.0);
+        layer.items.push(Item::new(Prim::Fill {
+            rings: vec![outer, hole],
+        }));
+        let mut reverse = box_ring(3.0, 1.0, 4.0, 4.0);
+        reverse.reverse();
+        layer.items.push(Item::new(Prim::Fill {
+            rings: vec![reverse],
+        }));
+        layer.items.push(Item::new(Prim::Circle {
+            center: [4.0, 3.0],
+            radius: 1.25,
+            width: 0.0,
+        }));
+        layer.items.push(Item::new(Prim::Stroke {
+            points: vec![[7.0, 5.0], [11.0, 5.0], [11.0, 7.0]],
+            width: 1.5,
+            closed: false,
+        }));
+        let mut clear = Item::new(Prim::Fill {
+            rings: vec![box_ring(5.0, 1.0, 1.0, 1.0)],
+        });
+        clear.clear = true;
+        layer.items.push(clear);
+        let mesh = Mesh2::board_layer(&layer);
+        for p in [[4.28, 3.05], [3.21, 1.32], [7.149, 5.211], [10.76, 5.239]] {
+            assert_eq!(coats(&mesh, p), [ink], "{kind:?} {p:?}");
+        }
+        for p in [[2.0, 2.122], [5.47, 1.71], [9.32, 2.3]] {
+            assert_eq!(coats(&mesh, p).len(), 0, "{kind:?} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn circular_clearances_and_authored_colors_survive_projection_at_large_offsets() {
+    let ink = Rgba([255, 2, 18, 127]);
+    let contrast = Rgba([1, 245, 3, 127]);
+    let mut layer = DrawLayer::new("front", "Test", LayerKind::Copper, ink, true);
+    let center = [1420.0, 831.0];
+    layer.items.push(Item::new(Prim::Circle {
+        center,
+        radius: 1.2,
+        width: 0.2,
+    }));
+    layer.items.push(Item::new(Prim::Circle {
+        center,
+        radius: 1.2,
+        width: 0.2,
+    }));
+    layer.items.push(
+        Item::new(Prim::Fill {
+            rings: vec![box_ring(1421.0, 830.0, 0.4, 2.0)],
+        })
+        .color(Some(contrast.with_alpha(255))),
+    );
+    let mesh = Mesh2::board_layer(&layer);
+    assert_eq!(coats(&mesh, [1420.45, 831.03]).len(), 0);
+    assert_eq!(coats(&mesh, [1418.79, 831.03]), [ink]);
+    assert_eq!(coats(&mesh, [1421.23, 831.03]), [contrast]);
+}

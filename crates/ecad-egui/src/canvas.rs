@@ -15,6 +15,7 @@ use egui::{
 
 use crate::camera::Camera2d;
 
+mod prepare;
 mod selection;
 
 /// How the pointer pans, zooms and selects.
@@ -186,22 +187,37 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
             }
         )
     };
-    let mesh = tessellate(
-        l,
-        l.items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| !is_stroke_text(it))
-            .map(|(i, it)| (i, it.color.unwrap_or(l.color))),
-    );
+    // A PCB layer is a single physical film. Merge its coverage once while the
+    // drawing is prepared. Keep the display list unchanged for selection and hits.
+    // Schematic items retain their individual paint and z-order.
+    let planar = l.needs_coverage_mesh();
+    let mesh = if planar {
+        Mesh2::board_layer(l)
+    } else {
+        tessellate(
+            l,
+            l.items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| !is_stroke_text(it))
+                .map(|(i, it)| (i, it.color.unwrap_or(l.color))),
+        )
+    };
     let mut text_mesh = Mesh2::default();
     let mut texts = Vec::new();
-    for (i, it) in l
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| is_stroke_text(it))
-    {
+    let mut clears = Vec::new();
+    for (i, it) in l.items.iter().enumerate() {
+        if it.clear {
+            if !planar {
+                let mut clear = Mesh2::default();
+                clear.add(&it.prim, background);
+                clears.push(clear.into());
+            }
+            continue;
+        }
+        if !is_stroke_text(it) || planar {
+            continue;
+        }
         let Some(t) = it.prim.stroke_text() else {
             continue;
         };
@@ -221,26 +237,26 @@ fn layer_mesh(l: &DrawLayer, background: Rgba) -> LayerMesh {
         });
     }
     let min_pen = texts.iter().map(|t| t.pen).fold(f32::INFINITY, f32::min);
-    let clears = l
-        .items
-        .iter()
-        .filter(|i| i.clear)
-        .map(|it| {
-            let mut m = Mesh2::default();
-            m.add(&it.prim, background);
-            m.into()
-        })
-        .collect();
     let mut lines = Vec::new();
     let mut min_line = f32::INFINITY;
     let mut outline_texts = Vec::new();
+    // A second pass would paint back over cutouts or authored transparent ink.
+    let allow_hairlines = !planar
+        || (l.color.0[3] == 255
+            && !l
+                .items
+                .iter()
+                .any(|it| it.clear || it.color.is_some_and(|c| c.0[3] < 255)));
     for (i, it) in l.items.iter().enumerate() {
+        if planar && it.clear {
+            continue;
+        }
         match &it.prim {
-            Prim::Stroke { points, width, .. } if points.len() >= 2 => {
+            Prim::Stroke { points, width, .. } if allow_hairlines && points.len() >= 2 => {
                 lines.push(i);
                 min_line = min_line.min(*width);
             }
-            Prim::Circle { width, .. } if *width > 0.0 => {
+            Prim::Circle { width, .. } if allow_hairlines && *width > 0.0 => {
                 lines.push(i);
                 min_line = min_line.min(*width);
             }
@@ -360,11 +376,7 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = drawing
-            .layers
-            .iter()
-            .map(|l| layer_mesh(l, drawing.background))
-            .collect();
+        self.meshes = prepare::layers(&drawing.layers, |l| layer_mesh(l, drawing.background));
         self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
             let mut m = Mesh2::default();
             m.fill(rings, *color);
@@ -791,11 +803,13 @@ impl DrawingView {
             shapes.extend(self.mesh_shape(rect, m, 1.0));
         }
         let any_highlight = !h.selected.is_empty() || h.net.is_some();
-        let base_alpha = if h.dim_others && any_highlight {
-            0.35
-        } else {
-            1.0
-        };
+        let dim = h.dim_others && any_highlight;
+        let dim_board = dim
+            && self
+                .drawing
+                .layers
+                .iter()
+                .any(|l| l.kind != ecad_draw::LayerKind::Schematic);
         let order = self.layer_order();
         let view = cam.visible(rect);
         let min_text_px = 3.5;
@@ -812,15 +826,20 @@ impl DrawingView {
                 .as_ref()
                 .is_some_and(|a| a != &layer.key && layer.kind == ecad_draw::LayerKind::Copper)
             {
-                base_alpha * 0.6
+                0.6
+            } else if dim && !dim_board {
+                0.35
             } else {
-                base_alpha
+                1.0
             };
+            // A translucent mesh already contains the complete trace. A second
+            // hairline or text pass would reapply its alpha at subpixel zoom.
+            let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
             if let Some(m) = self.meshes.get(li) {
                 shapes.extend(self.mesh_shape(rect, &m.mesh, alpha));
                 if m.min_pen * cam.scale >= 1.5 {
                     shapes.extend(self.mesh_shape(rect, &m.text_mesh, alpha));
-                } else {
+                } else if hairlines {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
                     // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
                     for t in &m.texts {
@@ -842,7 +861,7 @@ impl DrawingView {
             // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
             // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
             let lines = match self.meshes.get(li) {
-                Some(m) if m.min_line * cam.scale < 1.0 => &m.lines[..],
+                Some(m) if hairlines && m.min_line * cam.scale < 1.0 => &m.lines[..],
                 _ => &[],
             };
             for it in lines.iter().map(|&i| &layer.items[i]) {
@@ -894,6 +913,15 @@ impl DrawingView {
                     shapes.push(s);
                 }
             }
+        }
+        // Dim the composed scene once, before selection feedback. Fading every
+        // triangle separately would expose joins even on otherwise opaque ink.
+        if dim_board {
+            shapes.push(Shape::rect_filled(
+                rect,
+                0.0,
+                c32(self.drawing.background).gamma_multiply(0.65),
+            ));
         }
         shapes
     }
@@ -1390,6 +1418,59 @@ mod tests {
             // Only the 20 mil trunk is opaque. Slashes extend past it.
             assert!((bounds.height() - 0.508 * scale).abs() < 0.01);
         }
+    }
+
+    #[test]
+    fn translucent_layers_keep_one_paint_pass_at_all_scales() {
+        use ecad_draw::{DrawLayer, Item, LayerKind, Owner, Prim, Rgba};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut d = board_view_drawing(Side::Top);
+        d.substrate = None;
+        d.layers.clear();
+        let inks = [Rgba([219, 98, 139, 170]), Rgba([15, 180, 70, 115])];
+        for (i, kind) in [LayerKind::Copper, LayerKind::SolderMask]
+            .into_iter()
+            .enumerate()
+        {
+            let mut layer = DrawLayer::new(i.to_string(), "Test", kind, inks[i], true);
+            for (n, x) in [0.0, 1.0].into_iter().enumerate() {
+                layer.items.push(
+                    Item::new(Prim::Stroke {
+                        points: vec![[x, 0.0], [x + 1.0, 0.0]],
+                        width: 0.2,
+                        closed: false,
+                    })
+                    .owner(Some(Owner::Track(n))),
+                );
+            }
+            d.layers.push(layer);
+        }
+        let mut view = DrawingView::new(arc(d));
+        view.camera.center = [1.0, 0.0];
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+        h.frame_only(|ui| {
+            for scale in [1.0, 50.0] {
+                view.camera.scale = scale;
+                let draw = view.build_shapes(ui, rect, &Highlight::default());
+                assert_eq!(
+                    draw.len(),
+                    2,
+                    "a subpixel pass would draw the same ink twice"
+                );
+                for (i, shape) in draw.iter().enumerate() {
+                    let Shape::Mesh(mesh) = shape else {
+                        panic!("expected layer mesh")
+                    };
+                    assert!(mesh.vertices.iter().all(|v| v.color == super::c32(inks[i])));
+                }
+            }
+            view.visible.insert("1".into(), false);
+            let draw = view.build_shapes(ui, rect, &Highlight::default());
+            assert_eq!(draw.len(), 1);
+            let hits = view.drawing.hit([1.0, 0.0], 0.01, |l| view.visible[&l.key]);
+            assert!(hits.contains(&Owner::Track(0)) && hits.contains(&Owner::Track(1)));
+        });
     }
 
     #[test]

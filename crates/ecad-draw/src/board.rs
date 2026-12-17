@@ -145,15 +145,13 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
 
     let mut layers = Vec::new();
     for layer in order {
-        let source_name = board
-            .layers
-            .iter()
-            .find(|i| i.layer == layer)
-            .map(|i| i.name.clone());
-        let name = match source_name {
-            Some(n) if !n.is_empty() => n,
-            _ => layer_name(layer),
-        };
+        let source = board.layers.iter().find(|i| i.layer == layer);
+        let name = source
+            .filter(|i| !i.name.is_empty())
+            .map_or_else(|| layer_name(layer), |i| i.name.clone());
+        let color = source
+            .and_then(|i| i.color)
+            .map_or_else(|| layer_color(layer), Rgba::from);
         let visible = layer.is_copper()
             || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
             || (layer == Layer::Fabrication(front)
@@ -161,13 +159,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
                     .graphics
                     .iter()
                     .all(|g| !matches!(g.layer, Layer::Silkscreen(_))));
-        let mut dl = DrawLayer::new(
-            layer.key(),
-            name,
-            kind_of(layer),
-            layer_color(layer),
-            visible,
-        );
+        let mut dl = DrawLayer::new(layer.key(), name, kind_of(layer), color, visible);
         fill_layer(&mut dl, board, layer, front);
         regions::clip(board, layer, &mut dl);
         if layer.is_copper() && layer.side() != Some(front) {
@@ -331,8 +323,7 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
                     rings: polygon_rings(p),
                 })
                 .owner(Some(Owner::Zone(i)))
-                .net(z.net)
-                .color(Some(dl.color.with_alpha(200))),
+                .net(z.net),
             );
         }
     }

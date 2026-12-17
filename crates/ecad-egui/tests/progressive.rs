@@ -242,3 +242,54 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
     assert!((data.components[&1].0[2] - 1.0).abs() < 1e-6);
     assert!((data.components[&6].0[2] + 1.0).abs() < 1e-6);
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn blocked_first_decode_does_not_hold_up_other_placements() {
+    use std::{
+        sync::{Mutex, mpsc::channel},
+        time::Duration,
+    };
+    let (board, scene) = fixture();
+    let (release, wait) = channel();
+    let wait = Mutex::new(wait);
+    let loader = Mutex::new(Loader::default());
+    let mut finished = 0;
+    let mut passed_slow_model = false;
+    Arc::new(Scene3dData::board_only(&scene)).load_components_parallel(
+        &scene,
+        &board,
+        2,
+        |model| {
+            if ModelKey::new(model)?.name() == "a.step" {
+                wait.lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .ok()?;
+            }
+            loader.lock().unwrap().load(model)
+        },
+        |data, done, total| {
+            assert!(done > finished);
+            finished = done;
+            if done < total && data.meshes.iter().any(|m| m.component == Some(6)) {
+                assert!(!data.meshes.iter().any(|m| m.component == Some(1)));
+                passed_slow_model = true;
+                release.send(()).unwrap();
+            }
+            if done == total {
+                assert_eq!(
+                    data.meshes.iter().filter(|m| m.component.is_some()).count(),
+                    4
+                );
+                assert_eq!(data.missing_models, ["missing.step"]);
+            }
+            true
+        },
+    );
+    assert!(passed_slow_model);
+    assert_eq!(finished, scene.components.len());
+    let mut calls = loader.into_inner().unwrap().0;
+    calls.sort();
+    assert_eq!(calls, ["a.step", "b.step", "missing.step"]);
+}

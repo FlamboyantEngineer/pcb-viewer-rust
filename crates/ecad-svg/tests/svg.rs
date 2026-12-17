@@ -195,3 +195,22 @@ fn a_sheet_fills_its_paper_and_keeps_its_text_findable() {
     assert!(svg.contains("CLK"));
     assert!(svg.contains("Power &amp; &lt;sense&gt;"), "text is escaped");
 }
+
+#[test]
+fn opacity_is_applied_to_the_layer_group_only() {
+    let mut b = board();
+    let mut track = b.tracks[0].clone();
+    track.layer = Layer::BOTTOM_COPPER;
+    b.tracks.extend([track.clone(), track]);
+    let svg = render_board(&b, &PcbOptions::default());
+    let group = svg
+        .split_once("data-layer=\"bottom_copper\"")
+        .unwrap()
+        .1
+        .split_once("</g>")
+        .unwrap()
+        .0;
+    assert!(group.starts_with(" opacity=\"0.6667\""));
+    assert!(!group.contains("stroke-opacity") && !group.contains("fill-opacity"));
+    assert!(group.matches("stroke-linecap").count() >= 2);
+}

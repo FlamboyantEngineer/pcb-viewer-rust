@@ -14,6 +14,7 @@ earcut = "0.4"
 serde_json = { workspace = true }
 truck-meshalgo = { version = "0.4", optional = true }
 truck-stepio = { version = "0.3", optional = true }
+truck-topology = { version = "0.6", optional = true }
 i_overlay = { version = "9.3.0", default-features = false }
 
 [features]
@@ -21,7 +22,7 @@ default = []
 liberation-fonts = ["ecad-draw/liberation-fonts"]
 ## STEP model support (pulls in the truck B-rep crates). Off by default:
 ## applications that show STEP models turn it on.
-step = ["dep:truck-meshalgo", "dep:truck-stepio"]
+step = ["dep:truck-meshalgo", "dep:truck-stepio", "dep:truck-topology"]
 
 [lints]
 workspace = true
