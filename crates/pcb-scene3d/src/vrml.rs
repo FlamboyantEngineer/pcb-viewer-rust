@@ -331,12 +331,12 @@ fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32;
     let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
     let key = rgba.map(|v| (v * 1000.0) as u32);
     let mi = *by_color.entry(key).or_insert_with(|| {
-        out.materials.push(Material {
-            name: format!("vrml{}", out.materials.len()),
-            color: rgba,
-            metallic: 0.0,
-            roughness: (1.0 - shininess as f32).clamp(0.2, 1.0),
-        });
+        out.materials.push(Material::from_srgb_f32(
+            &format!("vrml{}", out.materials.len()),
+            rgba,
+            0.0,
+            (1.0 - shininess as f32).clamp(0.2, 1.0),
+        ));
         out.meshes.push(Mesh::new(
             format!("vrml{}", out.meshes.len()),
             out.materials.len() - 1,
@@ -406,7 +406,8 @@ mod tests {
             ] }";
         let m = parse(text).unwrap();
         assert_eq!(m.materials.len(), 1);
-        assert!((m.materials[0].color[2] - 0.3).abs() < 1e-6);
+        // sRGB 0.3 in the file is linear 0.0732 (S3-4).
+        assert!((m.materials[0].color[2] - 0.073_239).abs() < 1e-5);
         assert_eq!(m.meshes[0].triangle_count(), 2);
         let (lo, hi) = m.meshes[0].bounds().unwrap();
         assert!((lo[0] - 2.54).abs() < 1e-5 && (hi[0] - 5.08).abs() < 1e-5);

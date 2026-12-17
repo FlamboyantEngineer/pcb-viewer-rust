@@ -681,6 +681,33 @@ mod selection_tests {
     }
 
     #[test]
+    fn placements_of_one_model_share_one_gpu_buffer() {
+        // S3-8: two placements with pointer-equal buffers upload once; a mesh with its own
+        // buffers gets its own entry, and resident buffers are not uploaded again.
+        let shared = CpuMesh {
+            vertices: Arc::from(vec![0.0; 6]),
+            indices: Arc::from(vec![0, 0, 0]),
+            ..mesh(Some(1), 0.0)
+        };
+        let other = CpuMesh {
+            vertices: Arc::from(vec![1.0; 6]),
+            indices: Arc::from(vec![0, 0, 0]),
+            ..mesh(Some(3), 0.0)
+        };
+        let placed = CpuMesh {
+            component: Some(2),
+            ..shared.clone()
+        };
+        let meshes = [shared, placed, other];
+        let plan = upload_plan(&meshes, |_| false);
+        assert_eq!(plan.create, [0, 2]);
+        assert_eq!(plan.keep.len(), 2);
+        assert_eq!(plan.order[0], plan.order[1]);
+        let again = upload_plan(&meshes, |k| *k == plan.order[0]);
+        assert_eq!(again.create, [2]);
+    }
+
+    #[test]
     fn each_filter_refreshes_gpu_identity_and_component_hit_boxes() {
         let scene = Scene3dData {
             generation: next_generation(),
@@ -706,20 +733,59 @@ mod selection_tests {
     }
 }
 
+/// Identity of a mesh's shared vertex and index buffers: placements of one model have
+/// the same key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BufferKey(usize, usize);
+
+impl BufferKey {
+    fn of(m: &CpuMesh) -> Self {
+        Self(
+            Arc::as_ptr(&m.vertices).cast::<f32>().addr(),
+            Arc::as_ptr(&m.indices).cast::<u32>().addr(),
+        )
+    }
+}
+
+/// What a GPU upload of a scene does, decided without a GL context.
+#[derive(Debug, Default, PartialEq)]
+struct UploadPlan {
+    /// Buffer key of every mesh, in scene order.
+    order: Vec<BufferKey>,
+    /// Keys the scene uses; resident buffers with other keys are freed.
+    keep: std::collections::HashSet<BufferKey>,
+    /// One mesh index per distinct buffer pair that is not resident yet.
+    create: Vec<usize>,
+}
+
+fn upload_plan(meshes: &[CpuMesh], resident: impl Fn(&BufferKey) -> bool) -> UploadPlan {
+    let mut plan = UploadPlan::default();
+    for (i, m) in meshes.iter().enumerate() {
+        let key = BufferKey::of(m);
+        plan.order.push(key);
+        if plan.keep.insert(key) && !resident(&key) {
+            plan.create.push(i);
+        }
+    }
+    plan
+}
+
 #[allow(unsafe_code)]
 mod gl {
     //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Weak};
 
     use glow::HasContext as _;
 
-    use super::Scene3dData;
+    use super::{BufferKey, Scene3dData, upload_plan};
 
     struct Uploaded {
-        vertices: Weak<[f32]>,
-        indices: Weak<[u32]>,
+        // Held so the allocation, and with it the key's addresses, stays unique while the
+        // GL objects exist.
+        _vertices: Weak<[f32]>,
+        _indices: Weak<[u32]>,
         vao: glow::VertexArray,
         vbo: glow::Buffer,
         ebo: glow::Buffer,
@@ -731,7 +797,11 @@ mod gl {
         program: Option<glow::Program>,
         failed: bool,
         generation: u64,
-        meshes: Vec<Uploaded>,
+        /// One set of GL objects per distinct CPU buffer pair: placements of one model
+        /// share them and differ only in `u_model`.
+        buffers: HashMap<BufferKey, Uploaded>,
+        /// The buffers of each mesh of the scene last uploaded, in scene order.
+        order: Vec<BufferKey>,
     }
 
     // Raw GL handles are plain integers or JS objects owned by the one GL context; they are
@@ -789,36 +859,33 @@ mod gl {
         }
 
         fn upload(&mut self, gl: &glow::Context, data: &Scene3dData) {
+            let plan = upload_plan(&data.meshes, |k| self.buffers.contains_key(k));
             unsafe {
-                // Progressive snapshots retain the board and previously loaded
-                // placements. A layer filter can shorten or reorder that prefix.
-                let keep = self
-                    .meshes
-                    .iter()
-                    .zip(&data.meshes)
-                    .take_while(|(old, new)| {
-                        Weak::ptr_eq(&old.vertices, &Arc::downgrade(&new.vertices))
-                            && Weak::ptr_eq(&old.indices, &Arc::downgrade(&new.indices))
-                    })
-                    .count();
-                for m in self.meshes.drain(keep..) {
-                    gl.delete_vertex_array(m.vao);
-                    gl.delete_buffer(m.vbo);
-                    gl.delete_buffer(m.ebo);
-                }
-                for m in &data.meshes[keep..] {
-                    // Stop at the first failed upload to keep CPU and GL indices aligned.
+                // Free what the new scene no longer uses: a layer filter or a replaced
+                // scene drops meshes, progressive snapshots keep the earlier ones.
+                self.buffers.retain(|key, up| {
+                    let keep = plan.keep.contains(key);
+                    if !keep {
+                        gl.delete_vertex_array(up.vao);
+                        gl.delete_buffer(up.vbo);
+                        gl.delete_buffer(up.ebo);
+                    }
+                    keep
+                });
+                for &i in &plan.create {
+                    let m = &data.meshes[i];
+                    // A failed upload leaves its meshes undrawn; the rest still draw.
                     let Ok(vao) = gl.create_vertex_array() else {
-                        break;
+                        continue;
                     };
                     let Ok(vbo) = gl.create_buffer() else {
                         gl.delete_vertex_array(vao);
-                        break;
+                        continue;
                     };
                     let Ok(ebo) = gl.create_buffer() else {
                         gl.delete_vertex_array(vao);
                         gl.delete_buffer(vbo);
-                        break;
+                        continue;
                     };
                     gl.bind_vertex_array(Some(vao));
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
@@ -838,16 +905,20 @@ mod gl {
                     gl.enable_vertex_attrib_array(1);
                     gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, 24, 12);
                     gl.bind_vertex_array(None);
-                    self.meshes.push(Uploaded {
-                        vertices: Arc::downgrade(&m.vertices),
-                        indices: Arc::downgrade(&m.indices),
-                        vao,
-                        vbo,
-                        ebo,
-                        count: m.indices.len() as i32,
-                    });
+                    self.buffers.insert(
+                        BufferKey::of(m),
+                        Uploaded {
+                            _vertices: Arc::downgrade(&m.vertices),
+                            _indices: Arc::downgrade(&m.indices),
+                            vao,
+                            vbo,
+                            ebo,
+                            count: m.indices.len() as i32,
+                        },
+                    );
                 }
             }
+            self.order = plan.order;
             self.generation = data.generation;
         }
 
@@ -899,12 +970,15 @@ mod gl {
                         gl.enable(glow::CULL_FACE);
                         gl.cull_face(glow::BACK);
                     }
-                    for (m, up) in data.meshes.iter().zip(&self.meshes) {
+                    for (m, key) in data.meshes.iter().zip(&self.order) {
                         if (m.surface == super::Surface::FlexLaminate) != film
                             || (m.component.is_some() && !show_components)
                         {
                             continue;
                         }
+                        let Some(up) = self.buffers.get(key) else {
+                            continue;
+                        };
                         let (color, emission) = super::material(m, selected);
                         gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
                         gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
@@ -956,13 +1030,24 @@ impl MemoryModels {
         match &model.source {
             ModelSource::Path { path } => {
                 let path = path.replace('\\', "/");
-                let name = path.rsplit('/').next()?;
-                let mut candidates = vec![path.clone()];
-                if let Some((_, ext)) = name.rsplit_once('.') {
-                    let stem = &path[..path.len() - ext.len() - 1];
-                    for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
-                        if !ext.eq_ignore_ascii_case(alternate) {
-                            candidates.push(format!("{stem}.{alternate}"));
+                let mut candidates = Vec::new();
+                // A path that starts with a variable (`${KICAD9_3DMODEL_DIR}/R.3dshapes/…`,
+                // `${KIPRJMOD}/…`, any KiCad version) is also looked up by the part after
+                // it, as files dropped from a library or project folder are keyed.
+                let tail = ["${", "$("]
+                    .iter()
+                    .any(|p| path.starts_with(p))
+                    .then(|| path.split_once('/').map(|(_, t)| t.to_owned()))
+                    .flatten();
+                for base in std::iter::once(path.clone()).chain(tail) {
+                    let name = base.rsplit('/').next()?;
+                    candidates.push(base.clone());
+                    if let Some((_, ext)) = name.rsplit_once('.') {
+                        let stem = &base[..base.len() - ext.len() - 1];
+                        for alternate in ["step", "stp", "wrl", "vrml", "stl"] {
+                            if !ext.eq_ignore_ascii_case(alternate) {
+                                candidates.push(format!("{stem}.{alternate}"));
+                            }
                         }
                     }
                 }
@@ -1025,6 +1110,18 @@ mod tests {
                 .load(&Model3d::from_path("kicad-embed://part.stl"))
                 .is_none()
         );
+        // S3-9: a library or project variable of any KiCad version resolves by the tail.
+        for name in [
+            "${KICAD6_3DMODEL_DIR}/a/Part.stl",
+            "${KISYS3DMOD}/a/Part.step",
+            "$(KIPRJMOD)/a/Part.wrl",
+        ] {
+            let loaded = loader.load(&Model3d::from_path(name)).unwrap();
+            assert!(
+                loaded.meshes[0].positions.contains(&[1.0, 0.0, 0.0]),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1085,6 +1182,29 @@ mod tests {
             assert!((max[0] - x).abs() < 1e-5);
             assert!((min[1] - y_min).abs() < 1e-5);
             assert!((max[1] - y_max).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn a_model_shows_the_colour_its_file_writes() {
+        // VRML colours are display (sRGB) values; the loader linearises them and the viewer
+        // converts back, so the shaded colour is the file's own (S3-4).
+        let vrml = b"#VRML V2.0 utf8
+            Shape { appearance Appearance { material Material { diffuseColor 0.2 0.4 0.6 } }
+              geometry IndexedFaceSet { coord Coordinate { point [0 0 0, 1 0 0, 0 1 0] }
+                coordIndex [0,1,2,-1] } }";
+        let mut loader = MemoryModels {
+            files: HashMap::from([("m.wrl".into(), Arc::new(vrml.to_vec()))]),
+        };
+        let mut board = Board::default();
+        board.components.push(ecad_model::board::Component {
+            models: vec![ecad_model::board::Model3d::from_path("m.wrl")],
+            ..Default::default()
+        });
+        let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
+        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+        for (got, want) in model.color.iter().zip([0.2, 0.4, 0.6, 1.0]) {
+            assert!((got - want).abs() < 1e-5, "{:?}", model.color);
         }
     }
 

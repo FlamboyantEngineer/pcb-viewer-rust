@@ -23,6 +23,7 @@ use crate::mesh::Mesh;
 /// Default chord tolerance for tessellation, millimetres.
 pub const TOLERANCE_MM: f64 = 0.01;
 
+/// sRGB, like the colours the file carries.
 const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
 
 /// Reads a STEP file into meshes in millimetres, one mesh per colour.
@@ -97,12 +98,12 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             let color = face_color.or(shell_color).unwrap_or(DEFAULT_COLOR);
             let key = color.map(|v| (v * 1000.0) as u32);
             let mi = *by_color.entry(key).or_insert_with(|| {
-                out.materials.push(Material {
-                    name: format!("step{}", out.materials.len()),
+                out.materials.push(Material::from_srgb_f32(
+                    &format!("step{}", out.materials.len()),
                     color,
-                    metallic: 0.0,
-                    roughness: 0.5,
-                });
+                    0.0,
+                    0.5,
+                ));
                 out.meshes.push(Mesh::new(
                     format!("step{}", out.meshes.len()),
                     out.materials.len() - 1,

@@ -46,20 +46,39 @@ pub struct Material {
 impl Material {
     /// A material from an sRGB colour.
     pub fn srgb(name: &str, c: Color, metallic: f32, roughness: f32) -> Self {
-        let lin = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
+        Self::from_srgb_f32(
+            name,
+            [c.r, c.g, c.b, c.a].map(|v| f32::from(v) / 255.0),
+            metallic,
+            roughness,
+        )
+    }
+
+    /// A material from sRGB components in `[0, 1]` and a linear alpha, as model files
+    /// (VRML `diffuseColor`, STEP `COLOUR_RGB`) write them: KiCad shows those numbers as
+    /// display colours, so they are linearised here.
+    pub fn from_srgb_f32(name: &str, c: [f32; 4], metallic: f32, roughness: f32) -> Self {
         Self {
             name: name.to_owned(),
-            color: [lin(c.r), lin(c.g), lin(c.b), f32::from(c.a) / 255.0],
+            color: [
+                srgb_to_linear(c[0]),
+                srgb_to_linear(c[1]),
+                srgb_to_linear(c[2]),
+                c[3].clamp(0.0, 1.0),
+            ],
             metallic,
             roughness,
         }
+    }
+}
+
+/// One sRGB component in `[0, 1]` to linear light.
+pub fn srgb_to_linear(v: f32) -> f32 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
     }
 }
 
