@@ -364,7 +364,12 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, layer: Layer, front: Side) {
         }
     }
     for g in board.graphics.iter().filter(|g| g.layer == layer) {
-        let width = if g.stroke.width > 0 {
+        if g.stroke.is_none() && !g.filled {
+            continue;
+        }
+        let width = if g.stroke.is_none() {
+            0.0
+        } else if g.stroke.width > 0 {
             len(g.stroke.width)
         } else if g.filled {
             0.0

@@ -157,3 +157,113 @@ fn only_device_sheet_symbols_get_a_scaled_reuse_mark() {
     assert!((bounds.center()[1] - 20.0).abs() < 0.6);
     assert!((bounds.size()[1] - 12.0).abs() < 0.5);
 }
+
+fn graphic(shape: Shape, width: i64, fill: Fill) -> SchGraphic {
+    SchGraphic {
+        shape,
+        stroke: Stroke {
+            width,
+            ..Default::default()
+        },
+        fill,
+    }
+}
+
+fn kinds(sheet: &Sheet) -> Vec<&'static str> {
+    sheet_drawing(sheet, &SheetTheme::kicad()).layers[0]
+        .items
+        .iter()
+        .map(|i| match &i.prim {
+            Prim::Fill { .. } => "fill",
+            Prim::Stroke { .. } => "stroke",
+            Prim::Circle { .. } => "circle",
+            Prim::Text { .. } => "text",
+            Prim::Image { .. } => "image",
+        })
+        .collect()
+}
+
+/// DR6, KS12: open polylines, Béziers and arcs with a fill are filled (chord or pie).
+#[test]
+fn fills_on_open_shapes_are_drawn() {
+    let p = |x: f64, y: f64| Point::new(mm(x), mm(y));
+    let polyline = graphic(
+        Shape::Polyline {
+            points: vec![p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0)],
+        },
+        0,
+        Fill::Outline,
+    );
+    let sheet = Sheet {
+        graphics: vec![polyline],
+        ..Sheet::default()
+    };
+    let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+    let items = &d.layers[0].items;
+    assert_eq!(kinds(&sheet), ["fill", "stroke"]);
+    let Prim::Fill { rings } = &items[0].prim else {
+        unreachable!()
+    };
+    assert_eq!(rings[0], vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]);
+
+    let arc = |fill| {
+        graphic(
+            Shape::Arc {
+                center: p(0.0, 0.0),
+                radius: mm(1.0),
+                start_angle: 0.0,
+                sweep: 180.0,
+            },
+            0,
+            fill,
+        )
+    };
+    let bezier = graphic(
+        Shape::Bezier {
+            points: [p(0.0, 0.0), p(0.0, 1.0), p(1.0, 1.0), p(1.0, 0.0)],
+        },
+        0,
+        Fill::Background,
+    );
+    for (g, want) in [
+        (arc(Fill::Outline), &["fill", "stroke"][..]),
+        (arc(Fill::Color(Color::rgb(1, 2, 3))), &["fill", "stroke"]),
+        (arc(Fill::Background), &["stroke"]),
+        (bezier, &["fill", "stroke"]),
+    ] {
+        let sheet = Sheet {
+            graphics: vec![g.clone()],
+            ..Sheet::default()
+        };
+        assert_eq!(kinds(&sheet), want, "{g:?}");
+    }
+}
+
+/// KS11, CONTRACT D8: a negative stroke width is not stroked.
+#[test]
+fn a_negative_stroke_width_draws_no_outline() {
+    let p = |x: f64, y: f64| Point::new(mm(x), mm(y));
+    let square = graphic(
+        Shape::Rect {
+            min: p(0.0, 0.0),
+            max: p(1.0, 1.0),
+            corner_radius: 0,
+        },
+        -100,
+        Fill::Outline,
+    );
+    let mut sheet = Sheet {
+        graphics: vec![square],
+        ..Sheet::default()
+    };
+    assert_eq!(kinds(&sheet), ["fill"]);
+    sheet.wires.push(Wire {
+        points: vec![p(0.0, 0.0), p(5.0, 0.0)],
+        stroke: Stroke {
+            width: -1,
+            ..Default::default()
+        },
+        ..Wire::default()
+    });
+    assert_eq!(kinds(&sheet), ["fill"]);
+}

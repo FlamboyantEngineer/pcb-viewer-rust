@@ -12,7 +12,7 @@ use ecad_model::schematic::{
 use crate::board::readable;
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, TextFont,
-    dash_pattern, dashed, len, pt, shape_prims, text_prim,
+    dash_pattern, dashed, flatten_shape, len, pt, shape_prims, text_prim,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -214,6 +214,8 @@ fn col(c: Option<Color>, d: Rgba) -> Rgba {
     c.map_or(d, Rgba::from)
 }
 
+/// The stroke's width, or the theme's for a zero ("default") width. Callers skip strokes
+/// that are not stroked at all ([`Stroke::is_none`]).
 fn width_or(s: Stroke, d: f32) -> f32 {
     if s.width > 0 { len(s.width) } else { d }
 }
@@ -256,11 +258,12 @@ impl B<'_> {
             Fill::Background => Some(self.theme.body_fill),
         };
         if let Some(f) = fill {
-            for p in shape_prims(&g.shape, 0.0, true) {
-                if matches!(p, Prim::Fill { .. } | Prim::Circle { .. }) {
-                    self.push(p, f, owner);
-                }
+            for p in fill_prims(g) {
+                self.push(p, f, owner);
             }
+        }
+        if g.stroke.is_none() {
+            return;
         }
         for p in shape_prims(&g.shape, width, false) {
             self.push_dashed(p, g.stroke.dash, stroke, owner);
@@ -602,6 +605,38 @@ impl B<'_> {
     }
 }
 
+/// The filled area of a schematic graphic. Closed shapes fill as drawn. An open polyline or
+/// Bézier fills as closed by its chord (KiCad fills them whether or not the last point repeats
+/// the first); an arc fills as the pie from its centre, as KiCad draws it, and only with a
+/// solid fill (KiCad cannot tell which side of an arc is "inside" for a background fill).
+fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
+    match &g.shape {
+        Shape::Line { .. } => Vec::new(),
+        Shape::Polyline { .. } | Shape::Bezier { .. } => {
+            let mut flat = flatten_shape(&g.shape);
+            let ring = flat.rings.swap_remove(0);
+            if ring.len() >= 3 {
+                vec![Prim::Fill { rings: vec![ring] }]
+            } else {
+                Vec::new()
+            }
+        }
+        Shape::Arc { center, .. } => {
+            if !matches!(g.fill, Fill::Outline | Fill::Color(_)) {
+                return Vec::new();
+            }
+            let mut flat = flatten_shape(&g.shape);
+            let mut ring = vec![pt(*center)];
+            ring.append(&mut flat.rings[0]);
+            vec![Prim::Fill { rings: vec![ring] }]
+        }
+        _ => shape_prims(&g.shape, 0.0, true)
+            .into_iter()
+            .filter(|p| matches!(p, Prim::Fill { .. } | Prim::Circle { .. }))
+            .collect(),
+    }
+}
+
 /// KiCad's default gap between label text and its wire, as a fraction of the text height.
 const KICAD_TEXT_OFFSET_RATIO: f64 = 0.15;
 /// KiCad's default schematic pen, which it also draws label text with.
@@ -820,7 +855,12 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         if s.device_sheet {
             b.device_mark(min, max, Owner::SheetSymbol(si));
         }
-        for p in shape_prims(&shape, width_or(s.stroke, theme.line), false) {
+        let border = if s.stroke.is_none() {
+            Vec::new()
+        } else {
+            shape_prims(&shape, width_or(s.stroke, theme.line), false)
+        };
+        for p in border {
             b.push_dashed(
                 p,
                 s.stroke.dash,
@@ -897,7 +937,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
-        if w.points.len() >= 2 {
+        if w.points.len() >= 2 && !w.stroke.is_none() {
             b.push_dashed(
                 Prim::Stroke {
                     points: w.points.iter().map(|p| pt(*p)).collect(),
@@ -910,7 +950,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             );
         }
     }
-    for w in &sheet.bus_entries {
+    for w in sheet.bus_entries.iter().filter(|w| !w.stroke.is_none()) {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.wire),
@@ -918,7 +958,7 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             None,
         );
     }
-    for w in &sheet.buses {
+    for w in sheet.buses.iter().filter(|w| !w.stroke.is_none()) {
         b.polyline(
             &w.points,
             col(w.stroke.color, theme.bus),
