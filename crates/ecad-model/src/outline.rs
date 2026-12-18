@@ -151,6 +151,57 @@ impl EndIndex {
         }
         best.map(|(_, i, e)| (i, e))
     }
+
+    /// Edges with an end point in the 3 × 3 cells around `at`.
+    fn around(&self, at: Point) -> impl Iterator<Item = usize> + '_ {
+        let (kx, ky) = self.key(at);
+        (-1..=1)
+            .flat_map(move |dx| (-1..=1).map(move |dy| (kx + dx, ky + dy)))
+            .filter_map(|k| self.buckets.get(&k))
+            .flatten()
+            .copied()
+    }
+
+    /// Whether an edge other than `skip` and not in `removed` has an end within `tolerance`
+    /// of `at`.
+    fn touched(
+        &self,
+        edges: &[Edge],
+        removed: &[bool],
+        skip: usize,
+        at: Point,
+        tolerance: f64,
+    ) -> bool {
+        self.around(at).any(|j| {
+            j != skip
+                && !removed[j]
+                && (edges[j].start.distance(at) <= tolerance
+                    || edges[j].end.distance(at) <= tolerance)
+        })
+    }
+
+    /// Dead-end edges: repeatedly, an edge with an end that no other remaining edge touches
+    /// (a stray stub leaving the outline). They can never be part of a closed loop. An arc
+    /// that closes on itself is not a dead end.
+    fn dead_ends(&self, edges: &[Edge], tolerance: f64) -> Vec<bool> {
+        let mut dead = vec![false; edges.len()];
+        let mut stack: Vec<usize> = (0..edges.len()).rev().collect();
+        while let Some(i) = stack.pop() {
+            let e = edges[i];
+            if dead[i] || (e.arc.is_some() && e.start.distance(e.end) <= tolerance) {
+                continue;
+            }
+            if [e.start, e.end]
+                .into_iter()
+                .all(|p| self.touched(edges, &dead, i, p, tolerance))
+            {
+                continue;
+            }
+            dead[i] = true;
+            stack.extend(self.around(e.start).chain(self.around(e.end)));
+        }
+        dead
+    }
 }
 
 fn ellipse_contour(center: Point, rx: Coord, ry: Coord, rotation: f64) -> Contour {
@@ -265,8 +316,18 @@ pub fn assemble(shapes: &[Shape], tolerance: Coord) -> Outlines {
 
     let index = EndIndex::new(&edges, tolerance);
     let tol = tolerance as f64;
-    let mut used = vec![false; edges.len()];
-    for first in 0..edges.len() {
+    // Dead-end edges are set aside first, so that a chain never walks into a stray tail at a
+    // corner and loses the loop; they are chained (into open chains) after everything else.
+    let dead = index.dead_ends(&edges, tol);
+    let mut used = dead.clone();
+    let rounds = (0..edges.len()).map(|i| (false, i));
+    for (release, first) in rounds.clone().chain(rounds.map(|(_, i)| (i == 0, i))) {
+        if release {
+            // Second round: the dead ends, now that every loop is taken.
+            for (u, &d) in used.iter_mut().zip(&dead) {
+                *u &= !d;
+            }
+        }
         if used[first] {
             continue;
         }
@@ -324,10 +385,36 @@ pub fn assemble(shapes: &[Shape], tolerance: Coord) -> Outlines {
         open_chains += 1;
     }
 
+    dedup_closed(&mut closed, tolerance);
     let mut out = classify(closed);
     out.open_segments = open_segments;
     out.open_chains = open_chains;
     out
+}
+
+/// Drops a closed contour that repeats an earlier one (a shape pasted in place, or a rectangle
+/// also drawn as four lines): the same bounds within `tolerance` and the same area within the
+/// band `tolerance` wide along its bounds.
+fn dedup_closed(closed: &mut Vec<Contour>, tolerance: Coord) {
+    let tol = tolerance.max(1);
+    let mut kept: Vec<(BBox, f64)> = Vec::with_capacity(closed.len());
+    closed.retain(|c| {
+        let b = c.bbox();
+        let area = c.signed_area().abs();
+        let slack = 2.0 * tol as f64 * (b.width() + b.height()) as f64;
+        let near = |a: Coord, b: Coord| (a - b).abs() <= tol;
+        let repeat = kept.iter().any(|(k, ka)| {
+            near(k.min.x, b.min.x)
+                && near(k.min.y, b.min.y)
+                && near(k.max.x, b.max.x)
+                && near(k.max.y, b.max.y)
+                && (ka - area).abs() <= slack
+        });
+        if !repeat {
+            kept.push((b, area));
+        }
+        !repeat
+    });
 }
 
 /// A loop that encloses no area worth a board edge (less than a tolerance square).
@@ -337,9 +424,11 @@ fn is_degenerate(contour: &Contour, tolerance: Coord) -> bool {
 }
 
 /// Nesting of a set of contours: for each, the index of the smallest contour that contains it
-/// (its parent) and its depth. Containment is tested at the contour's first vertex.
+/// (its parent) and its depth. Containment is tested at the contour's first vertex, and only
+/// a contour of larger area can contain another, so two coincident contours (a shape drawn
+/// twice) do not count as nested in each other.
 fn nesting(contours: &[&Contour]) -> Vec<(Option<usize>, usize)> {
-    let flat: Vec<(Vec<Point>, BBox)> = contours
+    let flat: Vec<(Vec<Point>, BBox, f64)> = contours
         .iter()
         .map(|c| {
             let points = c.flatten(1000.0);
@@ -347,20 +436,22 @@ fn nesting(contours: &[&Contour]) -> Vec<(Option<usize>, usize)> {
             for p in &points {
                 b.include(*p);
             }
-            (points, b)
+            let area = crate::geometry::signed_area(&points).abs();
+            (points, b, area)
         })
         .collect();
     let containers: Vec<Vec<usize>> = flat
         .iter()
         .enumerate()
-        .map(|(i, (points, _))| {
+        .map(|(i, (points, _, area))| {
             let Some(&probe) = points.first() else {
                 return Vec::new();
             };
             flat.iter()
                 .enumerate()
-                .filter(|(j, (other, b))| {
+                .filter(|(j, (other, b, other_area))| {
                     *j != i
+                        && other_area > area
                         && probe.x >= b.min.x
                         && probe.x <= b.max.x
                         && probe.y >= b.min.y
@@ -713,5 +804,85 @@ mod tests {
         let polys = board_polygons(&o.outlines, &o.cutouts);
         assert_eq!(polys.len(), 2);
         assert_eq!(polys[board].holes.len(), 1);
+    }
+
+    /// M4-4: a closed outline drawn twice (pasted in place, or as a shape and as lines) is one
+    /// outline, not two cut-outs of each other.
+    #[test]
+    fn a_closed_outline_drawn_twice_is_one_outline() {
+        let rect = Shape::Rect {
+            min: Point::ZERO,
+            max: Point::from_mm(10.0, 10.0),
+            corner_radius: 0,
+        };
+        let rounded = Shape::Rect {
+            min: Point::ZERO,
+            max: Point::from_mm(10.0, 10.0),
+            corner_radius: mm(1.0),
+        };
+        let poly = Shape::Polygon(crate::geometry::Polygon::simple(Contour::rect(
+            Point::ZERO,
+            Point::from_mm(10.0, 10.0),
+        )));
+        let lines = [
+            line(0.0, 0.0, 10.0, 0.0),
+            line(10.0, 0.0, 10.0, 10.0),
+            line(10.0, 10.0, 0.0, 10.0),
+            line(0.0, 10.0, 0.0, 0.0),
+        ];
+        let circle = Shape::Circle {
+            center: Point::from_mm(5.0, 5.0),
+            radius: mm(5.0),
+        };
+        let mut rect_and_lines = vec![rect.clone()];
+        rect_and_lines.extend(lines);
+        for shapes in [
+            vec![rect.clone(), rect],
+            vec![poly.clone(), poly],
+            vec![rounded.clone(), rounded],
+            rect_and_lines,
+            vec![circle.clone(), circle],
+        ] {
+            let o = assemble(&shapes, DEFAULT_TOLERANCE);
+            assert_eq!((o.outlines.len(), o.cutouts.len()), (1, 0), "{shapes:?}");
+        }
+        // Coincident contours are not nested in each other even when both are kept.
+        let c = Contour::rect(Point::ZERO, Point::from_mm(10.0, 10.0));
+        let regions = board_regions(&[c.clone(), c], &[]);
+        assert!(
+            regions.iter().all(|r| r.inside_cutout.is_none()),
+            "{regions:?}"
+        );
+    }
+
+    /// M4-6: a stray segment leaving a corner of the outline does not cost the outline,
+    /// wherever it comes in the drawing order.
+    #[test]
+    fn a_tail_at_a_corner_keeps_the_outline_in_any_order() {
+        let square = [
+            line(0.0, 0.0, 10.0, 0.0),
+            line(10.0, 0.0, 10.0, 10.0),
+            line(10.0, 10.0, 0.0, 10.0),
+            line(0.0, 10.0, 0.0, 0.0),
+        ];
+        let tail = line(0.0, 0.0, -5.0, -3.0);
+        for at in 0..=square.len() {
+            let mut shapes = square.to_vec();
+            shapes.insert(at, tail.clone());
+            let o = assemble(&shapes, DEFAULT_TOLERANCE);
+            assert_eq!(
+                (o.outlines.len(), o.open_segments, o.open_chains),
+                (1, 1, 1),
+                "tail at {at}"
+            );
+        }
+        // A two-edge tail is one open chain of two segments.
+        let mut shapes = vec![line(-5.0, -3.0, -8.0, -3.0), tail];
+        shapes.extend(square);
+        let o = assemble(&shapes, DEFAULT_TOLERANCE);
+        assert_eq!(
+            (o.outlines.len(), o.open_segments, o.open_chains),
+            (1, 2, 1)
+        );
     }
 }
