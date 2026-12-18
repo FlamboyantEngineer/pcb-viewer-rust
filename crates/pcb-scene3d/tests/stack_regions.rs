@@ -213,3 +213,111 @@ fn exposed_inner_foil_keeps_its_toggle_and_physical_bottom_coating() {
         && extends_onto_tail(m)
         && m.normals.iter().any(|normal| normal[2].abs() < 0.01)));
 }
+
+/// Whether a horizontal triangle of `name` covers the board point `(x, 0)` (millimetres,
+/// board coordinates).
+fn covers_at(scene: &pcb_scene3d::Scene, name: &str, x: f32) -> bool {
+    let x = x - (scene.origin.x as f64 / 1e6) as f32;
+    let y = -(scene.origin.y as f64 / 1e6) as f32;
+    scene.meshes.iter().filter(|m| m.name == name).any(|mesh| {
+        mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+            if (a[2] - b[2]).abs() > 1e-6 || (b[2] - c[2]).abs() > 1e-6 {
+                return false;
+            }
+            let edge =
+                |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+            let d = [edge(a, b), edge(b, c), edge(c, a)];
+            let area = d.iter().sum::<f32>();
+            area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
+        })
+    })
+}
+
+/// The depth range of the vertices of `name` within 1 mm of board `x`.
+fn shaft_at(scene: &pcb_scene3d::Scene, name: &str, x: f32) -> Option<(f32, f32)> {
+    let x = x - (scene.origin.x as f64 / 1e6) as f32;
+    let z: Vec<f32> = scene
+        .meshes
+        .iter()
+        .filter(|m| m.name == name)
+        .flat_map(|m| m.positions.iter())
+        .filter(|p| (p[0] - x).abs() < 1.0)
+        .map(|p| p[2])
+        .collect();
+    let lo = z.iter().copied().reduce(f32::min)?;
+    let hi = z.iter().copied().reduce(f32::max)?;
+    Some((lo, hi))
+}
+
+/// S4-3, S4-4: a through via keeps its `Top..Bottom` span in a section that lacks the top
+/// copper, and is drilled and plated there between the foils it crosses; a section with a
+/// single foil (a one-sided tail) drills and plates its through holes from the foil through
+/// its laminate.
+#[test]
+fn through_drills_reach_sections_that_lack_some_of_their_layers() {
+    use ecad_model::board::{Drill, Pad, PadKind, PadShape, Via, ViaMask};
+    use ecad_model::geometry::Size;
+    use ecad_model::layer::LayerSpan;
+    let mut board = sample();
+    board.outlines = vec![Contour::rect(
+        Point::from_mm(-10.0, -5.0),
+        Point::from_mm(15.0, 5.0),
+    )];
+    // A third section: only the bottom copper on its film.
+    let mut tail = board.stack_regions[1].clone();
+    tail.polygon.outline = Contour::rect(Point::from_mm(10.0, -5.0), Point::from_mm(15.0, 5.0));
+    tail.layers = board.stackup[6..8].to_vec();
+    tail.materials = vec![String::new(); tail.layers.len()];
+    tail.top = mm(-0.35);
+    board.stack_regions.push(tail);
+    let via = |x: f64| Via {
+        position: Point::from_mm(x, 0.0),
+        diameter: mm(0.8),
+        drill: mm(0.4),
+        span: LayerSpan::THROUGH,
+        net: None,
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    };
+    let pad = |x: f64| Pad {
+        position: Point::from_mm(x, 0.0),
+        shape: PadShape::Circle,
+        size: Size::new(mm(1.2), mm(1.2)),
+        kind: PadKind::ThroughHole,
+        mask: [true; 2],
+        drill: Some(Drill {
+            diameter: mm(0.6),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..Pad::default()
+    };
+    board.vias = vec![via(-5.0), via(5.0), via(12.0)];
+    board.pads = vec![pad(-7.0), pad(7.0), pad(13.5)];
+    let scene = build_scene(&board, &SceneOptions::default());
+    let near = |(lo, hi): (f32, f32), want: (f32, f32)| {
+        (lo - want.0).abs() < 1e-4 && (hi - want.1).abs() < 1e-4
+    };
+    // Rigid section: through the whole board.
+    assert!(!covers_at(&scene, "board_faces", -5.0));
+    let rigid = shaft_at(&scene, "via_barrels", -5.0).expect("rigid barrel");
+    assert!(near(rigid, (-0.5, 0.5)), "{rigid:?}");
+    // Flexible section (In1 and Bottom): drilled between those foils.
+    for name in ["board_faces", "inner_copper_1", "copper_bottom"] {
+        assert!(!covers_at(&scene, name, 5.0), "{name} covers the flex via");
+    }
+    assert!(covers_at(&scene, "inner_copper_1", 5.35), "flex via land");
+    let flex = shaft_at(&scene, "via_barrels", 5.0).expect("flex barrel");
+    assert!(near(flex, (-0.5, -0.3)), "{flex:?}");
+    // Single-foil section: the via and the pad go through the film and are plated from the
+    // foil to the laminate's top face.
+    for x in [12.0, 13.5] {
+        assert!(!covers_at(&scene, "board_faces", x), "laminate at {x}");
+        assert!(!covers_at(&scene, "copper_bottom", x), "copper at {x}");
+    }
+    let tail_via = shaft_at(&scene, "via_barrels", 12.0).expect("tail barrel");
+    assert!(near(tail_via, (-0.5, -0.35)), "{tail_via:?}");
+    let tail_pad = shaft_at(&scene, "hole_plating", 13.5).expect("tail plating");
+    assert!(near(tail_pad, (-0.5, -0.35)), "{tail_pad:?}");
+}

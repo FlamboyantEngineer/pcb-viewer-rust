@@ -40,6 +40,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     let data = exchange.data.first_mut()?;
     prefer_spatial_curves(&mut data.entities);
     normalize_cone_angles(&mut data.entities);
+    drop_degenerate_directions(&mut data.entities);
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
     let table = Table::from_data_section(data);
@@ -234,6 +235,69 @@ fn normalize_cone_angles(entities: &mut [EntityInstance]) {
                 && let Some(angle) = a.get(3).and_then(as_f64)
             {
                 a[3] = Parameter::Real(angle.to_radians());
+            }
+        }
+    }
+}
+
+/// Whether `v` can serve as a direction: finite and not (nearly) zero.
+fn usable_direction(v: [f64; 3]) -> bool {
+    v.iter().all(|c| c.is_finite()) && dot(v, v).sqrt() >= 1e-9
+}
+
+/// Whether `reference` gives a placement with axis `axis` its X direction: a usable direction
+/// whose part perpendicular to the axis is not (nearly) zero.
+fn usable_reference(axis: [f64; 3], reference: [f64; 3]) -> bool {
+    if !usable_direction(reference) {
+        return false;
+    }
+    let z = normalize(axis);
+    let d = dot(reference, z);
+    let perpendicular = [
+        reference[0] - d * z[0],
+        reference[1] - d * z[1],
+        reference[2] - d * z[2],
+    ];
+    dot(perpendicular, perpendicular).sqrt() >= 1e-9 * dot(reference, reference).sqrt()
+}
+
+/// An `AXIS2_PLACEMENT_3D` whose axis is not finite, or whose reference direction is zero,
+/// not finite or parallel to the axis, gives its surface a NaN frame, and the mesher then
+/// allocates without end (S4-2). Such a direction is dropped (`$`), so that the geometry
+/// kernel uses its default, as the standard allows for both optional directions.
+fn drop_degenerate_directions(entities: &mut [EntityInstance]) {
+    let fixes: HashMap<u64, (bool, bool)> = {
+        let index = Index::new(entities);
+        let mut fixes = HashMap::new();
+        for &id in index.records.keys() {
+            let Some(placement) = index.record(id, "AXIS2_PLACEMENT_3D") else {
+                continue;
+            };
+            let a = args(placement);
+            let axis = index.direction(a.get(2));
+            let drop_axis = axis.is_some_and(|z| !usable_direction(z));
+            let axis = axis.filter(|_| !drop_axis).unwrap_or([0.0, 0.0, 1.0]);
+            let drop_reference = index
+                .direction(a.get(3))
+                .is_some_and(|r| !usable_reference(axis, r));
+            if drop_axis || drop_reference {
+                fixes.insert(id, (drop_axis, drop_reference));
+            }
+        }
+        fixes
+    };
+    if fixes.is_empty() {
+        return;
+    }
+    for entity in entities {
+        if let EntityInstance::Simple { id, record } = entity
+            && let Some(&(axis, reference)) = fixes.get(id)
+            && let Parameter::List(a) = &mut record.parameter
+        {
+            for (i, drop) in [(2, axis), (3, reference)] {
+                if drop && let Some(p) = a.get_mut(i) {
+                    *p = Parameter::NotProvided;
+                }
             }
         }
     }
@@ -514,29 +578,43 @@ impl<'a> Index<'a> {
         color.map(|[r, g, b]| [r, g, b, 1.0 - transparency.clamp(0.0, 1.0)])
     }
 
+    /// The coordinates of the `DIRECTION` (or `CARTESIAN_POINT`) that `p` names.
+    fn direction(&self, p: Option<&Parameter>) -> Option<[f64; 3]> {
+        let id = p.and_then(as_ref)?;
+        let rec = self
+            .record(id, "CARTESIAN_POINT")
+            .or_else(|| self.record(id, "DIRECTION"))?;
+        let v: Vec<f64> = match args(rec).get(1)? {
+            Parameter::List(l) => l.iter().filter_map(as_f64).collect(),
+            _ => return None,
+        };
+        (v.len() >= 3).then(|| [v[0], v[1], v[2]])
+    }
+
     fn axis(&self, id: u64, mm_per_unit: f64) -> Mat4 {
         let Some(r) = self.record(id, "AXIS2_PLACEMENT_3D") else {
             return IDENTITY;
         };
         let a = args(r);
-        let point = |i: Option<&Parameter>| -> Option<[f64; 3]> {
-            let id = i.and_then(as_ref)?;
-            let rec = self
-                .record(id, "CARTESIAN_POINT")
-                .or_else(|| self.record(id, "DIRECTION"))?;
-            let v: Vec<f64> = match args(rec).get(1)? {
-                Parameter::List(l) => l.iter().filter_map(as_f64).collect(),
-                _ => return None,
-            };
-            (v.len() >= 3).then(|| [v[0], v[1], v[2]])
-        };
-        let o = point(a.get(1)).unwrap_or([0.0; 3]).map(|v| v * mm_per_unit);
-        let z = normalize(point(a.get(2)).unwrap_or([0.0, 0.0, 1.0]));
-        let x0 = point(a.get(3)).unwrap_or(if z[0].abs() < 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        });
+        let o = self
+            .direction(a.get(1))
+            .filter(|o| o.iter().all(|c| c.is_finite()))
+            .unwrap_or([0.0; 3])
+            .map(|v| v * mm_per_unit);
+        // Degenerate directions fall back to the defaults, as for the geometry (S4-2).
+        let z = normalize(
+            self.direction(a.get(2))
+                .filter(|z| usable_direction(*z))
+                .unwrap_or([0.0, 0.0, 1.0]),
+        );
+        let x0 = self
+            .direction(a.get(3))
+            .filter(|x| usable_reference(z, *x))
+            .unwrap_or(if z[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            });
         let d = dot(x0, z);
         let x = normalize([x0[0] - d * z[0], x0[1] - d * z[1], x0[2] - d * z[2]]);
         let y = cross(z, x);

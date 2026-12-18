@@ -96,8 +96,9 @@ impl Levels {
         }
     }
 
-    /// Dielectric plus inner copper of the stack-up, when it has any dielectric.
-    fn stackup_body(board: &Board) -> Option<f64> {
+    /// Dielectric plus inner copper of the stack-up, when it has any dielectric. Without
+    /// dielectric the stack-up gives no usable depths (see `copper::stack`).
+    pub(crate) fn stackup_body(board: &Board) -> Option<f64> {
         let mut dielectric = 0.0;
         let mut inner = 0.0;
         for r in &board.stackup {

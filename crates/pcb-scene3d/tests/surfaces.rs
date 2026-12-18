@@ -596,3 +596,55 @@ fn paste_grows_each_pad_axis_by_its_own_ratio() {
     assert!((hi[0] - lo[0] - 2.2).abs() < 1e-5, "{lo:?} {hi:?}");
     assert!((hi[1] - lo[1] - 1.2).abs() < 1e-5, "{lo:?} {hi:?}");
 }
+
+/// S4-8: a surface finish covers all copper the mask leaves open, not only pad lands: a
+/// track end inside a pad's opening and an untented via land are finished too.
+#[test]
+fn every_exposed_copper_gets_the_finish() {
+    use ecad_model::board::ViaMask;
+    let mut b = board();
+    b.pads.push(Pad {
+        position: Point::from_mm(-5.0, 0.0),
+        size: Size::new(mm(1.0), mm(1.0)),
+        copper: Some(LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        }),
+        mask: [true, false],
+        ..pad(0.0, 0.1)
+    });
+    b.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.3),
+        shape: Shape::Line {
+            start: Point::from_mm(-5.0, 0.0),
+            end: Point::from_mm(-2.0, 0.0),
+        },
+        net: None,
+        component: None,
+    });
+    b.vias.push(Via {
+        position: Point::from_mm(5.0, 0.0),
+        diameter: mm(1.0),
+        drill: mm(0.4),
+        span: LayerSpan::THROUGH,
+        net: None,
+        mask: [ViaMask::Open { diameter: mm(1.1) }; 2],
+        layer_diameters: Vec::new(),
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let hit = |name: &str, p| covers_xy(&scene, name, p);
+    for (what, p, open) in [
+        ("pad centre", [-5.0, 0.0], true),
+        ("track in the pad's opening", [-4.45, 0.0], true),
+        ("track under the mask", [-3.0, 0.0], false),
+        ("open via land", [5.35, 0.0], true),
+    ] {
+        assert!(hit("copper_top", p), "{what}");
+        assert_eq!(hit("finish_top", p), open, "{what}");
+        assert_eq!(hit("mask_relief_top", p), !open, "{what}");
+    }
+    // The bottom via land is open too; the drill itself is never finished.
+    assert!(hit("finish_bottom", [5.35, 0.0]));
+    assert!(!hit("finish_top", [5.0, 0.0]));
+}
