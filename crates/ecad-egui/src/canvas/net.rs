@@ -11,8 +11,48 @@ use egui::Color32;
 
 use super::{Tess, tessellate};
 
-/// How bright the artwork that is not on the highlighted net stays.
-pub const NET_DIM: f32 = 0.3;
+/// How bright the artwork that is not on the highlighted net stays, by default.
+pub const NET_DIM: f32 = 0.5;
+
+/// How board layers are layered and faded. Copper is the only ink drawn as one coat per
+/// layer, so it is the only ink that can be made see-through without showing joins.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerStyle {
+    /// Opacity of every copper layer at all times (1 = opaque), so copper beneath shows
+    /// through.
+    pub copper_opacity: f32,
+    /// Brightness kept by artwork that is not on a highlighted net (1 = unchanged).
+    pub others_brightness: f32,
+    /// Opacity multiplier of artwork that is not on a highlighted net, on every layer drawn
+    /// as one coat (copper, mask, paste), so a net on a layer beneath shows through.
+    pub others_opacity: f32,
+    /// Draw the highlighted nets' copper above every other layer (drill holes excepted).
+    pub nets_on_top: bool,
+}
+
+impl Default for LayerStyle {
+    fn default() -> Self {
+        Self {
+            copper_opacity: 0.8,
+            others_brightness: NET_DIM,
+            others_opacity: 0.5,
+            nets_on_top: true,
+        }
+    }
+}
+
+impl std::hash::Hash for LayerStyle {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for v in [
+            self.copper_opacity,
+            self.others_brightness,
+            self.others_opacity,
+        ] {
+            v.to_bits().hash(state);
+        }
+        self.nets_on_top.hash(state);
+    }
+}
 
 /// Net sets whose split meshes a layer keeps, so switching back and forth stays cheap.
 const KEPT_NETS: usize = 8;
@@ -22,8 +62,8 @@ const KEPT_NETS: usize = 8;
 pub(super) struct Tint {
     /// Opacity multiplier (the active-layer fade).
     pub alpha: f32,
-    /// Background to fade towards, keeping [`NET_DIM`] of the ink's own colour.
-    pub dim: Option<Color32>,
+    /// Background to fade towards, and the share of the ink's own colour kept.
+    pub dim: Option<(Color32, f32)>,
 }
 
 impl From<f32> for Tint {
@@ -41,10 +81,10 @@ impl Tint {
     /// background at the ink's own coverage, so translucent ink stays as translucent.
     pub(super) fn apply(self, c: Color32) -> Color32 {
         let c = match self.dim {
-            Some(bg) => {
+            Some((bg, keep)) => {
                 let a = f32::from(c.a()) / 255.0;
                 let mix = |ink: u8, back: u8| {
-                    (f32::from(ink) * NET_DIM + f32::from(back) * a * (1.0 - NET_DIM))
+                    (f32::from(ink) * keep + f32::from(back) * a * (1.0 - keep))
                         .round()
                         .min(f32::from(c.a())) as u8
                 };
@@ -67,8 +107,8 @@ impl Tint {
     /// The tint of an image's texture multiplier: images have no colour of their own to
     /// mix with the background, so dimming scales their brightness.
     pub(super) fn image(self) -> Color32 {
-        let c = if self.dim.is_some() {
-            Color32::from_gray((255.0 * NET_DIM).round() as u8)
+        let c = if let Some((_, keep)) = self.dim {
+            Color32::from_gray((255.0 * keep).round() as u8)
         } else {
             Color32::WHITE
         };
@@ -267,8 +307,9 @@ mod tests {
         }
     }
 
+    /// The colour a highlighted net keeps on copper layer `key` (no active layer).
     fn layer_colour(v: &DrawingView, key: &str) -> Color32 {
-        c32(v.drawing().layer(key).unwrap().color)
+        Tint::from(v.style.copper_opacity).apply(c32(v.drawing().layer(key).unwrap().color))
     }
 
     fn area(t: &Tess) -> f64 {
@@ -282,12 +323,13 @@ mod tests {
             .sum()
     }
 
-    fn dimmed(v: &DrawingView, c: Color32) -> Color32 {
+    /// The colour of other nets' copper on layer `key` while a net is highlighted.
+    fn dimmed(v: &DrawingView, key: &str) -> Color32 {
         Tint {
-            alpha: 1.0,
-            dim: Some(c32(v.drawing().background)),
+            alpha: v.style.copper_opacity * v.style.others_opacity,
+            dim: Some((c32(v.drawing().background), v.style.others_brightness)),
         }
-        .apply(c)
+        .apply(c32(v.drawing().layer(key).unwrap().color))
     }
 
     #[test]
@@ -309,7 +351,7 @@ mod tests {
                 "{side:?}: bottom copper keeps its colour"
             );
             assert!(
-                lit.contains(&dimmed(&v, top)),
+                lit.contains(&dimmed(&v, "top_copper")),
                 "{side:?}: the pour is dimmed"
             );
 
@@ -317,12 +359,12 @@ mod tests {
             let lit = colours(&shapes(&mut v, &net(nets[2])));
             assert!(lit.contains(&top));
             assert!(!lit.contains(&bottom));
-            assert!(lit.contains(&dimmed(&v, bottom)));
+            assert!(lit.contains(&dimmed(&v, "bottom_copper")));
 
             // Hidden layers stay hidden.
             v.visible.insert("bottom_copper".into(), false);
             let lit = colours(&shapes(&mut v, &net(nets[0])));
-            assert!(!lit.contains(&bottom) && !lit.contains(&dimmed(&v, bottom)));
+            assert!(!lit.contains(&bottom) && !lit.contains(&dimmed(&v, "bottom_copper")));
         }
     }
 
@@ -390,7 +432,7 @@ mod tests {
                 matches!(s, Shape::Mesh(m) if m.vertices.iter().all(|v| v.color == c) && !m.vertices.is_empty())
             })
         };
-        assert!(at(dimmed(&v, top)).unwrap() < at(top).unwrap());
+        assert!(at(dimmed(&v, "top_copper")).unwrap() < at(top).unwrap());
     }
 
     #[test]
@@ -453,7 +495,7 @@ mod tests {
         let both = nets_of(&[nets[0], nets[2]]);
         let lit = colours(&shapes(&mut v, &both));
         assert!(lit.contains(&top) && lit.contains(&bottom));
-        assert!(lit.contains(&dimmed(&v, top)));
+        assert!(lit.contains(&dimmed(&v, "top_copper")));
         let set: BTreeSet<usize> = both.nets.clone();
         assert!((lit_area(&v, &set) - (a + c)).abs() < 1e-2 * (a + c));
         // A set is its own artwork: adding a net to the set redraws.
@@ -465,7 +507,7 @@ mod tests {
         });
         // All three nets: nothing on the board is dimmed except unconnected artwork.
         let all = colours(&shapes(&mut v, &nets_of(&nets)));
-        assert!(all.contains(&top) && !all.contains(&dimmed(&v, top)));
+        assert!(all.contains(&top) && !all.contains(&dimmed(&v, "top_copper")));
     }
 
     #[test]
@@ -491,13 +533,13 @@ mod tests {
     fn dimming_keeps_thirty_percent_of_the_ink_over_the_background() {
         let tint = Tint {
             alpha: 1.0,
-            dim: Some(Color32::BLACK),
+            dim: Some((Color32::BLACK, 0.3)),
         };
         let c = tint.apply(Color32::from_rgb(200, 100, 0));
         assert_eq!((c.r(), c.g(), c.b(), c.a()), (60, 30, 0, 255));
         let light = Tint {
             alpha: 1.0,
-            dim: Some(Color32::WHITE),
+            dim: Some((Color32::WHITE, 0.3)),
         };
         let c = light.apply(Color32::from_rgb(0, 0, 0));
         assert_eq!((c.r(), c.a()), (179, 255));
