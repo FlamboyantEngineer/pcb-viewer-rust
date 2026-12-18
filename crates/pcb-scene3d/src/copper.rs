@@ -17,7 +17,8 @@ pub(super) struct Foil {
 
 /// Outer foils lie on the laminate faces of `levels`. Inner foils use their centres in the
 /// authored core, measured below the top foil; mask and silk are not part of that depth. If
-/// the stack is incomplete, inner foils are spaced evenly through the body.
+/// the stack is incomplete, or has no dielectric thickness (so the body does not come from
+/// it either, [`Levels::stackup_body`]), inner foils are spaced evenly through the body.
 pub(super) fn stack(board: &Board, levels: &Levels) -> Vec<Foil> {
     let mut depth = 0.0;
     let mut top_foil = None;
@@ -40,6 +41,7 @@ pub(super) fn stack(board: &Board, levels: &Levels) -> Vec<Foil> {
         layers.push(Layer::BOTTOM_COPPER);
     }
     let physical = depth > 0.0
+        && Levels::stackup_body(board).is_some()
         && authored.len() == layers.len()
         && authored
             .iter()
