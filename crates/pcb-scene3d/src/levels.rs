@@ -203,6 +203,7 @@ mod tests {
             thickness: nm(t),
             name: String::new(),
             color: None,
+            ..Default::default()
         }
     }
 

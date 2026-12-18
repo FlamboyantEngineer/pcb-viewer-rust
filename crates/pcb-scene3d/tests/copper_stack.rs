@@ -173,6 +173,7 @@ fn pours_and_pad_walls_respect_real_inner_depths_and_mounting_holes() {
             },
             name: String::new(),
             color: None,
+            ..Default::default()
         });
     }
     let outline = Contour::rect(Point::from_mm(-8.0, -3.0), Point::from_mm(8.0, 3.0));
@@ -787,6 +788,7 @@ fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
         thickness: mm(t),
         name: String::new(),
         color: None,
+        ..Default::default()
     };
     b.stackup = vec![
         row(

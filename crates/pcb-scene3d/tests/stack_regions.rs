@@ -15,6 +15,7 @@ fn sample() -> Board {
         name: layer.map(Layer::key).unwrap_or_default(),
         color: None,
         thickness: mm(thickness),
+        ..Default::default()
     };
     let stackup = vec![
         row(SolderPaste, Some(Layer::SolderPaste(Side::Top)), 0.0),

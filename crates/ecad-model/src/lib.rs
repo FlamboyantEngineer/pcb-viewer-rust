@@ -21,6 +21,7 @@
 pub mod board;
 pub mod geometry;
 pub mod layer;
+pub mod length;
 pub mod outline;
 pub mod schematic;
 
