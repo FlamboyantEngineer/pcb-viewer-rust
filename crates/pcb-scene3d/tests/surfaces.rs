@@ -1,7 +1,7 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
 use ecad_model::board::{
-    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextRole, Track, Via, Zone,
+    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, TextRole, Track, Via, Zone,
 };
 use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
@@ -453,6 +453,32 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
             assert_eq!(paints(&flat, at), inked, "2D {at:?} knockout {knockout}");
         }
     }
+}
+
+/// D4-8 in 3D: a framed knockout text uses its frame as the plate, as 2D does
+/// (`text_frame_ring`), not the box around the glyphs; both views agree at the probes.
+#[test]
+fn framed_knockout_text_uses_the_frame_as_its_plate_in_both_views() {
+    let mut b = board();
+    let mut t = silk_text("-", 0.0, false, true);
+    t.text.position = Point::from_mm(-8.0, -4.0);
+    t.frame = Some(TextFrame {
+        size: Size::new(mm(16.0), mm(8.0)),
+        border: mm(0.5),
+        horizontal: HAlign::Center,
+        vertical: ecad_model::geometry::VAlign::Middle,
+    });
+    let ring = ecad_draw::board::text_frame_ring(&t).unwrap();
+    let corner = [0, 1].map(|i| ring[0][i] + 0.1 * (ring[2][i] - ring[0][i]));
+    b.texts.push(t);
+    let scene = build_scene(&b, &SceneOptions::default());
+    let drawing = ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
+    let flat = ecad_draw::tess::Mesh2::board_layer(
+        drawing.layer(&Layer::Silkscreen(Side::Top).key()).unwrap(),
+    );
+    // Inside the frame, far from the glyphs: inked by the frame plate only.
+    assert!(paints(&flat, corner), "2D {corner:?}");
+    assert!(covers_xy(&scene, "silkscreen_top", corner), "3D {corner:?}");
 }
 
 /// CONTRACT D5 in 3D: board text is drawn at its stored angle and mirror state, with no

@@ -257,11 +257,16 @@ impl Builder<'_> {
                 };
                 glyphs.extend(self.shape_polygons(&shape, false, pen));
             }
-            // Knockout text (DR3), as the 2D drawing builds it: the plate, with the glyphs
-            // removed from it and from everything drawn on the layer before it.
+            // Knockout text (DR3), as the 2D drawing builds it: the plate (the text's frame
+            // when it has one, D4-8), with the glyphs removed from it and from everything
+            // drawn on the layer before it.
             let plate = t
                 .knockout
-                .then(|| ecad_draw::board::knockout_plate(&prim))
+                .then(|| {
+                    ecad_draw::board::text_frame_ring(t)
+                        .map(|ring| ecad_draw::Prim::Fill { rings: vec![ring] })
+                        .or_else(|| ecad_draw::board::knockout_plate(&prim))
+                })
                 .flatten();
             if let Some(ecad_draw::Prim::Fill { rings }) = plate {
                 let mut plate: Region = vec![
