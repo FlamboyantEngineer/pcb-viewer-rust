@@ -55,11 +55,27 @@ impl Builder<'_> {
 
     fn build_section(&mut self, stack: &[Foil], area: &Area) {
         let bores = self.drills(stack);
-        self.body(stack, &bores, area);
-        if self.options.surface {
-            for foil in stack {
+        let Some(filter) = self.net else {
+            self.body(stack, &bores, area);
+            if self.options.surface {
+                for foil in stack {
+                    self.surface(foil, &bores, area);
+                }
+                self.barrels(stack, &bores, area);
+            }
+            return;
+        };
+        // One net's copper (`build_net_overlay`): no substrate, and only the layers asked for.
+        for foil in stack {
+            if filter
+                .layers
+                .as_ref()
+                .is_none_or(|l| l.contains(&foil.layer))
+            {
                 self.surface(foil, &bores, area);
             }
+        }
+        if filter.barrels {
             self.barrels(stack, &bores, area);
         }
     }
