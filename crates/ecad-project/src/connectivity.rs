@@ -6,7 +6,7 @@ use ecad_model::{Point, SourceFormat};
 
 mod harness;
 use ecad_model::schematic::{
-    LabelKind, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance,
+    LabelKind, NetLabel, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance,
 };
 
 #[cfg(feature = "serde")]
@@ -120,6 +120,52 @@ impl<'a> Aliases<'a> {
 /// chain's strongest driver.
 pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     nets_for_format(schematic, SourceFormat::KiCad)
+}
+
+// A saved Altium sheet entry can differ in capitalization from its child
+// port. Resolve only unique spelling pairs within this one sheet boundary.
+// An exact name still works when there are several case-distinct signals.
+// Repeated contacts of the same port count as one spelling.
+fn port_aliases<'a>(
+    format: SourceFormat,
+    pins: &'a [NetLabel],
+    child: &'a Sheet,
+) -> HashMap<&'a str, &'a str> {
+    fn spellings<'a>(
+        labels: impl Iterator<Item = &'a NetLabel>,
+    ) -> HashMap<String, Option<&'a str>> {
+        let mut names = HashMap::new();
+        for label in labels {
+            let name = label.text.text.as_str();
+            names
+                .entry(name.to_ascii_uppercase())
+                .and_modify(|v| {
+                    if *v != Some(name) {
+                        *v = None;
+                    }
+                })
+                .or_insert(Some(name));
+        }
+        names
+    }
+
+    if format != SourceFormat::Altium || pins.is_empty() {
+        return HashMap::new();
+    }
+    let ports = spellings(
+        child
+            .labels
+            .iter()
+            .filter(|l| l.kind == LabelKind::Hierarchical),
+    );
+    spellings(pins.iter())
+        .into_iter()
+        .filter_map(|(key, entry)| {
+            let entry = entry?;
+            let port = (*ports.get(&key)?)?;
+            (entry != port).then_some((entry, port))
+        })
+        .collect()
 }
 
 /// Project analysis knows the source tool even when the schematic alone does not.
@@ -381,6 +427,9 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
             anchor(&mut uf, p)
         });
         for (s, &child) in sheet.sheet_symbols.iter().zip(&children) {
+            let aliases = child
+                .map(|id| port_aliases(format, &s.pins, &schematic.sheets[instances[id].sheet]))
+                .unwrap_or_default();
             for p in s
                 .pins
                 .iter()
@@ -388,7 +437,9 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
             {
                 let n = anchor(&mut uf, p.text.position);
                 if let Some(child) = child {
-                    sheet_pins.push(((child, p.text.text.clone()), n));
+                    let name = p.text.text.as_str();
+                    let port = aliases.get(name).copied().unwrap_or(name);
+                    sheet_pins.push(((child, port.to_owned()), n));
                 }
             }
         }
@@ -570,10 +621,22 @@ pub enum LabelRef {
 /// Where a label leads: for a hierarchical label, the matching pin on its sheet symbol in the
 /// parent; for a sheet pin, the hierarchical label in the child; for a global or power label,
 /// the same name in other instances. Each target is `(instance, label)`.
+/// Uses exact spelling. Use [`label_targets_for_format`] for Altium projects.
 pub fn label_targets(
     schematic: &Schematic,
     instance: usize,
     label: LabelRef,
+) -> Vec<(usize, LabelRef)> {
+    label_targets_for_format(schematic, instance, label, SourceFormat::KiCad)
+}
+
+/// Like [`label_targets`], using the source format's port matching rules from
+/// [`crate::Project::analyze`]. Pass `design.source.format` along with its schematic.
+pub fn label_targets_for_format(
+    schematic: &Schematic,
+    instance: usize,
+    label: LabelRef,
+    format: SourceFormat,
 ) -> Vec<(usize, LabelRef)> {
     let Some(inst) = schematic.instances.get(instance) else {
         return Vec::new();
@@ -591,8 +654,10 @@ pub fn label_targets(
                     if let (Some(parent), Some(sym)) = (inst.parent, inst.symbol) {
                         let ps = &schematic.sheets[schematic.instances[parent].sheet];
                         if let Some(ss) = ps.sheet_symbols.get(sym) {
+                            let aliases = port_aliases(format, &ss.pins, sheet);
                             for (pi, p) in ss.pins.iter().enumerate() {
-                                if &p.text.text == name {
+                                let entry = p.text.text.as_str();
+                                if aliases.get(entry).copied().unwrap_or(entry) == name {
                                     out.push((
                                         parent,
                                         LabelRef::SheetPin {
@@ -632,12 +697,12 @@ pub fn label_targets(
                 .iter()
                 .position(|c| c.parent == Some(instance) && c.symbol == Some(si))
             {
-                for (li, l) in schematic.sheets[schematic.instances[child].sheet]
-                    .labels
-                    .iter()
-                    .enumerate()
-                {
-                    if l.kind == LabelKind::Hierarchical && l.text.text == p.text.text {
+                let target = &schematic.sheets[schematic.instances[child].sheet];
+                let aliases = port_aliases(format, &sheet.sheet_symbols[si].pins, target);
+                let entry = p.text.text.as_str();
+                let port = aliases.get(entry).copied().unwrap_or(entry);
+                for (li, l) in target.labels.iter().enumerate() {
+                    if l.kind == LabelKind::Hierarchical && l.text.text == port {
                         out.push((child, LabelRef::Label { label: li }));
                     }
                 }

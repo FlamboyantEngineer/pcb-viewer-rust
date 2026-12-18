@@ -1534,3 +1534,64 @@ fn altium_unique_parent_label_beats_a_reused_local_supply_name() {
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("PIO2"));
     assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("PIO3"));
 }
+
+#[test]
+fn altium_sheet_entry_case_does_not_split_a_child_supply() {
+    let mut d = design();
+    let sch = d.schematic.as_mut().unwrap();
+    sch.sheets[0].sheet_symbols[0].pins[0].text.text = "EN_REF".into();
+    sch.sheets[0].sheet_symbols[1].pins[0].text.text = "EN_REF".into();
+    sch.sheets[0]
+        .labels
+        .push(label(LabelKind::Power, "VREF", p(10., 0.)));
+    sch.sheets[1].labels[0].text.text = "EN_Ref".into();
+    d.board = Some(board_of(&[("R1", "2", "VREF"), ("R2", "1", "VREF")]));
+
+    // KiCad distinguishes the names, so do not bridge its sheet boundary.
+    let kicad = Project::analyze(&d, None);
+    assert_eq!(kicad.net_mismatches().len(), 1);
+    d.source.format = SourceFormat::Altium;
+    let altium = Project::analyze(&d, None);
+    let mismatches = altium.net_mismatches();
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+    assert_eq!(net_of(&altium, "R2", "1").as_deref(), Some("VREF"));
+    assert_ne!(net_of(&altium, "R3", "1").as_deref(), Some("VREF"));
+    assert_eq!(d.schematic.unwrap().sheets[1].labels[0].text.text, "EN_Ref");
+}
+
+#[test]
+fn hierarchy_navigation_uses_the_same_unique_port_spelling_in_both_directions() {
+    use ecad_project::{LabelRef, label_targets, label_targets_for_format};
+    let mut sch = design().schematic.unwrap();
+    sch.sheets[1].labels[0].text.text = "Out".into();
+    let entry = LabelRef::SheetPin { sheet: 0, pin: 0 };
+    let port = LabelRef::Label { label: 0 };
+    let exact = label_targets(&sch, 0, entry);
+    assert!(exact.is_empty(), "{exact:?}");
+    let altium = SourceFormat::Altium;
+    assert_eq!(
+        label_targets_for_format(&sch, 1, port, altium),
+        [(0, entry)]
+    );
+    assert_eq!(
+        label_targets_for_format(&sch, 0, entry, altium),
+        [(1, port)]
+    );
+
+    // Distinct spellings on either side cannot silently short signals.
+    let alt = label(LabelKind::SheetPin, "out", p(50., 0.));
+    sch.sheets[0].sheet_symbols[0].pins.push(alt);
+    let ambiguous = label_targets_for_format(&sch, 1, port, altium);
+    assert!(ambiguous.is_empty(), "{ambiguous:?}");
+    sch.sheets[0].sheet_symbols[0].pins.pop();
+    sch.sheets[1]
+        .labels
+        .push(label(LabelKind::Hierarchical, "out", p(50., 0.)));
+    let ambiguous = label_targets_for_format(&sch, 0, entry, altium);
+    assert!(ambiguous.is_empty(), "{ambiguous:?}");
+    sch.sheets[1].labels[0].text.text = "OUT".into();
+    assert_eq!(
+        label_targets_for_format(&sch, 0, entry, altium),
+        [(1, port)]
+    );
+}
