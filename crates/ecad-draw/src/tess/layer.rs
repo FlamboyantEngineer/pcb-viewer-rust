@@ -34,7 +34,18 @@ impl Mesh2 {
     /// when the layer is translucent or dimmed. Negative artwork cuts only
     /// through this layer. Text using a system font stays with the renderer.
     pub fn board_layer(layer: &DrawLayer) -> Self {
+        let [rest, _] = Self::board_layer_split(layer, |_| false);
+        rest
+    }
+
+    /// [`Mesh2::board_layer`] in two coats: `[rest, picked]`, where `picked` covers the
+    /// items `pick` selects (for instance one net) and `rest` covers everything else with
+    /// the picked area cut away. Drawn together they cover what `board_layer` covers,
+    /// with no overlap, so either coat can be tinted on its own without blending twice.
+    /// Picked ink is on top of the layer's other paint; clear items erase both.
+    pub fn board_layer_split(layer: &DrawLayer, pick: impl Fn(&crate::Item) -> bool) -> [Self; 2] {
         let mut paints: Vec<(Rgba, Vec<Ring>)> = Vec::new();
+        let mut picked: Vec<bool> = Vec::new();
         let mut slots = HashMap::new();
         // Clear items erase only what the layer drew before them: a run of clear items is
         // subtracted from everything accumulated so far, and later dark items draw again.
@@ -52,8 +63,10 @@ impl Mesh2 {
                 let alpha = u16::from(ink.0[3]) * u16::from(layer.color.0[3]);
                 ink.with_alpha(((alpha + 127) / 255) as u8)
             });
-            let slot = *slots.entry(color.0).or_insert_with(|| {
+            let on = pick(item);
+            let slot = *slots.entry((color.0, on)).or_insert_with(|| {
                 paints.push((color, Vec::new()));
+                picked.push(on);
                 paints.len() - 1
             });
             contours(&item.prim, &mut paints[slot].1);
@@ -61,12 +74,15 @@ impl Mesh2 {
         if !clearing.is_empty() {
             erase(&mut paints, &clearing);
         }
+        // Picked paint last, so that it is laid first and covers the rest.
+        let mut order: Vec<(bool, (Rgba, Vec<Ring>))> = picked.into_iter().zip(paints).collect();
+        order.sort_by_key(|(on, _)| *on);
 
-        let mut mesh = Self::default();
+        let mut meshes = [Self::default(), Self::default()];
         let mut covered: Vec<Ring> = Vec::new();
         // A later, differently coloured paint (for instance, explicit lettering)
         // covers the earlier paint. Most board layers have just one colour.
-        while let Some((paint, rings)) = paints.pop() {
+        while let Some((on, (paint, rings))) = order.pop() {
             if rings.is_empty() {
                 continue;
             }
@@ -80,13 +96,13 @@ impl Mesh2 {
                     .iter()
                     .map(|ring| ring.iter().map(|p| [p[0] as f32, p[1] as f32]).collect())
                     .collect::<Vec<_>>();
-                mesh.fill(&polygon, paint);
-                if !paints.is_empty() {
+                meshes[usize::from(on)].fill(&polygon, paint);
+                if !order.is_empty() {
                     covered.extend(shape);
                 }
             }
         }
-        mesh
+        meshes
     }
 }
 
