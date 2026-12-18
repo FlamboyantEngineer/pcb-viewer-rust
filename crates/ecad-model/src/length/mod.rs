@@ -1,0 +1,671 @@
+//! Routed pad-to-pad lengths and propagation delays.
+//!
+//! [`compute`] measures, for every pair of pads on a net, the shortest routed path from the
+//! centre of pad A to the centre of pad B:
+//!
+//! - along the centre lines of the tracks and arcs (arcs at their true length);
+//! - plus the straight line from a pad or via centre to the point where a track ends inside its
+//!   copper, and from a track end to the point where it joins another track's copper;
+//! - plus, at every via or through-hole pad where the path changes layer, the vertical travel
+//!   between the two copper layers, from the stack-up ([`copper_heights`]);
+//! - plus the pad-to-die (pin package) length of both end pads ([`crate::board::Pad::die`]),
+//!   kept as its own value too.
+//!
+//! Copper that joins the A–B path but is not on it is a [`Stub`]: its length, and the distance
+//! from A and from B along the path to where it branches. An unused via barrel beyond the
+//! layers the path uses is a stub too (a via stub); the barrels of pads A and B themselves are
+//! not.
+//!
+//! Power and ground nets ([`is_power_net`]) are listed but not measured.
+//!
+//! Connectivity comes from tracks, vias and pads only: copper pours and fills carry no length,
+//! so two pads joined only through a zone are listed in [`NetLengths::unrouted`]. A track end
+//! joins another track, a pad or a via when it lies inside that copper on the same layer.
+//!
+//! Delays are estimates from the stack-up ([`delay`]): microstrip on the outer layers (from the
+//! track width, the dielectric height and its permittivity), stripline on inner layers, the
+//! dielectric's permittivity for via barrels, and the pin's own delay or an estimate for the
+//! pad-to-die part.
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::board::{Board, DiffPair, NetId, PinRef, ValueSource};
+use crate::geometry::Coord;
+use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer};
+
+pub mod delay;
+mod graph;
+mod power;
+
+pub use delay::{DelayModel, LayerDelay, TraceStructure};
+pub use graph::track_length;
+pub use power::is_power_net;
+
+/// Nets with more pads than this are not measured (`skipped`), see [`LengthOptions`].
+pub const DEFAULT_MAX_PADS: usize = 256;
+
+/// Settings for [`compute_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LengthOptions {
+    /// Nets with more copper pads than this are listed as [`SkipReason::TooManyPads`] with no
+    /// pairs, a guard against n² pairs on a net [`is_power_net`] does not recognise.
+    pub max_pads: usize,
+    /// Leave power and ground nets out ([`is_power_net`]).
+    pub skip_power: bool,
+}
+
+impl Default for LengthOptions {
+    fn default() -> Self {
+        Self {
+            max_pads: DEFAULT_MAX_PADS,
+            skip_power: true,
+        }
+    }
+}
+
+/// Everything [`compute`] finds, stored in [`Board::lengths`].
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct Lengths {
+    /// One entry per net with at least two pads, in net order.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub nets: Vec<NetLengths>,
+    /// Positive and negative lengths of every [`Board::diff_pairs`] entry.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub diff_pairs: Vec<DiffPairLengths>,
+    /// Lengths of every [`Board::xsignals`] entry.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
+    pub xsignals: Vec<XSignalLength>,
+    /// The delay model used, per copper layer.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub delay: Option<DelayModel>,
+}
+
+impl Lengths {
+    /// Whether nothing was measured.
+    pub fn is_empty(&self) -> bool {
+        self.nets.is_empty() && self.diff_pairs.is_empty() && self.xsignals.is_empty()
+    }
+}
+
+/// A pad, by index into [`Board::pads`], with its readable name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PadRef {
+    /// Index into [`Board::pads`].
+    pub pad: usize,
+    /// Designator of the owning component (`U1`), empty for a free pad.
+    pub designator: String,
+    /// Pad number (`3`).
+    pub number: String,
+}
+
+/// Routed length on one copper layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct LayerLength {
+    /// Copper layer.
+    pub layer: Layer,
+    /// Centre-line length on that layer, nanometres.
+    pub length: Coord,
+    /// Estimated delay on that layer, picoseconds.
+    pub delay_ps: f64,
+}
+
+/// Why a net was not measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum SkipReason {
+    /// A power or ground rail ([`is_power_net`]).
+    Power,
+    /// More pads than [`LengthOptions::max_pads`].
+    TooManyPads,
+}
+
+/// Lengths of one net.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct NetLengths {
+    /// The net.
+    pub net: NetId,
+    /// Net name, for readers of the serialised model.
+    pub name: String,
+    /// Number of pads with copper on the net.
+    pub pad_count: usize,
+    /// Set when the net was not measured.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub skipped: Option<SkipReason>,
+    /// One entry per connected pad pair, the lower pad index first.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pairs: Vec<PadToPad>,
+    /// Pad pairs without a routed path between them (unrouted, or joined only by a zone).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub unrouted: Vec<[PadRef; 2]>,
+    /// Tracks of the net, by index into [`Board::tracks`], that reach no pad of the net.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub floating_tracks: Vec<usize>,
+}
+
+/// The shortest routed path between two pads.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PadToPad {
+    /// Pad A (where distances start).
+    pub from: PadRef,
+    /// Pad B.
+    pub to: PadRef,
+    /// Total: `track_length + via_length + die_length`, nanometres.
+    pub length: Coord,
+    /// Centre-line length in the plane, the legs inside pads and vias included.
+    pub track_length: Coord,
+    /// Vertical travel through vias and through-hole pads to change layer.
+    pub via_length: Coord,
+    /// Pad-to-die lengths of A and B together.
+    pub die_length: Coord,
+    /// Estimated total delay: `track_delay_ps + via_delay_ps + die_delay_ps`.
+    pub delay_ps: f64,
+    /// Delay along the tracks.
+    pub track_delay_ps: f64,
+    /// Delay through the via barrels.
+    pub via_delay_ps: f64,
+    /// Pad-to-die delay of A and B.
+    pub die_delay_ps: f64,
+    /// Planar length per copper layer, in stack order.
+    pub layers: Vec<LayerLength>,
+    /// Vias the path changes layer through, by index into [`Board::vias`], from A to B.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub vias: Vec<usize>,
+    /// Tracks on the path, by index into [`Board::tracks`], from A to B (a track split by a
+    /// branch appears once).
+    pub tracks: Vec<usize>,
+    /// Copper that branches off the path.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub stubs: Vec<Stub>,
+}
+
+/// Copper attached to a pad-to-pad path that is not part of it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Stub {
+    /// Total length of the branch: tracks, legs and barrels, nanometres.
+    pub length: Coord,
+    /// Planar part of `length`.
+    pub track_length: Coord,
+    /// Vertical part of `length` (unused via barrels, vias inside the branch).
+    pub via_length: Coord,
+    /// Distance along the path from the centre of pad A to where the branch starts (die length
+    /// not included).
+    pub from_start: Coord,
+    /// Distance along the path from the branch point to the centre of pad B.
+    pub from_end: Coord,
+    /// Copper layer at the branch point.
+    pub layer: Layer,
+    /// Tracks in the branch, by index into [`Board::tracks`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub tracks: Vec<usize>,
+    /// Vias in the branch (including a via whose unused barrel is the branch).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub vias: Vec<usize>,
+    /// Other pads the branch reaches.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pads: Vec<PadRef>,
+    /// The branch touches the path again further on (a loop), so it is a parallel route, not a
+    /// dead end. `from_start` is its first contact.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    pub rejoins: bool,
+}
+
+/// Lengths of the two nets of a differential pair, matched by the components they join.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DiffPairLengths {
+    /// Pair name.
+    pub name: String,
+    /// Positive net name.
+    pub positive: String,
+    /// Negative net name.
+    pub negative: String,
+    /// One entry per pair of components both nets run between.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub segments: Vec<DiffPairSegment>,
+}
+
+/// The positive and negative connection between the same two components.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DiffPairSegment {
+    /// Designator at one end.
+    pub from: String,
+    /// Designator at the other end.
+    pub to: String,
+    /// Total length of the positive connection.
+    pub positive: Coord,
+    /// Total length of the negative connection.
+    pub negative: Coord,
+    /// `positive - negative`.
+    pub skew: Coord,
+    /// Estimated delay difference, picoseconds (`positive - negative`).
+    pub skew_ps: f64,
+}
+
+/// The routed length of an [`crate::board::XSignal`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct XSignalLength {
+    /// xSignal name.
+    pub name: String,
+    /// First pin.
+    pub from: PinRef,
+    /// Last pin.
+    pub to: PinRef,
+    /// `false` when no routed chain joins the two ends; the lengths then cover nothing.
+    pub complete: bool,
+    /// Total: track + via + the die lengths of the two end pins.
+    pub length: Coord,
+    /// Planar part.
+    pub track_length: Coord,
+    /// Vertical part.
+    pub via_length: Coord,
+    /// Pad-to-die lengths of the two end pins.
+    pub die_length: Coord,
+    /// Estimated delay, picoseconds.
+    pub delay_ps: f64,
+    /// The pad-to-pad hops in order; hops between two pins of the same part (through a series
+    /// resistor or capacitor) add nothing.
+    pub hops: Vec<[PadRef; 2]>,
+}
+
+#[cfg(feature = "serde")]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// [`compute_with`] using [`LengthOptions::default`].
+pub fn compute(board: &Board) -> Lengths {
+    compute_with(board, LengthOptions::default())
+}
+
+/// Measures the board's nets, diff pairs and xSignals.
+pub fn compute_with(board: &Board, options: LengthOptions) -> Lengths {
+    let heights = copper_heights(board);
+    let model = DelayModel::from_board(board);
+    let nets = net_lengths(board, &heights, &model, options);
+    let diff_pairs = diff_pair_lengths(board, &nets);
+    let xsignals = xsignal_lengths(board, &nets, &model);
+    Lengths {
+        delay: (!nets.is_empty()).then_some(model),
+        nets,
+        diff_pairs,
+        xsignals,
+    }
+}
+
+fn net_lengths(
+    board: &Board,
+    heights: &[(Layer, f64)],
+    model: &DelayModel,
+    options: LengthOptions,
+) -> Vec<NetLengths> {
+    let mut pads_by_net: BTreeMap<NetId, Vec<usize>> = BTreeMap::new();
+    for (i, p) in board.pads.iter().enumerate() {
+        if let Some(net) = p.net
+            && p.copper.is_some()
+        {
+            pads_by_net.entry(net).or_default().push(i);
+        }
+    }
+    let mut tracks_by_net: HashMap<NetId, Vec<usize>> = HashMap::new();
+    for (i, t) in board.tracks.iter().enumerate() {
+        if let Some(net) = t.net
+            && t.layer.is_copper()
+        {
+            tracks_by_net.entry(net).or_default().push(i);
+        }
+    }
+    let mut vias_by_net: HashMap<NetId, Vec<usize>> = HashMap::new();
+    for (i, v) in board.vias.iter().enumerate() {
+        if let Some(net) = v.net {
+            vias_by_net.entry(net).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (net, pads) in pads_by_net {
+        if pads.len() < 2 {
+            continue;
+        }
+        let info = board.nets.get(net);
+        let mut entry = NetLengths {
+            net,
+            name: info.map(|n| n.name.clone()).unwrap_or_default(),
+            pad_count: pads.len(),
+            ..Default::default()
+        };
+        if options.skip_power
+            && info.is_some_and(|n| is_power_net(&n.name, n.class.as_deref()))
+        {
+            entry.skipped = Some(SkipReason::Power);
+            out.push(entry);
+            continue;
+        }
+        if pads.len() > options.max_pads {
+            entry.skipped = Some(SkipReason::TooManyPads);
+            out.push(entry);
+            continue;
+        }
+        let no = Vec::new();
+        let g = graph::Graph::build(
+            board,
+            heights,
+            model,
+            &pads,
+            tracks_by_net.get(&net).unwrap_or(&no),
+            vias_by_net.get(&net).unwrap_or(&no),
+        );
+        g.measure(board, model, &pads, &mut entry);
+        out.push(entry);
+    }
+    out
+}
+
+/// Height of every copper layer from the top of the stack, nanometres, at the middle of the
+/// foil, in stack order. Uses the board stack-up when it lists every copper layer, otherwise
+/// spreads the copper layers evenly over [`Board::thickness`].
+pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
+    let layers = board.copper_layers();
+    let mut found = HashMap::new();
+    let mut acc = 0.0;
+    for e in &board.stackup {
+        let t = e.thickness.max(0) as f64;
+        if let Some(l) = e.layer
+            && l.is_copper()
+        {
+            found.insert(l, acc + t / 2.0);
+        }
+        acc += t;
+    }
+    if layers.iter().all(|l| found.contains_key(l)) {
+        return layers.into_iter().map(|l| (l, found[&l])).collect();
+    }
+    let thickness = if board.thickness > 0 {
+        board.thickness
+    } else {
+        DEFAULT_BOARD_THICKNESS
+    } as f64;
+    let step = thickness / (layers.len().max(2) - 1) as f64;
+    layers
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| (l, i as f64 * step))
+        .collect()
+}
+
+/// Differential pairs found from net names as KiCad finds them: two nets whose names differ
+/// only in the last character, `+`/`-` or `P`/`N` (`USB_D+`/`USB_D-`, `CLK_P`/`CLK_N`,
+/// `TXP`/`TXN`). The pair is named after the shared part without a trailing `_`, and marked
+/// [`ValueSource::Inferred`]. Power nets are left out.
+pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
+    let ids: HashMap<&str, NetId> = board
+        .nets
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.name.as_str(), i))
+        .collect();
+    let mut out = Vec::new();
+    for (i, n) in board.nets.iter().enumerate() {
+        let name = n.name.as_str();
+        let Some(base) = name
+            .strip_suffix('+')
+            .map(|b| (b, '-'))
+            .or_else(|| name.strip_suffix('P').map(|b| (b, 'N')))
+        else {
+            continue;
+        };
+        let (stem, other) = base;
+        if stem.is_empty() || is_power_net(name, n.class.as_deref()) {
+            continue;
+        }
+        let Some(&neg) = ids.get(format!("{stem}{other}").as_str()) else {
+            continue;
+        };
+        let short = stem.rsplit('/').next().unwrap_or(stem);
+        let short = short.trim_end_matches(['_', '-', '.']);
+        out.push(DiffPair {
+            name: if short.is_empty() { stem } else { short }.to_owned(),
+            positive: i,
+            negative: neg,
+            classes: Vec::new(),
+            source: ValueSource::Inferred,
+        });
+    }
+    out
+}
+
+pub(crate) fn pad_ref(board: &Board, pad: usize) -> PadRef {
+    let p = &board.pads[pad];
+    PadRef {
+        pad,
+        designator: p
+            .component
+            .and_then(|c| board.components.get(c))
+            .map(|c| c.designator.clone())
+            .unwrap_or_default(),
+        number: p.number.clone(),
+    }
+}
+
+fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths> {
+    let by_net: HashMap<NetId, &NetLengths> = nets.iter().map(|n| (n.net, n)).collect();
+    board
+        .diff_pairs
+        .iter()
+        .map(|dp| {
+            let name = |n: NetId| board.nets.get(n).map(|n| n.name.clone()).unwrap_or_default();
+            let mut segments = Vec::new();
+            if let (Some(p), Some(n)) = (by_net.get(&dp.positive), by_net.get(&dp.negative)) {
+                // Shortest connection per component pair on each side.
+                let (pos, neg) = (shortest_by_parts(p), shortest_by_parts(n));
+                for (k, a) in &pos {
+                    if let Some(b) = neg.get(k) {
+                        segments.push(DiffPairSegment {
+                            from: k[0].clone(),
+                            to: k[1].clone(),
+                            positive: a.length,
+                            negative: b.length,
+                            skew: a.length - b.length,
+                            skew_ps: a.delay_ps - b.delay_ps,
+                        });
+                    }
+                }
+            }
+            DiffPairLengths {
+                name: dp.name.clone(),
+                positive: name(dp.positive),
+                negative: name(dp.negative),
+                segments,
+            }
+        })
+        .collect()
+}
+
+/// The shortest connection of a net between each pair of distinct components.
+fn shortest_by_parts(net: &NetLengths) -> BTreeMap<[String; 2], &PadToPad> {
+    let mut m: BTreeMap<[String; 2], &PadToPad> = BTreeMap::new();
+    for pair in &net.pairs {
+        let mut k = [pair.from.designator.clone(), pair.to.designator.clone()];
+        k.sort();
+        if k[0] == k[1] {
+            continue;
+        }
+        let slot = m.entry(k).or_insert(pair);
+        if pair.length < slot.length {
+            *slot = pair;
+        }
+    }
+    m
+}
+
+fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Vec<XSignalLength> {
+    let mut by_pin: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (i, p) in board.pads.iter().enumerate() {
+        if let Some(c) = p.component.and_then(|c| board.components.get(c)) {
+            by_pin
+                .entry((c.designator.as_str(), p.number.as_str()))
+                .or_default()
+                .push(i);
+        }
+    }
+    let mut pairs: HashMap<(usize, usize), &PadToPad> = HashMap::new();
+    for n in nets {
+        for p in &n.pairs {
+            pairs.insert((p.from.pad, p.to.pad), p);
+            pairs.insert((p.to.pad, p.from.pad), p);
+        }
+    }
+    board
+        .xsignals
+        .iter()
+        .filter(|x| x.pins.len() >= 2)
+        .map(|x| {
+            let pads: Vec<usize> = x
+                .pins
+                .iter()
+                .flat_map(|pin| {
+                    by_pin
+                        .get(&(pin.designator.as_str(), pin.pad.as_str()))
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect();
+            let ends = |pin: &PinRef| {
+                by_pin
+                    .get(&(pin.designator.as_str(), pin.pad.as_str()))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let (first, last) = (&x.pins[0], &x.pins[x.pins.len() - 1]);
+            let route = xsignal_route(board, &pads, &ends(first), &ends(last), &pairs);
+            let mut out = XSignalLength {
+                name: x.name.clone(),
+                from: first.clone(),
+                to: last.clone(),
+                complete: route.is_some(),
+                length: 0,
+                track_length: 0,
+                via_length: 0,
+                die_length: 0,
+                delay_ps: 0.0,
+                hops: Vec::new(),
+            };
+            if let Some(hops) = route {
+                for &(a, b) in &hops {
+                    if let Some(p) = pairs.get(&(a, b)) {
+                        out.track_length += p.track_length;
+                        out.via_length += p.via_length;
+                        out.delay_ps += p.track_delay_ps + p.via_delay_ps;
+                    }
+                    out.hops.push([pad_ref(board, a), pad_ref(board, b)]);
+                }
+                if let (Some(&(a, _)), Some(&(_, b))) = (hops.first(), hops.last()) {
+                    for pad in [a, b] {
+                        let (l, d) = model.die(&board.pads[pad]);
+                        out.die_length += l;
+                        out.delay_ps += d;
+                    }
+                }
+                out.length = out.track_length + out.via_length + out.die_length;
+            }
+            out
+        })
+        .collect()
+}
+
+/// The chain of pad hops from one of `starts` to one of `ends` through the listed pads: routed
+/// pairs cost their length, two pads of the same component cost nothing.
+fn xsignal_route(
+    board: &Board,
+    pads: &[usize],
+    starts: &[usize],
+    ends: &[usize],
+    pairs: &HashMap<(usize, usize), &PadToPad>,
+) -> Option<Vec<(usize, usize)>> {
+    let mut dist: HashMap<usize, f64> = starts.iter().map(|&s| (s, 0.0)).collect();
+    let mut prev: HashMap<usize, usize> = HashMap::new();
+    let mut done: Vec<usize> = Vec::new();
+    loop {
+        let Some((&n, &d)) = dist
+            .iter()
+            .filter(|(n, _)| !done.contains(n))
+            .min_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
+        else {
+            break;
+        };
+        done.push(n);
+        if ends.contains(&n) {
+            let mut hops = Vec::new();
+            let mut cur = n;
+            while let Some(&p) = prev.get(&cur) {
+                hops.push((p, cur));
+                cur = p;
+            }
+            hops.reverse();
+            return (!hops.is_empty()).then_some(hops);
+        }
+        for &m in pads {
+            if m == n || done.contains(&m) {
+                continue;
+            }
+            let same_part = board.pads[m].component.is_some()
+                && board.pads[m].component == board.pads[n].component;
+            let w = if let Some(p) = pairs.get(&(n, m)) {
+                (p.track_length + p.via_length) as f64
+            } else if same_part {
+                0.0
+            } else {
+                continue;
+            };
+            if dist.get(&m).is_none_or(|&old| d + w < old) {
+                dist.insert(m, d + w);
+                prev.insert(m, n);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests;

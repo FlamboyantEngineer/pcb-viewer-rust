@@ -170,6 +170,141 @@ pub struct Board {
     pub silkscreen_color: Option<Color>,
     /// Surface finish name, such as `ENIG`.
     pub finish: Option<String>,
+    /// Differential pairs: explicit in the source (Altium) or inferred from net names (KiCad).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub diff_pairs: Vec<DiffPair>,
+    /// Length, matched-length and skew rules from the source.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub length_rules: Vec<LengthRule>,
+    /// Signals that run from pin to pin across nets through series parts (Altium xSignals).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub xsignals: Vec<XSignal>,
+    /// Routed lengths and delays, from [`crate::length::compute`]. Readers fill it after
+    /// reading; call [`Board::update_lengths`] after changing the board or a pad's
+    /// [`Pad::die`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
+    )]
+    pub lengths: crate::length::Lengths,
+}
+
+/// A differential pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct DiffPair {
+    /// Pair name (`USB_D`).
+    pub name: String,
+    /// Positive net.
+    pub positive: NetId,
+    /// Negative net.
+    pub negative: NetId,
+    /// Classes the pair belongs to (Altium differential pair classes).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub classes: Vec<String>,
+    /// [`ValueSource::File`] when the source defines the pair, [`ValueSource::Inferred`] when it
+    /// was found from net names.
+    pub source: ValueSource,
+}
+
+/// What a [`LengthRule`] limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum LengthRuleKind {
+    /// Each net or signal's length lies within `min..=max` (Altium `Length`, KiCad
+    /// `constraint length`).
+    #[default]
+    Length,
+    /// All matched nets or signals lie within `tolerance` of the longest one (Altium
+    /// `MatchedLengths`).
+    Matched,
+    /// The two nets of a differential pair differ by at most `tolerance` (KiCad `constraint
+    /// skew`, Altium diff-pair matching).
+    Skew,
+    /// Propagation delay limits, picoseconds in `min_delay_ps`/`max_delay_ps` (KiCad
+    /// time-domain `length` constraints).
+    Delay,
+}
+
+/// A length constraint as the source defines it.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct LengthRule {
+    /// Rule name.
+    pub name: String,
+    /// What it limits.
+    pub kind: LengthRuleKind,
+    /// The source's scope expression verbatim (Altium `SCOPE1EXPRESSION`, KiCad `condition`).
+    pub scope: String,
+    /// Nets the scope resolves to, when the reader could resolve it (`InNet`, `InNetClass`,
+    /// `InDifferentialPair`, `A.NetName == …`, `A.NetClass == …`). Empty when it could not:
+    /// read `scope`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub nets: Vec<NetId>,
+    /// xSignals the scope resolves to (Altium `InxSignal`, `InxSignalClass`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub xsignals: Vec<String>,
+    /// Minimum length.
+    pub min: Option<Coord>,
+    /// Preferred length.
+    pub target: Option<Coord>,
+    /// Maximum length.
+    pub max: Option<Coord>,
+    /// Allowed difference for [`LengthRuleKind::Matched`] and [`LengthRuleKind::Skew`].
+    pub tolerance: Option<Coord>,
+    /// Delay limits for [`LengthRuleKind::Delay`], picoseconds.
+    pub min_delay_ps: Option<f64>,
+    /// Maximum delay, picoseconds.
+    pub max_delay_ps: Option<f64>,
+    /// Whether the rule is enabled.
+    pub enabled: bool,
+    /// Priority as the source gives it (Altium: 1 is highest).
+    pub priority: Option<i64>,
+}
+
+/// A pin of a placed component, by designator and pad number.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PinRef {
+    /// Component designator (`U3`).
+    pub designator: String,
+    /// Pad number (`5`).
+    pub pad: String,
+}
+
+/// A signal from one pin to another that may cross series parts (Altium xSignal).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct XSignal {
+    /// Name (`USB_D_R_P-USB_D_P_PP1`).
+    pub name: String,
+    /// Pins as the source lists them; the first and last are the signal's ends.
+    pub pins: Vec<PinRef>,
+    /// xSignal classes it belongs to.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub classes: Vec<String>,
 }
 
 impl Board {
@@ -242,6 +377,11 @@ impl Board {
             b.union(&z.outline.bbox());
         }
         b
+    }
+
+    /// Recomputes [`Board::lengths`] with [`crate::length::compute`].
+    pub fn update_lengths(&mut self) {
+        self.lengths = crate::length::compute(self);
     }
 
     /// The copper layers in stack order, top first.
@@ -879,6 +1019,54 @@ pub struct Pad {
     pub drill: Option<Drill>,
     /// Net.
     pub net: Option<NetId>,
+    /// Pad-to-die (pin package) length and delay inside the part, added at this end of every
+    /// routed connection ([`crate::length`]). From the board file (KiCad `die_length` /
+    /// `die_delay`, Altium pin package length / delay), or set later from a datasheet or an
+    /// estimate; [`PinLength::source`] says which.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub die: Option<PinLength>,
+}
+
+/// Length of the path inside a part from its pad to the die or contact.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PinLength {
+    /// Length, nanometres.
+    pub length: Coord,
+    /// Propagation delay through it, picoseconds, when known. When `None` the delay is
+    /// estimated from the length ([`crate::length`]).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub delay_ps: Option<f64>,
+    /// Where the value comes from.
+    pub source: ValueSource,
+    /// Free-form reference: a datasheet name and page, or how an estimate was made.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "String::is_empty")
+    )]
+    pub note: String,
+}
+
+/// Where a value that is not geometry comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum ValueSource {
+    /// Read from the design file.
+    #[default]
+    File,
+    /// Taken from a datasheet or package documentation.
+    Datasheet,
+    /// Estimated (for example by an agent from the package type).
+    Estimate,
+    /// Derived by a rule, such as diff pairs inferred from net names.
+    Inferred,
 }
 
 impl Default for Pad {
@@ -900,6 +1088,7 @@ impl Default for Pad {
             paste_margin_ratio: None,
             drill: None,
             net: None,
+            die: None,
         }
     }
 }

@@ -183,13 +183,14 @@ impl LayerSpan {
 }
 
 /// What a stack-up entry is made of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum StackMaterial {
     /// A copper foil.
     Copper,
     /// Core or prepreg between copper layers.
+    #[default]
     Dielectric,
     /// Solder mask coating.
     SolderMask,
@@ -216,7 +217,7 @@ impl StackMaterial {
 }
 
 /// One physical layer of the board, top to bottom.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct StackEntry {
     /// The logical layer, for copper, mask and silkscreen entries.
@@ -229,6 +230,20 @@ pub struct StackEntry {
     pub name: String,
     /// Color for display, when the source gives one (for example a mask color).
     pub color: Option<crate::geometry::Color>,
+    /// Relative permittivity (Er, Dk) of a dielectric, solder mask or coverlay entry, when the
+    /// source gives one (KiCad `epsilon_r`, Altium `DIELCONST`). Used to estimate propagation
+    /// delay ([`crate::length`]).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub dielectric_constant: Option<f64>,
+    /// Loss tangent (Df), when the source gives one.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub loss_tangent: Option<f64>,
 }
 
 /// Display information about a layer used in a design.
