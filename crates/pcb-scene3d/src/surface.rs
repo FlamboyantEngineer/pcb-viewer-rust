@@ -466,7 +466,6 @@ impl Builder<'_> {
         };
         let mut holes = Region::new();
         let mut windows = Region::new();
-        let mut lands = Region::new();
         let mut paste = Region::new();
         for pad in &self.board.pads {
             if near.is_some() && far(self.pad_bounds(pad)) {
@@ -482,14 +481,10 @@ impl Builder<'_> {
                 && has_land(pad, &c)
                 && self.on_net(pad.net)
             {
-                let copper = placed(&c, 0);
-                if side.is_some() {
-                    lands.extend(copper.iter().cloned());
-                }
                 // A negative plane has no lands (D6): its copper is the plane alone, as in
-                // the 2D drawing; the land still marks where an outer face gets its finish.
+                // the 2D drawing.
                 if !foil.negative_plane {
-                    metal.extend(copper);
+                    metal.extend(placed(&c, 0));
                 }
             }
             if let Some(s) = side {
@@ -561,27 +556,21 @@ impl Builder<'_> {
         let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER);
         walls(&mut edges, &solid, base, foil.z);
 
-        // Mask artwork also defines exposed lands on fabrication-only boards.
+        // Mask artwork opens the mask like a pad's opening.
         let present = |layer| self.region.is_none_or(|r| r.contains_layer(layer));
         if present(Layer::SolderMask(s)) {
-            let artwork = self.artwork(Layer::SolderMask(s));
-            lands.extend(artwork.iter().cloned());
-            windows.extend(artwork);
+            windows.extend(self.artwork(Layer::SolderMask(s)));
         }
         if near.is_some() {
             // Mask artwork comes from the whole board; a net overlay keeps what meets its net.
             let meets =
                 |shape: &Vec<Vec<Xy>>| bounds(std::slice::from_ref(shape)).is_some_and(|b| !far(b));
             windows.retain(meets);
-            lands.retain(meets);
         }
         wind(&mut windows);
-        wind(&mut lands);
-        let plated = combine(
-            &combine(&lands, &metal, OverlayRule::Intersect),
-            &windows,
-            OverlayRule::Intersect,
-        );
+        // A surface finish covers all copper the mask leaves open: pad lands, but also open
+        // via lands and track ends inside a pad's opening (S4-8).
+        let plated = combine(&metal, &windows, OverlayRule::Intersect);
         // The mask film is the area less its openings. A net overlay has no film, and its
         // copper lies within the area, so its covered copper is its copper less the openings.
         let (mask, covered) = if !present(Layer::SolderMask(s)) {
