@@ -254,6 +254,7 @@ fn coatings_use_side_colors_then_board_defaults_unless_overridden() {
             thickness: mm(0.02),
             name: String::new(),
             color: Some(color),
+            ..Default::default()
         });
     }
     let palette = |opts: &SceneOptions| {
