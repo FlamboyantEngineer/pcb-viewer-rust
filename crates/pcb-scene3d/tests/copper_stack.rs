@@ -833,3 +833,113 @@ fn the_body_is_dielectric_and_inner_copper_and_parts_sit_on_the_outer_layers() {
         u1.transform[14]
     );
 }
+
+fn keepout_line(layer: Layer, from: [f64; 2], to: [f64; 2], width: f64) -> Graphic {
+    Graphic {
+        layer,
+        shape: Shape::Line {
+            start: Point::from_mm(from[0], from[1]),
+            end: Point::from_mm(to[0], to[1]),
+        },
+        stroke: Stroke {
+            width: mm(width),
+            ..Stroke::default()
+        },
+        filled: false,
+        component: None,
+        net: None,
+        clear: false,
+        keepout: Some(ecad_model::board::KeepOut::ALL),
+    }
+}
+
+#[test]
+fn keepout_graphics_are_never_copper_and_never_cut_a_negative_plane() {
+    // S3-1 (round 3): as in 2D, a keep-out line on a copper layer adds no copper (so no mask
+    // relief) and does not remove a negative plane's copper.
+    let mut b = board();
+    b.graphics
+        .push(keepout_line(TOP, [-5.0, 2.0], [5.0, 2.0], 0.5));
+    b.negative_planes.push(IN1);
+    b.zones.push(Zone {
+        layer: IN1,
+        net: Some(1),
+        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        fill: Vec::new(),
+        priority: 0,
+        holes: Vec::new(),
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    b.graphics
+        .push(keepout_line(IN1, [0.0, -5.0], [0.0, 5.0], 1.0));
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert!(scene.meshes.iter().all(|m| m.name != "copper_top"));
+    assert!(scene.meshes.iter().all(|m| m.name != "mask_relief_top"));
+    let plane = mesh(&scene, "inner_copper_1");
+    let z = plane.positions[0][2];
+    assert!(covers(plane, 0.0, 0.5, z));
+}
+
+#[test]
+fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
+    // S3-2 (round 3): a plated Top..In1 hole leaves the bottom pour and bottom mask whole and
+    // its wall ends at In1.
+    let mut b = board();
+    b.zones.push(Zone {
+        layer: BOT,
+        net: Some(3),
+        outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+        fill: vec![Polygon {
+            outline: Contour::rect(Point::from_mm(-8.0, -5.0), Point::from_mm(8.0, 5.0)),
+            holes: Vec::new(),
+        }],
+        priority: 0,
+        holes: Vec::new(),
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    b.holes.push(Hole {
+        position: Point::from_mm(0.0, 0.0),
+        drill: Drill {
+            diameter: mm(1.0),
+            plated: true,
+            ..Default::default()
+        },
+        span: Some(LayerSpan { from: TOP, to: IN1 }),
+    });
+    // Some In1 copper away from the hole, to read the foil's height.
+    b.tracks.push(Track {
+        layer: IN1,
+        width: mm(0.5),
+        shape: Shape::Line {
+            start: Point::from_mm(5.0, -3.0),
+            end: Point::from_mm(7.0, -3.0),
+        },
+        net: None,
+        component: None,
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert!(
+        covers(mesh(&scene, "copper_bottom"), 0.0, 0.0, -COPPER),
+        "bottom copper drilled"
+    );
+    let film = mesh(&scene, "mask_bottom");
+    let z = film.positions[0][2];
+    assert!(covers(film, 0.0, 0.0, z), "bottom mask opened");
+    let plating = mesh(&scene, "hole_plating");
+    let (lo, hi) = plating.bounds().expect("plating");
+    let in1 = mesh(&scene, "inner_copper_1").positions[0][2];
+    assert!(near(hi[2], COPPER), "{hi:?}");
+    assert!(near(lo[2], in1), "{lo:?} vs In1 at {in1}");
+    // A span whose ends are not in the stack is drilled through, as before.
+    b.holes[0].span = Some(LayerSpan {
+        from: TOP,
+        to: Layer::Copper(9),
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let (lo, _) = mesh(&scene, "hole_plating").bounds().expect("plating");
+    assert!(near(lo[2], -COPPER), "{lo:?}");
+}

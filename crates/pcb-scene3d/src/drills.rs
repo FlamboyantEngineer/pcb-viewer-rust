@@ -68,42 +68,51 @@ fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
 impl<'a> Builder<'a> {
     pub(super) fn drills(&self, stack: &[Foil]) -> Vec<Bore<'a>> {
         let mut bores = Vec::new();
-        let mut add = |drill: Drill, position: Point, rotation: f64, plated: bool, net| {
-            if drill.diameter <= 0 {
-                return;
-            }
-            let ring = ccw(self.ring(&drill.contour(position, rotation)));
-            if ring.len() < 3 {
-                return;
-            }
-            let clearance = plated.then(|| {
-                // Grow both dimensions of a slot equally. This leaves the two
-                // arc centres and the straight section in their original places.
-                let extra = 2 * clearance(drill.diameter);
-                let cut = Drill {
-                    diameter: drill.diameter.saturating_add(extra),
-                    slot_length: drill.slot_length.map(|n| n.saturating_add(extra)),
-                    ..drill
-                };
-                // Use the same angular subdivision for both concentric contours.
-                let tol = self.tol_nm * cut.diameter as f64 / drill.diameter as f64;
-                ccw(cut
-                    .contour(position, rotation)
-                    .flatten(tol)
-                    .into_iter()
-                    .map(|p| self.xy(p))
-                    .collect())
-            });
-            bores.push(Bore {
-                ring,
-                span: LayerSpan::THROUGH,
-                plated,
-                via: None,
-                net,
-                center: [0.0; 2],
-                clearance,
-            });
+        // A span is drilled only between copper layers of the stack; anything else (a
+        // drill file naming layers the board does not have) is drilled through.
+        let in_stack = |span: LayerSpan| {
+            span.from != span.to
+                && [span.from, span.to]
+                    .iter()
+                    .all(|&l| stack.iter().any(|f| f.layer == l))
         };
+        let mut add =
+            |drill: Drill, position: Point, rotation: f64, plated: bool, net, span: LayerSpan| {
+                if drill.diameter <= 0 {
+                    return;
+                }
+                let ring = ccw(self.ring(&drill.contour(position, rotation)));
+                if ring.len() < 3 {
+                    return;
+                }
+                let clearance = plated.then(|| {
+                    // Grow both dimensions of a slot equally. This leaves the two
+                    // arc centres and the straight section in their original places.
+                    let extra = 2 * clearance(drill.diameter);
+                    let cut = Drill {
+                        diameter: drill.diameter.saturating_add(extra),
+                        slot_length: drill.slot_length.map(|n| n.saturating_add(extra)),
+                        ..drill
+                    };
+                    // Use the same angular subdivision for both concentric contours.
+                    let tol = self.tol_nm * cut.diameter as f64 / drill.diameter as f64;
+                    ccw(cut
+                        .contour(position, rotation)
+                        .flatten(tol)
+                        .into_iter()
+                        .map(|p| self.xy(p))
+                        .collect())
+                });
+                bores.push(Bore {
+                    ring,
+                    span,
+                    plated,
+                    via: None,
+                    net,
+                    center: [0.0; 2],
+                    clearance,
+                });
+            };
         for p in &self.board.pads {
             if let Some(d) = p.drill {
                 add(
@@ -112,21 +121,21 @@ impl<'a> Builder<'a> {
                     p.rotation,
                     d.plated && p.kind != PadKind::NonPlated,
                     p.net,
+                    LayerSpan::THROUGH,
                 );
             }
         }
+        // Blind and buried drill files give a hole its span (as 2D honours it).
         for h in &self.board.holes {
-            add(h.drill, h.position, 0.0, h.drill.plated, None);
+            let span = h
+                .span
+                .filter(|s| in_stack(*s))
+                .unwrap_or(LayerSpan::THROUGH);
+            add(h.drill, h.position, 0.0, h.drill.plated, None, span);
         }
         for v in &self.board.vias {
             // Missing or coincident endpoints cannot identify a drilled depth.
-            if v.drill > 0
-                && v.diameter >= v.drill
-                && v.span.from != v.span.to
-                && [v.span.from, v.span.to]
-                    .iter()
-                    .all(|&l| stack.iter().any(|f| f.layer == l))
-            {
+            if v.drill > 0 && v.diameter >= v.drill && in_stack(v.span) {
                 let center = self.xy(v.position);
                 let radius = v.drill as f64 / 2e6;
                 let gap = clearance(v.drill) as f64 / 1e6;
