@@ -17,7 +17,8 @@ use ecad_model::{Design, Severity, VariantPart};
 use serde::Serialize;
 
 pub use connectivity::{
-    LabelRef, PinRef, SchNet, child_instance, label_targets, natural_cmp, schematic_nets,
+    LabelRef, PinRef, SchNet, child_instance, label_targets, label_targets_for_format, natural_cmp,
+    schematic_nets,
 };
 
 /// Net name to the names of the nets it meets on the other side.

@@ -41,6 +41,11 @@ records which named members meet individual wires. Project analysis follows the
 trunk through ports and sheet entries before connecting matching members. Older
 schematic JSON defaults to no connectors, overrides or pin mappings.
 
+For cross-sheet navigation, use `ecad_project::label_targets_for_format` with
+`design.source.format`. It follows the same unique, case-insensitive Altium
+port matches as project analysis. The original `label_targets` function and
+KiCad use exact spelling.
+
 Board JSON still accepts the original `components` array. When embedded model
 bytes repeat, the writer uses an object with `version` set to 1. Its `placements`
 array keeps the components and transformations, with empty inline model bytes.
