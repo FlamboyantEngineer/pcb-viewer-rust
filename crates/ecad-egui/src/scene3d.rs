@@ -427,7 +427,7 @@ pub struct Scene3dView {
     /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
     pub net_color: Color32,
     /// While a net is highlighted, how far everything else fades toward the background:
-    /// 0 leaves it as it is, 1 hides it.
+    /// 0 leaves it as it is, 1 hides it. [`NET_FADE`] by default; hosts may change it.
     pub dim: f32,
     net: Option<Arc<Scene3dData>>,
     fitted: bool,
@@ -454,7 +454,7 @@ impl Scene3dView {
             show_components: true,
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
-            dim: 0.3,
+            dim: NET_FADE,
             net: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
@@ -636,6 +636,10 @@ impl Scene3dView {
         ev
     }
 }
+
+/// How far [`Scene3dView::dim`] fades the rest of the scene by default while nets are
+/// highlighted (half way to the background).
+pub const NET_FADE: f32 = 0.5;
 
 /// The 2D view's net highlight colour.
 const NET_COLOR: Color32 = Color32::from_rgb(0xff, 0x8b, 0x24);

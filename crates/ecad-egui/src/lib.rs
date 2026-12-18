@@ -21,6 +21,6 @@ pub use camera::Camera2d;
 pub use canvas::{DrawingView, Highlight, NavigationScheme, Overlay, OverlayKind, ViewEvents};
 pub use legend::layer_legend;
 pub use scene3d::{
-    ComponentBatches, MemoryModels, NetHighlighter, NetOverlay, OrbitCamera, Scene3dData,
+    ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Scene3dData,
     Scene3dEvents, Scene3dView, ViewPreset,
 };
