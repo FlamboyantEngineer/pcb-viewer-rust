@@ -86,6 +86,11 @@ pub fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
+/// `v`, or `fallback` when `v` is NaN or infinite.
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
+}
+
 /// Indices of the fixed board materials in [`Scene::materials`].
 pub mod mat {
     /// Bare laminate on faces, edges and hole walls.
@@ -342,10 +347,11 @@ impl<'a> Builder<'a> {
         if let Some(limit) = &self.limit {
             let b = shape.bbox();
             let w = width.max(0);
-            if b.max.x + w < limit.min.x
-                || b.min.x - w > limit.max.x
-                || b.max.y + w < limit.min.y
-                || b.min.y - w > limit.max.y
+            // Saturate: a stroke width near `i64::MAX` must not overflow (S4-6).
+            if b.max.x.saturating_add(w) < limit.min.x
+                || b.min.x.saturating_sub(w) > limit.max.x
+                || b.max.y.saturating_add(w) < limit.min.y
+                || b.min.y.saturating_sub(w) > limit.max.y
             {
                 return out;
             }
@@ -427,6 +433,10 @@ impl<'a> Builder<'a> {
                 radius_y,
                 rotation,
             } => {
+                if !rotation.is_finite() {
+                    // A non-finite rotation has no points, as for an arc (S4-6).
+                    return (Vec::new(), false);
+                }
                 let (rx, ry) = (*radius_x as f64 / 1e6, *radius_y as f64 / 1e6);
                 let n = self.circle_segments(rx.max(ry));
                 let c = self.xy(*center);
@@ -494,7 +504,12 @@ impl<'a> Builder<'a> {
                 });
             let face = levels.seat(comp.side);
             let at = self.xy(comp.position);
-            let mut frame = mul(&translate(at[0], at[1], face), &rotate_z(comp.rotation));
+            // A non-finite angle, scale or opacity would put NaN into the frames and the GLB
+            // (S4-6): use the identity value instead.
+            let mut frame = mul(
+                &translate(at[0], at[1], face),
+                &rotate_z(finite_or(comp.rotation, 0.0)),
+            );
             if comp.side == Side::Bottom {
                 // Flip about the footprint's own X axis (Y and Z change sign); see `Model3d`.
                 frame = mul(&frame, &rotate_x(180.0));
@@ -511,6 +526,7 @@ impl<'a> Builder<'a> {
                 if !m.visible {
                     continue;
                 }
+                let opacity = finite_or(m.opacity, 1.0).clamp(0.0, 1.0);
                 let generated = match &m.source {
                     ecad_model::board::ModelSource::Extruded {
                         outline,
@@ -526,7 +542,7 @@ impl<'a> Builder<'a> {
                         let material = match color {
                             Some(c) => {
                                 let rgba = Color {
-                                    a: (m.opacity.clamp(0.0, 1.0) * 255.0) as u8,
+                                    a: (opacity * 255.0) as u8,
                                     ..*c
                                 };
                                 // One material per distinct body colour.
@@ -553,21 +569,16 @@ impl<'a> Builder<'a> {
                 } else {
                     let o = m.offset;
                     let t = translate(o.x as f64 / 1e6, o.y as f64 / 1e6, o.z as f64 / 1e6);
-                    let r = mul(
-                        &rotate_z(m.rotation[2]),
-                        &mul(&rotate_y(m.rotation[1]), &rotate_x(m.rotation[0])),
-                    );
-                    mul(&t, &mul(&r, &scale(m.scale[0], m.scale[1], m.scale[2])))
+                    let [rx, ry, rz] = m.rotation.map(|a| finite_or(a, 0.0));
+                    let [sx, sy, sz] = m.scale.map(|k| finite_or(k, 1.0));
+                    let r = mul(&rotate_z(rz), &mul(&rotate_y(ry), &rotate_x(rx)));
+                    mul(&t, &mul(&r, &scale(sx, sy, sz)))
                 };
                 models.push(ModelNode {
                     model: mi,
                     transform,
                     generated,
-                    opacity: if m.opacity.is_finite() {
-                        m.opacity.clamp(0.0, 1.0) as f32
-                    } else {
-                        1.0
-                    },
+                    opacity: opacity as f32,
                 });
             }
             let placeholder = if self.options.placeholders {

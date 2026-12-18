@@ -218,7 +218,13 @@ pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
         ModelFormat::Step => crate::step::parse(&String::from_utf8_lossy(bytes)),
         _ => return None,
     }?;
-    (!model.is_empty()).then_some(model)
+    // A coordinate beyond `f32` (a crafted `1.0E300`) becomes infinite and would break
+    // camera fitting and the GLB bounds (S4-6); such a model is not drawn.
+    let finite = model
+        .meshes
+        .iter()
+        .all(|m| m.positions.iter().flatten().all(|v| v.is_finite()));
+    (!model.is_empty() && finite).then_some(model)
 }
 
 /// The format a model file's text announces: a VRML header or a STEP exchange header.
