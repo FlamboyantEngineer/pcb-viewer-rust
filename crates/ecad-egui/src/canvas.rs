@@ -115,7 +115,7 @@ pub struct Highlight {
     /// Selected owners, drawn in the selection colour.
     pub selected: BTreeSet<Owner>,
     /// Board nets to highlight. Their tracks, pads, vias and zones keep their layer colours
-    /// and everything else is drawn at [`NET_DIM`] brightness, whatever `dim_others` says
+    /// and everything else is drawn at [`NET_DIM`] brightness (see [`LayerStyle`]), whatever `dim_others` says
     /// (`dim_others: true` is the usual pairing). Empty highlights no net.
     pub nets: BTreeSet<usize>,
     /// Dim everything that is not selected or on the net.
@@ -1862,7 +1862,13 @@ mod tests {
                     let Shape::Mesh(mesh) = shape else {
                         panic!("expected layer mesh")
                     };
-                    assert!(mesh.vertices.iter().all(|v| v.color == super::c32(inks[i])));
+                    let ink = if i == 0 {
+                        // Copper is see-through at all times.
+                        super::c32(inks[i]).gamma_multiply(view.style.copper_opacity)
+                    } else {
+                        super::c32(inks[i])
+                    };
+                    assert!(mesh.vertices.iter().all(|v| v.color == ink));
                 }
             }
             view.visible.insert("1".into(), false);
