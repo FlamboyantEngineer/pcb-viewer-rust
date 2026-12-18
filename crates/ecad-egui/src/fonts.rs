@@ -20,14 +20,16 @@ const SANS: &str = "ecad-sans";
 const SERIF: &str = "ecad-serif";
 
 /// Adds the outline fonts to `ctx` unless it has them. Fonts added after text was laid
-/// out in a pass take effect from the next pass.
-pub fn install(ctx: &Context) {
+/// out in a pass take effect from the next pass. Returns whether fonts were added, so
+/// a caller knows when another pass is needed (never without `liberation-fonts`).
+pub fn install(ctx: &Context) -> bool {
     #[cfg(feature = "liberation-fonts")]
     if !is_installed(ctx) {
         add_bundled(ctx);
+        return true;
     }
-    #[cfg(not(feature = "liberation-fonts"))]
     let _ = ctx;
+    false
 }
 
 #[cfg(feature = "liberation-fonts")]

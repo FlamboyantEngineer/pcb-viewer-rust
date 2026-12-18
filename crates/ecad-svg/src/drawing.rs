@@ -19,12 +19,23 @@ fn n(v: f32) -> String {
     }
 }
 
-/// Escapes text for XML.
+/// Escapes text for XML, dropping the characters XML 1.0 does not allow (control
+/// characters other than tab, line feed and carriage return, U+FFFE and U+FFFF), which
+/// would make the whole document unreadable.
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if c < ' ' || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The `fill="…"` (or `stroke`) attribute pair of a colour, with its opacity when not opaque.
@@ -36,6 +47,10 @@ fn paint(attr: &str, c: Rgba) -> String {
     }
     s
 }
+
+/// Stands for the document's id in mask ids until the document is complete. [`esc`] keeps
+/// it out of any text.
+const DOC: &str = "\u{1}";
 
 struct W<'a> {
     out: String,
@@ -80,7 +95,7 @@ impl W<'_> {
         let (x0, x1) = (self.x(f.min[0]), self.x(f.max[0]));
         let _ = write!(
             self.out,
-            r##"<mask id="clear{id}" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{mw}" height="{mh}"><rect x="{x}" y="{y}" width="{mw}" height="{mh}" fill="#ffffff"/>"##,
+            r##"<mask id="clear{DOC}-{id}" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{mw}" height="{mh}"><rect x="{x}" y="{y}" width="{mw}" height="{mh}" fill="#ffffff"/>"##,
             x = n(x0.min(x1) - w),
             y = n(-f.max[1] - h),
             mw = n(3.0 * w),
@@ -89,7 +104,10 @@ impl W<'_> {
         for it in run {
             self.prim(&it.prim, Rgba::hex(0));
         }
-        let _ = write!(self.out, r#"</mask><g mask="url(#clear{id})">{body}</g>"#);
+        let _ = write!(
+            self.out,
+            r#"</mask><g mask="url(#clear{DOC}-{id})">{body}</g>"#
+        );
     }
 
     fn prim(&mut self, prim: &Prim, color: Rgba) {
@@ -342,6 +360,17 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         );
     }
     w.out.push_str("</svg>");
+    if masks > 0 {
+        // Element ids are global to an HTML page that inlines several SVGs: name the masks
+        // after this document's content, so another preview's masks never stand in for
+        // these (an identical document's masks are identical).
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in w.out.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        w.out = w.out.replace(DOC, &format!("{h:016x}"));
+    }
     w.out
 }
 

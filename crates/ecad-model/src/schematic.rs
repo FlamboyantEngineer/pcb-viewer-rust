@@ -332,6 +332,7 @@ pub struct SchHyperlink {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum SchAreaKind {
     /// Altium compile mask: objects inside are left out of compilation (not in the netlist).
+    /// [`Sheet::masked`] tells whether a point lies inside one.
     #[default]
     CompileMask,
     /// Altium blanket: the parameter sets attached to it apply to every net inside.
@@ -382,6 +383,26 @@ pub struct PageFrame {
 }
 
 impl Sheet {
+    /// Whether `p` lies inside one of the sheet's compile masks ([`SchAreaKind::CompileMask`];
+    /// a collapsed mask still applies): inside its region's outline and outside its holes,
+    /// by the even-odd rule. Points on the boundary may count either way. An object lies in
+    /// the mask, and is left out of compilation, when all its connection points are masked.
+    pub fn masked(&self, p: Point) -> bool {
+        let inside = |c: &crate::geometry::Contour| {
+            let b = c.bbox();
+            !b.is_empty()
+                && p.x >= b.min.x
+                && p.x <= b.max.x
+                && p.y >= b.min.y
+                && p.y <= b.max.y
+                && crate::outline::point_in_polygon(p, &c.flatten(250.0))
+        };
+        self.areas
+            .iter()
+            .filter(|a| a.kind == SchAreaKind::CompileMask)
+            .any(|a| inside(&a.region.outline) && !a.region.holes.iter().any(inside))
+    }
+
     /// Bounding box of the drawing content, ignoring the paper.
     pub fn content_bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
@@ -469,7 +490,10 @@ pub struct SchSymbol {
     pub value: String,
     /// Library reference, such as `Device:R`.
     pub lib_id: String,
-    /// Footprint the part uses on the board, when known.
+    /// Footprint the part uses on the board, when known, as the source writes it: it may
+    /// carry a `library:` prefix (KiCad's `Resistor_SMD:R_0603_1608Metric`), unlike
+    /// [`crate::board::Component::footprint`], which never does. Compare the two by the part
+    /// after the last `:`.
     pub footprint: Option<String>,
     /// Placement origin.
     pub position: Point,
@@ -1015,6 +1039,49 @@ pub const DEFAULT_WIRE_WIDTH: Coord = 152_400;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compile_masks_cover_points_inside_their_region() {
+        use crate::geometry::{Contour, mm};
+        let area = |kind, a: Point, b: Point, collapsed| SchArea {
+            kind,
+            graphic: SchGraphic {
+                shape: Shape::Rect {
+                    min: a,
+                    max: b,
+                    corner_radius: 0,
+                },
+                stroke: Stroke::default(),
+                fill: Fill::None,
+            },
+            region: Polygon::simple(Contour::rect(a, b)),
+            parameters: BTreeMap::new(),
+            collapsed,
+        };
+        let mut s = Sheet::default();
+        s.areas.push(area(
+            SchAreaKind::Blanket,
+            Point::ZERO,
+            Point::from_mm(10.0, 10.0),
+            false,
+        ));
+        assert!(
+            !s.masked(Point::from_mm(5.0, 5.0)),
+            "a blanket masks nothing"
+        );
+        s.areas.push(area(
+            SchAreaKind::CompileMask,
+            Point::from_mm(20.0, 0.0),
+            Point::from_mm(30.0, 10.0),
+            true,
+        ));
+        assert!(
+            s.masked(Point::new(mm(25.0), mm(5.0))),
+            "collapsed masks apply"
+        );
+        assert!(!s.masked(Point::from_mm(35.0, 5.0)));
+        assert!(!s.masked(Point::from_mm(5.0, 5.0)));
+    }
 
     fn sheet(name: &str, children: &[&str]) -> Sheet {
         Sheet {

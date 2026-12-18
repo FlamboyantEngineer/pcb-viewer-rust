@@ -1055,3 +1055,96 @@ fn repeated_channels_fan_out_repeated_ports_and_share_the_others() {
     assert!(inputs.is_disjoint(&inner), "{inputs:?} {inner:?}");
     assert_ne!(net("J1", "4"), net("J1", "1"));
 }
+
+/// MD1: each unannotated placement is its own part, and a copy-pasted annotated part is
+/// reported.
+#[test]
+fn unannotated_placements_count_apart_and_duplicates_are_reported() {
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R?", "10k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R?", "10k", p(0.0, 20.0), p(10.0, 20.0)));
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 40.0), p(10.0, 40.0)));
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 60.0), p(10.0, 60.0)));
+    let project = Project::analyze(&flat(vec![s], None), None);
+    let des: Vec<&str> = project
+        .components
+        .iter()
+        .map(|c| c.designator.as_str())
+        .collect();
+    assert_eq!(des, ["R1", "R?", "R?"]);
+    let tenk = project.bom.iter().find(|r| r.value == "10k").unwrap();
+    assert_eq!(tenk.quantity, 2);
+    assert_eq!(
+        codes(&project, "DUPLICATE_REFERENCE"),
+        ["R1 is placed more than once in the schematic."]
+    );
+    let ambiguous = codes(&project, "AMBIGUOUS_REFERENCE");
+    assert!(ambiguous.is_empty(), "{ambiguous:?}");
+}
+
+/// MD3: what lies inside an Altium compile mask is not compiled.
+#[test]
+fn compile_masked_symbols_wires_and_labels_are_left_out() {
+    use ecad_model::geometry::{Contour, Fill, Polygon, Shape, Stroke};
+    use ecad_model::schematic::{SchArea, SchAreaKind, SchGraphic};
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "10k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols.push(SchSymbol {
+        position: p(55.0, 0.0),
+        ..resistor("R2", "10k", p(50.0, 0.0), p(60.0, 0.0))
+    });
+    // R1 pin 2 to R2 pin 1 through a wire whose second half lies in the mask; a masked
+    // label would otherwise name the net.
+    s.wires.push(wire(p(10.0, 0.0), p(45.0, 0.0)));
+    s.wires.push(wire(p(45.0, 0.0), p(50.0, 0.0)));
+    s.labels
+        .push(label(LabelKind::Local, "MASKED", p(48.0, 0.0)));
+    let (a, b) = (p(40.0, -10.0), p(70.0, 10.0));
+    s.areas.push(SchArea {
+        kind: SchAreaKind::CompileMask,
+        graphic: SchGraphic {
+            shape: Shape::Rect {
+                min: a,
+                max: b,
+                corner_radius: 0,
+            },
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        },
+        region: Polygon::simple(Contour::rect(a, b)),
+        parameters: BTreeMap::new(),
+        collapsed: false,
+    });
+    let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    assert!(project.component("R2").is_none());
+    assert_eq!(project.bom[0].quantity, 1);
+    let unmatched = codes(&project, "UNMATCHED_REFERENCE");
+    assert!(unmatched.is_empty(), "{unmatched:?}");
+    assert!(
+        project.nets.iter().all(|n| n.name != "/MASKED"),
+        "{:?}",
+        project.nets
+    );
+    assert_eq!(net_of(&project, "R1", "2"), None);
+}
+
+/// MD8: two separate nets of one instance never share a generated name.
+#[test]
+fn generated_names_stay_unique_within_one_instance() {
+    let mut s = sheet("root");
+    for y in [0.0, 20.0] {
+        s.symbols.push(resistor("R?", "10k", p(0.0, y), p(10.0, y)));
+        s.symbols.push(resistor("C?", "1u", p(20.0, y), p(30.0, y)));
+        s.wires.push(wire(p(10.0, y), p(20.0, y)));
+    }
+    let project = Project::analyze(&flat(vec![s], None), None);
+    let names: BTreeSet<&str> = project.nets.iter().map(|n| n.name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(project.net_rows().len(), 2);
+}

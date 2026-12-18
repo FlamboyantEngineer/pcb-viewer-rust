@@ -11,7 +11,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
-    BBox, Color, Contour, Coord, PathSegment, Point, Point3, Polygon, Shape, Size, Stroke, Text,
+    BBox, Color, Contour, Coord, FontFamily, HAlign, PathSegment, Point, Point3, Polygon, Shape,
+    Size, Stroke, Text, VAlign, inset_points,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -193,7 +194,9 @@ impl Board {
 
     /// Bounding box of the board outlines, or, when there is no outline, of every primitive
     /// (pads, tracks, vias, graphics, zones, texts, holes and cut-outs). Empty only for a board
-    /// without any geometry. Texts contribute their anchor point.
+    /// without any geometry. Pads count with their placed copper on every layer (custom
+    /// outlines, layer overrides and offsets included), strokes with half their width, and
+    /// texts with an estimated box ([`text_bbox`]).
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
         for o in &self.outlines {
@@ -206,7 +209,7 @@ impl Board {
             b.union(&c.bbox());
         }
         for t in &self.texts {
-            b.include(t.text.position);
+            b.union(&text_bbox(&t.text));
         }
         for h in &self.holes {
             let reach = h
@@ -218,16 +221,22 @@ impl Board {
             b.include_circle(h.position, reach / 2);
         }
         for p in &self.pads {
-            b.include_circle(p.position, p.size.width.max(p.size.height) / 2);
+            let faces = std::iter::once(p.surface_geometry(Side::Top))
+                .chain(p.layer_overrides.iter().map(|(_, c)| c.clone()));
+            for copper in faces {
+                for poly in p.placed_polygons(&copper, 0) {
+                    b.union(&poly.outline.bbox());
+                }
+            }
         }
         for t in &self.tracks {
-            b.union(&t.shape.bbox());
+            b.union(&grown(t.shape.bbox(), t.width / 2));
         }
         for v in &self.vias {
             b.include_circle(v.position, v.diameter / 2);
         }
         for g in &self.graphics {
-            b.union(&g.shape.bbox());
+            b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
         }
         for z in &self.zones {
             b.union(&z.outline.bbox());
@@ -325,7 +334,8 @@ pub struct Component {
     pub designator: String,
     /// Value or comment, such as `10k`.
     pub value: String,
-    /// Footprint (pattern) name.
+    /// Footprint (pattern) name, without a library prefix (the library goes in `library`);
+    /// a schematic's [`crate::schematic::SchSymbol::footprint`] may carry one.
     pub footprint: String,
     /// Library the footprint came from, when known.
     pub library: Option<String>,
@@ -582,15 +592,20 @@ impl PadCopper {
     }
 
     /// Local polygons for a copper, mask or stencil face. Margins grow the standard
-    /// pad shapes along their normals. Free-form outlines retain their authored shape.
+    /// pad shapes along their normals. A free-form ([`PadShape::Custom`]) pad offsets each of
+    /// its polygons by the margin, flattened within [`crate::outline::DEFAULT_TOLERANCE`]:
+    /// outward with mitred corners (KiCad rounds them), inward per piece, which for
+    /// overlapping pieces only approximates KiCad's inward offset of their union. A zero margin
+    /// keeps the authored shape, arcs included.
     fn polygons_with_margin(&self, margin: Coord) -> Vec<Polygon> {
         self.polygons_with_margins(margin, margin)
     }
 
     /// [`PadCopper::polygons_with_margin`] with a different margin along the pad's own X and
-    /// Y axes: the size grows by `2 * margin_x` and `2 * margin_y`; corner radii, chamfers and
-    /// octagon cuts grow by the smaller of the two. Equal margins give exactly the isotropic
-    /// result.
+    /// Y axes: the size grows by `2 * margin_x` and `2 * margin_y`; corner radii, chamfers,
+    /// octagon cuts and custom outlines grow by the smaller of the two. Equal negative margins
+    /// shrink a chamfered pad exactly (the inward offset of its outline). Equal margins give
+    /// exactly the isotropic result.
     fn polygons_with_margins(&self, margin_x: Coord, margin_y: Coord) -> Vec<Polygon> {
         let o = self.offset;
         let margin = margin_x.min(margin_y);
@@ -612,42 +627,62 @@ impl PadCopper {
                 Contour::rounded_rect(min, max, corner_radius.saturating_add(margin))
             }
             PadShape::Chamfered { chamfer, corners } => {
-                let k = *chamfer;
                 let [tl, tr, bl, br] = *corners;
-                let mut pts = Vec::new();
-                let mut corner = |p: Point, cut: bool, a: Point, b: Point| {
-                    if cut {
-                        pts.push(a);
-                        pts.push(b);
-                    } else {
-                        pts.push(p);
-                    }
+                let outline = |min: Point, max: Point, k: Coord| {
+                    let mut pts = Vec::new();
+                    let mut corner = |p: Point, cut: bool, a: Point, b: Point| {
+                        if cut {
+                            pts.push(a);
+                            pts.push(b);
+                        } else {
+                            pts.push(p);
+                        }
+                    };
+                    corner(
+                        min,
+                        bl,
+                        Point::new(min.x, min.y + k),
+                        Point::new(min.x + k, min.y),
+                    );
+                    corner(
+                        Point::new(max.x, min.y),
+                        br,
+                        Point::new(max.x - k, min.y),
+                        Point::new(max.x, min.y + k),
+                    );
+                    corner(
+                        max,
+                        tr,
+                        Point::new(max.x, max.y - k),
+                        Point::new(max.x - k, max.y),
+                    );
+                    corner(
+                        Point::new(min.x, max.y),
+                        tl,
+                        Point::new(min.x + k, max.y),
+                        Point::new(min.x, max.y - k),
+                    );
+                    pts
                 };
-                corner(
-                    min,
-                    bl,
-                    Point::new(min.x, min.y + k),
-                    Point::new(min.x + k, min.y),
-                );
-                corner(
-                    Point::new(max.x, min.y),
-                    br,
-                    Point::new(max.x - k, min.y),
-                    Point::new(max.x, min.y + k),
-                );
-                corner(
-                    max,
-                    tr,
-                    Point::new(max.x, max.y - k),
-                    Point::new(max.x - k, max.y),
-                );
-                corner(
-                    Point::new(min.x, max.y),
-                    tl,
-                    Point::new(min.x + k, max.y),
-                    Point::new(min.x, max.y - k),
-                );
-                Contour::from_points(&pts)
+                if margin_x == margin_y && margin < 0 {
+                    // An exact inward offset of the drawn outline: once the cuts meet, the
+                    // sides between them are gone and the cuts alone bound the aperture.
+                    let (w0, h0) = (self.size.width, self.size.height);
+                    let k0 = (*chamfer).clamp(0, w0.min(h0) / 2);
+                    let pts = outline(
+                        Point::new(-w0 / 2 + o.x, -h0 / 2 + o.y),
+                        Point::new(w0 / 2 + o.x, h0 / 2 + o.y),
+                        k0,
+                    );
+                    return inset_points(&pts, -margin)
+                        .map(|p| vec![Polygon::simple(Contour::from_points(&p))])
+                        .unwrap_or_default();
+                }
+                // Like the octagon: each 45-degree cut moves out by the same normal distance
+                // as the sides, and never past half the shorter side.
+                let cut = *chamfer as f64 + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
+                let k = (cut.round() as Coord).clamp(0, w.min(h) / 2);
+                Contour::from_points(&outline(min, max, k))
             }
             PadShape::Octagon => {
                 // Offset each 45-degree edge by the same normal distance as the sides.
@@ -685,7 +720,25 @@ impl PadCopper {
                         }
                     }
                 }
-                return placed;
+                if margin == 0 {
+                    return placed;
+                }
+                // Each piece moves out (or in) by the margin, as KiCad inflates the merged
+                // primitives; holes move the other way and close when they shrink away.
+                let tol = crate::outline::DEFAULT_TOLERANCE as f64;
+                return placed
+                    .iter()
+                    .filter_map(|poly| {
+                        Some(Polygon {
+                            outline: poly.outline.inset(-margin, tol)?,
+                            holes: poly
+                                .holes
+                                .iter()
+                                .filter_map(|h| h.inset(margin, tol))
+                                .collect(),
+                        })
+                    })
+                    .collect();
             }
         };
         vec![Polygon::simple(contour)]
@@ -900,8 +953,8 @@ impl Pad {
     }
 
     /// Like [`Pad::placed_polygons`], with a separate margin along the pad's own X and Y axes
-    /// (before rotation), as [`Pad::paste_margins`] returns them. Corner radii, chamfers and
-    /// octagon cuts grow by the smaller margin. Equal margins give exactly
+    /// (before rotation), as [`Pad::paste_margins`] returns them. Corner radii, chamfers,
+    /// octagon cuts and custom outlines grow by the smaller margin. Equal margins give exactly
     /// `placed_polygons(copper, margin)`.
     pub fn placed_polygons_per_axis(
         &self,
@@ -970,6 +1023,69 @@ impl Pad {
         let (x, y) = self.paste_margins(&geometry);
         self.placed_polygons_per_axis(&geometry, x, y)
     }
+}
+
+/// `b` grown by `d` on every side (unchanged when empty or `d <= 0`).
+fn grown(mut b: BBox, d: Coord) -> BBox {
+    if !b.is_empty() && d > 0 {
+        b.include(Point::new(b.min.x - d, b.min.y - d));
+        b.include(Point::new(b.max.x + d, b.max.y + d));
+    }
+    b
+}
+
+/// An estimated board-frame box of a text, for framing views: each line `height` tall plus
+/// line spacing (1.6 × `height` from line to line), each character
+/// [`FontFamily::advance_ratio`] of the em wide (or `fit_width` when the source fixes it),
+/// placed by the alignment and rotated about the anchor, with a quarter `height` of slack on
+/// every side. Font metrics differ between tools, so the box is an approximation; an empty
+/// text or a zero height gives the anchor alone.
+pub fn text_bbox(text: &Text) -> BBox {
+    let style = &text.style;
+    let mut b = BBox::EMPTY;
+    b.include(text.position);
+    let h = style.height.max(0) as f64;
+    if h == 0.0 || text.text.is_empty() {
+        return b;
+    }
+    let family = FontFamily::of(style);
+    let em = h / family.cap_ratio();
+    let lines = text.text.split('\n');
+    let chars = lines.clone().map(|l| l.chars().count()).max().unwrap_or(0) as f64;
+    let n = lines.count().max(1) as f64;
+    let w = if style.fit_width > 0 {
+        style.fit_width as f64
+    } else {
+        chars * family.advance_ratio() * em
+    };
+    let tall = h + (n - 1.0) * 1.6 * h;
+    let (x0, x1) = match style.h_align {
+        HAlign::Left => (0.0, w),
+        HAlign::Center => (-w / 2.0, w / 2.0),
+        HAlign::Right => (-w, 0.0),
+    };
+    let (x0, x1) = if style.mirrored { (-x1, -x0) } else { (x0, x1) };
+    // Y-up: a top-anchored text hangs below its anchor.
+    let (y0, y1) = match style.v_align {
+        VAlign::Top => (-tall, 0.0),
+        VAlign::Middle => (-tall / 2.0, tall / 2.0),
+        VAlign::Bottom => (0.0, tall),
+    };
+    let slack = h / 4.0;
+    let (sin, cos) = if text.rotation.is_finite() {
+        text.rotation.to_radians().sin_cos()
+    } else {
+        (0.0, 1.0)
+    };
+    for (x, y) in [
+        (x0 - slack, y0 - slack),
+        (x1 + slack, y0 - slack),
+        (x1 + slack, y1 + slack),
+        (x0 - slack, y1 + slack),
+    ] {
+        b.include(text.position + Point::from_f64(x * cos - y * sin, x * sin + y * cos));
+    }
+    b
 }
 
 /// Whether a land lies entirely inside its hole, so that it leaves no copper behind.
@@ -1474,7 +1590,10 @@ mod model_tests {
             knockout: false,
             frame: None,
         });
-        assert_eq!(t.bbox().center(), Point::from_mm(1.0, 2.0));
+        // A left/bottom-anchored text extends right and up from its anchor.
+        let tb = t.bbox();
+        assert!(tb.min.x < mm(1.0) && tb.min.y < mm(2.0), "{tb:?}");
+        assert!(tb.max.x > mm(1.7) && tb.max.y > mm(3.2), "{tb:?}");
     }
 
     #[test]
@@ -1600,6 +1719,161 @@ mod model_tests {
             ..pad
         };
         assert!(none.copper_on(Layer::TOP_COPPER).is_none());
+    }
+
+    fn area(polys: &[Polygon]) -> f64 {
+        polys.iter().map(|p| p.outline.signed_area().abs()).sum()
+    }
+
+    /// MD2: a custom pad's mask opening and stencil aperture follow the margins.
+    #[test]
+    fn custom_pads_grow_and_shrink_by_their_margins() {
+        let sq = Contour::rect(Point::from_mm(-1.0, -1.0), Point::from_mm(1.0, 1.0));
+        let pad = Pad {
+            shape: PadShape::Custom {
+                polygons: vec![Polygon {
+                    outline: sq,
+                    holes: vec![Contour::rect(
+                        Point::from_mm(-0.3, -0.3),
+                        Point::from_mm(0.3, 0.3),
+                    )],
+                }],
+            },
+            size: Size::new(mm(2.0), mm(2.0)),
+            mask: [true, false],
+            paste: [true, false],
+            mask_margin: Some(mm(0.1)),
+            paste_margin: Some(-mm(0.2)),
+            ..Pad::default()
+        };
+        let c = pad.surface_geometry(Side::Top);
+        let copper = pad.placed_polygons(&c, 0);
+        assert_eq!(
+            copper[0].outline,
+            match &pad.shape {
+                PadShape::Custom { polygons } => polygons[0].outline.clone(),
+                _ => unreachable!(),
+            }
+        );
+        let mm2 = 1e12;
+        let mask = pad.placed_polygons(&c, mm(0.1));
+        // 2.2² outside, the 0.6 mm hole shrinks to 0.4 mm; the paste hole grows to 1 mm.
+        assert!(
+            (area(&mask) - 2.2 * 2.2 * mm2).abs() < 1e6,
+            "{}",
+            area(&mask)
+        );
+        assert!((mask[0].holes[0].signed_area().abs() - 0.16 * mm2).abs() < 1e6);
+        let paste = pad.paste_polygons(Side::Top);
+        assert!(
+            (area(&paste) - 1.6 * 1.6 * mm2).abs() < 1e6,
+            "{}",
+            area(&paste)
+        );
+        assert!((paste[0].holes[0].signed_area().abs() - mm2).abs() < 1e6);
+        // A hole that shrinks away closes; a piece that shrinks away is dropped.
+        let closed = &pad.placed_polygons(&c, mm(0.4))[0].holes;
+        assert!(closed.is_empty(), "{closed:?}");
+        let gone = pad.placed_polygons(&c, -mm(1.0));
+        assert!(gone.is_empty(), "{gone:?}");
+    }
+
+    /// MD5: a margin moves the chamfer cuts with the sides, and a negative one never makes
+    /// the outline cross itself.
+    #[test]
+    fn chamfered_pads_offset_their_cuts_with_the_margin() {
+        let pad = Pad {
+            shape: PadShape::Chamfered {
+                chamfer: mm(0.5),
+                corners: [true; 4],
+            },
+            size: Size::new(mm(1.0), mm(1.0)),
+            ..Pad::default()
+        };
+        let c = pad.surface_geometry(Side::Top);
+        let mm2 = 1e12;
+        // A diamond with its vertices 0.5 mm out; shrunk by 0.1 mm they sit 0.5 - 0.1·√2 out.
+        let r = 0.5 - 0.1 * std::f64::consts::SQRT_2;
+        let shrunk = pad.placed_polygons(&c, -mm(0.1));
+        assert!(
+            (area(&shrunk) - 2.0 * r * r * mm2).abs() < 1e7,
+            "{}",
+            area(&shrunk)
+        );
+        let b = shrunk[0].outline.bbox();
+        assert!((b.width() - mm(2.0 * r)).abs() <= 2, "{b:?}");
+        // Grown by 0.1 mm: the sides move 0.1 mm out and the cut leg grows by 0.1·(2 − √2).
+        let grown = pad.placed_polygons(&c, mm(0.1));
+        let pts = grown[0].outline.flatten(1.0);
+        let k = mm(0.5 + 0.1 * (2.0 - std::f64::consts::SQRT_2));
+        assert!(pts.contains(&Point::new(-mm(0.6), -mm(0.6) + k)), "{pts:?}");
+        // A small chamfer shrinks with the sides (no crossing).
+        let small = Pad {
+            shape: PadShape::Chamfered {
+                chamfer: mm(0.2),
+                corners: [true, false, false, false],
+            },
+            ..pad.clone()
+        };
+        let c = small.surface_geometry(Side::Top);
+        let a = area(&small.placed_polygons(&c, -mm(0.1)));
+        let leg = 0.2 - 0.1 * (2.0 - std::f64::consts::SQRT_2);
+        assert!((a - (0.64 - leg * leg / 2.0) * mm2).abs() < 1e7, "{a}");
+    }
+
+    /// MD6: without an outline the box covers custom-pad copper, half stroke widths and an
+    /// estimate of each text.
+    #[test]
+    fn bbox_covers_custom_pads_strokes_and_text_extents() {
+        let mut b = Board::default();
+        b.pads.push(Pad {
+            position: Point::from_mm(10.0, 0.0),
+            shape: PadShape::Custom {
+                polygons: vec![Polygon::simple(Contour::rect(
+                    Point::from_mm(-0.5, -0.5),
+                    Point::from_mm(3.0, 0.5),
+                ))],
+            },
+            size: Size::new(mm(1.0), mm(1.0)),
+            ..Pad::default()
+        });
+        let bb = b.bbox();
+        assert_eq!((bb.min.x, bb.max.x), (mm(9.5), mm(13.0)));
+        b.tracks.push(Track {
+            layer: Layer::TOP_COPPER,
+            width: mm(1.0),
+            shape: Shape::Line {
+                start: Point::from_mm(0.0, 0.0),
+                end: Point::from_mm(5.0, 0.0),
+            },
+            net: None,
+            component: None,
+        });
+        let bb = b.bbox();
+        assert_eq!(bb.min.x, -mm(0.5));
+        let mut t = Board::default();
+        t.texts.push(BoardText {
+            layer: Layer::Silkscreen(Side::Top),
+            text: Text {
+                text: "ABCDEFGHIJ".into(),
+                position: Point::ZERO,
+                rotation: 90.0,
+                style: crate::geometry::TextStyle {
+                    height: mm(1.0),
+                    h_align: HAlign::Left,
+                    ..crate::geometry::TextStyle::default()
+                },
+                visible: true,
+            },
+            role: TextRole::Plain,
+            component: None,
+            knockout: false,
+            frame: None,
+        });
+        // Ten stroke-font characters of 0.6 mm, turned to run up from the anchor.
+        let bb = t.bbox();
+        assert!(bb.max.y >= mm(6.0) && bb.min.y < 0, "{bb:?}");
+        assert!(bb.width() >= mm(1.0) && bb.width() < mm(2.0), "{bb:?}");
     }
 
     /// S3-15: compressed model files name the format they hold.

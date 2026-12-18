@@ -46,7 +46,10 @@ pub struct SymbolRef {
     pub symbol: usize,
 }
 
-/// A component, matched across schematic and board by designator.
+/// A component, matched across schematic and board by designator. Every placement with an
+/// unannotated designator (no digit, such as `R?` or `REF**`) is a row of its own; an annotated
+/// one that places the same unit twice in one sheet instance stays one row and raises
+/// `DUPLICATE_REFERENCE`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct ComponentRow {
@@ -159,6 +162,10 @@ impl Project {
     /// replace properties (and `value` / `footprint` for the fields with those roles); `dnp`,
     /// `exclude_from_bom` and `exclude_from_board` replace the drawn state when the variant sets
     /// them. The BOM, the pin list and the unmatched-part checks all see the varied parts.
+    ///
+    /// Symbols wholly inside an Altium compile mask
+    /// ([`ecad_model::schematic::Sheet::masked`]) are not compiled: they have no row, pins or
+    /// nets.
     pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
         let mut out = Self::default();
         let variant = variant.and_then(|v| {
@@ -169,6 +176,10 @@ impl Project {
         });
         let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
         let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
+        // Units placed per annotated designator, as (instance, unit), and the designators
+        // that place one unit twice in one instance.
+        let mut placed: BTreeMap<String, BTreeSet<(usize, u32)>> = BTreeMap::new();
+        let mut duplicated: BTreeSet<String> = BTreeSet::new();
 
         // The schematic with its instance list, borrowed when the reader built it.
         let schematic = design.schematic.as_ref().map(|s| {
@@ -182,19 +193,37 @@ impl Project {
         });
         if let Some(sch) = &schematic {
             for (ii, inst) in sch.instances.iter().enumerate() {
-                for (si, sym) in sch.sheets[inst.sheet].symbols.iter().enumerate() {
+                let sheet = &sch.sheets[inst.sheet];
+                let masks = connectivity::has_compile_masks(sheet);
+                for (si, sym) in sheet.symbols.iter().enumerate() {
                     let des = sym.designator_in(&inst.path).to_owned();
                     // Power and other virtual symbols carry a leading '#'.
                     if des.is_empty() || des.starts_with('#') || sym.power {
                         continue;
                     }
-                    if annotated(&des) {
+                    // Altium does not compile what lies inside a compile mask.
+                    if masks && connectivity::symbol_masked(sheet, sym, &inst.path) {
+                        continue;
+                    }
+                    // An unannotated designator (`R?`) names no one part: each placement is
+                    // its own row.
+                    let key = if annotated(&des) {
                         identities
                             .entry(des.clone())
                             .or_default()
                             .insert((sym.lib_id.clone(), sym.value.clone()));
-                    }
-                    let row = rows.entry(des.clone()).or_insert_with(|| ComponentRow {
+                        if !placed
+                            .entry(des.clone())
+                            .or_default()
+                            .insert((ii, sym.unit_in(&inst.path)))
+                        {
+                            duplicated.insert(des.clone());
+                        }
+                        des.clone()
+                    } else {
+                        format!("{des}\u{0}s{ii:08}/{si:08}")
+                    };
+                    let row = rows.entry(key).or_insert_with(|| ComponentRow {
                         designator: des.clone(),
                         value: sym.value.clone(),
                         footprint: sym.footprint.clone().unwrap_or_default(),
@@ -230,6 +259,14 @@ impl Project {
                     ));
                 }
             }
+            for des in &duplicated {
+                out.checks.push(check(
+                    Severity::Warning,
+                    "DUPLICATE_REFERENCE",
+                    format!("{des} is placed more than once in the schematic."),
+                    Some(des),
+                ));
+            }
         }
 
         let has_schematic = !rows.is_empty();
@@ -240,10 +277,14 @@ impl Project {
                 if c.designator.is_empty() || c.board_only {
                     continue;
                 }
-                if annotated(&c.designator) {
+                // Unannotated footprints (`REF**`) match nothing and stay apart.
+                let key = if annotated(&c.designator) {
                     *board_seen.entry(c.designator.clone()).or_default() += 1;
-                }
-                match rows.get_mut(&c.designator) {
+                    c.designator.clone()
+                } else {
+                    format!("{}\u{0}b{bi:08}", c.designator)
+                };
+                match rows.get_mut(&key) {
                     Some(row) => {
                         row.board = Some(bi);
                         row.reconciliation = Reconciliation::Matched;
@@ -270,7 +311,7 @@ impl Project {
                     }
                     None => {
                         rows.insert(
-                            c.designator.clone(),
+                            key,
                             ComponentRow {
                                 designator: c.designator.clone(),
                                 value: c.value.clone(),

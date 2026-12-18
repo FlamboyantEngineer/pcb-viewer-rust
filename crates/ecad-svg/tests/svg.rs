@@ -218,25 +218,33 @@ fn opacity_is_applied_to_the_layer_group_only() {
 
 /// DR13, CONTRACT D7: a clear item masks only the earlier items of its own layer and is
 /// never painted in the page colour.
-#[test]
-fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
-    use ecad_model::board::Graphic;
-    use ecad_model::geometry::Stroke;
-    let mut b = board();
-    let square = |x: f64, y: f64, s: f64, clear: bool| Graphic {
+fn mask_ids(svg: &str) -> Vec<String> {
+    svg.split("<mask id=\"")
+        .skip(1)
+        .map(|s| s[..s.find('"').unwrap()].to_owned())
+        .collect()
+}
+
+fn square(x: f64, y: f64, s: f64, clear: bool) -> ecad_model::board::Graphic {
+    ecad_model::board::Graphic {
         layer: Layer::TOP_COPPER,
         shape: Shape::Rect {
             min: p(x, y),
             max: p(x + s, y + s),
             corner_radius: 0,
         },
-        stroke: Stroke::default(),
+        stroke: ecad_model::geometry::Stroke::default(),
         filled: true,
         component: None,
         net: None,
         clear,
         keepout: None,
-    };
+    }
+}
+
+#[test]
+fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
+    let mut b = board();
     b.graphics.push(square(1.0, 1.0, 8.0, false));
     b.graphics.push(square(2.0, 2.0, 6.0, true));
     b.graphics.push(square(4.0, 4.0, 2.0, false));
@@ -244,10 +252,9 @@ fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
     balanced(&svg);
     // The page colour fills the page rectangle only.
     assert_eq!(svg.matches("#001023").count(), 1, "{svg}");
-    let mask = svg
-        .find("<mask id=\"clear0\"")
-        .expect("a mask for the clear run");
-    let masked = svg.find("<g mask=\"url(#clear0)\">").unwrap();
+    let id = mask_ids(&svg).pop().expect("a mask for the clear run");
+    let mask = svg.find(&format!("<mask id=\"{id}\"")).unwrap();
+    let masked = svg.find(&format!("<g mask=\"url(#{id})\">")).unwrap();
     assert!(mask < masked);
     // The later 2 mm square is drawn after (outside) the masked group.
     let group_end = masked + svg[masked..].find("</g>").unwrap() + 4;
@@ -370,4 +377,50 @@ fn sheet_instances_are_written_with_their_own_unit_and_shown_field_names() {
     assert!(b.contains("U9B") && b.contains("INB"), "{b}");
     assert!(!b.contains("U1A") && !b.contains("INA"), "{b}");
     assert_eq!(ecad_svg::render_sheet_in(&s, "/a", &theme), stored);
+}
+
+/// DR-7: characters XML forbids (here from NUL-padded source strings) are left out, so
+/// the document still parses.
+#[test]
+fn control_characters_are_left_out_of_the_document() {
+    let mut s = Sheet::default();
+    for font in [None, Some("Times New Roman".to_string())] {
+        let mut t = text("A\u{1}B\u{0}\u{FFFF}", p(10.0, 10.0));
+        t.style.font = font;
+        s.texts.push(t);
+    }
+    let svg = render_sheet(&s, &ecad_svg::SheetTheme::kicad());
+    balanced(&svg);
+    let bad: Vec<char> = svg
+        .chars()
+        .filter(|&c| (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{FFFF}')
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(svg.contains(">AB<"), "{svg}");
+}
+
+/// DR-8: two previews inlined in one HTML page do not share mask ids, and each document
+/// refers to its own masks.
+#[test]
+fn mask_ids_differ_between_documents() {
+    let svgs: Vec<String> = [2.0, 3.0]
+        .into_iter()
+        .map(|x| {
+            let mut b = board();
+            b.graphics.push(square(1.0, 1.0, 8.0, false));
+            b.graphics.push(square(x, 2.0, 4.0, true));
+            b.graphics.push(square(1.0, 12.0, 4.0, false));
+            b.graphics.push(square(2.0, 13.0, 1.0, true));
+            render_board(&b, &PcbOptions::default())
+        })
+        .collect();
+    let ids: Vec<Vec<String>> = svgs.iter().map(|s| mask_ids(s)).collect();
+    for (svg, ids) in svgs.iter().zip(&ids) {
+        assert_eq!(ids.len(), 2, "{svg}");
+        assert_ne!(ids[0], ids[1]);
+        for id in ids {
+            assert!(svg.contains(&format!("url(#{id})")), "{svg}");
+        }
+    }
+    assert!(ids[0].iter().all(|id| !ids[1].contains(id)), "{ids:?}");
 }
