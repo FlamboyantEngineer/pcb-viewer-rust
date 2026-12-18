@@ -299,3 +299,70 @@ fn a_higher_priority_island_on_a_negative_plane_is_highlighted_for_its_own_net_o
         names(&vcc)
     );
 }
+
+#[test]
+fn a_net_that_spans_the_board_costs_its_own_items_not_the_board() {
+    // S3-4 (round 3): two pads of net 1 in opposite corners of a board full of other nets'
+    // pads and vias. Only the openings and drills that meet the net's own items go into the
+    // overlay's booleans, so it costs a small part of the board. Before, one box around the
+    // net took in the whole board and the overlay cost about half of it.
+    let mut b = board();
+    b.copper_layer_count = 4;
+    b.outlines = vec![Contour::rect(
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(100.0, 100.0),
+    )];
+    b.tracks.clear();
+    b.vias.clear();
+    b.pads.clear();
+    for i in 0..48 {
+        for j in 0..48 {
+            let (x, y) = (2.0 + 2.0 * i as f64, 2.0 + 2.0 * j as f64);
+            let net = if (i, j) == (0, 0) || (i, j) == (47, 47) {
+                1
+            } else {
+                2 + (i + j) % 7
+            };
+            b.pads.push(Pad {
+                position: Point::from_mm(x, y),
+                shape: PadShape::Rect,
+                size: Size::new(mm(0.6), mm(0.5)),
+                mask: [true; 2],
+                net: Some(net),
+                ..Pad::default()
+            });
+            if (i + j) % 3 == 0 {
+                b.vias.push(Via {
+                    position: Point::from_mm(x + 1.0, y + 1.0),
+                    diameter: mm(0.6),
+                    drill: mm(0.3),
+                    span: LayerSpan::THROUGH,
+                    net: Some(net + 1),
+                    mask: [ViaMask::Covered; 2],
+                    layer_diameters: Vec::new(),
+                });
+            }
+        }
+    }
+    let options = SceneOptions {
+        components: false,
+        ..SceneOptions::default()
+    };
+    let start = std::time::Instant::now();
+    let whole = build_scene(&b, &options);
+    let board_time = start.elapsed();
+    let start = std::time::Instant::now();
+    let net = build_net_overlay(&b, &options, &NetFilter::all(1));
+    let net_time = start.elapsed();
+    assert!(
+        net_time * 8 < board_time,
+        "overlay {net_time:?}, board {board_time:?}"
+    );
+    // The overlay still matches the board at both pads.
+    for at in [[-48.0, -48.0], [46.0, 46.0], [-47.9, -48.1]] {
+        for name in ["copper_top", "finish_top"] {
+            assert!(covers(&whole, name, at), "{name} {at:?}");
+            assert!(covers(&net, name, at), "{name} {at:?}");
+        }
+    }
+}

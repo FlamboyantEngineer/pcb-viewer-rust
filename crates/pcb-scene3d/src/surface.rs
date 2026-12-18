@@ -415,31 +415,24 @@ impl Builder<'_> {
         b
     }
 
-    /// The box around one net's copper on `layer` (artwork already in `metal`, pads and via
-    /// lands), `None` when the net has none there.
-    fn net_bounds(&self, layer: Layer, metal: &Region, bores: &[Bore<'_>]) -> Option<[f64; 4]> {
-        let mut b = bounds(metal);
-        let mut add = |r: [f64; 4]| {
-            b = Some(b.map_or(r, |b| {
-                [
-                    b[0].min(r[0]),
-                    b[1].min(r[1]),
-                    b[2].max(r[2]),
-                    b[3].max(r[3]),
-                ]
-            }));
-        };
+    /// Boxes around one net's copper on `layer`: each shape of the artwork already in
+    /// `metal`, each of its pads and each of its via lands. Empty when the net has none there.
+    fn net_boxes(&self, layer: Layer, metal: &Region, bores: &[Bore<'_>]) -> Vec<[f64; 4]> {
+        let mut boxes: Vec<[f64; 4]> = metal
+            .iter()
+            .filter_map(|shape| bounds(std::slice::from_ref(shape)))
+            .collect();
         for pad in &self.board.pads {
             if self.on_net(pad.net) && pad.copper_on(layer).is_some() {
-                add(self.pad_bounds(pad));
+                boxes.push(self.pad_bounds(pad));
             }
         }
         for bore in bores {
             if bore.via.is_some() && self.on_net(bore.net) && bore.span.contains(layer) {
-                add(self.bore_bounds(bore));
+                boxes.push(self.bore_bounds(bore));
             }
         }
-        b
+        boxes
     }
 
     pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore<'_>], area: &Region) {
@@ -454,21 +447,29 @@ impl Builder<'_> {
         } else {
             self.artwork(layer)
         };
-        // A net overlay only needs the pads, drills and mask openings near the net.
+        // A net overlay only needs the pads, drills and mask openings that meet one of the
+        // net's own items (S3-4, round 3): one box around a net that spans the board would
+        // take in the whole board.
         let near = match self.net {
-            Some(_) => match self.net_bounds(layer, &metal, bores) {
-                Some(b) => Some(b),
-                None => return,
-            },
+            Some(_) => {
+                let boxes = self.net_boxes(layer, &metal, bores);
+                if boxes.is_empty() {
+                    return;
+                }
+                Some(boxes)
+            }
             None => None,
         };
-        let far = |b: Option<[f64; 4]>| near.is_some_and(|n| b.is_none_or(|b| !overlaps(&b, &n)));
+        let far = |b: [f64; 4]| {
+            near.as_ref()
+                .is_some_and(|boxes| !boxes.iter().any(|n| overlaps(&b, n)))
+        };
         let mut holes = Region::new();
         let mut windows = Region::new();
         let mut lands = Region::new();
         let mut paste = Region::new();
         for pad in &self.board.pads {
-            if near.is_some() && far(Some(self.pad_bounds(pad))) {
+            if near.is_some() && far(self.pad_bounds(pad)) {
                 continue;
             }
             let placed = |geometry: &ecad_model::board::PadCopper, margin| {
@@ -505,7 +506,7 @@ impl Builder<'_> {
             }
         }
         for bore in bores.iter().filter(|b| b.span.contains(layer)) {
-            if far(Some(self.bore_bounds(bore))) {
+            if near.is_some() && far(self.bore_bounds(bore)) {
                 continue;
             }
             holes.push(vec![bore.ring.clone()]);
@@ -529,18 +530,6 @@ impl Builder<'_> {
         // artwork boundary so it cannot duplicate a shaft wall.
         let solid = clipped(metal, area, &Region::new());
         let metal = combine(&solid, &holes, OverlayRule::Difference);
-        // A net overlay works only around the net's copper, so the mask film and
-        // its openings are not rebuilt for the whole board.
-        let local;
-        let area = if self.net.is_some() {
-            let Some(b) = bounds(&solid) else { return };
-            let rect = vec![vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]];
-            windows.retain(|w| bounds(std::slice::from_ref(w)).is_some_and(|r| overlaps(&r, &b)));
-            local = combine(area, &vec![rect], OverlayRule::Intersect);
-            &local
-        } else {
-            area
-        };
         let Some(s) = side else {
             let mut inner = Mesh::new(format!("inner_copper_{index}"), mat::COPPER);
             face(&mut inner, &metal, foil.z, true);
@@ -579,19 +568,34 @@ impl Builder<'_> {
             lands.extend(artwork.iter().cloned());
             windows.extend(artwork);
         }
+        if near.is_some() {
+            // Mask artwork comes from the whole board; a net overlay keeps what meets its net.
+            let meets =
+                |shape: &Vec<Vec<Xy>>| bounds(std::slice::from_ref(shape)).is_some_and(|b| !far(b));
+            windows.retain(meets);
+            lands.retain(meets);
+        }
         wind(&mut windows);
         wind(&mut lands);
-        let mask = if present(Layer::SolderMask(s)) {
-            combine(area, &windows, OverlayRule::Difference)
-        } else {
-            Region::new()
-        };
         let plated = combine(
             &combine(&lands, &metal, OverlayRule::Intersect),
             &windows,
             OverlayRule::Intersect,
         );
-        let covered = combine(&metal, &mask, OverlayRule::Intersect);
+        // The mask film is the area less its openings. A net overlay has no film, and its
+        // copper lies within the area, so its covered copper is its copper less the openings.
+        let (mask, covered) = if !present(Layer::SolderMask(s)) {
+            (Region::new(), Region::new())
+        } else if near.is_some() {
+            (
+                Region::new(),
+                combine(&metal, &windows, OverlayRule::Difference),
+            )
+        } else {
+            let mask = combine(area, &windows, OverlayRule::Difference);
+            let covered = combine(&metal, &mask, OverlayRule::Intersect);
+            (mask, covered)
+        };
         let mut finish = Mesh::new(foil_name("finish"), mat::FINISH);
         face(&mut finish, &plated, levels.finish(s), up);
         // The base coat is continuous wherever there is no aperture, including above a
