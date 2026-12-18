@@ -13,6 +13,45 @@ use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba};
 
 type Ring = Vec<[f64; 2]>;
 
+/// The rings of one item (or of one erased piece) with their bounds, so that a clear run
+/// only reworks the paint it can touch.
+struct Group {
+    rings: Vec<Ring>,
+    /// `[min x, min y, max x, max y]`.
+    bounds: [f64; 4],
+}
+
+impl Group {
+    fn new(rings: Vec<Ring>) -> Self {
+        Self {
+            bounds: ring_bounds(&rings),
+            rings,
+        }
+    }
+}
+
+fn ring_bounds(rings: &[Ring]) -> [f64; 4] {
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    for p in rings.iter().flatten() {
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
+    }
+    b
+}
+
+fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
 impl DrawLayer {
     /// Whether this layer needs one non-overlapping coat. Copper can become
     /// translucent when another copper layer is active. Opaque inks need no
@@ -44,7 +83,7 @@ impl Mesh2 {
     /// with no overlap, so either coat can be tinted on its own without blending twice.
     /// Picked ink is on top of the layer's other paint; clear items erase both.
     pub fn board_layer_split(layer: &DrawLayer, pick: impl Fn(&crate::Item) -> bool) -> [Self; 2] {
-        let mut paints: Vec<(Rgba, Vec<Ring>)> = Vec::new();
+        let mut paints: Vec<(Rgba, Vec<Group>)> = Vec::new();
         let mut picked: Vec<bool> = Vec::new();
         let mut slots = HashMap::new();
         // Clear items erase only what the layer drew before them: a run of clear items is
@@ -69,11 +108,19 @@ impl Mesh2 {
                 picked.push(on);
                 paints.len() - 1
             });
-            contours(&item.prim, &mut paints[slot].1);
+            let mut rings = Vec::new();
+            contours(&item.prim, &mut rings);
+            if !rings.is_empty() {
+                paints[slot].1.push(Group::new(rings));
+            }
         }
         if !clearing.is_empty() {
             erase(&mut paints, &clearing);
         }
+        let paints: Vec<(Rgba, Vec<Ring>)> = paints
+            .into_iter()
+            .map(|(color, groups)| (color, groups.into_iter().flat_map(|g| g.rings).collect()))
+            .collect();
         // Picked paint last, so that it is laid first and covers the rest.
         let mut order: Vec<(bool, (Rgba, Vec<Ring>))> = picked.into_iter().zip(paints).collect();
         order.sort_by_key(|(on, _)| *on);
@@ -127,13 +174,27 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
 
 /// Subtracts `clear` from every paint accumulated so far. The result keeps positive
 /// winding for solid areas (holes wind the other way), so later items can be added to it.
-fn erase(paints: &mut [(Rgba, Vec<Ring>)], clear: &[Ring]) {
-    for (_, rings) in paints.iter_mut().filter(|(_, r)| !r.is_empty()) {
-        *rings = rings
-            .overlay(&clear, OverlayRule::Difference, FillRule::Positive)
+///
+/// Only the groups whose bounds meet the bounds of `clear` take part in the boolean (D4-6):
+/// the others cannot lose anything, and under the positive fill rule the paint is the union
+/// of its groups, so leaving them as they are is exact.
+fn erase(paints: &mut [(Rgba, Vec<Group>)], clear: &[Ring]) {
+    let reach = ring_bounds(clear);
+    for (_, groups) in paints.iter_mut() {
+        let (touched, kept): (Vec<Group>, Vec<Group>) = std::mem::take(groups)
             .into_iter()
-            .flatten()
-            .collect();
+            .partition(|g| overlaps(&g.bounds, &reach));
+        *groups = kept;
+        if touched.is_empty() {
+            continue;
+        }
+        let rings: Vec<Ring> = touched.into_iter().flat_map(|g| g.rings).collect();
+        groups.extend(
+            rings
+                .overlay(&clear, OverlayRule::Difference, FillRule::Positive)
+                .into_iter()
+                .map(Group::new),
+        );
     }
 }
 
