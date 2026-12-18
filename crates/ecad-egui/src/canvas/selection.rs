@@ -332,12 +332,12 @@ mod tests {
         let Some(Shape::Mesh(pad)) = view.detail_shape(rect, &h, None) else {
             panic!("expected selected pad")
         };
-        assert!(!pad.vertices.is_empty());
+        assert_ne!(pad.vertices.len(), 0);
         // A net is shown by dimming the rest of the board, without an overlay.
         h.selected.clear();
         h.net = Some(0);
         assert!(view.detail_shape(rect, &h, None).is_none());
-        assert!(view.selection_shapes(rect, &h).is_empty());
+        assert_eq!(view.selection_shapes(rect, &h), Vec::<Shape>::new());
         h.net = None;
         assert!(view.detail_shape(rect, &h, None).is_none());
     }
