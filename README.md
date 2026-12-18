@@ -29,6 +29,26 @@ let mut view = ecad_egui::DrawingView::new(std::sync::Arc::new(drawing));
 
 The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 24`).
 
+## Connectivity and saved designs
+
+`Project::analyze` uses the design's source format to name unlabelled nets. A pin's
+`number` stays on the schematic. Use `Pin::pad_numbers()` to find all of its physical
+pads. With no saved mapping, the method returns just the logical number. A hidden
+pin can name a supply explicitly in `hidden_net`.
+
+Signal harnesses have separate trunk and wire contacts. `Sheet::harness_connectors`
+records which named members meet individual wires. Project analysis follows the
+trunk through ports and sheet entries before connecting matching members. Older
+schematic JSON defaults to no connectors, overrides or pin mappings.
+
+Board JSON still accepts the original `components` array. When embedded model
+bytes repeat, the writer uses an object with `version` set to 1. Its `placements`
+array keeps the components and transformations, with empty inline model bytes.
+`payloads` holds base64 strings. Each embedded model consumes one zero-based index
+from `references`, in component order and then model order. Path and extruded
+models consume no index. The reader rejects unknown versions, invalid indices
+and missing or extra references. Boards without repeated payloads keep the array.
+
 ## Building and testing
 
 Install Rust 1.95 or newer, Git and Python 3.11 or newer. Keep the

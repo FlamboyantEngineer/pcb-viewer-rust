@@ -4,7 +4,6 @@
 //! KiCad VRML models are drawn in tenths of an inch; [`parse`] scales them to millimetres.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
@@ -90,17 +89,21 @@ fn tokenize(text: &str) -> Vec<Tok> {
     out
 }
 
-#[derive(Debug, Clone, Default)]
+/// Nodes only refer to earlier entries. Dropping the arena never follows a
+/// potentially unbounded chain of `USE` references, even on an error path.
+type NodeId = usize;
+
+#[derive(Debug, Default)]
 struct Node {
     kind: String,
     fields: HashMap<String, Value>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Value {
     Nums(Vec<f64>),
     /// Nodes; a `USE` shares its definition rather than copying it.
-    Nodes(Vec<Rc<Node>>),
+    Nodes(Vec<NodeId>),
     /// A single word, such as `TRUE` or `FALSE`.
     Word(String),
     Other,
@@ -109,7 +112,8 @@ enum Value {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
-    defs: HashMap<String, Rc<Node>>,
+    nodes: Vec<Node>,
+    defs: HashMap<String, NodeId>,
     /// Nesting of [`Parser::node`] calls.
     depth: usize,
     /// Set when the nesting passed [`MAX_DEPTH`]: the model is not read.
@@ -128,7 +132,7 @@ impl Parser {
     }
 
     /// A node after an optional `DEF name`, or a `USE name`.
-    fn node(&mut self) -> Option<Rc<Node>> {
+    fn node(&mut self) -> Option<NodeId> {
         if self.too_deep || self.depth >= MAX_DEPTH {
             // Stop at once; the callers then only skip tokens, without recursing.
             self.too_deep = true;
@@ -140,7 +144,7 @@ impl Parser {
         n
     }
 
-    fn node_body(&mut self) -> Option<Rc<Node>> {
+    fn node_body(&mut self) -> Option<NodeId> {
         let Some(Tok::Word(w)) = self.next() else {
             return None;
         };
@@ -149,14 +153,14 @@ impl Parser {
                 let Some(Tok::Word(name)) = self.next() else {
                     return None;
                 };
-                self.defs.get(&name).cloned()
+                self.defs.get(&name).copied()
             }
             "DEF" => {
                 let Some(Tok::Word(name)) = self.next() else {
                     return None;
                 };
                 let n = self.node()?;
-                self.defs.insert(name, Rc::clone(&n));
+                self.defs.insert(name, n);
                 Some(n)
             }
             _ => {
@@ -181,7 +185,9 @@ impl Parser {
                         Some(_) => {}
                     }
                 }
-                Some(Rc::new(node))
+                let id = self.nodes.len();
+                self.nodes.push(node);
+                Some(id)
             }
         }
     }
@@ -271,15 +277,15 @@ impl Node {
         }
     }
 
-    fn nodes(&self, name: &str) -> &[Rc<Node>] {
+    fn nodes(&self, name: &str) -> &[NodeId] {
         match self.fields.get(name) {
             Some(Value::Nodes(v)) => v,
             _ => &[],
         }
     }
 
-    fn child(&self, name: &str) -> Option<&Node> {
-        self.nodes(name).first().map(Rc::as_ref)
+    fn child<'a>(&self, nodes: &'a [Node], name: &str) -> Option<&'a Node> {
+        self.nodes(name).first().map(|&id| &nodes[id])
     }
 }
 
@@ -292,6 +298,7 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
     let mut p = Parser {
         toks: tokenize(text),
         pos: 0,
+        nodes: Vec::new(),
         defs: HashMap::new(),
         depth: 0,
         too_deep: false,
@@ -314,9 +321,7 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
         work: text.len().saturating_mul(WORK_PER_BYTE).min(MAX_WORK),
     };
     let root = scale(UNIT_MM, UNIT_MM, UNIT_MM);
-    for n in &roots {
-        walk(n, &root, &mut w, 0)?;
-    }
+    walk(&p.nodes, &roots, root, &mut w)?;
     Some(w.out)
 }
 
@@ -335,72 +340,94 @@ impl Walk {
     }
 }
 
-/// Adds the shapes under `n`. `None` when the model is too deep or too large to read.
-fn walk(n: &Node, m: &Mat4, w: &mut Walk, depth: usize) -> Option<()> {
-    if depth >= MAX_DEPTH {
-        return None;
-    }
-    w.spend(1)?;
-    match n.kind.as_str() {
-        "Transform" => {
-            let get3 = |name: &str, d: [f64; 3]| {
-                n.nums(name)
-                    .filter(|v| v.len() >= 3)
-                    .map_or(d, |v| [v[0], v[1], v[2]])
-            };
-            let t = get3("translation", [0.0; 3]);
-            let s = get3("scale", [1.0; 3]);
-            let c = get3("center", [0.0; 3]);
-            let r = n
-                .nums("rotation")
-                .filter(|v| v.len() >= 4)
-                .map_or(IDENTITY, |v| axis_angle([v[0], v[1], v[2]], v[3]));
-            // The scale acts along axes turned by `scaleOrientation`: SR·S·SR⁻¹.
-            let (sr, sr_inv) = n.nums("scaleOrientation").filter(|v| v.len() >= 4).map_or(
-                (IDENTITY, IDENTITY),
-                |v| {
-                    let axis = [v[0], v[1], v[2]];
-                    (axis_angle(axis, v[3]), axis_angle(axis, -v[3]))
-                },
-            );
-            let scaled = mul(&sr, &mul(&scale(s[0], s[1], s[2]), &sr_inv));
-            let local = mul(
-                &translate(t[0] + c[0], t[1] + c[1], t[2] + c[2]),
-                &mul(&r, &mul(&scaled, &translate(-c[0], -c[1], -c[2]))),
-            );
-            let m = mul(m, &local);
-            for child in n.nodes("children") {
-                walk(child, &m, w, depth + 1)?;
-            }
-        }
-        "Shape" => {
+/// One iterator per open group keeps auxiliary storage bounded by depth,
+/// regardless of the number of children or repeated instances.
+fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Option<()> {
+    let mut stack = vec![(roots.iter(), root)];
+    while let Some((siblings, parent)) = stack.last_mut() {
+        let Some(&id) = siblings.next() else {
+            stack.pop();
+            continue;
+        };
+        w.spend(1)?;
+        let n = &nodes[id];
+        if n.kind == "Shape" {
             let indices = n
-                .child("geometry")
+                .child(nodes, "geometry")
                 .and_then(|g| g.nums("coordIndex"))
                 .map_or(0, <[f64]>::len);
             w.spend(indices)?;
-            shape(n, m, &mut w.out, &mut w.by_color);
-        }
-        _ => {
-            for child in n.nodes("children") {
-                walk(child, m, w, depth + 1)?;
+            shape(nodes, n, parent, &mut w.out, &mut w.by_color);
+        } else {
+            let children = n.nodes("children");
+            if children.is_empty() {
+                continue;
             }
+            let matrix = if n.kind == "Transform" {
+                transform(n, parent)
+            } else {
+                *parent
+            };
+            if stack.len() >= MAX_DEPTH {
+                return None;
+            }
+            stack.push((children.iter(), matrix));
         }
     }
     Some(())
 }
 
-fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32; 4], usize>) {
-    let Some(geom) = n.child("geometry").filter(|g| g.kind == "IndexedFaceSet") else {
+fn transform(n: &Node, m: &Mat4) -> Mat4 {
+    let get3 = |name: &str, d: [f64; 3]| {
+        n.nums(name)
+            .filter(|v| v.len() >= 3)
+            .map_or(d, |v| [v[0], v[1], v[2]])
+    };
+    let t = get3("translation", [0.0; 3]);
+    let s = get3("scale", [1.0; 3]);
+    let c = get3("center", [0.0; 3]);
+    let r = n
+        .nums("rotation")
+        .filter(|v| v.len() >= 4)
+        .map_or(IDENTITY, |v| axis_angle([v[0], v[1], v[2]], v[3]));
+    // The scale acts along axes turned by `scaleOrientation`: SR·S·SR⁻¹.
+    let (sr, sr_inv) =
+        n.nums("scaleOrientation")
+            .filter(|v| v.len() >= 4)
+            .map_or((IDENTITY, IDENTITY), |v| {
+                let axis = [v[0], v[1], v[2]];
+                (axis_angle(axis, v[3]), axis_angle(axis, -v[3]))
+            });
+    let scaled = mul(&sr, &mul(&scale(s[0], s[1], s[2]), &sr_inv));
+    let local = mul(
+        &translate(t[0] + c[0], t[1] + c[1], t[2] + c[2]),
+        &mul(&r, &mul(&scaled, &translate(-c[0], -c[1], -c[2]))),
+    );
+    mul(m, &local)
+}
+
+fn shape(
+    nodes: &[Node],
+    n: &Node,
+    m: &Mat4,
+    out: &mut LoadedModel,
+    by_color: &mut HashMap<[u32; 4], usize>,
+) {
+    let Some(geom) = n
+        .child(nodes, "geometry")
+        .filter(|g| g.kind == "IndexedFaceSet")
+    else {
         return;
     };
-    let Some(points) = geom.child("coord").and_then(|c| c.nums("point")) else {
+    let Some(points) = geom.child(nodes, "coord").and_then(|c| c.nums("point")) else {
         return;
     };
     let Some(index) = geom.nums("coordIndex") else {
         return;
     };
-    let material = n.child("appearance").and_then(|a| a.child("material"));
+    let material = n
+        .child(nodes, "appearance")
+        .and_then(|a| a.child(nodes, "material"));
     let diffuse = material
         .and_then(|m| m.nums("diffuseColor"))
         .filter(|v| v.len() >= 3)
@@ -434,7 +461,7 @@ fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32;
                 out.meshes.len() - 1
             })
         };
-    let colors = Colors::of(geom);
+    let colors = Colors::of(nodes, geom);
     let world: Vec<[f64; 3]> = points
         .as_chunks::<3>()
         .0
@@ -540,9 +567,9 @@ struct Colors<'a> {
 }
 
 impl<'a> Colors<'a> {
-    fn of(geom: &'a Node) -> Self {
+    fn of(nodes: &'a [Node], geom: &'a Node) -> Self {
         let rgb = geom
-            .child("color")
+            .child(nodes, "color")
             .and_then(|c| c.nums("color"))
             .map_or(&[][..], |v| v.as_chunks::<3>().0);
         Self {

@@ -153,6 +153,9 @@ fn deeply_nested_vrml_is_refused_without_overflowing_the_stack() {
         )
     };
     assert_eq!(parse_on_thread(nested(100)).0, Some(1));
+    // The shape, face set and coordinate take the last three levels.
+    assert_eq!(parse_on_thread(nested(253)).0, Some(1));
+    assert_eq!(parse_on_thread(nested(254)).0, None);
     let (tris, time) = parse_on_thread(nested(20_000));
     assert_eq!(tris, None);
     assert!(time.as_secs() < 2, "{time:?}");
@@ -161,6 +164,15 @@ fn deeply_nested_vrml_is_refused_without_overflowing_the_stack() {
     for i in 1..2_000 {
         writeln!(chain, "DEF a{i} Group {{ children [ USE a{} ] }}", i - 1).unwrap();
     }
+    assert_eq!(parse_on_thread(chain).0, None);
+}
+
+/// Rebinding a name can leave a long chain owned only by the last definition.
+/// Rejecting it must also be safe when the parser releases the graph.
+#[test]
+fn rejected_vrml_drops_a_long_use_chain_on_a_worker_stack() {
+    let mut chain = String::from("#VRML V2.0 utf8\nDEF item Group {}\n");
+    chain.push_str(&"DEF item Group { children USE item }\n".repeat(20_000));
     assert_eq!(parse_on_thread(chain).0, None);
 }
 

@@ -8,6 +8,7 @@ use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degre
 use ecad_model::layer::{Layer, Side};
 use ecad_model::outline::{board_regions, point_in_polygon};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+use i_overlay::float::relate::FloatRelate;
 use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::{
@@ -507,7 +508,7 @@ pub struct NegativePlane {
 /// ([`is_negative_plane`]).
 ///
 /// A pad or via is connected to the plane (and gets no antipad) when it has a net and that
-/// net is the net of the highest-priority plane zone whose outline contains its position.
+/// net is the net of the winning plane zone at its position (see [`plane_zone_beats`]).
 /// Everything else is isolated: items with no net, items outside every zone, and every
 /// item when the plane has no zone (a board-area plane has no net). Free holes get no
 /// antipad (see [`NegativePlane::antipads`]); the hole itself is still drilled.
@@ -531,7 +532,9 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
                 .collect()
         })
         .collect();
-    let plane_net = |p: Point| {
+    // Many vias can lie in one split. Compare a pair of zones only once.
+    let mut winners = HashMap::new();
+    let mut plane_net = |p: Point| {
         zones
             .iter()
             .zip(&rings)
@@ -540,11 +543,15 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
                     point_in_polygon(p, outline) && !holes.iter().any(|h| point_in_polygon(p, h))
                 })
             })
-            .map(|(&i, _)| &board.zones[i])
-            .max_by_key(|z| z.priority)
-            .and_then(|z| z.net)
+            .map(|(&i, _)| i)
+            .reduce(|i, j| {
+                *winners
+                    .entry((i, j))
+                    .or_insert_with(|| if plane_zone_beats(board, j, i) { j } else { i })
+            })
+            .and_then(|i| board.zones[i].net)
     };
-    let connected = |net: Option<usize>, at: Point| net.is_some() && net == plane_net(at);
+    let mut connected = |net: Option<usize>, at: Point| net.is_some() && net == plane_net(at);
     let grown = |d: Drill| Drill {
         diameter: d.diameter.saturating_add(2 * PLANE_CLEARANCE),
         slot_length: d.slot_length.map(|l| l.saturating_add(2 * PLANE_CLEARANCE)),
@@ -580,11 +587,52 @@ pub fn zone_area(zone: &ecad_model::board::Zone) -> impl Iterator<Item = &Contou
 /// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
 const PLANE_TOLERANCE: f64 = 1_000.0;
 
-/// Whether plane zone `j` wins over plane zone `i` where they overlap on a negative plane:
-/// the higher priority, then the later zone in board order. [`negative_plane`] takes the
-/// plane net at a point from the winning zone there, and the 3D plane uses the same rule.
+/// Whether plane zone `j` wins over plane zone `i` on a negative plane.
+/// Higher priority wins. Altium split-plane islands can have the same priority as
+/// their host and occur in either order. A strictly nested island owns its copper.
+/// Keep the later zone for other ties, including partial overlaps.
 pub fn plane_zone_beats(board: &Board, j: usize, i: usize) -> bool {
-    (board.zones[j].priority, j) > (board.zones[i].priority, i)
+    let zones = &board.zones;
+    if zones[j].priority != zones[i].priority || i == j {
+        return zones[j].priority > zones[i].priority;
+    }
+    // Only an earlier island can overturn the file-order fallback.
+    let earlier = &zones[j.min(i)];
+    let later = &zones[j.max(i)];
+    let a = earlier.outline.bbox();
+    let b = later.outline.bbox();
+    if a.is_empty()
+        || a.min.x <= b.min.x
+        || a.min.y <= b.min.y
+        || a.max.x >= b.max.x
+        || a.max.y >= b.max.y
+    {
+        return j > i;
+    }
+    let rings = |zone| -> Vec<Vec<[f64; 2]>> {
+        zone_area(zone)
+            .map(|c| {
+                c.flatten(PLANE_TOLERANCE)
+                    .into_iter()
+                    .map(|p| [p.x as f64, p.y as f64])
+                    .collect()
+            })
+            .collect()
+    };
+    // Even-odd fill with an enclosing rectangle gives the host's exterior,
+    // including its holes. Crossing or touching any boundary rules out a split.
+    let (x0, y0) = (
+        b.min.x as f64 - PLANE_TOLERANCE,
+        b.min.y as f64 - PLANE_TOLERANCE,
+    );
+    let (x1, y1) = (
+        b.max.x as f64 + PLANE_TOLERANCE,
+        b.max.y as f64 + PLANE_TOLERANCE,
+    );
+    let mut outside = rings(later);
+    outside.push(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+    let nested = rings(earlier).disjoint_as::<i64>(&outside);
+    if nested { j < i } else { j > i }
 }
 
 /// Draws a negative plane layer (CONTRACT D6): the plane area first (each zone on the layer

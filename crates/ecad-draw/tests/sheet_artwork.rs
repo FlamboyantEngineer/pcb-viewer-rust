@@ -24,6 +24,123 @@ fn text(value: &str, x: f64, y: f64) -> Text {
 }
 
 #[test]
+fn altium_saved_port_keeps_one_outline_after_hierarchy_resolution() {
+    let mut name = text("Signal", 35.0, 24.0);
+    name.rotation = 180.0;
+    name.style.height = mm(1.5);
+    let label = NetLabel {
+        kind: LabelKind::Hierarchical,
+        shape: LabelShape::Output,
+        text: name,
+        graphics: vec![SchGraphic {
+            shape: Shape::Rect {
+                min: Point::new(mm(25.0), mm(23.0)),
+                max: Point::new(mm(35.0), mm(25.0)),
+                corner_radius: 0,
+            },
+            stroke: Stroke::default(),
+            fill: Fill::Color(Color::rgb(255, 255, 128)),
+        }],
+        length: Some(mm(10.0)),
+        parameters: [("HarnessType".into(), "Bus".into())].into(),
+    };
+    let sheet = Sheet {
+        labels: vec![label],
+        ..Sheet::default()
+    };
+    let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
+    let port = drawing.layers[0]
+        .items
+        .iter()
+        .filter(|item| item.owner == Some(Owner::Label(0)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        port.iter()
+            .filter(|item| matches!(item.prim, Prim::Stroke { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(port.len(), 3, "only fill, border and caption");
+    let Prim::Text {
+        position,
+        anchor,
+        rotation,
+        ref text,
+        ..
+    } = port[2].prim
+    else {
+        panic!("missing label")
+    };
+    assert_eq!(text, "Signal");
+    assert_eq!(position, [30.0, 24.0]);
+    assert_eq!(rotation, 0.0);
+    assert_eq!((anchor.h, anchor.v), (HAlign::Center, VAlign::Middle));
+}
+
+#[test]
+fn altium_saved_directive_draws_the_caption_without_hidden_parameters() {
+    let mut name = text("Group", 32.0, 19.0);
+    name.rotation = 270.0;
+    name.style.height = mm(1.5);
+    name.style.color = Some(Color::rgb(220, 120, 0));
+    let sheet = Sheet {
+        labels: vec![NetLabel {
+            kind: LabelKind::Directive,
+            shape: LabelShape::None,
+            text: name,
+            graphics: vec![SchGraphic {
+                shape: Shape::Circle {
+                    center: Point::new(mm(32.0), mm(17.0)),
+                    radius: mm(1.0),
+                },
+                stroke: Stroke::default(),
+                fill: Fill::None,
+            }],
+            length: Some(mm(3.5)),
+            parameters: [("ClassName".into(), "Group".into())].into(),
+        }],
+        ..Sheet::default()
+    };
+    let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
+    let names: Vec<_> = drawing.layers[0]
+        .items
+        .iter()
+        .filter_map(|item| {
+            if let Prim::Text {
+                text,
+                position,
+                anchor,
+                rotation,
+                ..
+            } = &item.prim
+            {
+                Some((
+                    text.as_str(),
+                    *position,
+                    anchor.h,
+                    anchor.v,
+                    *rotation,
+                    item.color,
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [(
+            "Group",
+            [32.0, 15.5],
+            HAlign::Center,
+            VAlign::Top,
+            0.0,
+            Some(Rgba::hex(0xdc_7800))
+        )]
+    );
+}
+
+#[test]
 fn sheet_pin_keeps_its_own_artwork_and_right_aligned_name() {
     let mut pin_name = text("Input", 50.0, 30.0);
     pin_name.rotation = 180.0;
