@@ -24,6 +24,8 @@ fn copper_rows_without_dielectric_thickness_space_inner_foils_evenly() {
         thickness: mm(t),
         name: String::new(),
         color: None,
+        dielectric_constant: None,
+        loss_tangent: None,
     };
     let copper = |l| row(Copper, Some(l), 0.035);
     let layers = [
