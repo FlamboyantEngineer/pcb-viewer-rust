@@ -190,7 +190,7 @@ selected-dim: 5f76398c69f9346a hovered=None pointer=Some("[38.000,22.000]") clic
 net: 4633885ce9e580b8 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 active-layer: 79fcce5ce44187ca hovered=None pointer=Some("[38.000,22.000]") clicked=None
 overlays: a5f3f06d1837cdb9 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-zoomed-out: 6df526d6f1dc5a3b hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
+zoomed-out: 294d741884be8d67 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
 zoomed-in: 1335efa943307cf3 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 8a2bf39c9cb538ba hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
@@ -207,7 +207,7 @@ selected-dim: 694c13c54d5426ac hovered=None pointer=Some("[38.000,22.000]") clic
 net: f3bfdcb92055e78c hovered=None pointer=Some("[38.000,22.000]") clicked=None
 active-layer: 302ca6b078f9f156 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 overlays: 32a1f344777ce9f6 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-zoomed-out: 21fd34dba654264f hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
+zoomed-out: e12a8112f1ac0bd8 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
 zoomed-in: 5b71407461f2c331 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 707652497adc7880 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;

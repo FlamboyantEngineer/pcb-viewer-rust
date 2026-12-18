@@ -1006,15 +1006,17 @@ impl DrawingView {
             } else {
                 1.0
             };
-            // A translucent mesh already contains the complete trace. A second
-            // hairline or text pass would reapply its alpha at subpixel zoom.
-            let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
             let copper = layer.kind == ecad_draw::LayerKind::Copper;
             let alpha = if copper {
                 alpha * self.style.copper_opacity
             } else {
                 alpha
             };
+            // A translucent mesh already contains the complete trace. A second
+            // hairline or text pass would reapply its alpha at subpixel zoom, so only
+            // ink drawn opaque gets one (copper, at `copper_opacity`, never does).
+            let schematic = layer.kind == ecad_draw::LayerKind::Schematic;
+            let hairlines = schematic || alpha >= 1.0;
             let planar = layer.needs_coverage_mesh();
             let rest = Tint {
                 alpha: if planar && net.is_some() {
@@ -1031,6 +1033,7 @@ impl DrawingView {
                     rest
                 }
             };
+            let second_pass = |it: &Item| schematic || ink(it).alpha >= 1.0;
             if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
                 // The whole layer dimmed, then each highlighted net's coat over it.
                 shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
@@ -1053,6 +1056,9 @@ impl DrawingView {
                             continue;
                         }
                         let it = &layer.items[t.item];
+                        if !second_pass(it) {
+                            continue;
+                        }
                         let color = ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                         // egui fades lines thinner than a pixel, much as KiCad's
                         // anti-aliasing does.
@@ -1069,7 +1075,11 @@ impl DrawingView {
                 Some(m) if hairlines && m.min_line * cam.scale < 1.0 => &m.lines[..],
                 _ => &[],
             };
-            for it in lines.iter().map(|&i| &layer.items[i]) {
+            for it in lines
+                .iter()
+                .map(|&i| &layer.items[i])
+                .filter(|it| second_pass(it))
+            {
                 let color = || ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                 match &it.prim {
                     Prim::Stroke {
@@ -1228,11 +1238,12 @@ impl DrawingView {
         let rotation = egui::emath::Rot2::from_angle(angle.to_radians());
         let pos = self.camera.to_screen(rect, *position) - rotation * pivot.to_vec2();
         let shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
-        if !*bold && !bars.contains(&true) {
+        if !(*bold && color.is_opaque()) && !bars.contains(&true) {
             return Some(Shape::Text(shape));
         }
         let mut out = vec![Shape::Text(shape.clone())];
-        if *bold {
+        // Overlapping impressions of translucent ink would blend twice where they overlap.
+        if *bold && color.is_opaque() {
             // Thicken the regular face along its local baseline, keeping its advances.
             // Multiple impressions prevent visible gaps even at high magnification.
             let offset = (size * 0.038).max(0.45);
@@ -1592,7 +1603,7 @@ mod tests {
                 rect,
                 &item,
                 bounds,
-                &v.drawing.layers[0],
+                v.drawing.layer("extra").unwrap(),
                 bounds,
                 0.0,
                 1.0.into(),
@@ -1678,6 +1689,91 @@ mod tests {
                     "{bars:?} vs {want:?}"
                 );
             }
+        });
+    }
+
+    /// DR-6: see-through ink (copper at `copper_opacity`, faded layers) gets no second
+    /// hairline or bold pass, which would blend twice over its coverage mesh.
+    #[test]
+    fn translucent_ink_gets_no_second_pass() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let paths = |shapes: &[Shape]| -> Vec<egui::Color32> {
+            let mut out = Vec::new();
+            for s in shapes {
+                match s {
+                    Shape::Path(p) => {
+                        if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                            out.push(c);
+                        }
+                    }
+                    Shape::Circle(c) => out.push(c.stroke.color),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let mut lines = Vec::new();
+        egui::__run_test_ui(|ui| {
+            v.camera.fit(rect, &v.drawing.frame);
+            // Far enough out that the 0.25 mm tracks are thinner than a pixel.
+            v.camera.scale = 3.0;
+            lines = paths(&v.build_shapes(ui, rect, &Highlight::default()));
+            v.active_layer = Some("top_silkscreen".into());
+            lines.extend(paths(&v.build_shapes(ui, rect, &Highlight::default())));
+        });
+        assert!(!lines.is_empty(), "the opaque hairlines are still drawn");
+        let translucent: std::collections::BTreeSet<[u8; 4]> = lines
+            .iter()
+            .filter(|c| !c.is_opaque())
+            .map(|c| c.to_array())
+            .collect();
+        assert!(
+            translucent.is_empty(),
+            "translucent hairlines: {translucent:?}"
+        );
+
+        let mut h = Harness::new();
+        v.camera.center = [0.0, 0.0];
+        v.camera.scale = 24.0;
+        let label = Text {
+            text: "Bold".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                bold: true,
+                ..Default::default()
+            },
+            visible: true,
+        };
+        h.frame_only(|ui| {
+            let anchor = Anchor {
+                h: HAlign::Left,
+                v: VAlign::Top,
+            };
+            let item = Item::new(text_prim(&label, 0.0, anchor, false));
+            let bounds = item.bounds();
+            let layer = v.drawing.layer("extra").unwrap();
+            let impressions = |alpha: f32| match v.text_shape(
+                ui,
+                rect,
+                &item,
+                bounds,
+                layer,
+                bounds,
+                0.0,
+                alpha.into(),
+            ) {
+                Some(Shape::Vec(out)) => out.len(),
+                Some(Shape::Text(_)) => 1,
+                other => panic!("{other:?}"),
+            };
+            assert!(impressions(1.0) > 1);
+            assert_eq!(impressions(0.8), 1);
         });
     }
 
