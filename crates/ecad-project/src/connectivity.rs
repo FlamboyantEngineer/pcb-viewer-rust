@@ -170,6 +170,10 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
     let mut bus_subs = 0usize;
     let mut harnesses = harness::Harnesses::default();
     let mut repeated_names = HashSet::new();
+    let mut uses = vec![0usize; schematic.sheets.len()];
+    for inst in instances {
+        uses[inst.sheet] += 1;
+    }
 
     for (ii, inst) in instances.iter().enumerate() {
         let sheet = &schematic.sheets[inst.sheet];
@@ -178,6 +182,7 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
             |uf: &mut UnionFind, p: Point| *points.entry(p).or_insert_with(|| uf.add());
         // Altium compile masks: objects lying wholly inside one are not compiled.
         let masks = has_compile_masks(sheet);
+        let contacts = harness::contacts(sheet);
         let masked = |p: Point| masks && sheet.masked(p);
         let live_wire: Vec<bool> = sheet
             .wires
@@ -267,25 +272,57 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                     },
                     n,
                 ));
-                // A hidden power-input pin of an ordinary symbol is a global power driver: it
-                // joins the global net named after the pin, wired or not (KiCad only warns
-                // in ERC about a wired one). Power symbols name their net by a label instead.
+                // Altium stores "Connect To" on the pin. A hidden power
+                // input without an override uses its pin name, as in KiCad.
+                let supply = pin
+                    .hidden_net
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        (pin.electrical == PinElectrical::PowerIn && !pin.name.is_empty())
+                            .then_some(pin.name.as_str())
+                    });
                 if !sym.power
                     && pin.hidden
-                    && pin.electrical == PinElectrical::PowerIn
-                    && !pin.name.is_empty()
+                    && let Some(name) = supply
                 {
                     let g = *global_names
-                        .entry(pin.name.clone())
+                        .entry(name.to_owned())
                         .or_insert_with(|| uf.add());
-                    globals_on.insert((ii, pin.name.clone()));
+                    globals_on.insert((ii, name.to_owned()));
                     uf.join(n, g);
-                    names.push((n, 1, 0, pin.name.clone()));
+                    names.push((n, 1, 0, name.to_owned()));
+                }
+            }
+        }
+        // Wiring a power port to a hierarchical port confines all power
+        // ports of that name to this sheet. Collect the physical connections
+        // before joining any global power names, independent of file order.
+        let mut local_supplies = HashSet::new();
+        if format == SourceFormat::Altium && inst.parent.is_some() {
+            let mut sheet_ports = Vec::new();
+            let mut power = Vec::new();
+            for l in &sheet.labels {
+                if masked(l.text.position) || harness::is_port(l, &contacts) {
+                    continue;
+                }
+                match l.kind {
+                    LabelKind::Hierarchical => sheet_ports.push(anchor(&mut uf, l.text.position)),
+                    LabelKind::Power => {
+                        power.push((anchor(&mut uf, l.text.position), l.text.text.as_str()));
+                    }
+                    _ => {}
+                }
+            }
+            let roots: HashSet<_> = sheet_ports.into_iter().map(|n| uf.find(n)).collect();
+            for (n, name) in power {
+                if roots.contains(&uf.find(n)) {
+                    local_supplies.insert(name);
                 }
             }
         }
         for (li, l) in sheet.labels.iter().enumerate() {
-            if masked(l.text.position) || l.harness_type().is_some() {
+            if masked(l.text.position) || harness::is_port(l, &contacts) {
                 continue;
             }
             let n = anchor(&mut uf, l.text.position);
@@ -294,7 +331,12 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
             if name.is_empty() {
                 continue;
             }
-            match l.kind {
+            let kind = if l.kind == LabelKind::Power && local_supplies.contains(name.as_str()) {
+                LabelKind::Local
+            } else {
+                l.kind
+            };
+            match kind {
                 LabelKind::Global | LabelKind::Power => {
                     let g = *global_names.entry(name.clone()).or_insert_with(|| uf.add());
                     globals_on.insert((ii, name.clone()));
@@ -335,12 +377,14 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                     .position(|c| c.parent == Some(ii) && c.symbol == Some(si))
             })
             .collect();
-        harnesses.add_sheet(sheet, ii, &children, masked, |p| anchor(&mut uf, p));
+        harnesses.add_sheet(sheet, ii, &children, &contacts, masked, |p| {
+            anchor(&mut uf, p)
+        });
         for (s, &child) in sheet.sheet_symbols.iter().zip(&children) {
             for p in s
                 .pins
                 .iter()
-                .filter(|p| !masked(p.text.position) && p.harness_type().is_none())
+                .filter(|p| !masked(p.text.position) && !harness::is_port(p, &contacts))
             {
                 let n = anchor(&mut uf, p.text.position);
                 if let Some(child) = child {
@@ -384,7 +428,12 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
     // just one compiled net. Preserve qualification for unrelated local homonyms.
     let mut local_roots = HashMap::new();
     if format == SourceFormat::Altium {
-        for (i, _, raw) in &label_names {
+        for (i, ii, raw) in &mut label_names {
+            let inst = &instances[*ii];
+            if names[*i].1 == 2 && uses[inst.sheet] > 1 && !inst.name.is_empty() {
+                raw.push('_');
+                raw.push_str(&inst.name);
+            }
             let root = uf.find(names[*i].0);
             let first = local_roots.entry(raw.clone()).or_insert(Some(root));
             if *first != Some(root) {

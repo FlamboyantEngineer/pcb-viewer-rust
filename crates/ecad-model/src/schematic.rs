@@ -882,6 +882,12 @@ pub struct Pin {
     pub decoration: PinDecoration,
     /// Hidden pin.
     pub hidden: bool,
+    /// Explicit connection for a hidden pin (Altium `HiddenNetName`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub hidden_net: Option<String>,
     /// Whether the name is drawn.
     pub show_name: bool,
     /// Whether the number is drawn.
@@ -1039,7 +1045,7 @@ pub struct NetLabel {
     /// outlines. A supplied outline replaces the default label box.
     pub graphics: Vec<SchGraphic>,
     /// Length from the connection point to the opposite edge of a port or sheet entry, or
-    /// the text offset for a power symbol. `None` sizes the outline to the text.
+    /// the text offset for a power symbol or directive. `None` sizes the outline to the text.
     pub length: Option<Coord>,
     /// Parameters a [`LabelKind::Directive`] carries, by name, as the source writes them
     /// (Altium parameter set children such as `DifferentialPair` = `True` or `Net Class Name`;
@@ -1069,7 +1075,7 @@ impl NetLabel {
         }
     }
 
-    /// Places the name relative to the source's explicit flag or power artwork.
+    /// Places the name relative to the source's explicit flag, power or directive artwork.
     /// The electrical anchor in the original text is left unchanged for connectivity.
     pub fn artwork_text(&self) -> Option<Text> {
         use crate::geometry::{HAlign, VAlign, mil, normalize_degrees};
@@ -1086,12 +1092,14 @@ impl NetLabel {
                 text.style.v_align = VAlign::Middle;
                 length + mil(25.0)
             }
-            LabelKind::Global if self.shape != LabelShape::None => {
+            // Resolving a port against the parent sheet changes its electrical scope,
+            // while its authored flag and the caption inside it stay the same.
+            LabelKind::Global | LabelKind::Hierarchical if self.shape != LabelShape::None => {
                 text.style.h_align = HAlign::Center;
                 text.style.v_align = VAlign::Middle;
                 length / 2
             }
-            LabelKind::Power | LabelKind::Global => {
+            LabelKind::Power | LabelKind::Global | LabelKind::Directive => {
                 text.rotation = 0.0;
                 (text.style.h_align, text.style.v_align) = match angle as i64 {
                     90 => (HAlign::Center, VAlign::Bottom),

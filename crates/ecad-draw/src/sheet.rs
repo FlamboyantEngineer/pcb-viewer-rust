@@ -792,7 +792,7 @@ impl B<'_> {
 impl B<'_> {
     /// List fields below a directive without authored parameter text (AS11, R12).
     /// Altium stores shown children as separately positioned sheet texts. Listing its
-    /// metadata here duplicates those texts and exposes hidden fields like ClassName.
+    /// metadata here duplicates those texts and exposes hidden fields like `ClassName`.
     fn label_parameters(&mut self, l: &NetLabel, owner: Owner) {
         if l.kind != LabelKind::Directive
             || (l.text.style.metrics == TextMetrics::Altium

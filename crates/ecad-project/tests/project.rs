@@ -1348,3 +1348,127 @@ fn automatic_net_names_use_the_source_tools_pin_priority_and_ordering() {
     assert_eq!(net_of(&a, "C105", "1").as_deref(), Some("NetC105_1"));
     assert_eq!(net_of(&a, "R21", "1").as_deref(), Some("NetR21_1"));
 }
+
+#[test]
+fn kicad_uses_unit_letters_and_disambiguates_repeated_pin_names() {
+    let mut s = sheet("top");
+    let mut driver = resistor("U1", "x", p(0., 0.), p(10., 0.));
+    driver.unit_count = 2;
+    driver.unit = 2;
+    for pin in &mut driver.pins {
+        pin.name = "D".into();
+    }
+    s.symbols.push(driver);
+    s.symbols.push(resistor("Z2", "x", p(0., 0.), p(10., 0.)));
+    let mut d = flat(vec![s], None);
+    let project = Project::analyze(&d, None);
+    assert_eq!(
+        net_of(&project, "U1", "2").as_deref(),
+        Some("Net-(U1B-D-Pad2)")
+    );
+    d.schematic.as_mut().unwrap().sheets[0].symbols[1].pins[0].name = "IN".into();
+    let project = Project::analyze(&d, None);
+    assert_eq!(net_of(&project, "U1", "1").as_deref(), Some("Net-(Z2-IN)"));
+}
+
+#[test]
+fn hidden_power_uses_the_saved_connect_to_net_over_the_pin_name() {
+    let mut s = sheet("top");
+    let mut driver = resistor("U1", "x", p(0., 0.), p(10., 0.));
+    let pin = &mut driver.pins[0];
+    pin.electrical = ecad_model::schematic::PinElectrical::PowerIn;
+    pin.hidden = true;
+    pin.name = "VCC".into();
+    pin.hidden_net = Some("VDD".into());
+    s.symbols.push(driver);
+    s.symbols.push(resistor("R1", "x", p(50., 0.), p(60., 0.)));
+    s.labels.push(label(LabelKind::Power, "VDD", p(50., 0.)));
+    s.labels.push(label(LabelKind::Power, "VCC", p(60., 0.)));
+    let mut design = flat(vec![s], None);
+    design.source.format = SourceFormat::Altium;
+    let project = Project::analyze(&design, None);
+    assert_eq!(net_of(&project, "U1", "1").as_deref(), Some("VDD"));
+    assert_eq!(net_of(&project, "R1", "2").as_deref(), Some("VCC"));
+}
+
+#[test]
+fn an_untyped_harness_passes_through_an_intermediate_sheet() {
+    use ecad_model::schematic::{HarnessConnector, HarnessEntry};
+    let mut top = sheet("root");
+    top.harnesses.push(wire(p(0., 0.), p(10., 0.)));
+    let mut port = label(LabelKind::SheetPin, "LINK", p(0., 0.));
+    port.parameters.insert("HarnessType".into(), "Pair".into());
+    for (name, x, typed) in [("a", 0., true), ("b", 10., false)] {
+        let mut pin = port.clone();
+        if !typed {
+            pin.parameters.clear();
+        }
+        pin.text.position = p(x, 0.);
+        top.sheet_symbols.push(SheetSymbol {
+            name: name.into(),
+            file_name: format!("{name}.sch"),
+            pins: vec![pin],
+            ..SheetSymbol::default()
+        });
+    }
+    let mut sheets = vec![top];
+    for name in ["a", "b"] {
+        let mut s = sheet(name);
+        let mut l = port.clone();
+        l.kind = LabelKind::Hierarchical;
+        s.labels.push(l);
+        s.harnesses.push(wire(p(0., 0.), p(5., 0.)));
+        s.harness_connectors.push(HarnessConnector {
+            position: p(5., 0.),
+            harness_type: "Pair".into(),
+            entries: vec![HarnessEntry {
+                name: "CLK".into(),
+                position: p(20., 0.),
+            }],
+        });
+        s.symbols.push(resistor(
+            if name == "a" { "R1" } else { "R2" },
+            "x",
+            p(20., 0.),
+            p(30., 0.),
+        ));
+        sheets.push(s);
+    }
+    let mut d = flat(sheets, None);
+    d.source.format = SourceFormat::Altium;
+    let project = Project::analyze(&d, None);
+    assert_eq!(project.nets.len(), 1);
+    assert_eq!(project.nets[0].pins.len(), 2);
+}
+
+#[test]
+fn an_altium_power_port_connected_to_a_child_port_stays_local_to_that_sheet() {
+    let mut top = sheet("root");
+    top.symbols.push(resistor("R1", "x", p(0., 0.), p(10., 0.)));
+    top.labels.push(label(LabelKind::Power, "VDD", p(0., 0.)));
+    top.labels
+        .push(label(LabelKind::Local, "Enable", p(10., 0.)));
+    top.sheet_symbols.push(SheetSymbol {
+        name: "child".into(),
+        file_name: "child.sch".into(),
+        pins: vec![label(LabelKind::SheetPin, "P", p(10., 0.))],
+        ..SheetSymbol::default()
+    });
+    let mut child = sheet("child");
+    child.labels.push(label(LabelKind::Power, "VDD", p(5., 0.)));
+    child
+        .labels
+        .push(label(LabelKind::Power, "VDD", p(20., 0.)));
+    child
+        .labels
+        .push(label(LabelKind::Hierarchical, "P", p(0., 0.)));
+    child.wires.push(wire(p(0., 0.), p(10., 0.)));
+    child
+        .symbols
+        .push(resistor("R2", "x", p(20., 0.), p(30., 0.)));
+    let mut d = flat(vec![top, child], None);
+    d.source.format = SourceFormat::Altium;
+    let project = Project::analyze(&d, None);
+    assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("VDD"));
+    assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("Enable"));
+}
