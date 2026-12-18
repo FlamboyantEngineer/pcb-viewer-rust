@@ -46,10 +46,65 @@ impl Schematic {
     /// Roots are sheet 0 and every sheet that no sheet symbol of any sheet places, in sheet
     /// order. A sheet that is still unreached after all roots were walked (it is only placed
     /// from inside a cycle) becomes a root too.
+    ///
+    /// If expansion exceeds the limits in [`Self::try_build_instances`], each source
+    /// sheet is kept once as a root. Readers should use the checked method to report this.
     pub fn build_instances(&mut self) {
+        let _ = self.try_build_instances();
+    }
+
+    /// Builds the same hierarchy as [`Self::build_instances`], reporting excessive expansion.
+    /// Reusing a sheet twice at each level can double the instance count at each step,
+    /// even without any cycles.
+    ///
+    /// # Errors
+    ///
+    /// Beyond 65,536 instances, 64 MiB of instance names and paths or 8 million ancestor
+    /// checks, replaces the partial hierarchy with one root per source sheet and returns
+    /// a diagnostic message. Symbol indices and paths never refer to a discarded parent.
+    pub fn try_build_instances(&mut self) -> Result<(), &'static str> {
+        if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000) {
+            return Ok(());
+        }
+        self.instances = self
+            .sheets
+            .iter()
+            .enumerate()
+            .map(|(sheet, s)| SheetInstance {
+                path: if sheet == 0 {
+                    "/".into()
+                } else {
+                    format!("/{}", s.name)
+                },
+                name: s.name.clone(),
+                sheet,
+                ..SheetInstance::default()
+            })
+            .collect();
+        Err(
+            "Sheet expansion limit exceeded. Each source sheet is shown once. Hierarchical connections and per-instance data are incomplete.",
+        )
+    }
+
+    fn expand_instances(
+        &mut self,
+        max_instances: usize,
+        mut bytes: usize,
+        mut checks: usize,
+    ) -> bool {
         self.instances.clear();
         if self.sheets.is_empty() {
-            return;
+            return true;
+        }
+        let mut fits = |count: usize, path: usize, name: usize| {
+            let Some(left) = bytes.checked_sub(path.saturating_add(name)) else {
+                return false;
+            };
+            bytes = left;
+            count < max_instances
+        };
+        if !fits(0, 1, self.sheets[0].name.len()) {
+            return false;
         }
         let norm = |f: &str| f.replace('\\', "/").to_ascii_lowercase();
         let by_file: BTreeMap<String, usize> = self
@@ -58,32 +113,38 @@ impl Schematic {
             .enumerate()
             .map(|(i, s)| (norm(&s.file_name), i))
             .collect();
-        let find = |file: &str| {
-            let f = norm(file);
-            by_file.get(&f).copied().or_else(|| {
-                // Match on the bare file name when paths differ, but only when that name is
-                // unambiguous: two files of one name in different folders are different sheets.
-                let base = f.rsplit('/').next().unwrap_or(&f).to_owned();
-                let mut hits = by_file
+        // Resolve each source symbol just once, even when its sheet is reused.
+        let mut by_base = BTreeMap::new();
+        for (file, &i) in &by_file {
+            let base = file.rsplit('/').next().unwrap_or(file);
+            by_base
+                .entry(base)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
+        }
+        let mut placed = vec![false; self.sheets.len()];
+        let children: Vec<Vec<_>> = self
+            .sheets
+            .iter()
+            .map(|s| {
+                s.sheet_symbols
                     .iter()
-                    .filter(|(k, _)| k.rsplit('/').next() == Some(base.as_str()));
-                match (hits.next(), hits.next()) {
-                    (Some((_, &v)), None) => Some(v),
-                    _ => None,
-                }
-            })
-        };
-        let placed: Vec<bool> = {
-            let mut placed = vec![false; self.sheets.len()];
-            for sheet in &self.sheets {
-                for sym in &sheet.sheet_symbols {
-                    if let Some(child) = find(&sym.file_name) {
+                    .enumerate()
+                    .filter_map(|(si, sym)| {
+                        let file = norm(&sym.file_name);
+                        let child = by_file.get(&file).copied().or_else(|| {
+                            let base = file.rsplit('/').next()?;
+                            by_base.get(base).copied().flatten()
+                        })?;
                         placed[child] = true;
-                    }
-                }
-            }
-            placed
-        };
+                        Some((si, child))
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut reached = vec![false; self.sheets.len()];
+        reached[0] = true;
+        let mut pending = 1..self.sheets.len();
         self.instances.push(SheetInstance {
             path: "/".to_owned(),
             name: self.sheets[0].name.clone(),
@@ -95,15 +156,17 @@ impl Schematic {
         let mut roots = (1..self.sheets.len()).filter(|&i| !placed[i]);
         let mut next = 0;
         while next < self.instances.len() {
-            let inst = self.instances[next].clone();
-            for (si, sym) in self.sheets[inst.sheet].sheet_symbols.iter().enumerate() {
-                let Some(child) = find(&sym.file_name) else {
-                    continue;
-                };
+            let sheet = self.instances[next].sheet;
+            for &(si, child) in &children[sheet] {
+                let sym = &self.sheets[sheet].sheet_symbols[si];
                 // Refuse a sheet that already appears among this instance's ancestors.
                 let mut anc = Some(next);
                 let mut cyclic = false;
                 while let Some(a) = anc {
+                    if checks == 0 {
+                        return false;
+                    }
+                    checks -= 1;
                     if self.instances[a].sheet == child {
                         cyclic = true;
                         break;
@@ -113,12 +176,15 @@ impl Schematic {
                 if cyclic {
                     continue;
                 }
-                let seg = sym.uid.clone().unwrap_or_else(|| sym.name.clone());
-                let path = if inst.path == "/" {
-                    format!("/{seg}")
-                } else {
-                    format!("{}/{seg}", inst.path)
-                };
+                let seg = sym.uid.as_deref().unwrap_or(&sym.name);
+                let parent = &self.instances[next].path;
+                let prefix = if parent == "/" { "" } else { parent };
+                let len = prefix.len().saturating_add(1).saturating_add(seg.len());
+                if !fits(self.instances.len(), len, sym.name.len()) {
+                    return false;
+                }
+                let path = format!("{prefix}/{seg}");
+                reached[child] = true;
                 self.instances.push(SheetInstance {
                     path,
                     name: sym.name.clone(),
@@ -133,10 +199,13 @@ impl Schematic {
             }
             // Flat designs have several top sheets: walk the next sheet nothing places, then
             // any sheet left unreached (only placed from within a cycle).
-            let orphan = roots.next().or_else(|| {
-                (0..self.sheets.len()).find(|&i| !self.instances.iter().any(|x| x.sheet == i))
-            });
+            let orphan = roots.next().or_else(|| pending.find(|&i| !reached[i]));
             if let Some(orphan) = orphan {
+                let len = self.sheets[orphan].name.len();
+                if !fits(self.instances.len(), len.saturating_add(1), len) {
+                    return false;
+                }
+                reached[orphan] = true;
                 self.instances.push(SheetInstance {
                     path: format!("/{}", self.sheets[orphan].name),
                     name: self.sheets[orphan].name.clone(),
@@ -146,6 +215,7 @@ impl Schematic {
                 });
             }
         }
+        true
     }
 }
 
@@ -1100,6 +1170,28 @@ mod tests {
                 .collect(),
             ..Sheet::default()
         }
+    }
+
+    #[test]
+    fn repeated_sheets_cannot_grow_the_hierarchy_without_bound() {
+        let mut s = Schematic::default();
+        for level in 0..20 {
+            let next = (level + 1).to_string();
+            s.sheets.push(sheet(&level.to_string(), &[&next, &next]));
+        }
+        assert!(s.try_build_instances().is_err());
+        assert_eq!(s.instances.len(), s.sheets.len());
+        assert!(
+            s.instances
+                .iter()
+                .enumerate()
+                .all(|(i, x)| { x.sheet == i && x.parent.is_none() && x.symbol.is_none() })
+        );
+        s.sheets.truncate(2);
+        assert!(!s.expand_instances(10, 3, 100));
+        assert!(!s.expand_instances(10, 100, 1));
+        s.try_build_instances().unwrap();
+        assert_eq!(s.instances.len(), 3);
     }
 
     #[test]
