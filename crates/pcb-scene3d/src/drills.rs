@@ -1,6 +1,6 @@
 //! Substrate, plated walls and copper apertures share the same drill coordinates.
 
-use ecad_model::board::{Drill, PadKind, Via};
+use ecad_model::board::{Drill, NetId, PadKind, Via};
 use ecad_model::geometry::{Contour, Point};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -17,6 +17,8 @@ pub(super) struct Bore<'a> {
     pub span: LayerSpan,
     pub plated: bool,
     pub(super) via: Option<&'a Via>,
+    /// Net of the pad or via that owns the hole.
+    pub(super) net: Option<NetId>,
     /// Via centre in scene millimetres (unused for other bores).
     center: Xy,
     /// A plated hole needs a slightly wider opening in the laminate.
@@ -66,7 +68,7 @@ fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
 impl<'a> Builder<'a> {
     pub(super) fn drills(&self, stack: &[Foil]) -> Vec<Bore<'a>> {
         let mut bores = Vec::new();
-        let mut add = |drill: Drill, position: Point, rotation: f64, plated: bool| {
+        let mut add = |drill: Drill, position: Point, rotation: f64, plated: bool, net| {
             if drill.diameter <= 0 {
                 return;
             }
@@ -97,6 +99,7 @@ impl<'a> Builder<'a> {
                 span: LayerSpan::THROUGH,
                 plated,
                 via: None,
+                net,
                 center: [0.0; 2],
                 clearance,
             });
@@ -108,11 +111,12 @@ impl<'a> Builder<'a> {
                     p.position,
                     p.rotation,
                     d.plated && p.kind != PadKind::NonPlated,
+                    p.net,
                 );
             }
         }
         for h in &self.board.holes {
-            add(h.drill, h.position, 0.0, h.drill.plated);
+            add(h.drill, h.position, 0.0, h.drill.plated, None);
         }
         for v in &self.board.vias {
             // Missing or coincident endpoints cannot identify a drilled depth.
@@ -131,6 +135,7 @@ impl<'a> Builder<'a> {
                     span: v.span,
                     plated: true,
                     via: Some(v),
+                    net: v.net,
                     center,
                     clearance: Some(circle(center, radius + gap, 16)),
                 });
@@ -255,7 +260,10 @@ impl<'a> Builder<'a> {
         // each castellation must remain open, without a chord across its mouth.
         // Batch bores by span so a dense board needs only one clip per depth.
         let group = |b: &Bore| (b.via.is_some(), b.span.from, b.span.to);
-        let mut sorted: Vec<_> = bores.iter().filter(|b| b.plated).collect();
+        let mut sorted: Vec<_> = bores
+            .iter()
+            .filter(|b| b.plated && self.on_net(b.net))
+            .collect();
         sorted.sort_by_key(|b| group(b));
         for batch in sorted.chunk_by(|a, b| group(a) == group(b)) {
             let first = batch[0];
