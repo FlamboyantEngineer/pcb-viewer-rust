@@ -105,20 +105,22 @@ impl Mesh2 {
         }
         // Earcut wants coordinates near the origin for precision; offset by the first point.
         let o = rings[0][0];
-        let mut data: Vec<f64> = Vec::new();
-        let mut holes = Vec::new();
+        let mut data: Vec<[f64; 2]> = Vec::new();
+        let mut holes: Vec<u32> = Vec::new();
         for (i, r) in rings.iter().enumerate() {
             if i > 0 {
-                holes.push(data.len() / 2);
+                holes.push(data.len() as u32);
             }
-            for p in *r {
-                data.push(f64::from(p[0] - o[0]));
-                data.push(f64::from(p[1] - o[1]));
-            }
+            data.extend(
+                r.iter()
+                    .map(|p| [f64::from(p[0] - o[0]), f64::from(p[1] - o[1])]),
+            );
         }
-        let Ok(tris) = earcutr::earcut(&data, &holes, 2) else {
-            return;
-        };
+        // The `earcut` crate (also pcb-scene3d's triangulator) eliminates holes in near-linear
+        // time; `earcutr` was super-quadratic in the hole count, seconds for a pour with a few
+        // thousand antipads (DR-1).
+        let mut tris: Vec<u32> = Vec::new();
+        earcut::Earcut::new().earcut_slice(&data, &holes, &mut tris);
         let first = self.positions.len() as u32;
         for r in &rings {
             for p in *r {
@@ -126,11 +128,7 @@ impl Mesh2 {
             }
         }
         for t in tris.as_chunks::<3>().0 {
-            self.tri(
-                first + t[0] as u32,
-                first + t[1] as u32,
-                first + t[2] as u32,
-            );
+            self.tri(first + t[0], first + t[1], first + t[2]);
         }
     }
 
