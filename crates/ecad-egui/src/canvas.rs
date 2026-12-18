@@ -494,8 +494,9 @@ impl DrawingView {
     /// Draws the view filling the available space.
     pub fn show(&mut self, ui: &mut Ui, highlight: &Highlight, overlays: &[Overlay]) -> ViewEvents {
         let fonts_ready = crate::fonts::is_installed(ui.ctx());
-        if !fonts_ready {
-            crate::fonts::install(ui.ctx());
+        // Without the bundled fonts nothing is added: asking for a repaint then would
+        // repaint an idle view every frame.
+        if !fonts_ready && crate::fonts::install(ui.ctx()) {
             ui.ctx().request_repaint();
         }
         if self.fonts_ready != fonts_ready {
