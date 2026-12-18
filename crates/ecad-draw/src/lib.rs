@@ -21,7 +21,7 @@ pub mod tess;
 use std::collections::HashMap;
 
 use ecad_model::geometry::{
-    Color, Contour, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
+    Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
     flatten_arc_into,
 };
 
@@ -209,54 +209,68 @@ pub enum TextFont {
 
 impl TextFont {
     /// The typeface for a model text style: the stroke font unless the source names a
-    /// TrueType family.
+    /// TrueType family ([`ecad_model::geometry::FontFamily::of`]).
     pub fn of(style: &ecad_model::geometry::TextStyle) -> Self {
-        match style.font.as_deref().map(str::trim) {
-            None | Some("") => TextFont::Stroke,
-            Some(name) => Self::family(name),
-        }
+        ecad_model::geometry::FontFamily::of(style).into()
     }
 
-    /// The outline typeface closest to a font family name.
+    /// The outline typeface closest to a font family name
+    /// ([`ecad_model::geometry::FontFamily::from_name`]).
     pub fn family(name: &str) -> Self {
-        let n = name.to_ascii_lowercase();
-        if ["kicad font", "newstroke"].iter().any(|k| n == *k) {
-            TextFont::Stroke
-        } else if ["mono", "courier", "consol", "fixed", "lucida console"]
-            .iter()
-            .any(|k| n.contains(k))
-        {
-            TextFont::Mono
-        } else if [
-            "times", "serif", "roman", "georgia", "garamond", "cambria", "book",
-        ]
-        .iter()
-        .any(|k| n.contains(k))
-            && !n.contains("sans")
-        {
-            TextFont::Serif
-        } else {
-            TextFont::Sans
-        }
+        ecad_model::geometry::FontFamily::from_name(name).into()
     }
 
-    /// Cap height as a fraction of the em size, for outline fonts (1 for the stroke font).
+    /// Cap height as a fraction of the em size, for outline fonts (1 for the stroke font):
+    /// the model's one table, [`ecad_model::geometry::FontFamily::cap_ratio`], which the
+    /// readers use too.
     pub fn cap_ratio(self) -> f32 {
-        match self {
-            TextFont::Stroke => 1.0,
-            TextFont::Sans => 0.716,
-            TextFont::Serif => 0.662,
-            TextFont::Mono => 0.66,
-        }
+        self.model().cap_ratio() as f32
     }
 
     /// Average advance per character as a fraction of the em size, for outline fonts.
     fn advance_ratio(self) -> f32 {
+        self.model().advance_ratio() as f32
+    }
+
+    /// The model's family for this typeface.
+    fn model(self) -> ecad_model::geometry::FontFamily {
+        use ecad_model::geometry::FontFamily;
         match self {
-            TextFont::Stroke | TextFont::Mono => 0.6,
-            TextFont::Sans => 0.55,
-            TextFont::Serif => 0.5,
+            TextFont::Stroke => FontFamily::Stroke,
+            TextFont::Sans => FontFamily::Sans,
+            TextFont::Serif => FontFamily::Serif,
+            TextFont::Mono => FontFamily::Mono,
         }
+    }
+}
+
+impl From<ecad_model::geometry::FontFamily> for TextFont {
+    fn from(f: ecad_model::geometry::FontFamily) -> Self {
+        use ecad_model::geometry::FontFamily;
+        match f {
+            FontFamily::Stroke => TextFont::Stroke,
+            FontFamily::Sans => TextFont::Sans,
+            FontFamily::Serif => TextFont::Serif,
+            FontFamily::Mono => TextFont::Mono,
+        }
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::TextFont;
+
+    /// DR26 (a): the ratios come from the model's table and keep their exact f32 values.
+    #[test]
+    fn cap_ratios_are_the_models() {
+        assert_eq!(TextFont::Sans.cap_ratio().to_bits(), 0.716f32.to_bits());
+        assert_eq!(TextFont::Serif.cap_ratio().to_bits(), 0.662f32.to_bits());
+        assert_eq!(TextFont::Mono.cap_ratio().to_bits(), 0.66f32.to_bits());
+        assert_eq!(TextFont::Stroke.cap_ratio().to_bits(), 1.0f32.to_bits());
+        assert_eq!(TextFont::Sans.advance_ratio().to_bits(), 0.55f32.to_bits());
+        assert_eq!(TextFont::Serif.advance_ratio().to_bits(), 0.5f32.to_bits());
+        assert_eq!(TextFont::Mono.advance_ratio().to_bits(), 0.6f32.to_bits());
+        assert_eq!(TextFont::family("Courier New"), TextFont::Mono);
     }
 }
 
@@ -372,6 +386,11 @@ impl Prim {
         Some(font::bounds(text, *position, &self.stroke_style()?))
     }
 
+    /// The pen width of stroke text, millimetres; zero for anything else.
+    pub fn pen(&self) -> f32 {
+        self.stroke_style().map_or(0.0, |s| s.pen())
+    }
+
     fn stroke_style(&self) -> Option<font::StrokeStyle> {
         let Prim::Text {
             height,
@@ -478,6 +497,11 @@ impl Prim {
             HAlign::Right => -w,
         };
         let y0 = match layout.v {
+            // Altium's bottom anchor is the first line's baseline: that line's descenders
+            // hang below it and further lines stack below (DR26 c), as the renderers draw.
+            VAlign::Bottom if layout.baseline_on_anchor => {
+                -(h - layout.line_pitch) - (layout.line_pitch - OUTLINE_ASCENT * em)
+            }
             VAlign::Bottom => 0.0,
             VAlign::Middle => -h / 2.0,
             VAlign::Top => -h,
@@ -490,8 +514,108 @@ impl Prim {
     }
 }
 
+/// Width of one line of a text primitive as drawn, millimetres (markup and overbar marks
+/// removed): stroke text from the stroke font's advances, outline text from the bundled
+/// face's advances (with the `liberation-fonts` feature) or else from the typeface's average
+/// advance. `None` for other primitives.
+pub fn line_width(prim: &Prim, line: &str) -> Option<f32> {
+    if let Some(style) = prim.stroke_style() {
+        return Some(font::line_width(line, &style));
+    }
+    let layout = prim.outline_layout(false)?;
+    let Prim::Text { font, .. } = prim else {
+        return None;
+    };
+    let plain = font::overbars(line, layout.net_bars).0;
+    #[cfg(feature = "liberation-fonts")]
+    if let Some(w) = lettering::line_width(&plain, *font, layout.em) {
+        return Some(w);
+    }
+    Some(plain.chars().count() as f32 * layout.em * font.advance_ratio())
+}
+
+/// Breaks `text` into lines no longer than `column` the way KiCad wraps text boxes: explicit
+/// `\n` stay; within a line, words are separated by spaces (a space inside KiCad markup such
+/// as `~{A B}` does not separate); a line breaks at the spaces before a word that would make
+/// it longer than `column - pen`, and those spaces are dropped; a word longer than the column
+/// is not broken. `width` measures a string as drawn.
+pub fn wrap_words(text: &str, column: f32, pen: f32, width: impl Fn(&str) -> f32) -> String {
+    let space = width(" ");
+    let limit = column - pen;
+    let mut out = String::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let (mut line_width, mut pending, mut buried) = (0.0_f32, 0usize, false);
+        let mut after_word = false;
+        for word in words(line) {
+            if word.is_empty() && after_word {
+                // The space that ends a word waits for the next word.
+                pending += 1;
+                after_word = false;
+                continue;
+            }
+            let w = if word.is_empty() { space } else { width(word) };
+            if line_width + pending as f32 * space + w > limit && pending > 0 {
+                out.push('\n');
+                line_width = 0.0;
+                pending = 0;
+                buried = true;
+            }
+            if word.is_empty() {
+                // Further spaces wait too, and may themselves start a new line.
+                pending += 1;
+                continue;
+            }
+            after_word = true;
+            if buried {
+                buried = false;
+            } else {
+                out.extend(std::iter::repeat_n(' ', pending));
+                line_width += pending as f32 * space;
+            }
+            out.push_str(word);
+            line_width += w;
+            pending = 0;
+        }
+    }
+    out
+}
+
+/// The words of a line, one empty entry per space between them (a word's single trailing
+/// space and every further space each count once), keeping KiCad markup groups whole.
+fn words(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    let bytes = line.as_bytes();
+    for (i, c) in line.char_indices() {
+        match c {
+            '{' if i > 0 && matches!(bytes[i - 1], b'~' | b'_' | b'^') => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            ' ' if depth == 0 => {
+                if start < i {
+                    out.push(&line[start..i]);
+                }
+                out.push("");
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < line.len() {
+        out.push(&line[start..]);
+    }
+    out
+}
+
 /// Line pitch of outline-font text, in ems.
 pub const OUTLINE_LINE_PITCH: f32 = 1.15;
+
+/// Height of an outline-font line above its baseline, in ems (Liberation's ascent, 0.905,
+/// rounded); the rest of [`OUTLINE_LINE_PITCH`] lies below the baseline.
+pub const OUTLINE_ASCENT: f32 = 0.9;
 
 /// The placement of an outline-font text, from [`Prim::outline_layout`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1158,23 +1282,46 @@ pub fn dashed(points: &[Pt], closed: bool, pattern: &[f32]) -> Vec<Vec<Pt>> {
     out
 }
 
+/// The thinnest line a viewer draws, millimetres: what a zero stroke width
+/// ([`ecad_model::geometry::Stroke`], "hairline") is drawn as on a board, and the width of
+/// the outlines of unfilled zones and keep-outs.
+pub const HAIRLINE: f32 = 0.05;
+
+/// The width to draw a model stroke width (nanometres) at, as [`shape_prims`] takes it: the
+/// width itself when positive, `0` (a hairline) for zero, and `-1` (not stroked) for a
+/// negative width ([`ecad_model::geometry::Stroke::is_none`]).
+pub fn stroke_width(width: Coord) -> f32 {
+    match width.cmp(&0) {
+        std::cmp::Ordering::Greater => len(width),
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Less => -1.0,
+    }
+}
+
 /// Primitives for a shape drawn with a stroke `width` (millimetres) and optionally filled.
-/// A filled circle with a stroke is one disc out to the outer edge of the stroke.
+/// A negative (or NaN) width draws no stroke; a zero width draws a [`HAIRLINE`] wherever a
+/// stroke is needed (open shapes and unfilled closed shapes), and nothing around a filled
+/// closed shape. A filled circle with a stroke is one disc out to the outer edge of the
+/// stroke.
 pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
+    let stroked = width >= 0.0;
+    let line = if width > 0.0 { width } else { HAIRLINE };
     if let Shape::Circle { center, radius } = s {
-        return vec![if filled {
-            Prim::Circle {
+        return if filled {
+            vec![Prim::Circle {
                 center: pt(*center),
                 radius: len(*radius) + width.max(0.0) / 2.0,
                 width: 0.0,
-            }
-        } else {
-            Prim::Circle {
+            }]
+        } else if stroked {
+            vec![Prim::Circle {
                 center: pt(*center),
                 radius: len(*radius),
-                width,
-            }
-        }];
+                width: line,
+            }]
+        } else {
+            Vec::new()
+        };
     }
     let f = flatten_shape(s);
     let mut out = Vec::new();
@@ -1183,11 +1330,11 @@ pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
             rings: f.rings.clone(),
         });
     }
-    if width > 0.0 || !filled || !f.closed {
+    if stroked && (width > 0.0 || !filled || !f.closed) {
         for r in f.rings {
             out.push(Prim::Stroke {
                 points: r,
-                width: width.max(0.0),
+                width: line,
                 closed: f.closed,
             });
         }

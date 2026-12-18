@@ -43,10 +43,10 @@ fn board() -> Board {
         position: p(5.0, 5.0),
         shape: PadShape::Rect,
         size: Size::new(mm(1.0), mm(1.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         mask: [true, false],
         net: Some(gnd),
         ..Pad::default()
@@ -67,7 +67,8 @@ fn board() -> Board {
         drill: mm(0.3),
         span: LayerSpan::THROUGH,
         net: Some(gnd),
-        tented: [true, true],
+        mask: [ecad_model::board::ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
     });
     b.texts.push(BoardText {
         layer: Layer::Silkscreen(Side::Top),
@@ -234,6 +235,7 @@ fn clear_items_mask_earlier_items_instead_of_painting_the_page_colour() {
         component: None,
         net: None,
         clear,
+        keepout: None,
     };
     b.graphics.push(square(1.0, 1.0, 8.0, false));
     b.graphics.push(square(2.0, 2.0, 6.0, true));
@@ -273,6 +275,7 @@ fn backslash_overbars_only_on_net_identifiers() {
             text: name,
             graphics: Vec::new(),
             length: None,
+            parameters: std::collections::BTreeMap::new(),
         }],
         ..Sheet::default()
     };
@@ -287,4 +290,84 @@ fn backslash_overbars_only_on_net_identifiers() {
         svg.contains(r#"<tspan text-decoration="overline">RS</tspan>T"#),
         "{svg}"
     );
+}
+
+/// KS7, R7: the SVG writes a text box's text wrapped, line by line, as the canvas draws it
+/// (both take the lines from the drawing).
+#[test]
+fn text_box_text_is_written_wrapped() {
+    use ecad_model::geometry::{Fill, Stroke, TextMetrics};
+    use ecad_model::schematic::{BoxMargins, SchTextBox};
+    let mut t = text("alpha beta gamma delta epsilon", p(11.0, 19.0));
+    t.style.metrics = TextMetrics::Altium;
+    t.style.font = Some("Arial".into());
+    t.style.h_align = HAlign::Left;
+    t.style.v_align = VAlign::Top;
+    let sheet = Sheet {
+        text_boxes: vec![SchTextBox {
+            min: p(10.0, 10.0),
+            max: p(22.0, 20.0),
+            margins: BoxMargins::uniform(mm(1.0)),
+            text: t,
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        }],
+        ..Sheet::default()
+    };
+    let svg = render_sheet(&sheet, &ecad_svg::SheetTheme::altium());
+    let start = svg.find("<text").unwrap();
+    let end = start + svg[start..].find("</text>").unwrap();
+    let lines = svg[start..end].matches("<tspan x=\"0\"").count();
+    assert!(lines >= 2, "{}", &svg[start..end]);
+    assert!(svg[start..end].contains(">alpha "), "{}", &svg[start..end]);
+}
+
+/// KS20, AS17: a sheet instance is written with that instance's unit and designator, and
+/// a field that shows its name is written `name: value`.
+#[test]
+fn sheet_instances_are_written_with_their_own_unit_and_shown_field_names() {
+    use ecad_model::schematic::{Field, FieldRole, UnitBody};
+    let field = |name: &str, value: &str, role, show_name| Field {
+        name: name.into(),
+        text: text(value, p(10.0, 10.0)),
+        role,
+        show_name,
+    };
+    let pin = |name: &str| Pin {
+        number: "1".into(),
+        name: name.into(),
+        position: p(50.0, 50.0),
+        length: mm(2.54),
+        show_name: true,
+        name_size: mm(1.27),
+        ..Pin::default()
+    };
+    let mut s = Sheet::default();
+    s.symbols.push(SchSymbol {
+        designator: "U1".into(),
+        unit: 1,
+        unit_count: 2,
+        pins: vec![pin("INA")],
+        fields: vec![
+            field("Reference", "U1", FieldRole::Reference, false),
+            field("Rating", "50V", FieldRole::Other, true),
+        ],
+        instance_units: [("/b".to_owned(), 2)].into(),
+        instance_designators: [("/b".to_owned(), "U9".to_owned())].into(),
+        other_units: vec![UnitBody {
+            unit: 2,
+            graphics: Vec::new(),
+            pins: vec![pin("INB")],
+        }],
+        ..SchSymbol::default()
+    });
+    let theme = ecad_svg::SheetTheme::default();
+    let stored = render_sheet(&s, &theme);
+    assert!(stored.contains("U1A") && stored.contains("INA"), "{stored}");
+    assert!(stored.contains("Rating: 50V"), "{stored}");
+    let b = ecad_svg::render_sheet_in(&s, "/b", &theme);
+    balanced(&b);
+    assert!(b.contains("U9B") && b.contains("INB"), "{b}");
+    assert!(!b.contains("U1A") && !b.contains("INA"), "{b}");
+    assert_eq!(ecad_svg::render_sheet_in(&s, "/a", &theme), stored);
 }

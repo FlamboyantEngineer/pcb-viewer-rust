@@ -4,18 +4,23 @@ use ecad_model::Board;
 use ecad_model::board::{Pad, PadCopper, PadShape};
 use ecad_model::layer::{Layer, Side, StackMaterial};
 
-use crate::Z_COPPER;
+use crate::levels::Levels;
 
 pub(super) struct Foil {
     pub layer: Layer,
+    /// The outer surface of an outer foil, the centre of an inner one.
     pub z: f64,
+    /// The board face an outer foil forms in its section; `None` for an inner foil.
+    pub face: Option<Side>,
     pub negative_plane: bool,
 }
 
-/// Use the centres of copper foils in the authored core. Exclude mask and silk
-/// from the depth scale. If the stack is incomplete, space inner foils evenly.
-pub(super) fn stack(board: &Board, thickness: f64) -> Vec<Foil> {
+/// Outer foils lie on the laminate faces of `levels`. Inner foils use their centres in the
+/// authored core, measured below the top foil; mask and silk are not part of that depth. If
+/// the stack is incomplete, inner foils are spaced evenly through the body.
+pub(super) fn stack(board: &Board, levels: &Levels) -> Vec<Foil> {
     let mut depth = 0.0;
+    let mut top_foil = None;
     let mut authored = Vec::new();
     for entry in &board.stackup {
         if matches!(
@@ -24,6 +29,7 @@ pub(super) fn stack(board: &Board, thickness: f64) -> Vec<Foil> {
         ) {
             let height = entry.thickness.max(0) as f64;
             if entry.material == StackMaterial::Copper {
+                top_foil.get_or_insert(height);
                 authored.push((entry.layer, depth + height / 2.0));
             }
             depth += height;
@@ -40,26 +46,20 @@ pub(super) fn stack(board: &Board, thickness: f64) -> Vec<Foil> {
             .zip(&layers)
             .all(|((l, _), &layer)| *l == Some(layer))
         && authored.windows(2).all(|pair| pair[0].1 < pair[1].1);
-    let half = thickness / 2.0;
+    let laminate = levels.laminate(Side::Top);
     layers
         .iter()
         .enumerate()
         .map(|(index, &layer)| {
             let z = match layer.side() {
-                Some(Side::Top) => half + Z_COPPER,
-                Some(Side::Bottom) => -half - Z_COPPER,
-                None => {
-                    let fraction = if physical {
-                        authored[index].1 / depth
-                    } else {
-                        index as f64 / (layers.len() - 1) as f64
-                    };
-                    thickness * (0.5 - fraction)
-                }
+                Some(side) => levels.copper(side),
+                None if physical => laminate - (authored[index].1 - top_foil.unwrap_or(0.0)) / 1e6,
+                None => laminate - levels.body() * index as f64 / (layers.len() - 1) as f64,
             };
             Foil {
                 layer,
                 z,
+                face: layer.side(),
                 negative_plane: ecad_draw::board::is_negative_plane(board, layer),
             }
         })

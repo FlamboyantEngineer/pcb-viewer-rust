@@ -56,6 +56,7 @@ fn sample() -> Board {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         })
         .into();
     Board {
@@ -130,14 +131,28 @@ fn mask_and_top_copper_end_at_the_step_but_shared_foils_continue() {
             .bounds()
             .unwrap()
     };
+    // Each region's laminate is its structural span minus the 0.05 mm outer foils (S3-13).
     let (lo, hi) = bounds(mat::FLEX);
     assert!(lo[0].abs() < 0.001);
-    assert!((lo[2] + 0.5).abs() < 0.001);
-    assert!((hi[2] + 0.3).abs() < 0.001);
+    assert!((lo[2] + 0.45).abs() < 0.001);
+    assert!((hi[2] + 0.35).abs() < 0.001);
     let (lo, hi) = bounds(mat::LAMINATE);
     assert!(hi[0].abs() < 0.001);
-    assert!((lo[2] + 0.5).abs() < 0.001);
-    assert!((hi[2] - 0.5).abs() < 0.001);
+    assert!((lo[2] + 0.45).abs() < 0.001);
+    assert!((hi[2] - 0.45).abs() < 0.001);
+    // The outer foils' surfaces are the structural bounds.
+    let copper = |name: &str, x: f32| {
+        scene
+            .meshes
+            .iter()
+            .filter(|m| m.name == name)
+            .flat_map(|m| m.positions.iter())
+            .find(|p| p[0] * x > 0.0 && p[0].abs() > 0.001)
+            .map(|p| p[2])
+    };
+    assert!((copper("copper_top", -5.0).unwrap() - 0.5).abs() < 1e-5);
+    assert!((copper("copper_bottom", 5.0).unwrap() + 0.5).abs() < 1e-5);
+    assert!((copper("inner_copper_1", 5.0).unwrap() + 0.3).abs() < 1e-5);
 
     for name in ["mask_top", "mask_bottom", "copper_top"] {
         let max = scene
@@ -148,12 +163,18 @@ fn mask_and_top_copper_end_at_the_step_but_shared_foils_continue() {
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(max.abs() < 0.001, "{name} ended at x={max}");
     }
-    assert!(scene.meshes.iter().any(
-        |m| m.name == "inner_copper_1" && m.positions.iter().any(|p| p[0] > 8.9 && p[2] > -0.3)
-    ));
-    assert!(scene.meshes.iter().any(
-        |m| m.name == "copper_bottom" && m.positions.iter().any(|p| p[0] > 8.9 && p[2] < -0.5)
-    ));
+    assert!(scene.meshes.iter().any(|m| {
+        m.name == "inner_copper_1"
+            && m.positions
+                .iter()
+                .any(|p| p[0] > 8.9 && (p[2] + 0.3).abs() < 1e-5)
+    }));
+    assert!(scene.meshes.iter().any(|m| {
+        m.name == "copper_bottom"
+            && m.positions
+                .iter()
+                .any(|p| p[0] > 8.9 && (p[2] + 0.5).abs() < 1e-5)
+    }));
 }
 
 #[test]

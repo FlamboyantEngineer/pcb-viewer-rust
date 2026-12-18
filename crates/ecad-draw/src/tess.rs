@@ -4,6 +4,8 @@ use crate::{Prim, Pt, Rgba};
 
 mod layer;
 
+pub(crate) use layer::area_outline;
+
 /// Coloured triangles in millimetres.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mesh2 {
@@ -72,38 +74,20 @@ impl Mesh2 {
         }
     }
 
-    /// Adds a polyline of `width` with round joins and caps.
+    /// Adds a polyline of `width` with round joins and caps: one quad per segment, a wedge
+    /// spanning just the turn at each joint and a half disc at each open end
+    /// ([`stroke_pieces`], shared with the coverage meshes of board layers).
     pub fn polyline(&mut self, points: &[Pt], width: f32, closed: bool, color: Rgba) {
-        let hw = width / 2.0;
-        if hw.is_nan()
-            || hw <= 0.0
-            || hw.is_infinite()
-            || points.is_empty()
-            || !points.iter().flatten().all(|v| v.is_finite())
-        {
-            return;
-        }
-        let n = points.len();
-        let segs = if closed { n } else { n - 1 };
-        for i in 0..segs {
-            let a = points[i];
-            let b = points[(i + 1) % n];
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let l = (dx * dx + dy * dy).sqrt();
-            if l <= 0.0 {
-                continue;
+        stroke_pieces(points, width, closed, |piece| {
+            // Every piece is convex: a fan from its first vertex covers it.
+            let first = self.positions.len() as u32;
+            for p in piece {
+                self.vertex([p[0] as f32, p[1] as f32], color);
             }
-            let (nx, ny) = (-dy / l * hw, dx / l * hw);
-            let i0 = self.vertex([a[0] + nx, a[1] + ny], color);
-            let i1 = self.vertex([b[0] + nx, b[1] + ny], color);
-            let i2 = self.vertex([b[0] - nx, b[1] - ny], color);
-            let i3 = self.vertex([a[0] - nx, a[1] - ny], color);
-            self.tri(i0, i1, i2);
-            self.tri(i0, i2, i3);
-        }
-        for p in points {
-            self.disc(*p, hw, color);
-        }
+            for i in 1..piece.len().saturating_sub(1) as u32 {
+                self.tri(first, first + i, first + i + 1);
+            }
+        });
     }
 
     /// Adds an even-odd filled polygon: the first ring is the outline, the rest holes.
@@ -219,6 +203,105 @@ fn segments(radius: f32) -> usize {
     ((std::f32::consts::TAU / step).ceil() as usize).clamp(12, 720)
 }
 
+/// The convex pieces whose union is a stroke of `width` along `points`, each wound
+/// counter-clockwise: a quad per segment, at each joint a wedge on the outer side spanning
+/// exactly the turn (a round join, as SVG's `stroke-linejoin="round"`), and at each open end
+/// a half disc (a round cap). A stroke with no length is a disc. Arcs follow the chord count
+/// of [`segments`]. Nothing is produced for a width that is not positive and finite or for
+/// non-finite points. Every triangle mesh and every coverage mesh strokes through this one
+/// function, so a line has the same outline everywhere.
+pub(crate) fn stroke_pieces(
+    points: &[Pt],
+    width: f32,
+    closed: bool,
+    mut piece: impl FnMut(&[[f64; 2]]),
+) {
+    if width.is_nan()
+        || width <= 0.0
+        || width.is_infinite()
+        || points.is_empty()
+        || !points.iter().flatten().all(|v| v.is_finite())
+    {
+        return;
+    }
+    let r = f64::from(width) / 2.0;
+    let step = std::f64::consts::TAU / segments(width / 2.0) as f64;
+    let mut pts: Vec<[f64; 2]> = Vec::with_capacity(points.len());
+    for p in points {
+        let p = p.map(f64::from);
+        if pts.last() != Some(&p) {
+            pts.push(p);
+        }
+    }
+    if closed && pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+    }
+    let arc = |out: &mut Vec<[f64; 2]>, c: [f64; 2], start: f64, sweep: f64| {
+        let n = ((sweep / step).ceil() as usize).max(1);
+        for i in 0..=n {
+            let (s, k) = (start + sweep * i as f64 / n as f64).sin_cos();
+            out.push([c[0] + r * k, c[1] + r * s]);
+        }
+    };
+    if pts.len() == 1 {
+        let mut disc = Vec::new();
+        arc(&mut disc, pts[0], 0.0, std::f64::consts::TAU);
+        disc.pop();
+        piece(&disc);
+        return;
+    }
+    // Two points closed are one segment drawn twice.
+    let closed = closed && pts.len() > 2;
+    let count = if closed { pts.len() } else { pts.len() - 1 };
+    let angle = |i: usize| {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        (b[1] - a[1]).atan2(b[0] - a[0])
+    };
+    let mut ring = Vec::new();
+    for i in 0..count {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        let (s, c) = angle(i).sin_cos();
+        let (nx, ny) = (-s * r, c * r);
+        piece(&[
+            [a[0] - nx, a[1] - ny],
+            [b[0] - nx, b[1] - ny],
+            [b[0] + nx, b[1] + ny],
+            [a[0] + nx, a[1] + ny],
+        ]);
+    }
+    let joints = if closed { 0..count } else { 1..count };
+    for j in joints {
+        let (into, out) = (angle((j + count - 1) % count), angle(j));
+        let turn = (out - into + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI;
+        if turn.abs() < 1e-9 {
+            continue;
+        }
+        // The outer side is right of a left turn and left of a right turn; the wedge runs
+        // counter-clockwise from one segment's edge to the other's.
+        let start = if turn > 0.0 {
+            into - std::f64::consts::FRAC_PI_2
+        } else {
+            into + std::f64::consts::FRAC_PI_2 + turn
+        };
+        ring.clear();
+        ring.push(pts[j]);
+        arc(&mut ring, pts[j], start, turn.abs());
+        piece(&ring);
+    }
+    if !closed {
+        let last = pts.len() - 1;
+        for (p, start) in [
+            (pts[0], angle(0) + std::f64::consts::FRAC_PI_2),
+            (pts[last], angle(count - 1) - std::f64::consts::FRAC_PI_2),
+        ] {
+            ring.clear();
+            arc(&mut ring, p, start, std::f64::consts::PI);
+            piece(&ring);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,9 +328,81 @@ mod tests {
     }
 
     #[test]
-    fn polyline_makes_quads_and_round_joins() {
+    fn polyline_makes_quads_and_round_caps() {
         let mut m = Mesh2::default();
         m.polyline(&[[0.0, 0.0], [1.0, 0.0]], 0.2, false, Rgba::hex(0));
-        assert!(m.triangle_count() >= 2 + 2 * 12);
+        // A quad and two half discs of six chords each.
+        assert_eq!(m.triangle_count(), 2 + 2 * 5);
+    }
+
+    /// DR23: a straight polyline is one quad per segment and two caps; joints add nothing.
+    #[test]
+    fn straight_polylines_have_no_joint_discs() {
+        let mut m = Mesh2::default();
+        let points: Vec<Pt> = (0..10).map(|i| [i as f32, 0.0]).collect();
+        m.polyline(&points, 0.2, false, Rgba::hex(0));
+        let caps = 2 * (segments(0.1).div_ceil(2) - 1);
+        assert_eq!(m.triangle_count(), 2 * 9 + caps);
+    }
+
+    /// DR23: a joint is a wedge over the turn on the outer side, so the stroke follows the
+    /// offset curve there and nothing is drawn beyond the pen on the inner side.
+    #[test]
+    fn joints_are_wedges_on_the_outer_side() {
+        let mut m = Mesh2::default();
+        let w = 0.2;
+        m.polyline(
+            &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
+            w,
+            false,
+            Rgba::hex(0),
+        );
+        // Every vertex lies within half the pen of the polyline.
+        for p in &m.positions {
+            let d = crate::dist_to_polyline(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], false, *p);
+            assert!(d <= w / 2.0 + 1e-5, "{p:?} {d}");
+        }
+        // The outer corner (below and right of the joint) is rounded, covered up to the pen.
+        let outer = [1.06, -0.06];
+        assert!(covered(&m, outer), "outer joint");
+        // Two quads, a quarter wedge and two caps: far fewer than a disc per vertex.
+        let wedge = (segments(0.1) as f32 / 4.0).ceil() as usize;
+        let caps = 2 * (segments(0.1).div_ceil(2) - 1);
+        assert_eq!(m.triangle_count(), 4 + wedge + caps);
+    }
+
+    /// DR26 (b): triangle meshes and coverage meshes stroke the same outline.
+    #[test]
+    fn mesh_and_coverage_strokes_cover_the_same_points() {
+        let pts = [[0.0, 0.0], [2.0, 0.0], [2.5, 1.0], [0.5, 1.5]];
+        let mut m = Mesh2::default();
+        m.polyline(&pts, 0.4, false, Rgba::hex(0));
+        let mut layer =
+            crate::DrawLayer::new("c", "c", crate::LayerKind::Copper, Rgba::hex(0), true);
+        layer.items.push(crate::Item::new(Prim::Stroke {
+            points: pts.to_vec(),
+            width: 0.4,
+            closed: false,
+        }));
+        let coverage = Mesh2::board_layer(&layer);
+        for i in 0..60 {
+            for j in 0..30 {
+                let p = [-0.5 + i as f32 * 0.06, -0.5 + j as f32 * 0.09];
+                let d = crate::dist_to_polyline(&pts, false, p);
+                if (d - 0.2).abs() < 0.01 {
+                    continue;
+                }
+                assert_eq!(covered(&m, p), covered(&coverage, p), "{p:?}");
+            }
+        }
+    }
+
+    fn covered(m: &Mesh2, p: Pt) -> bool {
+        m.indices.as_chunks::<3>().0.iter().any(|t| {
+            let [a, b, c] = t.map(|i| m.positions[i as usize]);
+            let s = |u: Pt, v: Pt| (v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0]);
+            let (x, y, z) = (s(a, b), s(b, c), s(c, a));
+            (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
+        })
     }
 }

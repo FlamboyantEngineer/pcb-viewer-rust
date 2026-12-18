@@ -64,10 +64,10 @@ pub fn board(cols: usize, rows: usize) -> Board {
                         PadShape::Circle
                     },
                     size: Size::new(mm(1.0), mm(1.2)),
-                    copper: LayerSpan {
+                    copper: Some(LayerSpan {
                         from: Layer::TOP_COPPER,
                         to: Layer::TOP_COPPER,
-                    },
+                    }),
                     mask: [true, false],
                     net: Some(net),
                     ..Pad::default()
@@ -94,7 +94,8 @@ pub fn board(cols: usize, rows: usize) -> Board {
                     drill: mm(0.3),
                     span: LayerSpan::THROUGH,
                     net: Some(net),
-                    tented: [true, true],
+                    mask: [ecad_model::board::ViaMask::Covered; 2],
+                    layer_diameters: Vec::new(),
                 });
             }
             b.texts.push(BoardText {

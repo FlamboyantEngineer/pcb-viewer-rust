@@ -54,6 +54,7 @@ fn sheet_pin_keeps_its_own_artwork_and_right_aligned_name() {
             text: pin_name,
             graphics: vec![terminal],
             length: Some(mm(3.81)),
+            parameters: std::collections::BTreeMap::new(),
         }],
         ..Default::default()
     };
@@ -348,5 +349,253 @@ fn pin_decorations_add_their_marks() {
     ] {
         assert!(strokes(d) > plain, "{d:?}");
     }
-    assert!(strokes(PinDecoration::FallingEdgeClock) > strokes(PinDecoration::Clock));
+    assert!(strokes(PinDecoration::ClockLow) > strokes(PinDecoration::Clock));
+}
+
+/// KS24: `ClockLow` is the clock wedge inside the body plus the active-low triangle outside;
+/// `FallingEdgeClock` is a wedge outside the body on the pin, its tip where the pin line
+/// starts, with nothing inside the body (KiCad `clock_low` and `edge_clock_high`).
+#[test]
+fn falling_edge_and_low_clocks_have_their_own_shapes() {
+    use ecad_model::schematic::{Pin, PinDecoration, SchSymbol};
+    // A pin from (0, 0) to its body end at x = 2.54 mm, the body beyond.
+    let points = |decoration| -> Vec<[f32; 2]> {
+        let sheet = Sheet {
+            symbols: vec![SchSymbol {
+                pins: vec![Pin {
+                    position: Point::new(0, 0),
+                    length: mm(2.54),
+                    decoration,
+                    ..Pin::default()
+                }],
+                ..SchSymbol::default()
+            }],
+            ..Sheet::default()
+        };
+        sheet_drawing(&sheet, &SheetTheme::kicad()).layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Stroke { points, .. } => Some(points.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let has = |pts: &[[f32; 2]], x: f32, y: f32| {
+        pts.iter()
+            .any(|p| (p[0] - x).abs() < 1e-3 && (p[1] - y).abs() < 1e-3)
+    };
+    let inside = |pts: &[[f32; 2]]| pts.iter().any(|p| p[0] > 2.54 + 1e-3);
+
+    let falling = points(PinDecoration::FallingEdgeClock);
+    assert!(!inside(&falling), "{falling:?}");
+    assert!(has(&falling, 1.905, 0.0), "tip outside the body");
+    assert!(has(&falling, 2.54, 0.635) && has(&falling, 2.54, -0.635));
+    // The pin line stops at the tip instead of running through the wedge.
+    assert!(!has(&falling, 2.54, 0.0), "{falling:?}");
+
+    let low = points(PinDecoration::ClockLow);
+    assert!(has(&low, 3.175, 0.0), "clock wedge inside the body");
+    assert!(has(&low, 1.27, 1.27), "active-low triangle outside");
+
+    let clock = points(PinDecoration::Clock);
+    assert!(has(&clock, 3.175, 0.0) && !has(&clock, 1.27, 1.27));
+    assert!(!has(&clock, 1.905, 0.0));
+}
+
+/// KS7, R7: words wrap the way KiCad wraps text boxes.
+#[test]
+fn words_wrap_like_kicad() {
+    use ecad_draw::wrap_words;
+    let chars = |s: &str| s.chars().count() as f32;
+    // A break drops the spaces it happens at.
+    assert_eq!(wrap_words("aa bb cc", 5.5, 0.0, chars), "aa bb\ncc");
+    // The pen narrows the column.
+    assert_eq!(wrap_words("aa bb cc", 5.5, 1.0, chars), "aa\nbb\ncc");
+    // A word longer than the column stays whole, on its own line.
+    assert_eq!(wrap_words("abcdefgh ij", 4.0, 0.0, chars), "abcdefgh\nij");
+    // Explicit newlines stay; inner runs of spaces too.
+    assert_eq!(wrap_words("a  b\nc", 10.0, 0.0, chars), "a  b\nc");
+    // A space inside markup does not separate words.
+    assert_eq!(wrap_words("~{A B} C", 6.5, 0.0, chars), "~{A B}\nC");
+    assert_eq!(wrap_words("", 3.0, 0.0, chars), "");
+}
+
+/// KS7, R7: a text box's text is wrapped to its inner width, in the typeface it is drawn
+/// in, for KiCad stroke text and Altium outline text alike.
+#[test]
+fn text_box_text_wraps_to_the_inner_width() {
+    use ecad_model::schematic::{BoxMargins, SchTextBox};
+    for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
+        let mut t = text("The quick brown fox jumps over the lazy dog", 11.0, 49.0);
+        t.style.metrics = metrics;
+        t.style.height = mm(1.27);
+        t.style.v_align = VAlign::Top;
+        if metrics == TextMetrics::KiCad {
+            t.style.font = None;
+        }
+        let tb = SchTextBox {
+            min: Point::new(mm(10.0), mm(30.0)),
+            max: Point::new(mm(30.0), mm(50.0)),
+            margins: BoxMargins::uniform(mm(1.0)),
+            text: t,
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        };
+        let sheet = Sheet {
+            text_boxes: vec![tb.clone()],
+            ..Sheet::default()
+        };
+        let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+        let prim = d.layers[0]
+            .items
+            .iter()
+            .map(|i| &i.prim)
+            .find(|p| matches!(p, Prim::Text { .. }))
+            .unwrap();
+        let Prim::Text { text, .. } = prim else {
+            unreachable!()
+        };
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert!(lines.len() >= 3, "{metrics:?}: {text:?}");
+        assert_eq!(lines.join(" "), tb.text.text, "{metrics:?}");
+        let column = 18.0 - prim.pen();
+        for l in &lines {
+            let w = ecad_draw::line_width(prim, l).unwrap();
+            assert!(w <= column, "{metrics:?}: {l:?} is {w} mm");
+        }
+        // Each line but the last would overflow with the next word.
+        for pair in lines.windows(2) {
+            let next = pair[1].split(' ').next().unwrap();
+            let joined = format!("{} {next}", pair[0]);
+            assert!(
+                ecad_draw::line_width(prim, &joined).unwrap() > column,
+                "{joined:?}"
+            );
+        }
+    }
+}
+
+/// AS11, R12: compile masks and blankets shade their region translucently, blankets and rule
+/// areas have a dashed outline, a collapsed compile mask shows only its corner triangle.
+#[test]
+fn sheet_areas_have_their_own_styles() {
+    use ecad_model::geometry::{Contour, Polygon};
+    use ecad_model::schematic::{SchArea, SchAreaKind};
+    let rect = Shape::Rect {
+        min: Point::new(mm(10.0), mm(10.0)),
+        max: Point::new(mm(30.0), mm(20.0)),
+        corner_radius: 0,
+    };
+    let region = Polygon::simple(Contour::rect(
+        Point::new(mm(10.0), mm(10.0)),
+        Point::new(mm(30.0), mm(20.0)),
+    ));
+    let draw = |kind, collapsed| {
+        let sheet = Sheet {
+            areas: vec![SchArea {
+                kind,
+                graphic: SchGraphic {
+                    shape: rect.clone(),
+                    stroke: Stroke::default(),
+                    fill: Fill::Color(Color::rgb(200, 200, 200)),
+                },
+                region: region.clone(),
+                parameters: std::collections::BTreeMap::new(),
+                collapsed,
+            }],
+            ..Sheet::default()
+        };
+        sheet_drawing(&sheet, &SheetTheme::altium()).layers[0]
+            .items
+            .clone()
+    };
+    let tinted = |items: &[ecad_draw::Item]| {
+        items
+            .iter()
+            .any(|i| matches!(i.prim, Prim::Fill { .. }) && i.color.is_some_and(|c| c.0[3] < 255))
+    };
+    let dashes = |items: &[ecad_draw::Item]| {
+        items
+            .iter()
+            .filter(|i| matches!(i.prim, Prim::Stroke { .. }))
+            .count()
+    };
+    let mask = draw(SchAreaKind::CompileMask, false);
+    assert!(tinted(&mask));
+    assert!(
+        !mask
+            .iter()
+            .any(|i| matches!(i.prim, Prim::Fill { .. }) && i.color.is_some_and(|c| c.0[3] == 255))
+    );
+    let blanket = draw(SchAreaKind::Blanket, false);
+    assert!(tinted(&blanket));
+    assert!(dashes(&blanket) > dashes(&mask), "dashed outline");
+    let rule = draw(SchAreaKind::RuleArea, false);
+    assert!(dashes(&rule) > 1);
+    let collapsed = draw(SchAreaKind::CompileMask, true);
+    assert_eq!(collapsed.len(), 1);
+    let Prim::Fill { rings } = &collapsed[0].prim else {
+        panic!("{collapsed:?}")
+    };
+    assert_eq!(rings[0], [[10.0, 20.0], [12.54, 20.0], [10.0, 17.46]]);
+}
+
+/// AS11, R12: hyperlinks are underlined text; directive parameters are listed under their
+/// label (a specific No-ERC's kinds are not).
+#[test]
+fn hyperlinks_are_underlined_and_directive_parameters_listed() {
+    use ecad_model::schematic::SchHyperlink;
+    let mut t = text("Datasheet", 10.0, 10.0);
+    t.style.height = mm(1.27);
+    let mut label = text("Rules", 40.0, 40.0);
+    label.style.height = mm(1.27);
+    let sheet = Sheet {
+        hyperlinks: vec![SchHyperlink {
+            text: t,
+            url: "https://example.com/ds.pdf".into(),
+        }],
+        labels: vec![NetLabel {
+            kind: LabelKind::Directive,
+            text: label,
+            shape: LabelShape::default(),
+            graphics: Vec::new(),
+            length: None,
+            parameters: [
+                ("Net Class".to_owned(), "Power".to_owned()),
+                ("NoErc".to_owned(), "Unconnected".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        }],
+        ..Sheet::default()
+    };
+    let items = sheet_drawing(&sheet, &SheetTheme::altium()).layers[0]
+        .items
+        .clone();
+    let text_item = items
+        .iter()
+        .find(|i| matches!(&i.prim, Prim::Text { text, .. } if text == "Datasheet"))
+        .unwrap();
+    let b = text_item.bounds();
+    let underline = items.iter().any(|i| match &i.prim {
+        Prim::Stroke { points, .. } => {
+            points.len() == 2
+                && points.iter().all(|p| (p[1] - b.min[1]).abs() < 1e-4)
+                && (points[1][0] - points[0][0] - b.size()[0]).abs() < 1e-4
+        }
+        _ => false,
+    });
+    assert!(underline, "{items:?}");
+    let params: Vec<&str> = items
+        .iter()
+        .filter(|i| i.owner == Some(Owner::Label(0)))
+        .filter_map(|i| match &i.prim {
+            Prim::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(params.contains(&"Net Class: Power"), "{params:?}");
+    assert!(params.iter().all(|t| !t.contains("NoErc")));
 }

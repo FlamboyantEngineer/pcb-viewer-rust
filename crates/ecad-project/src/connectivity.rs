@@ -16,7 +16,8 @@ pub struct PinRef {
     pub instance: usize,
     /// Index into the instance sheet's symbols.
     pub symbol: usize,
-    /// Index into the symbol's pins.
+    /// Index into the symbol's pins in that instance,
+    /// [`ecad_model::schematic::SchSymbol::pins_in`] (the instance may show another unit).
     pub pin: usize,
 }
 
@@ -208,7 +209,8 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             .collect();
         let no_connects: HashSet<Point> = sheet.no_connects.iter().copied().collect();
         for (si, sym) in sheet.symbols.iter().enumerate() {
-            for (pi, pin) in sym.pins.iter().enumerate() {
+            // A sheet used several times may show a different unit per instance.
+            for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
                 let at = pin.position;
                 let alone = !touches_wire(at) && !labelled.contains(&at);
                 // Pins stacked under a no-connect marker with nothing else there stay apart:
@@ -1065,7 +1067,7 @@ fn auto_name(schematic: &Schematic, instances: &[SheetInstance], pins: &[PinRef]
         let sym = &schematic.sheets[inst.sheet].symbols[p.symbol];
         (
             sym.designator_in(&inst.path).to_owned(),
-            sym.pins[p.pin].number.clone(),
+            sym.pins_in(&inst.path)[p.pin].number.clone(),
         )
     };
     let mut all: Vec<(String, String)> = pins.iter().map(label).collect();

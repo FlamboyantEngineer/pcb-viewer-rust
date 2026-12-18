@@ -1,11 +1,14 @@
 //! Builds small designs by hand and checks nets, matching, BOM and checks.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ecad_model::board::{Board, Component, Pad};
 use ecad_model::geometry::{Point, Text, TextStyle, mm};
+use ecad_model::schematic::UnitBody;
 use ecad_model::schematic::{
     LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetSymbol, Wire,
 };
-use ecad_model::{Design, SourceFormat, Variant};
+use ecad_model::{AlternatePart, Design, SourceFormat, Variant, VariantPart};
 use ecad_project::{Project, Reconciliation};
 
 fn p(x: f64, y: f64) -> Point {
@@ -33,6 +36,7 @@ fn label(kind: LabelKind, name: &str, at: Point) -> NetLabel {
         },
         graphics: Vec::new(),
         length: None,
+        parameters: BTreeMap::new(),
     }
 }
 
@@ -118,11 +122,9 @@ fn design() -> Design {
     let mut d = Design::new(SourceFormat::KiCad, "test");
     d.schematic = Some(schematic);
     d.board = Some(board);
-    d.variants.push(Variant {
-        name: "Lite".into(),
-        not_fitted: ["R3".to_owned()].into(),
-        ..Variant::default()
-    });
+    let mut lite = Variant::new("Lite");
+    lite.part_mut("R3").dnp = Some(true);
+    d.variants.push(lite);
     d
 }
 
@@ -811,4 +813,245 @@ fn a_local_label_meets_a_power_net_of_its_name_on_the_same_sheet() {
         assert_eq!(net_of(&project, r, "2").as_deref(), Some("BAT-"), "{r}");
     }
     assert_eq!(net_of(&project, "R5", "2").as_deref(), Some("/other/BAT-"));
+}
+
+/// R1 (KS16, AS7): a variant changes fitting, BOM and board states, fields and the part itself,
+/// the same way whichever reader filled it.
+#[test]
+fn a_selected_variant_changes_parts_bom_and_checks() {
+    let mut d = design();
+    // R9 is DNP on the board as drawn; the variant fits it again.
+    d.board.as_mut().unwrap().components[3].do_not_populate = true;
+    let mut v = Variant::new("Pilot");
+    v.description = Some("pilot run".into());
+    v.parts.insert(
+        "R1".into(),
+        VariantPart {
+            fields: [
+                ("Value".to_owned(), "4k7".to_owned()),
+                ("MPN".to_owned(), "RC0603-4K7".to_owned()),
+            ]
+            .into(),
+            ..VariantPart::default()
+        },
+    );
+    v.parts.insert(
+        "R2".into(),
+        VariantPart {
+            alternate: Some(AlternatePart {
+                lib_id: "Device:R_Small".into(),
+                library: None,
+                footprint: Some("R_0402".into()),
+                fields: [("Comment".to_owned(), "1k5".to_owned())].into(),
+            }),
+            exclude_from_bom: Some(true),
+            ..VariantPart::default()
+        },
+    );
+    v.part_mut("R3").exclude_from_board = Some(true);
+    v.part_mut("R9").dnp = Some(false);
+    d.variants.push(v);
+
+    let base = Project::analyze(&d, None);
+    let pilot = Project::analyze(&d, Some("pilot"));
+    let c = |p: &Project, des: &str| p.component(des).unwrap().clone();
+
+    assert_eq!(c(&base, "R1").value, "10k");
+    assert_eq!(c(&pilot, "R1").value, "4k7");
+    assert_eq!(c(&pilot, "R1").properties["MPN"], "RC0603-4K7");
+
+    let r2 = c(&pilot, "R2");
+    assert_eq!(
+        (r2.lib_id.as_str(), r2.footprint.as_str(), r2.value.as_str()),
+        ("Device:R_Small", "R_0402", "1k5")
+    );
+    assert!(r2.exclude_from_bom);
+    assert!(c(&base, "R9").dnp && !c(&pilot, "R9").dnp);
+    assert!(c(&pilot, "R3").exclude_from_board);
+
+    let in_bom =
+        |p: &Project, des: &str| p.bom.iter().any(|r| r.designators.iter().any(|d| d == des));
+    assert!(in_bom(&base, "R2") && !in_bom(&pilot, "R2"));
+    assert!(!in_bom(&base, "R9") && in_bom(&pilot, "R9"));
+    assert!(
+        pilot
+            .bom
+            .iter()
+            .any(|r| r.value == "4k7" && r.designators == ["R1"])
+    );
+    // An unknown name analyses the design as drawn.
+    assert_eq!(Project::analyze(&d, Some("nope")), base);
+}
+
+/// R8 (KS20): a sheet used twice can show a different unit in each instance; pins and nets
+/// follow the unit of the instance.
+#[test]
+fn each_sheet_instance_uses_its_own_unit() {
+    let mut d = design();
+    let sch = d.schematic.as_mut().unwrap();
+    let r2 = &mut sch.sheets[1].symbols[0];
+    r2.unit = 1;
+    r2.instance_units.insert("/b".into(), 2);
+    // Unit 2 has pins 3 and 4 at the same places.
+    r2.other_units.push(UnitBody {
+        unit: 2,
+        graphics: Vec::new(),
+        pins: vec![pin("3", p(0.0, 0.0)), pin("4", p(10.0, 0.0))],
+    });
+    let project = Project::analyze(&d, None);
+    let numbers = |des: &str| -> Vec<String> {
+        project
+            .pins
+            .iter()
+            .filter(|r| r.designator == des)
+            .map(|r| r.number.clone())
+            .collect()
+    };
+    // /a shows R2 unit 1, /b shows R3 = unit 2.
+    assert_eq!(numbers("R2"), ["1", "2"]);
+    let r3 = numbers("R3");
+    assert!(
+        r3.contains(&"3".to_owned()) && r3.contains(&"4".to_owned()),
+        "{r3:?}"
+    );
+    // Unit 2's pin 4 is on GND in instance /b.
+    assert_eq!(net_of(&project, "R3", "4").as_deref(), Some("GND"));
+}
+
+/// KS16: a sheet used twice can fit its parts differently per instance as drawn (one
+/// instance below a DNP sheet); the variant still applies on top.
+#[test]
+fn each_sheet_instance_keeps_its_own_fitting_states() {
+    use ecad_model::schematic::PartStates;
+    let mut d = design();
+    let sch = d.schematic.as_mut().unwrap();
+    sch.sheets[1].symbols[0].instance_states.insert(
+        "/b".into(),
+        PartStates {
+            dnp: true,
+            exclude_from_bom: true,
+            exclude_from_board: false,
+        },
+    );
+    let project = Project::analyze(&d, None);
+    let row = |p: &Project, des: &str| {
+        let r = p.components.iter().find(|c| c.designator == des).unwrap();
+        (r.dnp, r.exclude_from_bom)
+    };
+    assert_eq!(row(&project, "R2"), (false, false));
+    assert_eq!(row(&project, "R3"), (true, true));
+    d.variants[0].part_mut("R3").dnp = Some(false);
+    let fitted = Project::analyze(&d, Some("Lite"));
+    assert_eq!(row(&fitted, "R3"), (false, true));
+}
+
+/// AS5 / CX3: an Altium multi-channel design as the Altium reader writes it. A
+/// `Repeat(CH,1,3)` sheet symbol becomes three sheet symbols `CH1..CH3` of one child sheet;
+/// each channel's `Repeat(Input)` entry sits on its own point (off the bus end) with a
+/// hidden local label `Input<i>`, and the plain entry `Shared` stays on one point for all
+/// three. Channel nets stay apart, the repeated port fans out one net per channel (the
+/// connector breaks the `Input[1..3]` bus out with labels), the shared entry is common.
+#[test]
+fn repeated_channels_fan_out_repeated_ports_and_share_the_others() {
+    let entry = Point::new(mm(40.0), mm(10.0));
+    let shared_at = p(40.0, -10.0);
+    let mut top = Sheet {
+        name: "Top".into(),
+        file_name: "Top.SchDoc".into(),
+        ..Sheet::default()
+    };
+    let mut j1 = SchSymbol {
+        designator: "J1".into(),
+        value: "CONN".into(),
+        ..SchSymbol::default()
+    };
+    for i in 1..=3 {
+        let y = 30.0 - 5.0 * f64::from(i);
+        j1.pins.push(pin(&i.to_string(), p(0.0, y)));
+        top.wires.push(wire(p(0.0, y), p(10.0, y)));
+        top.labels
+            .push(label(LabelKind::Local, &format!("Input{i}"), p(10.0, y)));
+    }
+    j1.pins.push(pin("4", p(0.0, -10.0)));
+    top.wires.push(wire(p(0.0, -10.0), shared_at));
+    top.symbols.push(j1);
+    // The bus drawn to the repeated entry ends on the original entry point.
+    top.buses
+        .push(wire(p(30.0, 10.0), Point::new(mm(40.0), mm(10.0))));
+    top.labels
+        .push(label(LabelKind::Local, "Input[1..3]", p(30.0, 10.0)));
+    for k in 0..3_i64 {
+        let at = Point::new(entry.x + k + 1, entry.y);
+        let mut hidden = label(LabelKind::Local, &format!("Input{}", k + 1), at);
+        hidden.text.visible = false;
+        top.labels.push(hidden);
+        top.sheet_symbols.push(SheetSymbol {
+            name: format!("CH{}", k + 1),
+            file_name: "Channel.SchDoc".into(),
+            uid: Some(format!("CH{}", k + 1)),
+            pins: vec![
+                label(LabelKind::SheetPin, "Input", at),
+                label(LabelKind::SheetPin, "Shared", shared_at),
+            ],
+            ..SheetSymbol::default()
+        });
+    }
+    let mut channel = Sheet {
+        name: "Channel".into(),
+        file_name: "Channel.SchDoc".into(),
+        ..Sheet::default()
+    };
+    let mut r1 = resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0));
+    let mut r2 = resistor("R2", "2k", p(20.0, 0.0), p(30.0, 0.0));
+    for i in 1..=3 {
+        r1.instance_designators
+            .insert(format!("/CH{i}"), format!("R1_CH{i}"));
+        r2.instance_designators
+            .insert(format!("/CH{i}"), format!("R2_CH{i}"));
+    }
+    channel.symbols.extend([r1, r2]);
+    channel.labels.extend([
+        label(LabelKind::Hierarchical, "Input", p(0.0, 0.0)),
+        label(LabelKind::Local, "Mid", p(10.0, 0.0)),
+        label(LabelKind::Local, "Mid", p(20.0, 0.0)),
+        label(LabelKind::Hierarchical, "Shared", p(30.0, 0.0)),
+    ]);
+    let mut schematic = Schematic {
+        sheets: vec![top, channel],
+        instances: Vec::new(),
+    };
+    schematic.build_instances();
+    let paths: Vec<&str> = schematic
+        .instances
+        .iter()
+        .map(|i| i.path.as_str())
+        .collect();
+    assert_eq!(paths, ["/", "/CH1", "/CH2", "/CH3"]);
+    let mut d = Design::new(SourceFormat::Altium, "channels");
+    d.schematic = Some(schematic);
+    let project = Project::analyze(&d, None);
+    let net = |des: &str, number: &str| {
+        net_of(&project, des, number).unwrap_or_else(|| panic!("{des}.{number} has no net"))
+    };
+    for i in 1..=3 {
+        // Channel i's input is connector pin i, through `Input<i>` only.
+        assert_eq!(
+            net(&format!("R1_CH{i}"), "1"),
+            net("J1", &i.to_string()),
+            "CH{i}"
+        );
+        // Each channel's inner net is its own.
+        assert_eq!(
+            net(&format!("R1_CH{i}"), "2"),
+            net(&format!("R2_CH{i}"), "1")
+        );
+        // The shared entry joins every channel to J1.4.
+        assert_eq!(net(&format!("R2_CH{i}"), "2"), net("J1", "4"), "CH{i}");
+    }
+    let inputs: BTreeSet<String> = (1..=3).map(|i| net(&format!("R1_CH{i}"), "1")).collect();
+    let inner: BTreeSet<String> = (1..=3).map(|i| net(&format!("R1_CH{i}"), "2")).collect();
+    assert_eq!(inputs.len(), 3, "{inputs:?}");
+    assert_eq!(inner.len(), 3, "{inner:?}");
+    assert!(inputs.is_disjoint(&inner), "{inputs:?} {inner:?}");
+    assert_ne!(net("J1", "4"), net("J1", "1"));
 }

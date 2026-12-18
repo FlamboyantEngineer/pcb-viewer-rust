@@ -90,6 +90,25 @@ impl Mesh2 {
     }
 }
 
+/// The boundary rings (outlines and holes) of the area `prims` cover together, as each
+/// renderer fills and strokes them.
+pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
+    let mut rings = Vec::new();
+    for prim in prims {
+        contours(prim, &mut rings);
+    }
+    rings
+        .simplify_shape(FillRule::Positive)
+        .into_iter()
+        .flatten()
+        .map(|ring| {
+            ring.into_iter()
+                .map(|p| [p[0] as f32, p[1] as f32])
+                .collect()
+        })
+        .collect()
+}
+
 /// Subtracts `clear` from every paint accumulated so far. The result keeps positive
 /// winding for solid areas (holes wind the other way), so later items can be added to it.
 fn erase(paints: &mut [(Rgba, Vec<Ring>)], clear: &[Ring]) {
@@ -179,48 +198,8 @@ fn disc(center: Pt, radius: f32) -> Ring {
         .collect()
 }
 
-/// A segment is one capsule. This avoids two intersecting full circles and
-/// a rectangle at every joint while keeping the same round-ended trace.
+/// A stroke as the convex pieces of [`super::stroke_pieces`], the outline every renderer
+/// strokes, each wound counter-clockwise for the positive fill rule.
 fn stroke(points: &[Pt], width: f32, closed: bool, out: &mut Vec<Ring>) {
-    if width.is_nan() || width <= 0.0 || width.is_infinite() || points.is_empty() {
-        return;
-    }
-    if !points.iter().flatten().all(|v| v.is_finite()) {
-        // A non-finite coordinate would abort the boolean operations.
-        return;
-    }
-    let half = width * 0.5;
-    let steps = segments(half).div_ceil(2);
-    let radius = f64::from(half);
-    let mut has_length = false;
-    let count = if closed {
-        points.len()
-    } else {
-        points.len() - 1
-    };
-    for (start, end) in points.iter().zip(points.iter().cycle().skip(1)).take(count) {
-        let [x0, y0] = start.map(f64::from);
-        let [x1, y1] = end.map(f64::from);
-        let (dx, dy) = (x1 - x0, y1 - y0);
-        let length = dx.hypot(dy);
-        if length <= 0.0 {
-            continue;
-        }
-        let scale = radius / length;
-        let (u, v) = (dy * scale, -dx * scale);
-        let mut path = Vec::with_capacity(2 * steps + 2);
-        for (x, y, sign) in [(x1, y1, 1.0), (x0, y0, -1.0)] {
-            path.push([x + sign * u, y + sign * v]);
-            for i in 1..steps {
-                let (s, c) = (std::f64::consts::PI * i as f64 / steps as f64).sin_cos();
-                path.push([x + sign * (u * c - v * s), y + sign * (v * c + u * s)]);
-            }
-            path.push([x - sign * u, y - sign * v]);
-        }
-        out.push(path);
-        has_length = true;
-    }
-    if !has_length {
-        out.push(disc(points[0], half));
-    }
+    super::stroke_pieces(points, width, closed, |piece| out.push(piece.to_vec()));
 }

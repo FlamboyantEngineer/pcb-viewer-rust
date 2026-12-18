@@ -50,6 +50,7 @@ fn board_graphics_with_no_stroke_draw_only_their_fill() {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
     }
     let d = board_drawing(&board, &BoardOptions::default());
@@ -70,10 +71,10 @@ fn trapezoid_pads_grow_on_the_minus_x_side() {
             delta: Size::new(mm(0.4), 0),
         },
         size: Size::new(mm(2.0), mm(1.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         ..Pad::default()
     };
     let copper = pad.copper_on(Layer::TOP_COPPER).unwrap();
@@ -106,4 +107,75 @@ fn small_circles_keep_enough_chords() {
     use ecad_model::geometry::Contour;
     let ring = ecad_draw::contour_pts(&Contour::circle(Point::new(0, 0), mm(0.05)));
     assert!(ring.len() >= 16, "{}", ring.len());
+}
+
+/// DR18, R10: a zero stroke width is a hairline wherever a stroke is drawn: a track of width
+/// 0, an unfilled zero-width graphic (an open arc, an unfilled circle) and a filled open
+/// shape. A negative width is not stroked.
+#[test]
+fn zero_width_strokes_are_hairlines() {
+    use ecad_draw::HAIRLINE;
+    use ecad_draw::board::{BoardOptions, board_drawing};
+    use ecad_model::board::{Graphic, Track};
+    use ecad_model::geometry::Stroke;
+    use ecad_model::layer::Layer;
+    let line = Shape::Line {
+        start: Point::new(0, 0),
+        end: Point::new(mm(5.0), 0),
+    };
+    let circle = Shape::Circle {
+        center: Point::new(mm(10.0), 0),
+        radius: mm(1.0),
+    };
+    let mut board = ecad_model::Board {
+        copper_layer_count: 2,
+        ..ecad_model::Board::default()
+    };
+    board.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: 0,
+        net: None,
+        component: None,
+        shape: line.clone(),
+    });
+    for (shape, filled) in [(line.clone(), true), (circle.clone(), false)] {
+        board.graphics.push(Graphic {
+            layer: Layer::TOP_COPPER,
+            shape,
+            stroke: Stroke {
+                width: 0,
+                ..Stroke::default()
+            },
+            filled,
+            component: None,
+            net: None,
+            clear: false,
+            keepout: None,
+        });
+    }
+    let d = board_drawing(&board, &BoardOptions::default());
+    let copper = d.layer(&Layer::TOP_COPPER.key()).unwrap();
+    let widths: Vec<f32> = copper
+        .items
+        .iter()
+        .map(|i| match i.prim {
+            Prim::Stroke { width, .. } | Prim::Circle { width, .. } => width,
+            ref p => panic!("{p:?}"),
+        })
+        .collect();
+    assert_eq!(widths, [HAIRLINE; 3]);
+
+    // An unfilled circle of width 0 is a ring, never a disc; a negative width is nothing.
+    assert!(matches!(
+        shape_prims(&circle, 0.0, false)[..],
+        [Prim::Circle { width, .. }] if width == HAIRLINE
+    ));
+    let none = shape_prims(&circle, -1.0, false);
+    assert!(none.is_empty(), "{none:?}");
+    let none = shape_prims(&line, -1.0, true);
+    assert!(none.is_empty(), "{none:?}");
+    // A filled closed shape keeps only its fill at width 0, as KiCad draws it.
+    assert!(
+        matches!(shape_prims(&circle, 0.0, true)[..], [Prim::Circle { width, .. }] if width == 0.0)
+    );
 }

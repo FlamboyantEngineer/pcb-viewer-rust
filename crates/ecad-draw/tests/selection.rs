@@ -101,7 +101,7 @@ fn only_the_viewed_placement_is_pickable_even_for_through_pads() {
             component: Some(i),
             size: Size::new(mm(2.0), mm(2.0)),
             shape: PadShape::Rect,
-            copper: LayerSpan::THROUGH,
+            copper: Some(LayerSpan::THROUGH),
             ..Pad::default()
         });
     }
@@ -144,6 +144,7 @@ fn repeated_field_values_retain_their_own_index_and_bounds() {
             visible,
         },
         role: ecad_model::schematic::FieldRole::Value,
+        show_name: false,
     };
     let sheet = Sheet {
         symbols: vec![SchSymbol {

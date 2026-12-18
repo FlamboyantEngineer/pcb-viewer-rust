@@ -5,14 +5,15 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchGraphic, Sheet,
-    SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchArea,
+    SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Image, Item, LayerKind, Owner, Prim, Rgba, TextFont,
-    dash_pattern, dashed, flatten_shape, len, pt, shape_prims, text_prim,
+    Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
+    TextFont, contour_pts, dash_pattern, dashed, flatten_shape, len, line_width, pt, shape_prims,
+    text_prim, wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -201,8 +202,15 @@ impl B<'_> {
     }
 
     fn text_with(&mut self, t: &Text, color: Rgba, owner: Option<Owner>, bars: bool, drawn: bool) {
+        if let Some(prim) = self.sheet_text(t, bars, drawn) {
+            self.push(prim, color, owner);
+        }
+    }
+
+    /// The primitive a sheet text draws as, `None` when hidden or empty.
+    fn sheet_text(&self, t: &Text, bars: bool, drawn: bool) -> Option<Prim> {
         if !t.visible || t.text.is_empty() {
-            return;
+            return None;
         }
         let (rotation, anchor) = readable(
             t.rotation,
@@ -241,7 +249,7 @@ impl B<'_> {
             // clamped to a quarter of the size.
             *thickness = self.theme.line.min(*height * 0.25);
         }
-        self.push(prim, color, owner);
+        Some(prim)
     }
 
     fn graphic(&mut self, g: &SchGraphic, default: Rgba, owner: Option<Owner>) {
@@ -311,6 +319,127 @@ impl B<'_> {
                 },
                 color,
                 owner,
+            );
+        }
+    }
+
+    /// A text box: its rectangle with the box's stroke and fill, then its text from the
+    /// anchor the reader placed, its words wrapped to [`SchTextBox::wrap_width`] as KiCad
+    /// wraps them ([`crate::wrap_words`], measured in the typeface the text is drawn in).
+    fn text_box(&mut self, tb: &SchTextBox, default: Rgba, owner: Option<Owner>) {
+        let g = SchGraphic {
+            shape: Shape::Rect {
+                min: tb.min,
+                max: tb.max,
+                corner_radius: 0,
+            },
+            stroke: tb.stroke,
+            fill: tb.fill,
+        };
+        self.graphic(&g, default, owner);
+        let Some(mut prim) = self.sheet_text(&tb.text, false, false) else {
+            return;
+        };
+        let pen = prim.pen();
+        let wrapped = wrap_words(&tb.text.text, len(tb.wrap_width()), pen, |s| {
+            line_width(&prim, s).unwrap_or(0.0)
+        });
+        if let Prim::Text { text, .. } = &mut prim {
+            *text = wrapped;
+        }
+        self.push(prim, col(tb.text.style.color, default), owner);
+    }
+
+    /// A compile mask, blanket or rule area (AS11, R12). Compile masks and blankets shade
+    /// the region they cover with a translucent tint of their fill (Altium draws both
+    /// see-through), a blanket's and a rule area's outline is dashed even when the source
+    /// stores a solid line, and a collapsed compile mask shows only its corner triangle.
+    fn area(&mut self, a: &SchArea) {
+        let th = self.theme;
+        let mut g = a.graphic.clone();
+        let tint = |c: Option<Rgba>| {
+            let c = c.unwrap_or(th.note);
+            c.with_alpha(c.0[3].min(AREA_TINT))
+        };
+        let fill = match g.fill {
+            Fill::Color(c) if c.a > 0 => Some(Rgba::from(c)),
+            Fill::Outline => Some(col(g.stroke.color, th.note)),
+            _ => None,
+        };
+        match a.kind {
+            SchAreaKind::CompileMask if a.collapsed => {
+                // Only the corner triangle at the top left shows.
+                let mut bb = Bounds::EMPTY;
+                for p in contour_pts(&a.region.outline) {
+                    bb.include(p);
+                }
+                if bb.is_empty() {
+                    return;
+                }
+                let k = COLLAPSED_MASK.min(bb.size()[0]).min(bb.size()[1]);
+                let (x, y) = (bb.min[0], bb.max[1]);
+                self.push(
+                    Prim::Fill {
+                        rings: vec![vec![[x, y], [x + k, y], [x, y - k]]],
+                    },
+                    fill.unwrap_or(th.note),
+                    None,
+                );
+                return;
+            }
+            SchAreaKind::CompileMask | SchAreaKind::Blanket => {
+                self.push(
+                    Prim::Fill {
+                        rings: crate::polygon_rings(&a.region),
+                    },
+                    tint(fill),
+                    None,
+                );
+            }
+            SchAreaKind::RuleArea => {}
+        }
+        g.fill = if a.kind == SchAreaKind::RuleArea {
+            g.fill
+        } else {
+            Fill::None
+        };
+        if a.kind != SchAreaKind::CompileMask && g.stroke.dash == Dash::Solid {
+            g.stroke.dash = Dash::Dash;
+        }
+        self.graphic(&g, th.note, None);
+    }
+
+    /// A hyperlink: its text, underlined so it reads as a link (AS11, R12).
+    fn hyperlink(&mut self, h: &SchHyperlink) {
+        let color = col(h.text.style.color, self.theme.note);
+        let Some(prim) = self.sheet_text(&h.text, false, false) else {
+            return;
+        };
+        let Prim::Text {
+            rotation, height, ..
+        } = prim
+        else {
+            return;
+        };
+        let b = Item::new(prim.clone()).bounds();
+        let width = (height / 10.0).max(HAIRLINE);
+        let line = if rotation.abs() < 1e-3 {
+            Some([b.min, [b.max[0], b.min[1]]])
+        } else if (rotation - 90.0).abs() < 1e-3 {
+            Some([[b.max[0], b.min[1]], b.max])
+        } else {
+            None
+        };
+        self.push(prim, color, None);
+        if let Some(points) = line {
+            self.push(
+                Prim::Stroke {
+                    points: points.to_vec(),
+                    width,
+                    closed: false,
+                },
+                color,
+                None,
             );
         }
     }
@@ -427,6 +556,8 @@ impl B<'_> {
         let color = col(p.color, th.pin);
         let end = p.body_end();
         let line = th.line;
+        // Decoration marks take the pin's own symbol line width when it has one (AS6).
+        let mark = p.decoration_width.filter(|&w| w > 0).map_or(line, len);
         let (sin, cos) = p.direction.to_radians().sin_cos();
         let along = |from: Point, d: Coord| {
             Point::from_f64(
@@ -445,8 +576,14 @@ impl B<'_> {
             p.decoration,
             PinDecoration::Inverted | PinDecoration::InvertedClock
         );
+        // A falling-edge clock's wedge sits outside the body on the pin, with its tip where
+        // the pin line starts (KiCad `edge_clock_high`, as its plotter draws it).
+        let falling = p.decoration == PinDecoration::FallingEdgeClock;
+        let k = mm(0.635);
         let line_end = if inverted {
             along(end, -2 * bubble)
+        } else if falling {
+            along(end, -k)
         } else {
             end
         };
@@ -456,21 +593,29 @@ impl B<'_> {
                 Prim::Circle {
                     center: pt(along(end, -bubble)),
                     radius: len(bubble),
-                    width: line,
+                    width: mark,
                 },
                 color,
                 Some(owner),
             );
         }
+        if falling {
+            self.polyline(
+                &[side(end, k), along(end, -k), side(end, -k)],
+                color,
+                mark,
+                Some(owner),
+            );
+        }
+        // A clock wedge inside the body; `ClockLow` adds the active-low triangle outside.
         if matches!(
             p.decoration,
-            PinDecoration::Clock | PinDecoration::InvertedClock | PinDecoration::FallingEdgeClock
+            PinDecoration::Clock | PinDecoration::InvertedClock | PinDecoration::ClockLow
         ) {
-            let k = mm(0.635);
             self.polyline(
                 &[side(end, k), along(end, k), side(end, -k)],
                 color,
-                line,
+                mark,
                 Some(owner),
             );
         }
@@ -488,16 +633,16 @@ impl B<'_> {
         };
         let diam = 2 * bubble;
         match p.decoration {
-            PinDecoration::InputLow | PinDecoration::FallingEdgeClock => {
+            PinDecoration::InputLow | PinDecoration::ClockLow => {
                 self.polyline(
                     &[out(diam), up(out(diam), diam), end],
                     color,
-                    line,
+                    mark,
                     Some(owner),
                 );
             }
             PinDecoration::OutputLow => {
-                self.polyline(&[up(end, diam), out(diam)], color, line, Some(owner));
+                self.polyline(&[up(end, diam), out(diam)], color, mark, Some(owner));
             }
             PinDecoration::NonLogic => {
                 for (dx, dy) in [(1, 1), (1, -1)] {
@@ -507,7 +652,7 @@ impl B<'_> {
                             Point::new(end.x + dx * bubble, end.y + dy * bubble),
                         ],
                         color,
-                        line,
+                        mark,
                         Some(owner),
                     );
                 }
@@ -590,6 +735,7 @@ impl B<'_> {
         for g in &l.graphics {
             self.graphic(g, th.body, Some(owner));
         }
+        self.label_parameters(l, owner);
         if !l.text.visible {
             return;
         }
@@ -642,6 +788,48 @@ impl B<'_> {
         }
     }
 }
+
+impl B<'_> {
+    /// The parameters of a directive (an Altium parameter set, a KiCad directive label's
+    /// fields) as `name: value` lines below the label's text anchor, one text height apart
+    /// and in its colour (AS11, R12). A specific No-ERC's suppressed kinds are not shown.
+    fn label_parameters(&mut self, l: &NetLabel, owner: Owner) {
+        let shown: Vec<String> = l
+            .parameters
+            .iter()
+            .filter(|(k, _)| k.as_str() != "NoErc")
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        let height = if l.text.style.height > 0 {
+            l.text.style.height
+        } else {
+            mm(1.27)
+        };
+        let t = Text {
+            text: shown.join("\n"),
+            position: Point::new(l.text.position.x, l.text.position.y - height * 3 / 2),
+            rotation: 0.0,
+            style: ecad_model::geometry::TextStyle {
+                height,
+                h_align: HAlign::Left,
+                v_align: VAlign::Top,
+                color: l.text.style.color,
+                ..l.text.style.clone()
+            },
+            visible: true,
+        };
+        self.text(&t, col(l.text.style.color, self.theme.note), Some(owner));
+    }
+}
+
+/// Most opacity of the tint that shades a compile mask or blanket.
+const AREA_TINT: u8 = 0x40;
+
+/// Side of the corner triangle of a collapsed compile mask, millimetres.
+const COLLAPSED_MASK: f32 = 2.54;
 
 /// The filled area of a schematic graphic. Closed shapes fill as drawn. An open polyline or
 /// Bézier fills as closed by its chord (KiCad fills them whether or not the last point repeats
@@ -803,7 +991,20 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
 
 /// One sheet as a single-layer drawing. Symbol bodies, pins and fields
 /// have distinct [`Owner`] values so they can be selected independently.
+///
+/// Symbols show their own unit and designator ([`SchSymbol::unit`], [`SchSymbol::designator`]);
+/// [`sheet_drawing_in`] draws one sheet instance of a sheet placed more than once.
 pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
+    sheet_drawing_in(sheet, "", theme)
+}
+
+/// Sheet instance `path` ([`ecad_model::schematic::SheetInstance::path`]) of `sheet` as a
+/// single-layer drawing (KS20): each symbol shows the unit of that instance
+/// ([`SchSymbol::graphics_in`], [`SchSymbol::pins_in`], the unit letter of
+/// [`SchSymbol::unit_in`]) and its designator there ([`SchSymbol::designator_in`]). A path
+/// no symbol lists (such as `""`) draws the symbols as stored, like [`sheet_drawing`].
+/// `Owner::Pin { pin, .. }` indexes `pins_in(path)`, as `ecad_project::PinRef::pin` does.
+pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawing {
     let mut b = B {
         theme,
         items: Vec::new(),
@@ -858,6 +1059,15 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
             t.to_mut().text = v;
         }
         b.text(&t, col(t.style.color, theme.note), None);
+    }
+    for a in &sheet.areas {
+        b.area(a);
+    }
+    for tb in &sheet.text_boxes {
+        b.text_box(tb, theme.note, None);
+    }
+    for h in &sheet.hyperlinks {
+        b.hyperlink(h);
     }
     let mut targets = crate::SelectionTargets::default();
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
@@ -914,12 +1124,35 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     // Parts drawn as several units show the unit letter after the designator (U2A, U2B).
     let mut units: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for sym in &sheet.symbols {
-        *units.entry(sym.designator.as_str()).or_default() += 1;
+        *units.entry(sym.designator_in(path)).or_default() += 1;
     }
     for (si, sym) in sheet.symbols.iter().enumerate() {
         let start = b.items.len();
-        for g in &sym.graphics {
+        let (unit, designator, pins) = (
+            sym.unit_in(path),
+            sym.designator_in(path),
+            sym.pins_in(path),
+        );
+        for g in sym.graphics_in(path) {
             b.graphic(g, theme.body, Some(Owner::Symbol(si)));
+        }
+        for img in &sym.images {
+            images.push(Image {
+                mime: img.mime.clone(),
+                data: img.data.clone(),
+            });
+            b.push(
+                Prim::Image {
+                    min: pt(img.min),
+                    max: pt(img.max),
+                    image: images.len() - 1,
+                },
+                theme.body,
+                Some(Owner::Symbol(si)),
+            );
+        }
+        for tb in &sym.text_boxes {
+            b.text_box(tb, theme.body, Some(Owner::Symbol(si)));
         }
         let mut body = Bounds::EMPTY;
         for item in &b.items[start..] {
@@ -934,14 +1167,14 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
         // Include visible pin geometry in the highlight only. Pin labels,
         // component fields and the gaps between pins are not body targets.
         let mut outline = body;
-        for pin in sym.pins.iter().filter(|p| !p.hidden) {
+        for pin in pins.iter().filter(|p| !p.hidden) {
             outline.include(pt(pin.position));
             outline.include(pt(pin.body_end()));
         }
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);
         }
-        for (pi, p) in sym.pins.iter().enumerate() {
+        for (pi, p) in pins.iter().enumerate() {
             b.pin(
                 p,
                 Owner::Pin {
@@ -958,20 +1191,22 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
                 _ if f.name.is_empty() => theme.body,
                 _ => theme.field,
             };
-            let multi = sym.unit_count > 1
-                || sym.unit > 1
-                || units.get(sym.designator.as_str()).is_some_and(|&n| n > 1);
-            if multi
-                && f.role == FieldRole::Reference
-                && f.text.text == sym.designator
-                && (1..=26).contains(&sym.unit)
-            {
-                let mut t = f.text.clone();
-                t.text.push(char::from(b'A' + (sym.unit - 1) as u8));
-                b.text(&t, col(t.style.color, c), owner);
-                continue;
+            let multi =
+                sym.unit_count > 1 || unit > 1 || units.get(designator).is_some_and(|&n| n > 1);
+            let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
+            let mut t = std::borrow::Cow::Borrowed(&f.text);
+            if reference && designator != sym.designator {
+                designator.clone_into(&mut t.to_mut().text);
             }
-            b.text(&f.text, col(f.text.style.color, c), owner);
+            if multi && reference && (1..=26).contains(&unit) {
+                t.to_mut().text.push(char::from(b'A' + (unit - 1) as u8));
+            }
+            if f.show_name && !f.name.is_empty() {
+                // Altium SHOWNAME, KiCad show_name: the name before the value (AS17).
+                let shown = format!("{}: {}", f.name, t.text);
+                t.to_mut().text = shown;
+            }
+            b.text(&t, col(t.style.color, c), owner);
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {

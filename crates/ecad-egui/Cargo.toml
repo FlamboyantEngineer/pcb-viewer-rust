@@ -19,6 +19,8 @@ bytemuck = "1"
 # from a sibling checkout (CI clones it next to this repository). Only the widgets are used, so
 # none of its optional parts (PDF viewer, emoji images) are asked for here.
 rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0", default-features = false }
+# Pure-Rust PNG, JPEG and BMP decoders for embedded schematic images (feature `images`).
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"], optional = true }
 
 # Heavy optional parts are off by default; an application turns on the ones it shows.
 [features]
@@ -28,6 +30,9 @@ default = []
 liberation-fonts = ["ecad-draw/liberation-fonts", "pcb-scene3d/liberation-fonts"]
 ## Loads STEP component models in the 3D view (pcb-scene3d's truck-based reader).
 step = ["pcb-scene3d/step"]
+## Decodes embedded PNG, JPEG and BMP images on the 2D canvas (pure Rust, also on the web).
+## Without it each image is drawn as a framed placeholder naming its type.
+images = ["dep:image"]
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.

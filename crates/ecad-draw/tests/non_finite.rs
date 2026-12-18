@@ -66,6 +66,7 @@ fn non_finite_angles_in_a_board_do_not_panic() {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
         board.graphics.push(Graphic {
             layer: Layer::TOP_COPPER,
@@ -80,6 +81,7 @@ fn non_finite_angles_in_a_board_do_not_panic() {
             component: None,
             net: None,
             clear: i == 2,
+            keepout: None,
         });
         board.pads.push(Pad {
             shape: PadShape::RoundRect {
@@ -87,7 +89,7 @@ fn non_finite_angles_in_a_board_do_not_panic() {
             },
             size: Size::new(mm(1.0), mm(2.0)),
             rotation: r,
-            copper: LayerSpan::THROUGH,
+            copper: Some(LayerSpan::THROUGH),
             ..Pad::default()
         });
     }

@@ -107,7 +107,11 @@ impl FlatRegion {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Board {
-    /// Total finished thickness.
+    /// Total finished thickness: the sum of every stack-up layer that has a thickness, outer
+    /// copper and both solder masks included (copper, dielectric, adhesive, stiffener, solder
+    /// mask; silkscreen and paste count nothing). KiCad stores this sum as `(general
+    /// (thickness))`; the Altium reader adds up its main layer stack the same way. Without a
+    /// stack-up the source's value or [`crate::layer::DEFAULT_BOARD_THICKNESS`].
     pub thickness: Coord,
     /// Physical layers, top to bottom. May be empty when the source has no stack-up.
     pub stackup: Vec<StackEntry>,
@@ -329,7 +333,7 @@ pub struct Component {
     pub position: Point,
     /// Rotation, degrees counter-clockwise as seen from the top, on both sides. Readers
     /// normalise it to `[0, 360)`. See [`Component::local_to_board`] for the frame it defines.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Mounting side.
     pub side: Side,
@@ -401,9 +405,12 @@ pub enum ModelSource {
         /// every placement of one embedded file points at the same buffer: readers clone the
         /// `Arc`, not the bytes.
         ///
-        /// The serde form leaves the bytes out (the JSON form is lossy for payloads): a model
-        /// read back from it has the name and an empty `data`.
-        #[cfg_attr(feature = "serde", serde(skip))]
+        /// The serde form writes the bytes as base64 text; JSON written before round 2 has no
+        /// bytes and reads back with an empty `data`.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, with = "crate::serde_util::shared_bytes")
+        )]
         data: Arc<[u8]>,
     },
     /// A model generated from parameters, such as an extruded Altium body.
@@ -443,16 +450,15 @@ pub enum ModelFormat {
 
 impl ModelFormat {
     /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
-    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`. Anything else is `Unknown`, including the
-    /// gzip-compressed `stpz` and `wrz` that KiCad also reads: no loader in this workspace
-    /// inflates them, so they are not named as a format they cannot be read as (a loader
-    /// treats them as a model it cannot load).
+    /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the gzip-compressed `stpz` (STEP) and
+    /// `wrz` (VRML) that KiCad also reads and `pcb-scene3d` inflates (S3-15). Anything else
+    /// is `Unknown`.
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or("");
         match ext {
-            "step" | "stp" => ModelFormat::Step,
-            "wrl" | "vrml" => ModelFormat::Wrl,
+            "step" | "stp" | "stpz" => ModelFormat::Step,
+            "wrl" | "vrml" | "wrz" => ModelFormat::Wrl,
             "gltf" | "glb" => ModelFormat::Gltf,
             "stl" => ModelFormat::Stl,
             "obj" => ModelFormat::Obj,
@@ -481,13 +487,13 @@ pub struct Model3d {
     /// Offset from the component origin, in the component's frame.
     pub offset: Point3,
     /// Rotation about X, Y and Z in degrees, applied in that order, in the component's frame.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite3"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle3"))]
     pub rotation: [f64; 3],
     /// Scale along X, Y and Z.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite3"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle3"))]
     pub scale: [f64; 3],
     /// Opacity in `[0, 1]`.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub opacity: f64,
     /// Whether the model is shown.
     pub visible: bool,
@@ -578,9 +584,21 @@ impl PadCopper {
     /// Local polygons for a copper, mask or stencil face. Margins grow the standard
     /// pad shapes along their normals. Free-form outlines retain their authored shape.
     fn polygons_with_margin(&self, margin: Coord) -> Vec<Polygon> {
+        self.polygons_with_margins(margin, margin)
+    }
+
+    /// [`PadCopper::polygons_with_margin`] with a different margin along the pad's own X and
+    /// Y axes: the size grows by `2 * margin_x` and `2 * margin_y`; corner radii, chamfers and
+    /// octagon cuts grow by the smaller of the two. Equal margins give exactly the isotropic
+    /// result.
+    fn polygons_with_margins(&self, margin_x: Coord, margin_y: Coord) -> Vec<Polygon> {
         let o = self.offset;
-        let expand = |v: Coord| v.saturating_add(margin.saturating_mul(2));
-        let (w, h) = (expand(self.size.width), expand(self.size.height));
+        let margin = margin_x.min(margin_y);
+        let expand = |v: Coord, m: Coord| v.saturating_add(m.saturating_mul(2));
+        let (w, h) = (
+            expand(self.size.width, margin_x),
+            expand(self.size.height, margin_y),
+        );
         if (w <= 0 || h <= 0) && !matches!(self.shape, PadShape::Custom { .. }) {
             return Vec::new();
         }
@@ -736,21 +754,24 @@ pub struct Drill {
     pub diameter: Coord,
     /// Slot length end to end; `None` for a round hole.
     pub slot_length: Option<Coord>,
-    /// Slot direction relative to the parent, degrees counter-clockwise: relative to the pad
-    /// for a pad's drill, relative to [`Hole::rotation`] for a free hole. The direction on the
-    /// board is the parent's rotation plus this value (see [`Drill::contour`]).
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    /// Slot direction, degrees counter-clockwise: relative to the pad for a pad's drill
+    /// (the direction on the board is the pad rotation plus this value, see
+    /// [`Drill::contour`]); absolute for a free [`Hole`].
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub slot_rotation: f64,
     /// Hole centre measured from [`Pad::position`] (the centre of the copper shape), in the
     /// pad's own unrotated frame. Zero for a hole centred in its copper. For a [`Hole`] it is
-    /// measured from [`Hole::position`] and is normally zero.
+    /// measured from [`Hole::position`] in board axes and is normally zero.
     pub offset: Point,
     /// Whether the hole wall is plated.
     pub plated: bool,
 }
 
 /// A pad.
-#[derive(Debug, Clone, PartialEq, Default)]
+///
+/// `Pad::default()` is a round SMD-kind pad of size 0 spanning all copper
+/// (`copper: Some(LayerSpan::THROUGH)`), every other field empty, as before round 2.
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Pad {
     /// Owning component.
@@ -764,7 +785,7 @@ pub struct Pad {
     pub position: Point,
     /// Rotation in degrees counter-clockwise, board frame (absolute, the component rotation
     /// included). Readers normalise it to `[0, 360)`.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Shape on the outer layers (and inner layers unless overridden).
     pub shape: PadShape,
@@ -772,10 +793,16 @@ pub struct Pad {
     pub size: Size,
     /// Different copper on specific layers (Altium top-middle-bottom or full stacks).
     pub layer_overrides: Vec<(Layer, PadCopper)>,
-    /// Copper layers the pad spans. SMD pads span one layer.
-    pub copper: LayerSpan,
-    /// Solder mask openings on [top, bottom]: `true` means the mask is OPEN over the pad.
-    /// Note the opposite sense of [`Via::tented`], where `true` means covered.
+    /// Copper layers the pad spans. SMD pads span one layer. `None`: the pad has no copper at
+    /// all, such as a stencil-only aperture or an Altium pad on a non-copper layer (this
+    /// replaces the `LayerSpan::NONE` sentinel of earlier versions, which still reads as `None`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, deserialize_with = "crate::serde_util::copper_span")
+    )]
+    pub copper: Option<LayerSpan>,
+    /// Solder mask openings on [top, bottom]: `true` means the mask is OPEN over the pad (the
+    /// same sense as [`Via::mask_opening`] returning `Some`).
     pub mask: [bool; 2],
     /// Solder paste on each side.
     pub paste: [bool; 2],
@@ -787,10 +814,41 @@ pub struct Pad {
     /// (pad, then footprint, then board rule). `None` means the source has no value anywhere;
     /// treat it as 0.
     pub paste_margin: Option<Coord>,
+    /// Paste expansion that scales with the pad, as a fraction of the pad size per axis (KiCad
+    /// `solder_paste_margin_ratio`, effective value after inheritance, usually negative). The
+    /// stencil aperture along each axis of the pad's own frame is
+    /// `size + 2 * (paste_margin + round(size * ratio))` on that axis, see
+    /// [`Pad::paste_margins`]. `None` (and every reader that has no ratio) means 0; a reader
+    /// that folds the ratio into `paste_margin` itself leaves it `None`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub paste_margin_ratio: Option<f64>,
     /// The hole, for through-hole pads.
     pub drill: Option<Drill>,
     /// Net.
     pub net: Option<NetId>,
+}
+
+impl Default for Pad {
+    fn default() -> Self {
+        Self {
+            component: None,
+            number: String::new(),
+            kind: PadKind::default(),
+            position: Point::ZERO,
+            rotation: 0.0,
+            shape: PadShape::default(),
+            size: Size::default(),
+            layer_overrides: Vec::new(),
+            copper: Some(LayerSpan::THROUGH),
+            mask: [false; 2],
+            paste: [false; 2],
+            mask_margin: None,
+            paste_margin: None,
+            paste_margin_ratio: None,
+            drill: None,
+            net: None,
+        }
+    }
 }
 
 impl Pad {
@@ -800,7 +858,7 @@ impl Pad {
     /// ([`PadKind::NonPlated`] or `drill.plated == false`) has copper on the layers it spans
     /// unless the land does not extend past the hole on that layer.
     pub fn copper_on(&self, layer: Layer) -> Option<PadCopper> {
-        if !self.copper.contains(layer) {
+        if !self.copper.is_some_and(|span| span.contains(layer)) {
             return None;
         }
         let copper = match self.layer_overrides.iter().find(|(l, _)| *l == layer) {
@@ -838,7 +896,20 @@ impl Pad {
     /// rotates with the pad. Both faces already use board coordinates, including on
     /// mirrored footprints, so the bottom face needs no further reflection.
     pub fn placed_polygons(&self, copper: &PadCopper, margin: Coord) -> Vec<Polygon> {
-        let mut polygons = copper.polygons_with_margin(margin);
+        self.placed_polygons_per_axis(copper, margin, margin)
+    }
+
+    /// Like [`Pad::placed_polygons`], with a separate margin along the pad's own X and Y axes
+    /// (before rotation), as [`Pad::paste_margins`] returns them. Corner radii, chamfers and
+    /// octagon cuts grow by the smaller margin. Equal margins give exactly
+    /// `placed_polygons(copper, margin)`.
+    pub fn placed_polygons_per_axis(
+        &self,
+        copper: &PadCopper,
+        margin_x: Coord,
+        margin_y: Coord,
+    ) -> Vec<Polygon> {
+        let mut polygons = copper.polygons_with_margins(margin_x, margin_y);
         let (sin, cos) = self.rotation.to_radians().sin_cos();
         let place = |p: &mut Point| {
             let (x, y) = (p.x as f64, p.y as f64);
@@ -861,6 +932,23 @@ impl Pad {
         polygons
     }
 
+    /// The paste expansion of `copper` along the pad's own X and Y axes:
+    /// `paste_margin + round(size.width * ratio)` and `paste_margin + round(size.height * ratio)`,
+    /// where `ratio` is [`Pad::paste_margin_ratio`] (0 when `None` or not finite) and a missing
+    /// `paste_margin` counts as 0. Draw the stencil with [`Pad::placed_polygons_per_axis`].
+    pub fn paste_margins(&self, copper: &PadCopper) -> (Coord, Coord) {
+        let base = self.paste_margin.unwrap_or(0);
+        let ratio = self
+            .paste_margin_ratio
+            .filter(|r| r.is_finite())
+            .unwrap_or(0.0);
+        let part = |v: Coord| (v as f64 * ratio).round() as Coord;
+        (
+            base.saturating_add(part(copper.size.width)),
+            base.saturating_add(part(copper.size.height)),
+        )
+    }
+
     /// Whether the mask is open on `side`.
     pub fn mask_open(&self, side: Side) -> bool {
         self.mask[side as usize]
@@ -869,6 +957,18 @@ impl Pad {
     /// Whether paste is applied on `side`.
     pub fn has_paste(&self, side: Side) -> bool {
         self.paste[side as usize]
+    }
+
+    /// The stencil aperture on `side` in board coordinates: empty without paste there,
+    /// otherwise [`Pad::surface_geometry`] grown per axis by [`Pad::paste_margins`]. The one
+    /// rule the 2D paste layer and the 3D paste share.
+    pub fn paste_polygons(&self, side: Side) -> Vec<Polygon> {
+        if !self.has_paste(side) {
+            return Vec::new();
+        }
+        let geometry = self.surface_geometry(side);
+        let (x, y) = self.paste_margins(&geometry);
+        self.placed_polygons_per_axis(&geometry, x, y)
     }
 }
 
@@ -926,12 +1026,16 @@ pub struct Track {
 }
 
 /// A via.
+///
+/// The serde form also reads the `tented: [bool; 2]` key written before round 2 (`true` =
+/// [`ViaMask::Covered`], `false` = an opening of the land `diameter`).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(from = "crate::serde_util::ViaRepr"))]
 pub struct Via {
     /// Center.
     pub position: Point,
-    /// Copper diameter.
+    /// Copper land diameter on every spanned layer without an entry in `layer_diameters`.
     pub diameter: Coord,
     /// Drill diameter.
     pub drill: Coord,
@@ -939,9 +1043,135 @@ pub struct Via {
     pub span: LayerSpan,
     /// Net.
     pub net: Option<NetId>,
-    /// Solder mask COVERS the via on [top, bottom]. Note the opposite sense of [`Pad::mask`],
-    /// where `true` means an opening.
-    pub tented: [bool; 2],
+    /// Solder mask on [top, bottom] (index with `side as usize`): covered, or open with a
+    /// given opening diameter. Replaces `tented` (where `true` meant covered).
+    pub mask: [ViaMask; 2],
+    /// Land diameters that differ from `diameter` on specific copper layers (KiCad custom via
+    /// padstacks, Altium per-layer via stacks), at most one entry per layer, in any order. A
+    /// value at or below `drill` means the via has no annular land on that layer (KiCad's
+    /// unused-layer removal): only the plated barrel crosses it. Empty for a uniform via.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub layer_diameters: Vec<(Layer, Coord)>,
+}
+
+impl Via {
+    /// The land diameter on `layer`: `None` when the via does not span that copper layer,
+    /// otherwise the `layer_diameters` entry for it or `diameter`. A result `<= drill` means
+    /// no annular land there (only the barrel).
+    pub fn diameter_on(&self, layer: Layer) -> Option<Coord> {
+        if !self.span.contains(layer) {
+            return None;
+        }
+        Some(
+            self.layer_diameters
+                .iter()
+                .find(|(l, _)| *l == layer)
+                .map_or(self.diameter, |(_, d)| *d),
+        )
+    }
+
+    /// The annular land diameter on copper `layer`: [`Via::diameter_on`] when it is larger
+    /// than the drill, `None` where the via has no land (outside its span, or a removed
+    /// unused-layer land). The one rule the 2D copper layers and the 3D foils share.
+    pub fn land_on(&self, layer: Layer) -> Option<Coord> {
+        self.diameter_on(layer).filter(|&d| d > self.drill)
+    }
+
+    /// The diameter of the solder mask opening on `side`, or `None` when the mask covers the
+    /// via there.
+    pub fn mask_opening(&self, side: Side) -> Option<Coord> {
+        match self.mask[side as usize] {
+            ViaMask::Covered => None,
+            ViaMask::Open { diameter } => Some(diameter),
+        }
+    }
+
+    /// Whether the solder mask covers the via on `side` (it is tented).
+    pub fn tented(&self, side: Side) -> bool {
+        self.mask_opening(side).is_none()
+    }
+}
+
+/// The solder mask over one side of a [`Via`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+pub enum ViaMask {
+    /// The mask covers the via (tented): no opening.
+    #[default]
+    Covered,
+    /// A round opening centred on the via.
+    Open {
+        /// Opening diameter, nanometres. KiCad: land diameter on that face + 2 × the effective
+        /// via mask margin; Altium: the exact opening (from the land, or from the hole edge,
+        /// manual or rule expansion). An opening smaller than the drill still uncovers the
+        /// barrel; consumers draw exactly this circle.
+        diameter: Coord,
+    },
+}
+
+impl ViaMask {
+    /// An opening of `land + 2 * margin`, or [`ViaMask::Covered`] when that is not positive.
+    pub fn open_with_margin(land: Coord, margin: Coord) -> Self {
+        let diameter = land.saturating_add(margin.saturating_mul(2));
+        if diameter > 0 {
+            ViaMask::Open { diameter }
+        } else {
+            ViaMask::Covered
+        }
+    }
+}
+
+/// What a keep-out restricts, in KiCad's and Altium's shared vocabulary. A `true` flag means the
+/// object kind is NOT allowed inside the area or on the shape.
+///
+/// KiCad `(keepout (tracks not_allowed) (vias …) (pads …) (copperpour …) (footprints …))` maps
+/// one to one. Altium `KEEPOUTRESTRICTIONS`: via → `vias`, track → `tracks`, copper (fills,
+/// regions, polygons) → `pours`, SMD pad or TH pad → `pads`; Altium has no footprint
+/// restriction (`footprints = false`), and a missing restriction field means [`KeepOut::ALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct KeepOut {
+    /// Tracks and arcs are not allowed.
+    pub tracks: bool,
+    /// Vias are not allowed.
+    pub vias: bool,
+    /// Pads are not allowed.
+    pub pads: bool,
+    /// Copper pours, fills and regions are not allowed.
+    pub pours: bool,
+    /// Footprints (components) are not allowed.
+    pub footprints: bool,
+}
+
+impl KeepOut {
+    /// Everything is restricted: the default for a keep-out whose source names no restriction.
+    pub const ALL: KeepOut = KeepOut {
+        tracks: true,
+        vias: true,
+        pads: true,
+        pours: true,
+        footprints: true,
+    };
+    /// Nothing is restricted: a rule area that only carries rules (KiCad `placement` areas).
+    pub const NONE: KeepOut = KeepOut {
+        tracks: false,
+        vias: false,
+        pads: false,
+        pours: false,
+        footprints: false,
+    };
+}
+
+impl Default for KeepOut {
+    /// [`KeepOut::ALL`].
+    fn default() -> Self {
+        Self::ALL
+    }
 }
 
 /// A copper pour or filled region.
@@ -954,15 +1184,28 @@ pub struct Zone {
     pub net: Option<NetId>,
     /// The drawn boundary of the pour.
     pub outline: Contour,
+    /// Holes in the drawn boundary (KiCad's second and later `polygon` of a zone): the zone
+    /// covers `outline` minus these. Empty for most zones.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub holes: Vec<Contour>,
     /// The computed fill, ready to draw. Empty when the source stored no fill.
     pub fill: Vec<Polygon>,
     /// Fill priority: a higher value fills first and wins where pours overlap (KiCad's
     /// meaning; the Altium reader inverts its pour index to match).
     pub priority: i32,
-    /// A rule area or keep-out rather than copper. A closed keep-out area is a `Zone` with
-    /// `keepout = true` on the layer it restricts; [`Layer::KeepOut`] only holds artwork drawn
-    /// on a keep-out layer.
-    pub keepout: bool,
+    /// `Some` for a rule area or keep-out rather than copper, saying what it restricts; `None`
+    /// for copper. A closed keep-out area is a `Zone` with `keepout: Some(..)` on the layer it
+    /// restricts ([`Layer::KeepOut`] when it restricts every copper layer). A rule area that
+    /// restricts nothing (KiCad `placement`) is `Some(KeepOut::NONE)`. Was a `bool` before
+    /// round 2; the serde form still reads `true` (as [`KeepOut::ALL`]) and `false`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, deserialize_with = "crate::serde_util::keepout::deserialize")
+    )]
+    pub keepout: Option<KeepOut>,
     /// Owning component.
     pub component: Option<ComponentId>,
     /// Name in the source, if any.
@@ -989,6 +1232,15 @@ pub struct Graphic {
     /// [`Board::graphics`] order (Gerber `LPC`, Altium plane voids and cut-out regions).
     /// Consumers must honour that order; later shapes draw over the cleared area again.
     pub clear: bool,
+    /// `Some` when the shape is a keep-out (an open or closed keep-out line, arc or shape),
+    /// saying what it restricts; it restricts `layer` (every copper layer when `layer` is
+    /// [`Layer::KeepOut`]). Drawn in the keep-out style. `None` for ordinary artwork. A closed
+    /// keep-out AREA is better a [`Zone`] with `keepout`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub keepout: Option<KeepOut>,
 }
 
 /// What a text on the board represents.
@@ -1042,19 +1294,19 @@ pub struct BoardText {
 }
 
 /// A hole that is not part of a pad or via, such as a mounting hole drawn as a hole.
+///
+/// The serde form also reads the `rotation` key written before round 2 (added to
+/// `drill.slot_rotation`).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(from = "crate::serde_util::HoleRepr"))]
 pub struct Hole {
     /// Center.
     pub position: Point,
-    /// Hole geometry. Its `slot_rotation` is relative to [`Hole::rotation`].
+    /// Hole geometry. `drill.slot_rotation` is the slot direction on the board, absolute,
+    /// degrees counter-clockwise (a free hole has no parent to be relative to); the outline is
+    /// `drill.contour(position, 0.0)`.
     pub drill: Drill,
-    /// Rotation of the hole's frame, degrees counter-clockwise. The slot direction on the
-    /// board is `rotation + drill.slot_rotation`; a reader that knows only one absolute slot
-    /// angle stores it in one of the two and leaves the other 0. Consumers add both, as
-    /// [`Drill::contour`] does when given `rotation`.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
-    pub rotation: f64,
     /// Copper layers the hole is drilled through; `None` is a through hole (all layers).
     /// Blind and buried drill files fill it.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1111,7 +1363,7 @@ mod model_tests {
         Pad {
             kind: PadKind::NonPlated,
             size: Size::new(mm(size), mm(size)),
-            copper: LayerSpan::THROUGH,
+            copper: Some(LayerSpan::THROUGH),
             drill: Some(drill),
             ..Pad::default()
         }
@@ -1271,7 +1523,86 @@ mod model_tests {
         }
     }
 
-    /// S3-15: compressed model files are not classified as a format no loader can read.
+    #[test]
+    fn via_lands_and_mask_openings_per_layer_and_side() {
+        let v = Via {
+            position: Point::ZERO,
+            diameter: mm(0.6),
+            drill: mm(0.3),
+            span: LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::Copper(2),
+            },
+            net: None,
+            mask: [
+                ViaMask::open_with_margin(mm(0.3), mm(0.03)),
+                ViaMask::Covered,
+            ],
+            layer_diameters: vec![(Layer::Copper(1), mm(0.3))],
+        };
+        assert_eq!(v.diameter_on(Layer::TOP_COPPER), Some(mm(0.6)));
+        assert_eq!(v.diameter_on(Layer::Copper(1)), Some(mm(0.3)));
+        assert_eq!(v.diameter_on(Layer::BOTTOM_COPPER), None);
+        // A land no larger than the drill is no land (unused-layer removal).
+        assert_eq!(v.land_on(Layer::TOP_COPPER), Some(mm(0.6)));
+        assert_eq!(v.land_on(Layer::Copper(1)), None);
+        assert_eq!(v.land_on(Layer::BOTTOM_COPPER), None);
+        assert_eq!(v.mask_opening(Side::Top), Some(mm(0.36)));
+        assert!(!v.tented(Side::Top) && v.tented(Side::Bottom));
+        assert_eq!(
+            ViaMask::open_with_margin(mm(0.3), -mm(0.2)),
+            ViaMask::Covered
+        );
+    }
+
+    #[test]
+    fn paste_ratio_grows_each_axis_by_its_own_size() {
+        let pad = Pad {
+            shape: PadShape::Rect,
+            size: Size::new(mm(2.0), mm(1.0)),
+            copper: Some(LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::TOP_COPPER,
+            }),
+            paste: [true, false],
+            paste_margin: Some(-mm(0.05)),
+            paste_margin_ratio: Some(-0.1),
+            ..Pad::default()
+        };
+        let copper = pad.surface_geometry(Side::Top);
+        assert_eq!(pad.paste_margins(&copper), (-mm(0.25), -mm(0.15)));
+        let (mx, my) = pad.paste_margins(&copper);
+        let b = pad.placed_polygons_per_axis(&copper, mx, my)[0]
+            .outline
+            .bbox();
+        assert_eq!((b.width(), b.height()), (mm(1.5), mm(0.7)));
+        assert_eq!(
+            pad.paste_polygons(Side::Top),
+            pad.placed_polygons_per_axis(&copper, mx, my)
+        );
+        assert!(
+            pad.paste_polygons(Side::Bottom).is_empty(),
+            "no paste below"
+        );
+        // Without a ratio both margins equal the absolute one and match the isotropic path.
+        let plain = Pad {
+            paste_margin_ratio: None,
+            ..pad.clone()
+        };
+        assert_eq!(plain.paste_margins(&copper), (-mm(0.05), -mm(0.05)));
+        assert_eq!(
+            plain.placed_polygons_per_axis(&copper, -mm(0.05), -mm(0.05)),
+            plain.placed_polygons(&copper, -mm(0.05))
+        );
+        // A pad without copper has none anywhere.
+        let none = Pad {
+            copper: None,
+            ..pad
+        };
+        assert!(none.copper_on(Layer::TOP_COPPER).is_none());
+    }
+
+    /// S3-15: compressed model files name the format they hold.
     #[test]
     fn model_formats_name_only_what_loaders_read() {
         for (path, format) in [
@@ -1282,13 +1613,13 @@ mod model_tests {
             ("b.glb", ModelFormat::Gltf),
             ("b.stl", ModelFormat::Stl),
             ("b.obj", ModelFormat::Obj),
-            ("b.stpz", ModelFormat::Unknown),
-            ("b.wrz", ModelFormat::Unknown),
+            ("b.stpz", ModelFormat::Step),
+            ("b.WRZ", ModelFormat::Wrl),
             ("b", ModelFormat::Unknown),
         ] {
             assert_eq!(ModelFormat::from_path(path), format, "{path}");
         }
-        assert_eq!(Model3d::from_path("x.stpz").format, ModelFormat::Unknown);
+        assert_eq!(Model3d::from_path("x.stpz").format, ModelFormat::Step);
     }
 }
 
@@ -1297,7 +1628,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn non_finite_angles_and_embedded_bytes_still_read_back() {
+    fn non_finite_angles_and_embedded_bytes_round_trip() {
         let mut board = Board::default();
         board.pads.push(Pad {
             rotation: f64::NAN,
@@ -1328,27 +1659,112 @@ mod tests {
             component: None,
             net: None,
             clear: false,
+            keepout: None,
         });
         let json = serde_json::to_string(&board).unwrap();
+        assert!(json.contains(r#""rotation":"inf""#), "{json}");
         let back: Board = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.pads[0].rotation.to_bits(), 0.0f64.to_bits());
-        assert_eq!(back.components[0].rotation.to_bits(), 0.0f64.to_bits());
+        assert!(back.pads[0].rotation.is_nan());
+        assert_eq!(back.components[0].rotation, f64::INFINITY);
+        let r = back.components[0].models[0].rotation;
+        assert!(r[0].is_nan());
         assert_eq!(
-            back.components[0].models[0].rotation.map(f64::to_bits),
-            [0.0, 0.0, 90.0].map(f64::to_bits)
+            r[1..].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            [0.0f64.to_bits(), 90.0f64.to_bits()]
         );
         let ModelSource::Embedded { name, data } = &back.components[0].models[0].source else {
             panic!("embedded model expected");
         };
-        assert_eq!((name.as_str(), data.len()), ("part.step", 0));
+        assert_eq!(
+            (name.as_str(), &data[..]),
+            ("part.step", &b"ISO-10303-21;"[..])
+        );
         assert!(matches!(
             back.graphics[0].shape,
-            Shape::Arc { start_angle, sweep, .. } if start_angle == 0.0 && sweep == 0.0
+            Shape::Arc { start_angle, sweep, .. }
+                if start_angle.is_nan() && sweep == f64::NEG_INFINITY
         ));
-        // `null`, as older versions wrote a NaN, reads as 0 too.
-        let old = json.replace("\"rotation\":0.0", "\"rotation\":null");
+        // `null`, as versions before round 1 wrote a NaN, reads as 0; a model without its
+        // bytes (written before round 2) reads with empty data.
+        let old = json
+            .replace(r#""rotation":"NaN""#, r#""rotation":null"#)
+            .replace(r#","data":"SVNPLTEwMzAzLTIxOw==""#, "");
         assert_ne!(old, json);
-        assert!(serde_json::from_str::<Board>(&old).is_ok());
+        let back: Board = serde_json::from_str(&old).unwrap();
+        assert_eq!(back.pads[0].rotation.to_bits(), 0.0f64.to_bits());
+        let ModelSource::Embedded { data, .. } = &back.components[0].models[0].source else {
+            panic!("embedded model expected");
+        };
+        assert!(data.is_empty(), "{data:?}");
+    }
+
+    #[test]
+    fn earlier_layouts_of_vias_holes_pads_and_zones_still_read() {
+        let via = r#"{"position":{"x":0,"y":0},"diameter":600000,"drill":300000,
+            "span":{"from":{"kind":"copper","index":0},"to":{"kind":"copper","index":255}},
+            "net":null,"tented":[true,false]}"#;
+        let v: Via = serde_json::from_str(via).unwrap();
+        assert_eq!(
+            v.mask,
+            [ViaMask::Covered, ViaMask::Open { diameter: 600_000 }]
+        );
+        assert_eq!(
+            serde_json::from_str::<Via>(&serde_json::to_string(&v).unwrap()).unwrap(),
+            v
+        );
+
+        let hole = r#"{"position":{"x":0,"y":0},"rotation":30.0,
+            "drill":{"diameter":1,"slot_length":5,"slot_rotation":15.0,"offset":{"x":0,"y":0},"plated":false}}"#;
+        let h: Hole = serde_json::from_str(hole).unwrap();
+        assert!((h.drill.slot_rotation - 45.0).abs() < 1e-12);
+        assert_eq!(
+            serde_json::from_str::<Hole>(&serde_json::to_string(&h).unwrap()).unwrap(),
+            h
+        );
+
+        let mut pad = serde_json::to_value(Pad::default()).unwrap();
+        pad["copper"] = serde_json::json!({"from":{"kind":"drill"},"to":{"kind":"drill"}});
+        assert_eq!(
+            serde_json::from_value::<Pad>(pad.clone()).unwrap().copper,
+            None
+        );
+        pad["copper"] = serde_json::json!({"from":{"kind":"copper","index":0},"to":{"kind":"copper","index":0}});
+        assert_eq!(
+            serde_json::from_value::<Pad>(pad).unwrap().copper,
+            Some(LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::TOP_COPPER
+            })
+        );
+
+        let zone = Zone {
+            layer: Layer::TOP_COPPER,
+            net: None,
+            outline: Contour::rect(Point::ZERO, Point::new(10, 10)),
+            holes: Vec::new(),
+            fill: Vec::new(),
+            priority: 0,
+            keepout: Some(KeepOut {
+                vias: false,
+                ..KeepOut::ALL
+            }),
+            component: None,
+            name: None,
+        };
+        let mut z = serde_json::to_value(&zone).unwrap();
+        assert_eq!(serde_json::from_value::<Zone>(z.clone()).unwrap(), zone);
+        z["keepout"] = serde_json::json!(true);
+        assert_eq!(
+            serde_json::from_value::<Zone>(z.clone()).unwrap().keepout,
+            Some(KeepOut::ALL)
+        );
+        z["keepout"] = serde_json::json!(false);
+        assert_eq!(
+            serde_json::from_value::<Zone>(z.clone()).unwrap().keepout,
+            None
+        );
+        z.as_object_mut().unwrap().remove("keepout");
+        assert_eq!(serde_json::from_value::<Zone>(z).unwrap().keepout, None);
     }
 
     #[test]

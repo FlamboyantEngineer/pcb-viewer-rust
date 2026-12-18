@@ -353,7 +353,7 @@ mod tests {
             pads: vec![Pad {
                 shape: PadShape::Rect,
                 size: Size::new(mm(1.0), mm(1.0)),
-                copper: LayerSpan::THROUGH,
+                copper: Some(LayerSpan::THROUGH),
                 ..Pad::default()
             }],
             ..Board::default()

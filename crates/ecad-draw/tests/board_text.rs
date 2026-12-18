@@ -221,3 +221,39 @@ fn outline_layout_and_box_agree_in_both_views() {
         }
     }
 }
+
+/// DR26 (c): an Altium outline text anchored at the bottom sits with its first baseline on
+/// the anchor, so its box reaches below the anchor by the descent and further lines stack
+/// below; a KiCad bottom anchor stays the box's bottom.
+#[test]
+fn altium_bottom_anchored_outline_text_box_hangs_from_its_baseline() {
+    let boxed = |text: &str, metrics: TextMetrics| {
+        let mut t = board_text(
+            Layer::Silkscreen(Side::Top),
+            0.0,
+            HAlign::Left,
+            VAlign::Bottom,
+            false,
+        );
+        t.text.text = text.into();
+        t.text.style.font = Some("Arial".into());
+        t.text.style.metrics = metrics;
+        let prim = board_text_prim(&t);
+        let em = prim.outline_layout(false).unwrap().em;
+        (Item::new(prim).bounds(), em)
+    };
+    let (one, em) = boxed("SFP1", TextMetrics::Altium);
+    let pitch = em * ecad_draw::OUTLINE_LINE_PITCH;
+    let ascent = em * ecad_draw::OUTLINE_ASCENT;
+    assert!((one.max[1] - (20.0 + ascent)).abs() < 1e-4, "{one:?}");
+    assert!(
+        (one.min[1] - (20.0 + ascent - pitch)).abs() < 1e-4,
+        "{one:?}"
+    );
+    assert!(one.min[1] < 20.0);
+    let (two, _) = boxed("SFP1\nJ2", TextMetrics::Altium);
+    assert!((two.max[1] - one.max[1]).abs() < 1e-4);
+    assert!((two.min[1] - (one.min[1] - pitch)).abs() < 1e-4, "{two:?}");
+    let (kicad, _) = boxed("SFP1\nJ2", TextMetrics::KiCad);
+    assert!((kicad.min[1] - 20.0).abs() < 1e-4, "{kicad:?}");
+}

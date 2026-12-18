@@ -9,6 +9,12 @@ use ecad_model::layer::{Layer, LayerSpan, Side};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb, math};
 
+/// Laminate face of the 1.6 mm board without a stack-up (default copper 0.035 mm and mask
+/// 0.025 mm inside the board thickness, S3-13).
+const FACE: f32 = 0.74;
+/// Where parts sit: the paste top, 0.04 mm over the outer copper surface (0.775 mm).
+const SEAT: f64 = 0.815;
+
 fn board() -> Board {
     let mut b = Board {
         thickness: mm(1.6),
@@ -56,10 +62,10 @@ fn board() -> Board {
                 corner_radius: mm(0.1),
             },
             size: Size::new(mm(0.8), mm(0.9)),
-            copper: LayerSpan {
+            copper: Some(LayerSpan {
                 from: Layer::TOP_COPPER,
                 to: Layer::TOP_COPPER,
-            },
+            }),
             mask: [true, false],
             ..Pad::default()
         });
@@ -112,7 +118,7 @@ fn builds_board_meshes_and_component_frames() {
     let faces = &scene.meshes[0];
     let (lo, hi) = faces.bounds().unwrap();
     assert!((lo[0] + 10.0).abs() < 1e-4 && (hi[0] - 10.0).abs() < 1e-4);
-    assert!((hi[2] - 0.8).abs() < 1e-4 && (lo[2] + 0.8).abs() < 1e-4);
+    assert!((hi[2] - FACE).abs() < 1e-4 && (lo[2] + FACE).abs() < 1e-4);
 
     // R1 gets a placeholder over its pads; J1's extruded body hangs below the board.
     let r1 = &scene.components[0];
@@ -123,18 +129,21 @@ fn builds_board_meshes_and_component_frames() {
     body.transform(&j1.transform);
     let (lo, hi) = body.bounds().unwrap();
     assert!(
-        (hi[2] + 0.8).abs() < 1e-4,
-        "top of body at board bottom: {hi:?}"
+        (f64::from(hi[2]) + SEAT).abs() < 1e-4,
+        "top of body on the bottom paste: {hi:?}"
     );
-    assert!((lo[2] + 2.8).abs() < 1e-4, "body 2 mm below: {lo:?}");
+    assert!(
+        (f64::from(lo[2]) + SEAT + 2.0).abs() < 1e-4,
+        "body 2 mm below: {lo:?}"
+    );
     assert!((lo[0] - 4.0).abs() < 1e-4 && (hi[0] - 6.0).abs() < 1e-4);
 
     // Bottom frame Rz(90)·Rx(180): the footprint flips about its own X axis, so local +X maps
     // to board +Y and local +Y to board +X for a 90 degree component, and Z points down.
     let p = math::apply(&j1.transform, [1.0, 0.0, 0.0]);
-    assert!((p[0] - 5.0).abs() < 1e-9 && (p[1] - 1.0).abs() < 1e-9 && (p[2] + 0.8).abs() < 1e-9);
+    assert!((p[0] - 5.0).abs() < 1e-9 && (p[1] - 1.0).abs() < 1e-9 && (p[2] + SEAT).abs() < 1e-9);
     let p = math::apply(&j1.transform, [0.0, 1.0, 1.0]);
-    assert!((p[0] - 6.0).abs() < 1e-9 && p[1].abs() < 1e-9 && (p[2] + 1.8).abs() < 1e-9);
+    assert!((p[0] - 6.0).abs() < 1e-9 && p[1].abs() < 1e-9 && (p[2] + SEAT + 1.0).abs() < 1e-9);
     // A proper rotation: no mirrored winding.
     assert!((det3(&j1.transform) - 1.0).abs() < 1e-12);
 }
@@ -188,7 +197,7 @@ fn bottom_models_keep_their_kicad_world_placement() {
             ),
         )
     };
-    let at = [2.0, -2.0, -0.8]; // (12, 3) from the scene origin (10, 5), bottom face
+    let at = [2.0, -2.0, -SEAT]; // (12, 3) from the scene origin (10, 5), bottom seat
     let old_frame = mul(
         &mul(&translate(at[0], at[1], at[2]), &rotate_z(30.0)),
         &rotate_y(180.0),
@@ -234,8 +243,8 @@ fn draws_silkscreen_text() {
         .find(|m| m.name == "silkscreen_top")
         .expect("silkscreen mesh");
     let (lo, hi) = silk.bounds().unwrap();
-    // Text sits on the top face, around its anchor (scene origin is the board centre).
-    assert!(lo[2] > 0.8 && hi[2] < 0.9);
+    // Text sits on the top mask (0.8 mm), around its anchor (scene origin is the board centre).
+    assert!(lo[2] > 0.8 && hi[2] < 0.81, "{lo:?} {hi:?}");
     assert!(lo[0] > -5.5 && hi[0] < -2.5, "{lo:?} {hi:?}");
     assert!(lo[1] > 1.5 && hi[1] < 3.5, "{lo:?} {hi:?}");
 }
@@ -284,10 +293,10 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         position: Point::from_mm(15.0, 5.0),
         rotation: 90.0,
         layer_overrides: vec![(Layer::BOTTOM_COPPER, face.clone())],
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::BOTTOM_COPPER,
             to: Layer::BOTTOM_COPPER,
-        },
+        }),
         mask: [false, true],
         paste: [false, true],
         ..Default::default()
@@ -314,6 +323,7 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         component: Some(0),
         net: None,
         clear: false,
+        keepout: None,
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let mesh = |name: &str| scene.meshes.iter().find(|m| m.name == name).unwrap();
@@ -322,12 +332,12 @@ fn rotated_bottom_pad_and_stencil_align_in_both_views() {
         // The same board coordinates, relative to the (10, 5) scene centre.
         assert_eq!(lo[..2], [3.5, 1.0]);
         assert_eq!(hi[..2], [4.5, 3.0]);
-        assert!(hi[2] < -0.8);
+        assert!(hi[2] < -FACE);
     }
     let (lo, hi) = mesh("paste_top").bounds().unwrap();
     assert_eq!(lo[..2], [-8.0, -3.0]);
     assert_eq!(hi[..2], [-7.0, -1.0]);
-    assert!(lo[2] > 0.8);
+    assert!(lo[2] > FACE);
 }
 
 #[test]
@@ -362,10 +372,10 @@ fn face_specific_pad_margins_and_stencil_only_pads() {
         Vec::<Polygon>::new()
     );
     b.pads = vec![pad.clone()];
-    pad.copper = LayerSpan {
+    pad.copper = Some(LayerSpan {
         from: Layer::BOTTOM_COPPER,
         to: Layer::BOTTOM_COPPER,
-    };
+    });
     pad.position = Point::from_mm(8.0, 4.0);
     pad.paste = [true, false];
     pad.paste_margin = None;
@@ -422,9 +432,9 @@ fn a_board_inside_a_panel_frame_cut_out_stays_solid() {
         .iter()
         .find(|m| m.name == "board_faces")
         .unwrap();
-    assert!(covers_up(faces, 0.0, 0.0, 0.8), "inner board centre");
-    assert!(covers_up(faces, -45.0, 0.0, 0.8), "frame");
-    assert!(!covers_up(faces, -35.0, 0.0, 0.8), "slot");
+    assert!(covers_up(faces, 0.0, 0.0, FACE), "inner board centre");
+    assert!(covers_up(faces, -45.0, 0.0, FACE), "frame");
+    assert!(!covers_up(faces, -35.0, 0.0, FACE), "slot");
 }
 
 #[test]
