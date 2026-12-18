@@ -1238,12 +1238,13 @@ impl DrawingView {
         let rotation = egui::emath::Rot2::from_angle(angle.to_radians());
         let pos = self.camera.to_screen(rect, *position) - rotation * pivot.to_vec2();
         let shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
-        if !(*bold && color.is_opaque()) && !bars.contains(&true) {
+        // Overlapping impressions of translucent ink would blend twice where they overlap.
+        let bold = *bold && color.is_opaque();
+        if !bold && !bars.contains(&true) {
             return Some(Shape::Text(shape));
         }
         let mut out = vec![Shape::Text(shape.clone())];
-        // Overlapping impressions of translucent ink would blend twice where they overlap.
-        if *bold && color.is_opaque() {
+        if bold {
             // Thicken the regular face along its local baseline, keeping its advances.
             // Multiple impressions prevent visible gaps even at high magnification.
             let offset = (size * 0.038).max(0.45);
@@ -1729,7 +1730,7 @@ mod tests {
         let translucent: std::collections::BTreeSet<[u8; 4]> = lines
             .iter()
             .filter(|c| !c.is_opaque())
-            .map(|c| c.to_array())
+            .map(egui::Color32::to_array)
             .collect();
         assert!(
             translucent.is_empty(),

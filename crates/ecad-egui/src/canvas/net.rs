@@ -475,7 +475,13 @@ mod tests {
             it.clear = true;
             it
         };
-        let mut l = DrawLayer::new("in1", "In1", LayerKind::Copper, Rgba::hex(0xc08040), true);
+        let mut l = DrawLayer::new(
+            "in1",
+            "In1",
+            LayerKind::Copper,
+            Rgba::hex(0x00c0_8040),
+            true,
+        );
         // Net 7 drawn, then a void in it; a void in net 8's place before net 8 is drawn.
         l.items.push(Item::new(square(0.0)).net(Some(7)));
         l.items.push(hole(0.0));
