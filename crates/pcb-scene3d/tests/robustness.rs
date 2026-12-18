@@ -112,3 +112,75 @@ fn a_model_with_coordinates_beyond_f32_is_not_loaded() {
     assert!(load_bytes(stl("1").as_bytes(), ModelFormat::Stl).is_some());
     assert!(load_bytes(stl("1.0E300").as_bytes(), ModelFormat::Stl).is_none());
 }
+
+fn vrml_shape() -> &'static str {
+    "Shape { geometry IndexedFaceSet { coord Coordinate { point [0 0 0, 1 0 0, 0 1 0] } coordIndex [0 1 2 -1] } }"
+}
+
+/// Parses on a thread with the default 2 MiB stack of a spawned thread, as a model loading
+/// thread would, so that unbounded recursion fails the test instead of passing on the
+/// larger main stack.
+fn parse_on_thread(text: String) -> (Option<usize>, std::time::Duration) {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let tris = pcb_scene3d::vrml::parse(&text)
+                .map(|m| m.meshes.iter().map(|m| m.triangle_count()).sum());
+            (tris, start.elapsed())
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// S4-5: nesting deeper than the reader follows is refused, not a stack overflow; ordinary
+/// nesting still reads.
+#[test]
+fn deeply_nested_vrml_is_refused_without_overflowing_the_stack() {
+    let nested = |levels: usize| {
+        format!(
+            "#VRML V2.0 utf8\n{}{}{}",
+            "Group { children [ ".repeat(levels),
+            vrml_shape(),
+            " ] }".repeat(levels)
+        )
+    };
+    assert_eq!(parse_on_thread(nested(100)).0, Some(1));
+    let (tris, time) = parse_on_thread(nested(20_000));
+    assert_eq!(tris, None);
+    assert!(time.as_secs() < 2, "{time:?}");
+    // A chain of definitions nests through `USE` rather than in the text.
+    let mut chain = format!("#VRML V2.0 utf8\nDEF a0 {}\n", vrml_shape());
+    for i in 1..2_000 {
+        chain.push_str(&format!(
+            "DEF a{i} Group {{ children [ USE a{} ] }}\n",
+            i - 1
+        ));
+    }
+    assert_eq!(parse_on_thread(chain).0, None);
+}
+
+/// S4-5: `USE` shares a definition, and a model that multiplies a few hundred bytes into
+/// millions of triangles is refused quickly instead of exhausting memory.
+#[test]
+fn a_vrml_use_bomb_is_refused_quickly() {
+    let bomb = |levels: usize| {
+        let mut s = format!("#VRML V2.0 utf8\nDEF a0 {}\n", vrml_shape());
+        for i in 1..=levels {
+            s.push_str(&format!("DEF a{i} Group {{ children ["));
+            for _ in 0..10 {
+                s.push_str(&format!(" USE a{}", i - 1));
+            }
+            s.push_str(" ] }\n");
+        }
+        s
+    };
+    // Modest instancing reads: 1 + 10 + 100 shapes.
+    assert_eq!(parse_on_thread(bomb(2)).0, Some(111));
+    for levels in [6, 7, 9] {
+        let (tris, time) = parse_on_thread(bomb(levels));
+        assert_eq!(tris, None, "{levels} levels");
+        assert!(time.as_secs() < 2, "{levels} levels: {time:?}");
+    }
+}
