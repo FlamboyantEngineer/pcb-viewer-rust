@@ -169,6 +169,68 @@ fn an_island_zone_is_cut_out_of_the_outer_zone() {
     }
 }
 
+/// D4-10. Two Altium boards stored a split island and its surrounding plane
+/// without POURINDEX, in opposite orders. Reproduce the topology with plain
+/// rectangles and a through via on the island's net.
+#[test]
+fn equal_priority_plane_islands_own_their_vias_in_both_orders() {
+    let mut b = plane_board();
+    let host = b.intern_net("HOST");
+    let island = b.intern_net("ISLAND");
+    let p = Point::from_mm;
+    b.zones.extend([
+        zone(PLANE, Some(island), p(5.0, 5.0), p(12.0, 12.0), 0),
+        zone(PLANE, Some(host), Point::ZERO, p(20.0, 20.0), 0),
+    ]);
+    for z in &mut b.zones {
+        z.fill.clear();
+    }
+    b.vias.push(ecad_model::board::Via {
+        position: p(7.0, 7.0),
+        drill: mm(0.4),
+        diameter: mm(0.8),
+        span: LayerSpan::THROUGH,
+        net: Some(island),
+        mask: [ecad_model::board::ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    });
+    for _ in 0..2 {
+        let plane = negative_plane(&b, PLANE).unwrap();
+        assert!(plane.antipads.is_empty(), "{:?}", plane.antipads);
+        let d = board_drawing(&b, &BoardOptions::default());
+        let layer = d.layer(&PLANE.key()).unwrap();
+        for (net, inside) in [(host, false), (island, true)] {
+            let [_, picked] = Mesh2::board_layer_split(layer, |i| i.net == Some(net));
+            assert_eq!(
+                coats(&picked, [9.03, 9.02]) > 0,
+                inside,
+                "island, net {net}"
+            );
+            assert_eq!(coats(&picked, [2.03, 2.02]) > 0, !inside, "host, net {net}");
+        }
+        b.zones.reverse();
+    }
+}
+
+#[test]
+fn equal_priority_plane_partial_overlaps_keep_the_existing_order() {
+    use ecad_draw::board::plane_zone_beats;
+    let mut b = plane_board();
+    let p = Point::from_mm;
+    b.zones.extend([
+        zone(PLANE, Some(0), p(2.0, 2.0), p(8.0, 6.0), 0),
+        zone(PLANE, Some(1), p(4.0, 1.0), p(19.0, 19.0), 0),
+    ]);
+    assert!(plane_zone_beats(&b, 1, 0));
+    // Even with every corner inside, crossing a hole is only a partial overlap.
+    b.zones[1].outline = Contour::rect(Point::ZERO, p(19.0, 19.0));
+    b.zones[1]
+        .holes
+        .push(Contour::rect(p(3.0, 3.0), p(4.0, 4.0)));
+    assert!(plane_zone_beats(&b, 1, 0));
+    assert!(!plane_zone_beats(&b, 0, 1));
+}
+
 fn knockout_designator(b: &mut Board) {
     b.texts.push(BoardText {
         layer: Layer::Silkscreen(Side::Top),

@@ -274,6 +274,24 @@ fn the_overlay_of_a_negative_plane_loses_what_other_nets_draw_on_it() {
 }
 
 #[test]
+fn equal_priority_plane_islands_keep_their_own_net_in_both_orders() {
+    let mut b = board();
+    b.copper_layer_count = 4;
+    b.negative_planes.push(Layer::Copper(1));
+    b.zones.push(plane_zone(2, [2.0, -2.0], [6.0, 2.0], 0));
+    b.zones.push(plane_zone(1, [-8.0, -4.0], [8.0, 4.0], 0));
+    for _ in 0..2 {
+        let host = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
+        let island = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(2));
+        assert!(!covers(&host, "inner_copper_1", [4.0, 0.5]));
+        assert!(covers(&island, "inner_copper_1", [4.0, 0.5]));
+        assert!(covers(&host, "inner_copper_1", [-4.0, 0.5]));
+        assert!(!covers(&island, "inner_copper_1", [-4.0, 0.5]));
+        b.zones.reverse();
+    }
+}
+
+#[test]
 fn a_higher_priority_island_on_a_negative_plane_is_highlighted_for_its_own_net_only() {
     // S3-3 (round 3): the plane net at a point is the net of the highest-priority zone there,
     // as `ecad_draw::board::negative_plane` decides it.

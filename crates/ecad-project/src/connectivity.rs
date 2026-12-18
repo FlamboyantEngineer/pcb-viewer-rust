@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use ecad_model::Point;
+use ecad_model::{Point, SourceFormat};
+
+mod harness;
 use ecad_model::schematic::{
     LabelKind, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance,
 };
@@ -116,8 +118,12 @@ impl<'a> Aliases<'a> {
 /// matches them (vectors by position, groups by member name), across bus wires and sheet
 /// pins, and a net carrying a bus member is named after the matching member of the bus
 /// chain's strongest driver.
-#[allow(clippy::too_many_lines)]
 pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
+    nets_for_format(schematic, SourceFormat::KiCad)
+}
+
+/// Project analysis knows the source tool even when the schematic alone does not.
+pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Vec<SchNet> {
     let built;
     let instances: &[SheetInstance] = if schematic.instances.is_empty() {
         let mut copy = Schematic {
@@ -162,6 +168,12 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     let mut label_names: Vec<(usize, usize, String)> = Vec::new();
     let mut bus_list: Vec<BusItem> = Vec::new();
     let mut bus_subs = 0usize;
+    let mut harnesses = harness::Harnesses::default();
+    let mut repeated_names = HashSet::new();
+    let mut uses = vec![0usize; schematic.sheets.len()];
+    for inst in instances {
+        uses[inst.sheet] += 1;
+    }
 
     for (ii, inst) in instances.iter().enumerate() {
         let sheet = &schematic.sheets[inst.sheet];
@@ -170,6 +182,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             |uf: &mut UnionFind, p: Point| *points.entry(p).or_insert_with(|| uf.add());
         // Altium compile masks: objects lying wholly inside one are not compiled.
         let masks = has_compile_masks(sheet);
+        let contacts = harness::contacts(sheet);
         let masked = |p: Point| masks && sheet.masked(p);
         let live_wire: Vec<bool> = sheet
             .wires
@@ -234,7 +247,14 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                 continue;
             }
             // A sheet used several times may show a different unit per instance.
+            let mut unique = HashSet::new();
             for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
+                if format == SourceFormat::KiCad
+                    && !pin.name.is_empty()
+                    && !unique.insert(&pin.name)
+                {
+                    repeated_names.insert((ii, si, pin.name.as_str()));
+                }
                 let at = pin.position;
                 let alone = !touches_wire(at) && !labelled.contains(&at);
                 // Pins stacked under a no-connect marker with nothing else there stay apart:
@@ -252,25 +272,57 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                     },
                     n,
                 ));
-                // A hidden power-input pin of an ordinary symbol is a global power driver: it
-                // joins the global net named after the pin, wired or not (KiCad only warns
-                // in ERC about a wired one). Power symbols name their net by a label instead.
+                // Altium stores "Connect To" on the pin. A hidden power
+                // input without an override uses its pin name, as in KiCad.
+                let supply = pin
+                    .hidden_net
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        (pin.electrical == PinElectrical::PowerIn && !pin.name.is_empty())
+                            .then_some(pin.name.as_str())
+                    });
                 if !sym.power
                     && pin.hidden
-                    && pin.electrical == PinElectrical::PowerIn
-                    && !pin.name.is_empty()
+                    && let Some(name) = supply
                 {
                     let g = *global_names
-                        .entry(pin.name.clone())
+                        .entry(name.to_owned())
                         .or_insert_with(|| uf.add());
-                    globals_on.insert((ii, pin.name.clone()));
+                    globals_on.insert((ii, name.to_owned()));
                     uf.join(n, g);
-                    names.push((n, 1, 0, pin.name.clone()));
+                    names.push((n, 1, 0, name.to_owned()));
+                }
+            }
+        }
+        // Wiring a power port to a hierarchical port confines all power
+        // ports of that name to this sheet. Collect the physical connections
+        // before joining any global power names, independent of file order.
+        let mut local_supplies = HashSet::new();
+        if format == SourceFormat::Altium && inst.parent.is_some() {
+            let mut sheet_ports = Vec::new();
+            let mut power = Vec::new();
+            for l in &sheet.labels {
+                if masked(l.text.position) || harness::is_port(l, &contacts) {
+                    continue;
+                }
+                match l.kind {
+                    LabelKind::Hierarchical => sheet_ports.push(anchor(&mut uf, l.text.position)),
+                    LabelKind::Power => {
+                        power.push((anchor(&mut uf, l.text.position), l.text.text.as_str()));
+                    }
+                    _ => {}
+                }
+            }
+            let roots: HashSet<_> = sheet_ports.into_iter().map(|n| uf.find(n)).collect();
+            for (n, name) in power {
+                if roots.contains(&uf.find(n)) {
+                    local_supplies.insert(name);
                 }
             }
         }
         for (li, l) in sheet.labels.iter().enumerate() {
-            if masked(l.text.position) {
+            if masked(l.text.position) || harness::is_port(l, &contacts) {
                 continue;
             }
             let n = anchor(&mut uf, l.text.position);
@@ -279,7 +331,12 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             if name.is_empty() {
                 continue;
             }
-            match l.kind {
+            let kind = if l.kind == LabelKind::Power && local_supplies.contains(name.as_str()) {
+                LabelKind::Local
+            } else {
+                l.kind
+            };
+            match kind {
                 LabelKind::Global | LabelKind::Power => {
                     let g = *global_names.entry(name.clone()).or_insert_with(|| uf.add());
                     globals_on.insert((ii, name.clone()));
@@ -320,8 +377,15 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                     .position(|c| c.parent == Some(ii) && c.symbol == Some(si))
             })
             .collect();
+        harnesses.add_sheet(sheet, ii, &children, &contacts, masked, |p| {
+            anchor(&mut uf, p)
+        });
         for (s, &child) in sheet.sheet_symbols.iter().zip(&children) {
-            for p in s.pins.iter().filter(|p| !masked(p.text.position)) {
+            for p in s
+                .pins
+                .iter()
+                .filter(|p| !masked(p.text.position) && !harness::is_port(p, &contacts))
+            {
                 let n = anchor(&mut uf, p.text.position);
                 if let Some(child) = child {
                     sheet_pins.push(((child, p.text.text.clone()), n));
@@ -345,6 +409,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
         );
         // A label naming one member of a bus (`USB.D_P`) joins by name like any local label.
     }
+    harnesses.connect(&mut uf);
     for (key, n) in sheet_pins {
         if let Some(&h) = hier_labels.get(&key) {
             uf.join(n, h);
@@ -359,7 +424,37 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     }
     // Bus members are named after the bus chain's chosen driver.
     let renamed = bus_member_names(&bus_list, bus_subs, &display, &depth);
+    // Altium prints a local label without a sheet path when it identifies
+    // just one compiled net. Preserve qualification for unrelated local homonyms.
+    let mut local_roots = HashMap::new();
+    if format == SourceFormat::Altium {
+        for (i, ii, raw) in &mut label_names {
+            let inst = &instances[*ii];
+            // Altium compares the compiled names, including physical room
+            // suffixes. A deeper channel label can win over a parent alias.
+            names[*i].2 = 0;
+            if names[*i].1 == 2 && uses[inst.sheet] > 1 && !inst.name.is_empty() {
+                raw.push('_');
+                raw.push_str(&inst.name);
+            }
+            let root = uf.find(names[*i].0);
+            let first = local_roots.entry(raw.clone()).or_insert(Some(root));
+            if *first != Some(root) {
+                *first = None;
+            }
+        }
+    }
     for (i, ii, raw) in label_names {
+        if local_roots.get(&raw).is_some_and(Option::is_some) && !global_names.contains_key(&raw) {
+            names[i].3 = raw;
+            continue;
+        }
+        if format == SourceFormat::Altium {
+            // Reused local names and global homonyms need a sheet path.
+            // Prefer an unambiguous label, then a port, before either
+            // qualified fallback. Keep the local/port order within each pair.
+            names[i].1 += 2;
+        }
         if let Some(n) = renamed.get(&(ii, raw)) {
             names[i].3.clone_from(n);
         }
@@ -393,7 +488,10 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             pins.sort_unstable();
             let (named, name) = match best.get(&root) {
                 Some((_, _, n)) => (true, n.clone()),
-                None => (false, auto_name(schematic, instances, &pins)),
+                None => (
+                    false,
+                    auto_name(schematic, instances, &pins, format, &repeated_names),
+                ),
             };
             SchNet {
                 name,
@@ -671,7 +769,7 @@ fn bus_items(
     }
     // Bus names on the sheet: labels and sheet pins.
     let mut named: Vec<(Point, &str, u8, Option<usize>)> = Vec::new();
-    for l in &sheet.labels {
+    for l in sheet.labels.iter().filter(|l| l.harness_type().is_none()) {
         let kind = match l.kind {
             LabelKind::Global | LabelKind::Power => BUS_GLOBAL,
             LabelKind::Local => BUS_LOCAL,
@@ -681,7 +779,7 @@ fn bus_items(
         named.push((l.text.position, l.text.text.as_str(), kind, None));
     }
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
-        for p in &s.pins {
+        for p in s.pins.iter().filter(|p| p.harness_type().is_none()) {
             let child = children.get(si).copied().flatten();
             named.push((p.text.position, p.text.text.as_str(), BUS_SHEET_PIN, child));
         }
@@ -1115,19 +1213,65 @@ fn expand_bus<'a>(
     true
 }
 
-fn auto_name(schematic: &Schematic, instances: &[SheetInstance], pins: &[PinRef]) -> String {
-    let label = |p: &PinRef| {
+fn auto_name(
+    schematic: &Schematic,
+    instances: &[SheetInstance],
+    pins: &[PinRef],
+    format: SourceFormat,
+    repeated: &HashSet<(usize, usize, &str)>,
+) -> String {
+    let parts = |p: &PinRef| {
         let inst = &instances[p.instance];
         let sym = &schematic.sheets[inst.sheet].symbols[p.symbol];
         (
-            sym.designator_in(&inst.path).to_owned(),
-            sym.pins_in(&inst.path)[p.pin].number.clone(),
+            sym.designator_in(&inst.path),
+            &sym.pins_in(&inst.path)[p.pin],
+            sym,
+            inst,
         )
     };
-    let mut all: Vec<(String, String)> = pins.iter().map(label).collect();
-    all.sort_by(|a, b| natural_cmp(&a.0, &b.0).then_with(|| natural_cmp(&a.1, &b.1)));
-    let (r, n) = all.into_iter().next().unwrap_or_default();
-    format!("Net-({r}-Pad{n})")
+    if format == SourceFormat::KiCad {
+        // KiCad gives unique pin names precedence, then compares the full
+        // candidates lexically. A repeated name needs its logical pin number.
+        return pins
+            .iter()
+            .map(|p| {
+                let (des, pin, sym, inst) = parts(p);
+                let mut reference = des.to_owned();
+                let unit = sym.unit_in(&inst.path);
+                if (sym.unit_count > 1 || unit > 1) && (1..=26).contains(&unit) {
+                    reference.push(char::from(b'A' + (unit - 1) as u8));
+                }
+                let named = !pin.name.is_empty() && pin.name != pin.number;
+                let suffix =
+                    !named || repeated.contains(&(p.instance, p.symbol, pin.name.as_str()));
+                if named {
+                    reference.push('-');
+                    reference.push_str(&pin.name);
+                }
+                if suffix {
+                    reference.push_str("-Pad");
+                    reference.push_str(&pin.number);
+                }
+                (suffix, format!("Net-({reference})"))
+            })
+            .min()
+            .map(|(_, name)| name)
+            .unwrap_or_default();
+    }
+    let (r, n) = pins
+        .iter()
+        .map(|p| {
+            let (des, pin, _, _) = parts(p);
+            (des, pin.number.as_str())
+        })
+        .min_by(|a, b| natural_cmp(a.0, b.0).then_with(|| natural_cmp(a.1, b.1)))
+        .unwrap_or_default();
+    if format == SourceFormat::Altium {
+        format!("Net{r}_{n}")
+    } else {
+        format!("Net-({r}-Pad{n})")
+    }
 }
 
 fn on_segment(p: Point, a: Point, b: Point) -> bool {
