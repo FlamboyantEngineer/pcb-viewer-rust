@@ -1268,6 +1268,10 @@ impl DrawingView {
                 }
                 i += 1;
             }
+            // `bars` has a flag for the newline, which has no glyph.
+            if row.ends_with_newline {
+                i += 1;
+            }
         }
         Some(Shape::Vec(out))
     }
@@ -1604,6 +1608,76 @@ mod tests {
             let row = &text.galley.rows[0];
             let baseline = text.pos.y + row.pos.y + row.glyphs[0].pos.y;
             assert!((baseline - rect.center().y).abs() < 0.01);
+        });
+    }
+
+    /// DR-4: overbars on the second line of outline text bar its own characters.
+    #[test]
+    fn overbars_on_later_lines_cover_their_characters() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        v.camera.center = [0.0, 0.0];
+        v.camera.scale = 24.0;
+        let label = Text {
+            text: "AB\n~{CD}".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                ..Default::default()
+            },
+            visible: true,
+        };
+        h.frame_only(|ui| {
+            let anchor = Anchor {
+                h: HAlign::Left,
+                v: VAlign::Top,
+            };
+            let item = Item::new(text_prim(&label, 0.0, anchor, false));
+            let bounds = item.bounds();
+            let shape = v.text_shape(
+                ui,
+                rect,
+                &item,
+                bounds,
+                &v.drawing.layers[0],
+                bounds,
+                0.0,
+                1.0.into(),
+            );
+            let Some(Shape::Vec(out)) = shape else {
+                panic!("expected text with overbars");
+            };
+            let Shape::Text(text) = &out[0] else {
+                panic!("expected text");
+            };
+            let row = &text.galley.rows[1];
+            let want: Vec<(f32, f32)> = row
+                .glyphs
+                .iter()
+                .map(|g| {
+                    let x = text.pos.x + row.pos.x + g.pos.x;
+                    (x, x + g.advance_width)
+                })
+                .collect();
+            let bars: Vec<(f32, f32)> = out
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::LineSegment { points, .. } => Some((points[0].x, points[1].x)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), want.len(), "{bars:?} vs {want:?}");
+            for (b, w) in bars.iter().zip(&want) {
+                assert!(
+                    (b.0 - w.0).abs() < 0.01 && (b.1 - w.1).abs() < 0.01,
+                    "{bars:?} vs {want:?}"
+                );
+            }
         });
     }
 
