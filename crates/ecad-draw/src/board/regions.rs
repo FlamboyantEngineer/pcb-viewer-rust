@@ -51,14 +51,21 @@ pub(super) fn laminates(board: &Board, area: &[Vec<Vec<Pt>>]) -> Vec<(Vec<Vec<Pt
 /// Clip tracks and filled artwork at absent layers. Point objects such as
 /// annotation anchors and drill lands belong to the stack at their centre.
 pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
-    if !board.stack_regions.iter().any(|r| r.contains_layer(layer)) {
+    // A board may describe only its flex tail. A foil missing from every
+    // explicit region still exists on the rest of the primary stack.
+    if dl.items.is_empty()
+        || (!layer.is_copper() && !board.stack_regions.iter().any(|r| r.contains_layer(layer)))
+    {
         return;
     }
-    for region in board
-        .stack_regions
-        .iter()
-        .filter(|r| !r.contains_layer(layer))
-    {
+    for region in board.stack_regions.iter().filter(|r| {
+        r.top > r.bottom
+            && !r.contains_layer(layer)
+            && r.layers
+                .iter()
+                .any(|entry| entry.layer.is_some_and(Layer::is_copper))
+    }) {
+        let mut flat = None;
         let outline = polygon_rings(&region.polygon);
         let bounds = region.polygon.outline.bbox();
         let [x0, y0] = pt(bounds.min);
@@ -116,7 +123,10 @@ pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
                         f64::from(center[0]),
                         f64::from(center[1]),
                     );
-                    if !region.contains_point(p) {
+                    if !flat
+                        .get_or_insert_with(|| region.flattened())
+                        .contains_point(p)
+                    {
                         items.push(item);
                     }
                 }

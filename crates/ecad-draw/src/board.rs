@@ -6,9 +6,9 @@ use ecad_model::Board;
 use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
 use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, Side};
-use ecad_model::outline::{board_polygons, point_in_polygon};
+use ecad_model::outline::{board_regions, point_in_polygon};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::{simplify::SimplifyShape, single::SingleFloatOverlay};
+use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Item, LayerKind, Owner, Prim, Pt, Rgba,
@@ -123,6 +123,27 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
                 .iter()
                 .flat_map(|p| p.layer_overrides.iter().map(|(l, _)| *l)),
         )
+        .chain(
+            board
+                .pads
+                .iter()
+                .filter_map(|p| p.copper)
+                .filter(|s| *s != ecad_model::layer::LayerSpan::THROUGH)
+                .flat_map(|s| [s.from, s.to]),
+        )
+        .chain(
+            board
+                .vias
+                .iter()
+                .filter(|v| v.span != ecad_model::layer::LayerSpan::THROUGH)
+                .flat_map(|v| [v.span.from, v.span.to]),
+        )
+        .chain(
+            board
+                .vias
+                .iter()
+                .flat_map(|v| v.layer_diameters.iter().map(|(l, _)| *l)),
+        )
         .chain(board.negative_planes.iter().copied());
     for layer in named {
         if layer.is_copper() && !copper.contains(&layer) {
@@ -181,6 +202,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         .graphics
         .keys()
         .any(|l| matches!(l, Layer::Silkscreen(_)));
+    let area = board_area(board);
     let mut layers = Vec::new();
     for layer in order {
         let source = board.layers.iter().find(|i| i.layer == layer);
@@ -194,7 +216,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
             || (layer == Layer::Fabrication(front) && !silk_graphics);
         let mut dl = DrawLayer::new(layer.key(), name, kind_of(layer), color, visible);
-        fill_layer(&mut dl, board, &by_layer, layer);
+        fill_layer(&mut dl, board, &by_layer, layer, &area);
         regions::clip(board, layer, &mut dl);
         if layer.is_copper() && layer.side() != Some(front) {
             dl.color = dl.color.with_alpha(170);
@@ -215,7 +237,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         true,
     );
     for (i, p) in board.pads.iter().enumerate() {
-        if let Some(d) = &p.drill {
+        if let Some(d) = p.drill.filter(|d| d.diameter > 0) {
             holes.items.push(
                 Item::new(Prim::Fill {
                     rings: vec![contour_pts(&d.contour(p.position, p.rotation))],
@@ -224,7 +246,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             );
         }
     }
-    for (i, v) in board.vias.iter().enumerate() {
+    for (i, v) in board.vias.iter().enumerate().filter(|(_, v)| v.drill > 0) {
         holes.items.push(
             Item::new(Prim::Circle {
                 center: pt(v.position),
@@ -234,7 +256,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
             .owner(Some(Owner::Via(i))),
         );
     }
-    for h in &board.holes {
+    for h in board.holes.iter().filter(|h| h.drill.diameter > 0) {
         holes.items.push(Item::new(Prim::Fill {
             rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
         }));
@@ -243,7 +265,6 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         layers.push(holes);
     }
 
-    let area = board_area(board);
     let substrate =
         (!area.is_empty()).then(|| (area.iter().flatten().cloned().collect(), options.substrate));
     let mut frame = Bounds::EMPTY;
@@ -274,32 +295,75 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     }
 }
 
-/// The board area as non-overlapping shapes (outline ring first, then its holes): every
-/// outline minus the cut-outs directly inside it, islands inside cut-outs included, united
-/// (`ecad_model::outline::board_polygons`). Empty when the board has no outline.
+/// The board area in millimetres, empty without an outline. See [`board_area_with`].
 pub fn board_area(board: &Board) -> Vec<Vec<Vec<Pt>>> {
-    let mut rings: Vec<Vec<[f64; 2]>> = Vec::new();
-    for polygon in board_polygons(&board.outlines, &board.cutouts) {
-        let f64s = |c: &ecad_model::geometry::Contour| -> Vec<[f64; 2]> {
-            contour_pts(c).iter().map(|p| p.map(f64::from)).collect()
-        };
-        let holes: Vec<_> = polygon.holes.iter().map(f64s).collect();
-        for shape in
-            vec![f64s(&polygon.outline)].overlay(&holes, OverlayRule::Difference, FillRule::EvenOdd)
-        {
-            rings.extend(shape);
+    board_area_with(board, |c| {
+        contour_pts(c)
+            .into_iter()
+            .map(|p| p.map(f64::from))
+            .collect()
+    })
+    .into_iter()
+    .map(|shape| {
+        shape
+            .into_iter()
+            .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
+            .collect()
+    })
+    .collect()
+}
+
+/// Material shared by the 2D substrate and 3D laminate, before drilling.
+/// The caller flattens each contour at its own tolerance and origin. Each returned shape
+/// starts with a counter-clockwise outline, followed by its clockwise holes.
+/// Subtract each outline's direct cut-outs, preserving islands. A cut-out without a
+/// parent can notch an edge, so subtract it from every outline it crosses.
+pub fn board_area_with(
+    board: &Board,
+    flatten: impl Fn(&Contour) -> Vec<[f64; 2]>,
+) -> Vec<Vec<Vec<[f64; 2]>>> {
+    if board.outlines.is_empty() {
+        return Vec::new();
+    }
+    let regions = board_regions(&board.outlines, &board.cutouts);
+    let mut assigned = vec![false; board.cutouts.len()];
+    for r in &regions {
+        for &c in &r.cutouts {
+            assigned[c] = true;
         }
     }
-    rings
-        .simplify_shape(FillRule::Positive)
-        .into_iter()
-        .map(|shape| {
-            shape
-                .into_iter()
-                .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
-                .collect()
-        })
-        .collect()
+    // Non-zero fill unions overlapping cuts if they wind the same way.
+    let cutout = |i: usize| {
+        let mut ring = flatten(&board.cutouts[i]);
+        let area = ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+            .sum::<f64>();
+        if area < 0.0 {
+            ring.reverse();
+        }
+        ring
+    };
+    let orphans: Vec<_> = (0..board.cutouts.len())
+        .filter(|&c| !assigned[c])
+        .map(cutout)
+        .collect();
+    let mut area = Vec::new();
+    for r in &regions {
+        let outline = vec![flatten(&board.outlines[r.outline])];
+        let mut holes: Vec<_> = r.cutouts.iter().map(|&c| cutout(c)).collect();
+        holes.extend(orphans.iter().cloned());
+        area.extend(outline.overlay(&holes, OverlayRule::Difference, FillRule::NonZero));
+    }
+    if regions.len() > 1 {
+        area = area.overlay(
+            &Vec::<Vec<[f64; 2]>>::new(),
+            OverlayRule::Union,
+            FillRule::NonZero,
+        );
+    }
+    area
 }
 
 // A footprint's authored courtyard takes priority over its silk/fab body.
@@ -491,7 +555,9 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
             continue;
         };
-        if p.copper.is_some_and(|c| c.contains(layer)) && !connected(p.net, p.position) {
+        if p.copper.is_some_and(|c| c.contains(layer))
+            && !connected(p.net, d.center(p.position, p.rotation))
+        {
             antipads.push(grown(d).contour(p.position, p.rotation));
         }
     }
@@ -534,14 +600,15 @@ fn draw_negative_plane(
     by_layer: &ByLayer,
     layer: Layer,
     plane: &NegativePlane,
+    board_area: &[Vec<Vec<Pt>>],
 ) {
     // The plane as (rings, owner, net) pieces: even-odd rings that do not overlap pieces of
     // another net.
     type Piece = (Vec<Vec<Pt>>, Option<Owner>, Option<usize>);
     let mut pieces: Vec<Piece> = Vec::new();
     if plane.zones.is_empty() {
-        let mut area = board_area(board);
-        if area.is_empty() {
+        let mut area = board_area.to_vec();
+        if board.outlines.is_empty() {
             let b = board.bbox();
             if !b.is_empty() {
                 let [x0, y0] = pt(b.min);
@@ -565,7 +632,12 @@ fn draw_negative_plane(
                     .collect();
             }
         }
-        if !rings.is_empty() {
+        // As in the 3D foil, the zone ends at routed edges and cut-outs.
+        if !board.outlines.is_empty() {
+            for clipped in rings.overlay(&board_area, OverlayRule::Intersect, FillRule::EvenOdd) {
+                pieces.push((clipped, Some(Owner::Zone(i)), z.net));
+            }
+        } else if !rings.is_empty() {
             pieces.push((rings, Some(Owner::Zone(i)), z.net));
         }
     }
@@ -677,9 +749,15 @@ fn keepout_graphic(dl: &mut DrawLayer, g: &ecad_model::board::Graphic) {
     );
 }
 
-fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Layer) {
+fn fill_layer(
+    dl: &mut DrawLayer,
+    board: &Board,
+    by_layer: &ByLayer,
+    layer: Layer,
+    area: &[Vec<Vec<Pt>>],
+) {
     if let Some(plane) = negative_plane(board, layer) {
-        draw_negative_plane(dl, board, by_layer, layer, &plane);
+        draw_negative_plane(dl, board, by_layer, layer, &plane, area);
         return;
     }
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {

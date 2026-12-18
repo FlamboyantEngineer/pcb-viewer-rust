@@ -1,6 +1,6 @@
 //! Substrate, plated walls and copper apertures share the same drill coordinates.
 
-use ecad_model::board::{Drill, NetId, PadKind, Via};
+use ecad_model::board::{Drill, NetId, Via};
 use ecad_model::geometry::{Contour, Point};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -129,7 +129,7 @@ impl<'a> Builder<'a> {
                     d,
                     p.position,
                     p.rotation,
-                    d.plated && p.kind != PadKind::NonPlated,
+                    p.has_plated_hole(),
                     p.net,
                     LayerSpan::THROUGH,
                 );
@@ -157,7 +157,7 @@ impl<'a> Builder<'a> {
             } else {
                 in_stack(v.span)
             };
-            if v.drill > 0 && v.diameter >= v.drill && drilled {
+            if v.drill > 0 && drilled {
                 let center = self.xy(v.position);
                 let radius = v.drill as f64 / 2e6;
                 let gap = clearance(v.drill) as f64 / 1e6;
@@ -190,33 +190,7 @@ impl<'a> Builder<'a> {
             let cutouts: Vec<_> = board.cutouts.iter().map(|c| ccw(self.ring(c))).collect();
             return outline.overlay(&cutouts, OverlayRule::Difference, FillRule::NonZero);
         }
-        let regions = ecad_model::outline::board_regions(&board.outlines, &board.cutouts);
-        let mut assigned = vec![false; board.cutouts.len()];
-        for r in &regions {
-            for &c in &r.cutouts {
-                assigned[c] = true;
-            }
-        }
-        let cutout = |c: usize| ccw(self.ring(&board.cutouts[c]));
-        let orphans: Vec<_> = (0..board.cutouts.len())
-            .filter(|&c| !assigned[c])
-            .map(cutout)
-            .collect();
-        let mut area: Vec<Vec<Vec<Xy>>> = Vec::new();
-        for r in &regions {
-            let outline = vec![ccw(self.ring(&board.outlines[r.outline]))];
-            let mut holes: Vec<_> = r.cutouts.iter().map(|&c| cutout(c)).collect();
-            holes.extend(orphans.iter().cloned());
-            area.extend(outline.overlay(&holes, OverlayRule::Difference, FillRule::NonZero));
-        }
-        if regions.len() > 1 {
-            area = area.overlay(
-                &Vec::<Vec<Xy>>::new(),
-                OverlayRule::Union,
-                FillRule::NonZero,
-            );
-        }
-        area
+        ecad_draw::board::board_area_with(board, |c| self.ring(c))
     }
 
     pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
