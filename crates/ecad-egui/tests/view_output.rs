@@ -75,13 +75,13 @@ fn scenarios(drawing: Drawing) -> Vec<String> {
         .collect();
     let selected = Highlight {
         selected: owners.iter().copied().take(3).collect(),
-        net: None,
+        nets: BTreeSet::new(),
         dim_others: true,
     };
     r.step("selected-dim", &mut h, &mut view, &selected, &[]);
     let net = Highlight {
         selected: BTreeSet::new(),
-        net: Some(1),
+        nets: BTreeSet::from([1]),
         dim_others: false,
     };
     r.step("net", &mut h, &mut view, &net, &[]);

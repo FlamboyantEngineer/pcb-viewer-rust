@@ -1,9 +1,9 @@
-//! Net highlighting: the highlighted net keeps its own layer colours and everything else
-//! fades towards the background. Each layer's artwork is split once per net into the
-//! net's coat and the rest, so switching nets re-tessellates only the layers the new net
-//! is on, and clearing the highlight draws the unsplit meshes again.
+//! Net highlighting: the highlighted nets keep their own layer colours and everything else
+//! fades towards the background. Each layer's artwork is split once per set of nets into
+//! the nets' coat and the rest, so switching nets re-tessellates only the layers the new
+//! nets are on, and clearing the highlight draws the unsplit meshes again.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ecad_draw::DrawLayer;
 use ecad_draw::tess::Mesh2;
@@ -14,7 +14,7 @@ use super::{Tess, tessellate};
 /// How bright the artwork that is not on the highlighted net stays.
 pub const NET_DIM: f32 = 0.3;
 
-/// Nets whose split meshes a layer keeps, so switching back and forth stays cheap.
+/// Net sets whose split meshes a layer keeps, so switching back and forth stays cheap.
 const KEPT_NETS: usize = 8;
 
 /// The colour change applied to one coat of artwork.
@@ -76,29 +76,29 @@ impl Tint {
     }
 }
 
-/// One layer's artwork split for one net.
+/// One layer's artwork split for one set of nets.
 pub(super) struct NetSplit {
     /// Everything else, without the net's area; `None` reuses the layer's whole mesh
     /// beneath the net (opaque layers drawn item by item).
     pub rest: Option<Tess>,
-    /// The net's own artwork, in its own colours.
+    /// The nets' own artwork, in their own colours.
     pub net: Tess,
 }
 
-/// Split meshes of one layer, by net; `None` when the layer has nothing on that net.
+/// Split meshes of one layer, by net set; `None` when the layer has nothing on those nets.
 #[derive(Default)]
-pub(super) struct NetCache(HashMap<usize, Option<NetSplit>>);
+pub(super) struct NetCache(HashMap<BTreeSet<usize>, Option<NetSplit>>);
 
 impl NetCache {
-    pub(super) fn get(&self, net: usize) -> Option<&NetSplit> {
-        self.0.get(&net).and_then(Option::as_ref)
+    pub(super) fn get(&self, nets: &BTreeSet<usize>) -> Option<&NetSplit> {
+        self.0.get(nets).and_then(Option::as_ref)
     }
 
-    pub(super) fn has(&self, net: usize) -> bool {
-        self.0.contains_key(&net)
+    pub(super) fn has(&self, nets: &BTreeSet<usize>) -> bool {
+        self.0.contains_key(nets)
     }
 
-    pub(super) fn insert(&mut self, net: usize, split: Option<NetSplit>) {
+    pub(super) fn insert(&mut self, net: BTreeSet<usize>, split: Option<NetSplit>) {
         if self.0.len() >= KEPT_NETS {
             self.0.clear();
         }
@@ -106,10 +106,10 @@ impl NetCache {
     }
 }
 
-/// Splits `layer` for `net`. A layer merged into one coat is cut in two coats that do not
-/// overlap; other layers draw the net's items again over the whole mesh.
-pub(super) fn split(layer: &DrawLayer, net: usize) -> Option<NetSplit> {
-    let on = |it: &ecad_draw::Item| !it.clear && it.net == Some(net);
+/// Splits `layer` for `nets`. A layer merged into one coat is cut in two coats that do not
+/// overlap; other layers draw the nets' items again over the whole mesh.
+pub(super) fn split(layer: &DrawLayer, nets: &BTreeSet<usize>) -> Option<NetSplit> {
+    let on = |it: &ecad_draw::Item| !it.clear && it.net.is_some_and(|n| nets.contains(&n));
     if !layer.items.iter().any(on) {
         return None;
     }
@@ -251,9 +251,17 @@ mod tests {
             .collect()
     }
 
+    fn one(n: usize) -> BTreeSet<usize> {
+        BTreeSet::from([n])
+    }
+
     fn net(n: usize) -> Highlight {
+        nets_of(&[n])
+    }
+
+    fn nets_of(n: &[usize]) -> Highlight {
         Highlight {
-            net: Some(n),
+            nets: n.iter().copied().collect(),
             dim_others: true,
             ..Highlight::default()
         }
@@ -329,7 +337,12 @@ mod tests {
                 .iter()
                 .position(|l| l.key == key)
                 .unwrap();
-            let split = v.meshes[i].as_ref().unwrap().nets.get(nets[0]).unwrap();
+            let split = v.meshes[i]
+                .as_ref()
+                .unwrap()
+                .nets
+                .get(&one(nets[0]))
+                .unwrap();
             assert!(
                 area(&split.net) > 1.5,
                 "{key}: pad land drawn in the net's coat"
@@ -344,7 +357,7 @@ mod tests {
             .position(|l| l.key == "bottom_copper")
             .unwrap();
         let m = v.meshes[i].as_ref().unwrap();
-        assert!(m.nets.has(nets[1]) && m.nets.get(nets[1]).is_none());
+        assert!(m.nets.has(&one(nets[1])) && m.nets.get(&one(nets[1])).is_none());
     }
 
     #[test]
@@ -358,7 +371,7 @@ mod tests {
             .position(|l| l.key == "top_copper")
             .unwrap();
         let m = v.meshes[i].as_ref().unwrap();
-        let split = m.nets.get(nets[0]).unwrap();
+        let split = m.nets.get(&one(nets[0])).unwrap();
         let (whole, rest, lit) = (
             area(&m.mesh),
             area(split.rest.as_ref().unwrap()),
@@ -404,7 +417,7 @@ mod tests {
         shapes(&mut v, &net(nets[1]));
         // Both nets stay split; the plain meshes were not rebuilt.
         for m in v.meshes.iter().flatten() {
-            assert!(m.nets.has(nets[0]) && m.nets.has(nets[1]));
+            assert!(m.nets.has(&one(nets[0])) && m.nets.has(&one(nets[1])));
         }
         let after: Vec<usize> = v
             .meshes
@@ -417,6 +430,42 @@ mod tests {
         assert_eq!(base, after);
         assert_eq!(first, shapes(&mut v, &net(nets[0])));
         assert_eq!(plain, shapes(&mut v, &Highlight::default()));
+    }
+
+    #[test]
+    fn several_nets_are_highlighted_together() {
+        let (mut v, nets) = view(Side::Top);
+        let top = layer_colour(&v, "top_copper");
+        let bottom = layer_colour(&v, "bottom_copper");
+        let i = v
+            .drawing()
+            .layers
+            .iter()
+            .position(|l| l.key == "top_copper")
+            .unwrap();
+        let lit_area = |v: &DrawingView, set: &BTreeSet<usize>| {
+            area(&v.meshes[i].as_ref().unwrap().nets.get(set).unwrap().net)
+        };
+        shapes(&mut v, &net(nets[0]));
+        shapes(&mut v, &net(nets[2]));
+        let (a, c) = (lit_area(&v, &one(nets[0])), lit_area(&v, &one(nets[2])));
+        // Both nets in their own colours, on top and bottom, and the pour still dimmed.
+        let both = nets_of(&[nets[0], nets[2]]);
+        let lit = colours(&shapes(&mut v, &both));
+        assert!(lit.contains(&top) && lit.contains(&bottom));
+        assert!(lit.contains(&dimmed(&v, top)));
+        let set: BTreeSet<usize> = both.nets.clone();
+        assert!((lit_area(&v, &set) - (a + c)).abs() < 1e-2 * (a + c));
+        // A set is its own artwork: adding a net to the set redraws.
+        egui::__run_test_ui(|ui| {
+            assert_ne!(
+                v.view_key(ui, rect(), &net(nets[0])),
+                v.view_key(ui, rect(), &both)
+            );
+        });
+        // All three nets: nothing on the board is dimmed except unconnected artwork.
+        let all = colours(&shapes(&mut v, &nets_of(&nets)));
+        assert!(all.contains(&top) && !all.contains(&dimmed(&v, top)));
     }
 
     #[test]

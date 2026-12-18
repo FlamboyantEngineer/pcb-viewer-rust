@@ -272,7 +272,7 @@ mod tests {
             assert_ne!(key, view.view_key(ui, rect, &h));
             // A highlighted net is drawn into the artwork itself.
             h.selected.clear();
-            h.net = Some(5);
+            h.nets.insert(5);
             assert_ne!(key, view.view_key(ui, rect, &h));
         });
     }
@@ -335,10 +335,10 @@ mod tests {
         assert_ne!(pad.vertices.len(), 0);
         // A net is shown by dimming the rest of the board, without an overlay.
         h.selected.clear();
-        h.net = Some(0);
+        h.nets.insert(0);
         assert!(view.detail_shape(rect, &h, None).is_none());
         assert_eq!(view.selection_shapes(rect, &h), Vec::<Shape>::new());
-        h.net = None;
+        h.nets.clear();
         assert!(view.detail_shape(rect, &h, None).is_none());
     }
 

@@ -114,10 +114,10 @@ impl Overlay {
 pub struct Highlight {
     /// Selected owners, drawn in the selection colour.
     pub selected: BTreeSet<Owner>,
-    /// A board net to highlight. Its tracks, pads, vias and zones keep their layer colours
+    /// Board nets to highlight. Their tracks, pads, vias and zones keep their layer colours
     /// and everything else is drawn at [`NET_DIM`] brightness, whatever `dim_others` says
-    /// (`dim_others: true` is the usual pairing).
-    pub net: Option<usize>,
+    /// (`dim_others: true` is the usual pairing). Empty highlights no net.
+    pub nets: BTreeSet<usize>,
     /// Dim everything that is not selected or on the net.
     pub dim_others: bool,
 }
@@ -177,7 +177,7 @@ struct LayerMesh {
     /// and drawn as a texture; without it, or when it cannot be decoded, it is drawn as a
     /// framed placeholder naming its type, so the picture's place stays visible.
     images: Vec<usize>,
-    /// The layer split for highlighted nets, made the first time each net is shown.
+    /// The layer split for highlighted net sets, made the first time each set is shown.
     nets: NetCache,
 }
 
@@ -740,18 +740,20 @@ impl DrawingView {
         self.active_layer.hash(&mut s);
         // Changing selection alone does not change the document artwork; a highlighted
         // net does.
-        let net = self.board_net(h);
-        (h.dim_others && (!h.selected.is_empty() || h.net.is_some()) && net.is_none()).hash(&mut s);
-        net.hash(&mut s);
+        let nets = self.board_nets(h);
+        (h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && nets.is_none())
+            .hash(&mut s);
+        nets.hash(&mut s);
         // Laid-out text belongs to the fonts of the current style and scale.
         ui.visuals().dark_mode.hash(&mut s);
         ui.ctx().pixels_per_point().to_bits().hash(&mut s);
         s.finish()
     }
 
-    /// The highlighted net, when this is a board drawing (net ids are board nets).
-    fn board_net(&self, h: &Highlight) -> Option<usize> {
-        h.net.filter(|_| {
+    /// The highlighted nets, when there are some and this is a board drawing (net ids are
+    /// board nets).
+    fn board_nets<'h>(&self, h: &'h Highlight) -> Option<&'h BTreeSet<usize>> {
+        Some(&h.nets).filter(|n| !n.is_empty()).filter(|_| {
             self.drawing
                 .layers
                 .iter()
@@ -865,9 +867,9 @@ impl DrawingView {
         }
     }
 
-    /// Splits the prepared layers for net `n` where they have not been split for it yet.
-    /// Only layers holding the net are tessellated again.
-    fn prepare_net(&mut self, n: usize) {
+    /// Splits the prepared layers for the net set `n` where they have not been split for it
+    /// yet. Only layers holding one of the nets are tessellated again.
+    fn prepare_nets(&mut self, n: &BTreeSet<usize>) {
         let missing: Vec<usize> = (0..self.drawing.layers.len())
             .filter(|&i| {
                 self.meshes
@@ -884,7 +886,7 @@ impl DrawingView {
         let made = prepare::layers(&layers, |l| net::split(l, n));
         for (i, split) in missing.into_iter().zip(made) {
             if let Some(m) = self.meshes[i].as_mut() {
-                m.nets.insert(n, split);
+                m.nets.insert(n.clone(), split);
             }
         }
     }
@@ -957,15 +959,15 @@ impl DrawingView {
         }
         // A highlighted net fades every other coat layer by layer, so the net keeps its
         // colours and its place in the stack. A selection alone veils the scene once.
-        let net = self.board_net(h);
+        let net = self.board_nets(h);
         if let Some(n) = net {
-            self.prepare_net(n);
+            self.prepare_nets(n);
         }
         let net_dim = Tint {
             alpha: 1.0,
             dim: net.map(|_| c32(self.drawing.background)),
         };
-        let dim = h.dim_others && (!h.selected.is_empty() || h.net.is_some()) && net.is_none();
+        let dim = h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && net.is_none();
         let dim_board = dim
             && self
                 .drawing
@@ -999,7 +1001,7 @@ impl DrawingView {
             let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
             let rest = Tint { alpha, ..net_dim };
             let ink = |it: &Item| {
-                if net.is_some() && it.net == net {
+                if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
                     Tint::from(alpha)
                 } else {
                     rest
