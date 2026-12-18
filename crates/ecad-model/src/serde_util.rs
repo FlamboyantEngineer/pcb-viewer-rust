@@ -186,15 +186,62 @@ pub(crate) mod bytes {
 }
 
 /// `#[serde(with)]` for an `Arc<[u8]>` payload written as base64 text.
+///
+/// Each sharer writes its own copy. Reading interns equal payloads, so placements that
+/// shared one buffer when written share one again after reading (M4-8).
 pub(crate) mod shared_bytes {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::sync::Weak;
+
     use super::{Arc, Deserializer, Serializer, encode_base64};
+
+    /// Payloads read on this thread and still alive, by length and hash.
+    type Interned = HashMap<(usize, u64), Vec<Weak<[u8]>>>;
+
+    thread_local! {
+        static INTERNED: RefCell<(Interned, usize)> = RefCell::new((HashMap::new(), 64));
+    }
 
     pub fn serialize<S: Serializer>(value: &Arc<[u8]>, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&encode_base64(value))
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[u8]>, D::Error> {
-        Ok(super::decode(d)?.into())
+        Ok(intern(super::decode(d)?))
+    }
+
+    /// The live buffer equal to `bytes` read earlier on this thread, or a new one.
+    pub(crate) fn intern(bytes: Vec<u8>) -> Arc<[u8]> {
+        if bytes.is_empty() {
+            return bytes.into();
+        }
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let key = (bytes.len(), hasher.finish());
+        INTERNED.with_borrow_mut(|(map, limit)| {
+            let list = map.entry(key).or_default();
+            list.retain(|w| w.strong_count() > 0);
+            if let Some(found) = list
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|a| **a == *bytes)
+            {
+                return found;
+            }
+            let shared: Arc<[u8]> = bytes.into();
+            list.push(Arc::downgrade(&shared));
+            // Forget dropped payloads once the table has doubled since the last sweep.
+            if map.len() > *limit {
+                map.retain(|_, l| {
+                    l.retain(|w| w.strong_count() > 0);
+                    !l.is_empty()
+                });
+                *limit = (map.len() * 2).max(64);
+            }
+            shared
+        })
     }
 }
 

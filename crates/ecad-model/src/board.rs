@@ -1931,6 +1931,40 @@ mod model_tests {
 mod tests {
     use super::*;
 
+    /// M4-8: placements that share one embedded model buffer share one again after reading.
+    #[test]
+    fn embedded_models_stay_shared_through_json() {
+        let model = |data: &Arc<[u8]>| Model3d {
+            source: ModelSource::Embedded {
+                name: "part.step".into(),
+                data: Arc::clone(data),
+            },
+            ..Model3d::from_path("part.step")
+        };
+        let shared: Arc<[u8]> = Arc::from(&b"ISO-10303-21; shared"[..]);
+        let other: Arc<[u8]> = Arc::from(&b"ISO-10303-21; other"[..]);
+        let mut board = Board::default();
+        for data in [&shared, &shared, &shared, &other] {
+            board.components.push(Component {
+                models: vec![model(data)],
+                ..Component::default()
+            });
+        }
+        let json = serde_json::to_string(&board).unwrap();
+        let back: Board = serde_json::from_str(&json).unwrap();
+        let data: Vec<&Arc<[u8]>> = back
+            .components
+            .iter()
+            .map(|c| match &c.models[0].source {
+                ModelSource::Embedded { data, .. } => data,
+                _ => panic!("embedded model expected"),
+            })
+            .collect();
+        assert!(Arc::ptr_eq(data[0], data[1]) && Arc::ptr_eq(data[0], data[2]));
+        assert!(!Arc::ptr_eq(data[0], data[3]));
+        assert_eq!((&data[0][..], &data[3][..]), (&shared[..], &other[..]));
+    }
+
     #[test]
     fn non_finite_angles_and_embedded_bytes_round_trip() {
         let mut board = Board::default();
