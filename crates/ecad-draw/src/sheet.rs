@@ -790,10 +790,16 @@ impl B<'_> {
 }
 
 impl B<'_> {
-    /// The parameters of a directive (an Altium parameter set, a KiCad directive label's
-    /// fields) as `name: value` lines below the label's text anchor, one text height apart
-    /// and in its colour (AS11, R12). A specific No-ERC's suppressed kinds are not shown.
+    /// List fields below a directive without authored parameter text (AS11, R12).
+    /// Altium stores shown children as separately positioned sheet texts. Listing its
+    /// metadata here duplicates those texts and exposes hidden fields like ClassName.
     fn label_parameters(&mut self, l: &NetLabel, owner: Owner) {
+        if l.kind != LabelKind::Directive
+            || (l.text.style.metrics == TextMetrics::Altium
+                && (!l.graphics.is_empty() || !l.text.visible))
+        {
+            return;
+        }
         let shown: Vec<String> = l
             .parameters
             .iter()
