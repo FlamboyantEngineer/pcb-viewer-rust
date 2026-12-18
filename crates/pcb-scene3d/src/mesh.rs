@@ -1,6 +1,16 @@
 //! Triangle meshes and the few solids a board needs: flat faces, walls and prisms.
 
+use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+use i_overlay::float::single::SingleFloatOverlay;
+
 use crate::math::{Mat4, apply, cross, normalize, sub};
+
+/// Most holes triangulated in one piece. Earcut joins each hole to the outline built so far,
+/// so one face costs about holes × vertices: a solder mask with 20,000 openings took seconds
+/// (S4-1). A face with more holes is cut in two, recursively, before triangulation.
+const MAX_HOLES: usize = 512;
+/// Deepest such cut, a bound for degenerate input: 2^24 pieces is far past any board.
+const MAX_SPLITS: usize = 24;
 
 /// A 2D point in millimetres.
 pub type Xy = [f64; 2];
@@ -108,10 +118,23 @@ impl Mesh {
     /// Adds a flat face at height `z`: `rings[0]` is the outline and the rest are holes. The
     /// face looks up (+Z) when `up`, down otherwise.
     pub fn flat(&mut self, rings: &[Vec<Xy>], z: f64, up: bool) {
+        self.flat_split(rings, z, up, 0);
+    }
+
+    fn flat_split(&mut self, rings: &[Vec<Xy>], z: f64, up: bool, depth: usize) {
         let rings: Vec<&Vec<Xy>> = rings.iter().filter(|r| r.len() >= 3).collect();
         let Some(outer) = rings.first() else {
             return;
         };
+        if rings.len() > MAX_HOLES + 1
+            && depth < MAX_SPLITS
+            && let Some(pieces) = split(&rings)
+        {
+            for piece in pieces {
+                self.flat_split(&piece, z, up, depth + 1);
+            }
+            return;
+        }
         if outer.len() == 3 && rings.len() == 1 {
             self.flat_triangles(&[outer[0], outer[1], outer[2]], &[0, 1, 2], z, up);
             return;
@@ -230,6 +253,111 @@ impl Mesh {
         }
         Some((lo, hi))
     }
+}
+
+/// The face `rings` (outline first) cut in two across the longer side of its outline, at the
+/// median hole, so that each part has about half the holes. Only the outline and the holes
+/// the cut crosses go through the boolean intersection; every other hole is handed to the
+/// part that contains it, so a cut costs about linear time. `None` for an outline with no
+/// extent or non-finite coordinates.
+fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in rings[0].iter() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let size = [hi[0] - lo[0], hi[1] - lo[1]];
+    if !(size[0].is_finite() && size[1].is_finite()) || size[0].max(size[1]) <= 0.0 {
+        return None;
+    }
+    let axis = usize::from(size[1] > size[0]);
+    let extent = |r: &Vec<Xy>| {
+        r.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p[axis]), b.max(p[axis]))
+            })
+    };
+    let holes: Vec<(&Vec<Xy>, (f64, f64))> = rings[1..].iter().map(|r| (*r, extent(r))).collect();
+    let mut at: Vec<f64> = holes
+        .iter()
+        .map(|(_, (a, b))| f64::midpoint(*a, *b))
+        .collect();
+    let middle = at.len() / 2;
+    let (_, &mut cut, _) = at.select_nth_unstable_by(middle, f64::total_cmp);
+    // Keep the cut strictly inside, so that both parts hold part of the face.
+    let cut = if cut > lo[axis] && cut < hi[axis] {
+        cut
+    } else {
+        f64::midpoint(lo[axis], hi[axis])
+    };
+    // Reach past the outline so that no rectangle edge runs along it.
+    let margin = size[0].max(size[1]);
+    let rect = |a: f64, b: f64| {
+        let (x0, x1, y0, y1) = if axis == 0 {
+            (a, b, lo[1] - margin, hi[1] + margin)
+        } else {
+            (lo[0] - margin, hi[0] + margin, a, b)
+        };
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    };
+    let mut boundary: Vec<Vec<Xy>> = vec![rings[0].clone()];
+    let mut sides: [Vec<&Vec<Xy>>; 2] = [Vec::new(), Vec::new()];
+    for (ring, (a, b)) in &holes {
+        // A hole that touches the cut goes through the intersection too: earcut does not
+        // take a hole that touches the outline.
+        if *b < cut {
+            sides[0].push(ring);
+        } else if *a > cut {
+            sides[1].push(ring);
+        } else {
+            boundary.push((*ring).clone());
+        }
+    }
+    let mut out = Vec::new();
+    for (half, inside) in [rect(lo[axis] - margin, cut), rect(cut, hi[axis] + margin)]
+        .into_iter()
+        .zip(sides)
+    {
+        let mut pieces = boundary.overlay(&half, OverlayRule::Intersect, FillRule::EvenOdd);
+        if let [piece] = &mut pieces[..] {
+            piece.extend(inside.into_iter().cloned());
+        } else if !pieces.is_empty() {
+            for hole in inside {
+                // A vertex off the cut lies strictly inside one part.
+                let Some(p) = hole
+                    .iter()
+                    .max_by(|p, q| (p[axis] - cut).abs().total_cmp(&(q[axis] - cut).abs()))
+                else {
+                    continue;
+                };
+                if let Some(piece) = pieces.iter_mut().find(|s| contains(&s[0], *p)) {
+                    piece.push(hole.clone());
+                }
+            }
+        }
+        out.extend(pieces);
+    }
+    Some(out)
+}
+
+/// Whether `p` lies inside `ring` (even-odd rule).
+fn contains(ring: &[Xy], p: Xy) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    let mut j = n.wrapping_sub(1);
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[j]);
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }
 
 /// Signed area of a ring, positive when counter-clockwise.
