@@ -21,7 +21,7 @@ mod picture;
 mod prepare;
 mod selection;
 
-pub use net::NET_DIM;
+pub use net::{LayerStyle, NET_DIM};
 use net::{NetCache, Tint};
 
 /// How the pointer pans, zooms and selects.
@@ -303,6 +303,8 @@ pub struct DrawingView {
     pub active_layer: Option<String>,
     /// Pointer scheme.
     pub navigation: NavigationScheme,
+    /// Layer opacity and the fading of artwork off a highlighted net.
+    pub style: LayerStyle,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
     highlight_cache: Option<(u64, Vec<Shape>)>,
@@ -384,6 +386,7 @@ impl DrawingView {
             visible,
             active_layer: None,
             navigation: NavigationScheme::default(),
+            style: LayerStyle::default(),
             fitted: false,
             screen: None,
             highlight_cache: None,
@@ -738,6 +741,7 @@ impl DrawingView {
         self.camera.mirrored.hash(&mut s);
         self.visible.hash(&mut s);
         self.active_layer.hash(&mut s);
+        self.style.hash(&mut s);
         // Changing selection alone does not change the document artwork; a highlighted
         // net does.
         let nets = self.board_nets(h);
@@ -965,7 +969,7 @@ impl DrawingView {
         }
         let net_dim = Tint {
             alpha: 1.0,
-            dim: net.map(|_| c32(self.drawing.background)),
+            dim: net.map(|_| (c32(self.drawing.background), self.style.others_brightness)),
         };
         let dim = h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && net.is_none();
         let dim_board = dim
@@ -977,8 +981,14 @@ impl DrawingView {
         let order = self.layer_order();
         let view = cam.visible(rect);
         let min_text_px = 3.5;
+        // With `nets_on_top`, the highlighted nets' copper goes above every other layer;
+        // only the drill holes are drawn over it.
+        let mut lit = Vec::new();
         for &li in &order {
             let layer = &self.drawing.layers[li];
+            if layer.key == "holes" {
+                shapes.append(&mut lit);
+            }
             if !self.visible.get(&layer.key).copied().unwrap_or(true) {
                 continue;
             }
@@ -999,7 +1009,21 @@ impl DrawingView {
             // A translucent mesh already contains the complete trace. A second
             // hairline or text pass would reapply its alpha at subpixel zoom.
             let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
-            let rest = Tint { alpha, ..net_dim };
+            let copper = layer.kind == ecad_draw::LayerKind::Copper;
+            let alpha = if copper {
+                alpha * self.style.copper_opacity
+            } else {
+                alpha
+            };
+            let planar = layer.needs_coverage_mesh();
+            let rest = Tint {
+                alpha: if planar && net.is_some() {
+                    alpha * self.style.others_opacity
+                } else {
+                    alpha
+                },
+                ..net_dim
+            };
             let ink = |it: &Item| {
                 if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
                     Tint::from(alpha)
@@ -1012,7 +1036,12 @@ impl DrawingView {
                     Some(split) => {
                         let under = split.rest.as_ref().unwrap_or(&m.mesh);
                         shapes.extend(self.mesh_shape(rect, under, rest));
-                        shapes.extend(self.mesh_shape(rect, &split.net, alpha));
+                        let coat = self.mesh_shape(rect, &split.net, alpha);
+                        if self.style.nets_on_top {
+                            lit.extend(coat);
+                        } else {
+                            shapes.extend(coat);
+                        }
                     }
                     None => shapes.extend(self.mesh_shape(rect, &m.mesh, rest)),
                 }
@@ -1119,6 +1148,7 @@ impl DrawingView {
                 }
             }
         }
+        shapes.append(&mut lit);
         // Dim the composed scene once, before selection feedback. Fading every
         // triangle separately would expose joins even on otherwise opaque ink.
         if dim_board {
