@@ -1,7 +1,7 @@
 //! Design-level queries over a format-neutral [`Design`]: schematic connectivity, components
 //! matched between schematic and board, pins, nets, a bill of materials and consistency checks.
 //!
-//! Nothing here depends on the source format. A reader fills one [`Design`] with a board, a
+//! A reader fills one [`Design`] with a board, a
 //! schematic, or both (from a project), and [`Project::analyze`] answers the questions a design
 //! review asks.
 
@@ -255,7 +255,7 @@ impl Project {
                     row.exclude_from_board |= states.exclude_from_board;
                 }
             }
-            out.nets = schematic_nets(sch);
+            out.nets = connectivity::nets_for_format(sch, design.source.format);
             for (des, ids) in &identities {
                 if ids.len() > 1 {
                     out.checks.push(check(
@@ -635,15 +635,17 @@ fn pins(
                         symbol: r.symbol,
                         pin: pi,
                     });
-                    let row = rows.entry(pin.number.clone()).or_insert_with(|| PinRow {
-                        designator: c.designator.clone(),
-                        number: pin.number.clone(),
-                        name: pin.name.clone(),
-                        schematic_net: None,
-                        board_net: None,
-                    });
-                    if row.schematic_net.is_none() {
-                        row.schematic_net = net.map(|n| (*n).to_owned());
+                    for number in pin.pad_numbers() {
+                        let row = rows.entry(number.clone()).or_insert_with(|| PinRow {
+                            designator: c.designator.clone(),
+                            number: number.clone(),
+                            name: pin.name.clone(),
+                            schematic_net: None,
+                            board_net: None,
+                        });
+                        if row.schematic_net.is_none() {
+                            row.schematic_net = net.map(|n| (*n).to_owned());
+                        }
                     }
                 }
             }

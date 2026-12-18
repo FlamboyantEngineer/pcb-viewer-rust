@@ -249,6 +249,12 @@ pub struct Sheet {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub harnesses: Vec<Wire>,
+    /// Breakouts from a signal harness to individual wires.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub harness_connectors: Vec<HarnessConnector>,
     /// Bus entries, drawn as plain line segments.
     pub bus_entries: Vec<Wire>,
     /// Junction dots.
@@ -853,8 +859,14 @@ pub enum PinDecoration {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Pin {
-    /// Pin number.
+    /// Logical pin number shown on the schematic.
     pub number: String,
+    /// Physical pads for this logical pin. An empty mapping uses its own number.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub pad_numbers: Vec<String>,
     /// Pin name; `~` or empty for none.
     pub name: String,
     /// The electrical connection point (the outer end of the pin).
@@ -892,6 +904,15 @@ pub struct Pin {
 }
 
 impl Pin {
+    /// Physical pad numbers, including the implicit identity mapping.
+    pub fn pad_numbers(&self) -> &[String] {
+        if self.pad_numbers.is_empty() {
+            std::slice::from_ref(&self.number)
+        } else {
+            &self.pad_numbers
+        }
+    }
+
     /// The inner end of the pin, where it meets the symbol body.
     pub fn body_end(&self) -> Point {
         let (sin, cos) = self.direction.to_radians().sin_cos();
@@ -900,6 +921,28 @@ impl Pin {
             self.position.y as f64 + self.length as f64 * sin,
         )
     }
+}
+
+/// A bundle split into signal wires at a harness connector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct HarnessConnector {
+    /// Position of the contact with the trunk.
+    pub position: Point,
+    /// The harness definition, independent of whether the text is shown.
+    pub harness_type: String,
+    /// The individual wire contacts, matched by member name.
+    pub entries: Vec<HarnessEntry>,
+}
+
+/// A single signal in a harness connector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct HarnessEntry {
+    /// Member name within the harness type.
+    pub name: String,
+    /// Electrical contact with the individual signal wire.
+    pub position: Point,
 }
 
 /// A wire, bus or bus entry: a polyline.
@@ -1001,7 +1044,8 @@ pub struct NetLabel {
     /// Parameters a [`LabelKind::Directive`] carries, by name, as the source writes them
     /// (Altium parameter set children such as `DifferentialPair` = `True` or `Net Class Name`;
     /// KiCad directive label fields such as `Netclass`). A specific Altium No-ERC stores
-    /// `NoErc` = the suppressed error kinds as written. Empty for other labels.
+    /// `NoErc` = the suppressed error kinds as written. On a signal harness,
+    /// ports and sheet pins store the definition name under `HarnessType`.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
@@ -1010,6 +1054,21 @@ pub struct NetLabel {
 }
 
 impl NetLabel {
+    /// Type of the bundle carried by this port or sheet pin, if any.
+    pub fn harness_type(&self) -> Option<&str> {
+        if matches!(
+            self.kind,
+            LabelKind::Global | LabelKind::Hierarchical | LabelKind::SheetPin
+        ) {
+            self.parameters
+                .get("HarnessType")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    }
+
     /// Places the name relative to the source's explicit flag or power artwork.
     /// The electrical anchor in the original text is left unchanged for connectivity.
     pub fn artwork_text(&self) -> Option<Text> {
@@ -1371,5 +1430,35 @@ mod tests {
         assert_ne!(old, json);
         let back: Sheet = serde_json::from_str(&old).unwrap();
         assert!(back.images[0].data.is_empty() && back.labels[0].parameters.is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "serde")]
+    fn older_sheets_keep_identity_mapping_and_no_harness_contacts() {
+        let mut sheet = Sheet::default();
+        sheet.symbols.push(SchSymbol {
+            pins: vec![Pin {
+                number: "4".into(),
+                ..Pin::default()
+            }],
+            ..SchSymbol::default()
+        });
+        let json = serde_json::to_string(&sheet).unwrap();
+        assert!(!json.contains("pad_numbers") && !json.contains("harness_connectors"));
+        let mut back: Sheet = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.symbols[0].pins[0].pad_numbers(), ["4"]);
+        back.symbols[0].pins[0].pad_numbers = vec!["5".into(), "7".into()];
+        back.harness_connectors.push(HarnessConnector {
+            position: Point::ZERO,
+            harness_type: "Pair".into(),
+            entries: vec![HarnessEntry {
+                position: Point::ZERO,
+                name: "A".into(),
+            }],
+        });
+        assert_eq!(
+            serde_json::from_str::<Sheet>(&serde_json::to_string(&back).unwrap()).unwrap(),
+            back
+        );
     }
 }

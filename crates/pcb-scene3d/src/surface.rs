@@ -316,11 +316,8 @@ impl Builder<'_> {
             }
             area.clone()
         } else if let Some(filter) = self.net {
-            // The plane's net at a point is the net of the highest-priority zone there, the
-            // later one on a tie (`ecad_draw::board::negative_plane`). The net's part is each
-            // of its zones less the zones of other nets that win over it.
+            // Use the same winner as the 2D net highlight and via antipads.
             let zones = &self.board.zones;
-            let beats = |j: usize, i: usize| (zones[j].priority, j) > (zones[i].priority, i);
             let mut ours = Region::new();
             for &i in shared
                 .zones
@@ -331,7 +328,10 @@ impl Builder<'_> {
                 let winners: Region = shared
                     .zones
                     .iter()
-                    .filter(|&&j| zones[j].net != Some(filter.net) && beats(j, i))
+                    .filter(|&&j| {
+                        zones[j].net != Some(filter.net)
+                            && ecad_draw::board::plane_zone_beats(self.board, j, i)
+                    })
                     .flat_map(|&j| area_of(j))
                     .collect();
                 if !winners.is_empty() {

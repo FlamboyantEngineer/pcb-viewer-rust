@@ -1233,3 +1233,118 @@ fn bom_groups_library_qualified_and_bare_footprints() {
     assert_eq!(project.bom[0].designators, ["R1", "R2", "R3"]);
     assert_eq!(project.bom[0].footprint, "Resistor_SMD:R_0603");
 }
+
+#[test]
+fn harness_members_cross_a_pair_of_sheet_entries_without_shorting_the_trunk() {
+    use ecad_model::schematic::{HarnessConnector, HarnessEntry};
+    let port = |kind, name: &str, at| {
+        let mut l = label(kind, name, at);
+        l.parameters.insert("HarnessType".into(), "Pair".into());
+        l
+    };
+    let mut root = sheet("root");
+    root.harnesses.push(wire(p(0., 0.), p(20., 0.)));
+    let mut children = Vec::new();
+    for (name, x, device, port_name) in [("a", 0., "J1", "Input"), ("b", 15., "J2", "Output")] {
+        root.sheet_symbols.push(SheetSymbol {
+            name: name.into(),
+            file_name: format!("{name}.sch"),
+            pins: vec![port(LabelKind::SheetPin, port_name, p(x, 0.))],
+            ..SheetSymbol::default()
+        });
+        let mut s = sheet(name);
+        s.labels
+            .push(port(LabelKind::Hierarchical, port_name, p(0., 0.)));
+        s.harnesses.push(wire(p(0., 0.), p(10., 0.)));
+        let mut entries = vec![
+            HarnessEntry {
+                name: "A".into(),
+                position: p(20., 0.),
+            },
+            HarnessEntry {
+                name: "B".into(),
+                position: p(20., 10.),
+            },
+        ];
+        if name == "b" {
+            entries.reverse();
+        }
+        s.harness_connectors.push(HarnessConnector {
+            harness_type: "Pair".into(),
+            position: p(10., 0.),
+            entries,
+        });
+        s.symbols
+            .push(resistor(device, "x", p(30., 0.), p(30., 10.)));
+        for (y, signal) in [(0., "CLK"), (10., "DATA")] {
+            s.wires.push(wire(p(20., y), p(30., y)));
+            if name == "a" {
+                s.labels.push(label(LabelKind::Local, signal, p(25., y)));
+            }
+        }
+        children.push(s);
+    }
+    let board = board_of(&[
+        ("J1", "1", "CLK"),
+        ("J1", "2", "DATA"),
+        ("J2", "1", "CLK"),
+        ("J2", "2", "DATA"),
+    ]);
+    let mut design = flat([root].into_iter().chain(children).collect(), Some(board));
+    design.source.format = SourceFormat::Altium;
+    let project = Project::analyze(&design, None);
+    assert_eq!(project.nets.len(), 2);
+    for row in &project.pins {
+        assert_eq!(row.schematic_net, row.board_net, "{row:?}");
+    }
+    let mismatches = project.net_mismatches();
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+    // A sheet pin with a different type must not match by name alone.
+    design.schematic.as_mut().unwrap().sheets[0].sheet_symbols[1].pins[0]
+        .parameters
+        .insert("HarnessType".into(), "Other".into());
+    let project = Project::analyze(&design, None);
+    assert_eq!(net_of(&project, "J2", "1"), None);
+}
+
+#[test]
+fn logical_pin_pairs_with_every_mapped_pad_and_keeps_its_own_number_for_naming() {
+    let mut s = sheet("top");
+    let mut a = resistor("A1", "1k", p(0., 0.), p(10., 0.));
+    a.pins[0].pad_numbers = vec!["5".into(), "7".into()];
+    s.symbols.push(a);
+    s.symbols.push(resistor("R2", "1k", p(0., 0.), p(20., 0.)));
+    let name = "Net-(A1-Pad1)";
+    let board = board_of(&[("A1", "5", name), ("A1", "7", name), ("R2", "1", name)]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    for n in ["5", "7"] {
+        assert_eq!(net_of(&project, "A1", n).as_deref(), Some(name));
+    }
+    assert!(
+        !project
+            .pins
+            .iter()
+            .any(|r| r.designator == "A1" && r.number == "1")
+    );
+}
+
+#[test]
+fn automatic_net_names_use_the_source_tools_pin_priority_and_ordering() {
+    let mut s = sheet("top");
+    let mut a = resistor("U102", "x", p(0., 0.), p(10., 0.));
+    a.pins[0].name = "CAP+".into();
+    s.symbols.push(a);
+    s.symbols.push(resistor("C105", "x", p(0., 0.), p(20., 0.)));
+    s.symbols
+        .push(resistor("R103", "x", p(0., 10.), p(10., 10.)));
+    s.symbols
+        .push(resistor("R21", "x", p(0., 10.), p(20., 10.)));
+    let mut d = flat(vec![s], None);
+    let k = Project::analyze(&d, None);
+    assert_eq!(net_of(&k, "C105", "1").as_deref(), Some("Net-(U102-CAP+)"));
+    assert_eq!(net_of(&k, "R21", "1").as_deref(), Some("Net-(R103-Pad1)"));
+    d.source.format = SourceFormat::Altium;
+    let a = Project::analyze(&d, None);
+    assert_eq!(net_of(&a, "C105", "1").as_deref(), Some("NetC105_1"));
+    assert_eq!(net_of(&a, "R21", "1").as_deref(), Some("NetR21_1"));
+}
