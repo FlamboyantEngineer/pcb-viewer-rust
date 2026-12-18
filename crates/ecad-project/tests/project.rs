@@ -1472,3 +1472,33 @@ fn an_altium_power_port_connected_to_a_child_port_stays_local_to_that_sheet() {
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("VDD"));
     assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("Enable"));
 }
+
+#[test]
+fn altium_room_labels_compete_by_compiled_name_and_keep_placed_spelling() {
+    let mut root = sheet("root");
+    let mut leaf = sheet("leaf");
+    leaf.symbols.push(resistor("R1", "x", p(0., 0.), p(1., 0.)));
+    leaf.labels.push(label(LabelKind::Local, "IO", p(0., 0.)));
+    leaf.labels
+        .push(label(LabelKind::Hierarchical, "P", p(0., 0.)));
+    for (n, x) in [("A", 0.), ("B", 10.)] {
+        root.sheet_symbols.push(SheetSymbol {
+            name: n.into(),
+            uid: Some(n.into()),
+            file_name: "leaf.sch".into(),
+            pins: vec![label(LabelKind::SheetPin, "P", p(x, 0.))],
+            ..SheetSymbol::default()
+        });
+        root.labels
+            .push(label(LabelKind::Local, &format!("Port{n}"), p(x, 0.)));
+    }
+    leaf.symbols[0]
+        .instance_designators
+        .insert("/B".into(), "R2".into());
+    let board = board_of(&[("R1", "1", "IO_a"), ("R2", "1", "DIFFERENT")]);
+    let mut d = flat(vec![root, leaf], Some(board));
+    d.source.format = SourceFormat::Altium;
+    let project = Project::analyze(&d, None);
+    assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("IO_a"));
+    assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("IO_B"));
+}

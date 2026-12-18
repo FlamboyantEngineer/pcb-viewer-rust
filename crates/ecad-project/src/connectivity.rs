@@ -430,6 +430,9 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
     if format == SourceFormat::Altium {
         for (i, ii, raw) in &mut label_names {
             let inst = &instances[*ii];
+            // Altium compares the compiled names, including physical room
+            // suffixes. A deeper channel label can win over a parent alias.
+            names[*i].2 = 0;
             if names[*i].1 == 2 && uses[inst.sheet] > 1 && !inst.name.is_empty() {
                 raw.push('_');
                 raw.push_str(&inst.name);
@@ -445,6 +448,11 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
         if local_roots.get(&raw).is_some_and(Option::is_some) && !global_names.contains_key(&raw) {
             names[i].3 = raw;
             continue;
+        }
+        if format == SourceFormat::Altium && global_names.contains_key(&raw) {
+            // A localized supply can also occur as a project-wide name.
+            // Prefer an unambiguous signal label over the qualified fallback.
+            names[i].1 = 4;
         }
         if let Some(n) = renamed.get(&(ii, raw)) {
             names[i].3.clone_from(n);

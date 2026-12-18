@@ -153,6 +153,32 @@ pub struct Project {
     pub checks: Vec<Check>,
 }
 
+/// Altium can write upper-case board names for mixed-case signal labels.
+/// Preserve the board spelling only for unique, case-only matches. Neither
+/// different names nor distinct nets differing by case may be conflated.
+fn altium_net_spelling(nets: &mut [SchNet], board: &ecad_model::board::Board) {
+    let mut spellings = HashMap::new();
+    for n in &board.nets {
+        spellings
+            .entry(n.name.to_ascii_uppercase())
+            .and_modify(|v| *v = None)
+            .or_insert(Some(&n.name));
+    }
+    let mut seen = BTreeSet::new();
+    for n in nets.iter() {
+        let key = n.name.to_ascii_uppercase();
+        if !seen.insert(key.clone()) {
+            spellings.remove(&key);
+        }
+    }
+    for n in nets.iter_mut() {
+        if let Some(Some(name)) = spellings.get(&n.name.to_ascii_uppercase()) {
+            n.name.clone_from(name);
+        }
+    }
+    nets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+}
+
 impl Project {
     /// Analyses `design`, applying the variant named `variant` (ASCII case-insensitive) when it
     /// exists; `None` or an unknown name analyses the design as drawn.
@@ -256,6 +282,11 @@ impl Project {
                 }
             }
             out.nets = connectivity::nets_for_format(sch, design.source.format);
+            if design.source.format == ecad_model::SourceFormat::Altium
+                && let Some(board) = &design.board
+            {
+                altium_net_spelling(&mut out.nets, board);
+            }
             for (des, ids) in &identities {
                 if ids.len() > 1 {
                     out.checks.push(check(
