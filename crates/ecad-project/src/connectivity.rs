@@ -435,12 +435,12 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
     nets
 }
 
-/// Whether the sheet has any Altium compile mask.
+/// Whether the sheet has any enabled Altium compile mask (a collapsed mask is disabled).
 pub(crate) fn has_compile_masks(sheet: &Sheet) -> bool {
     sheet
         .areas
         .iter()
-        .any(|a| a.kind == SchAreaKind::CompileMask)
+        .any(|a| a.kind == SchAreaKind::CompileMask && !a.collapsed)
 }
 
 /// Whether a symbol lies wholly inside a compile mask in the instance at `path`: its origin

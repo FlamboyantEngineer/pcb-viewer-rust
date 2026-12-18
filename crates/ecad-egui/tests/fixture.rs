@@ -265,6 +265,11 @@ impl Harness {
         }
     }
 
+    /// A pinch or Ctrl+wheel zoom by `factor` at the pointer.
+    pub fn zoom(&mut self, factor: f32) {
+        self.events.push(egui::Event::Zoom(factor));
+    }
+
     /// Runs one frame without tessellating it; returns the number of shapes.
     pub fn frame_only(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) -> usize {
         let input = egui::RawInput {

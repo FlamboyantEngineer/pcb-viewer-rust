@@ -331,7 +331,8 @@ impl Board {
     /// (pads, tracks, vias, graphics, zones, texts, holes and cut-outs). Empty only for a board
     /// without any geometry. Pads count with their placed copper on every layer (custom
     /// outlines, layer overrides and offsets included), strokes with half their width, and
-    /// texts with an estimated box ([`text_bbox`]).
+    /// visible texts with an estimated box ([`text_bbox`]); hidden texts are not drawn and do
+    /// not count.
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
         for o in &self.outlines {
@@ -343,7 +344,7 @@ impl Board {
         for c in &self.cutouts {
             b.union(&c.bbox());
         }
-        for t in &self.texts {
+        for t in self.texts.iter().filter(|t| t.text.visible) {
             b.union(&text_bbox(&t.text));
         }
         for h in &self.holes {
@@ -2065,6 +2066,35 @@ mod model_tests {
         assert!(bb.width() >= mm(1.0) && bb.width() < mm(2.0), "{bb:?}");
     }
 
+    /// M4-1: a hidden text is not drawn, so it does not widen the box of a board without an
+    /// outline (a footprint with a long hidden description field).
+    #[test]
+    fn bbox_skips_hidden_texts() {
+        let text = |s: &str, x: f64, visible: bool| BoardText {
+            layer: Layer::Fabrication(Side::Top),
+            text: Text {
+                text: s.into(),
+                position: Point::from_mm(x, 0.0),
+                rotation: 0.0,
+                style: crate::geometry::TextStyle::default(),
+                visible,
+            },
+            role: TextRole::Plain,
+            component: None,
+            knockout: false,
+            frame: None,
+        };
+        let mut b = Board::default();
+        b.texts.push(text("R1", 0.0, true));
+        let visible = b.bbox();
+        b.texts
+            .push(text(&"a long hidden description ".repeat(8), -50.0, false));
+        assert_eq!(b.bbox(), visible);
+        b.texts.clear();
+        b.texts.push(text("hidden", 0.0, false));
+        assert!(b.bbox().is_empty(), "{:?}", b.bbox());
+    }
+
     /// S3-15: compressed model files name the format they hold.
     #[test]
     fn model_formats_name_only_what_loaders_read() {
@@ -2089,6 +2119,40 @@ mod model_tests {
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+
+    /// M4-8: placements that share one embedded model buffer share one again after reading.
+    #[test]
+    fn embedded_models_stay_shared_through_json() {
+        let model = |data: &Arc<[u8]>| Model3d {
+            source: ModelSource::Embedded {
+                name: "part.step".into(),
+                data: Arc::clone(data),
+            },
+            ..Model3d::from_path("part.step")
+        };
+        let shared: Arc<[u8]> = Arc::from(&b"ISO-10303-21; shared"[..]);
+        let other: Arc<[u8]> = Arc::from(&b"ISO-10303-21; other"[..]);
+        let mut board = Board::default();
+        for data in [&shared, &shared, &shared, &other] {
+            board.components.push(Component {
+                models: vec![model(data)],
+                ..Component::default()
+            });
+        }
+        let json = serde_json::to_string(&board).unwrap();
+        let back: Board = serde_json::from_str(&json).unwrap();
+        let data: Vec<&Arc<[u8]>> = back
+            .components
+            .iter()
+            .map(|c| match &c.models[0].source {
+                ModelSource::Embedded { data, .. } => data,
+                _ => panic!("embedded model expected"),
+            })
+            .collect();
+        assert!(Arc::ptr_eq(data[0], data[1]) && Arc::ptr_eq(data[0], data[2]));
+        assert!(!Arc::ptr_eq(data[0], data[3]));
+        assert_eq!((&data[0][..], &data[3][..]), (&shared[..], &other[..]));
+    }
 
     #[test]
     fn non_finite_angles_and_embedded_bytes_round_trip() {

@@ -4,6 +4,7 @@
 //! KiCad VRML models are drawn in tenths of an inch; [`parse`] scales them to millimetres.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
@@ -12,6 +13,17 @@ use crate::mesh::Mesh;
 
 /// Millimetres per VRML unit in KiCad models.
 pub const UNIT_MM: f64 = 2.54;
+
+/// Deepest node nesting read, in the file and after `USE` expansion. A deeper model is not
+/// read: recursion without a bound overflows the stack, an abort that no caller can catch
+/// (S4-5).
+const MAX_DEPTH: usize = 256;
+/// Work allowed per input byte, counted in visited nodes plus face indices. `USE` makes a
+/// node cost nothing to repeat, so a file of a few hundred bytes can describe millions of
+/// triangles (S4-5); a model that needs more is not read.
+const WORK_PER_BYTE: usize = 100;
+/// Work allowed for any model, see [`WORK_PER_BYTE`].
+const MAX_WORK: usize = 20_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Tok {
@@ -87,7 +99,8 @@ struct Node {
 #[derive(Debug, Clone)]
 enum Value {
     Nums(Vec<f64>),
-    Nodes(Vec<Node>),
+    /// Nodes; a `USE` shares its definition rather than copying it.
+    Nodes(Vec<Rc<Node>>),
     /// A single word, such as `TRUE` or `FALSE`.
     Word(String),
     Other,
@@ -96,7 +109,11 @@ enum Value {
 struct Parser {
     toks: Vec<Tok>,
     pos: usize,
-    defs: HashMap<String, Node>,
+    defs: HashMap<String, Rc<Node>>,
+    /// Nesting of [`Parser::node`] calls.
+    depth: usize,
+    /// Set when the nesting passed [`MAX_DEPTH`]: the model is not read.
+    too_deep: bool,
 }
 
 impl Parser {
@@ -111,7 +128,19 @@ impl Parser {
     }
 
     /// A node after an optional `DEF name`, or a `USE name`.
-    fn node(&mut self) -> Option<Node> {
+    fn node(&mut self) -> Option<Rc<Node>> {
+        if self.too_deep || self.depth >= MAX_DEPTH {
+            // Stop at once; the callers then only skip tokens, without recursing.
+            self.too_deep = true;
+            return None;
+        }
+        self.depth += 1;
+        let n = self.node_body();
+        self.depth -= 1;
+        n
+    }
+
+    fn node_body(&mut self) -> Option<Rc<Node>> {
         let Some(Tok::Word(w)) = self.next() else {
             return None;
         };
@@ -127,7 +156,7 @@ impl Parser {
                     return None;
                 };
                 let n = self.node()?;
-                self.defs.insert(name, n.clone());
+                self.defs.insert(name, Rc::clone(&n));
                 Some(n)
             }
             _ => {
@@ -152,7 +181,7 @@ impl Parser {
                         Some(_) => {}
                     }
                 }
-                Some(node)
+                Some(Rc::new(node))
             }
         }
     }
@@ -242,7 +271,7 @@ impl Node {
         }
     }
 
-    fn nodes(&self, name: &str) -> &[Node] {
+    fn nodes(&self, name: &str) -> &[Rc<Node>] {
         match self.fields.get(name) {
             Some(Value::Nodes(v)) => v,
             _ => &[],
@@ -250,7 +279,7 @@ impl Node {
     }
 
     fn child(&self, name: &str) -> Option<&Node> {
-        self.nodes(name).first()
+        self.nodes(name).first().map(Rc::as_ref)
     }
 }
 
@@ -264,6 +293,8 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
         toks: tokenize(text),
         pos: 0,
         defs: HashMap::new(),
+        depth: 0,
+        too_deep: false,
     };
     let mut roots = Vec::new();
     while p.pos < p.toks.len() {
@@ -274,16 +305,42 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
             p.pos += 1;
         }
     }
-    let mut out = LoadedModel::default();
-    let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
+    if p.too_deep {
+        return None;
+    }
+    let mut w = Walk {
+        out: LoadedModel::default(),
+        by_color: HashMap::new(),
+        work: text.len().saturating_mul(WORK_PER_BYTE).min(MAX_WORK),
+    };
     let root = scale(UNIT_MM, UNIT_MM, UNIT_MM);
     for n in &roots {
-        walk(n, &root, &mut out, &mut by_color);
+        walk(n, &root, &mut w, 0)?;
     }
-    Some(out)
+    Some(w.out)
 }
 
-fn walk(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32; 4], usize>) {
+/// What [`walk`] builds, and the work it may still do.
+struct Walk {
+    out: LoadedModel,
+    by_color: HashMap<[u32; 4], usize>,
+    work: usize,
+}
+
+impl Walk {
+    /// Takes `cost` from the work left; `None` when it is used up.
+    fn spend(&mut self, cost: usize) -> Option<()> {
+        self.work = self.work.checked_sub(cost)?;
+        Some(())
+    }
+}
+
+/// Adds the shapes under `n`. `None` when the model is too deep or too large to read.
+fn walk(n: &Node, m: &Mat4, w: &mut Walk, depth: usize) -> Option<()> {
+    if depth >= MAX_DEPTH {
+        return None;
+    }
+    w.spend(1)?;
     match n.kind.as_str() {
         "Transform" => {
             let get3 = |name: &str, d: [f64; 3]| {
@@ -313,16 +370,24 @@ fn walk(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32; 
             );
             let m = mul(m, &local);
             for child in n.nodes("children") {
-                walk(child, &m, out, by_color);
+                walk(child, &m, w, depth + 1)?;
             }
         }
-        "Shape" => shape(n, m, out, by_color),
+        "Shape" => {
+            let indices = n
+                .child("geometry")
+                .and_then(|g| g.nums("coordIndex"))
+                .map_or(0, <[f64]>::len);
+            w.spend(indices)?;
+            shape(n, m, &mut w.out, &mut w.by_color);
+        }
         _ => {
             for child in n.nodes("children") {
-                walk(child, m, out, by_color);
+                walk(child, m, w, depth + 1)?;
             }
         }
     }
+    Some(())
 }
 
 fn shape(n: &Node, m: &Mat4, out: &mut LoadedModel, by_color: &mut HashMap<[u32; 4], usize>) {

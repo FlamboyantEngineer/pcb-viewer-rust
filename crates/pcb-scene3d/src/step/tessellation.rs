@@ -50,6 +50,11 @@ pub(super) fn prepare(
                 return None;
             }
             normalize_spline_domain(&mut f.surface);
+            // A surface with no finite frame (a plane with a degenerate reference
+            // direction) never finishes meshing (S4-2); leave the face out.
+            if !evaluates(&f.surface) {
+                return None;
+            }
             original.kept.push(i);
             Some(CompressedFace {
                 boundaries: f.boundaries,
@@ -66,6 +71,13 @@ pub(super) fn prepare(
         },
         original,
     )
+}
+
+/// Whether the surface has a finite point and normal at one of a few parameters.
+fn evaluates(surface: &StepSurface) -> bool {
+    [(0.5, 0.5), (0.25, 0.75), (0.75, 0.25)]
+        .iter()
+        .any(|&(u, v)| surface.subs(u, v).to_vec().is_finite() && surface.normal(u, v).is_finite())
 }
 
 /// Non-clamped spline knots extend past the drawable interval. Outside that

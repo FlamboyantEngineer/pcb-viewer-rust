@@ -409,8 +409,9 @@ fn mask_ids_differ_between_documents() {
             let mut b = board();
             b.graphics.push(square(1.0, 1.0, 8.0, false));
             b.graphics.push(square(x, 2.0, 4.0, true));
-            b.graphics.push(square(1.0, 12.0, 4.0, false));
-            b.graphics.push(square(2.0, 13.0, 1.0, true));
+            // Drawn over the first run, so the second run needs a mask of its own (D4-11).
+            b.graphics.push(square(1.0, 4.0, 4.0, false));
+            b.graphics.push(square(2.0, 5.0, 1.0, true));
             render_board(&b, &PcbOptions::default())
         })
         .collect();
@@ -423,4 +424,47 @@ fn mask_ids_differ_between_documents() {
         }
     }
     assert!(ids[0].iter().all(|id| !ids[1].contains(id)), "{ids:?}");
+}
+
+/// D4-11: separate clear runs (knockouts) share masks: the document stays shallow, and an
+/// item drawn over an earlier run still closes it first.
+#[test]
+fn separate_clear_runs_do_not_nest_the_layer() {
+    let mut b = board();
+    for i in 0..1000u32 {
+        let (x, y) = (f64::from(i % 40) * 3.0, 20.0 + f64::from(i / 40) * 3.0);
+        b.graphics.push(square(x, y, 2.0, false));
+        b.graphics.push(square(x + 0.5, y + 0.5, 1.0, true));
+    }
+    let svg = render_board(&b, &PcbOptions::default());
+    balanced(&svg);
+    let mut depth = 0usize;
+    let mut deepest = 0;
+    for tag in svg.split('<').skip(1) {
+        if tag.starts_with("/g>") {
+            depth -= 1;
+        } else if tag.starts_with("g ") || tag.starts_with("g>") {
+            depth += 1;
+            deepest = deepest.max(depth);
+        }
+    }
+    assert!(deepest < 10, "nesting {deepest}");
+    let ids = mask_ids(&svg);
+    assert!(!ids.is_empty(), "{ids:?}");
+}
+
+/// D4-12: spaces in outline-font text are kept.
+#[test]
+fn outline_text_keeps_its_spaces() {
+    use ecad_svg::SheetTheme;
+    let mut note = text("A   B  ", p(10.0, 10.0));
+    note.style.font = Some("Arial".into());
+    let sheet = Sheet {
+        texts: vec![note],
+        ..Sheet::default()
+    };
+    let svg = render_sheet(&sheet, &SheetTheme::altium());
+    let at = svg.find("A   B  ").expect("the text");
+    let open = svg[..at].rfind("<text").unwrap();
+    assert!(svg[open..at].contains(r#"xml:space="preserve""#), "{svg}");
 }
