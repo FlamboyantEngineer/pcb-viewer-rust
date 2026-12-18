@@ -1,0 +1,412 @@
+use super::*;
+use crate::board::{Board, DiffPair, Pad, PinLength, PinRef, Track, ValueSource, XSignal};
+use crate::board::{Component, Net, PadKind, PadShape, Via, ViaMask};
+use crate::geometry::{Point, Shape};
+use crate::geometry::{Size, mm};
+use crate::layer::{Layer, LayerSpan};
+use crate::layer::{StackEntry, StackMaterial};
+
+fn smd(board: &mut Board, comp: usize, number: &str, at: Point, layer: Layer) -> usize {
+    board.pads.push(Pad {
+        component: Some(comp),
+        number: number.into(),
+        kind: PadKind::Smd,
+        position: at,
+        shape: PadShape::Rect,
+        size: Size {
+            width: mm(1.0),
+            height: mm(1.0),
+        },
+        copper: Some(LayerSpan {
+            from: layer,
+            to: layer,
+        }),
+        net: Some(0),
+        ..Default::default()
+    });
+    board.pads.len() - 1
+}
+
+fn line(board: &mut Board, layer: Layer, a: Point, b: Point) {
+    board.tracks.push(Track {
+        layer,
+        width: mm(0.2),
+        shape: Shape::Line { start: a, end: b },
+        net: Some(0),
+        component: None,
+    });
+}
+
+fn base() -> Board {
+    let mut b = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        nets: vec![Net {
+            name: "SIG".into(),
+            class: None,
+        }],
+        ..Default::default()
+    };
+    for d in ["U1", "U2", "U3"] {
+        b.components.push(Component {
+            designator: d.into(),
+            ..Default::default()
+        });
+    }
+    b
+}
+
+#[test]
+fn straight_with_offset_entry() {
+    let mut b = base();
+    smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
+    smd(&mut b, 1, "1", Point::from_mm(10.0, 0.0), Layer::TOP_COPPER);
+    // Starts 0.3 mm off the centre of pad A, inside its copper.
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.3, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
+    let nets = compute(&b).nets;
+    let p = &nets[0].pairs[0];
+    assert_eq!(p.length, mm(10.0));
+    assert_eq!(p.from.designator, "U1");
+    assert!(p.stubs.is_empty(), "{:?}", p.stubs);
+}
+
+#[test]
+fn via_adds_vertical_travel_and_stub_is_reported() {
+    let mut b = base();
+    b.stackup = vec![
+        StackEntry {
+            layer: Some(Layer::TOP_COPPER),
+            material: StackMaterial::Copper,
+            thickness: mm(0.035),
+            name: "F.Cu".into(),
+            color: None,
+            ..Default::default()
+        },
+        StackEntry {
+            layer: None,
+            material: StackMaterial::Dielectric,
+            thickness: mm(1.5),
+            name: "core".into(),
+            color: None,
+            ..Default::default()
+        },
+        StackEntry {
+            layer: Some(Layer::BOTTOM_COPPER),
+            material: StackMaterial::Copper,
+            thickness: mm(0.035),
+            name: "B.Cu".into(),
+            color: None,
+            ..Default::default()
+        },
+    ];
+    smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
+    smd(
+        &mut b,
+        1,
+        "1",
+        Point::from_mm(10.0, 0.0),
+        Layer::BOTTOM_COPPER,
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(5.0, 0.0),
+    );
+    b.vias.push(Via {
+        position: Point::from_mm(5.0, 0.0),
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span: LayerSpan::THROUGH,
+        net: Some(0),
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    });
+    line(
+        &mut b,
+        Layer::BOTTOM_COPPER,
+        Point::from_mm(5.0, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
+    // A 2 mm T-branch on the top layer 2 mm from A.
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(2.0, 0.0),
+        Point::from_mm(2.0, 2.0),
+    );
+    let nets = compute(&b).nets;
+    let p = &nets[0].pairs[0];
+    assert_eq!(p.via_length, mm(1.535));
+    assert_eq!(p.track_length, mm(10.0));
+    assert_eq!(p.length, mm(11.535));
+    assert_eq!(p.vias, vec![0]);
+    assert_eq!(p.layers.len(), 2);
+    assert_eq!(p.stubs.len(), 1, "{:?}", p.stubs);
+    let s = &p.stubs[0];
+    assert_eq!(s.length, mm(2.0));
+    assert_eq!(s.from_start, mm(2.0));
+    assert_eq!(s.from_end, mm(9.535));
+}
+
+#[test]
+fn unused_via_barrel_is_a_stub_and_die_length_counts() {
+    let mut b = base();
+    b.copper_layer_count = 4;
+    let a = smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
+    smd(&mut b, 1, "1", Point::from_mm(4.0, 0.0), Layer::TOP_COPPER);
+    b.pads[a].die = Some(PinLength {
+        length: mm(1.0),
+        delay_ps: Some(7.0),
+        source: ValueSource::Datasheet,
+        note: String::new(),
+    });
+    // Route dips to inner layer 1 and back through two through vias.
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(1.0, 0.0),
+    );
+    line(
+        &mut b,
+        Layer::Copper(1),
+        Point::from_mm(1.0, 0.0),
+        Point::from_mm(3.0, 0.0),
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(3.0, 0.0),
+        Point::from_mm(4.0, 0.0),
+    );
+    for x in [1.0, 3.0] {
+        b.vias.push(Via {
+            position: Point::from_mm(x, 0.0),
+            diameter: mm(0.6),
+            drill: mm(0.3),
+            span: LayerSpan::THROUGH,
+            net: Some(0),
+            mask: [ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
+        });
+    }
+    let nets = compute(&b).nets;
+    let p = &nets[0].pairs[0];
+    let step = mm(1.6) / 3; // even spacing without a stack-up
+    assert!((p.via_length - 2 * step).abs() <= 1, "{}", p.via_length);
+    assert_eq!(p.die_length, mm(1.0));
+    assert!((p.die_delay_ps - 7.0).abs() < 1e-9);
+    // Each via leaves a barrel stub from inner 1 down to bottom.
+    assert_eq!(p.stubs.len(), 2, "{:?}", p.stubs);
+    assert!(
+        p.stubs
+            .iter()
+            .all(|s| (s.via_length - 2 * step).abs() <= 1 && s.track_length == 0)
+    );
+}
+
+#[test]
+fn three_pads_unrouted_and_floating() {
+    let mut b = base();
+    smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
+    smd(&mut b, 1, "1", Point::from_mm(5.0, 0.0), Layer::TOP_COPPER);
+    smd(&mut b, 2, "1", Point::from_mm(5.0, 5.0), Layer::TOP_COPPER);
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(5.0, 0.0),
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(9.0, 9.0),
+        Point::from_mm(9.0, 8.0),
+    );
+    let nets = compute(&b).nets;
+    assert_eq!(nets[0].pairs.len(), 1);
+    assert_eq!(nets[0].unrouted.len(), 2);
+    assert_eq!(nets[0].floating_tracks, vec![1]);
+}
+
+#[test]
+fn arc_length_and_skip() {
+    let mut b = base();
+    smd(&mut b, 0, "1", Point::from_mm(1.0, 0.0), Layer::TOP_COPPER);
+    smd(&mut b, 1, "1", Point::from_mm(0.0, 1.0), Layer::TOP_COPPER);
+    b.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.2),
+        shape: Shape::Arc {
+            center: Point::ZERO,
+            radius: mm(1.0),
+            start_angle: 0.0,
+            sweep: 90.0,
+        },
+        net: Some(0),
+        component: None,
+    });
+    let nets = compute(&b).nets;
+    assert_eq!(
+        nets[0].pairs[0].length,
+        (1e6 * std::f64::consts::FRAC_PI_2).round() as Coord
+    );
+    let skipped = compute_with(
+        &b,
+        LengthOptions {
+            max_pads: 1,
+            skip_power: true,
+        },
+    )
+    .nets;
+    assert_eq!(skipped[0].skipped, Some(SkipReason::TooManyPads));
+    assert!(skipped[0].pairs.is_empty(), "{:?}", skipped[0].pairs);
+    b.nets[0].name = "+3V3".into();
+    assert_eq!(compute(&b).nets[0].skipped, Some(SkipReason::Power));
+}
+
+fn net(b: &mut Board, name: &str) -> usize {
+    b.nets.push(Net {
+        name: name.into(),
+        class: None,
+    });
+    b.nets.len() - 1
+}
+
+#[test]
+fn delay_uses_stackup_permittivity() {
+    let mut b = base();
+    let copper = |l| StackEntry {
+        layer: Some(l),
+        material: StackMaterial::Copper,
+        thickness: mm(0.035),
+        ..Default::default()
+    };
+    b.stackup = vec![
+        copper(Layer::TOP_COPPER),
+        StackEntry {
+            thickness: mm(0.2),
+            dielectric_constant: Some(4.0),
+            ..Default::default()
+        },
+        copper(Layer::BOTTOM_COPPER),
+    ];
+    smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
+    smd(
+        &mut b,
+        1,
+        "1",
+        Point::from_mm(100.0, 0.0),
+        Layer::TOP_COPPER,
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(100.0, 0.0),
+    );
+    let l = compute(&b);
+    let model = l.delay.as_ref().unwrap();
+    assert!(!model.assumed);
+    assert_eq!(model.layers[0].structure, TraceStructure::Microstrip);
+    // w/h = 1: Er_eff = 2.5 + 1.5 / sqrt(13) = 2.916 -> 5.70 ps/mm.
+    let p = &l.nets[0].pairs[0];
+    let expected = 100.0 * (2.5 + 1.5 / 13f64.sqrt()).sqrt() * 3.335_640_95;
+    assert!(
+        (p.delay_ps - expected).abs() < 0.01,
+        "{} vs {expected}",
+        p.delay_ps
+    );
+}
+
+#[test]
+fn diff_pair_skew_and_xsignal_through_series_resistor() {
+    let mut b = base();
+    b.nets.clear();
+    let (p, n, p2) = (net(&mut b, "D_P"), net(&mut b, "D_N"), net(&mut b, "D_P_R"));
+    let pad = |b: &mut Board, comp, num: &str, x, net| {
+        let i = smd(b, comp, num, Point::from_mm(x, 0.0), Layer::TOP_COPPER);
+        b.pads[i].net = Some(net);
+        b.pads[i].position.y = mm(if num == "2" { 5.0 } else { 0.0 });
+        i
+    };
+    let track = |b: &mut Board, net, a: Point, c: Point| {
+        line(b, Layer::TOP_COPPER, a, c);
+        b.tracks.last_mut().unwrap().net = Some(net);
+    };
+    // U1.1 -> U2.1 (P, 10 mm), U1.2 -> U2.2 (N, 10.5 mm via a jog).
+    pad(&mut b, 0, "1", 0.0, p);
+    pad(&mut b, 1, "1", 10.0, p);
+    pad(&mut b, 0, "2", 0.0, n);
+    pad(&mut b, 1, "2", 10.0, n);
+    track(
+        &mut b,
+        p,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
+    track(
+        &mut b,
+        n,
+        Point::from_mm(0.0, 5.0),
+        Point::from_mm(5.0, 5.0),
+    );
+    track(
+        &mut b,
+        n,
+        Point::from_mm(5.0, 5.0),
+        Point::from_mm(5.0, 5.25),
+    );
+    track(
+        &mut b,
+        n,
+        Point::from_mm(5.0, 5.25),
+        Point::from_mm(10.0, 5.25),
+    );
+    // U2.3 (same part, net D_P_R) -> U3.1 4 mm away.
+    let r = pad(&mut b, 1, "3", 12.0, p2);
+    b.pads[r].position = Point::from_mm(10.0, 10.0);
+    let e = pad(&mut b, 2, "1", 14.0, p2);
+    b.pads[e].position = Point::from_mm(14.0, 10.0);
+    track(
+        &mut b,
+        p2,
+        Point::from_mm(10.0, 10.0),
+        Point::from_mm(14.0, 10.0),
+    );
+    b.diff_pairs.push(DiffPair {
+        name: "D".into(),
+        positive: p,
+        negative: n,
+        classes: Vec::new(),
+        source: ValueSource::File,
+    });
+    let pin = |d: &str, n: &str| PinRef {
+        designator: d.into(),
+        pad: n.into(),
+    };
+    b.xsignals.push(XSignal {
+        name: "X".into(),
+        pins: vec![
+            pin("U1", "1"),
+            pin("U2", "1"),
+            pin("U2", "3"),
+            pin("U3", "1"),
+        ],
+        classes: Vec::new(),
+    });
+    let l = compute(&b);
+    let seg = &l.diff_pairs[0].segments[0];
+    assert_eq!((seg.positive, seg.negative), (mm(10.0), mm(10.5)));
+    assert_eq!(seg.skew, -mm(0.5));
+    let x = &l.xsignals[0];
+    assert!(x.complete);
+    assert_eq!(x.length, mm(14.0));
+    assert_eq!(x.hops.len(), 3);
+}
