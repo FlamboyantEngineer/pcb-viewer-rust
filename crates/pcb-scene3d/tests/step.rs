@@ -262,6 +262,9 @@ fn a_face_that_loses_its_trim_is_dropped_not_meshed_untrimmed() {
     assert!(hi[0] < 2.5 && hi[1] < 2.9, "{lo:?} {hi:?}");
 }
 
+/// A named way to replace a reference direction, given the axis direction's coordinates.
+type Variant = (&'static str, fn(&str) -> String);
+
 /// `text` with the reference direction of its last `AXIS2_PLACEMENT_3D` (a face's plane in
 /// the box) replaced by `direction`, given the axis direction's coordinates.
 fn with_last_reference_direction(text: &str, direction: impl Fn(&str) -> String) -> String {
@@ -312,7 +315,7 @@ fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
     // The unchanged reference direction loads.
     let same = with_last_reference_direction(&text, |_| String::from("(1.0, 0.0, 0.0)"));
     assert!(pcb_scene3d::step::parse(&same).is_some());
-    let variants: [(&str, fn(&str) -> String); 4] = [
+    let variants: [Variant; 4] = [
         ("zero", |_| String::from("(0.0, 0.0, 0.0)")),
         ("tiny", |_| String::from("(1.0E-300, 0.0, 0.0)")),
         ("the axis", str::to_owned),

@@ -222,7 +222,7 @@ fn covers_at(scene: &pcb_scene3d::Scene, name: &str, x: f32) -> bool {
     scene.meshes.iter().filter(|m| m.name == name).any(|mesh| {
         mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
             let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
-            if a[2] != b[2] || b[2] != c[2] {
+            if (a[2] - b[2]).abs() > 1e-6 || (b[2] - c[2]).abs() > 1e-6 {
                 return false;
             }
             let edge =

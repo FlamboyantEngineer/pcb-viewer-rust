@@ -1,6 +1,8 @@
 //! Hostile input: non-finite and overflowing board values, and crafted model files, must
 //! neither panic nor abort, and must not put NaN or infinity into the scene.
 
+use std::fmt::Write as _;
+
 use ecad_model::board::{Board, Component, Graphic, Model3d, ModelFormat, ModelSource, Track};
 use ecad_model::geometry::{Color, Contour, Point, Shape, Stroke, mm};
 use ecad_model::layer::Layer;
@@ -125,8 +127,12 @@ fn parse_on_thread(text: String) -> (Option<usize>, std::time::Duration) {
         .stack_size(2 << 20)
         .spawn(move || {
             let start = std::time::Instant::now();
-            let tris = pcb_scene3d::vrml::parse(&text)
-                .map(|m| m.meshes.iter().map(|m| m.triangle_count()).sum());
+            let tris = pcb_scene3d::vrml::parse(&text).map(|m| {
+                m.meshes
+                    .iter()
+                    .map(pcb_scene3d::mesh::Mesh::triangle_count)
+                    .sum()
+            });
             (tris, start.elapsed())
         })
         .unwrap()
@@ -153,10 +159,7 @@ fn deeply_nested_vrml_is_refused_without_overflowing_the_stack() {
     // A chain of definitions nests through `USE` rather than in the text.
     let mut chain = format!("#VRML V2.0 utf8\nDEF a0 {}\n", vrml_shape());
     for i in 1..2_000 {
-        chain.push_str(&format!(
-            "DEF a{i} Group {{ children [ USE a{} ] }}\n",
-            i - 1
-        ));
+        writeln!(chain, "DEF a{i} Group {{ children [ USE a{} ] }}", i - 1).unwrap();
     }
     assert_eq!(parse_on_thread(chain).0, None);
 }
@@ -168,9 +171,9 @@ fn a_vrml_use_bomb_is_refused_quickly() {
     let bomb = |levels: usize| {
         let mut s = format!("#VRML V2.0 utf8\nDEF a0 {}\n", vrml_shape());
         for i in 1..=levels {
-            s.push_str(&format!("DEF a{i} Group {{ children ["));
+            write!(s, "DEF a{i} Group {{ children [").unwrap();
             for _ in 0..10 {
-                s.push_str(&format!(" USE a{}", i - 1));
+                write!(s, " USE a{}", i - 1).unwrap();
             }
             s.push_str(" ] }\n");
         }
