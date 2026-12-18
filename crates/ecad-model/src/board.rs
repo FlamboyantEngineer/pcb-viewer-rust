@@ -159,7 +159,9 @@ pub struct Board {
     pub cutouts: Vec<Contour>,
     /// Nets; primitives refer to them by index.
     pub nets: Vec<Net>,
-    /// Placed components.
+    /// Placed components. JSON uses a versioned table for repeated embedded
+    /// models, and the original array for boards with no shared payloads.
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::components"))]
     pub components: Vec<Component>,
     /// Pads, including those of footprints.
     pub pads: Vec<Pad>,
@@ -2262,6 +2264,23 @@ mod tests {
             });
         }
         let json = serde_json::to_string(&board).unwrap();
+        let encoded = crate::serde_util::encode_base64(&shared);
+        assert_eq!(json.matches(&encoded).count(), 1);
+        let stored: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(stored["components"]["version"], 1);
+        let mut old = stored.clone();
+        old["components"] = serde_json::to_value(&board.components).unwrap();
+        assert_eq!(serde_json::from_value::<Board>(old).unwrap(), board);
+        for (field, value) in [
+            ("version", serde_json::json!(2)),
+            ("references", serde_json::json!([0, 0, 0, 42])),
+            ("references", serde_json::json!([0, 0, 0])),
+            ("references", serde_json::json!([0, 0, 0, 1, 1])),
+        ] {
+            let mut invalid = stored.clone();
+            invalid["components"][field] = value;
+            assert!(serde_json::from_value::<Board>(invalid).is_err(), "{field}");
+        }
         let back: Board = serde_json::from_str(&json).unwrap();
         let data: Vec<&Arc<[u8]>> = back
             .components

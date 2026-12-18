@@ -8,6 +8,8 @@
 //!   padding). A missing key reads as empty, as earlier versions left payloads out.
 //! - Older layouts that still read: [`VariantRepr`], [`HoleRepr`], [`ViaRepr`], [`keepout`].
 
+pub(crate) mod components;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
