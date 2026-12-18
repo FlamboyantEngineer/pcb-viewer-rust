@@ -152,12 +152,17 @@ impl Builder<'_> {
     /// Compose runs of positive and negative artwork before combining them
     /// with pads. Clear areas are empty even when the substrate is hidden.
     fn artwork(&self, layer: Layer) -> Region {
-        self.drawn(layer, true)
+        self.drawn(layer, true, false)
     }
 
     /// The layer's drawn items: graphics in order (clear ones erase what came before),
-    /// tracks, texts and, with `zones`, the stored zone fills.
-    fn drawn(&self, layer: Layer, zones: bool) -> Region {
+    /// tracks, texts and, with `zones`, the stored zone fills. A net overlay takes only its
+    /// net's copper, unless `every_net` asks for all of it.
+    ///
+    /// Keep-out graphics (R4, AP16) are never drawn: they restrict the layer and are not
+    /// artwork, as in the 2D drawing.
+    fn drawn(&self, layer: Layer, zones: bool, every_net: bool) -> Region {
+        let on_net = |net| every_net || self.on_net(net);
         let mut merged = Region::new();
         let mut run = Region::new();
         let mut clear = false;
@@ -181,9 +186,10 @@ impl Builder<'_> {
             .board
             .graphics
             .iter()
-            .filter(|g| g.layer == layer && (g.filled || !g.stroke.is_none()))
+            .filter(|g| g.layer == layer && g.keepout.is_none())
+            .filter(|g| g.filled || !g.stroke.is_none())
             // A net overlay keeps clear artwork: it still erases the net's copper.
-            .filter(|g| g.clear || !layer.is_copper() || self.on_net(g.net))
+            .filter(|g| g.clear || !layer.is_copper() || on_net(g.net))
         {
             if g.clear != clear {
                 flush(&mut merged, &mut run, clear);
@@ -197,7 +203,7 @@ impl Builder<'_> {
             .zones
             .iter()
             .filter(|z| zones && z.layer == layer && z.keepout.is_none())
-            .filter(|z| !layer.is_copper() || self.on_net(z.net))
+            .filter(|z| !layer.is_copper() || on_net(z.net))
         {
             merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
         }
@@ -205,7 +211,7 @@ impl Builder<'_> {
             .board
             .tracks
             .iter()
-            .filter(|t| t.layer == layer && (!layer.is_copper() || self.on_net(t.net)))
+            .filter(|t| t.layer == layer && (!layer.is_copper() || on_net(t.net)))
         {
             merged.extend(self.shape_polygons(&trace.shape, false, trace.width));
         }
@@ -215,7 +221,7 @@ impl Builder<'_> {
             .iter()
             // Board text belongs to no net.
             .filter(|t| t.text.visible && t.layer == layer)
-            .filter(|_| self.net.is_none() || !layer.is_copper())
+            .filter(|_| every_net || self.net.is_none() || !layer.is_copper())
         {
             #[cfg(feature = "liberation-fonts")]
             if let Some(ink) = ecad_draw::lettering::ink(t) {
@@ -282,38 +288,65 @@ impl Builder<'_> {
     /// The copper of a negative plane layer (CONTRACT D6): the zone outlines of
     /// [`ecad_draw::board::negative_plane`] within the section, or the section's board area
     /// when there are none, minus everything drawn on the layer and minus the antipads that
-    /// function returns, the same ones the 2D drawing clears.
+    /// function returns, the same ones the 2D drawing clears. A net overlay keeps only the
+    /// part of the plane whose net is the filter's net.
     fn negative_plane(&self, layer: Layer, area: &Region) -> Region {
         let Some(shared) = ecad_draw::board::negative_plane(self.board, layer) else {
             return self.artwork(layer);
         };
-        // A net overlay keeps the plane's zones on its net. A plane with no zones has no
-        // net to match.
-        let zones: Vec<usize> = shared
-            .zones
-            .iter()
-            .copied()
-            .filter(|&i| self.on_net(self.board.zones[i].net))
-            .collect();
-        if self.net.is_some() && zones.is_empty() {
-            return Region::new();
-        }
-        let mut plane = if zones.is_empty() {
+        let area_of = |i: usize| -> Region {
+            // A zone's area is its outline minus its holes (KP18, R5), as in 2D.
+            let mut rings: Region = vec![
+                ecad_draw::board::zone_area(&self.board.zones[i])
+                    .map(|c| self.ring(c))
+                    .collect(),
+            ];
+            wind(&mut rings);
+            rings
+        };
+        let mut plane = if shared.zones.is_empty() {
+            // A plane with no zones has no net to match.
+            if self.net.is_some() {
+                return Region::new();
+            }
             area.clone()
-        } else {
-            let mut outlines: Region = zones
+        } else if let Some(filter) = self.net {
+            // The plane's net at a point is the net of the highest-priority zone there, the
+            // later one on a tie (`ecad_draw::board::negative_plane`). The net's part is each
+            // of its zones less the zones of other nets that win over it.
+            let zones = &self.board.zones;
+            let beats = |j: usize, i: usize| (zones[j].priority, j) > (zones[i].priority, i);
+            let mut ours = Region::new();
+            for &i in shared
+                .zones
                 .iter()
-                .map(|&i| {
-                    // A zone's area is its outline minus its holes (KP18, R5), as in 2D.
-                    ecad_draw::board::zone_area(&self.board.zones[i])
-                        .map(|c| self.ring(c))
-                        .collect()
-                })
-                .collect();
+                .filter(|&&i| zones[i].net == Some(filter.net))
+            {
+                let mut part = area_of(i);
+                let winners: Region = shared
+                    .zones
+                    .iter()
+                    .filter(|&&j| zones[j].net != Some(filter.net) && beats(j, i))
+                    .flat_map(|&j| area_of(j))
+                    .collect();
+                if !winners.is_empty() {
+                    part = combine(&part, &winners, OverlayRule::Difference);
+                }
+                ours.extend(part);
+            }
+            if ours.is_empty() {
+                return Region::new();
+            }
+            wind(&mut ours);
+            combine(&ours, area, OverlayRule::Intersect)
+        } else {
+            let mut outlines: Region = shared.zones.iter().flat_map(|&i| area_of(i)).collect();
             wind(&mut outlines);
             combine(&outlines, area, OverlayRule::Intersect)
         };
-        let mut removed = self.drawn(layer, false);
+        // Everything drawn on the plane is removed copper, whatever its net, also in a net
+        // overlay (split lines and other nets' tracks cut the highlighted plane too).
+        let mut removed = self.drawn(layer, false, true);
         removed.extend(shared.antipads.iter().map(|c| vec![self.ring(c)]));
         if !removed.is_empty() {
             wind(&mut removed);
@@ -382,31 +415,24 @@ impl Builder<'_> {
         b
     }
 
-    /// The box around one net's copper on `layer` (artwork already in `metal`, pads and via
-    /// lands), `None` when the net has none there.
-    fn net_bounds(&self, layer: Layer, metal: &Region, bores: &[Bore<'_>]) -> Option<[f64; 4]> {
-        let mut b = bounds(metal);
-        let mut add = |r: [f64; 4]| {
-            b = Some(b.map_or(r, |b| {
-                [
-                    b[0].min(r[0]),
-                    b[1].min(r[1]),
-                    b[2].max(r[2]),
-                    b[3].max(r[3]),
-                ]
-            }));
-        };
+    /// Boxes around one net's copper on `layer`: each shape of the artwork already in
+    /// `metal`, each of its pads and each of its via lands. Empty when the net has none there.
+    fn net_boxes(&self, layer: Layer, metal: &Region, bores: &[Bore<'_>]) -> Vec<[f64; 4]> {
+        let mut boxes: Vec<[f64; 4]> = metal
+            .iter()
+            .filter_map(|shape| bounds(std::slice::from_ref(shape)))
+            .collect();
         for pad in &self.board.pads {
             if self.on_net(pad.net) && pad.copper_on(layer).is_some() {
-                add(self.pad_bounds(pad));
+                boxes.push(self.pad_bounds(pad));
             }
         }
         for bore in bores {
             if bore.via.is_some() && self.on_net(bore.net) && bore.span.contains(layer) {
-                add(self.bore_bounds(bore));
+                boxes.push(self.bore_bounds(bore));
             }
         }
-        b
+        boxes
     }
 
     pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore<'_>], area: &Region) {
@@ -421,21 +447,29 @@ impl Builder<'_> {
         } else {
             self.artwork(layer)
         };
-        // A net overlay only needs the pads, drills and mask openings near the net.
+        // A net overlay only needs the pads, drills and mask openings that meet one of the
+        // net's own items (S3-4, round 3): one box around a net that spans the board would
+        // take in the whole board.
         let near = match self.net {
-            Some(_) => match self.net_bounds(layer, &metal, bores) {
-                Some(b) => Some(b),
-                None => return,
-            },
+            Some(_) => {
+                let boxes = self.net_boxes(layer, &metal, bores);
+                if boxes.is_empty() {
+                    return;
+                }
+                Some(boxes)
+            }
             None => None,
         };
-        let far = |b: Option<[f64; 4]>| near.is_some_and(|n| b.is_none_or(|b| !overlaps(&b, &n)));
+        let far = |b: [f64; 4]| {
+            near.as_ref()
+                .is_some_and(|boxes| !boxes.iter().any(|n| overlaps(&b, n)))
+        };
         let mut holes = Region::new();
         let mut windows = Region::new();
         let mut lands = Region::new();
         let mut paste = Region::new();
         for pad in &self.board.pads {
-            if near.is_some() && far(Some(self.pad_bounds(pad))) {
+            if near.is_some() && far(self.pad_bounds(pad)) {
                 continue;
             }
             let placed = |geometry: &ecad_model::board::PadCopper, margin| {
@@ -472,7 +506,7 @@ impl Builder<'_> {
             }
         }
         for bore in bores.iter().filter(|b| b.span.contains(layer)) {
-            if far(Some(self.bore_bounds(bore))) {
+            if near.is_some() && far(self.bore_bounds(bore)) {
                 continue;
             }
             holes.push(vec![bore.ring.clone()]);
@@ -496,18 +530,6 @@ impl Builder<'_> {
         // artwork boundary so it cannot duplicate a shaft wall.
         let solid = clipped(metal, area, &Region::new());
         let metal = combine(&solid, &holes, OverlayRule::Difference);
-        // A net overlay works only around the net's copper, so the mask film and
-        // its openings are not rebuilt for the whole board.
-        let local;
-        let area = if self.net.is_some() {
-            let Some(b) = bounds(&solid) else { return };
-            let rect = vec![vec![[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]];
-            windows.retain(|w| bounds(std::slice::from_ref(w)).is_some_and(|r| overlaps(&r, &b)));
-            local = combine(area, &vec![rect], OverlayRule::Intersect);
-            &local
-        } else {
-            area
-        };
         let Some(s) = side else {
             let mut inner = Mesh::new(format!("inner_copper_{index}"), mat::COPPER);
             face(&mut inner, &metal, foil.z, true);
@@ -546,19 +568,34 @@ impl Builder<'_> {
             lands.extend(artwork.iter().cloned());
             windows.extend(artwork);
         }
+        if near.is_some() {
+            // Mask artwork comes from the whole board; a net overlay keeps what meets its net.
+            let meets =
+                |shape: &Vec<Vec<Xy>>| bounds(std::slice::from_ref(shape)).is_some_and(|b| !far(b));
+            windows.retain(meets);
+            lands.retain(meets);
+        }
         wind(&mut windows);
         wind(&mut lands);
-        let mask = if present(Layer::SolderMask(s)) {
-            combine(area, &windows, OverlayRule::Difference)
-        } else {
-            Region::new()
-        };
         let plated = combine(
             &combine(&lands, &metal, OverlayRule::Intersect),
             &windows,
             OverlayRule::Intersect,
         );
-        let covered = combine(&metal, &mask, OverlayRule::Intersect);
+        // The mask film is the area less its openings. A net overlay has no film, and its
+        // copper lies within the area, so its covered copper is its copper less the openings.
+        let (mask, covered) = if !present(Layer::SolderMask(s)) {
+            (Region::new(), Region::new())
+        } else if near.is_some() {
+            (
+                Region::new(),
+                combine(&metal, &windows, OverlayRule::Difference),
+            )
+        } else {
+            let mask = combine(area, &windows, OverlayRule::Difference);
+            let covered = combine(&metal, &mask, OverlayRule::Intersect);
+            (mask, covered)
+        };
         let mut finish = Mesh::new(foil_name("finish"), mat::FINISH);
         face(&mut finish, &plated, levels.finish(s), up);
         // The base coat is continuous wherever there is no aperture, including above a

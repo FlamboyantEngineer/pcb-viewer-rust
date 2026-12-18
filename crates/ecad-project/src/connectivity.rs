@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ecad_model::Point;
-use ecad_model::schematic::{LabelKind, PinElectrical, Schematic, SheetInstance};
+use ecad_model::schematic::{
+    LabelKind, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance,
+};
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
@@ -47,7 +49,7 @@ struct Segments {
 }
 
 impl Segments {
-    fn new(wires: &[ecad_model::schematic::Wire]) -> Self {
+    fn new<'w>(wires: impl IntoIterator<Item = &'w ecad_model::schematic::Wire>) -> Self {
         let mut out = Self {
             horizontal: HashMap::new(),
             vertical: HashMap::new(),
@@ -106,7 +108,10 @@ impl<'a> Aliases<'a> {
 /// the instance. A net takes the name of its strongest driver (global label, power, hidden
 /// power pin, local label, hierarchical label), then the one on the shallowest sheet, then
 /// the alphabetically first; unnamed nets get a generated `Net-(R1-Pad2)` name, prefixed by
-/// the instance path when that name would repeat. On one sheet a local or hierarchical label
+/// the instance path when that name would repeat, and numbered ` #2`, ` #3`, … in pin order
+/// when it still repeats. Objects wholly inside an Altium compile mask ([`Sheet::masked`]:
+/// symbols with their origin and every pin masked, wires with every vertex masked, labels,
+/// junctions and sheet pins by their anchor) are left out. On one sheet a local or hierarchical label
 /// also meets a global or power name written the same. Buses join their members as KiCad
 /// matches them (vectors by position, groups by member name), across bus wires and sheet
 /// pins, and a net carrying a bus member is named after the matching member of the bus
@@ -163,10 +168,25 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
         let mut points: HashMap<Point, usize> = HashMap::new();
         let mut node_at =
             |uf: &mut UnionFind, p: Point| *points.entry(p).or_insert_with(|| uf.add());
-        let segments = Segments::new(&sheet.wires);
+        // Altium compile masks: objects lying wholly inside one are not compiled.
+        let masks = has_compile_masks(sheet);
+        let masked = |p: Point| masks && sheet.masked(p);
+        let live_wire: Vec<bool> = sheet
+            .wires
+            .iter()
+            .map(|w| !masks || !w.points.iter().all(|p| sheet.masked(*p)))
+            .collect();
+        let live_wires = || {
+            sheet
+                .wires
+                .iter()
+                .enumerate()
+                .filter(|(wi, _)| live_wire[*wi])
+        };
+        let segments = Segments::new(live_wires().map(|(_, w)| w));
         // Every wire vertex is a node; consecutive vertices join.
         let mut wired: HashSet<Point> = HashSet::new();
-        for (wi, w) in sheet.wires.iter().enumerate() {
+        for (wi, w) in live_wires() {
             wired.extend(w.points.iter().copied());
             for s in w.points.windows(2) {
                 let a = node_at(&mut uf, s[0]);
@@ -188,10 +208,10 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             n
         };
         // Junctions and wire ends that land on other wires.
-        for j in &sheet.junctions {
+        for j in sheet.junctions.iter().filter(|j| !masked(j.position)) {
             anchor(&mut uf, j.position);
         }
-        for w in &sheet.wires {
+        for (_, w) in live_wires() {
             for p in [w.points.first(), w.points.last()].into_iter().flatten() {
                 anchor(&mut uf, *p);
             }
@@ -206,9 +226,13 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
                     .iter()
                     .flat_map(|s| s.pins.iter().map(|p| p.text.position)),
             )
+            .filter(|p| !masked(*p))
             .collect();
         let no_connects: HashSet<Point> = sheet.no_connects.iter().copied().collect();
         for (si, sym) in sheet.symbols.iter().enumerate() {
+            if masks && symbol_masked(sheet, sym, &inst.path) {
+                continue;
+            }
             // A sheet used several times may show a different unit per instance.
             for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
                 let at = pin.position;
@@ -246,6 +270,9 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             }
         }
         for (li, l) in sheet.labels.iter().enumerate() {
+            if masked(l.text.position) {
+                continue;
+            }
             let n = anchor(&mut uf, l.text.position);
             label_nodes.push(((ii, li), n));
             let name = l.text.text.clone();
@@ -294,7 +321,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             })
             .collect();
         for (s, &child) in sheet.sheet_symbols.iter().zip(&children) {
-            for p in &s.pins {
+            for p in s.pins.iter().filter(|p| !masked(p.text.position)) {
                 let n = anchor(&mut uf, p.text.position);
                 if let Some(child) = child {
                     sheet_pins.push(((child, p.text.text.clone()), n));
@@ -392,8 +419,35 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
             n.name = format!("{}{}", display[first.instance], n.name);
         }
     }
+    // Two nets of one instance can still share a name (unannotated or repeated
+    // designators): number the later ones in pin order, ` #2`, ` #3`, …
+    let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, n) in nets.iter().enumerate().filter(|(_, n)| !n.named) {
+        by_name.entry(n.name.clone()).or_default().push(i);
+    }
+    for mut group in by_name.into_values().filter(|g| g.len() > 1) {
+        group.sort_by_key(|&i| nets[i].pins.first().copied());
+        for (k, &i) in group.iter().enumerate().skip(1) {
+            nets[i].name = format!("{} #{}", nets[i].name, k + 1);
+        }
+    }
     nets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     nets
+}
+
+/// Whether the sheet has any Altium compile mask.
+pub(crate) fn has_compile_masks(sheet: &Sheet) -> bool {
+    sheet
+        .areas
+        .iter()
+        .any(|a| a.kind == SchAreaKind::CompileMask)
+}
+
+/// Whether a symbol lies wholly inside a compile mask in the instance at `path`: its origin
+/// and every pin it shows there ([`Sheet::masked`]). Such a symbol is not compiled: it has no
+/// component row, pins or nets.
+pub(crate) fn symbol_masked(sheet: &Sheet, sym: &SchSymbol, path: &str) -> bool {
+    sheet.masked(sym.position) && sym.pins_in(path).iter().all(|p| sheet.masked(p.position))
 }
 
 /// A label or sheet pin in one sheet instance.

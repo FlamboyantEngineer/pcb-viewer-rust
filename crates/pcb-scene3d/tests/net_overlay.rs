@@ -224,3 +224,145 @@ fn a_negative_plane_belongs_to_the_net_of_its_zone() {
     let other = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
     assert!(!names(&other).contains(&"inner_copper_1"));
 }
+
+fn plane_zone(net: usize, from: [f64; 2], to: [f64; 2], priority: i32) -> Zone {
+    Zone {
+        layer: Layer::Copper(1),
+        net: Some(net),
+        outline: Contour::rect(
+            Point::from_mm(from[0], from[1]),
+            Point::from_mm(to[0], to[1]),
+        ),
+        holes: Vec::new(),
+        fill: Vec::new(),
+        priority,
+        keepout: None,
+        component: None,
+        name: None,
+    }
+}
+
+#[test]
+fn the_overlay_of_a_negative_plane_loses_what_other_nets_draw_on_it() {
+    // S3-3 (round 3): a net-less split line and another net's track on the plane are removed
+    // copper on the board; the plane's own net is not highlighted there either.
+    let mut b = board();
+    b.copper_layer_count = 4;
+    let inner = Layer::Copper(1);
+    b.negative_planes.push(inner);
+    b.zones.push(plane_zone(1, [-8.0, -4.0], [8.0, 4.0], 0));
+    let line = |x: f64, net| Track {
+        layer: inner,
+        width: mm(1.0),
+        shape: Shape::Line {
+            start: Point::from_mm(x, -4.0),
+            end: Point::from_mm(x, 4.0),
+        },
+        net,
+        component: None,
+    };
+    b.tracks.push(line(-4.0, None));
+    b.tracks.push(line(4.0, Some(0)));
+    let whole = build_scene(&b, &SceneOptions::default());
+    let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
+    for at in [[-4.0, 0.5], [4.0, 0.5]] {
+        assert!(!covers(&whole, "inner_copper_1", at), "{at:?}");
+        assert!(!covers(&net, "inner_copper_1", at), "{at:?}");
+    }
+    assert!(covers(&whole, "inner_copper_1", [0.0, 0.5]));
+    assert!(covers(&net, "inner_copper_1", [0.0, 0.5]));
+}
+
+#[test]
+fn a_higher_priority_island_on_a_negative_plane_is_highlighted_for_its_own_net_only() {
+    // S3-3 (round 3): the plane net at a point is the net of the highest-priority zone there,
+    // as `ecad_draw::board::negative_plane` decides it.
+    let mut b = board();
+    b.copper_layer_count = 4;
+    b.negative_planes.push(Layer::Copper(1));
+    b.zones.push(plane_zone(1, [-8.0, -4.0], [8.0, 4.0], 0));
+    b.zones.push(plane_zone(2, [2.0, -2.0], [6.0, 2.0], 1));
+    let gnd = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
+    let vcc = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(2));
+    assert!(!covers(&gnd, "inner_copper_1", [4.0, 0.5]));
+    assert!(covers(&vcc, "inner_copper_1", [4.0, 0.5]));
+    assert!(covers(&gnd, "inner_copper_1", [-4.0, 0.5]));
+    assert!(!covers(&vcc, "inner_copper_1", [-4.0, 0.5]));
+    // A lower-priority island under a higher-priority plane zone belongs to the plane's net.
+    b.zones[1].priority = -1;
+    let gnd = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
+    let vcc = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(2));
+    assert!(covers(&gnd, "inner_copper_1", [4.0, 0.5]));
+    assert!(
+        !names(&vcc).contains(&"inner_copper_1"),
+        "{:?}",
+        names(&vcc)
+    );
+}
+
+#[test]
+fn a_net_that_spans_the_board_costs_its_own_items_not_the_board() {
+    // S3-4 (round 3): two pads of net 1 in opposite corners of a board full of other nets'
+    // pads and vias. Only the openings and drills that meet the net's own items go into the
+    // overlay's booleans, so it costs a small part of the board. Before, one box around the
+    // net took in the whole board and the overlay cost about half of it.
+    let mut b = board();
+    b.copper_layer_count = 4;
+    b.outlines = vec![Contour::rect(
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(100.0, 100.0),
+    )];
+    b.tracks.clear();
+    b.vias.clear();
+    b.pads.clear();
+    for i in 0..48 {
+        for j in 0..48 {
+            let (x, y) = (2.0 + 2.0 * i as f64, 2.0 + 2.0 * j as f64);
+            let net = if (i, j) == (0, 0) || (i, j) == (47, 47) {
+                1
+            } else {
+                2 + (i + j) % 7
+            };
+            b.pads.push(Pad {
+                position: Point::from_mm(x, y),
+                shape: PadShape::Rect,
+                size: Size::new(mm(0.6), mm(0.5)),
+                mask: [true; 2],
+                net: Some(net),
+                ..Pad::default()
+            });
+            if (i + j) % 3 == 0 {
+                b.vias.push(Via {
+                    position: Point::from_mm(x + 1.0, y + 1.0),
+                    diameter: mm(0.6),
+                    drill: mm(0.3),
+                    span: LayerSpan::THROUGH,
+                    net: Some(net + 1),
+                    mask: [ViaMask::Covered; 2],
+                    layer_diameters: Vec::new(),
+                });
+            }
+        }
+    }
+    let options = SceneOptions {
+        components: false,
+        ..SceneOptions::default()
+    };
+    let start = std::time::Instant::now();
+    let whole = build_scene(&b, &options);
+    let board_time = start.elapsed();
+    let start = std::time::Instant::now();
+    let net = build_net_overlay(&b, &options, &NetFilter::all(1));
+    let net_time = start.elapsed();
+    assert!(
+        net_time * 8 < board_time,
+        "overlay {net_time:?}, board {board_time:?}"
+    );
+    // The overlay still matches the board at both pads.
+    for at in [[-48.0, -48.0], [46.0, 46.0], [-47.9, -48.1]] {
+        for name in ["copper_top", "finish_top"] {
+            assert!(covers(&whole, name, at), "{name} {at:?}");
+            assert!(covers(&net, name, at), "{name} {at:?}");
+        }
+    }
+}

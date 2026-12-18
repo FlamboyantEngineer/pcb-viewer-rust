@@ -7,6 +7,14 @@ pub(super) fn layers<T: Send>(
     layers: &[&DrawLayer],
     make: impl Fn(&DrawLayer) -> T + Sync,
 ) -> Vec<T> {
+    indexed(layers, |_, l| make(l))
+}
+
+/// [`layers`], telling `make` each layer's position in `layers` too.
+pub(super) fn indexed<T: Send>(
+    layers: &[&DrawLayer],
+    make: impl Fn(usize, &DrawLayer) -> T + Sync,
+) -> Vec<T> {
     #[cfg(not(target_arch = "wasm32"))]
     if layers.len() > 1 && layers.iter().map(|l| l.items.len()).sum::<usize>() >= 2048 {
         let jobs = std::thread::available_parallelism()
@@ -17,13 +25,13 @@ pub(super) fn layers<T: Send>(
             return parallel(layers, make, jobs);
         }
     }
-    layers.iter().map(|l| make(l)).collect()
+    layers.iter().enumerate().map(|(i, l)| make(i, l)).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parallel<T: Send>(
     layers: &[&DrawLayer],
-    make: impl Fn(&DrawLayer) -> T + Sync,
+    make: impl Fn(usize, &DrawLayer) -> T + Sync,
     jobs: usize,
 ) -> Vec<T> {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,7 +45,7 @@ fn parallel<T: Send>(
     let run = || {
         let mut results = Vec::new();
         while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            results.push((i, make(layers[i])));
+            results.push((i, make(i, layers[i])));
         }
         results
     };
@@ -70,7 +78,7 @@ fn parallel_layer_order_is_stable_for_picking_and_visibility() {
         })
         .collect::<Vec<_>>();
     let refs: Vec<&DrawLayer> = layers.iter().collect();
-    let result = parallel(&refs, |l| l.key.clone(), 4);
+    let result = parallel(&refs, |_, l| l.key.clone(), 4);
     assert_eq!(
         result,
         layers.iter().map(|l| l.key.clone()).collect::<Vec<_>>()
