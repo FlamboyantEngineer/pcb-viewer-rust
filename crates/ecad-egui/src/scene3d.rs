@@ -647,10 +647,8 @@ const NET_COLOR: Color32 = Color32::from_rgb(0xff, 0x8b, 0x24);
 /// Colours of a net highlight, in sRGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Look {
-    /// The net's colour and how much of it replaces exposed metal.
+    /// The net's colour and how much of it replaces the copper's own.
     tint: [f32; 4],
-    /// The same through solder mask, which keeps more of the coating's colour.
-    covered_tint: [f32; 4],
     /// The background and how far the rest of the scene fades toward it.
     fade: [f32; 4],
 }
@@ -662,20 +660,44 @@ impl Look {
         let [br, bg, bb] = rgb(background);
         Self {
             tint: [r, g, b, 0.8],
-            covered_tint: [r, g, b, 0.6],
             fade: [br, bg, bb, dim.map_or(0.0, |d| d.clamp(0.0, 1.0))],
         }
     }
 
     /// `(tint, fade)` for a mesh of the board (`net` false) or of the net.
-    fn of(&self, surface: Surface, net: bool) -> ([f32; 4], [f32; 4]) {
-        match (net, surface) {
-            (false, _) => ([0.0; 4], self.fade),
-            (true, Surface::CoveredCopper) => (self.covered_tint, [0.0; 4]),
-            (true, _) => (self.tint, [0.0; 4]),
+    fn of(&self, net: bool) -> ([f32; 4], [f32; 4]) {
+        if net {
+            (self.tint, [0.0; 4])
+        } else {
+            ([0.0; 4], self.fade)
+        }
+    }
+
+    /// How a mesh is shaded: its own surface, except that a highlighted net's copper under
+    /// solder mask and its plated finish are drawn as bare copper, so the whole net shows
+    /// in one clear colour.
+    fn surface(m: &CpuMesh, net: bool) -> (Surface, [f32; 2], [f32; 4]) {
+        if net
+            && matches!(
+                m.surface,
+                Surface::CoveredCopper | Surface::Gold | Surface::Tin
+            )
+        {
+            (Surface::Copper, COPPER_FINISH, COPPER_COLOR)
+        } else {
+            (m.surface, [m.metallic, m.roughness], m.color)
         }
     }
 }
+
+/// Bare copper as pcb-scene3d's `copper` material: sRGB colour, metallic and roughness.
+const COPPER_COLOR: [f32; 4] = [
+    0xc5 as f32 / 255.0,
+    0x76 as f32 / 255.0,
+    0x40 as f32 / 255.0,
+    1.0,
+];
+const COPPER_FINISH: [f32; 2] = [0.84, 0.36];
 
 // Each selected placement gets its own diffuse and emissive colours in sRGB.
 // The source material can be shared by many placements.
@@ -697,17 +719,33 @@ mod selection_tests {
     #[test]
     fn a_net_highlight_tints_its_copper_and_fades_the_rest() {
         let look = Look::new(NET_COLOR, Color32::from_rgb(0, 0, 255), Some(0.5));
-        let (tint, fade) = look.of(Surface::Copper, false);
+        let (tint, fade) = look.of(false);
         assert_eq!(tint[3], 0.0);
         assert_eq!(fade, [0.0, 0.0, 1.0, 0.5]);
-        let (tint, fade) = look.of(Surface::Gold, true);
+        let (tint, fade) = look.of(true);
         assert_eq!(fade[3], 0.0);
         assert!((tint[0] - 1.0).abs() < 1e-6 && tint[3] > 0.0);
-        // Through mask the net keeps more of the coating's colour.
-        assert!(look.of(Surface::CoveredCopper, true).0[3] < tint[3]);
         // No net, no fade; the amount is clamped.
         assert_eq!(Look::new(NET_COLOR, Color32::BLACK, None).fade[3], 0.0);
         assert_eq!(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3], 1.0);
+    }
+
+    #[test]
+    fn a_nets_copper_under_mask_and_finish_is_shaded_like_bare_copper() {
+        let mut covered = mesh(None, 0.0);
+        covered.surface = Surface::CoveredCopper;
+        covered.color = [0.1, 0.5, 0.2, 1.0];
+        let mut exposed = mesh(None, 0.0);
+        exposed.surface = Surface::Copper;
+        exposed.color = COPPER_COLOR;
+        exposed.metallic = COPPER_FINISH[0];
+        exposed.roughness = COPPER_FINISH[1];
+        assert_eq!(Look::surface(&covered, true), Look::surface(&exposed, true));
+        let mut gold = mesh(None, 0.0);
+        gold.surface = Surface::Gold;
+        assert_eq!(Look::surface(&gold, true), Look::surface(&exposed, true));
+        // The board's own coating keeps its look.
+        assert_eq!(Look::surface(&covered, false).0, Surface::CoveredCopper);
     }
 
     fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
@@ -1120,22 +1158,27 @@ mod gl {
                             }
                             offset = on_net;
                         }
-                        let (tint, fade) = look.of(m.surface, on_net);
+                        let (tint, fade) = look.of(on_net);
                         gl.uniform_4_f32_slice(u_tint.as_ref(), &tint);
                         gl.uniform_4_f32_slice(u_fade.as_ref(), &fade);
                         let Some(up) = self.buffers.get(key) else {
                             continue;
                         };
                         let (color, emission) = super::material(m, selected);
+                        let (surface, finish, color) = if on_net {
+                            super::Look::surface(m, true)
+                        } else {
+                            (m.surface, [m.metallic, m.roughness], color)
+                        };
                         gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
                         gl.uniform_matrix_3_f32_slice(
                             u_normal.as_ref(),
                             false,
                             &super::normal_matrix(&m.transform),
                         );
-                        gl.uniform_1_i32(u_surface.as_ref(), m.surface as i32);
-                        if m.surface != super::Surface::Model {
-                            gl.uniform_2_f32(u_finish.as_ref(), m.metallic, m.roughness);
+                        gl.uniform_1_i32(u_surface.as_ref(), surface as i32);
+                        if surface != super::Surface::Model {
+                            gl.uniform_2_f32(u_finish.as_ref(), finish[0], finish[1]);
                         }
                         gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
                         gl.uniform_3_f32(
