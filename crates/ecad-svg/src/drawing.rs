@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use ecad_draw::{DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
+use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
 use ecad_model::geometry::{HAlign, VAlign};
 
 /// Formats a number compactly.
@@ -85,10 +85,10 @@ impl W<'_> {
         self.prim(&it.prim, it.color.unwrap_or(layer_color));
     }
 
-    /// Wraps everything written so far for the current layer in a mask that removes the
-    /// clear items of `run`: they erase only what the layer drew before them (CONTRACT D7),
-    /// and never paint over the layers beneath.
-    fn clear_run(&mut self, run: &[&Item], id: usize) {
+    /// The opening of a mask group that removes the clear items of `run` from everything the
+    /// layer drew before it (CONTRACT D7), never painting over the layers beneath: the mask
+    /// and `<g mask>`. The caller closes the group after those items.
+    fn clear_opener(&mut self, run: &[&Item], id: usize) -> String {
         let body = std::mem::take(&mut self.out);
         let f = self.drawing.frame;
         let (w, h) = (f.max[0] - f.min[0], f.max[1] - f.min[1]);
@@ -104,10 +104,8 @@ impl W<'_> {
         for it in run {
             self.prim(&it.prim, Rgba::hex(0));
         }
-        let _ = write!(
-            self.out,
-            r#"</mask><g mask="url(#clear{DOC}-{id})">{body}</g>"#
-        );
+        let _ = write!(self.out, r#"</mask><g mask="url(#clear{DOC}-{id})">"#);
+        std::mem::replace(&mut self.out, body)
     }
 
     fn prim(&mut self, prim: &Prim, color: Rgba) {
@@ -237,7 +235,7 @@ impl W<'_> {
         };
         let _ = write!(
             self.out,
-            r#"<text transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" {}{weight}{style}>"#,
+            r#"<text xml:space="preserve" transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" {}{weight}{style}>"#,
             n(em),
             paint("fill", color)
         );
@@ -335,24 +333,44 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
             String::new()
         };
         let before = std::mem::take(&mut w.out);
+        // Each clear run masks everything the layer drew before it: its group opens at the
+        // start of the layer (latest outermost) and closes where the run stands. Built in
+        // linear time (D4-11). Clear items are held back while the dark items after them stay
+        // clear of their bounds, so that the runs of separate knockout texts share one mask and
+        // the nesting stays shallow; holding back is exact because a mask changes nothing
+        // outside its items. At most `MAX_HELD` items wait, which keeps the checks linear.
+        let mut openers: Vec<String> = Vec::new();
         let mut run: Vec<&Item> = Vec::new();
+        let mut held: Vec<Bounds> = Vec::new();
+        let mut flush = |w: &mut W<'_>, run: &mut Vec<&Item>, held: &mut Vec<Bounds>| {
+            if !run.is_empty() {
+                openers.push(w.clear_opener(run, masks));
+                masks += 1;
+                w.out.push_str("</g>");
+                run.clear();
+                held.clear();
+            }
+        };
         for it in &l.items {
             if it.clear {
                 run.push(it);
+                held.push(it.bounds().expand(1e-3));
                 continue;
             }
-            if !run.is_empty() {
-                w.clear_run(&run, masks);
-                masks += 1;
-                run.clear();
+            let b = it.bounds();
+            if held.len() > MAX_HELD || held.iter().any(|h| h.intersects(&b)) {
+                flush(&mut w, &mut run, &mut held);
             }
             w.item(it, l.color.with_alpha(255));
         }
-        if !run.is_empty() {
-            w.clear_run(&run, masks);
-            masks += 1;
+        flush(&mut w, &mut run, &mut held);
+        let closed = std::mem::replace(&mut w.out, before);
+        let mut body =
+            String::with_capacity(closed.len() + openers.iter().map(String::len).sum::<usize>());
+        for opener in openers.iter().rev() {
+            body.push_str(opener);
         }
-        let body = std::mem::replace(&mut w.out, before);
+        body.push_str(&closed);
         let _ = write!(
             w.out,
             r#"<g data-layer="{}"{opacity}>{body}</g>"#,
@@ -373,6 +391,9 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
     }
     w.out
 }
+
+/// Most clear items held back for one shared mask (D4-11).
+const MAX_HELD: usize = 256;
 
 fn base64_encode(data: &[u8], out: &mut String) {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

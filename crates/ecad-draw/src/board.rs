@@ -108,6 +108,31 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     let front = options.side;
     let back = front.flipped();
     let mut copper = board.copper_layers();
+    // D4-5: copper that objects or plane settings name but the layer count leaves out (a
+    // wrong count, a stray layer) is drawn too, in stack order.
+    let named = board
+        .zones
+        .iter()
+        .map(|z| z.layer)
+        .chain(board.tracks.iter().map(|t| t.layer))
+        .chain(board.graphics.iter().map(|g| g.layer))
+        .chain(board.texts.iter().map(|t| t.layer))
+        .chain(
+            board
+                .pads
+                .iter()
+                .flat_map(|p| p.layer_overrides.iter().map(|(l, _)| *l)),
+        )
+        .chain(board.negative_planes.iter().copied());
+    for layer in named {
+        if layer.is_copper() && !copper.contains(&layer) {
+            copper.push(layer);
+        }
+    }
+    copper.sort_by_key(|l| match l {
+        Layer::Copper(n) => *n,
+        _ => 0,
+    });
     if front == Side::Top {
         copper.reverse();
     }
@@ -133,6 +158,8 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         .iter()
         .map(|g| g.layer)
         .chain(board.texts.iter().map(|t| t.layer))
+        .chain(board.zones.iter().map(|z| z.layer))
+        .chain(board.tracks.iter().map(|t| t.layer))
         .filter(|l| {
             matches!(
                 l,
@@ -276,7 +303,8 @@ pub fn board_area(board: &Board) -> Vec<Vec<Vec<Pt>>> {
 }
 
 // A footprint's authored courtyard takes priority over its silk/fab body.
-// Union in the placed pad polygons and drilled holes, but never field text.
+// Union in the placed pad polygons and drilled holes, but never text: neither `Prim::Text`
+// nor lettering drawn as fills (TrueType ink, knockout plates, D4-3).
 fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::SelectionTargets {
     let mut result = crate::SelectionTargets::default();
     let mut boxes = vec![(Bounds::EMPTY, Bounds::EMPTY, Bounds::EMPTY); board.components.len()];
@@ -293,11 +321,16 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
         if mount.is_some_and(|side| side != front) {
             result.opposite.insert(Owner::Pad(i));
         }
+        if let Some(c) = pad.component {
+            result.members.insert(Owner::Pad(i), Owner::Component(c));
+        }
     }
     for layer in layers {
         for item in &layer.items {
             match item.owner {
-                Some(Owner::Component(i)) if !matches!(item.prim, Prim::Text { .. }) => {
+                Some(Owner::Component(i))
+                    if !item.lettering && !matches!(item.prim, Prim::Text { .. }) =>
+                {
                     if let Some((courtyard, body, _)) = boxes.get_mut(i) {
                         match layer.kind {
                             LayerKind::Courtyard => courtyard.union(&item.bounds()),
@@ -400,8 +433,9 @@ pub struct NegativePlane {
     pub zones: Vec<usize>,
     /// Areas removed from the plane, in board coordinates: around the drill of every
     /// drilled pad and every via whose span contains the layer and that is not connected to
-    /// the plane, and around every free hole that crosses the layer. Each is the hole grown
-    /// radially by [`PLANE_CLEARANCE`] (slots grow both ways).
+    /// the plane. Each is the hole grown radially by [`PLANE_CLEARANCE`] (slots grow both
+    /// ways). Free holes (`Board.holes`, which only the Gerber reader fills) get none: a
+    /// Gerber plane image already holds its own antipads and thermal reliefs.
     pub antipads: Vec<Contour>,
 }
 
@@ -411,7 +445,8 @@ pub struct NegativePlane {
 /// A pad or via is connected to the plane (and gets no antipad) when it has a net and that
 /// net is the net of the highest-priority plane zone whose outline contains its position.
 /// Everything else is isolated: items with no net, items outside every zone, and every
-/// item when the plane has no zone (a board-area plane has no net). Free holes always are.
+/// item when the plane has no zone (a board-area plane has no net). Free holes get no
+/// antipad (see [`NegativePlane::antipads`]); the hole itself is still drilled.
 pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     if !is_negative_plane(board, layer) {
         return None;
@@ -466,13 +501,6 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
             antipads.push(Contour::circle(v.position, r));
         }
     }
-    for h in board
-        .holes
-        .iter()
-        .filter(|h| h.drill.diameter > 0 && h.span.is_none_or(|s| s.contains(layer)))
-    {
-        antipads.push(grown(h.drill).contour(h.position, 0.0));
-    }
     Some(NegativePlane { zones, antipads })
 }
 
@@ -486,9 +514,20 @@ pub fn zone_area(zone: &ecad_model::board::Zone) -> impl Iterator<Item = &Contou
 /// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
 const PLANE_TOLERANCE: f64 = 1_000.0;
 
-/// Draws a negative plane layer (CONTRACT D6): the plane area first (the zone outlines on
-/// the layer, or the board area when there are none), then everything stored on the layer
-/// and the antipads of [`negative_plane`] as clear items. No positive lands.
+/// Whether plane zone `j` wins over plane zone `i` where they overlap on a negative plane:
+/// the higher priority, then the later zone in board order. [`negative_plane`] takes the
+/// plane net at a point from the winning zone there, and the 3D plane uses the same rule.
+pub fn plane_zone_beats(board: &Board, j: usize, i: usize) -> bool {
+    (board.zones[j].priority, j) > (board.zones[i].priority, i)
+}
+
+/// Draws a negative plane layer (CONTRACT D6): the plane area first (each zone on the layer
+/// less the zones of other nets that win over it ([`plane_zone_beats`]), or the board area
+/// when there are none), then the layer's graphics in order, then its tracks, texts and the
+/// antipads of [`negative_plane`] as clear items. A graphic removes copper; a clear graphic
+/// (Gerber `%LPC`) restores what earlier graphics removed, within the plane (CONTRACT D7, as
+/// in the 3D plane). No positive lands. Keep-out zones and graphics are drawn in the
+/// keep-out style.
 fn draw_negative_plane(
     dl: &mut DrawLayer,
     board: &Board,
@@ -496,6 +535,10 @@ fn draw_negative_plane(
     layer: Layer,
     plane: &NegativePlane,
 ) {
+    // The plane as (rings, owner, net) pieces: even-odd rings that do not overlap pieces of
+    // another net.
+    type Piece = (Vec<Vec<Pt>>, Option<Owner>, Option<usize>);
+    let mut pieces: Vec<Piece> = Vec::new();
     if plane.zones.is_empty() {
         let mut area = board_area(board);
         if area.is_empty() {
@@ -506,18 +549,33 @@ fn draw_negative_plane(
                 area.push(vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]]);
             }
         }
-        for rings in area {
-            dl.items.push(Item::new(Prim::Fill { rings }));
-        }
+        pieces.extend(area.into_iter().map(|rings| (rings, None, None)));
     }
     for &i in &plane.zones {
         let z = &board.zones[i];
+        let mut rings: Vec<Vec<Pt>> = zone_area(z).map(contour_pts).collect();
+        // D4-10: an island of another net inside the zone is not this zone's copper.
+        for &j in &plane.zones {
+            if board.zones[j].net != z.net && plane_zone_beats(board, j, i) {
+                let winner: Vec<Vec<Pt>> = zone_area(&board.zones[j]).map(contour_pts).collect();
+                rings = rings
+                    .overlay(&winner, OverlayRule::Difference, FillRule::EvenOdd)
+                    .into_iter()
+                    .flatten()
+                    .collect();
+            }
+        }
+        if !rings.is_empty() {
+            pieces.push((rings, Some(Owner::Zone(i)), z.net));
+        }
+    }
+    for (rings, owner, net) in &pieces {
         dl.items.push(
             Item::new(Prim::Fill {
-                rings: zone_area(z).map(contour_pts).collect(),
+                rings: rings.clone(),
             })
-            .owner(Some(Owner::Zone(i)))
-            .net(z.net),
+            .owner(*owner)
+            .net(*net),
         );
     }
     let clear = |dl: &mut DrawLayer, item: Item| {
@@ -525,17 +583,33 @@ fn draw_negative_plane(
         item.clear = true;
         dl.items.push(item);
     };
-    for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
-        for prim in shape_prims(&t.shape, stroke_width(t.width), false) {
-            clear(dl, Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
-        }
-    }
     for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
         if g.keepout.is_some() {
             continue;
         }
-        for prim in shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled) {
-            clear(dl, Item::new(prim).owner(g.component.map(Owner::Component)));
+        let owner = g.component.map(Owner::Component);
+        let prims = shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled);
+        if g.clear {
+            // D4-2: in a negative image a clear object is copper again, but only on the plane.
+            let area = crate::tess::area_outline(&prims);
+            if area.is_empty() {
+                continue;
+            }
+            for (rings, zone, net) in &pieces {
+                for rings in area.overlay(rings, OverlayRule::Intersect, FillRule::EvenOdd) {
+                    dl.items
+                        .push(Item::new(Prim::Fill { rings }).owner(*zone).net(*net));
+                }
+            }
+        } else {
+            for prim in prims {
+                clear(dl, Item::new(prim).owner(owner));
+            }
+        }
+    }
+    for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
+        for prim in shape_prims(&t.shape, stroke_width(t.width), false) {
+            clear(dl, Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
     for (_, t) in on(&by_layer.texts, &board.texts, layer).filter(|(_, t)| t.text.visible) {
@@ -552,7 +626,13 @@ fn draw_negative_plane(
             }),
         );
     }
-    // Keep-out graphics restrict the plane; they are not removed copper (R4, AP16).
+    // Keep-outs restrict the plane; they are not removed copper (R4, AP16).
+    for (i, z) in on(&by_layer.zones, &board.zones, layer) {
+        if z.keepout.is_some() {
+            let rings = zone_area(z).map(contour_pts).collect();
+            keepout_style(dl, rings, Some(Owner::Zone(i)), z.net);
+        }
+    }
     for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
         if g.keepout.is_some() {
             keepout_graphic(dl, g);
@@ -711,23 +791,33 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         #[cfg(feature = "liberation-fonts")]
         if let Some(ink) = crate::lettering::ink(t) {
             dl.items.extend(ink.into_iter().map(|rings| {
-                Item::new(Prim::Fill { rings })
+                let mut item = Item::new(Prim::Fill { rings })
                     .owner(t.component.map(Owner::Component))
-                    .color(t.text.style.color.map(Rgba::from))
+                    .color(t.text.style.color.map(Rgba::from));
+                item.lettering = true;
+                item
             }));
             continue;
         }
         let owner = t.component.map(Owner::Component);
         let color = t.text.style.color.map(Rgba::from);
         let prim = board_text_prim(t);
-        if t.knockout
-            && let Some(plate) = knockout_plate(&prim)
-        {
+        let plate = if t.knockout {
+            text_frame_ring(t)
+                .map(|ring| Prim::Fill { rings: vec![ring] })
+                .or_else(|| knockout_plate(&prim))
+        } else {
+            None
+        };
+        if let Some(plate) = plate {
             // The plate, then the glyphs as clear items: they erase only the plate and what
             // the layer drew before it (CONTRACT D7).
-            dl.items.push(Item::new(plate).owner(owner).color(color));
+            let mut plate = Item::new(plate).owner(owner).color(color);
+            plate.lettering = true;
+            dl.items.push(plate);
             let mut glyphs = Item::new(prim).owner(owner).color(color);
             glyphs.clear = true;
+            glyphs.lettering = true;
             dl.items.push(glyphs);
             continue;
         }
@@ -773,16 +863,77 @@ pub fn knockout_plate(prim: &Prim) -> Option<Prim> {
 /// `Text.rotation`, anchored by its stored alignment, mirrored exactly when
 /// `TextStyle.mirrored` says so (CONTRACT D5; readers resolve tool rules such as KiCad's
 /// keep-upright). `TextStyle.metrics` only selects glyph metrics and anchor placement.
+///
+/// Text with a [`BoardText::frame`] sits inside the frame, whose corner is the text position:
+/// anchored at the frame's alignment point (`border` in from the edge it is aligned to, or
+/// the middle), turned and mirrored with the text (D4-8).
 pub fn board_text_prim(t: &BoardText) -> Prim {
-    let anchor = Anchor {
+    let mut anchor = Anchor {
         h: t.text.style.h_align,
         v: t.text.style.v_align,
     };
+    let mut text = std::borrow::Cow::Borrowed(&t.text);
+    if let Some(frame) = t.frame {
+        let (w, h, border) = (
+            frame.size.width as f64,
+            frame.size.height as f64,
+            frame.border as f64,
+        );
+        let x = match frame.horizontal {
+            HAlign::Left => border,
+            HAlign::Center => w / 2.0,
+            HAlign::Right => w - border,
+        };
+        let y = match frame.vertical {
+            VAlign::Bottom => border,
+            VAlign::Middle => h / 2.0,
+            VAlign::Top => h - border,
+        };
+        let at = frame_point(&t.text, x, y);
+        let owned = text.to_mut();
+        owned.position = Point::from_f64(at[0], at[1]);
+        anchor = Anchor {
+            h: frame.horizontal,
+            v: frame.vertical,
+        };
+    }
     text_prim(
-        &t.text,
+        &text,
         normalize_degrees(t.text.rotation) as f32,
         anchor,
         t.text.style.mirrored,
+    )
+}
+
+/// A point given in a text frame's own axes (x along the text, y up, nanometres from the
+/// frame corner at the text position), in board nanometres: mirrored and turned with the
+/// text, as [`crate::lettering`] places the frame.
+fn frame_point(text: &ecad_model::geometry::Text, x: f64, y: f64) -> [f64; 2] {
+    let rotation = if text.rotation.is_finite() {
+        text.rotation
+    } else {
+        0.0
+    };
+    let (sin, cos) = rotation.rem_euclid(360.0).to_radians().sin_cos();
+    let x = if text.style.mirrored { -x } else { x };
+    [
+        text.position.x as f64 + cos * x - sin * y,
+        text.position.y as f64 + sin * x + cos * y,
+    ]
+}
+
+/// The rectangle of a text's [`BoardText::frame`] in board coordinates, or `None` without a
+/// frame. A knockout text with a frame uses it as its plate.
+pub fn text_frame_ring(t: &BoardText) -> Option<Vec<Pt>> {
+    let frame = t.frame?;
+    let (w, h) = (frame.size.width as f64, frame.size.height as f64);
+    Some(
+        [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+            .map(|[x, y]| {
+                let [bx, by] = frame_point(&t.text, x, y);
+                pt(Point::from_f64(bx, by))
+            })
+            .to_vec(),
     )
 }
 

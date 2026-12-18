@@ -585,10 +585,11 @@ fn check(severity: Severity, code: &str, message: String, designator: Option<&St
     }
 }
 
-/// Whether a designator has been annotated: unannotated ones (`R?`, `REF**`, `G***`, empty)
-/// carry no number and do not name one part.
+/// Whether a designator has been annotated. Unannotated ones (`R?`, `REF**`, `G***`, empty)
+/// do not name one part. A designator without a digit (`ANT`, `BT`, `SW_BOOT`) is an
+/// ordinary, unique name in Altium and KiCad and counts as annotated.
 fn annotated(designator: &str) -> bool {
-    designator.bytes().any(|b| b.is_ascii_digit())
+    !designator.is_empty() && !designator.contains('?') && !designator.ends_with('*')
 }
 
 fn pins(
@@ -665,17 +666,26 @@ fn pins(
     out
 }
 
+/// The footprint name without its library (`Resistor_SMD:R_0603` → `R_0603`): the board
+/// names a placed footprint without the library a symbol names it with.
+fn footprint_name(footprint: &str) -> &str {
+    footprint.rsplit(':').next().unwrap_or(footprint)
+}
+
 fn bom(components: &[ComponentRow]) -> Vec<BomRow> {
-    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    // Grouped by value and footprint name; a line shows the first spelling of its footprint
+    // in component order (M4-7: `lib:name` and `name` are one part).
+    let mut groups: BTreeMap<(String, String), (String, Vec<String>)> = BTreeMap::new();
     for c in components.iter().filter(|c| !c.dnp && !c.exclude_from_bom) {
         groups
-            .entry((c.value.clone(), c.footprint.clone()))
-            .or_default()
+            .entry((c.value.clone(), footprint_name(&c.footprint).to_owned()))
+            .or_insert_with(|| (c.footprint.clone(), Vec::new()))
+            .1
             .push(c.designator.clone());
     }
     let mut rows: Vec<BomRow> = groups
         .into_iter()
-        .map(|((value, footprint), mut designators)| {
+        .map(|((value, _), (footprint, mut designators))| {
             designators.sort_by(|a, b| natural_cmp(a, b));
             BomRow {
                 quantity: designators.len(),

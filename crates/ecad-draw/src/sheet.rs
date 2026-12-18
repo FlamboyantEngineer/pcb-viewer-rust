@@ -1121,11 +1121,6 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             b.label(p, Owner::SheetPin { sheet: si, pin: pi });
         }
     }
-    // Parts drawn as several units show the unit letter after the designator (U2A, U2B).
-    let mut units: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for sym in &sheet.symbols {
-        *units.entry(sym.designator_in(path)).or_default() += 1;
-    }
     for (si, sym) in sheet.symbols.iter().enumerate() {
         let start = b.items.len();
         let (unit, designator, pins) = (
@@ -1191,8 +1186,10 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 _ if f.name.is_empty() => theme.body,
                 _ => theme.field,
             };
-            let multi =
-                sym.unit_count > 1 || unit > 1 || units.get(designator).is_some_and(|&n| n > 1);
+            // Parts drawn as several units show the unit letter after the designator (U2A,
+            // U2B), as KiCad and Altium do: only when the part has more than one unit. Symbols
+            // that merely share a designator (`R?`, duplicates) get no letter (D4-4).
+            let multi = sym.unit_count > 1 || unit > 1;
             let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
             let mut t = std::borrow::Cow::Borrowed(&f.text);
             if reference && designator != sym.designator {
@@ -1672,7 +1669,8 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
         frame_line(b, rect_pts(lo, hi), true, lw);
         frame_line(b, rect_pts(ilo, ihi), true, lw);
         let zh = (m * 0.45).min(2.2);
-        let nx = frame.zones_x.max(1);
+        // A corrupt file can ask for billions of zones (D4-13).
+        let nx = frame.zones_x.clamp(1, MAX_FRAME_ZONES);
         let zw = (hi[0] - lo[0]) / nx as f32;
         for i in 0..nx {
             let x0 = lo[0] + zw * i as f32;
@@ -1696,7 +1694,7 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
                 );
             }
         }
-        let ny = frame.zones_y.max(1);
+        let ny = frame.zones_y.clamp(1, MAX_FRAME_ZONES);
         let zv = (hi[1] - lo[1]) / ny as f32;
         for i in 0..ny {
             // Zone A is at the top.
@@ -1727,6 +1725,9 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
     }
     b.theme_frame = None;
 }
+
+/// Most zones drawn along one side of an Altium sheet frame.
+const MAX_FRAME_ZONES: u32 = 512;
 
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
 fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {

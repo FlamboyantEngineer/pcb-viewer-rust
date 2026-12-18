@@ -520,12 +520,16 @@ fn source_tolerance(tolerance: f64, sx: f64, sy: f64) -> f64 {
 
 /// Moves the edges of a simple polygon inward by `distance` nanometres (a negative offset;
 /// a negative `distance` moves them outward instead). Corners stay sharp (mitred): each new
-/// vertex is where two neighbouring offset edges meet.
+/// vertex is where two neighbouring offset edges meet. Moving outward, a corner whose mitre
+/// would reach more than `2 * |distance|` from the corner (a turn sharper than 120°) is
+/// clipped there, so a sharp tip does not shoot out.
 ///
 /// `points` is one closed loop in either orientation, the closing vertex not repeated (it is
 /// dropped if present); repeated and collinear vertices are removed first. The result keeps the
 /// input's orientation. An edge that shrinks to nothing on the way (a short side next to two
-/// convex corners, as on a chamfer) is dropped and its neighbours meet directly.
+/// convex corners, as on a chamfer) is dropped and its neighbours meet directly; when that
+/// makes two opposite walls neighbours (a thin tab moving inward, a narrow slot moving
+/// outward), the tab or slot between them is gone and both walls are dropped.
 ///
 /// Returns `None` when the polygon collapses: fewer than three vertices or no area remain
 /// (`distance` at or beyond the inradius of a convex shape, a strip thinner than
@@ -581,7 +585,7 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
             ((a.x as f64 + inward.0 * d, a.y as f64 + inward.1 * d), u)
         })
         .collect();
-    loop {
+    'offset: loop {
         let n = lines.len();
         if n < 3 {
             return None;
@@ -593,8 +597,12 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
             let den = cross(ua, ub);
             if den.abs() < 1e-12 {
                 if dot(ua, ub) < 0.0 {
-                    // Two opposite sides met: the strip between them is gone.
-                    return None;
+                    // Two opposite walls met: the tab or slot between them is gone (and the
+                    // whole shape, when it was a strip: fewer than three lines remain).
+                    let prev = (k + n - 1) % n;
+                    lines.remove(prev.max(k));
+                    lines.remove(prev.min(k));
+                    continue 'offset;
                 }
                 verts.push(pb);
             } else {
@@ -610,7 +618,32 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
         if len > 1e-6 {
-            let out: Vec<Point> = verts.iter().map(|v| Point::from_f64(v.0, v.1)).collect();
+            let mut out: Vec<Point> = Vec::with_capacity(n);
+            for k in 0..n {
+                let v = verts[k];
+                let (ua, ub) = (lines[(k + n - 1) % n].1, lines[k].1);
+                let turn = cross(ua, ub);
+                // cos and sin of half the turn angle.
+                let cos_half = f64::midpoint(1.0, dot(ua, ub)).max(0.0).sqrt();
+                let sin_half = f64::midpoint(1.0, -dot(ua, ub)).max(0.0).sqrt();
+                let limit = 2.0 * d.abs();
+                if d < 0.0 && turn != 0.0 && (turn > 0.0) == ccw && d.abs() > limit * cos_half {
+                    // Clip the mitre square to its bisector at `limit` from the corner.
+                    let mitre = d.abs() / cos_half;
+                    let near = |j: usize| {
+                        let (a, b) = (verts[j], verts[(j + 1) % n]);
+                        (b.0 - a.0).hypot(b.1 - a.1) / 2.0
+                    };
+                    let back = ((mitre - limit) / sin_half)
+                        .min(near((k + n - 1) % n))
+                        .min(near(k));
+                    out.push(Point::from_f64(v.0 - ua.0 * back, v.1 - ua.1 * back));
+                    out.push(Point::from_f64(v.0 + ub.0 * back, v.1 + ub.1 * back));
+                } else {
+                    out.push(Point::from_f64(v.0, v.1));
+                }
+            }
+            out.dedup();
             let a = signed_area(&out);
             return (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out);
         }
@@ -1867,5 +1900,51 @@ mod round2_tests {
             assert!((family.cap_ratio() - cap).abs() < 1e-12);
         }
         assert_eq!(FontFamily::of(&TextStyle::default()), FontFamily::Stroke);
+    }
+
+    /// M4-5: closing a thin tab (inward) or a narrow slot (outward) drops only the tab or
+    /// slot, and a sharp tip moving outward is clipped instead of shooting out.
+    #[test]
+    fn inset_drops_closed_tabs_and_slots_and_limits_mitres() {
+        let area_mm2 = |p: &[Point]| signed_area(p).abs() / 1e12;
+        // 2 x 2 mm with a 0.2 mm wide, 1 mm long tab on top.
+        let tab = [
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(2.0, 0.0),
+            Point::from_mm(2.0, 2.0),
+            Point::from_mm(1.1, 2.0),
+            Point::from_mm(1.1, 3.0),
+            Point::from_mm(0.9, 3.0),
+            Point::from_mm(0.9, 2.0),
+            Point::from_mm(0.0, 2.0),
+        ];
+        let out = inset_points(&tab, mm(0.15)).expect("the body stays");
+        assert!((area_mm2(&out) - 2.89).abs() < 1e-6, "{out:?}");
+        // 2 x 2 mm with a 0.08 mm wide slot cut 1 mm down from the top.
+        let slot = [
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(2.0, 0.0),
+            Point::from_mm(2.0, 2.0),
+            Point::from_mm(1.04, 2.0),
+            Point::from_mm(1.04, 1.0),
+            Point::from_mm(0.96, 1.0),
+            Point::from_mm(0.96, 2.0),
+            Point::from_mm(0.0, 2.0),
+        ];
+        let out = inset_points(&slot, -mm(0.05)).expect("the body stays");
+        assert!((area_mm2(&out) - 4.41).abs() < 1e-6, "{out:?}");
+        // A 3 mm long triangle with a 3.8° tip, grown by 0.05 mm: the tip moves at most
+        // 2 x 0.05 mm (a plain mitre would move it 1.5 mm).
+        let h = 3.0 * (1.9f64).to_radians().tan();
+        let tri = [
+            Point::from_mm(0.0, -h),
+            Point::from_mm(3.0, 0.0),
+            Point::from_mm(0.0, h),
+        ];
+        let out = inset_points(&tri, -mm(0.05)).unwrap();
+        let reach = out.iter().map(|p| p.x).max().unwrap();
+        assert!(reach > mm(3.05) && reach <= mm(3.1) + 1, "{reach} {out:?}");
+        // Square corners still mitre exactly.
+        assert_eq!(inset_points(&sq(1.0, 9.0), -mm(1.0)), Some(sq(0.0, 10.0)));
     }
 }

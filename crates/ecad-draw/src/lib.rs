@@ -652,6 +652,9 @@ pub struct Item {
     pub net: Option<usize>,
     /// Gerber clear polarity: erases what the layer drew before it.
     pub clear: bool,
+    /// Part of a text's lettering that is not a [`Prim::Text`]: filled TrueType ink, a
+    /// knockout plate and its glyphs. Like text, it never widens a component's pick body.
+    pub lettering: bool,
 }
 
 impl Item {
@@ -663,6 +666,7 @@ impl Item {
             owner: None,
             net: None,
             clear: false,
+            lettering: false,
         }
     }
 
@@ -820,6 +824,9 @@ pub struct SelectionTargets {
     pub outlines: HashMap<Owner, Bounds>,
     /// Objects mounted on the reverse side of the board.
     pub opposite: std::collections::HashSet<Owner>,
+    /// The component each part of a component belongs to (its pads). A component body is a
+    /// pick target only while the component or one of its parts is drawn on a visible layer.
+    pub members: HashMap<Owner, Owner>,
 }
 
 /// A complete display list.
@@ -884,7 +891,19 @@ impl Drawing {
             }
         }
         if self.layers.iter().any(visible) {
-            out.extend(self.targets.bodies.iter().map(|(&o, &b)| (o, b)));
+            // A component whose every layer is hidden is not pickable (D4-7). Other bodies
+            // (symbols, sheet links whose interior has no paint) always are.
+            let shown: std::collections::HashSet<Owner> = out
+                .keys()
+                .map(|o| self.targets.members.get(o).copied().unwrap_or(*o))
+                .collect();
+            out.extend(
+                self.targets
+                    .bodies
+                    .iter()
+                    .filter(|(o, _)| !matches!(o, Owner::Component(_)) || shown.contains(o))
+                    .map(|(&o, &b)| (o, b)),
+            );
         }
         out
     }
@@ -1239,15 +1258,28 @@ pub fn dash_pattern(dash: ecad_model::geometry::Dash, width: f32) -> Option<Vec<
     }
 }
 
-/// Splits a polyline into the marks of a dash `pattern` (mark, gap, mark, gap…).
+/// Most dash marks one line is split into; a longer line is drawn solid (D4-13).
+pub const MAX_DASH_MARKS: usize = 20_000;
+
+/// Splits a polyline into the marks of a dash `pattern` (mark, gap, mark, gap…). A line
+/// that would need more than [`MAX_DASH_MARKS`] marks comes back whole (solid).
 pub fn dashed(points: &[Pt], closed: bool, pattern: &[f32]) -> Vec<Vec<Pt>> {
     let mut out = Vec::new();
-    if points.len() < 2 || pattern.iter().sum::<f32>() <= 0.0 {
+    let period = pattern.iter().sum::<f32>();
+    if points.len() < 2 || period <= 0.0 {
         return vec![points.to_vec()];
     }
     let mut pts = points.to_vec();
     if closed {
         pts.push(points[0]);
+    }
+    let total: f64 = pts
+        .windows(2)
+        .map(|w| f64::from((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])))
+        .sum();
+    let marks = total / f64::from(period) * pattern.len() as f64 / 2.0;
+    if marks.is_nan() || marks > MAX_DASH_MARKS as f64 {
+        return vec![pts];
     }
     let (mut idx, mut left, mut on) = (0usize, pattern[0], true);
     let mut cur: Vec<Pt> = vec![pts[0]];

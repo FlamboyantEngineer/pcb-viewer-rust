@@ -8,6 +8,7 @@ use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
 
 use crate::copper::Foil;
+use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
 use crate::{Builder, mat};
 
@@ -44,10 +45,19 @@ impl Bore<'_> {
         circle(self.center, diameter as f64 / 2e6, self.ring.len())
     }
 
-    fn depths(&self, stack: &[Foil]) -> Option<(f64, f64)> {
+    /// The drilled depth: between the outermost foils the span crosses. A section with a
+    /// single foil (a one-sided flexible tail) is drilled from that foil through its
+    /// laminate (S4-4).
+    fn depths(&self, stack: &[Foil], levels: &Levels) -> Option<(f64, f64)> {
         let mut crossed = stack.iter().filter(|f| self.span.contains(f.layer));
         let top = crossed.next()?.z;
-        let bottom = crossed.next_back()?.z;
+        let (bottom, top) = match crossed.next_back() {
+            Some(bottom) => (bottom.z, top),
+            None => (
+                levels.laminate(Side::Bottom).min(top),
+                levels.laminate(Side::Top).max(top),
+            ),
+        };
         (bottom < top).then_some((bottom, top))
     }
 }
@@ -133,9 +143,21 @@ impl<'a> Builder<'a> {
                 .unwrap_or(LayerSpan::THROUGH);
             add(h.drill, h.position, 0.0, h.drill.plated, None, span);
         }
+        // In a stack region a through via keeps its board span (`Top..Bottom`) although the
+        // section lacks some of those layers: it is drilled where it crosses two of the
+        // section's foils, or the only one (S4-3, S4-4).
+        let crosses_section = |span: LayerSpan| {
+            let crossed = stack.iter().filter(|f| span.contains(f.layer)).count();
+            span.from != span.to && (crossed >= 2 || (crossed == 1 && stack.len() == 1))
+        };
         for v in &self.board.vias {
             // Missing or coincident endpoints cannot identify a drilled depth.
-            if v.drill > 0 && v.diameter >= v.drill && in_stack(v.span) {
+            let drilled = if self.region.is_some() {
+                crosses_section(v.span)
+            } else {
+                in_stack(v.span)
+            };
+            if v.drill > 0 && v.diameter >= v.drill && drilled {
                 let center = self.xy(v.position);
                 let radius = v.drill as f64 / 2e6;
                 let gap = clearance(v.drill) as f64 / 1e6;
@@ -213,7 +235,7 @@ impl<'a> Builder<'a> {
         let mut levels = vec![bottom_face, top_face];
         let mut cuts = Vec::with_capacity(bores.len());
         for bore in bores {
-            if let Some((bottom, top)) = bore.depths(stack) {
+            if let Some((bottom, top)) = bore.depths(stack, &self.levels) {
                 let lo = bottom.max(bottom_face);
                 let hi = top.min(top_face);
                 if lo < hi {
@@ -276,7 +298,7 @@ impl<'a> Builder<'a> {
         sorted.sort_by_key(|b| group(b));
         for batch in sorted.chunk_by(|a, b| group(a) == group(b)) {
             let first = batch[0];
-            let Some((bottom, top)) = first.depths(stack) else {
+            let Some((bottom, top)) = first.depths(stack, &self.levels) else {
                 continue;
             };
             let shaft = if first.via.is_some() {

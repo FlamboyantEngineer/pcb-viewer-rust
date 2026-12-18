@@ -1,0 +1,189 @@
+//! Hostile input: non-finite and overflowing board values, and crafted model files, must
+//! neither panic nor abort, and must not put NaN or infinity into the scene.
+
+use std::fmt::Write as _;
+
+use ecad_model::board::{Board, Component, Graphic, Model3d, ModelFormat, ModelSource, Track};
+use ecad_model::geometry::{Color, Contour, Point, Shape, Stroke, mm};
+use ecad_model::layer::Layer;
+use pcb_scene3d::loaders::{NoModels, load_bytes};
+use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb};
+
+fn board() -> Board {
+    Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(
+            Point::from_mm(-10.0, -10.0),
+            Point::from_mm(10.0, 10.0),
+        )],
+        ..Board::default()
+    }
+}
+
+/// S4-6: a non-finite ellipse rotation, an `i64::MAX` stroke width and non-finite component
+/// and model angles, scales and opacity build without panic, with finite frames.
+#[test]
+fn non_finite_and_overflowing_values_build_a_finite_scene() {
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut b = board();
+        b.graphics.push(Graphic {
+            layer: Layer::TOP_COPPER,
+            shape: Shape::Ellipse {
+                center: Point::ZERO,
+                radius_x: mm(2.0),
+                radius_y: mm(1.0),
+                rotation: v,
+            },
+            stroke: Stroke {
+                width: mm(0.1),
+                ..Stroke::default()
+            },
+            filled: true,
+            component: None,
+            net: None,
+            clear: false,
+            keepout: None,
+        });
+        b.tracks.push(Track {
+            layer: Layer::TOP_COPPER,
+            width: i64::MAX,
+            shape: Shape::Line {
+                start: Point::ZERO,
+                end: Point::from_mm(1.0, 0.0),
+            },
+            net: None,
+            component: None,
+        });
+        let mut loaded = Model3d::from_path("a.wrl");
+        loaded.rotation = [v, 0.0, v];
+        loaded.scale = [v, 1.0, 1.0];
+        loaded.opacity = v;
+        let body = Model3d {
+            source: ModelSource::Extruded {
+                outline: Contour::rect(Point::ZERO, Point::from_mm(1.0, 1.0)),
+                standoff: 0,
+                height: mm(1.0),
+                color: Some(Color::rgb(10, 20, 30)),
+            },
+            opacity: v,
+            ..Model3d::from_path("x")
+        };
+        b.components.push(Component {
+            rotation: v,
+            models: vec![loaded, body],
+            ..Component::default()
+        });
+        let scene = build_scene(&b, &SceneOptions::default());
+        for c in &scene.components {
+            assert!(c.transform.iter().all(|x| x.is_finite()), "{v}: {c:?}");
+            for m in &c.models {
+                assert!(m.transform.iter().all(|x| x.is_finite()), "{v}: {m:?}");
+                assert!((m.opacity - 1.0).abs() < f32::EPSILON, "{v}: {m:?}");
+            }
+        }
+        // A non-finite opacity is opaque on a generated body too.
+        let body = scene
+            .materials
+            .iter()
+            .find(|m| m.name.starts_with("body_"))
+            .expect("body material");
+        assert!((body.color[3] - 1.0).abs() < f32::EPSILON, "{v}: {body:?}");
+        for mesh in &scene.meshes {
+            assert!(
+                mesh.positions.iter().flatten().all(|x| x.is_finite()),
+                "{v}: {}",
+                mesh.name
+            );
+        }
+        let glb = write_glb(&scene, &b, &mut NoModels);
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+        assert!(!json.contains("null"), "{v}: {json}");
+    }
+}
+
+/// S4-6: a model coordinate beyond `f32` would give infinite bounds; it is not loaded.
+#[test]
+fn a_model_with_coordinates_beyond_f32_is_not_loaded() {
+    let stl = |x: &str| {
+        format!(
+            "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex {x} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n"
+        )
+    };
+    assert!(load_bytes(stl("1").as_bytes(), ModelFormat::Stl).is_some());
+    assert!(load_bytes(stl("1.0E300").as_bytes(), ModelFormat::Stl).is_none());
+}
+
+fn vrml_shape() -> &'static str {
+    "Shape { geometry IndexedFaceSet { coord Coordinate { point [0 0 0, 1 0 0, 0 1 0] } coordIndex [0 1 2 -1] } }"
+}
+
+/// Parses on a thread with the default 2 MiB stack of a spawned thread, as a model loading
+/// thread would, so that unbounded recursion fails the test instead of passing on the
+/// larger main stack.
+fn parse_on_thread(text: String) -> (Option<usize>, std::time::Duration) {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let tris = pcb_scene3d::vrml::parse(&text).map(|m| {
+                m.meshes
+                    .iter()
+                    .map(pcb_scene3d::mesh::Mesh::triangle_count)
+                    .sum()
+            });
+            (tris, start.elapsed())
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// S4-5: nesting deeper than the reader follows is refused, not a stack overflow; ordinary
+/// nesting still reads.
+#[test]
+fn deeply_nested_vrml_is_refused_without_overflowing_the_stack() {
+    let nested = |levels: usize| {
+        format!(
+            "#VRML V2.0 utf8\n{}{}{}",
+            "Group { children [ ".repeat(levels),
+            vrml_shape(),
+            " ] }".repeat(levels)
+        )
+    };
+    assert_eq!(parse_on_thread(nested(100)).0, Some(1));
+    let (tris, time) = parse_on_thread(nested(20_000));
+    assert_eq!(tris, None);
+    assert!(time.as_secs() < 2, "{time:?}");
+    // A chain of definitions nests through `USE` rather than in the text.
+    let mut chain = format!("#VRML V2.0 utf8\nDEF a0 {}\n", vrml_shape());
+    for i in 1..2_000 {
+        writeln!(chain, "DEF a{i} Group {{ children [ USE a{} ] }}", i - 1).unwrap();
+    }
+    assert_eq!(parse_on_thread(chain).0, None);
+}
+
+/// S4-5: `USE` shares a definition, and a model that multiplies a few hundred bytes into
+/// millions of triangles is refused quickly instead of exhausting memory.
+#[test]
+fn a_vrml_use_bomb_is_refused_quickly() {
+    let bomb = |levels: usize| {
+        let mut s = format!("#VRML V2.0 utf8\nDEF a0 {}\n", vrml_shape());
+        for i in 1..=levels {
+            write!(s, "DEF a{i} Group {{ children [").unwrap();
+            for _ in 0..10 {
+                write!(s, " USE a{}", i - 1).unwrap();
+            }
+            s.push_str(" ] }\n");
+        }
+        s
+    };
+    // Modest instancing reads: 1 + 10 + 100 shapes.
+    assert_eq!(parse_on_thread(bomb(2)).0, Some(111));
+    for levels in [6, 7, 9] {
+        let (tris, time) = parse_on_thread(bomb(levels));
+        assert_eq!(tris, None, "{levels} levels");
+        assert!(time.as_secs() < 2, "{levels} levels: {time:?}");
+    }
+}

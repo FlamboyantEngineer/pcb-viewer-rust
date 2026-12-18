@@ -527,7 +527,9 @@ impl DrawingView {
                 i.pointer.hover_pos(),
             )
         });
-        let hovering = hover_pos.is_some_and(|p| rect.contains(p));
+        // Only when the view is the widget under the pointer: a window, menu or popup over
+        // it takes the wheel and the hover (D4-9).
+        let hovering = response.contains_pointer() && hover_pos.is_some_and(|p| rect.contains(p));
         if hovering {
             let anchor = hover_pos.unwrap_or(rect.center());
             let wheel_zooms = match self.navigation {

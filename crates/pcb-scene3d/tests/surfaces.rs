@@ -1,7 +1,7 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
 use ecad_model::board::{
-    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextRole, Track, Via, Zone,
+    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, TextRole, Track, Via, Zone,
 };
 use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
@@ -456,6 +456,32 @@ fn knockout_silkscreen_text_is_a_plate_with_the_glyphs_removed_in_both_views() {
     }
 }
 
+/// D4-8 in 3D: a framed knockout text uses its frame as the plate, as 2D does
+/// (`text_frame_ring`), not the box around the glyphs; both views agree at the probes.
+#[test]
+fn framed_knockout_text_uses_the_frame_as_its_plate_in_both_views() {
+    let mut b = board();
+    let mut t = silk_text("-", 0.0, false, true);
+    t.text.position = Point::from_mm(-8.0, -4.0);
+    t.frame = Some(TextFrame {
+        size: Size::new(mm(16.0), mm(8.0)),
+        border: mm(0.5),
+        horizontal: HAlign::Center,
+        vertical: ecad_model::geometry::VAlign::Middle,
+    });
+    let ring = ecad_draw::board::text_frame_ring(&t).unwrap();
+    let corner = [0, 1].map(|i| ring[0][i] + 0.1 * (ring[2][i] - ring[0][i]));
+    b.texts.push(t);
+    let scene = build_scene(&b, &SceneOptions::default());
+    let drawing = ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
+    let flat = ecad_draw::tess::Mesh2::board_layer(
+        drawing.layer(&Layer::Silkscreen(Side::Top).key()).unwrap(),
+    );
+    // Inside the frame, far from the glyphs: inked by the frame plate only.
+    assert!(paints(&flat, corner), "2D {corner:?}");
+    assert!(covers_xy(&scene, "silkscreen_top", corner), "3D {corner:?}");
+}
+
 /// CONTRACT D5 in 3D: board text is drawn at its stored angle and mirror state, with no
 /// keep-upright turn (the 3D silkscreen takes its glyphs from `board_text_prim`, as 2D).
 #[test]
@@ -596,4 +622,56 @@ fn paste_grows_each_pad_axis_by_its_own_ratio() {
     // X: 4 + 2·(0.1 − 1.0) = 2.2; Y: 2 + 2·(0.1 − 0.5) = 1.2.
     assert!((hi[0] - lo[0] - 2.2).abs() < 1e-5, "{lo:?} {hi:?}");
     assert!((hi[1] - lo[1] - 1.2).abs() < 1e-5, "{lo:?} {hi:?}");
+}
+
+/// S4-8: a surface finish covers all copper the mask leaves open, not only pad lands: a
+/// track end inside a pad's opening and an untented via land are finished too.
+#[test]
+fn every_exposed_copper_gets_the_finish() {
+    use ecad_model::board::ViaMask;
+    let mut b = board();
+    b.pads.push(Pad {
+        position: Point::from_mm(-5.0, 0.0),
+        size: Size::new(mm(1.0), mm(1.0)),
+        copper: Some(LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        }),
+        mask: [true, false],
+        ..pad(0.0, 0.1)
+    });
+    b.tracks.push(Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.3),
+        shape: Shape::Line {
+            start: Point::from_mm(-5.0, 0.0),
+            end: Point::from_mm(-2.0, 0.0),
+        },
+        net: None,
+        component: None,
+    });
+    b.vias.push(Via {
+        position: Point::from_mm(5.0, 0.0),
+        diameter: mm(1.0),
+        drill: mm(0.4),
+        span: LayerSpan::THROUGH,
+        net: None,
+        mask: [ViaMask::Open { diameter: mm(1.1) }; 2],
+        layer_diameters: Vec::new(),
+    });
+    let scene = build_scene(&b, &SceneOptions::default());
+    let hit = |name: &str, p| covers_xy(&scene, name, p);
+    for (what, p, open) in [
+        ("pad centre", [-5.0, 0.0], true),
+        ("track in the pad's opening", [-4.45, 0.0], true),
+        ("track under the mask", [-3.0, 0.0], false),
+        ("open via land", [5.35, 0.0], true),
+    ] {
+        assert!(hit("copper_top", p), "{what}");
+        assert_eq!(hit("finish_top", p), open, "{what}");
+        assert_eq!(hit("mask_relief_top", p), !open, "{what}");
+    }
+    // The bottom via land is open too; the drill itself is never finished.
+    assert!(hit("finish_bottom", [5.35, 0.0]));
+    assert!(!hit("finish_top", [5.0, 0.0]));
 }
