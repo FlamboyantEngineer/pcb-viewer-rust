@@ -371,3 +371,23 @@ fn sheet_instances_are_written_with_their_own_unit_and_shown_field_names() {
     assert!(!b.contains("U1A") && !b.contains("INA"), "{b}");
     assert_eq!(ecad_svg::render_sheet_in(&s, "/a", &theme), stored);
 }
+
+/// DR-7: characters XML forbids (here from NUL-padded source strings) are left out, so
+/// the document still parses.
+#[test]
+fn control_characters_are_left_out_of_the_document() {
+    let mut s = Sheet::default();
+    for font in [None, Some("Times New Roman".to_string())] {
+        let mut t = text("A\u{1}B\u{0}\u{FFFF}", p(10.0, 10.0));
+        t.style.font = font;
+        s.texts.push(t);
+    }
+    let svg = render_sheet(&s, &ecad_svg::SheetTheme::kicad());
+    balanced(&svg);
+    let bad: Vec<char> = svg
+        .chars()
+        .filter(|&c| (c < ' ' && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{FFFF}')
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert!(svg.contains(">AB<"), "{svg}");
+}

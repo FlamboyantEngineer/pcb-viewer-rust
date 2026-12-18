@@ -19,12 +19,23 @@ fn n(v: f32) -> String {
     }
 }
 
-/// Escapes text for XML.
+/// Escapes text for XML, dropping the characters XML 1.0 does not allow (control
+/// characters other than tab, line feed and carriage return, U+FFFE and U+FFFF), which
+/// would make the whole document unreadable.
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if c < ' ' || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The `fill="…"` (or `stroke`) attribute pair of a colour, with its opacity when not opaque.
