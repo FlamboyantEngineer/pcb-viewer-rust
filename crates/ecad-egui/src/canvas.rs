@@ -177,7 +177,7 @@ struct LayerMesh {
     /// and drawn as a texture; without it, or when it cannot be decoded, it is drawn as a
     /// framed placeholder naming its type, so the picture's place stays visible.
     images: Vec<usize>,
-    /// The layer split for highlighted net sets, made the first time each set is shown.
+    /// The coats of highlighted nets, made the first time each net is shown.
     nets: NetCache,
 }
 
@@ -871,26 +871,25 @@ impl DrawingView {
         }
     }
 
-    /// Splits the prepared layers for the net set `n` where they have not been split for it
-    /// yet. Only layers holding one of the nets are tessellated again.
+    /// Makes the coats of the nets in `n` on the prepared layers that do not have them yet.
+    /// Only each net's own items are tessellated; the layer meshes are reused.
     fn prepare_nets(&mut self, n: &BTreeSet<usize>) {
-        let missing: Vec<usize> = (0..self.drawing.layers.len())
-            .filter(|&i| {
-                self.meshes
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|m| !m.nets.has(n))
+        let missing: Vec<(usize, Vec<usize>)> = (0..self.drawing.layers.len())
+            .filter_map(|i| {
+                let m = self.meshes.get(i)?.as_ref()?;
+                let nets: Vec<usize> = n.iter().copied().filter(|&k| !m.nets.has(k)).collect();
+                (!nets.is_empty()).then_some((i, nets))
             })
             .collect();
         if missing.is_empty() {
             return;
         }
         let drawing = Arc::clone(&self.drawing);
-        let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
-        let made = prepare::layers(&layers, |l| net::split(l, n));
-        for (i, split) in missing.into_iter().zip(made) {
+        let layers: Vec<&DrawLayer> = missing.iter().map(|(i, _)| &drawing.layers[*i]).collect();
+        let made = prepare::indexed(&layers, |j, l| net::coats(l, &missing[j].1));
+        for ((i, _), coats) in missing.into_iter().zip(made) {
             if let Some(m) = self.meshes[i].as_mut() {
-                m.nets.insert(n.clone(), split);
+                m.nets.insert(n, coats);
             }
         }
     }
@@ -1032,18 +1031,15 @@ impl DrawingView {
                 }
             };
             if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
-                match net.and_then(|n| m.nets.get(n)) {
-                    Some(split) => {
-                        let under = split.rest.as_ref().unwrap_or(&m.mesh);
-                        shapes.extend(self.mesh_shape(rect, under, rest));
-                        let coat = self.mesh_shape(rect, &split.net, alpha);
-                        if self.style.nets_on_top {
-                            lit.extend(coat);
-                        } else {
-                            shapes.extend(coat);
-                        }
+                // The whole layer dimmed, then each highlighted net's coat over it.
+                shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
+                for coat in net.into_iter().flatten().filter_map(|&n| m.nets.get(n)) {
+                    let coat = self.mesh_shape(rect, coat, alpha);
+                    if self.style.nets_on_top {
+                        lit.extend(coat);
+                    } else {
+                        shapes.extend(coat);
                     }
-                    None => shapes.extend(self.mesh_shape(rect, &m.mesh, rest)),
                 }
                 if m.min_pen * cam.scale >= 1.5 {
                     shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
