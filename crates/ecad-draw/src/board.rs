@@ -11,8 +11,9 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{simplify::SimplifyShape, single::SingleFloatOverlay};
 
 use crate::{
-    Anchor, Bounds, DrawLayer, Drawing, Item, LayerKind, Owner, Prim, Pt, Rgba, contour_pts,
-    dash_pattern, dashed, len, polygon_rings, pt, shape_prims, text_prim,
+    Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Item, LayerKind, Owner, Prim, Pt, Rgba,
+    contour_pts, dash_pattern, dashed, len, polygon_rings, pt, shape_prims, stroke_width,
+    text_prim,
 };
 
 mod regions;
@@ -208,7 +209,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     }
     for h in &board.holes {
         holes.items.push(Item::new(Prim::Fill {
-            rings: vec![contour_pts(&h.drill.contour(h.position, h.rotation))],
+            rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
         }));
     }
     if !holes.items.is_empty() {
@@ -285,8 +286,8 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
             .and_then(|id| board.components.get(id))
             .map(|c| c.side)
             .or_else(|| {
-                (pad.copper.from == pad.copper.to)
-                    .then(|| pad.copper.from.side())
+                pad.copper
+                    .and_then(|c| (c.from == c.to).then(|| c.from.side()))
                     .flatten()
             });
         if mount.is_some_and(|side| side != front) {
@@ -378,9 +379,6 @@ fn on<'a, T>(
         .map(move |&i| (i, &items[i]))
 }
 
-/// Width of the dashed outline of an unfilled zone or a keep-out area, millimetres.
-const ZONE_OUTLINE: f32 = 0.05;
-
 /// Radial clearance of an antipad on a negative plane beyond the hole's edge: Altium's
 /// default power-plane clearance (20 mil). The model carries no per-design value.
 pub const PLANE_CLEARANCE: i64 = 508_000;
@@ -422,18 +420,27 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         .zones
         .iter()
         .enumerate()
-        .filter(|(_, z)| z.layer == layer && !z.keepout)
+        .filter(|(_, z)| z.layer == layer && z.keepout.is_none())
         .map(|(i, _)| i)
         .collect();
-    let rings: Vec<Vec<Point>> = zones
+    // Each zone's outline, then its holes: a point in a hole is not in the zone (KP18).
+    let rings: Vec<Vec<Vec<Point>>> = zones
         .iter()
-        .map(|&i| board.zones[i].outline.flatten(PLANE_TOLERANCE))
+        .map(|&i| {
+            zone_area(&board.zones[i])
+                .map(|c| c.flatten(PLANE_TOLERANCE))
+                .collect()
+        })
         .collect();
     let plane_net = |p: Point| {
         zones
             .iter()
             .zip(&rings)
-            .filter(|(_, ring)| point_in_polygon(p, ring))
+            .filter(|(_, rings)| {
+                rings.split_first().is_some_and(|(outline, holes)| {
+                    point_in_polygon(p, outline) && !holes.iter().any(|h| point_in_polygon(p, h))
+                })
+            })
             .map(|(&i, _)| &board.zones[i])
             .max_by_key(|z| z.priority)
             .and_then(|z| z.net)
@@ -449,7 +456,7 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
             continue;
         };
-        if p.copper.contains(layer) && !connected(p.net, p.position) {
+        if p.copper.is_some_and(|c| c.contains(layer)) && !connected(p.net, p.position) {
             antipads.push(grown(d).contour(p.position, p.rotation));
         }
     }
@@ -464,9 +471,16 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         .iter()
         .filter(|h| h.drill.diameter > 0 && h.span.is_none_or(|s| s.contains(layer)))
     {
-        antipads.push(grown(h.drill).contour(h.position, h.rotation));
+        antipads.push(grown(h.drill).contour(h.position, 0.0));
     }
     Some(NegativePlane { zones, antipads })
+}
+
+/// The rings of a plane zone's area: its outline, then its holes (KP18), which are not
+/// part of the plane. Every view draws a [`NegativePlane`] zone from these rings (even-odd),
+/// and [`negative_plane`] finds the plane net at a point with the same rule.
+pub fn zone_area(zone: &ecad_model::board::Zone) -> impl Iterator<Item = &Contour> {
+    std::iter::once(&zone.outline).chain(&zone.holes)
 }
 
 /// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
@@ -500,7 +514,7 @@ fn draw_negative_plane(
         let z = &board.zones[i];
         dl.items.push(
             Item::new(Prim::Fill {
-                rings: vec![contour_pts(&z.outline)],
+                rings: zone_area(z).map(contour_pts).collect(),
             })
             .owner(Some(Owner::Zone(i)))
             .net(z.net),
@@ -512,17 +526,15 @@ fn draw_negative_plane(
         dl.items.push(item);
     };
     for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
-        for prim in shape_prims(&t.shape, len(t.width), false) {
+        for prim in shape_prims(&t.shape, stroke_width(t.width), false) {
             clear(dl, Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
     for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
-        let width = if g.stroke.width > 0 {
-            len(g.stroke.width)
-        } else {
-            0.0
-        };
-        for prim in shape_prims(&g.shape, width, g.filled) {
+        if g.keepout.is_some() {
+            continue;
+        }
+        for prim in shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled) {
             clear(dl, Item::new(prim).owner(g.component.map(Owner::Component)));
         }
     }
@@ -540,6 +552,49 @@ fn draw_negative_plane(
             }),
         );
     }
+    // Keep-out graphics restrict the plane; they are not removed copper (R4, AP16).
+    for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
+        if g.keepout.is_some() {
+            keepout_graphic(dl, g);
+        }
+    }
+}
+
+/// Draws closed rings in the keep-out style: dashed [`HAIRLINE`]s, so an area that holds
+/// no copper (a keep-out, a rule area, a zone saved unfilled) is seen and can be picked
+/// without being taken for copper.
+fn keepout_style(
+    dl: &mut DrawLayer,
+    rings: Vec<Vec<Pt>>,
+    owner: Option<Owner>,
+    net: Option<usize>,
+) {
+    let pattern = dash_pattern(Dash::Dash, HAIRLINE).unwrap_or_default();
+    for ring in rings {
+        for points in dashed(&ring, true, &pattern) {
+            dl.items.push(
+                Item::new(Prim::Stroke {
+                    points,
+                    width: HAIRLINE,
+                    closed: false,
+                })
+                .owner(owner)
+                .net(net),
+            );
+        }
+    }
+}
+
+/// A keep-out graphic (R4, AP16): the outline of the area its shape covers, as drawn with
+/// its stroke and fill, in the keep-out style. It never adds or removes copper.
+fn keepout_graphic(dl: &mut DrawLayer, g: &ecad_model::board::Graphic) {
+    let prims = shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled);
+    keepout_style(
+        dl,
+        crate::tess::area_outline(&prims),
+        g.component.map(Owner::Component),
+        None,
+    );
 }
 
 fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Layer) {
@@ -548,22 +603,11 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         return;
     }
     for (i, z) in on(&by_layer.zones, &board.zones, layer) {
-        if z.keepout || z.fill.is_empty() {
-            // A keep-out or a zone saved unfilled: its outline, dashed and thin, so it can
-            // be seen and picked.
-            let ring = contour_pts(&z.outline);
-            let pattern = dash_pattern(Dash::Dash, ZONE_OUTLINE).unwrap_or_default();
-            for points in dashed(&ring, true, &pattern) {
-                dl.items.push(
-                    Item::new(Prim::Stroke {
-                        points,
-                        width: ZONE_OUTLINE,
-                        closed: false,
-                    })
-                    .owner(Some(Owner::Zone(i)))
-                    .net(z.net),
-                );
-            }
+        if z.keepout.is_some() || z.fill.is_empty() {
+            // A keep-out or a zone saved unfilled: its outline and holes as dashed hairlines
+            // (R10), so it can be seen and picked.
+            let rings = zone_area(z).map(contour_pts).collect();
+            keepout_style(dl, rings, Some(Owner::Zone(i)), z.net);
             continue;
         }
         for p in &z.fill {
@@ -577,25 +621,18 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         }
     }
     for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
-        for prim in shape_prims(&t.shape, len(t.width), false) {
+        for prim in shape_prims(&t.shape, stroke_width(t.width), false) {
             dl.items
                 .push(Item::new(prim).owner(Some(Owner::Track(i))).net(t.net));
         }
     }
     for (_, g) in on(&by_layer.graphics, &board.graphics, layer) {
-        if g.stroke.is_none() && !g.filled {
+        if g.keepout.is_some() {
+            keepout_graphic(dl, g);
             continue;
         }
-        let width = if g.stroke.is_none() {
-            0.0
-        } else if g.stroke.width > 0 {
-            len(g.stroke.width)
-        } else if g.filled {
-            0.0
-        } else {
-            0.05
-        };
-        for prim in shape_prims(&g.shape, width, g.filled) {
+        // A zero width is a hairline, a negative one draws only the fill (R10, DR18).
+        for prim in shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled) {
             let mut item = Item::new(prim)
                 .owner(g.component.map(Owner::Component))
                 .net(g.net);
@@ -612,16 +649,16 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
                 }
             }
         }
-        for (i, v) in board
-            .vias
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| v.span.contains(layer))
-        {
+        for (i, v) in board.vias.iter().enumerate() {
+            // The land on this layer (KP18: per-layer diameters); none where it is no larger
+            // than the drill.
+            let Some(d) = v.land_on(layer) else {
+                continue;
+            };
             dl.items.push(
                 Item::new(Prim::Circle {
                     center: pt(v.position),
-                    radius: len(v.diameter) / 2.0,
+                    radius: len(d) / 2.0,
                     width: 0.0,
                 })
                 .owner(Some(Owner::Via(i)))
@@ -645,12 +682,15 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
             .vias
             .iter()
             .enumerate()
-            .filter(|(_, v)| v.span.contains(side_copper(side)) && !v.tented[side as usize])
+            .filter(|(_, v)| v.span.contains(side_copper(side)))
         {
+            let Some(opening) = v.mask_opening(side) else {
+                continue;
+            };
             dl.items.push(
                 Item::new(Prim::Circle {
                     center: pt(v.position),
-                    radius: len(v.diameter) / 2.0,
+                    radius: len(opening) / 2.0,
                     width: 0.0,
                 })
                 .owner(Some(Owner::Via(i))),
@@ -658,14 +698,11 @@ fn fill_layer(dl: &mut DrawLayer, board: &Board, by_layer: &ByLayer, layer: Laye
         }
     }
     if let Layer::SolderPaste(side) = layer {
-        for (i, p) in board
-            .pads
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.has_paste(side))
-        {
-            let c = p.surface_geometry(side);
-            for prim in pad_prims(p, &c, p.paste_margin.unwrap_or(0)) {
+        for (i, p) in board.pads.iter().enumerate() {
+            // Each axis grows by the margin plus its own share of the ratio (KP18).
+            for prim in p.paste_polygons(side).iter().map(|poly| Prim::Fill {
+                rings: polygon_rings(poly),
+            }) {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }
         }

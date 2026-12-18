@@ -1,4 +1,49 @@
-//! Small 4x4 matrix helpers. Matrices are column-major, as in glTF.
+//! Small 4x4 matrix and 3D vector helpers. Matrices are column-major, as in glTF.
+//!
+//! The scene is built in `f64`; the vector helpers, [`mul`] and [`apply`] also work in `f32`
+//! (see [`Real`]), so a viewer drawing in `f32` shares them.
+
+use std::ops::{Add, Div, Mul, Neg, Sub};
+
+/// The floating-point types the generic helpers work in: `f64` and `f32`.
+pub trait Real:
+    Copy
+    + PartialOrd
+    + Add<Output = Self>
+    + Sub<Output = Self>
+    + Mul<Output = Self>
+    + Div<Output = Self>
+    + Neg<Output = Self>
+    + std::iter::Sum
+{
+    /// Zero.
+    const ZERO: Self;
+    /// One.
+    const ONE: Self;
+    /// Lengths below this are treated as zero by [`normalize`].
+    const TINY: Self;
+    /// The square root.
+    #[must_use]
+    fn sqrt(self) -> Self;
+}
+
+impl Real for f64 {
+    const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
+    const TINY: Self = 1e-12;
+    fn sqrt(self) -> Self {
+        f64::sqrt(self)
+    }
+}
+
+impl Real for f32 {
+    const ZERO: Self = 0.0;
+    const ONE: Self = 1.0;
+    const TINY: Self = 1e-12;
+    fn sqrt(self) -> Self {
+        f32::sqrt(self)
+    }
+}
 
 /// A column-major 4x4 matrix.
 pub type Mat4 = [f64; 16];
@@ -12,8 +57,8 @@ pub const IDENTITY: Mat4 = [
 ];
 
 /// `a * b`: applies `b` first, then `a`.
-pub fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
-    let mut out = [0.0; 16];
+pub fn mul<T: Real>(a: &[T; 16], b: &[T; 16]) -> [T; 16] {
+    let mut out = [T::ZERO; 16];
     for col in 0..4 {
         for row in 0..4 {
             out[col * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[col * 4 + k]).sum();
@@ -74,7 +119,7 @@ pub fn rotate_z(deg: f64) -> Mat4 {
 }
 
 /// Transforms a point.
-pub fn apply(m: &Mat4, p: [f64; 3]) -> [f64; 3] {
+pub fn apply<T: Real>(m: &[T; 16], p: [T; 3]) -> [T; 3] {
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
         m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
@@ -98,17 +143,17 @@ pub fn rigid_inverse(m: &Mat4) -> Mat4 {
 }
 
 /// Difference `a − b` of two 3D vectors.
-pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub fn sub<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// Dot product.
-pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub fn dot<T: Real>(a: [T; 3], b: [T; 3]) -> T {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// Cross product `a × b`.
-pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -117,10 +162,10 @@ pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 }
 
 /// The unit vector along `v`, or +Z for a (near) zero vector.
-pub fn normalize(v: [f64; 3]) -> [f64; 3] {
+pub fn normalize<T: Real>(v: [T; 3]) -> [T; 3] {
     let l = dot(v, v).sqrt();
-    if l < 1e-12 {
-        [0.0, 0.0, 1.0]
+    if l < T::TINY {
+        [T::ZERO, T::ZERO, T::ONE]
     } else {
         v.map(|c| c / l)
     }
@@ -132,6 +177,31 @@ mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    /// S3-16: the viewer draws in `f32` with the same helpers the scene uses in `f64`.
+    #[test]
+    fn helpers_agree_in_f32_and_f64() {
+        let m = mul(&translate(1.0, 2.0, 3.0), &rotate_z(30.0));
+        let m32 = m.map(|v| v as f32);
+        let p = apply(&m, [1.0, 0.5, -2.0]);
+        let q = apply(
+            &mul(
+                &m32,
+                &[
+                    1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+                    1.0,
+                ],
+            ),
+            [1.0f32, 0.5, -2.0],
+        );
+        for k in 0..3 {
+            assert!((p[k] - f64::from(q[k])).abs() < 1e-5);
+        }
+        let n32 = normalize(cross([1.0f32, 0.0, 0.0], [1.0, 1.0, 0.0]));
+        assert_eq!(n32, [0.0, 0.0, 1.0]);
+        assert_eq!(normalize([0.0f32; 3]), [0.0, 0.0, 1.0]);
+        assert!((dot(sub([3.0f32, 4.0, 0.0], [0.0; 3]), [3.0, 4.0, 0.0]) - 25.0).abs() < 1e-6);
     }
 
     #[test]

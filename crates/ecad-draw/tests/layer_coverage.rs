@@ -50,7 +50,8 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
         outline: zone.clone(),
         fill: vec![Polygon::simple(zone)],
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -58,7 +59,7 @@ fn a_back_layer_has_one_ink_over_a_zone_pad_and_round_ended_tracks() {
         shape: PadShape::Rect,
         position: Point::from_mm(5.0, 5.0),
         size: Size::new(mm(1.8), mm(1.8)),
-        copper: LayerSpan::THROUGH,
+        copper: Some(LayerSpan::THROUGH),
         ..Pad::default()
     });
     for (from, to) in [(1.0, 5.0), (5.0, 8.0)] {
@@ -277,7 +278,8 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
         outline: Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(19.0, 19.0)),
         fill: Vec::new(),
         priority: 0,
-        keepout: false,
+        holes: Vec::new(),
+        keepout: None,
         component: None,
         name: None,
     });
@@ -288,7 +290,8 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
             drill: mm(0.3),
             span: LayerSpan::THROUGH,
             net,
-            tented: [true, true],
+            mask: [ecad_model::board::ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
         });
     }
     // A split line drawn on the plane removes copper.
@@ -367,6 +370,7 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
         component: None,
         net: None,
         clear: false,
+        keepout: None,
     };
     let square = |x: f64| Shape::Rect {
         min: Point::from_mm(x - 1.0, -1.0),
@@ -390,10 +394,10 @@ fn mask_and_paste_graphics_are_drawn_like_pad_openings() {
         position: Point::from_mm(-1.0, 0.0),
         shape: PadShape::Rect,
         size: Size::new(mm(2.0), mm(2.0)),
-        copper: LayerSpan {
+        copper: Some(LayerSpan {
             from: Layer::TOP_COPPER,
             to: Layer::TOP_COPPER,
-        },
+        }),
         mask: [true, false],
         paste: [true, false],
         ..Pad::default()
@@ -430,9 +434,10 @@ fn unfilled_zones_and_keepouts_show_their_outline() {
             layer: Layer::TOP_COPPER,
             net: None,
             outline: Contour::rect(Point::from_mm(x, 0.0), Point::from_mm(x + 10.0, 10.0)),
+            holes: Vec::new(),
             fill: Vec::new(),
             priority: 0,
-            keepout,
+            keepout: keepout.then_some(ecad_model::board::KeepOut::ALL),
             component: None,
             name: None,
         });
@@ -443,4 +448,219 @@ fn unfilled_zones_and_keepouts_show_their_outline() {
         let hits = d.hit([x + 0.5, 0.0], 0.05, visible);
         assert!(hits.contains(&Owner::Zone(i)), "{i}: {hits:?}");
     }
+}
+
+/// R10, KP18: unfilled zones and keep-outs are hairline outlines, holes included; a point in
+/// a hole of a keep-out is not on it.
+#[test]
+fn zone_outlines_are_hairlines_and_include_their_holes() {
+    let mut board = Board {
+        copper_layer_count: 2,
+        ..Board::default()
+    };
+    board.zones.push(Zone {
+        layer: Layer::TOP_COPPER,
+        net: None,
+        outline: Contour::rect(Point::from_mm(0.0, 0.0), Point::from_mm(10.0, 10.0)),
+        holes: vec![Contour::rect(
+            Point::from_mm(4.0, 4.0),
+            Point::from_mm(6.0, 6.0),
+        )],
+        fill: Vec::new(),
+        priority: 0,
+        keepout: Some(ecad_model::board::KeepOut::ALL),
+        component: None,
+        name: None,
+    });
+    let d = board_drawing(&board, &BoardOptions::default());
+    let copper = d.layer(&Layer::TOP_COPPER.key()).unwrap();
+    assert!(copper.items.iter().all(|i| matches!(
+        i.prim,
+        Prim::Stroke { width, .. } if width == ecad_draw::HAIRLINE
+    )));
+    // Dashes run along the hole's edge too.
+    let on_hole = copper.items.iter().any(|i| match &i.prim {
+        Prim::Stroke { points, .. } => points
+            .iter()
+            .any(|p| (p[0] - 4.0).abs() < 1e-4 && p[1] > 4.0 && p[1] < 6.0),
+        _ => false,
+    });
+    assert!(on_hole);
+    let visible = |l: &DrawLayer| l.key == Layer::TOP_COPPER.key();
+    assert!(d.hit([4.0, 5.0], 0.05, visible).contains(&Owner::Zone(0)));
+}
+
+/// R4, AP16: a keep-out graphic on a copper layer is drawn in the keep-out style (dashed
+/// hairlines around the area its stroke covers), never as copper, also on a negative plane.
+#[test]
+fn keepout_graphics_are_outlined_not_copper() {
+    use ecad_model::board::{Graphic, KeepOut};
+    use ecad_model::geometry::Stroke;
+    for plane in [false, true] {
+        let mut board = Board {
+            copper_layer_count: 2,
+            ..Board::default()
+        };
+        if plane {
+            board.negative_planes.push(Layer::TOP_COPPER);
+        }
+        board.graphics.push(Graphic {
+            layer: Layer::TOP_COPPER,
+            shape: Shape::Line {
+                start: Point::from_mm(0.0, 0.0),
+                end: Point::from_mm(10.0, 0.0),
+            },
+            stroke: Stroke {
+                width: mm(2.0),
+                ..Stroke::default()
+            },
+            filled: false,
+            component: None,
+            net: None,
+            clear: false,
+            keepout: Some(KeepOut::ALL),
+        });
+        let d = board_drawing(&board, &BoardOptions::default());
+        let copper = d.layer(&Layer::TOP_COPPER.key()).unwrap();
+        let outline: Vec<&Item> = copper
+            .items
+            .iter()
+            .filter(
+                |i| matches!(i.prim, Prim::Stroke { width, .. } if width == ecad_draw::HAIRLINE),
+            )
+            .collect();
+        assert!(outline.len() > 2, "plane {plane}: {:?}", copper.items);
+        assert!(outline.iter().all(|i| !i.clear));
+        // The dashes follow the edge of the 2 mm band, one millimetre off the centre line.
+        for i in &outline {
+            let Prim::Stroke { points, .. } = &i.prim else {
+                unreachable!()
+            };
+            for p in points {
+                let d = ecad_draw::dist_to_polyline(&[[0.0, 0.0], [10.0, 0.0]], false, *p);
+                assert!((d - 1.0).abs() < 0.01, "{p:?}");
+            }
+        }
+        // No item of the keep-out paints copper at its centre line.
+        let mesh = Mesh2::board_layer(copper);
+        assert!(
+            coats(&mesh, [5.0, 0.0]).is_empty() || plane,
+            "plane {plane}"
+        );
+        assert!(
+            copper
+                .items
+                .iter()
+                .all(|i| !matches!(i.prim, Prim::Stroke { width, .. } if width > 1.0))
+        );
+    }
+}
+
+/// KP18: a via lands on each copper layer with that layer's diameter (none where it is not
+/// larger than the drill), and paste openings grow per axis with the paste ratio.
+#[test]
+fn via_lands_per_layer_and_paste_per_axis() {
+    use ecad_model::board::{Via, ViaMask};
+    use ecad_model::layer::Side;
+    let mut board = Board {
+        copper_layer_count: 4,
+        ..Board::default()
+    };
+    board.vias.push(Via {
+        position: Point::from_mm(0.0, 0.0),
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span: LayerSpan::THROUGH,
+        net: None,
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: vec![(Layer::Copper(1), mm(0.9)), (Layer::Copper(2), mm(0.3))],
+    });
+    board.pads.push(Pad {
+        shape: PadShape::Rect,
+        position: Point::from_mm(10.0, 0.0),
+        size: Size::new(mm(2.0), mm(1.0)),
+        copper: Some(LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        }),
+        paste: [true, false],
+        paste_margin: Some(mm(0.1)),
+        paste_margin_ratio: Some(0.1),
+        ..Pad::default()
+    });
+    let d = board_drawing(&board, &BoardOptions::default());
+    let land = |l: Layer| {
+        d.layer(&l.key())
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.owner == Some(Owner::Via(0)))
+            .map(|i| match i.prim {
+                Prim::Circle { radius, .. } => radius,
+                ref p => panic!("{p:?}"),
+            })
+            .collect::<Vec<f32>>()
+    };
+    assert_eq!(land(Layer::TOP_COPPER), [0.3]);
+    assert_eq!(land(Layer::Copper(1)), [0.45]);
+    let none = land(Layer::Copper(2));
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(land(Layer::BOTTOM_COPPER), [0.3]);
+
+    // 2 x 1 mm grows by 0.1 + 0.2 per side in x and 0.1 + 0.1 in y: 2.6 x 1.4 mm.
+    let paste = d.layer(&Layer::SolderPaste(Side::Top).key()).unwrap();
+    let b = paste.bounds();
+    let s = b.size();
+    assert!(
+        (s[0] - 2.6).abs() < 1e-4 && (s[1] - 1.4).abs() < 1e-4,
+        "{s:?}"
+    );
+}
+
+/// KP18: on a negative plane, a zone's holes are not plane copper and a via in a hole is
+/// not connected to the zone's net.
+#[test]
+fn negative_plane_zones_keep_their_holes() {
+    use ecad_model::board::{Via, ViaMask};
+    let mut board = Board {
+        copper_layer_count: 4,
+        negative_planes: vec![Layer::Copper(1)],
+        ..Board::default()
+    };
+    board.nets.push(ecad_model::board::Net {
+        name: "GND".into(),
+        class: None,
+    });
+    board.zones.push(Zone {
+        layer: Layer::Copper(1),
+        net: Some(0),
+        outline: Contour::rect(Point::from_mm(0.0, 0.0), Point::from_mm(20.0, 20.0)),
+        holes: vec![Contour::rect(
+            Point::from_mm(5.0, 5.0),
+            Point::from_mm(15.0, 15.0),
+        )],
+        fill: Vec::new(),
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    for x in [2.0, 10.0] {
+        board.vias.push(Via {
+            position: Point::from_mm(x, 10.0),
+            diameter: mm(0.6),
+            drill: mm(0.3),
+            span: LayerSpan::THROUGH,
+            net: Some(0),
+            mask: [ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
+        });
+    }
+    let plane = ecad_draw::board::negative_plane(&board, Layer::Copper(1)).unwrap();
+    // Only the via in the hole is isolated.
+    assert_eq!(plane.antipads.len(), 1);
+    let d = board_drawing(&board, &BoardOptions::default());
+    let mesh = Mesh2::board_layer(d.layer(&Layer::Copper(1).key()).unwrap());
+    assert!(!coats(&mesh, [1.0, 2.3]).is_empty(), "plane copper");
+    assert!(coats(&mesh, [8.0, 9.3]).is_empty(), "hole");
 }

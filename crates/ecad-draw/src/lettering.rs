@@ -74,6 +74,24 @@ impl OutlineBuilder for Glyphs {
     fn close(&mut self) {}
 }
 
+/// Advance width of one line of outline text in the bundled face for `font` at `em`
+/// millimetres per em; `None` for a face that is not bundled (monospace).
+pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
+    let data = match font {
+        TextFont::Sans => SANS,
+        TextFont::Serif => SERIF,
+        TextFont::Mono | TextFont::Stroke => return None,
+    };
+    let face = Face::parse(data, 0).ok()?;
+    let scale = em / f32::from(face.units_per_em());
+    let mut w = 0.0;
+    for ch in line.chars() {
+        let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
+        w += f32::from(face.glyph_hor_advance(glyph)?) * scale;
+    }
+    Some(w)
+}
+
 /// Polygonal ink on a PCB. Each shape starts with an exterior followed by holes.
 /// Board coordinates are applied last, so reflecting a label reflects its frame,
 /// letter counters and rotation together. Stroke fonts use the regular text path.

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::{BBox, Color, Coord, Fill, Point, Shape, Size, Stroke, Text};
+use crate::geometry::{BBox, Color, Coord, Fill, Point, Polygon, Shape, Size, Stroke, Text};
 
 /// A whole schematic: one or more sheets.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -218,6 +218,149 @@ pub struct Sheet {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub bus_aliases: BTreeMap<String, Vec<String>>,
+    /// Text boxes: framed text that wraps to the box width (KiCad `text_box`, table cells;
+    /// Altium text frames and notes). A reader that stores a box here does not also store its
+    /// rectangle in `graphics` or its text in `texts`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub text_boxes: Vec<SchTextBox>,
+    /// Text that links somewhere (Altium hyperlink objects; KiCad text with an `href`). Drawn
+    /// like [`Sheet::texts`]; the link is for the viewer to offer. A text stored here is not
+    /// also in `texts`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub hyperlinks: Vec<SchHyperlink>,
+    /// Areas with a meaning beyond their drawing: compile masks, blankets and rule areas.
+    /// Their outline is drawn from [`SchArea::graphic`]; it is not also in `graphics`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub areas: Vec<SchArea>,
+}
+
+/// A framed text box on a sheet or in a symbol.
+///
+/// The box is the axis-aligned rectangle `min`..`max` in sheet coordinates (Y-up, `min` the
+/// lower-left corner, normalised by the reader so `min <= max`). `text.position` is the anchor
+/// the reader already placed inside the box from the justification and the margins (KiCad
+/// `SCH_TEXTBOX::GetDrawPos`): left/centre/right and top/middle/bottom of the inner rectangle,
+/// with `text.style.h_align` / `v_align` telling which. `text.rotation` is 0 (lines run along
+/// +X) or 90 (lines run along +Y). Consumers break lines (at spaces, keeping explicit `\n`) so
+/// that no line is longer than [`SchTextBox::wrap_width`], then draw the lines from the anchor.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SchTextBox {
+    /// Lower-left corner of the box, sheet coordinates.
+    pub min: Point,
+    /// Upper-right corner of the box, sheet coordinates.
+    pub max: Point,
+    /// Gaps between the box edge and the text, in sheet directions (not turned with the text):
+    /// see [`BoxMargins`].
+    pub margins: BoxMargins,
+    /// The text, anchored inside the box as described on the type.
+    pub text: Text,
+    /// Box outline; `width < 0` draws no outline (the fill still shows).
+    pub stroke: Stroke,
+    /// Box fill.
+    pub fill: Fill,
+}
+
+impl SchTextBox {
+    /// The longest a line may be before it wraps: the inner width of the box along the text
+    /// direction, `(max.x - min.x) - left - right` for horizontal text and
+    /// `(max.y - min.y) - bottom - top` for text at 90°. Never negative.
+    pub fn wrap_width(&self) -> Coord {
+        let m = &self.margins;
+        let vertical = (self.text.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0;
+        let w = if vertical {
+            (self.max.y - self.min.y) - m.bottom - m.top
+        } else {
+            (self.max.x - self.min.x) - m.left - m.right
+        };
+        w.max(0)
+    }
+}
+
+/// Inner margins of a [`SchTextBox`], nanometres, named by sheet direction: `left` at `min.x`,
+/// `right` at `max.x`, `top` at `max.y`, `bottom` at `min.y`. KiCad `(margins l t r b)` of an
+/// unrotated box maps one to one; KiCad's default without `margins` is `stroke_width / 2 +
+/// 0.75 × text size` on every side; Altium text frames use their `TEXTMARGIN` on every side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct BoxMargins {
+    /// Gap at the left edge (`min.x`).
+    pub left: Coord,
+    /// Gap at the top edge (`max.y`).
+    pub top: Coord,
+    /// Gap at the right edge (`max.x`).
+    pub right: Coord,
+    /// Gap at the bottom edge (`min.y`).
+    pub bottom: Coord,
+}
+
+impl BoxMargins {
+    /// The same margin on every side.
+    pub const fn uniform(m: Coord) -> Self {
+        Self {
+            left: m,
+            top: m,
+            right: m,
+            bottom: m,
+        }
+    }
+}
+
+/// A text that links to a URL or a document location.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SchHyperlink {
+    /// The text as drawn.
+    pub text: Text,
+    /// Target as the source writes it: a URL (`https://…`), a file, or a KiCad page link
+    /// (`#2`).
+    pub url: String,
+}
+
+/// What a [`SchArea`] does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum SchAreaKind {
+    /// Altium compile mask: objects inside are left out of compilation (not in the netlist).
+    #[default]
+    CompileMask,
+    /// Altium blanket: the parameter sets attached to it apply to every net inside.
+    Blanket,
+    /// KiCad rule area: directive labels on its edge apply to the nets inside.
+    RuleArea,
+}
+
+/// A schematic area with a meaning: a compile mask, a blanket or a rule area.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SchArea {
+    /// What the area does.
+    pub kind: SchAreaKind,
+    /// The area as drawn (a rectangle or a polygon, with the source's stroke and fill), sheet
+    /// coordinates.
+    pub graphic: SchGraphic,
+    /// The region it covers, sheet coordinates (usually the drawn shape as a polygon).
+    pub region: Polygon,
+    /// Parameters the area itself carries, by name (directives attached to a blanket are
+    /// [`LabelKind::Directive`] labels with their own `parameters`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub parameters: BTreeMap<String, String>,
+    /// Altium compile mask drawn collapsed (only its corner triangle shows).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub collapsed: bool,
 }
 
 /// The border, reference zones and title block a sheet asks for.
@@ -268,6 +411,16 @@ impl Sheet {
         }
         for t in &self.texts {
             b.include(t.position);
+        }
+        for t in &self.text_boxes {
+            b.include(t.min);
+            b.include(t.max);
+        }
+        for h in &self.hyperlinks {
+            b.include(h.text.position);
+        }
+        for a in &self.areas {
+            b.union(&a.graphic.shape.bbox());
         }
         for s in &self.sheet_symbols {
             b.include(s.position);
@@ -325,13 +478,14 @@ pub struct SchSymbol {
     /// The library symbol is first turned by `rotation`, then mirrored in sheet axes by
     /// `mirror_x` / `mirror_y`. [`SchSymbol::graphics`], [`SchSymbol::pins`] and
     /// [`SchSymbol::fields`] are already transformed; these three fields are informational.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub rotation: f64,
     /// Mirrored about the sheet's X axis after rotation (Y changes sign).
     pub mirror_x: bool,
     /// Mirrored about the sheet's Y axis after rotation (X changes sign).
     pub mirror_y: bool,
-    /// Unit (part) number for multi-unit parts, starting at 1.
+    /// Unit (part) number for multi-unit parts, starting at 1: the unit `graphics` and `pins`
+    /// show, and the unit of every sheet instance not listed in `instance_units`.
     pub unit: u32,
     /// Number of units the part has, when the source says; zero when unknown.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -362,6 +516,71 @@ pub struct SchSymbol {
     /// symbol), and its hidden power pins do not join a global net by pin name.
     #[cfg_attr(feature = "serde", serde(default))]
     pub power: bool,
+    /// Units by sheet instance path, for sheets used more than once whose instances show a
+    /// different unit of the part (KiCad `(instances … (path … (unit n)))`). Instances not
+    /// listed use [`SchSymbol::unit`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub instance_units: BTreeMap<String, u32>,
+    /// Graphics and pins of the other units that `instance_units` names, placed exactly like
+    /// this symbol (same position, rotation and mirroring, sheet coordinates). The unit
+    /// `unit` itself is `graphics` / `pins` and is not repeated here.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub other_units: Vec<UnitBody>,
+    /// Images inside the symbol (Altium images owned by a component or in a library symbol),
+    /// sheet coordinates, already placed.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub images: Vec<SchImage>,
+    /// Text boxes inside the symbol (KiCad library `text_box`, Altium text frames and notes
+    /// owned by a component), sheet coordinates, already placed.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub text_boxes: Vec<SchTextBox>,
+    /// Fitting states by sheet instance path, for sheets used more than once whose instances
+    /// are fitted differently as drawn (KiCad: a sheet placed both below a DNP or excluded
+    /// sheet symbol and elsewhere, KS16). Instances not listed use `do_not_populate`,
+    /// `exclude_from_bom` and `exclude_from_board`. Variants still apply on top
+    /// ([`crate::Variant::parts`], by the instance's designator).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub instance_states: BTreeMap<String, PartStates>,
+}
+
+/// The fitting states of one placed part, as drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct PartStates {
+    /// Do not populate.
+    pub dnp: bool,
+    /// Excluded from the bill of materials.
+    pub exclude_from_bom: bool,
+    /// Excluded from the board.
+    pub exclude_from_board: bool,
+}
+
+/// The graphics and pins of one unit of a multi-unit part, for [`SchSymbol::other_units`].
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct UnitBody {
+    /// Unit number, starting at 1.
+    pub unit: u32,
+    /// Body graphics in sheet coordinates.
+    pub graphics: Vec<SchGraphic>,
+    /// Pins in sheet coordinates.
+    pub pins: Vec<Pin>,
 }
 
 impl SchSymbol {
@@ -370,6 +589,45 @@ impl SchSymbol {
         self.instance_designators
             .get(path)
             .map_or(self.designator.as_str(), String::as_str)
+    }
+
+    /// The fitting states in sheet instance `path`: its `instance_states` entry, or the
+    /// symbol's own `do_not_populate`, `exclude_from_bom` and `exclude_from_board`.
+    pub fn states_in(&self, path: &str) -> PartStates {
+        self.instance_states
+            .get(path)
+            .copied()
+            .unwrap_or(PartStates {
+                dnp: self.do_not_populate,
+                exclude_from_bom: self.exclude_from_bom,
+                exclude_from_board: self.exclude_from_board,
+            })
+    }
+
+    /// The unit shown in sheet instance `path`: its `instance_units` entry or [`SchSymbol::unit`].
+    pub fn unit_in(&self, path: &str) -> u32 {
+        self.instance_units.get(path).copied().unwrap_or(self.unit)
+    }
+
+    /// The body of the unit shown in sheet instance `path`: `None` for [`SchSymbol::unit`]
+    /// itself and for a unit the reader gave no body (then `graphics` / `pins` stand in).
+    fn body_in(&self, path: &str) -> Option<&UnitBody> {
+        let unit = self.unit_in(path);
+        if unit == self.unit {
+            return None;
+        }
+        self.other_units.iter().find(|b| b.unit == unit)
+    }
+
+    /// The pins of the unit shown in sheet instance `path`. Pin indices (for example in
+    /// `ecad-project`'s `PinRef`) index this slice.
+    pub fn pins_in(&self, path: &str) -> &[Pin] {
+        self.body_in(path).map_or(&self.pins, |b| &b.pins)
+    }
+
+    /// The graphics of the unit shown in sheet instance `path`.
+    pub fn graphics_in(&self, path: &str) -> &[SchGraphic] {
+        self.body_in(path).map_or(&self.graphics, |b| &b.graphics)
     }
 }
 
@@ -385,6 +643,13 @@ pub struct Field {
     /// [`FieldRole::from_name`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub role: FieldRole,
+    /// The field is shown as `name: value` (Altium `SHOWNAME`, KiCad `show_name`). `text`
+    /// still holds the value alone; drawers add the name.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub show_name: bool,
 }
 
 /// What a symbol field represents.
@@ -477,8 +742,13 @@ pub enum PinDecoration {
     InputLow,
     /// Active-low output marker.
     OutputLow,
-    /// Falling-edge clock.
+    /// Falling-edge clock: the clock wedge drawn outside the body on the pin line (KiCad
+    /// `edge_clock_high`; Altium outer-edge clock).
     FallingEdgeClock,
+    /// Active-low clock: the clock wedge inside the body plus the active-low input triangle
+    /// outside it (KiCad `clock_low`; Altium inner-edge clock with an outer-edge active-low
+    /// input).
+    ClockLow,
     /// Non-logic cross.
     NonLogic,
 }
@@ -494,7 +764,7 @@ pub struct Pin {
     /// The electrical connection point (the outer end of the pin).
     pub position: Point,
     /// Direction from the connection point toward the symbol body, degrees.
-    #[cfg_attr(feature = "serde", serde(with = "crate::finite"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_util::angle"))]
     pub direction: f64,
     /// Pin length.
     pub length: Coord,
@@ -516,6 +786,13 @@ pub struct Pin {
     pub number_size: Coord,
     /// Explicit color.
     pub color: Option<Color>,
+    /// Line width of the decoration marks (bubble, clock wedge, low triangles), when the
+    /// tool sets one (Altium `SYMBOL_LINEWIDTH`). `None` draws them with the pin's line.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub decoration_width: Option<Coord>,
 }
 
 impl Pin {
@@ -567,7 +844,9 @@ pub enum LabelKind {
     Power,
     /// A pin on a hierarchical sheet symbol.
     SheetPin,
-    /// A no-ERC or directive flag that carries text.
+    /// A directive: a flag that carries text and parameters and names no net (KiCad
+    /// `directive_label` / `netclass_flag`, Altium parameter sets and specific No-ERC marks,
+    /// whose suppressed checks go in [`NetLabel::parameters`]).
     Directive,
 }
 
@@ -623,6 +902,15 @@ pub struct NetLabel {
     /// Length from the connection point to the opposite edge of a port or sheet entry, or
     /// the text offset for a power symbol. `None` sizes the outline to the text.
     pub length: Option<Coord>,
+    /// Parameters a [`LabelKind::Directive`] carries, by name, as the source writes them
+    /// (Altium parameter set children such as `DifferentialPair` = `True` or `Net Class Name`;
+    /// KiCad directive label fields such as `Netclass`). A specific Altium No-ERC stores
+    /// `NoErc` = the suppressed error kinds as written. Empty for other labels.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub parameters: BTreeMap<String, String>,
 }
 
 impl NetLabel {
@@ -715,9 +1003,9 @@ pub struct SchImage {
     pub max: Point,
     /// MIME type such as `image/png`.
     pub mime: String,
-    /// Image bytes. The serde form leaves them out (lossy for payloads): an image read back
-    /// from it has an empty `data`.
-    #[cfg_attr(feature = "serde", serde(skip))]
+    /// Image bytes. The serde form writes them as base64 text; JSON written before round 2
+    /// has none and reads back with an empty `data`.
+    #[cfg_attr(feature = "serde", serde(default, with = "crate::serde_util::bytes"))]
     pub data: Vec<u8>,
 }
 
@@ -806,5 +1094,120 @@ mod tests {
         ] {
             assert_eq!(FieldRole::from_name(name), role, "{name}");
         }
+    }
+
+    #[test]
+    fn instances_show_their_own_unit() {
+        let pin = |n: &str| Pin {
+            number: n.into(),
+            ..Pin::default()
+        };
+        let sym = SchSymbol {
+            unit: 1,
+            pins: vec![pin("1"), pin("2")],
+            instance_units: [("/a".to_owned(), 2), ("/b".to_owned(), 3)].into(),
+            other_units: vec![UnitBody {
+                unit: 2,
+                graphics: Vec::new(),
+                pins: vec![pin("5"), pin("6"), pin("7")],
+            }],
+            ..SchSymbol::default()
+        };
+        assert_eq!(sym.unit_in("/"), 1);
+        assert_eq!(sym.unit_in("/a"), 2);
+        assert_eq!(sym.pins_in("/").len(), 2);
+        assert_eq!(sym.pins_in("/a")[0].number, "5");
+        // Unit 3 has no body: the drawn unit stands in.
+        assert_eq!(sym.unit_in("/b"), 3);
+        assert_eq!(sym.pins_in("/b")[0].number, "1");
+        assert!(sym.graphics_in("/a").is_empty(), "unit 2 has no graphics");
+    }
+
+    /// KS16: a sheet instance can fit a part differently as drawn.
+    #[test]
+    fn instances_have_their_own_fitting_states() {
+        let under_dnp = PartStates {
+            dnp: true,
+            exclude_from_bom: true,
+            ..PartStates::default()
+        };
+        let sym = SchSymbol {
+            exclude_from_board: true,
+            instance_states: [("/dnp".to_owned(), under_dnp)].into(),
+            ..SchSymbol::default()
+        };
+        assert_eq!(sym.states_in("/dnp"), under_dnp);
+        assert_eq!(
+            sym.states_in("/fitted"),
+            PartStates {
+                exclude_from_board: true,
+                ..PartStates::default()
+            }
+        );
+    }
+
+    #[test]
+    fn text_boxes_wrap_inside_their_margins() {
+        let text = |rotation: f64| Text {
+            text: "a b c".into(),
+            position: Point::ZERO,
+            rotation,
+            style: crate::geometry::TextStyle::default(),
+            visible: true,
+        };
+        let mut b = SchTextBox {
+            min: Point::new(0, 0),
+            max: Point::new(40_000, 10_000),
+            margins: BoxMargins {
+                left: 1_000,
+                top: 2_000,
+                right: 3_000,
+                bottom: 4_000,
+            },
+            text: text(0.0),
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        };
+        assert_eq!(b.wrap_width(), 36_000);
+        b.text = text(90.0);
+        assert_eq!(b.wrap_width(), 4_000);
+        b.margins = BoxMargins::uniform(6_000);
+        assert_eq!(b.wrap_width(), 0);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn images_and_directive_parameters_round_trip() {
+        let mut sheet = Sheet::default();
+        sheet.images.push(SchImage {
+            min: Point::ZERO,
+            max: Point::new(10, 10),
+            mime: "image/png".into(),
+            data: vec![0x89, b'P', b'N', b'G', 0, 255],
+        });
+        sheet.labels.push(NetLabel {
+            kind: LabelKind::Directive,
+            shape: LabelShape::None,
+            text: Text {
+                text: "DiffPair".into(),
+                position: Point::ZERO,
+                rotation: 0.0,
+                style: crate::geometry::TextStyle::default(),
+                visible: true,
+            },
+            graphics: Vec::new(),
+            length: None,
+            parameters: [("DifferentialPair".to_owned(), "True".to_owned())].into(),
+        });
+        let json = serde_json::to_string(&sheet).unwrap();
+        let back: Sheet = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, sheet);
+        // Earlier versions wrote neither the bytes nor the parameters.
+        let old = json
+            .replace(r#","data":"iVBORwD/""#, "")
+            .replace(r#","parameters":{"DifferentialPair":"True"}"#, "");
+        assert_ne!(old, json);
+        let back: Sheet = serde_json::from_str(&old).unwrap();
+        assert!(back.images[0].data.is_empty() && back.labels[0].parameters.is_empty());
     }
 }

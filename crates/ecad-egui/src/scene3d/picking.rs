@@ -1,12 +1,10 @@
 //! Ray selection against placement triangles and the visible board solid.
 
-use super::{CpuMesh, Scene3dData, apply, cross, dot, ray_box};
+use pcb_scene3d::math::{apply, cross, dot, sub};
+
+use super::{CpuMesh, Scene3dData, ray_box};
 
 type V = [f32; 3];
-
-fn sub(a: V, b: V) -> V {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
 
 // Two-sided M?ller-Trumbore intersection. Both faces are pickable, including
 // triangles whose winding is reversed by a mirrored component transform.

@@ -276,6 +276,12 @@ fn line_advance(font: &StrokeFont, line: &str, glyph_w: f32) -> f32 {
     x
 }
 
+/// Advance width of one line of stroke text (markup removed, tabs to their stops), in
+/// millimetres, without the pen.
+pub fn line_width(line: &str, style: &StrokeStyle) -> f32 {
+    line_advance(StrokeFont::get(), line, style.glyph_width())
+}
+
 /// Lays out `text` (lines split on `\n`) anchored at `position`.
 pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
     let font = StrokeFont::get();
