@@ -322,3 +322,15 @@ fn through_drills_reach_sections_that_lack_some_of_their_layers() {
     let tail_pad = shaft_at(&scene, "hole_plating", 13.5).expect("tail plating");
     assert!(near(tail_pad, (-0.5, -0.35)), "{tail_pad:?}");
 }
+
+#[test]
+fn a_flex_only_region_still_clips_the_primary_top_foil() {
+    let mut board = sample();
+    board.stack_regions.remove(0);
+    let drawing = board_drawing(&board, &BoardOptions::default());
+    let top = drawing.layer("top_copper").unwrap().bounds();
+    assert!(top.min[0] < -8.9 && top.max[0].abs() < 0.001, "{top:?}");
+    let scene = build_scene(&board, &SceneOptions::default());
+    assert!(covers_at(&scene, "copper_top", -5.0));
+    assert!(!covers_at(&scene, "copper_top", 5.0));
+}

@@ -970,3 +970,49 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
     let (lo, _) = mesh(&scene, "hole_plating").bounds().expect("plating");
     assert!(near(lo[2], -COPPER), "{lo:?}");
 }
+
+#[test]
+fn a_slot_across_an_oval_keeps_the_exposed_ends_on_both_faces() {
+    let mut b = board();
+    for (x, plated) in [(-3.0, false), (3.0, true)] {
+        b.pads.push(Pad {
+            position: Point::from_mm(x, 0.0),
+            kind: if plated {
+                PadKind::ThroughHole
+            } else {
+                PadKind::NonPlated
+            },
+            shape: PadShape::Oval,
+            size: Size::new(mm(3.0), mm(1.0)),
+            drill: Some(Drill {
+                diameter: mm(1.0),
+                slot_length: Some(mm(3.0)),
+                slot_rotation: 90.0,
+                plated,
+                ..Drill::default()
+            }),
+            ..Pad::default()
+        });
+    }
+    let scene = build_scene(&b, &SceneOptions::default());
+    for (name, z) in [("copper_top", COPPER), ("copper_bottom", -COPPER)] {
+        let foil = mesh(&scene, name);
+        for x in [-3.0, 3.0] {
+            assert!(covers(foil, x + 1.0, 0.0, z));
+            assert!(!covers(foil, x, 0.0, z));
+        }
+    }
+}
+
+#[test]
+fn via_with_only_per_layer_lands_still_has_a_barrel() {
+    let mut b = board();
+    let mut v = via(0.0, TOP, BOT);
+    v.diameter = 0;
+    v.layer_diameters = vec![(TOP, mm(1.2)), (BOT, mm(1.2))];
+    b.vias.push(v);
+    let scene = build_scene(&b, &SceneOptions::default());
+    assert!(covers(mesh(&scene, "copper_top"), 0.5, 0.0, COPPER));
+    assert!(!covers(mesh(&scene, "board_faces"), 0.0, 0.0, FACE));
+    assert_eq!(depths(mesh(&scene, "via_barrels"), 0.0), [-COPPER, COPPER]);
+}

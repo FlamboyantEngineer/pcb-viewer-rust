@@ -185,7 +185,14 @@ impl Project {
         let schematic = design.schematic.as_ref().map(|s| {
             if s.instances.is_empty() {
                 let mut s = s.clone();
-                s.build_instances();
+                if let Err(message) = s.try_build_instances() {
+                    out.checks.push(check(
+                        Severity::Error,
+                        "SHEET_INSTANCE_LIMIT",
+                        message.into(),
+                        None,
+                    ));
+                }
                 Cow::Owned(s)
             } else {
                 Cow::Borrowed(s)

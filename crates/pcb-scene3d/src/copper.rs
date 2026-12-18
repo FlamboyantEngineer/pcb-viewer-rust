@@ -1,7 +1,6 @@
 //! Physical copper placement shared by tracks, artwork, pad stacks and via barrels.
 
 use ecad_model::Board;
-use ecad_model::board::{Pad, PadCopper, PadShape};
 use ecad_model::layer::{Layer, Side, StackMaterial};
 
 use crate::levels::Levels;
@@ -66,18 +65,4 @@ pub(super) fn stack(board: &Board, levels: &Levels) -> Vec<Foil> {
             }
         })
         .collect()
-}
-
-/// A mounting hole with no annulus must not leave a sliver of metal when the
-/// independently tessellated pad and drill have slightly different vertices.
-pub(super) fn has_land(pad: &Pad, face: &PadCopper) -> bool {
-    let Some(drill) = pad.drill else { return true };
-    let w = face.size.width;
-    let h = face.size.height;
-    let slot = drill.slot_length.unwrap_or(0).max(drill.diameter);
-    drill.diameter <= 0
-        || face.offset != drill.offset
-        || matches!(face.shape, PadShape::Custom { .. })
-        || w.max(h) > slot
-        || w.min(h) > drill.diameter
 }

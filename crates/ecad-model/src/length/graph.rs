@@ -5,10 +5,9 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use super::delay::{DelayModel, heights_map};
 use super::{LayerLength, NetLengths, PadToPad, Stub, pad_ref};
-use crate::board::{Board, Track};
+use crate::board::{Board, FlatRegion, Track};
 use crate::geometry::{Coord, Point, Shape};
 use crate::layer::{Layer, LayerSpan};
-use crate::outline::point_in_polygon;
 
 /// Points closer than this (1 µm) are the same point.
 const SNAP: f64 = 1_000.0;
@@ -58,7 +57,15 @@ pub(super) struct Graph {
     /// Stack position of every copper layer.
     order: HashMap<Layer, usize>,
     /// Copper outline of each pad layer node, flattened.
-    faces: HashMap<usize, Vec<Vec<Point>>>,
+    faces: HashMap<usize, Vec<FlatRegion>>,
+}
+
+/// A feature that can split a track on its layer.
+#[derive(Clone, Copy)]
+enum Anchor<'a> {
+    End,
+    Pad(&'a [FlatRegion]),
+    Via(Coord),
 }
 
 /// A track end, or a point where a track is split.
@@ -132,11 +139,11 @@ impl Graph {
         };
 
         // Pads: a node at the centre on every copper layer, barrels between them.
-        let mut pad_faces: Vec<(usize, Vec<Vec<Point>>)> = Vec::new();
+        let mut pad_faces: Vec<(usize, Vec<FlatRegion>)> = Vec::new();
         for &pi in pads {
             let pad = &board.pads[pi];
             let Some(span) = pad.copper else { continue };
-            let plated = pad.drill.is_some_and(|d| d.plated);
+            let plated = pad.has_plated_hole();
             let mut column = Vec::new();
             for layer in layers_in(span) {
                 let copper = pad.copper_on(layer);
@@ -148,15 +155,18 @@ impl Graph {
                     let rings = pad
                         .placed_polygons(&copper, 0)
                         .iter()
-                        .map(|p| p.outline.flatten(SNAP))
+                        .map(|p| FlatRegion::new(p, SNAP))
                         .collect();
                     pad_faces.push((n, rings));
                 }
                 column.push(n);
             }
-            for w in column.windows(2) {
-                let h = (z[&g.nodes[w[1]].layer] - z[&g.nodes[w[0]].layer]).abs();
-                g.edge(w[0], w[1], h, h * via_ps, EdgeKind::PadBarrel(pi));
+            // An unplated hole can have lands on both faces without joining them.
+            if plated {
+                for w in column.windows(2) {
+                    let h = (z[&g.nodes[w[1]].layer] - z[&g.nodes[w[0]].layer]).abs();
+                    g.edge(w[0], w[1], h, h * via_ps, EdgeKind::PadBarrel(pi));
+                }
             }
             g.pad_nodes.insert(pi, column);
         }
@@ -204,13 +214,12 @@ impl Graph {
             .iter()
             .map(|&(a, b)| vec![Split { t: 0.0, node: a }, Split { t: 1.0, node: b }])
             .collect();
-        let crossers: Vec<(usize, Option<Coord>)> = ends
+        let crossers = ends
             .iter()
-            .map(|&n| (n, None))
-            .chain(pad_faces.iter().map(|(n, _)| (*n, Some(0))))
-            .chain(via_faces.iter().map(|&(n, reach)| (n, Some(reach))))
-            .collect();
-        for &(n, anchor) in &crossers {
+            .map(|&n| (n, Anchor::End))
+            .chain(pad_faces.iter().map(|(n, faces)| (*n, Anchor::Pad(faces))))
+            .chain(via_faces.iter().map(|&(n, reach)| (n, Anchor::Via(reach))));
+        for (n, anchor) in crossers {
             let (layer, p) = (g.nodes[n].layer, g.nodes[n].point);
             for (k, &ti) in tracks.iter().enumerate() {
                 let t = &board.tracks[ti];
@@ -225,7 +234,7 @@ impl Graph {
                 let near_end = on.distance(pa) <= SNAP || on.distance(pb) <= SNAP;
                 match anchor {
                     // A track end: inside the other track's copper.
-                    None => {
+                    Anchor::End => {
                         if dist > t.width as f64 / 2.0 + SNAP {
                             continue;
                         }
@@ -247,16 +256,13 @@ impl Graph {
                         }
                     }
                     // A pad centre: the centre line passes through the pad's copper.
-                    Some(0) => {
-                        let half = t.width as f64 / 2.0;
-                        let inside = Self::faces_of(&pad_faces, n)
-                            .is_some_and(|rings| touches(rings, on, half));
-                        if !inside || near_end {
+                    Anchor::Pad(faces) => {
+                        if near_end || !touches(faces, on, t.width as f64 / 2.0) {
                             continue;
                         }
                     }
                     // A via centre: the centre line passes within its land.
-                    Some(reach) => {
+                    Anchor::Via(reach) => {
                         if near_end || dist > reach as f64 / 2.0 {
                             continue;
                         }
@@ -320,10 +326,6 @@ impl Graph {
         g
     }
 
-    fn faces_of(faces: &[(usize, Vec<Vec<Point>>)], node: usize) -> Option<&Vec<Vec<Point>>> {
-        faces.iter().find(|(n, _)| *n == node).map(|(_, r)| r)
-    }
-
     /// Whether `node` lies inside the copper of one of `pads`' layer nodes on its layer.
     fn inside_pads(&self, node: usize, pads: &[usize]) -> bool {
         let (layer, p) = (self.nodes[node].layer, self.nodes[node].point);
@@ -332,7 +334,7 @@ impl Graph {
                 && self
                     .faces
                     .get(&c)
-                    .is_some_and(|rings| rings.iter().any(|r| point_in_polygon(p, r)))
+                    .is_some_and(|faces| faces.iter().any(|f| f.contains_point(p)))
         })
     }
 
@@ -651,14 +653,16 @@ fn round(v: f64) -> Coord {
     v.round() as Coord
 }
 
-/// Whether `p` lies inside one of `rings` or within `margin` of its edge.
-fn touches(rings: &[Vec<Point>], p: Point, margin: f64) -> bool {
-    rings.iter().any(|r| {
-        point_in_polygon(p, r)
+/// A track end in a custom pad's void only touches copper if its width reaches the rim.
+fn touches(faces: &[FlatRegion], p: Point, margin: f64) -> bool {
+    faces.iter().any(|face| {
+        face.contains_point(p)
             || margin > 0.0
-                && r.iter()
-                    .zip(r.iter().cycle().skip(1))
-                    .any(|(a, b)| segment_distance(p, *a, *b) <= margin + SNAP)
+                && face.rings().any(|r| {
+                    r.iter()
+                        .zip(r.iter().cycle().skip(1))
+                        .any(|(a, b)| segment_distance(p, *a, *b) <= margin + SNAP)
+                })
     })
 }
 

@@ -7,7 +7,7 @@ use ecad_model::layer::{Layer, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
-use crate::copper::{Foil, has_land};
+use crate::copper::Foil;
 use crate::drills::Bore;
 use crate::mesh::{Mesh, Xy, ring_area};
 use crate::{Builder, Material, SceneOptions, mat};
@@ -482,15 +482,14 @@ impl Builder<'_> {
                     .map(|p| self.polygon_rings(p))
                     .collect::<Region>()
             };
-            if let Some(c) = pad.copper_on(layer)
-                && has_land(pad, &c)
+            // Negative planes have no lands. Skip a barrel-only pad before tessellating
+            // it, so the two approximations of the same circle cannot leave metal slivers.
+            if !foil.negative_plane
                 && self.on_net(pad.net)
+                && let Some(c) = pad.copper_on(layer)
+                && !(pad.has_plated_hole() && pad.drill.is_some_and(|d| c.within_hole(&d)))
             {
-                // A negative plane has no lands (D6): its copper is the plane alone, as in
-                // the 2D drawing.
-                if !foil.negative_plane {
-                    metal.extend(placed(&c, 0));
-                }
+                metal.extend(placed(&c, 0));
             }
             if let Some(s) = side {
                 if pad.mask_open(s) {

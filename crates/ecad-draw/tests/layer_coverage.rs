@@ -664,3 +664,96 @@ fn negative_plane_zones_keep_their_holes() {
     assert!(!coats(&mesh, [1.0, 2.3]).is_empty(), "plane copper");
     assert!(coats(&mesh, [8.0, 9.3]).is_empty(), "hole");
 }
+
+#[test]
+fn overlapping_cuts_and_edge_notches_remove_substrate_and_negative_copper() {
+    let p = Point::from_mm;
+    let board = Board {
+        outlines: vec![Contour::rect(p(0.0, 0.0), p(10.0, 10.0))],
+        cutouts: vec![
+            Contour::rect(p(-2.0, 4.0), p(2.0, 6.0)),
+            Contour::rect(p(3.0, 3.0), p(6.0, 6.0)),
+            // Opposite winding must still remove the overlap.
+            Contour::from_points(&[p(4.0, 4.0), p(4.0, 7.0), p(7.0, 7.0), p(7.0, 4.0)]),
+        ],
+        negative_planes: vec![Layer::TOP_COPPER],
+        ..Board::default()
+    };
+    let d = board_drawing(&board, &BoardOptions::default());
+    let (rings, color) = d.substrate.as_ref().unwrap();
+    let mut substrate = Mesh2::default();
+    substrate.fill_even_odd(rings, *color);
+    let copper = Mesh2::board_layer(d.layer("top_copper").unwrap());
+    for mesh in [&substrate, &copper] {
+        assert!((area(mesh) - 82.0).abs() < 1e-3, "{}", area(mesh));
+        assert!(coats(mesh, [0.7, 5.2]).is_empty(), "edge notch");
+        assert!(coats(mesh, [5.2, 5.3]).is_empty(), "overlap");
+    }
+}
+
+#[test]
+fn drill_centres_determine_plane_connections_after_pad_rotation() {
+    use ecad_model::board::Drill;
+    let plane = Layer::Copper(1);
+    let mut board = Board {
+        negative_planes: vec![plane],
+        ..Board::default()
+    };
+    board.zones.push(Zone {
+        layer: plane,
+        net: Some(0),
+        outline: Contour::rect(Point::ZERO, Point::from_mm(10.0, 10.0)),
+        fill: Vec::new(),
+        priority: 0,
+        holes: Vec::new(),
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    for (y, offset) in [(9.5, 1.0), (10.5, -1.0)] {
+        board.pads.push(Pad {
+            position: Point::from_mm(5.0, y),
+            rotation: 90.0,
+            net: Some(0),
+            drill: Some(Drill {
+                diameter: mm(0.2),
+                offset: Point::from_mm(offset, 0.0),
+                plated: true,
+                ..Drill::default()
+            }),
+            ..Pad::default()
+        });
+    }
+    let cuts = ecad_draw::board::negative_plane(&board, plane)
+        .unwrap()
+        .antipads;
+    assert_eq!(cuts.len(), 1);
+    assert!(cuts[0].bbox().center().distance(Point::from_mm(5.0, 10.5)) < 1000.0);
+}
+
+#[test]
+fn a_split_plane_also_stops_at_routed_edges() {
+    let p = Point::from_mm;
+    let board = Board {
+        outlines: vec![Contour::rect(p(0.0, 0.0), p(10.0, 10.0))],
+        cutouts: vec![Contour::rect(p(3.0, 3.0), p(5.0, 5.0))],
+        negative_planes: vec![Layer::TOP_COPPER],
+        zones: vec![Zone {
+            layer: Layer::TOP_COPPER,
+            net: Some(0),
+            outline: Contour::rect(p(1.0, 1.0), p(15.0, 9.0)),
+            fill: Vec::new(),
+            priority: 0,
+            holes: Vec::new(),
+            keepout: None,
+            component: None,
+            name: None,
+        }],
+        ..Board::default()
+    };
+    let d = board_drawing(&board, &BoardOptions::default());
+    let copper = Mesh2::board_layer(d.layer("top_copper").unwrap());
+    assert!((area(&copper) - 68.0).abs() < 1e-3, "{}", area(&copper));
+    assert_eq!(coats(&copper, [4.1, 4.3]).len(), 0);
+    assert_eq!(coats(&copper, [12.1, 4.3]).len(), 0);
+}
