@@ -593,14 +593,14 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         ([-6.5, 0.0], [true, false]),    // joined GND via; outer plane has no net
         ([-2.5, 0.0], [false, false]),   // PWR via in GND
         ([-3.0, 0.7], [false, false]),
-        ([1.5, 0.0], [false, false]),  // GND via where PWR wins
-        ([1.5, 3.0], [true, false]),   // PWR via on PWR
-        ([5.5, 0.0], [false, false]),  // via with no net
-        ([5.0, 0.95], [true, true]),   // just outside that antipad (0.808 mm)
-        ([5.6, 3.0], [false, false]),  // GND pad on PWR
-        ([5.0, 4.05], [true, true]),   // beyond its antipad (0.4 + 0.508)
-        ([-6.8, 3.0], [false, false]), // free hole
-        ([3.0, -3.5], [false, true]),  // split track on the inner plane only
+        ([1.5, 0.0], [false, false]), // GND via where PWR wins
+        ([1.5, 3.0], [true, false]),  // PWR via on PWR
+        ([5.5, 0.0], [false, false]), // via with no net
+        ([5.0, 0.95], [true, true]),  // just outside that antipad (0.808 mm)
+        ([5.6, 3.0], [false, false]), // GND pad on PWR
+        ([5.0, 4.05], [true, true]),  // beyond its antipad (0.4 + 0.508)
+        ([-6.8, 3.0], [true, true]),  // beside a free hole: no antipad (D4-1)
+        ([3.0, -3.5], [false, true]), // split track on the inner plane only
         ([3.0, -3.0], [true, true]),
     ];
 
