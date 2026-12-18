@@ -449,10 +449,11 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
             names[i].3 = raw;
             continue;
         }
-        if format == SourceFormat::Altium && global_names.contains_key(&raw) {
-            // A localized supply can also occur as a project-wide name.
-            // Prefer an unambiguous signal label over the qualified fallback.
-            names[i].1 = 4;
+        if format == SourceFormat::Altium {
+            // Reused local names and global homonyms need a sheet path.
+            // Prefer an unambiguous label, then a port, before either
+            // qualified fallback. Keep the local/port order within each pair.
+            names[i].1 += 2;
         }
         if let Some(n) = renamed.get(&(ii, raw)) {
             names[i].3.clone_from(n);

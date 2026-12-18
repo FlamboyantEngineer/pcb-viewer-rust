@@ -1502,3 +1502,35 @@ fn altium_room_labels_compete_by_compiled_name_and_keep_placed_spelling() {
     assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("IO_a"));
     assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("IO_B"));
 }
+
+#[test]
+fn altium_unique_parent_label_beats_a_reused_local_supply_name() {
+    let mut root = sheet("root");
+    for (x, name, reference) in [(0., "PIO2", "R1"), (10., "PIO3", "R2")] {
+        root.labels.push(label(LabelKind::Local, name, p(x, 0.)));
+        root.sheet_symbols.push(SheetSymbol {
+            name: name.into(),
+            file_name: format!("{name}.sch"),
+            pins: vec![label(LabelKind::SheetPin, "VDD", p(x, 0.))],
+            ..SheetSymbol::default()
+        });
+        root.symbols
+            .push(resistor(reference, "x", p(x, 0.), p(x, 1.)));
+    }
+    let mut sheets = vec![root];
+    for name in ["PIO2", "PIO3"] {
+        let mut supply = sheet(name);
+        supply
+            .labels
+            .push(label(LabelKind::Power, "VDD", p(0., 0.)));
+        supply
+            .labels
+            .push(label(LabelKind::Hierarchical, "VDD", p(0., 0.)));
+        sheets.push(supply);
+    }
+    let mut d = flat(sheets, None);
+    d.source.format = SourceFormat::Altium;
+    let project = Project::analyze(&d, None);
+    assert_eq!(net_of(&project, "R1", "1").as_deref(), Some("PIO2"));
+    assert_eq!(net_of(&project, "R2", "1").as_deref(), Some("PIO3"));
+}
