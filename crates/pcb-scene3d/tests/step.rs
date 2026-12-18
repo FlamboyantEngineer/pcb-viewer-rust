@@ -261,3 +261,85 @@ fn a_face_that_loses_its_trim_is_dropped_not_meshed_untrimmed() {
     assert!(lo[2] > 1.78 && hi[2] < 1.81, "{lo:?} {hi:?}");
     assert!(hi[0] < 2.5 && hi[1] < 2.9, "{lo:?} {hi:?}");
 }
+
+/// `text` with the reference direction of its last `AXIS2_PLACEMENT_3D` (a face's plane in
+/// the box) replaced by `direction`, given the axis direction's coordinates.
+fn with_last_reference_direction(text: &str, direction: impl Fn(&str) -> String) -> String {
+    let placement = text
+        .lines()
+        .rfind(|l| l.contains("AXIS2_PLACEMENT_3D"))
+        .expect("a placement");
+    let ids: Vec<String> = placement
+        .split('#')
+        .skip(2)
+        .map(|r| {
+            format!(
+                "#{}",
+                r.split(|c: char| !c.is_ascii_digit()).next().unwrap()
+            )
+        })
+        .collect();
+    let [_, axis, reference] = &ids[..] else {
+        panic!("{placement}");
+    };
+    let head = |l: &str| l.split('=').next().unwrap_or("").trim().to_owned();
+    let axis_line = text.lines().find(|l| head(l) == *axis).expect("axis");
+    let coordinates = &axis_line[axis_line.rfind('(').expect("axis tuple")..];
+    let coordinates = &coordinates[..=coordinates.find(')').unwrap()];
+    let mut found = false;
+    let out = text
+        .lines()
+        .map(|l| {
+            if head(l) == *reference && l.contains("DIRECTION") {
+                found = true;
+                format!("{reference} = DIRECTION('', {});", direction(coordinates))
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(found, "{reference} not found");
+    out
+}
+
+/// S4-2: a placement whose reference direction is zero, tiny or parallel to its axis gives
+/// the plane no frame; the box still loads (with truck's default reference direction)
+/// instead of tessellating without end.
+#[test]
+fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
+    let text = box_step(2.0, 3.0, 4.0);
+    // The unchanged reference direction loads.
+    let same = with_last_reference_direction(&text, |_| String::from("(1.0, 0.0, 0.0)"));
+    assert!(pcb_scene3d::step::parse(&same).is_some());
+    let variants: [(&str, fn(&str) -> String); 4] = [
+        ("zero", |_| String::from("(0.0, 0.0, 0.0)")),
+        ("tiny", |_| String::from("(1.0E-300, 0.0, 0.0)")),
+        ("the axis", str::to_owned),
+        ("twice the axis, reversed", |axis| {
+            let v: Vec<String> = axis
+                .trim_matches(|c| c == '(' || c == ')')
+                .split(',')
+                .map(|x| format!("{:?}", -2.0 * x.trim().parse::<f64>().unwrap()))
+                .collect();
+            format!("({})", v.join(", "))
+        }),
+    ];
+    for (what, direction) in variants {
+        let mutated = with_last_reference_direction(&text, direction);
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let tris = pcb_scene3d::step::parse(&mutated).map(|m| {
+                m.meshes
+                    .iter()
+                    .map(pcb_scene3d::mesh::Mesh::triangle_count)
+                    .sum::<usize>()
+            });
+            send.send(tris).ok();
+        });
+        let tris = receive
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what}: still tessellating"));
+        assert!(tris.is_some_and(|t| t >= 12), "{what}: {tris:?}");
+    }
+}
