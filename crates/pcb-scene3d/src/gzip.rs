@@ -24,16 +24,19 @@ pub fn is_gzip(bytes: &[u8]) -> bool {
 /// The contents of a gzip file, or `None` when it is not one, is damaged (bad header,
 /// truncated data, wrong length or CRC-32) or would inflate to more than `limit` bytes.
 pub fn gunzip(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
+    // `out[..written]` holds the inflated data; the rest is room for more. The room is kept
+    // across members, so each byte of it is cleared once however many members there are.
     let mut out = Vec::new();
+    let mut written = 0;
     let mut rest = bytes;
     loop {
         let body = header(rest)?;
-        let start = out.len();
-        let used = inflate_raw(body, &mut out, limit)?;
+        let start = written;
+        let used = inflate_raw(body, &mut out, &mut written, limit)?;
         let trailer = body.get(used..used + 8)?;
         let crc = u32::from_le_bytes(trailer[..4].try_into().ok()?);
         let size = u32::from_le_bytes(trailer[4..].try_into().ok()?);
-        let member = &out[start..];
+        let member = &out[start..written];
         // ISIZE is the length modulo 2^32.
         if crc32(member) != crc || (member.len() & 0xffff_ffff) as u32 != size {
             return None;
@@ -41,6 +44,7 @@ pub fn gunzip(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
         rest = &body[used + 8..];
         // Trailing zero padding after the last member is ignored, as gunzip does.
         if !is_gzip(rest) {
+            out.truncate(written);
             return rest.iter().all(|b| *b == 0).then_some(out);
         }
     }
@@ -71,42 +75,48 @@ fn header(bytes: &[u8]) -> Option<&[u8]> {
     bytes.get(at..)
 }
 
-/// Inflates one raw DEFLATE stream from `input`, appending to `out`, and returns the number of
-/// input bytes it used; `None` when the stream is damaged or `out` would exceed `limit`.
-fn inflate_raw(input: &[u8], out: &mut Vec<u8>, limit: usize) -> Option<usize> {
+/// Inflates one raw DEFLATE stream from `input` into `out` from `written` on, and returns the
+/// number of input bytes it used; `None` when the stream is damaged or the data would exceed
+/// `limit`. `out` only grows (by doubling, the first time from an estimate of the input), so
+/// the bytes after `written` are room for the next stream (S3-5, round 3).
+fn inflate_raw(
+    input: &[u8],
+    out: &mut Vec<u8>,
+    written: &mut usize,
+    limit: usize,
+) -> Option<usize> {
     let mut state = InflateState::new_boxed(DataFormat::Raw);
     let mut used = 0;
-    let mut written = out.len();
     let room = |len: usize| {
         len.saturating_mul(2)
             .max(64 << 10)
             .min(limit.saturating_add(1))
     };
-    out.resize(room(written + input.len() * 4).max(written + 1), 0);
+    if out.is_empty() {
+        out.resize(room(input.len().saturating_mul(2)).max(1), 0);
+    }
     loop {
+        if *written == out.len() {
+            if out.len() > limit {
+                return None;
+            }
+            out.resize(room(out.len()).max(out.len() + 1), 0);
+        }
         let r = inflate(
             &mut state,
             &input[used..],
-            &mut out[written..],
+            &mut out[*written..],
             MZFlush::None,
         );
         used += r.bytes_consumed;
-        written += r.bytes_written;
-        if written > limit {
+        *written += r.bytes_written;
+        if *written > limit {
             return None;
         }
         match r.status {
-            Ok(MZStatus::StreamEnd) => {
-                out.truncate(written);
-                return Some(used);
-            }
+            Ok(MZStatus::StreamEnd) => return Some(used),
             Ok(_) | Err(MZError::Buf) => {
-                if written == out.len() {
-                    if out.len() > limit {
-                        return None;
-                    }
-                    out.resize(room(out.len()).max(out.len() + 1), 0);
-                } else if r.bytes_consumed == 0 && r.bytes_written == 0 {
+                if *written < out.len() && r.bytes_consumed == 0 && r.bytes_written == 0 {
                     // Out of input before the end of the stream.
                     return None;
                 }
@@ -206,5 +216,28 @@ pub(crate) mod tests {
         assert_eq!(gunzip(&bad, MAX_INFLATED), None);
         assert_eq!(gunzip(b"ISO-10303-21;", MAX_INFLATED), None);
         assert_eq!(gunzip(&[0x1f, 0x8b], MAX_INFLATED), None);
+    }
+
+    #[test]
+    fn many_members_inflate_in_linear_time() {
+        // S3-5 (round 3): every member used to clear room for 8 times the rest of the file.
+        let empty = gzip(b"", None);
+        let one = |n: usize| {
+            let file = empty.repeat(n);
+            let t = std::time::Instant::now();
+            assert_eq!(gunzip(&file, MAX_INFLATED), Some(Vec::new()));
+            t.elapsed()
+        };
+        let small = one(2_000);
+        let large = one(32_000);
+        // 16 times the members: linear is about 16 times the time, quadratic 256 times.
+        assert!(
+            large < small * 64 + std::time::Duration::from_millis(50),
+            "{small:?} for 2000 members, {large:?} for 32000"
+        );
+        // Members that each add data still join, across the growth of the buffer.
+        let piece = b"0123456789abcdef".repeat(4096);
+        let file = gzip(&piece, None).repeat(40);
+        assert_eq!(gunzip(&file, MAX_INFLATED), Some(piece.repeat(40)));
     }
 }
