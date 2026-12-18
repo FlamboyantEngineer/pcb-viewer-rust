@@ -334,7 +334,8 @@ pub struct Component {
     pub designator: String,
     /// Value or comment, such as `10k`.
     pub value: String,
-    /// Footprint (pattern) name.
+    /// Footprint (pattern) name, without a library prefix (the library goes in `library`);
+    /// a schematic's [`crate::schematic::SchSymbol::footprint`] may carry one.
     pub footprint: String,
     /// Library the footprint came from, when known.
     pub library: Option<String>,
@@ -1771,8 +1772,10 @@ mod model_tests {
         );
         assert!((paste[0].holes[0].signed_area().abs() - mm2).abs() < 1e6);
         // A hole that shrinks away closes; a piece that shrinks away is dropped.
-        assert!(pad.placed_polygons(&c, mm(0.4))[0].holes.is_empty());
-        assert!(pad.placed_polygons(&c, -mm(1.0)).is_empty());
+        let closed = &pad.placed_polygons(&c, mm(0.4))[0].holes;
+        assert!(closed.is_empty(), "{closed:?}");
+        let gone = pad.placed_polygons(&c, -mm(1.0));
+        assert!(gone.is_empty(), "{gone:?}");
     }
 
     /// MD5: a margin moves the chamfer cuts with the sides, and a negative one never makes
