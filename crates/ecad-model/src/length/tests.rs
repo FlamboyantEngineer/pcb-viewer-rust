@@ -410,3 +410,62 @@ fn diff_pair_skew_and_xsignal_through_series_resistor() {
     assert_eq!(x.length, mm(14.0));
     assert_eq!(x.hops.len(), 3);
 }
+
+#[test]
+fn only_a_plated_barrel_can_bridge_two_tracks() {
+    let mut b = base();
+    let (top, bottom) = (Layer::TOP_COPPER, Layer::BOTTOM_COPPER);
+    let (a, mid, end) = (
+        Point::ZERO,
+        Point::from_mm(5.0, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
+    smd(&mut b, 0, "1", a, top);
+    smd(&mut b, 1, "1", end, bottom);
+    let bridge = smd(&mut b, 2, "1", mid, top);
+    b.pads[bridge].copper = Some(LayerSpan::THROUGH);
+    line(&mut b, top, a, mid);
+    line(&mut b, bottom, mid, end);
+    for (kind, plated, connected) in [
+        (PadKind::NonPlated, true, false),
+        (PadKind::ThroughHole, false, false),
+        (PadKind::ThroughHole, true, true),
+    ] {
+        b.pads[bridge].kind = kind;
+        b.pads[bridge].drill = Some(crate::board::Drill {
+            diameter: mm(0.4),
+            plated,
+            ..Default::default()
+        });
+        let n = &compute(&b).nets[0];
+        assert_eq!(n.pairs.len(), if connected { 3 } else { 2 });
+        if connected {
+            assert_eq!(n.pairs[0].via_length, mm(1.6));
+        } else {
+            assert_eq!(n.unrouted[0].each_ref().map(|p| p.pad), [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn a_track_in_a_custom_pad_void_must_reach_its_rim() {
+    use crate::geometry::{Contour, Polygon};
+    let mut b = base();
+    let layer = Layer::TOP_COPPER;
+    let a = smd(&mut b, 0, "1", Point::ZERO, layer);
+    b.pads[a].shape = PadShape::Custom {
+        polygons: vec![Polygon {
+            outline: Contour::rect(Point::from_mm(-2.0, -2.0), Point::from_mm(2.0, 2.0)),
+            holes: vec![Contour::rect(
+                Point::from_mm(-1.0, -1.0),
+                Point::from_mm(1.0, 1.0),
+            )],
+        }],
+    };
+    let end = Point::from_mm(0.6, 0.0);
+    smd(&mut b, 1, "1", end, layer);
+    line(&mut b, layer, Point::ZERO, end);
+    assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
+    b.tracks[0].width = mm(0.9);
+    assert_eq!(compute(&b).nets[0].pairs.len(), 1);
+}

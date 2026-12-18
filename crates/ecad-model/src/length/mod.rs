@@ -578,6 +578,9 @@ fn shortest_by_parts(net: &NetLengths) -> BTreeMap<[String; 2], &PadToPad> {
 }
 
 fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Vec<XSignalLength> {
+    if board.xsignals.is_empty() {
+        return Vec::new();
+    }
     let mut by_pin: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
     for (i, p) in board.pads.iter().enumerate() {
         if let Some(c) = p.component.and_then(|c| board.components.get(c)) {

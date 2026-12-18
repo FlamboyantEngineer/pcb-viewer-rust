@@ -58,22 +58,11 @@ impl StackRegion {
 
     /// The region's polygon flattened once, for repeated point tests.
     pub fn flattened(&self) -> FlatRegion {
-        let ring = |c: &Contour| {
-            let points = c.flatten(250.0);
-            let mut bbox = BBox::EMPTY;
-            for p in &points {
-                bbox.include(*p);
-            }
-            (points, bbox)
-        };
-        FlatRegion {
-            outline: ring(&self.polygon.outline),
-            holes: self.polygon.holes.iter().map(ring).collect(),
-        }
+        FlatRegion::new(&self.polygon, 250.0)
     }
 }
 
-/// A [`StackRegion`] polygon flattened to vertex rings, from [`StackRegion::flattened`].
+/// A polygon flattened to vertex rings for repeated point tests.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FlatRegion {
     outline: (Vec<Point>, BBox),
@@ -81,6 +70,28 @@ pub struct FlatRegion {
 }
 
 impl FlatRegion {
+    pub(crate) fn new(polygon: &Polygon, tolerance: f64) -> Self {
+        let ring = |c: &Contour| {
+            let points = c.flatten(tolerance);
+            let mut bbox = BBox::EMPTY;
+            for p in &points {
+                bbox.include(*p);
+            }
+            (points, bbox)
+        };
+        Self {
+            outline: ring(&polygon.outline),
+            holes: polygon.holes.iter().map(ring).collect(),
+        }
+    }
+
+    /// The outline followed by any hole boundaries.
+    pub(crate) fn rings(&self) -> impl Iterator<Item = &[Point]> {
+        std::iter::once(&self.outline)
+            .chain(&self.holes)
+            .map(|(ring, _)| ring.as_slice())
+    }
+
     /// Whether a board point lies inside the outline and outside every hole.
     pub fn contains_point(&self, point: Point) -> bool {
         let inside = |(points, bounds): &(Vec<Point>, BBox)| {
@@ -348,19 +359,20 @@ impl Board {
             b.union(&text_bbox(&t.text));
         }
         for h in &self.holes {
-            let reach = h
-                .drill
-                .slot_length
-                .unwrap_or(0)
-                .max(h.drill.diameter)
-                .saturating_add(2 * h.drill.offset.x.abs().max(h.drill.offset.y.abs()));
-            b.include_circle(h.position, reach / 2);
+            h.drill.include_bounds(&mut b, h.position, 0.0);
         }
         for p in &self.pads {
-            let faces = std::iter::once(p.surface_geometry(Side::Top))
-                .chain(p.layer_overrides.iter().map(|(_, c)| c.clone()));
-            for copper in faces {
-                for poly in p.placed_polygons(&copper, 0) {
+            if let Some(drill) = p.drill {
+                drill.include_bounds(&mut b, p.position, p.rotation);
+            }
+            // A top override can be smaller than the default used on the other layers.
+            let base = PadCopper {
+                shape: p.shape.clone(),
+                size: p.size,
+                offset: Point::ZERO,
+            };
+            for copper in std::iter::once(&base).chain(p.layer_overrides.iter().map(|(_, c)| c)) {
+                for poly in p.placed_polygons(copper, 0) {
                     b.union(&poly.outline.bbox());
                 }
             }
@@ -369,7 +381,13 @@ impl Board {
             b.union(&grown(t.shape.bbox(), t.width / 2));
         }
         for v in &self.vias {
-            b.include_circle(v.position, v.diameter / 2);
+            let widest = v
+                .layer_diameters
+                .iter()
+                .filter(|(layer, _)| v.span.contains(*layer))
+                .map(|(_, d)| *d)
+                .fold(v.diameter.max(v.drill), Coord::max);
+            b.include_circle(v.position, widest.max(0) / 2);
         }
         for g in &self.graphics {
             b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
@@ -887,17 +905,38 @@ impl PadCopper {
 }
 
 impl Drill {
+    /// Centre of the drilled aperture in board coordinates, including its rotated offset.
+    pub fn center(&self, position: Point, rotation: f64) -> Point {
+        position + self.offset.rotated(Point::ZERO, rotation)
+    }
+
+    fn axis(&self, center: Point, rotation: f64) -> Option<(Point, Point, f64)> {
+        let len = self.slot_length.filter(|&l| l > self.diameter)?;
+        let half = len.saturating_sub(self.diameter) / 2;
+        let angle = rotation + self.slot_rotation;
+        let a = Point::new(center.x - half, center.y).rotated(center, angle);
+        let b = Point::new(center.x + half, center.y).rotated(center, angle);
+        Some((a, b, angle))
+    }
+
+    fn include_bounds(&self, bounds: &mut BBox, position: Point, rotation: f64) {
+        let center = self.center(position, rotation);
+        let r = self.diameter.max(0) / 2;
+        if let Some((a, b, _)) = self.axis(center, rotation) {
+            bounds.include_circle(a, r);
+            bounds.include_circle(b, r);
+        } else {
+            bounds.include_circle(center, r);
+        }
+    }
+
     /// The hole outline in board coordinates, for a hole whose parent (pad or hole) sits at
     /// `position` rotated by `rotation` degrees.
     pub fn contour(&self, position: Point, rotation: f64) -> Contour {
-        let center = position + self.offset.rotated(Point::ZERO, rotation);
+        let center = self.center(position, rotation);
         let r = self.diameter / 2;
-        match self.slot_length {
-            Some(len) if len > self.diameter => {
-                let half = (len - self.diameter) / 2;
-                let angle = rotation + self.slot_rotation;
-                let a = Point::new(center.x - half, center.y).rotated(center, angle);
-                let b = Point::new(center.x + half, center.y).rotated(center, angle);
+        match self.axis(center, rotation) {
+            Some((a, b, angle)) => {
                 let n = Point::new(0, r).rotated(Point::ZERO, angle);
                 Contour {
                     start: a - n,
@@ -917,7 +956,7 @@ impl Drill {
                     ],
                 }
             }
-            _ => Contour::circle(center, r),
+            None => Contour::circle(center, r),
         }
     }
 }
@@ -1095,6 +1134,11 @@ impl Default for Pad {
 }
 
 impl Pad {
+    /// Whether a plated barrel can carry current between this pad's copper layers.
+    pub fn has_plated_hole(&self) -> bool {
+        self.kind != PadKind::NonPlated && self.drill.is_some_and(|d| d.plated && d.diameter > 0)
+    }
+
     /// Copper geometry on `layer`, or `None` when the pad has no copper there.
     ///
     /// Plating is a property of the hole, not of the land: a pad with an unplated hole
@@ -1113,8 +1157,8 @@ impl Pad {
             },
         };
         if let Some(drill) = &self.drill
-            && (self.kind == PadKind::NonPlated || !drill.plated)
-            && land_within_hole(&copper, drill)
+            && !self.has_plated_hole()
+            && copper.within_hole(drill)
         {
             return None;
         }
@@ -1278,41 +1322,58 @@ pub fn text_bbox(text: &Text) -> BBox {
     b
 }
 
-/// Whether a land lies entirely inside its hole, so that it leaves no copper behind.
-/// Both are measured in the pad's own frame; slots at an angle that is not a multiple of 90
-/// degrees count as round holes of their width (the land then counts as copper).
-fn land_within_hole(copper: &PadCopper, drill: &Drill) -> bool {
-    let d = drill.diameter;
-    let (mut hw, mut hh) = (d, d);
-    if let Some(len) = drill.slot_length.filter(|&len| len > d) {
-        let a = crate::geometry::normalize_degrees(drill.slot_rotation);
-        if (a % 180.0).abs() < 1e-6 || (180.0 - a % 180.0).abs() < 1e-6 {
-            hw = len;
-        } else if ((a % 180.0) - 90.0).abs() < 1e-6 {
-            hh = len;
+impl PadCopper {
+    /// Whether drilling removes the whole land, excluding any plating on the wall.
+    /// Both the slot and the land are in the unrotated pad frame.
+    pub fn within_hole(&self, drill: &Drill) -> bool {
+        if drill.diameter <= 0 {
+            return false;
         }
+        // A slot is a line segment swept by a disc. A smaller disc fits exactly when
+        // its centre is within the difference of the radii of that segment.
+        let radius = drill.diameter as f64 / 2.0;
+        let half =
+            (drill.slot_length.unwrap_or(0).max(drill.diameter) - drill.diameter) as f64 / 2.0;
+        let (sin, cos) = if half > 0.0 {
+            drill.slot_rotation.to_radians().sin_cos()
+        } else {
+            (0.0, 1.0)
+        };
+        let fits = |x: f64, y: f64, r: f64| {
+            let x = x - drill.offset.x as f64;
+            let y = y - drill.offset.y as f64;
+            let along = (x * cos + y * sin).abs();
+            let across = y * cos - x * sin;
+            (along - half).max(0.0).hypot(across) + r <= radius + 1e-6
+        };
+        let (x, y) = (self.offset.x as f64, self.offset.y as f64);
+        let (w, h) = (self.size.width as f64 / 2.0, self.size.height as f64 / 2.0);
+        // Rounded rectangles (including ovals) are the convex hull of four discs.
+        let r = match self.shape {
+            PadShape::Circle => return fits(x, y, w.max(h)),
+            PadShape::Rect => 0.0,
+            PadShape::Oval => w.min(h),
+            PadShape::RoundRect { corner_radius } => (corner_radius.max(0) as f64).min(w.min(h)),
+            _ => {
+                // The slot is convex. Check all vertices of straight-edged polygons.
+                // Keep curved custom copper for the renderer to clip against the drill.
+                return self.polygons().iter().all(|poly| {
+                    let inside = |p: Point| fits(p.x as f64, p.y as f64, 0.0);
+                    inside(poly.outline.start)
+                        && poly
+                            .outline
+                            .segments
+                            .iter()
+                            .all(|s| matches!(s, PathSegment::Line { to } if inside(*to)))
+                });
+            }
+        };
+        [x - (w - r), x + (w - r)].into_iter().all(|cx| {
+            [y - (h - r), y + (h - r)]
+                .into_iter()
+                .all(|cy| fits(cx, cy, r))
+        })
     }
-    let (w, h, center) = match &copper.shape {
-        PadShape::Custom { polygons } => {
-            let mut b = BBox::EMPTY;
-            for p in polygons {
-                b.union(&p.outline.bbox());
-            }
-            if b.is_empty() {
-                return true;
-            }
-            (b.width(), b.height(), b.center() + copper.offset)
-        }
-        PadShape::Circle => {
-            let r = copper.size.width.max(copper.size.height);
-            (r, r, copper.offset)
-        }
-        _ => (copper.size.width, copper.size.height, copper.offset),
-    };
-    let off = center - drill.offset;
-    // Compare doubled values to stay in integers.
-    off.x.abs().saturating_mul(2).saturating_add(w) <= hw
-        && off.y.abs().saturating_mul(2).saturating_add(h) <= hh
 }
 
 /// A copper track segment or arc.
@@ -1712,6 +1773,67 @@ mod model_tests {
         let mut shifted = npth(3.2, round(3.2));
         shifted.drill.as_mut().unwrap().offset = Point::from_mm(0.5, 0.0);
         assert!(shifted.copper_on(Layer::TOP_COPPER).is_some());
+    }
+
+    #[test]
+    fn square_corners_and_diagonal_offsets_can_extend_beyond_a_round_drill() {
+        let drill = Drill {
+            diameter: mm(2.0),
+            ..Drill::default()
+        };
+        let mut pad = npth(2.0, drill);
+        pad.shape = PadShape::Rect;
+        assert!(pad.copper_on(Layer::TOP_COPPER).is_some());
+        pad.size = Size::new(mm(1.0), mm(1.0));
+        assert!(pad.copper_on(Layer::TOP_COPPER).is_none());
+        pad.shape = PadShape::Circle;
+        pad.drill.as_mut().unwrap().offset = Point::from_mm(0.4, 0.4);
+        assert!(pad.copper_on(Layer::TOP_COPPER).is_some());
+    }
+
+    #[test]
+    fn outline_free_bounds_follow_rotated_slots_and_pad_stacks() {
+        let mut board = Board::default();
+        let slot = Drill {
+            diameter: mm(1.0),
+            slot_length: Some(mm(5.0)),
+            offset: Point::from_mm(1.0, 0.0),
+            ..Drill::default()
+        };
+        board.holes.push(Hole {
+            drill: slot,
+            ..Hole::default()
+        });
+        assert_eq!(board.bbox().min, Point::from_mm(-1.5, -0.5));
+        assert_eq!(board.bbox().max, Point::from_mm(3.5, 0.5));
+        board.holes.clear();
+        board.pads.push(Pad {
+            rotation: 90.0,
+            drill: Some(slot),
+            shape: PadShape::Rect,
+            size: Size::new(mm(2.0), mm(4.0)),
+            layer_overrides: vec![(
+                Layer::TOP_COPPER,
+                PadCopper {
+                    shape: PadShape::Circle,
+                    size: Size::new(mm(1.0), mm(1.0)),
+                    offset: Point::ZERO,
+                },
+            )],
+            ..Pad::default()
+        });
+        assert_eq!(board.bbox().min, Point::from_mm(-2.0, -1.5));
+        assert_eq!(board.bbox().max, Point::from_mm(2.0, 3.5));
+        board.vias.push(Via {
+            position: Point::from_mm(10.0, 0.0),
+            drill: mm(0.3),
+            diameter: mm(0.6),
+            span: LayerSpan::THROUGH,
+            net: None,
+            mask: [ViaMask::Covered; 2],
+            layer_diameters: vec![(Layer::Copper(1), mm(1.4))],
+        });
+        assert_eq!(board.bbox().max.x, mm(10.7));
     }
 
     #[test]
