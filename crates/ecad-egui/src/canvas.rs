@@ -177,7 +177,7 @@ struct LayerMesh {
     /// and drawn as a texture; without it, or when it cannot be decoded, it is drawn as a
     /// framed placeholder naming its type, so the picture's place stays visible.
     images: Vec<usize>,
-    /// The layer split for highlighted net sets, made the first time each set is shown.
+    /// The coats of highlighted nets, made the first time each net is shown.
     nets: NetCache,
 }
 
@@ -494,8 +494,9 @@ impl DrawingView {
     /// Draws the view filling the available space.
     pub fn show(&mut self, ui: &mut Ui, highlight: &Highlight, overlays: &[Overlay]) -> ViewEvents {
         let fonts_ready = crate::fonts::is_installed(ui.ctx());
-        if !fonts_ready {
-            crate::fonts::install(ui.ctx());
+        // Without the bundled fonts nothing is added: asking for a repaint then would
+        // repaint an idle view every frame.
+        if !fonts_ready && crate::fonts::install(ui.ctx()) {
             ui.ctx().request_repaint();
         }
         if self.fonts_ready != fonts_ready {
@@ -871,26 +872,25 @@ impl DrawingView {
         }
     }
 
-    /// Splits the prepared layers for the net set `n` where they have not been split for it
-    /// yet. Only layers holding one of the nets are tessellated again.
+    /// Makes the coats of the nets in `n` on the prepared layers that do not have them yet.
+    /// Only each net's own items are tessellated; the layer meshes are reused.
     fn prepare_nets(&mut self, n: &BTreeSet<usize>) {
-        let missing: Vec<usize> = (0..self.drawing.layers.len())
-            .filter(|&i| {
-                self.meshes
-                    .get(i)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|m| !m.nets.has(n))
+        let missing: Vec<(usize, Vec<usize>)> = (0..self.drawing.layers.len())
+            .filter_map(|i| {
+                let m = self.meshes.get(i)?.as_ref()?;
+                let nets: Vec<usize> = n.iter().copied().filter(|&k| !m.nets.has(k)).collect();
+                (!nets.is_empty()).then_some((i, nets))
             })
             .collect();
         if missing.is_empty() {
             return;
         }
         let drawing = Arc::clone(&self.drawing);
-        let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
-        let made = prepare::layers(&layers, |l| net::split(l, n));
-        for (i, split) in missing.into_iter().zip(made) {
+        let layers: Vec<&DrawLayer> = missing.iter().map(|(i, _)| &drawing.layers[*i]).collect();
+        let made = prepare::indexed(&layers, |j, l| net::coats(l, &missing[j].1));
+        for ((i, _), coats) in missing.into_iter().zip(made) {
             if let Some(m) = self.meshes[i].as_mut() {
-                m.nets.insert(n.clone(), split);
+                m.nets.insert(n, coats);
             }
         }
     }
@@ -1006,15 +1006,17 @@ impl DrawingView {
             } else {
                 1.0
             };
-            // A translucent mesh already contains the complete trace. A second
-            // hairline or text pass would reapply its alpha at subpixel zoom.
-            let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
             let copper = layer.kind == ecad_draw::LayerKind::Copper;
             let alpha = if copper {
                 alpha * self.style.copper_opacity
             } else {
                 alpha
             };
+            // A translucent mesh already contains the complete trace. A second
+            // hairline or text pass would reapply its alpha at subpixel zoom, so only
+            // ink drawn opaque gets one (copper, at `copper_opacity`, never does).
+            let schematic = layer.kind == ecad_draw::LayerKind::Schematic;
+            let hairlines = schematic || alpha >= 1.0;
             let planar = layer.needs_coverage_mesh();
             let rest = Tint {
                 alpha: if planar && net.is_some() {
@@ -1031,19 +1033,17 @@ impl DrawingView {
                     rest
                 }
             };
+            let second_pass = |it: &Item| schematic || ink(it).alpha >= 1.0;
             if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
-                match net.and_then(|n| m.nets.get(n)) {
-                    Some(split) => {
-                        let under = split.rest.as_ref().unwrap_or(&m.mesh);
-                        shapes.extend(self.mesh_shape(rect, under, rest));
-                        let coat = self.mesh_shape(rect, &split.net, alpha);
-                        if self.style.nets_on_top {
-                            lit.extend(coat);
-                        } else {
-                            shapes.extend(coat);
-                        }
+                // The whole layer dimmed, then each highlighted net's coat over it.
+                shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
+                for coat in net.into_iter().flatten().filter_map(|&n| m.nets.get(n)) {
+                    let coat = self.mesh_shape(rect, coat, alpha);
+                    if self.style.nets_on_top {
+                        lit.extend(coat);
+                    } else {
+                        shapes.extend(coat);
                     }
-                    None => shapes.extend(self.mesh_shape(rect, &m.mesh, rest)),
                 }
                 if m.min_pen * cam.scale >= 1.5 {
                     shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
@@ -1056,6 +1056,9 @@ impl DrawingView {
                             continue;
                         }
                         let it = &layer.items[t.item];
+                        if !second_pass(it) {
+                            continue;
+                        }
                         let color = ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                         // egui fades lines thinner than a pixel, much as KiCad's
                         // anti-aliasing does.
@@ -1072,7 +1075,11 @@ impl DrawingView {
                 Some(m) if hairlines && m.min_line * cam.scale < 1.0 => &m.lines[..],
                 _ => &[],
             };
-            for it in lines.iter().map(|&i| &layer.items[i]) {
+            for it in lines
+                .iter()
+                .map(|&i| &layer.items[i])
+                .filter(|it| second_pass(it))
+            {
                 let color = || ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                 match &it.prim {
                     Prim::Stroke {
@@ -1231,11 +1238,13 @@ impl DrawingView {
         let rotation = egui::emath::Rot2::from_angle(angle.to_radians());
         let pos = self.camera.to_screen(rect, *position) - rotation * pivot.to_vec2();
         let shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
-        if !*bold && !bars.contains(&true) {
+        // Overlapping impressions of translucent ink would blend twice where they overlap.
+        let bold = *bold && color.is_opaque();
+        if !bold && !bars.contains(&true) {
             return Some(Shape::Text(shape));
         }
         let mut out = vec![Shape::Text(shape.clone())];
-        if *bold {
+        if bold {
             // Thicken the regular face along its local baseline, keeping its advances.
             // Multiple impressions prevent visible gaps even at high magnification.
             let offset = (size * 0.038).max(0.45);
@@ -1269,6 +1278,10 @@ impl DrawingView {
                         stroke,
                     ));
                 }
+                i += 1;
+            }
+            // `bars` has a flag for the newline, which has no glyph.
+            if row.ends_with_newline {
                 i += 1;
             }
         }
@@ -1591,7 +1604,7 @@ mod tests {
                 rect,
                 &item,
                 bounds,
-                &v.drawing.layers[0],
+                v.drawing.layer("extra").unwrap(),
                 bounds,
                 0.0,
                 1.0.into(),
@@ -1607,6 +1620,161 @@ mod tests {
             let row = &text.galley.rows[0];
             let baseline = text.pos.y + row.pos.y + row.glyphs[0].pos.y;
             assert!((baseline - rect.center().y).abs() < 0.01);
+        });
+    }
+
+    /// DR-4: overbars on the second line of outline text bar its own characters.
+    #[test]
+    fn overbars_on_later_lines_cover_their_characters() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        v.camera.center = [0.0, 0.0];
+        v.camera.scale = 24.0;
+        let label = Text {
+            text: "AB\n~{CD}".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                ..Default::default()
+            },
+            visible: true,
+        };
+        h.frame_only(|ui| {
+            let anchor = Anchor {
+                h: HAlign::Left,
+                v: VAlign::Top,
+            };
+            let item = Item::new(text_prim(&label, 0.0, anchor, false));
+            let bounds = item.bounds();
+            let shape = v.text_shape(
+                ui,
+                rect,
+                &item,
+                bounds,
+                &v.drawing.layers[0],
+                bounds,
+                0.0,
+                1.0.into(),
+            );
+            let Some(Shape::Vec(out)) = shape else {
+                panic!("expected text with overbars");
+            };
+            let Shape::Text(text) = &out[0] else {
+                panic!("expected text");
+            };
+            let row = &text.galley.rows[1];
+            let want: Vec<(f32, f32)> = row
+                .glyphs
+                .iter()
+                .map(|g| {
+                    let x = text.pos.x + row.pos.x + g.pos.x;
+                    (x, x + g.advance_width)
+                })
+                .collect();
+            let bars: Vec<(f32, f32)> = out
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::LineSegment { points, .. } => Some((points[0].x, points[1].x)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), want.len(), "{bars:?} vs {want:?}");
+            for (b, w) in bars.iter().zip(&want) {
+                assert!(
+                    (b.0 - w.0).abs() < 0.01 && (b.1 - w.1).abs() < 0.01,
+                    "{bars:?} vs {want:?}"
+                );
+            }
+        });
+    }
+
+    /// DR-6: see-through ink (copper at `copper_opacity`, faded layers) gets no second
+    /// hairline or bold pass, which would blend twice over its coverage mesh.
+    #[test]
+    fn translucent_ink_gets_no_second_pass() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        let paths = |shapes: &[Shape]| -> Vec<egui::Color32> {
+            let mut out = Vec::new();
+            for s in shapes {
+                match s {
+                    Shape::Path(p) => {
+                        if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                            out.push(c);
+                        }
+                    }
+                    Shape::Circle(c) => out.push(c.stroke.color),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let mut lines = Vec::new();
+        egui::__run_test_ui(|ui| {
+            v.camera.fit(rect, &v.drawing.frame);
+            // Far enough out that the 0.25 mm tracks are thinner than a pixel.
+            v.camera.scale = 3.0;
+            lines = paths(&v.build_shapes(ui, rect, &Highlight::default()));
+            v.active_layer = Some("top_silkscreen".into());
+            lines.extend(paths(&v.build_shapes(ui, rect, &Highlight::default())));
+        });
+        assert!(!lines.is_empty(), "the opaque hairlines are still drawn");
+        let translucent: std::collections::BTreeSet<[u8; 4]> = lines
+            .iter()
+            .filter(|c| !c.is_opaque())
+            .map(egui::Color32::to_array)
+            .collect();
+        assert!(
+            translucent.is_empty(),
+            "translucent hairlines: {translucent:?}"
+        );
+
+        let mut h = Harness::new();
+        v.camera.center = [0.0, 0.0];
+        v.camera.scale = 24.0;
+        let label = Text {
+            text: "Bold".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                bold: true,
+                ..Default::default()
+            },
+            visible: true,
+        };
+        h.frame_only(|ui| {
+            let anchor = Anchor {
+                h: HAlign::Left,
+                v: VAlign::Top,
+            };
+            let item = Item::new(text_prim(&label, 0.0, anchor, false));
+            let bounds = item.bounds();
+            let layer = v.drawing.layer("extra").unwrap();
+            let impressions = |alpha: f32| match v.text_shape(
+                ui,
+                rect,
+                &item,
+                bounds,
+                layer,
+                bounds,
+                0.0,
+                alpha.into(),
+            ) {
+                Some(Shape::Vec(out)) => out.len(),
+                Some(Shape::Text(_)) => 1,
+                other => panic!("{other:?}"),
+            };
+            assert!(impressions(1.0) > 1);
+            assert_eq!(impressions(0.8), 1);
         });
     }
 
