@@ -243,7 +243,10 @@ pub struct Stub {
     pub pads: Vec<PadRef>,
     /// The branch touches the path again further on (a loop), so it is a parallel route, not a
     /// dead end. `from_start` is its first contact.
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
     pub rejoins: bool,
 }
 
@@ -265,14 +268,21 @@ pub struct DiffPairLengths {
     pub segments: Vec<DiffPairSegment>,
 }
 
-/// The positive and negative connection between the same two components.
+/// The positive and negative connection between the same two components, or between a shared
+/// component and one part of the same kind on each leg (series caps `C12`/`C13`).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct DiffPairSegment {
-    /// Designator at one end.
+    /// Designator at one end of the positive connection.
     pub from: String,
-    /// Designator at the other end.
+    /// Designator at the other end of the positive connection.
     pub to: String,
+    /// The negative connection's two designators (sorted) when they differ from `from`/`to`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub negative_parts: Option<[String; 2]>,
     /// Total length of the positive connection.
     pub positive: Coord,
     /// Total length of the negative connection.
@@ -308,11 +318,6 @@ pub struct XSignalLength {
     /// The pad-to-pad hops in order; hops between two pins of the same part (through a series
     /// resistor or capacitor) add nothing.
     pub hops: Vec<[PadRef; 2]>,
-}
-
-#[cfg(feature = "serde")]
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 /// [`compute_with`] using [`LengthOptions::default`].
@@ -375,9 +380,7 @@ fn net_lengths(
             pad_count: pads.len(),
             ..Default::default()
         };
-        if options.skip_power
-            && info.is_some_and(|n| is_power_net(&n.name, n.class.as_deref()))
-        {
+        if options.skip_power && info.is_some_and(|n| is_power_net(&n.name, n.class.as_deref())) {
             entry.skipped = Some(SkipReason::Power);
             out.push(entry);
             continue;
@@ -494,22 +497,57 @@ fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths>
         .diff_pairs
         .iter()
         .map(|dp| {
-            let name = |n: NetId| board.nets.get(n).map(|n| n.name.clone()).unwrap_or_default();
+            let name = |n: NetId| {
+                board
+                    .nets
+                    .get(n)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default()
+            };
             let mut segments = Vec::new();
             if let (Some(p), Some(n)) = (by_net.get(&dp.positive), by_net.get(&dp.negative)) {
                 // Shortest connection per component pair on each side.
-                let (pos, neg) = (shortest_by_parts(p), shortest_by_parts(n));
+                let (pos, mut neg) = (shortest_by_parts(p), shortest_by_parts(n));
+                // Same two parts first; then a part shared at one end with the other end on
+                // parts of the same kind (`C13`/`C12` AC-coupling caps on each leg).
+                let mut matched = Vec::new();
                 for (k, a) in &pos {
-                    if let Some(b) = neg.get(k) {
-                        segments.push(DiffPairSegment {
-                            from: k[0].clone(),
-                            to: k[1].clone(),
-                            positive: a.length,
-                            negative: b.length,
-                            skew: a.length - b.length,
-                            skew_ps: a.delay_ps - b.delay_ps,
-                        });
+                    if let Some(b) = neg.remove(k) {
+                        matched.push((k.clone(), *a, b));
                     }
+                }
+                for (k, a) in &pos {
+                    if matched.iter().any(|(m, _, _)| m == k) {
+                        continue;
+                    }
+                    let prefix = |d: &str| {
+                        d.chars()
+                            .take_while(char::is_ascii_alphabetic)
+                            .collect::<String>()
+                    };
+                    let hit = neg.keys().find(|nk| {
+                        (0..2).any(|i| {
+                            (0..2).any(|j| nk[j] == k[i] && prefix(&nk[1 - j]) == prefix(&k[1 - i]))
+                        })
+                    });
+                    if let Some(nk) = hit.cloned()
+                        && let Some(b) = neg.remove(&nk)
+                    {
+                        matched.push((k.clone(), *a, b));
+                    }
+                }
+                for (k, a, b) in matched {
+                    let mut nk = [b.from.designator.clone(), b.to.designator.clone()];
+                    nk.sort();
+                    segments.push(DiffPairSegment {
+                        negative_parts: (nk != k).then_some(nk),
+                        from: k[0].clone(),
+                        to: k[1].clone(),
+                        positive: a.length,
+                        negative: b.length,
+                        skew: a.length - b.length,
+                        skew_ps: a.delay_ps - b.delay_ps,
+                    });
                 }
             }
             DiffPairLengths {
@@ -626,14 +664,11 @@ fn xsignal_route(
     let mut dist: HashMap<usize, f64> = starts.iter().map(|&s| (s, 0.0)).collect();
     let mut prev: HashMap<usize, usize> = HashMap::new();
     let mut done: Vec<usize> = Vec::new();
-    loop {
-        let Some((&n, &d)) = dist
-            .iter()
-            .filter(|(n, _)| !done.contains(n))
-            .min_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
-        else {
-            break;
-        };
+    while let Some((&n, &d)) = dist
+        .iter()
+        .filter(|(n, _)| !done.contains(n))
+        .min_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
+    {
         done.push(n);
         if ends.contains(&n) {
             let mut hops = Vec::new();

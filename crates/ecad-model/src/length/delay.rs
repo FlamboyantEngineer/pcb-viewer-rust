@@ -89,10 +89,13 @@ impl DelayModel {
                 | StackMaterial::Adhesive
                 | StackMaterial::Stiffener
                 | StackMaterial::Coverlay => {
-                    let er = e.dielectric_constant.filter(|v| *v >= 1.0).unwrap_or_else(|| {
-                        assumed = true;
-                        DEFAULT_DIELECTRIC_CONSTANT
-                    });
+                    let er = e
+                        .dielectric_constant
+                        .filter(|v| *v >= 1.0)
+                        .unwrap_or_else(|| {
+                            assumed = true;
+                            DEFAULT_DIELECTRIC_CONSTANT
+                        });
                     slots.push((None, e.thickness.max(0) as f64, er));
                 }
                 _ => {}
@@ -101,7 +104,7 @@ impl DelayModel {
         let positions: Vec<usize> = slots
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.0.is_some_and(|l| l.is_copper()))
+            .filter(|(_, s)| s.0.is_some_and(Layer::is_copper))
             .map(|(i, _)| i)
             .collect();
         let have_stack = positions.len() == copper.len()
@@ -128,7 +131,13 @@ impl DelayModel {
                 DEFAULT_BOARD_THICKNESS
             } as f64;
             let n = copper.len().max(2) - 1;
-            vec![(thickness / n as f64, thickness / n as f64 * DEFAULT_DIELECTRIC_CONSTANT); n]
+            vec![
+                (
+                    thickness / n as f64,
+                    thickness / n as f64 * DEFAULT_DIELECTRIC_CONSTANT
+                );
+                n
+            ]
         };
         let mean = |g: &[(f64, f64)]| {
             let (t, te) = g.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
@@ -150,9 +159,7 @@ impl DelayModel {
                     (Some(a), Some(b)) if n > 2 && i > 0 && i + 1 < n => {
                         (TraceStructure::Stripline, mean(&[a, b]), a.0.min(b.0))
                     }
-                    (_, Some(g)) | (Some(g), None) => {
-                        (TraceStructure::Microstrip, mean(&[g]), g.0)
-                    }
+                    (_, Some(g)) | (Some(g), None) => (TraceStructure::Microstrip, mean(&[g]), g.0),
                     (None, None) => (TraceStructure::Microstrip, board_er, 0.0),
                 };
                 let mut d = LayerDelay {
@@ -207,11 +214,12 @@ impl LayerDelay {
         let eff = match self.structure {
             TraceStructure::Stripline => er,
             TraceStructure::Microstrip => {
+                let mean = f64::midpoint(er, 1.0);
                 if self.height <= 0 || width <= 0 {
-                    (er + 1.0) / 2.0
+                    mean
                 } else {
                     let u = width as f64 / self.height as f64;
-                    let mut e = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 / (1.0 + 12.0 / u).sqrt();
+                    let mut e = mean + (er - 1.0) / 2.0 / (1.0 + 12.0 / u).sqrt();
                     if u < 1.0 {
                         e += (er - 1.0) / 2.0 * 0.04 * (1.0 - u) * (1.0 - u);
                     }

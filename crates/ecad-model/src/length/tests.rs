@@ -1,9 +1,9 @@
 use super::*;
-use crate::board::{Board, Pad, PinLength, Track, ValueSource, DiffPair, XSignal, PinRef};
-use crate::geometry::{Point, Shape};
-use crate::layer::{Layer, LayerSpan};
+use crate::board::{Board, DiffPair, Pad, PinLength, PinRef, Track, ValueSource, XSignal};
 use crate::board::{Component, Net, PadKind, PadShape, Via, ViaMask};
+use crate::geometry::{Point, Shape};
 use crate::geometry::{Size, mm};
+use crate::layer::{Layer, LayerSpan};
 use crate::layer::{StackEntry, StackMaterial};
 
 fn smd(board: &mut Board, comp: usize, number: &str, at: Point, layer: Layer) -> usize {
@@ -62,7 +62,12 @@ fn straight_with_offset_entry() {
     smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
     smd(&mut b, 1, "1", Point::from_mm(10.0, 0.0), Layer::TOP_COPPER);
     // Starts 0.3 mm off the centre of pad A, inside its copper.
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(0.3, 0.0), Point::from_mm(10.0, 0.0));
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.3, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
     let nets = compute(&b).nets;
     let p = &nets[0].pairs[0];
     assert_eq!(p.length, mm(10.0));
@@ -100,8 +105,19 @@ fn via_adds_vertical_travel_and_stub_is_reported() {
         },
     ];
     smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
-    smd(&mut b, 1, "1", Point::from_mm(10.0, 0.0), Layer::BOTTOM_COPPER);
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(0.0, 0.0), Point::from_mm(5.0, 0.0));
+    smd(
+        &mut b,
+        1,
+        "1",
+        Point::from_mm(10.0, 0.0),
+        Layer::BOTTOM_COPPER,
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(5.0, 0.0),
+    );
     b.vias.push(Via {
         position: Point::from_mm(5.0, 0.0),
         diameter: mm(0.6),
@@ -111,9 +127,19 @@ fn via_adds_vertical_travel_and_stub_is_reported() {
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
     });
-    line(&mut b, Layer::BOTTOM_COPPER, Point::from_mm(5.0, 0.0), Point::from_mm(10.0, 0.0));
+    line(
+        &mut b,
+        Layer::BOTTOM_COPPER,
+        Point::from_mm(5.0, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
     // A 2 mm T-branch on the top layer 2 mm from A.
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(2.0, 0.0), Point::from_mm(2.0, 2.0));
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(2.0, 0.0),
+        Point::from_mm(2.0, 2.0),
+    );
     let nets = compute(&b).nets;
     let p = &nets[0].pairs[0];
     assert_eq!(p.via_length, mm(1.535));
@@ -134,11 +160,31 @@ fn unused_via_barrel_is_a_stub_and_die_length_counts() {
     b.copper_layer_count = 4;
     let a = smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
     smd(&mut b, 1, "1", Point::from_mm(4.0, 0.0), Layer::TOP_COPPER);
-    b.pads[a].die = Some(PinLength { length: mm(1.0), delay_ps: Some(7.0), source: ValueSource::Datasheet, note: String::new() });
+    b.pads[a].die = Some(PinLength {
+        length: mm(1.0),
+        delay_ps: Some(7.0),
+        source: ValueSource::Datasheet,
+        note: String::new(),
+    });
     // Route dips to inner layer 1 and back through two through vias.
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(0.0, 0.0), Point::from_mm(1.0, 0.0));
-    line(&mut b, Layer::Copper(1), Point::from_mm(1.0, 0.0), Point::from_mm(3.0, 0.0));
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(3.0, 0.0), Point::from_mm(4.0, 0.0));
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(1.0, 0.0),
+    );
+    line(
+        &mut b,
+        Layer::Copper(1),
+        Point::from_mm(1.0, 0.0),
+        Point::from_mm(3.0, 0.0),
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(3.0, 0.0),
+        Point::from_mm(4.0, 0.0),
+    );
     for x in [1.0, 3.0] {
         b.vias.push(Via {
             position: Point::from_mm(x, 0.0),
@@ -158,7 +204,11 @@ fn unused_via_barrel_is_a_stub_and_die_length_counts() {
     assert!((p.die_delay_ps - 7.0).abs() < 1e-9);
     // Each via leaves a barrel stub from inner 1 down to bottom.
     assert_eq!(p.stubs.len(), 2, "{:?}", p.stubs);
-    assert!(p.stubs.iter().all(|s| (s.via_length - 2 * step).abs() <= 1 && s.track_length == 0));
+    assert!(
+        p.stubs
+            .iter()
+            .all(|s| (s.via_length - 2 * step).abs() <= 1 && s.track_length == 0)
+    );
 }
 
 #[test]
@@ -167,8 +217,18 @@ fn three_pads_unrouted_and_floating() {
     smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
     smd(&mut b, 1, "1", Point::from_mm(5.0, 0.0), Layer::TOP_COPPER);
     smd(&mut b, 2, "1", Point::from_mm(5.0, 5.0), Layer::TOP_COPPER);
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(0.0, 0.0), Point::from_mm(5.0, 0.0));
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(9.0, 9.0), Point::from_mm(9.0, 8.0));
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(5.0, 0.0),
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(9.0, 9.0),
+        Point::from_mm(9.0, 8.0),
+    );
     let nets = compute(&b).nets;
     assert_eq!(nets[0].pairs.len(), 1);
     assert_eq!(nets[0].unrouted.len(), 2);
@@ -193,10 +253,20 @@ fn arc_length_and_skip() {
         component: None,
     });
     let nets = compute(&b).nets;
-    assert_eq!(nets[0].pairs[0].length, (1e6 * std::f64::consts::FRAC_PI_2).round() as Coord);
-    let skipped = compute_with(&b, LengthOptions { max_pads: 1, skip_power: true }).nets;
+    assert_eq!(
+        nets[0].pairs[0].length,
+        (1e6 * std::f64::consts::FRAC_PI_2).round() as Coord
+    );
+    let skipped = compute_with(
+        &b,
+        LengthOptions {
+            max_pads: 1,
+            skip_power: true,
+        },
+    )
+    .nets;
     assert_eq!(skipped[0].skipped, Some(SkipReason::TooManyPads));
-    assert!(skipped[0].pairs.is_empty());
+    assert!(skipped[0].pairs.is_empty(), "{:?}", skipped[0].pairs);
     b.nets[0].name = "+3V3".into();
     assert_eq!(compute(&b).nets[0].skipped, Some(SkipReason::Power));
 }
@@ -228,8 +298,19 @@ fn delay_uses_stackup_permittivity() {
         copper(Layer::BOTTOM_COPPER),
     ];
     smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
-    smd(&mut b, 1, "1", Point::from_mm(100.0, 0.0), Layer::TOP_COPPER);
-    line(&mut b, Layer::TOP_COPPER, Point::from_mm(0.0, 0.0), Point::from_mm(100.0, 0.0));
+    smd(
+        &mut b,
+        1,
+        "1",
+        Point::from_mm(100.0, 0.0),
+        Layer::TOP_COPPER,
+    );
+    line(
+        &mut b,
+        Layer::TOP_COPPER,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(100.0, 0.0),
+    );
     let l = compute(&b);
     let model = l.delay.as_ref().unwrap();
     assert!(!model.assumed);
@@ -237,7 +318,11 @@ fn delay_uses_stackup_permittivity() {
     // w/h = 1: Er_eff = 2.5 + 1.5 / sqrt(13) = 2.916 -> 5.70 ps/mm.
     let p = &l.nets[0].pairs[0];
     let expected = 100.0 * (2.5 + 1.5 / 13f64.sqrt()).sqrt() * 3.335_640_95;
-    assert!((p.delay_ps - expected).abs() < 0.01, "{} vs {expected}", p.delay_ps);
+    assert!(
+        (p.delay_ps - expected).abs() < 0.01,
+        "{} vs {expected}",
+        p.delay_ps
+    );
 }
 
 #[test]
@@ -260,16 +345,41 @@ fn diff_pair_skew_and_xsignal_through_series_resistor() {
     pad(&mut b, 1, "1", 10.0, p);
     pad(&mut b, 0, "2", 0.0, n);
     pad(&mut b, 1, "2", 10.0, n);
-    track(&mut b, p, Point::from_mm(0.0, 0.0), Point::from_mm(10.0, 0.0));
-    track(&mut b, n, Point::from_mm(0.0, 5.0), Point::from_mm(5.0, 5.0));
-    track(&mut b, n, Point::from_mm(5.0, 5.0), Point::from_mm(5.0, 5.25));
-    track(&mut b, n, Point::from_mm(5.0, 5.25), Point::from_mm(10.0, 5.25));
+    track(
+        &mut b,
+        p,
+        Point::from_mm(0.0, 0.0),
+        Point::from_mm(10.0, 0.0),
+    );
+    track(
+        &mut b,
+        n,
+        Point::from_mm(0.0, 5.0),
+        Point::from_mm(5.0, 5.0),
+    );
+    track(
+        &mut b,
+        n,
+        Point::from_mm(5.0, 5.0),
+        Point::from_mm(5.0, 5.25),
+    );
+    track(
+        &mut b,
+        n,
+        Point::from_mm(5.0, 5.25),
+        Point::from_mm(10.0, 5.25),
+    );
     // U2.3 (same part, net D_P_R) -> U3.1 4 mm away.
     let r = pad(&mut b, 1, "3", 12.0, p2);
     b.pads[r].position = Point::from_mm(10.0, 10.0);
     let e = pad(&mut b, 2, "1", 14.0, p2);
     b.pads[e].position = Point::from_mm(14.0, 10.0);
-    track(&mut b, p2, Point::from_mm(10.0, 10.0), Point::from_mm(14.0, 10.0));
+    track(
+        &mut b,
+        p2,
+        Point::from_mm(10.0, 10.0),
+        Point::from_mm(14.0, 10.0),
+    );
     b.diff_pairs.push(DiffPair {
         name: "D".into(),
         positive: p,
@@ -283,7 +393,12 @@ fn diff_pair_skew_and_xsignal_through_series_resistor() {
     };
     b.xsignals.push(XSignal {
         name: "X".into(),
-        pins: vec![pin("U1", "1"), pin("U2", "1"), pin("U2", "3"), pin("U3", "1")],
+        pins: vec![
+            pin("U1", "1"),
+            pin("U2", "1"),
+            pin("U2", "3"),
+            pin("U3", "1"),
+        ],
         classes: Vec::new(),
     });
     let l = compute(&b);

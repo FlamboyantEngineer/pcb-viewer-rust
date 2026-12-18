@@ -13,6 +13,9 @@ use crate::outline::point_in_polygon;
 /// Points closer than this (1 µm) are the same point.
 const SNAP: f64 = 1_000.0;
 
+/// Search cost of a leg per nanometre, relative to a track.
+const LEG_COST: f64 = 1.5;
+
 /// Width assumed for a leg that starts at no track (a via inside a pad).
 const REFERENCE_WIDTH: Coord = 200_000;
 
@@ -54,6 +57,8 @@ pub(super) struct Graph {
     pad_nodes: HashMap<usize, Vec<usize>>,
     /// Stack position of every copper layer.
     order: HashMap<Layer, usize>,
+    /// Copper outline of each pad layer node, flattened.
+    faces: HashMap<usize, Vec<Vec<Point>>>,
 }
 
 /// A track end, or a point where a track is split.
@@ -69,7 +74,12 @@ impl Graph {
             edges: Vec::new(),
             adj: Vec::new(),
             pad_nodes: HashMap::new(),
-            order: heights.iter().enumerate().map(|(i, (l, _))| (*l, i)).collect(),
+            faces: HashMap::new(),
+            order: heights
+                .iter()
+                .enumerate()
+                .map(|(i, (l, _))| (*l, i))
+                .collect(),
         }
     }
 
@@ -81,9 +91,10 @@ impl Graph {
 
     /// The track-end node at `point` on `layer`, shared with any end within [`SNAP`].
     fn end_node(&mut self, ends: &mut Vec<usize>, layer: Layer, point: Point) -> usize {
-        if let Some(&n) = ends.iter().find(|&&n| {
-            self.nodes[n].layer == layer && self.nodes[n].point.distance(point) <= SNAP
-        }) {
+        if let Some(&n) = ends
+            .iter()
+            .find(|&&n| self.nodes[n].layer == layer && self.nodes[n].point.distance(point) <= SNAP)
+        {
             return n;
         }
         let n = self.node(layer, point, None);
@@ -120,85 +131,8 @@ impl Graph {
                 .collect()
         };
 
-        // Track ends.
-        let mut ends = Vec::new();
-        let mut track_ends = Vec::with_capacity(tracks.len());
-        let mut end_width: HashMap<usize, Coord> = HashMap::new();
-        for &ti in tracks {
-            let t = &board.tracks[ti];
-            let (s, e) = endpoints(&t.shape);
-            let a = g.end_node(&mut ends, t.layer, s);
-            let b = g.end_node(&mut ends, t.layer, e);
-            track_ends.push((a, b));
-            for n in [a, b] {
-                end_width.entry(n).or_insert(t.width);
-            }
-        }
-        // Delay of a straight leg of length `w` from node `n` on `layer`.
-        let leg = |end_width: &HashMap<usize, Coord>, n: usize, layer: Layer, w: f64| {
-            let width = end_width.get(&n).copied().unwrap_or(REFERENCE_WIDTH);
-            w * model.track_ps_per_nm(layer, width)
-        };
-
-        // Track ends that land on another track's copper split it (T-junctions) or join its
-        // end with a leg.
-        let mut splits: Vec<Vec<Split>> = tracks
-            .iter()
-            .zip(&track_ends)
-            .map(|(_, &(a, b))| vec![Split { t: 0.0, node: a }, Split { t: 1.0, node: b }])
-            .collect();
-        for &n in &ends {
-            let (layer, p) = (g.nodes[n].layer, g.nodes[n].point);
-            for (k, &ti) in tracks.iter().enumerate() {
-                let t = &board.tracks[ti];
-                let (a, b) = track_ends[k];
-                if t.layer != layer || a == n || b == n {
-                    continue;
-                }
-                let Some((param, on, dist)) = project(&t.shape, p) else {
-                    continue;
-                };
-                if dist > t.width as f64 / 2.0 + SNAP {
-                    continue;
-                }
-                let (pa, pb) = (g.nodes[a].point, g.nodes[b].point);
-                if on.distance(pa) <= SNAP || on.distance(pb) <= SNAP {
-                    let end = if p.distance(pa) <= p.distance(pb) { a } else { b };
-                    let w = p.distance(g.nodes[end].point);
-                    if !g.adj[n].iter().any(|&e| {
-                        let e = g.edges[e];
-                        (e.a == end || e.b == end) && e.kind == EdgeKind::Leg
-                    }) {
-                        let ps = leg(&end_width, n, layer, w);
-                        g.edge(n, end, w, ps, EdgeKind::Leg);
-                    }
-                    continue;
-                }
-                let node = if dist <= SNAP {
-                    n
-                } else {
-                    let m = g.node(layer, on, None);
-                    let ps = leg(&end_width, n, layer, dist);
-                    g.edge(n, m, dist, ps, EdgeKind::Leg);
-                    m
-                };
-                splits[k].push(Split { t: param, node });
-            }
-        }
-        for (k, &ti) in tracks.iter().enumerate() {
-            let t = &board.tracks[ti];
-            let total = track_length(t);
-            let per_nm = model.track_ps_per_nm(t.layer, t.width);
-            let list = &mut splits[k];
-            list.sort_by(|x, y| x.t.total_cmp(&y.t));
-            for w in list.windows(2) {
-                let len = (w[1].t - w[0].t) * total;
-                g.edge(w[0].node, w[1].node, len, len * per_nm, EdgeKind::Track(ti));
-            }
-        }
-
         // Pads: a node at the centre on every copper layer, barrels between them.
-        let mut pad_faces: Vec<(usize, usize, Vec<Vec<Point>>)> = Vec::new();
+        let mut pad_faces: Vec<(usize, Vec<Vec<Point>>)> = Vec::new();
         for &pi in pads {
             let pad = &board.pads[pi];
             let Some(span) = pad.copper else { continue };
@@ -216,7 +150,7 @@ impl Graph {
                         .iter()
                         .map(|p| p.outline.flatten(SNAP))
                         .collect();
-                    pad_faces.push((n, pi, rings));
+                    pad_faces.push((n, rings));
                 }
                 column.push(n);
             }
@@ -244,12 +178,121 @@ impl Graph {
             }
         }
 
-        // Legs: track ends inside pad or via copper, vias inside pads.
-        let inside_pad = |rings: &[Vec<Point>], p: Point| rings.iter().any(|r| point_in_polygon(p, r));
+        // Track ends.
+        let mut ends = Vec::new();
+        let mut track_ends = Vec::with_capacity(tracks.len());
+        let mut end_width: HashMap<usize, Coord> = HashMap::new();
+        for &ti in tracks {
+            let t = &board.tracks[ti];
+            let (s, e) = endpoints(&t.shape);
+            let a = g.end_node(&mut ends, t.layer, s);
+            let b = g.end_node(&mut ends, t.layer, e);
+            track_ends.push((a, b));
+            for n in [a, b] {
+                end_width.entry(n).or_insert(t.width);
+            }
+        }
+        // Delay of a straight leg of length `w` from node `n` on `layer`.
+        let leg = |end_width: &HashMap<usize, Coord>, n: usize, layer: Layer, w: f64| {
+            let width = end_width.get(&n).copied().unwrap_or(REFERENCE_WIDTH);
+            w * model.track_ps_per_nm(layer, width)
+        };
+
+        // Points that split a track: track ends that land on its copper (T-junctions), and
+        // pad or via centres it runs across (a part placed on the line, a via on the way).
+        let mut splits: Vec<Vec<Split>> = track_ends
+            .iter()
+            .map(|&(a, b)| vec![Split { t: 0.0, node: a }, Split { t: 1.0, node: b }])
+            .collect();
+        let crossers: Vec<(usize, Option<Coord>)> = ends
+            .iter()
+            .map(|&n| (n, None))
+            .chain(pad_faces.iter().map(|(n, _)| (*n, Some(0))))
+            .chain(via_faces.iter().map(|&(n, reach)| (n, Some(reach))))
+            .collect();
+        for &(n, anchor) in &crossers {
+            let (layer, p) = (g.nodes[n].layer, g.nodes[n].point);
+            for (k, &ti) in tracks.iter().enumerate() {
+                let t = &board.tracks[ti];
+                let (a, b) = track_ends[k];
+                if t.layer != layer || a == n || b == n {
+                    continue;
+                }
+                let Some((param, on, dist)) = project(&t.shape, p) else {
+                    continue;
+                };
+                let (pa, pb) = (g.nodes[a].point, g.nodes[b].point);
+                let near_end = on.distance(pa) <= SNAP || on.distance(pb) <= SNAP;
+                match anchor {
+                    // A track end: inside the other track's copper.
+                    None => {
+                        if dist > t.width as f64 / 2.0 + SNAP {
+                            continue;
+                        }
+                        if near_end {
+                            let end = if p.distance(pa) <= p.distance(pb) {
+                                a
+                            } else {
+                                b
+                            };
+                            let w = p.distance(g.nodes[end].point);
+                            if !g.adj[n].iter().any(|&e| {
+                                let e = g.edges[e];
+                                (e.a == end || e.b == end) && e.kind == EdgeKind::Leg
+                            }) {
+                                let ps = leg(&end_width, n, layer, w);
+                                g.edge(n, end, w, ps, EdgeKind::Leg);
+                            }
+                            continue;
+                        }
+                    }
+                    // A pad centre: the centre line passes through the pad's copper.
+                    Some(0) => {
+                        let half = t.width as f64 / 2.0;
+                        let inside = Self::faces_of(&pad_faces, n)
+                            .is_some_and(|rings| touches(rings, on, half));
+                        if !inside || near_end {
+                            continue;
+                        }
+                    }
+                    // A via centre: the centre line passes within its land.
+                    Some(reach) => {
+                        if near_end || dist > reach as f64 / 2.0 {
+                            continue;
+                        }
+                    }
+                }
+                let node = if dist <= SNAP {
+                    n
+                } else {
+                    let m = g.node(layer, on, None);
+                    end_width.insert(m, t.width);
+                    let ps = leg(&end_width, m, layer, dist);
+                    g.edge(n, m, dist, ps, EdgeKind::Leg);
+                    m
+                };
+                splits[k].push(Split { t: param, node });
+            }
+        }
+        for (k, &ti) in tracks.iter().enumerate() {
+            let t = &board.tracks[ti];
+            let total = track_length(t);
+            let per_nm = model.track_ps_per_nm(t.layer, t.width);
+            let list = &mut splits[k];
+            list.sort_by(|x, y| x.t.total_cmp(&y.t));
+            for w in list.windows(2) {
+                let len = (w[1].t - w[0].t) * total;
+                g.edge(w[0].node, w[1].node, len, len * per_nm, EdgeKind::Track(ti));
+            }
+        }
+
+        // Legs: track ends inside (or within half their width of) pad or via copper, vias
+        // inside pads.
         for &n in &ends {
             let (layer, p) = (g.nodes[n].layer, g.nodes[n].point);
-            for (c, _, rings) in &pad_faces {
-                if g.nodes[*c].layer == layer && inside_pad(rings, p) {
+            let half = end_width.get(&n).copied().unwrap_or(0) as f64 / 2.0;
+            for (c, rings) in &pad_faces {
+                if g.nodes[*c].layer == layer && touches(rings, p, half) {
                     let w = p.distance(g.nodes[*c].point);
                     let ps = leg(&end_width, n, layer, w);
                     g.edge(n, *c, w, ps, EdgeKind::Leg);
@@ -257,7 +300,7 @@ impl Graph {
             }
             for &(c, reach) in &via_faces {
                 let d = p.distance(g.nodes[c].point);
-                if g.nodes[c].layer == layer && d <= reach as f64 / 2.0 + SNAP {
+                if g.nodes[c].layer == layer && d <= reach as f64 / 2.0 + half {
                     let ps = leg(&end_width, n, layer, d);
                     g.edge(n, c, d, ps, EdgeKind::Leg);
                 }
@@ -265,15 +308,32 @@ impl Graph {
         }
         for &(c, _) in &via_faces {
             let (layer, p) = (g.nodes[c].layer, g.nodes[c].point);
-            for (pc, _, rings) in &pad_faces {
-                if g.nodes[*pc].layer == layer && inside_pad(rings, p) {
+            for (pc, rings) in &pad_faces {
+                if g.nodes[*pc].layer == layer && touches(rings, p, 0.0) {
                     let w = p.distance(g.nodes[*pc].point);
                     let ps = leg(&end_width, c, layer, w);
                     g.edge(c, *pc, w, ps, EdgeKind::Leg);
                 }
             }
         }
+        g.faces = pad_faces.into_iter().collect();
         g
+    }
+
+    fn faces_of(faces: &[(usize, Vec<Vec<Point>>)], node: usize) -> Option<&Vec<Vec<Point>>> {
+        faces.iter().find(|(n, _)| *n == node).map(|(_, r)| r)
+    }
+
+    /// Whether `node` lies inside the copper of one of `pads`' layer nodes on its layer.
+    fn inside_pads(&self, node: usize, pads: &[usize]) -> bool {
+        let (layer, p) = (self.nodes[node].layer, self.nodes[node].point);
+        pads.iter().any(|&c| {
+            self.nodes[c].layer == layer
+                && self
+                    .faces
+                    .get(&c)
+                    .is_some_and(|rings| rings.iter().any(|r| point_in_polygon(p, r)))
+        })
     }
 
     /// Shortest distances from every node of `sources` (all at 0).
@@ -305,7 +365,13 @@ impl Graph {
             for &e in &self.adj[n] {
                 let edge = self.edges[e];
                 let m = if edge.a == n { edge.b } else { edge.a };
-                let nd = d + edge.w;
+                // Legs cost more than copper so the search follows the tracks' centre lines
+                // and only cuts across a pad where no track does.
+                let nd = d + if edge.kind == EdgeKind::Leg {
+                    edge.w * LEG_COST
+                } else {
+                    edge.w
+                };
                 if nd < dist[m] {
                     dist[m] = nd;
                     prev[m] = Some(e);
@@ -358,7 +424,7 @@ impl Graph {
                 };
                 entry
                     .pairs
-                    .push(self.pair(board, model, a, b, end, &dist, &prev, a_nodes, b_nodes));
+                    .push(self.pair(board, model, a, b, end, &prev, a_nodes, b_nodes));
             }
         }
     }
@@ -371,7 +437,6 @@ impl Graph {
         a: usize,
         b: usize,
         end: usize,
-        dist: &[f64],
         prev: &[Option<usize>],
         a_nodes: &[usize],
         b_nodes: &[usize],
@@ -385,7 +450,16 @@ impl Graph {
             n = if edge.a == n { edge.b } else { edge.a };
         }
         path_edges.reverse();
-        let total = dist[end];
+        // Real distance from A along the path (the search's costs weight legs).
+        let mut at: HashMap<usize, f64> = HashMap::from([(n, 0.0)]);
+        let mut cur = (n, 0.0);
+        for &e in &path_edges {
+            let edge = self.edges[e];
+            let next = if edge.a == cur.0 { edge.b } else { edge.a };
+            cur = (next, cur.1 + edge.w);
+            at.insert(next, cur.1);
+        }
+        let total = cur.1;
 
         let mut on_path = vec![false; self.edges.len()];
         let mut per_layer: BTreeMap<usize, (Layer, f64, f64)> = BTreeMap::new();
@@ -441,14 +515,15 @@ impl Graph {
         }
         for &e in &path_edges {
             let edge = self.edges[e];
-            along.insert(edge.a, dist[edge.a]);
-            along.insert(edge.b, dist[edge.b]);
+            along.insert(edge.a, at[&edge.a]);
+            along.insert(edge.b, at[&edge.b]);
         }
         for &n in b_nodes {
             along.insert(n, total);
         }
 
-        let stubs = self.stubs(board, &on_path, &along, total, a, b);
+        let ends: Vec<usize> = a_nodes.iter().chain(b_nodes).copied().collect();
+        let stubs = self.stubs(board, &on_path, &along, total, (a, b), &ends);
         let (die_a, ps_a) = model.die(&board.pads[a]);
         let (die_b, ps_b) = model.die(&board.pads[b]);
         let (die, die_ps) = (die_a + die_b, ps_a + ps_b);
@@ -485,8 +560,8 @@ impl Graph {
         on_path: &[bool],
         along: &HashMap<usize, f64>,
         total: f64,
-        a: usize,
-        b: usize,
+        (a, b): (usize, usize),
+        ends: &[usize],
     ) -> Vec<Stub> {
         let mut seen = vec![false; self.edges.len()];
         let mut out = Vec::new();
@@ -503,6 +578,9 @@ impl Graph {
                 let (mut planar, mut vertical) = (0.0, 0.0);
                 let (mut tracks, mut vias, mut pads) = (Vec::new(), Vec::new(), Vec::new());
                 let mut rejoins = false;
+                // Copper lying wholly inside pad A or B (a track drawn across its own pad) is
+                // part of the pad, not a stub.
+                let mut inside = true;
                 while let Some(e) = stack.pop() {
                     let edge = self.edges[e];
                     match edge.kind {
@@ -518,6 +596,9 @@ impl Graph {
                         EdgeKind::PadBarrel(_) => vertical += edge.w,
                     }
                     for n in [edge.a, edge.b] {
+                        if inside && !ends.contains(&n) && !self.inside_pads(n, ends) {
+                            inside = false;
+                        }
                         if let Some(p) = self.nodes[n].pad
                             && p != a
                             && p != b
@@ -542,6 +623,11 @@ impl Graph {
                     v.sort_unstable();
                     v.dedup();
                 }
+                // Legs alone are no copper: a shortcut across a pad the path does not take,
+                // unless they lead to another pad (a part placed on the line).
+                if (inside || tracks.is_empty() && pads.is_empty()) && vertical == 0.0 {
+                    continue;
+                }
                 let (track_length, via_length) = (round(planar), round(vertical));
                 out.push(Stub {
                     length: track_length + via_length,
@@ -565,6 +651,27 @@ fn round(v: f64) -> Coord {
     v.round() as Coord
 }
 
+/// Whether `p` lies inside one of `rings` or within `margin` of its edge.
+fn touches(rings: &[Vec<Point>], p: Point, margin: f64) -> bool {
+    rings.iter().any(|r| {
+        point_in_polygon(p, r)
+            || margin > 0.0
+                && r.iter()
+                    .zip(r.iter().cycle().skip(1))
+                    .any(|(a, b)| segment_distance(p, *a, *b) <= margin + SNAP)
+    })
+}
+
+fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0.0 {
+        return p.distance(a);
+    }
+    let t = (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0);
+    let (x, y) = (a.x as f64 + t * dx, a.y as f64 + t * dy);
+    ((p.x as f64 - x).powi(2) + (p.y as f64 - y).powi(2)).sqrt()
+}
 
 /// Start and end of a track's centre line.
 fn endpoints(shape: &Shape) -> (Point, Point) {
@@ -645,4 +752,3 @@ fn project(shape: &Shape, p: Point) -> Option<(f64, Point, f64)> {
         _ => None,
     }
 }
-
