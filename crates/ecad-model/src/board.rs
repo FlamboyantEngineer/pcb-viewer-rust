@@ -107,7 +107,11 @@ impl FlatRegion {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Board {
-    /// Total finished thickness.
+    /// Total finished thickness: the sum of every stack-up layer that has a thickness, outer
+    /// copper and both solder masks included (copper, dielectric, adhesive, stiffener, solder
+    /// mask; silkscreen and paste count nothing). KiCad stores this sum as `(general
+    /// (thickness))`; the Altium reader adds up its main layer stack the same way. Without a
+    /// stack-up the source's value or [`crate::layer::DEFAULT_BOARD_THICKNESS`].
     pub thickness: Coord,
     /// Physical layers, top to bottom. May be empty when the source has no stack-up.
     pub stackup: Vec<StackEntry>,
