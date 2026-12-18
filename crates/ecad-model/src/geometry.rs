@@ -624,8 +624,8 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
                 let (ua, ub) = (lines[(k + n - 1) % n].1, lines[k].1);
                 let turn = cross(ua, ub);
                 // cos and sin of half the turn angle.
-                let cos_half = ((1.0 + dot(ua, ub)) / 2.0).max(0.0).sqrt();
-                let sin_half = ((1.0 - dot(ua, ub)) / 2.0).max(0.0).sqrt();
+                let cos_half = f64::midpoint(1.0, dot(ua, ub)).max(0.0).sqrt();
+                let sin_half = f64::midpoint(1.0, -dot(ua, ub)).max(0.0).sqrt();
                 let limit = 2.0 * d.abs();
                 if d < 0.0 && turn != 0.0 && (turn > 0.0) == ccw && d.abs() > limit * cos_half {
                     // Clip the mitre square to its bisector at `limit` from the corner.
