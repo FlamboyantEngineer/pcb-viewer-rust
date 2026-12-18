@@ -359,7 +359,8 @@ pub struct SchArea {
         serde(default, skip_serializing_if = "BTreeMap::is_empty")
     )]
     pub parameters: BTreeMap<String, String>,
-    /// Altium compile mask drawn collapsed (only its corner triangle shows).
+    /// Altium compile mask drawn collapsed (only its corner triangle shows). Altium's single
+    /// "Collapsed and Disabled" switch: a collapsed mask masks nothing.
     #[cfg_attr(feature = "serde", serde(default))]
     pub collapsed: bool,
 }
@@ -383,8 +384,9 @@ pub struct PageFrame {
 }
 
 impl Sheet {
-    /// Whether `p` lies inside one of the sheet's compile masks ([`SchAreaKind::CompileMask`];
-    /// a collapsed mask still applies): inside its region's outline and outside its holes,
+    /// Whether `p` lies inside one of the sheet's enabled compile masks
+    /// ([`SchAreaKind::CompileMask`]; a collapsed mask is Altium's "Collapsed and Disabled"
+    /// state and masks nothing): inside its region's outline and outside its holes,
     /// by the even-odd rule. Points on the boundary may count either way. An object lies in
     /// the mask, and is left out of compilation, when all its connection points are masked.
     pub fn masked(&self, p: Point) -> bool {
@@ -399,7 +401,7 @@ impl Sheet {
         };
         self.areas
             .iter()
-            .filter(|a| a.kind == SchAreaKind::CompileMask)
+            .filter(|a| a.kind == SchAreaKind::CompileMask && !a.collapsed)
             .any(|a| inside(&a.region.outline) && !a.region.holes.iter().any(inside))
     }
 
@@ -1075,9 +1077,10 @@ mod tests {
             Point::from_mm(30.0, 10.0),
             true,
         ));
+        // M4-3: Altium's collapsed state is "Collapsed and Disabled".
         assert!(
-            s.masked(Point::new(mm(25.0), mm(5.0))),
-            "collapsed masks apply"
+            !s.masked(Point::new(mm(25.0), mm(5.0))),
+            "collapsed masks are disabled"
         );
         assert!(!s.masked(Point::from_mm(35.0, 5.0)));
         assert!(!s.masked(Point::from_mm(5.0, 5.0)));
