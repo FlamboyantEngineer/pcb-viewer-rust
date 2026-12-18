@@ -1148,3 +1148,88 @@ fn generated_names_stay_unique_within_one_instance() {
     assert_eq!(names.len(), 2, "{names:?}");
     assert_eq!(project.net_rows().len(), 2);
 }
+
+/// M4-2: designators without a digit (`ANT`, `BT`) are ordinary names and match across
+/// schematic and board.
+#[test]
+fn digitless_designators_match_between_schematic_and_board() {
+    let mut s = sheet("root");
+    for (i, des) in ["ANT", "BT", "R1"].into_iter().enumerate() {
+        let y = 20.0 * i as f64;
+        s.symbols.push(resistor(des, "x", p(0.0, y), p(10.0, y)));
+    }
+    let board = board_of(&[("ANT", "1", "A"), ("BT", "1", "B"), ("R1", "1", "C")]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let rows: Vec<_> = project
+        .components
+        .iter()
+        .map(|c| (c.designator.as_str(), c.reconciliation))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("ANT", Reconciliation::Matched),
+            ("BT", Reconciliation::Matched),
+            ("R1", Reconciliation::Matched)
+        ]
+    );
+    let unmatched = codes(&project, "UNMATCHED_REFERENCE");
+    assert!(unmatched.is_empty(), "{unmatched:?}");
+    let quantity: usize = project.bom.iter().map(|r| r.quantity).sum();
+    assert_eq!(quantity, 3);
+}
+
+/// M4-3: a collapsed compile mask is Altium's "Collapsed and Disabled": it masks nothing.
+#[test]
+fn a_collapsed_compile_mask_compiles_what_it_covers() {
+    use ecad_model::geometry::{Contour, Fill, Polygon, Shape, Stroke};
+    use ecad_model::schematic::{SchArea, SchAreaKind, SchGraphic};
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "10k", p(0.0, 0.0), p(10.0, 0.0)));
+    let (a, b) = (p(-10.0, -10.0), p(20.0, 10.0));
+    s.areas.push(SchArea {
+        kind: SchAreaKind::CompileMask,
+        graphic: SchGraphic {
+            shape: Shape::Rect {
+                min: a,
+                max: b,
+                corner_radius: 0,
+            },
+            stroke: Stroke::default(),
+            fill: Fill::None,
+        },
+        region: Polygon::simple(Contour::rect(a, b)),
+        parameters: BTreeMap::new(),
+        collapsed: true,
+    });
+    let board = board_of(&[("R1", "1", "A"), ("R1", "2", "B")]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    assert_eq!(
+        project.component("R1").map(|c| c.reconciliation),
+        Some(Reconciliation::Matched)
+    );
+}
+
+/// M4-7: a symbol's `lib:name` footprint and the board's bare `name` are one BOM line.
+#[test]
+fn bom_groups_library_qualified_and_bare_footprints() {
+    let mut s = sheet("root");
+    s.symbols.push(SchSymbol {
+        footprint: Some("Resistor_SMD:R_0603".into()),
+        ..resistor("R1", "10k", p(0.0, 0.0), p(10.0, 0.0))
+    });
+    s.symbols.push(SchSymbol {
+        footprint: None,
+        ..resistor("R2", "10k", p(0.0, 20.0), p(10.0, 20.0))
+    });
+    let mut board = board_of(&[("R1", "1", "A"), ("R2", "1", "B"), ("R3", "1", "C")]);
+    for c in &mut board.components {
+        c.value = "10k".into();
+        c.footprint = "R_0603".into();
+    }
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    assert_eq!(project.bom.len(), 1, "{:?}", project.bom);
+    assert_eq!(project.bom[0].designators, ["R1", "R2", "R3"]);
+    assert_eq!(project.bom[0].footprint, "Resistor_SMD:R_0603");
+}
