@@ -152,7 +152,7 @@ impl DrawingView {
                         !box_owner(o)
                             && h.selected.contains(&o)
                             && !self.drawing.targets.opposite.contains(&o)
-                    }) || h.net.is_some() && item.net == h.net
+                    })
                 };
                 if !selected {
                     continue;
@@ -173,7 +173,7 @@ impl DrawingView {
 
     fn selection_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
         let mut shapes = Vec::new();
-        if h.net.is_some() || h.selected.iter().any(|&o| !box_owner(o)) {
+        if h.selected.iter().any(|&o| !box_owner(o)) {
             shapes.extend(self.detail_shape(rect, h, None));
         }
         for &owner in &h.selected {
@@ -194,13 +194,12 @@ impl DrawingView {
         h: &Highlight,
         hovered: Option<Owner>,
     ) {
-        if h.selected.is_empty() && h.net.is_none() {
+        if h.selected.is_empty() {
             self.highlight_cache = None;
         } else {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             key.hash(&mut hasher);
             h.selected.hash(&mut hasher);
-            h.net.hash(&mut hasher);
             let hash = hasher.finish();
             if self
                 .highlight_cache
@@ -267,9 +266,13 @@ mod tests {
             h.selected.clear();
             view.paint_feedback(ui.painter(), rect, key, &h, None);
             assert!(view.highlight_cache.is_none());
-            h.net = Some(5);
-            assert_eq!(key, view.view_key(ui, rect, &h));
             h.dim_others = true;
+            assert_eq!(key, view.view_key(ui, rect, &h));
+            h.selected.insert(Owner::SheetSymbol(0));
+            assert_ne!(key, view.view_key(ui, rect, &h));
+            // A highlighted net is drawn into the artwork itself.
+            h.selected.clear();
+            h.nets.insert(5);
             assert_ne!(key, view.view_key(ui, rect, &h));
         });
     }
@@ -329,13 +332,13 @@ mod tests {
         let Some(Shape::Mesh(pad)) = view.detail_shape(rect, &h, None) else {
             panic!("expected selected pad")
         };
+        assert_ne!(pad.vertices.len(), 0);
+        // A net is shown by dimming the rest of the board, without an overlay.
         h.selected.clear();
-        h.net = Some(0);
-        let Some(Shape::Mesh(net)) = view.detail_shape(rect, &h, None) else {
-            panic!("expected selected net")
-        };
-        assert!(net.vertices.len() > pad.vertices.len());
-        h.net = None;
+        h.nets.insert(0);
+        assert!(view.detail_shape(rect, &h, None).is_none());
+        assert_eq!(view.selection_shapes(rect, &h), Vec::<Shape>::new());
+        h.nets.clear();
         assert!(view.detail_shape(rect, &h, None).is_none());
     }
 

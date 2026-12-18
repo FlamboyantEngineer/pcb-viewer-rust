@@ -15,10 +15,14 @@ use egui::{
 
 use crate::camera::Camera2d;
 
+mod net;
 #[cfg(feature = "images")]
 mod picture;
 mod prepare;
 mod selection;
+
+pub use net::NET_DIM;
+use net::{NetCache, Tint};
 
 /// How the pointer pans, zooms and selects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -110,8 +114,10 @@ impl Overlay {
 pub struct Highlight {
     /// Selected owners, drawn in the selection colour.
     pub selected: BTreeSet<Owner>,
-    /// A board net to highlight.
-    pub net: Option<usize>,
+    /// Board nets to highlight. Their tracks, pads, vias and zones keep their layer colours
+    /// and everything else is drawn at [`NET_DIM`] brightness, whatever `dim_others` says
+    /// (`dim_others: true` is the usual pairing). Empty highlights no net.
+    pub nets: BTreeSet<usize>,
     /// Dim everything that is not selected or on the net.
     pub dim_others: bool,
 }
@@ -171,6 +177,8 @@ struct LayerMesh {
     /// and drawn as a texture; without it, or when it cannot be decoded, it is drawn as a
     /// framed placeholder naming its type, so the picture's place stays visible.
     images: Vec<usize>,
+    /// The layer split for highlighted net sets, made the first time each set is shown.
+    nets: NetCache,
 }
 
 struct TextLines {
@@ -276,6 +284,7 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
         text_mesh: text_mesh.into(),
         texts,
         min_pen,
+        nets: NetCache::default(),
     }
 }
 
@@ -729,12 +738,27 @@ impl DrawingView {
         self.camera.mirrored.hash(&mut s);
         self.visible.hash(&mut s);
         self.active_layer.hash(&mut s);
-        // Changing selection alone does not change the document artwork.
-        (h.dim_others && (!h.selected.is_empty() || h.net.is_some())).hash(&mut s);
+        // Changing selection alone does not change the document artwork; a highlighted
+        // net does.
+        let nets = self.board_nets(h);
+        (h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && nets.is_none())
+            .hash(&mut s);
+        nets.hash(&mut s);
         // Laid-out text belongs to the fonts of the current style and scale.
         ui.visuals().dark_mode.hash(&mut s);
         ui.ctx().pixels_per_point().to_bits().hash(&mut s);
         s.finish()
+    }
+
+    /// The highlighted nets, when there are some and this is a board drawing (net ids are
+    /// board nets).
+    fn board_nets<'h>(&self, h: &'h Highlight) -> Option<&'h BTreeSet<usize>> {
+        Some(&h.nets).filter(|n| !n.is_empty()).filter(|_| {
+            self.drawing
+                .layers
+                .iter()
+                .any(|l| l.kind != ecad_draw::LayerKind::Schematic)
+        })
     }
 
     /// Screen rectangle of a world box.
@@ -745,13 +769,14 @@ impl DrawingView {
         )
     }
 
-    fn mesh_shape(&self, rect: Rect, t: &Tess, alpha: f32) -> Option<Shape> {
+    fn mesh_shape(&self, rect: Rect, t: &Tess, tint: impl Into<Tint>) -> Option<Shape> {
         if t.mesh.indices.is_empty() {
             return None;
         }
+        let tint = tint.into();
         let mut mesh = Mesh::default();
         mesh.indices.clone_from(&t.mesh.indices);
-        let full = alpha.to_bits() == 1.0_f32.to_bits();
+        let full = tint.is_identity();
         mesh.vertices = t
             .mesh
             .positions
@@ -760,7 +785,7 @@ impl DrawingView {
             .map(|(p, c)| Vertex {
                 pos: self.camera.to_screen(rect, *p),
                 uv: egui::epaint::WHITE_UV,
-                color: if full { *c } else { c.gamma_multiply(alpha) },
+                color: if full { *c } else { tint.apply(*c) },
             })
             .collect();
         Some(Shape::mesh(mesh))
@@ -842,6 +867,30 @@ impl DrawingView {
         }
     }
 
+    /// Splits the prepared layers for the net set `n` where they have not been split for it
+    /// yet. Only layers holding one of the nets are tessellated again.
+    fn prepare_nets(&mut self, n: &BTreeSet<usize>) {
+        let missing: Vec<usize> = (0..self.drawing.layers.len())
+            .filter(|&i| {
+                self.meshes
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|m| !m.nets.has(n))
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let drawing = Arc::clone(&self.drawing);
+        let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
+        let made = prepare::layers(&layers, |l| net::split(l, n));
+        for (i, split) in missing.into_iter().zip(made) {
+            if let Some(m) = self.meshes[i].as_mut() {
+                m.nets.insert(n.clone(), split);
+            }
+        }
+    }
+
     /// Decodes and uploads the embedded images of the visible layers that are in view and
     /// not decoded yet.
     #[cfg(feature = "images")]
@@ -908,8 +957,17 @@ impl DrawingView {
         if let Some(m) = &self.substrate {
             shapes.extend(self.mesh_shape(rect, m, 1.0));
         }
-        let any_highlight = !h.selected.is_empty() || h.net.is_some();
-        let dim = h.dim_others && any_highlight;
+        // A highlighted net fades every other coat layer by layer, so the net keeps its
+        // colours and its place in the stack. A selection alone veils the scene once.
+        let net = self.board_nets(h);
+        if let Some(n) = net {
+            self.prepare_nets(n);
+        }
+        let net_dim = Tint {
+            alpha: 1.0,
+            dim: net.map(|_| c32(self.drawing.background)),
+        };
+        let dim = h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && net.is_none();
         let dim_board = dim
             && self
                 .drawing
@@ -941,10 +999,25 @@ impl DrawingView {
             // A translucent mesh already contains the complete trace. A second
             // hairline or text pass would reapply its alpha at subpixel zoom.
             let hairlines = layer.kind == ecad_draw::LayerKind::Schematic || alpha >= 1.0;
+            let rest = Tint { alpha, ..net_dim };
+            let ink = |it: &Item| {
+                if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
+                    Tint::from(alpha)
+                } else {
+                    rest
+                }
+            };
             if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
-                shapes.extend(self.mesh_shape(rect, &m.mesh, alpha));
+                match net.and_then(|n| m.nets.get(n)) {
+                    Some(split) => {
+                        let under = split.rest.as_ref().unwrap_or(&m.mesh);
+                        shapes.extend(self.mesh_shape(rect, under, rest));
+                        shapes.extend(self.mesh_shape(rect, &split.net, alpha));
+                    }
+                    None => shapes.extend(self.mesh_shape(rect, &m.mesh, rest)),
+                }
                 if m.min_pen * cam.scale >= 1.5 {
-                    shapes.extend(self.mesh_shape(rect, &m.text_mesh, alpha));
+                    shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
                 } else if hairlines {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
                     // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
@@ -954,7 +1027,7 @@ impl DrawingView {
                             continue;
                         }
                         let it = &layer.items[t.item];
-                        let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                        let color = ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                         // egui fades lines thinner than a pixel, much as KiCad's
                         // anti-aliasing does.
                         let stroke = egui::Stroke::new((t.pen * cam.scale).max(0.6), color);
@@ -971,7 +1044,7 @@ impl DrawingView {
                 _ => &[],
             };
             for it in lines.iter().map(|&i| &layer.items[i]) {
-                let color = || c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                let color = || ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                 match &it.prim {
                     Prim::Stroke {
                         points,
@@ -1009,7 +1082,7 @@ impl DrawingView {
                 let it = &layer.items[i];
                 let bounds = self.item_bounds.0[li][i];
                 if let Some(s) =
-                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, alpha)
+                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, ink(it))
                 {
                     shapes.push(s);
                 }
@@ -1031,12 +1104,12 @@ impl DrawingView {
                         mesh.add_rect_with_uv(
                             Rect::from_two_pos(to(min), to(max)),
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE.gamma_multiply(alpha),
+                            ink(it).image(),
                         );
                         shapes.push(Shape::mesh(mesh));
                         continue;
                     }
-                    let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+                    let color = ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                     let mime = self
                         .drawing
                         .images
@@ -1068,7 +1141,7 @@ impl DrawingView {
         layer: &DrawLayer,
         view: Bounds,
         min_px: f32,
-        alpha: f32,
+        tint: Tint,
     ) -> Option<Shape> {
         let Prim::Text {
             text,
@@ -1089,7 +1162,7 @@ impl DrawingView {
         if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
             return None;
         }
-        let color = c32(it.color.unwrap_or(layer.color)).gamma_multiply(alpha);
+        let color = tint.apply(c32(it.color.unwrap_or(layer.color)));
         // Quantise the font size so zooming reuses laid-out text.
         let size = (px * 4.0).round() / 4.0;
         let (plain, bars) = ecad_draw::font::overbars(text, layout.net_bars);
@@ -1458,7 +1531,7 @@ mod tests {
                     &v.drawing.layers[0],
                     bounds,
                     0.0,
-                    1.0,
+                    1.0.into(),
                 );
                 let Some(Shape::Text(text)) = shape else {
                     panic!("expected text");
@@ -1491,7 +1564,7 @@ mod tests {
                 &v.drawing.layers[0],
                 bounds,
                 0.0,
-                1.0,
+                1.0.into(),
             );
             let Some(Shape::Vec(inks)) = shape else {
                 panic!("expected bold text");

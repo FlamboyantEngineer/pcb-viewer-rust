@@ -55,7 +55,7 @@ fn large_board_frame_times() {
         });
     });
     let sel = Highlight {
-        net: Some(3),
+        nets: std::collections::BTreeSet::from([3]),
         ..Highlight::default()
     };
     time("panning with a net highlighted", 30, |i| {
