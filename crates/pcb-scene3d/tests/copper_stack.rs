@@ -584,7 +584,30 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         },
         ..Hole::default()
     });
-    let probes: [([f32; 2], [bool; 2]); 16] = [
+    // D4-2: on a negative plane a dark graphic removes copper and a later clear graphic
+    // inside it restores it, in both views and on both planes.
+    for layer in [IN1, TOP] {
+        for (min, max, clear) in [
+            ((-5.0, 1.5), (-3.5, 4.5), false),
+            ((-4.6, 2.5), (-3.9, 3.5), true),
+        ] {
+            b.graphics.push(Graphic {
+                layer,
+                shape: Shape::Rect {
+                    min: Point::from_mm(min.0, min.1),
+                    max: Point::from_mm(max.0, max.1),
+                    corner_radius: 0,
+                },
+                stroke: Stroke::default(),
+                filled: true,
+                component: None,
+                net: None,
+                clear,
+                keepout: None,
+            });
+        }
+    }
+    let probes: [([f32; 2], [bool; 2]); 18] = [
         // [inner plane, outer plane]
         ([-7.5, 1.5], [true, true]),     // open plane
         ([-7.75, -1.25], [false, true]), // in the GND zone's hole
@@ -602,6 +625,8 @@ fn negative_planes_cover_the_same_points_in_2d_and_3d() {
         ([-6.8, 3.0], [true, true]),  // beside a free hole: no antipad (D4-1)
         ([3.0, -3.5], [false, true]), // split track on the inner plane only
         ([3.0, -3.0], [true, true]),
+        ([-4.8, 2.0], [false, false]), // dark graphic (D4-2)
+        ([-4.25, 3.0], [true, true]),  // clear graphic inside it restores the plane
     ];
 
     let drawing = ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
