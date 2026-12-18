@@ -27,9 +27,9 @@ pub mod step;
 mod surface;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId, StackRegion};
+use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
-use ecad_model::layer::Side;
+use ecad_model::layer::{Layer, Side};
 
 use crate::math::{Mat4, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate};
 use crate::mesh::{Mesh, Xy, circle, stadium};
@@ -201,6 +201,47 @@ pub struct Scene {
     pub components: Vec<ComponentNode>,
 }
 
+/// Which part of one net's copper [`build_net_overlay`] builds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetFilter {
+    /// The net.
+    pub net: NetId,
+    /// The copper layers to build; `None` builds every layer.
+    pub layers: Option<Vec<Layer>>,
+    /// Build the plated walls of the net's vias and pad holes.
+    pub barrels: bool,
+}
+
+impl NetFilter {
+    /// All of the net's copper: every layer and its plated holes.
+    pub fn all(net: NetId) -> Self {
+        Self {
+            net,
+            layers: None,
+            barrels: true,
+        }
+    }
+}
+
+/// Builds the copper of one net as meshes that lie exactly on the board's own: the same
+/// names, materials and heights as in [`build_scene`], so a viewer can draw them over the
+/// board (with a small depth bias) to highlight the net, and hide them with the same layer
+/// switches. Each outer layer is split as the board is: copper in a mask opening (`copper_*`
+/// and `finish_*`), copper under mask (`mask_relief_*`, at the coating's height) and the
+/// foil's edges. Plated walls of the net's vias and pad holes are in `via_barrels` and
+/// `hole_plating`. There is no laminate, mask film, paste, silkscreen or component.
+///
+/// The cost grows with the net's own items, not with the board: drill holes, mask openings
+/// and clear artwork are taken from the whole board only where they meet the net.
+pub fn build_net_overlay(board: &Board, options: &SceneOptions, filter: &NetFilter) -> Scene {
+    let mut b = Builder::new(board, options);
+    b.net = Some(filter);
+    b.build_stack_regions();
+    let mut scene = b.scene;
+    scene.meshes.retain(|m| !m.is_empty());
+    scene
+}
+
 /// Builds the scene for a board.
 pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
     let mut b = Builder::new(board, options);
@@ -226,6 +267,8 @@ struct Builder<'a> {
     /// The outline's bounds; surface shapes entirely outside it (notes and drawings that
     /// fabrication files often carry) are left out.
     limit: Option<BBox>,
+    /// Build only this net's copper ([`build_net_overlay`]).
+    net: Option<&'a NetFilter>,
 }
 
 impl<'a> Builder<'a> {
@@ -258,7 +301,14 @@ impl<'a> Builder<'a> {
                 }
                 (!b.is_empty()).then_some(b)
             },
+            net: None,
         }
+    }
+
+    /// Whether an item on `net` belongs in what is being built: always for a whole board,
+    /// only the filter's own net for a net overlay.
+    fn on_net(&self, net: Option<NetId>) -> bool {
+        self.net.is_none_or(|f| net == Some(f.net))
     }
 
     fn xy(&self, p: Point) -> Xy {

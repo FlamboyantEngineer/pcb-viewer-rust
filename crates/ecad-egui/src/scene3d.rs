@@ -3,10 +3,12 @@
 //! The app must run eframe with the glow renderer and a depth buffer
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
+mod net;
 mod picking;
 mod progressive;
 mod surface;
 
+pub use net::{NetHighlighter, NetOverlay};
 pub use progressive::ComponentBatches;
 pub use surface::Surface;
 
@@ -422,6 +424,12 @@ pub struct Scene3dView {
     pub show_components: bool,
     /// Background colour.
     pub background: Color32,
+    /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
+    pub net_color: Color32,
+    /// While a net is highlighted, how far everything else fades toward the background:
+    /// 0 leaves it as it is, 1 hides it. [`NET_FADE`] by default; hosts may change it.
+    pub dim: f32,
+    net: Option<Arc<Scene3dData>>,
     fitted: bool,
     last: (Rect, [f32; 16]),
 }
@@ -445,6 +453,9 @@ impl Scene3dView {
             camera: OrbitCamera::default(),
             show_components: true,
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
+            net_color: NET_COLOR,
+            dim: NET_FADE,
+            net: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
         }
@@ -454,6 +465,18 @@ impl Scene3dView {
     /// Use [`Scene3dData::filtered`] for a layer change and [`Self::fit`] to reframe.
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         self.data = data;
+    }
+
+    /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
+    /// board in [`Self::net_color`] while the rest fades by [`Self::dim`]. Apply the board's
+    /// layer filter ([`Scene3dData::filtered`]) to it too. `None` ends the highlight.
+    pub fn set_net_overlay(&mut self, overlay: Option<Arc<Scene3dData>>) {
+        self.net = overlay;
+    }
+
+    /// The highlighted net's copper.
+    pub fn net_overlay(&self) -> Option<&Arc<Scene3dData>> {
+        self.net.as_ref()
     }
 
     /// The scene shown.
@@ -581,6 +604,12 @@ impl Scene3dView {
         self.last = (rect, vp);
         ui.painter().rect_filled(rect, 0.0, self.background);
         let data = self.data.clone();
+        let net = self.net.clone().filter(|n| !n.meshes.is_empty());
+        let look = Look::new(
+            self.net_color,
+            self.background,
+            net.is_some().then_some(self.dim),
+        );
         let gpu = self.gpu.clone();
         let selected = selected.clone();
         let show_components = self.show_components;
@@ -590,6 +619,8 @@ impl Scene3dView {
                 g.paint(
                     painter.gl(),
                     &data,
+                    net.as_deref(),
+                    look,
                     &vp,
                     &selected,
                     show_components,
@@ -603,6 +634,46 @@ impl Scene3dView {
             callback: Arc::new(cb),
         });
         ev
+    }
+}
+
+/// How far [`Scene3dView::dim`] fades the rest of the scene by default while nets are
+/// highlighted (half way to the background).
+pub const NET_FADE: f32 = 0.5;
+
+/// The 2D view's net highlight colour.
+const NET_COLOR: Color32 = Color32::from_rgb(0xff, 0x8b, 0x24);
+
+/// Colours of a net highlight, in sRGB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Look {
+    /// The net's colour and how much of it replaces exposed metal.
+    tint: [f32; 4],
+    /// The same through solder mask, which keeps more of the coating's colour.
+    covered_tint: [f32; 4],
+    /// The background and how far the rest of the scene fades toward it.
+    fade: [f32; 4],
+}
+
+impl Look {
+    fn new(net: Color32, background: Color32, dim: Option<f32>) -> Self {
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+        let [r, g, b] = rgb(net);
+        let [br, bg, bb] = rgb(background);
+        Self {
+            tint: [r, g, b, 0.8],
+            covered_tint: [r, g, b, 0.6],
+            fade: [br, bg, bb, dim.map_or(0.0, |d| d.clamp(0.0, 1.0))],
+        }
+    }
+
+    /// `(tint, fade)` for a mesh of the board (`net` false) or of the net.
+    fn of(&self, surface: Surface, net: bool) -> ([f32; 4], [f32; 4]) {
+        match (net, surface) {
+            (false, _) => ([0.0; 4], self.fade),
+            (true, Surface::CoveredCopper) => (self.covered_tint, [0.0; 4]),
+            (true, _) => (self.tint, [0.0; 4]),
+        }
     }
 }
 
@@ -622,6 +693,22 @@ fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4], [f32; 3]) 
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn a_net_highlight_tints_its_copper_and_fades_the_rest() {
+        let look = Look::new(NET_COLOR, Color32::from_rgb(0, 0, 255), Some(0.5));
+        let (tint, fade) = look.of(Surface::Copper, false);
+        assert_eq!(tint[3], 0.0);
+        assert_eq!(fade, [0.0, 0.0, 1.0, 0.5]);
+        let (tint, fade) = look.of(Surface::Gold, true);
+        assert_eq!(fade[3], 0.0);
+        assert!((tint[0] - 1.0).abs() < 1e-6 && tint[3] > 0.0);
+        // Through mask the net keeps more of the coating's colour.
+        assert!(look.of(Surface::CoveredCopper, true).0[3] < tint[3]);
+        // No net, no fade; the amount is clamped.
+        assert_eq!(Look::new(NET_COLOR, Color32::BLACK, None).fade[3], 0.0);
+        assert_eq!(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3], 1.0);
+    }
 
     fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
         CpuMesh {
@@ -752,9 +839,12 @@ struct UploadPlan {
     create: Vec<usize>,
 }
 
-fn upload_plan(meshes: &[CpuMesh], resident: impl Fn(&BufferKey) -> bool) -> UploadPlan {
+fn upload_plan<'a>(
+    meshes: impl IntoIterator<Item = &'a CpuMesh>,
+    resident: impl Fn(&BufferKey) -> bool,
+) -> UploadPlan {
     let mut plan = UploadPlan::default();
-    for (i, m) in meshes.iter().enumerate() {
+    for (i, m) in meshes.into_iter().enumerate() {
         let key = BufferKey::of(m);
         plan.order.push(key);
         if plan.keep.insert(key) && !resident(&key) {
@@ -809,11 +899,13 @@ mod gl {
     pub(super) struct Gpu {
         program: Option<glow::Program>,
         failed: bool,
-        generation: u64,
+        /// Generations of the scene and of the net overlay last uploaded.
+        generation: (u64, u64),
         /// One set of GL objects per distinct CPU buffer pair: placements of one model
         /// share them and differ only in `u_model`.
         buffers: HashMap<BufferKey, Uploaded>,
-        /// The buffers of each mesh of the scene last uploaded, in scene order.
+        /// The buffers of each mesh of the scene last uploaded, in scene order, then those
+        /// of the net overlay.
         order: Vec<BufferKey>,
     }
 
@@ -871,8 +963,15 @@ mod gl {
             }
         }
 
-        fn upload(&mut self, gl: &glow::Context, data: &Scene3dData) {
-            let plan = upload_plan(&data.meshes, |k| self.buffers.contains_key(k));
+        fn upload(&mut self, gl: &glow::Context, data: &Scene3dData, net: Option<&Scene3dData>) {
+            // The overlay has its own buffers, so changing the highlighted net uploads only
+            // the net's copper and keeps the board's resident.
+            let meshes: Vec<&super::CpuMesh> = data
+                .meshes
+                .iter()
+                .chain(net.iter().flat_map(|n| &n.meshes))
+                .collect();
+            let plan = upload_plan(meshes.iter().copied(), |k| self.buffers.contains_key(k));
             unsafe {
                 // Free what the new scene no longer uses: a layer filter or a replaced
                 // scene drops meshes, progressive snapshots keep the earlier ones.
@@ -886,7 +985,7 @@ mod gl {
                     keep
                 });
                 for &i in &plan.create {
-                    let m = &data.meshes[i];
+                    let m = meshes[i];
                     // A failed upload leaves its meshes undrawn; the rest still draw.
                     let Ok(vao) = gl.create_vertex_array() else {
                         continue;
@@ -932,7 +1031,7 @@ mod gl {
                 }
             }
             self.order = plan.order;
-            self.generation = data.generation;
+            self.generation = (data.generation, net.map_or(0, |n| n.generation));
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -940,6 +1039,8 @@ mod gl {
             &mut self,
             gl: &Arc<glow::Context>,
             data: &Scene3dData,
+            net: Option<&Scene3dData>,
+            look: super::Look,
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
             show_components: bool,
@@ -949,8 +1050,8 @@ mod gl {
             let Some(program) = self.program(gl) else {
                 return;
             };
-            if self.generation != data.generation {
-                self.upload(gl, data);
+            if self.generation != (data.generation, net.map_or(0, |n| n.generation)) {
+                self.upload(gl, data, net);
             }
             unsafe {
                 gl.enable(glow::DEPTH_TEST);
@@ -976,6 +1077,10 @@ mod gl {
                 let u_normal = loc("u_normal");
                 let u_color = loc("u_color");
                 let u_emissive = loc("u_emissive");
+                let u_tint = loc("u_tint");
+                let u_fade = loc("u_fade");
+                let board = data.meshes.len();
+                let mut offset = false;
                 // Resolve all opaque copper first. A thin laminate is one optical
                 // film, so blend only its near face over the far-side conductors.
                 // Translucent models come last, blended without writing depth.
@@ -992,10 +1097,32 @@ mod gl {
                             gl.depth_mask(false);
                         }
                     }
-                    for (m, key) in data.meshes.iter().zip(&self.order) {
+                    let overlay = net.iter().flat_map(|n| &n.meshes);
+                    for (i, (m, key)) in data
+                        .meshes
+                        .iter()
+                        .chain(overlay)
+                        .zip(&self.order)
+                        .enumerate()
+                    {
                         if Pass::of(m) != pass || (m.component.is_some() && !show_components) {
                             continue;
                         }
+                        let on_net = i >= board;
+                        if on_net != offset {
+                            // The net's copper lies on the board's own surfaces: pull it
+                            // slightly toward the eye so it wins the depth test.
+                            if on_net {
+                                gl.enable(glow::POLYGON_OFFSET_FILL);
+                                gl.polygon_offset(-1.0, -4.0);
+                            } else {
+                                gl.disable(glow::POLYGON_OFFSET_FILL);
+                            }
+                            offset = on_net;
+                        }
+                        let (tint, fade) = look.of(m.surface, on_net);
+                        gl.uniform_4_f32_slice(u_tint.as_ref(), &tint);
+                        gl.uniform_4_f32_slice(u_fade.as_ref(), &fade);
                         let Some(up) = self.buffers.get(key) else {
                             continue;
                         };
@@ -1021,6 +1148,7 @@ mod gl {
                         gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
                     }
                 }
+                gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.disable(glow::CULL_FACE);
                 gl.depth_mask(true);
                 gl.bind_vertex_array(None);

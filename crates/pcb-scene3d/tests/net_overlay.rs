@@ -1,0 +1,226 @@
+//! One net's copper, built to lie exactly on the board's own copper.
+
+use ecad_model::board::{Board, Graphic, Pad, PadShape, Track, Via, ViaMask, Zone};
+use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
+use ecad_model::layer::{Layer, LayerSpan};
+use pcb_scene3d::{NetFilter, Scene, SceneOptions, build_net_overlay, build_scene};
+
+fn board() -> Board {
+    let track = |net, x0: f64, x1: f64| Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.5),
+        shape: Shape::Line {
+            start: Point::from_mm(x0, 0.0),
+            end: Point::from_mm(x1, 0.0),
+        },
+        net: Some(net),
+        component: None,
+    };
+    let pad = |net, x| Pad {
+        position: Point::from_mm(x, 2.0),
+        shape: PadShape::Rect,
+        size: Size::new(mm(1.0), mm(1.0)),
+        mask: [true; 2],
+        net: Some(net),
+        ..Pad::default()
+    };
+    let via = |net, x| Via {
+        position: Point::from_mm(x, -2.0),
+        diameter: mm(0.8),
+        drill: mm(0.4),
+        span: LayerSpan::THROUGH,
+        net: Some(net),
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    };
+    Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(
+            Point::from_mm(-10.0, -5.0),
+            Point::from_mm(10.0, 5.0),
+        )],
+        tracks: vec![track(0, -8.0, -1.0), track(1, 1.0, 8.0)],
+        pads: vec![pad(0, -3.0), pad(1, 3.0)],
+        vias: vec![via(0, -6.0), via(1, 6.0)],
+        ..Board::default()
+    }
+}
+
+// Whether a horizontal triangle of the mesh covers the point.
+fn covers(scene: &Scene, name: &str, [x, y]: [f32; 2]) -> bool {
+    let Some(mesh) = scene.meshes.iter().find(|m| m.name == name) else {
+        return false;
+    };
+    mesh.indices.as_chunks::<3>().0.iter().any(|tri| {
+        let [a, b, c] = tri.map(|idx| mesh.positions[idx as usize]);
+        let edge =
+            |p: [f32; 3], q: [f32; 3]| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+        let d = [edge(a, b), edge(b, c), edge(c, a)];
+        let area = d.iter().sum::<f32>();
+        area.abs() > 1e-8 && d.iter().all(|v| *v * area.signum() >= -1e-7)
+    })
+}
+
+fn names(scene: &Scene) -> Vec<&str> {
+    scene.meshes.iter().map(|m| m.name.as_str()).collect()
+}
+
+#[test]
+fn the_overlay_holds_only_the_nets_copper_split_like_the_board() {
+    let b = board();
+    let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
+    // The track runs under mask; the pad is exposed and finished.
+    assert!(covers(&net, "mask_relief_top", [-5.0, 0.0]));
+    assert!(covers(&net, "copper_top", [-5.0, 0.0]));
+    assert!(covers(&net, "finish_top", [-3.0, 2.0]));
+    assert!(!covers(&net, "mask_relief_top", [-3.0, 2.0]));
+    // The tented via's land is under mask on both faces.
+    assert!(covers(&net, "mask_relief_top", [-6.35, -2.0]));
+    assert!(covers(&net, "mask_relief_bottom", [-6.35, -2.0]));
+    // Nothing of the other net.
+    for name in names(&net) {
+        for x in [3.0, 5.0, 6.35] {
+            for y in [-2.0, 0.0, 2.0] {
+                assert!(!covers(&net, name, [x, y]), "{name} at {x},{y}");
+            }
+        }
+    }
+    let barrels = net.meshes.iter().find(|m| m.name == "via_barrels").unwrap();
+    assert!(barrels.positions.iter().all(|p| p[0] < -5.0), "{barrels:?}");
+    // No substrate, coating film, paste, silkscreen or component.
+    for name in names(&net) {
+        assert!(
+            !name.starts_with("board_")
+                && !name.starts_with("mask_top")
+                && !name.starts_with("mask_bottom")
+                && !name.starts_with("paste")
+                && !name.starts_with("silkscreen"),
+            "{name}"
+        );
+    }
+    assert!(net.components.is_empty(), "{:?}", net.components);
+}
+
+#[test]
+fn the_overlay_lies_on_the_boards_own_surfaces() {
+    let b = board();
+    let whole = build_scene(&b, &SceneOptions::default());
+    let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
+    assert_eq!(net.origin, whole.origin);
+    assert_eq!(net.materials, whole.materials);
+    for mesh in &net.meshes {
+        let board = whole.meshes.iter().find(|m| m.name == mesh.name).unwrap();
+        assert_eq!(mesh.material, board.material, "{}", mesh.name);
+        // Every flat triangle sits at a height the board's mesh of that name has, over
+        // a point that mesh covers.
+        let heights: Vec<f32> = board.positions.iter().map(|p| p[2]).collect();
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| mesh.positions[i as usize]);
+            // Flat triangles only; walls are vertical.
+            if (a[2] - b[2]).abs() > 1e-6 || (b[2] - c[2]).abs() > 1e-6 {
+                continue;
+            }
+            assert!(heights.contains(&a[2]), "{} at {}", mesh.name, a[2]);
+            let centre = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+            assert!(
+                covers(&whole, &mesh.name, centre),
+                "{} {centre:?}",
+                mesh.name
+            );
+        }
+    }
+}
+
+#[test]
+fn clear_artwork_still_erases_the_nets_copper() {
+    let mut b = board();
+    b.graphics.push(Graphic {
+        layer: Layer::TOP_COPPER,
+        shape: Shape::Rect {
+            min: Point::from_mm(-6.0, -1.0),
+            max: Point::from_mm(-4.0, 1.0),
+            corner_radius: 0,
+        },
+        stroke: Stroke::default(),
+        filled: true,
+        component: None,
+        net: None,
+        clear: true,
+        keepout: None,
+    });
+    // Clear artwork erases only what is drawn before it, so draw the track as a graphic.
+    b.graphics.insert(
+        0,
+        Graphic {
+            layer: Layer::TOP_COPPER,
+            shape: Shape::Rect {
+                min: Point::from_mm(-8.0, -0.25),
+                max: Point::from_mm(-1.0, 0.25),
+                corner_radius: 0,
+            },
+            stroke: Stroke::default(),
+            filled: true,
+            component: None,
+            net: Some(0),
+            clear: false,
+            keepout: None,
+        },
+    );
+    b.tracks.clear();
+    let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
+    assert!(covers(&net, "copper_top", [-7.0, 0.0]));
+    assert!(!covers(&net, "copper_top", [-5.0, 0.0]));
+    let other = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
+    assert!(!covers(&other, "copper_top", [-7.0, 0.0]));
+}
+
+#[test]
+fn a_filter_builds_only_the_layers_and_barrels_asked_for() {
+    let b = board();
+    let filter = NetFilter {
+        net: 0,
+        layers: Some(vec![Layer::BOTTOM_COPPER]),
+        barrels: false,
+    };
+    let net = build_net_overlay(&b, &SceneOptions::default(), &filter);
+    assert!(!net.meshes.is_empty(), "{:?}", names(&net));
+    for name in names(&net) {
+        assert!(name.ends_with("_bottom"), "{name}");
+    }
+    let filter = NetFilter {
+        net: 0,
+        layers: Some(Vec::new()),
+        barrels: true,
+    };
+    assert_eq!(
+        names(&build_net_overlay(&b, &SceneOptions::default(), &filter)),
+        ["via_barrels"]
+    );
+    // A net with no copper builds nothing.
+    let none = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(7));
+    assert!(none.meshes.is_empty(), "{:?}", names(&none));
+}
+
+#[test]
+fn a_negative_plane_belongs_to_the_net_of_its_zone() {
+    let mut b = board();
+    b.copper_layer_count = 4;
+    let inner = Layer::Copper(1);
+    b.negative_planes.push(inner);
+    b.zones.push(Zone {
+        layer: inner,
+        net: Some(1),
+        outline: Contour::rect(Point::from_mm(-8.0, -4.0), Point::from_mm(8.0, 4.0)),
+        holes: Vec::new(),
+        fill: Vec::new(),
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    let plane = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(1));
+    assert!(covers(&plane, "inner_copper_1", [0.0, 0.0]));
+    let other = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
+    assert!(!names(&other).contains(&"inner_copper_1"));
+}

@@ -2,6 +2,9 @@ in vec3 v_normal;
 in vec3 v_position;
 uniform vec4 u_color;
 uniform vec3 u_emissive;
+// A highlighted net's colour and strength; the background and how far to fade toward it.
+uniform vec4 u_tint;
+uniform vec4 u_fade;
 uniform vec3 u_view;
 uniform vec3 u_eye;
 uniform int u_surface;
@@ -191,6 +194,12 @@ void main() {
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
+    if (u_tint.a > 0.0) {
+        // Keep the surface's light and shade under the net's colour.
+        float shade = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = mix(color, u_tint.rgb * (0.62 + 0.55 * shade), u_tint.a);
+    }
+    color = mix(color, u_fade.rgb, u_fade.a);
     // egui's blend function expects premultiplied display colours.
     // Models keep their material alpha (VRML transparency, STEP transparency, model opacity).
     float opacity = (u_surface == FLEX_LAMINATE || u_surface == MODEL) ? u_color.a : 1.0;
