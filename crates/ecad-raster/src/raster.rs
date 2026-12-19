@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use ecad_draw::board::{BoardOptions, board_area, board_drawing};
+use ecad_draw::board::{BoardOptions, board_area, board_drawing_with_drill_spans};
 use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt};
+use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
 use resvg::tiny_skia::{
     self, BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke,
@@ -420,14 +421,20 @@ pub(crate) fn mask_items<'a>(
 
 /// The drawing every capture and check of a frame is made from: all layers, seen from
 /// `side`.
-pub(crate) fn drawing(board: &Board, side: Side) -> Drawing {
-    board_drawing(
+pub(crate) struct BoardDrawing {
+    pub drawing: Drawing,
+    pub spans: Vec<LayerSpan>,
+}
+
+pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
+    let (drawing, spans) = board_drawing_with_drill_spans(
         board,
         &BoardOptions {
             side,
             ..BoardOptions::default()
         },
-    )
+    );
+    BoardDrawing { drawing, spans }
 }
 
 /// The drawing layer of `layer`, if the board has anything on it.
@@ -450,33 +457,32 @@ pub fn layer_mask(
 }
 
 pub(crate) fn layer_mask_in(
-    d: &Drawing,
+    d: &BoardDrawing,
     frame: &Frame,
     layer: Layer,
     nets: Option<&BTreeSet<usize>>,
     kinds: Option<&[ItemKind]>,
 ) -> Mask {
-    let mut m = lands_in(d, frame, layer, nets, kinds);
-    if let Some(h) = d.layer("holes") {
-        if layer == Layer::Drill {
-            m = m.or(&mask_items(frame, &h.items, |_| true));
-        } else if layer.is_copper() {
-            // A drilled hole has no copper across it, plated or not.
-            m = m.and_not(&mask_items(frame, &h.items, |_| true));
-        }
+    let pm = layer_pixels(d, frame, layer, kinds, |it| {
+        nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
+            .then_some(Color::WHITE)
+    });
+    Mask {
+        width: frame.width,
+        height: frame.height,
+        bits: pm.pixels().iter().map(|p| p.alpha() > 0).collect(),
     }
-    m
 }
 
 /// [`layer_mask_in`] without cutting the drill holes: pads and vias as whole lands.
 pub(crate) fn lands_in(
-    d: &Drawing,
+    d: &BoardDrawing,
     frame: &Frame,
     layer: Layer,
     nets: Option<&BTreeSet<usize>>,
     kinds: Option<&[ItemKind]>,
 ) -> Mask {
-    match draw_layer(d, layer) {
+    match draw_layer(&d.drawing, layer) {
         Some(l) => mask_items(frame, &l.items, |it| {
             !zone_outline(it)
                 && nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
@@ -486,35 +492,71 @@ pub(crate) fn lands_in(
     }
 }
 
+/// Apply clear polarity in paint order, then drill only the foils crossed by each
+/// bore. Masks and net ids share this pass so they describe the same copper.
+fn layer_pixels(
+    d: &BoardDrawing,
+    frame: &Frame,
+    layer: Layer,
+    kinds: Option<&[ItemKind]>,
+    ink: impl Fn(&Item) -> Option<Color>,
+) -> Pixmap {
+    let mut pm = new_pixmap(frame);
+    let mut draw = |it: &Item, color| {
+        for s in shapes(&it.prim, frame) {
+            paint(&mut pm, &s, color, false);
+        }
+    };
+    if let Some(l) = draw_layer(&d.drawing, layer) {
+        for it in &l.items {
+            if it.clear {
+                draw(it, Color::TRANSPARENT);
+            } else if !zone_outline(it)
+                && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
+                && let Some(color) = ink(it)
+            {
+                draw(it, color);
+            }
+        }
+    }
+    if (layer.is_copper() || layer == Layer::Drill)
+        && let Some(holes) = d.drawing.layer("holes")
+    {
+        for (it, span) in holes.items.iter().zip(&d.spans) {
+            if layer == Layer::Drill {
+                draw(it, Color::WHITE);
+            } else if span.contains(layer) {
+                draw(it, Color::TRANSPARENT);
+            }
+        }
+    }
+    pm
+}
+
 /// The net on each pixel of copper `layer`, with only `kinds` of objects (all by default).
+/// Drilled pixels have no copper.
 pub fn net_map(board: &Board, frame: &Frame, layer: Layer, kinds: Option<&[ItemKind]>) -> NetMap {
     net_map_in(&drawing(board, Side::Top), frame, layer, kinds)
 }
 
 pub(crate) fn net_map_in(
-    d: &Drawing,
+    d: &BoardDrawing,
     frame: &Frame,
     layer: Layer,
     kinds: Option<&[ItemKind]>,
 ) -> NetMap {
-    let mut pm = new_pixmap(frame);
-    if let Some(l) = draw_layer(d, layer) {
-        for it in &l.items {
-            let color = if it.clear {
-                Color::TRANSPARENT
-            } else if !zone_outline(it) && kinds.is_none_or(|k| k.contains(&ItemKind::of(it))) {
-                let id = it
-                    .net
-                    .map_or(NetMap::NO_NET, |n| (n as u32 + 1) & 0x00ff_ffff);
-                Color::from_rgba8((id >> 16) as u8, (id >> 8) as u8, id as u8, 255)
-            } else {
-                continue;
-            };
-            for s in shapes(&it.prim, frame) {
-                paint(&mut pm, &s, color, false);
-            }
-        }
-    }
+    let pm = layer_pixels(d, frame, layer, kinds, |it| {
+        let id = it
+            .net
+            .filter(|&n| n < NetMap::NO_NET as usize - 1)
+            .map_or(NetMap::NO_NET, |n| n as u32 + 1);
+        Some(Color::from_rgba8(
+            (id >> 16) as u8,
+            (id >> 8) as u8,
+            id as u8,
+            255,
+        ))
+    });
     NetMap {
         width: frame.width,
         height: frame.height,
@@ -643,6 +685,75 @@ pub(crate) mod tests {
         assert_eq!(nm.net((y * f.width + x) as usize), Some(Some(0)));
         let board = board_mask(&b, &f);
         assert!((board.area_mm2(&f) - 800.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn copper_masks_and_net_maps_drill_only_crossed_foils() {
+        use crate::{ImageSpec, render_styled};
+        use ecad_model::board::{Drill, Hole, Pad, Via};
+        let mut b = slot_board();
+        b.copper_layer_count = 4;
+        let f = frame_10();
+        b.tracks.clear();
+        for layer in b.copper_layers() {
+            let mut zone = b.zones[0].clone();
+            zone.layer = layer;
+            b.zones.push(zone);
+        }
+        let drill = Drill {
+            diameter: mm(0.8),
+            ..Drill::default()
+        };
+        b.pads.push(Pad {
+            position: Point::from_mm(4.0, 10.0),
+            drill: Some(drill),
+            ..Pad::default()
+        });
+        b.vias.push(Via {
+            position: Point::from_mm(7.0, 10.0),
+            span: LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::Copper(1),
+            },
+            drill: drill.diameter,
+            diameter: mm(1.4),
+            net: Some(0),
+            mask: Default::default(),
+            layer_diameters: Vec::new(),
+        });
+        b.holes.push(Hole {
+            position: Point::from_mm(12.0, 10.0),
+            span: Some(LayerSpan {
+                from: Layer::Copper(2),
+                to: Layer::Copper(1),
+            }),
+            drill,
+        });
+        for layer in b.copper_layers() {
+            let mask = layer_mask(&b, &f, layer, None, None);
+            let map = net_map(&b, &f, layer, None);
+            assert_eq!(mask, map.copper());
+            assert!(!mask.at(&f, [4.0, 10.0]));
+            assert_eq!(mask.at(&f, [7.0, 10.0]), !b.vias[0].span.contains(layer));
+            assert_eq!(mask.at(&f, [12.0, 10.0]), layer.side().is_some());
+        }
+        let all = layer_mask(&b, &f, Layer::Drill, None, None);
+        assert!([4.0, 7.0, 12.0].iter().all(|&x| all.at(&f, [x, 10.0])));
+        let styled = |layer| {
+            render_styled(
+                &b,
+                &f,
+                &ImageSpec {
+                    layers: Some(vec![layer]),
+                    ..ImageSpec::default()
+                },
+            )
+            .unwrap()
+        };
+        let bottom = styled(Layer::BOTTOM_COPPER);
+        let top = styled(Layer::TOP_COPPER);
+        assert_eq!(bottom.pixel(70, 100), bottom.pixel(90, 100));
+        assert_ne!(top.pixel(70, 100), top.pixel(90, 100));
     }
 
     #[test]

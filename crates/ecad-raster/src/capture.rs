@@ -9,7 +9,7 @@ use resvg::{tiny_skia, usvg};
 
 use crate::color::fade;
 use crate::direct;
-use crate::raster::{ItemKind, drawing, layer_mask_in};
+use crate::raster::{BoardDrawing, ItemKind, drawing, layer_mask_in};
 use crate::{Error, Frame, FrameSpec, Image, Mask, Result};
 
 /// Most images one request may ask for: each costs the agent context.
@@ -106,8 +106,8 @@ pub fn capture(board: &Board, request: &CaptureRequest) -> Result<Captured> {
         ));
     }
     let frame = Frame::for_board(board, &request.frame)?;
-    let mut top: Option<Drawing> = None;
-    let mut bottom: Option<Drawing> = None;
+    let mut top: Option<BoardDrawing> = None;
+    let mut bottom: Option<BoardDrawing> = None;
     let mut images = Vec::new();
     for spec in &request.images {
         check_nets(board, &spec.nets)?;
@@ -154,7 +154,7 @@ pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
     mask_in(board, &drawing(board, Side::Top), frame, spec)
 }
 
-fn mask_in(board: &Board, d: &Drawing, frame: &Frame, spec: &ImageSpec) -> Mask {
+fn mask_in(board: &Board, d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Mask {
     let layers = spec.layers.clone().unwrap_or_else(|| board.copper_layers());
     let nets = (!spec.nets.is_empty()).then_some(&spec.nets);
     let mut m = Mask::new(frame);
@@ -167,7 +167,8 @@ fn mask_in(board: &Board, d: &Drawing, frame: &Frame, spec: &ImageSpec) -> Mask 
 /// Share of a colour that stays when it is dimmed.
 const DIM_KEEP: f32 = 0.35;
 
-fn styled_in(base: &Drawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
+fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
+    let base = &d.drawing;
     let wanted: Option<Vec<String>> = spec
         .layers
         .as_ref()
@@ -185,13 +186,36 @@ fn styled_in(base: &Drawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
     let mut layers: Vec<DrawLayer> = Vec::new();
     let mut overlays: Vec<DrawLayer> = Vec::new();
     for l in base.layers.iter().filter(|l| shown(l)) {
-        if spec.nets.is_empty() || spec.others == Others::Show || l.key == "holes" {
+        if l.key == "holes" {
+            let mut holes = l.clone();
+            if let Some(ls) = &spec.layers
+                && !ls.contains(&Layer::Drill)
+                && ls.iter().any(|l| l.is_copper())
+            {
+                let mut spans = d.spans.iter();
+                holes.items.retain(|_| {
+                    spans
+                        .next()
+                        .is_some_and(|s| ls.iter().any(|&l| s.contains(l)))
+                });
+            }
+            layers.push(holes);
+            continue;
+        }
+        if spec.nets.is_empty() || spec.others == Others::Show {
             layers.push(l.clone());
             continue;
         }
         let copper = l.kind == LayerKind::Copper;
-        let mut dim = l.clone();
-        dim.items.clear();
+        let mut dim = DrawLayer {
+            items: Vec::new(),
+            key: l.key.clone(),
+            name: l.name.clone(),
+            kind: l.kind,
+            color: l.color,
+            visible: l.visible,
+            grid_pitch: l.grid_pitch,
+        };
         for it in &l.items {
             let on_net = it.net.is_some_and(|n| spec.nets.contains(&n));
             if copper && !it.clear && !on_net && spec.others == Others::Hide {
@@ -361,7 +385,7 @@ mod tests {
                 mirrored: side == Side::Bottom,
                 ..frame
             };
-            let mut d2 = d.clone();
+            let mut d2 = d.drawing;
             d2.frame = frame.bounds();
             d2.mirrored = frame.mirrored;
             assert!(direct::supported(&d2));
