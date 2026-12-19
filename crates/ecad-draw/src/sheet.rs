@@ -1216,7 +1216,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     }
     if sheet.paper.is_some() {
         match theme.style {
-            SheetStyle::KiCad => kicad_frame(&mut b, page, sheet),
+            SheetStyle::KiCad => kicad_frame(&mut b, page, sheet, path),
             SheetStyle::Altium => altium_frame(&mut b, page, sheet),
         }
     }
@@ -1390,18 +1390,57 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             let multi = sym.unit_count > 1 || unit > 1;
             let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
             let mut t = std::borrow::Cow::Borrowed(&f.text);
-            if reference && designator != sym.designator {
+            let annotated = reference && designator != sym.designator;
+            let secondary = annotated && theme.style == SheetStyle::Altium;
+            if annotated && !secondary {
                 designator.clone_into(&mut t.to_mut().text);
             }
-            if multi && reference && (1..=26).contains(&unit) {
-                t.to_mut().text.push(char::from(b'A' + (unit - 1) as u8));
+            let suffix = (multi && reference && (1..=26).contains(&unit))
+                .then(|| char::from(b'A' + (unit - 1) as u8));
+            if let Some(letter) = suffix {
+                t.to_mut().text.push(letter);
             }
             if f.show_name && !f.name.is_empty() {
                 // Altium SHOWNAME, KiCad show_name: the name before the value (AS17).
                 let shown = format!("{}: {}", f.name, t.text);
                 t.to_mut().text = shown;
             }
-            b.text(&t, col(t.style.color, c), owner);
+            if let Some(prim) = b.sheet_text(&t, false, false) {
+                let physical = secondary.then(|| {
+                    let mut name = designator.to_owned();
+                    name.extend(suffix);
+                    physical_reference(&prim, &name)
+                });
+                b.push(prim, col(t.style.color, c), owner);
+                if let Some(extra) = physical {
+                    b.push(extra, Rgba::hex(0xb0_adab), owner);
+                }
+            }
+        }
+        if theme.style == SheetStyle::KiCad && sym.states_in(path).dnp {
+            // Dim just this placement, including its fields. Do not extend the cross
+            // to long values, or recolour wires that pass through the symbol.
+            for item in &mut b.items[start..] {
+                let [r, g, blue, a] = item.color.unwrap_or(theme.body).0;
+                let grey = (u16::from(r) + u16::from(g) + u16::from(blue)) / 3;
+                let shade = u16::midpoint(grey, 300).min(235) as u8;
+                item.color = Some(Rgba([shade, shade, shade, a]));
+            }
+            let Bounds {
+                min: [x0, y0],
+                max: [x1, y1],
+            } = outline.expand(0.35);
+            for (left, right) in [(y0, y1), (y1, y0)] {
+                b.push(
+                    Prim::Stroke {
+                        points: vec![[x0, left], [x1, right]],
+                        width: 0.38,
+                        closed: false,
+                    },
+                    Rgba::hex(0xff_0000),
+                    Some(Owner::Symbol(si)),
+                );
+            }
         }
     }
     for (wi, w) in sheet.wires.iter().enumerate() {
@@ -1512,6 +1551,50 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     }
 }
 
+/// Altium puts the physical reference in parentheses beside the logical one.
+/// Use the displayed text's local axes and advance, including any unit suffix.
+fn physical_reference(logical: &Prim, name: &str) -> Prim {
+    let mut extra = logical.clone();
+    if let Prim::Text {
+        text,
+        position,
+        height,
+        width,
+        rotation,
+        anchor,
+        fit,
+        ..
+    } = &mut extra
+    {
+        let advance = line_width(logical, text).unwrap_or_default();
+        let dx = *height * 0.28
+            + advance
+                * match anchor.h {
+                    HAlign::Left => 1.0,
+                    HAlign::Center => 0.5,
+                    HAlign::Right => 0.0,
+                };
+        let dy = *height
+            * match anchor.v {
+                VAlign::Bottom => 0.45,
+                VAlign::Middle => -0.05,
+                VAlign::Top => -0.55,
+            };
+        let (sin, cos) = rotation.to_radians().sin_cos();
+        position[0] += dx * cos - dy * sin;
+        position[1] += dx * sin + dy * cos;
+        *anchor = Anchor {
+            h: HAlign::Left,
+            v: VAlign::Bottom,
+        };
+        *text = format!("({name})");
+        *height *= 0.6;
+        *width *= 0.6;
+        *fit = 0.0;
+    }
+    extra
+}
+
 /// The name and file name of a hierarchical sheet symbol, where each tool puts them.
 fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
     let th = b.theme;
@@ -1533,13 +1616,6 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
     let bottom = s.position.y - s.size.height;
     let x = s.position.x;
     let kicad = th.style == SheetStyle::KiCad;
-    let file_label = |f: &str| {
-        if kicad {
-            format!("File: {f}")
-        } else {
-            f.to_owned()
-        }
-    };
     // Placed texts from the source win; otherwise each tool's default spot.
     let mut name = s.name_text.clone().unwrap_or_else(|| {
         let y = if kicad {
@@ -1576,9 +1652,6 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         if name.position.y == top + mm(2.54) {
             name.position.y += mm(0.42);
         }
-    }
-    if !file.text.is_empty() {
-        file.text = file_label(&file.text);
     }
     let name_color = col(name.style.color, th.sheet_name);
     let file_color = col(file.style.color, th.sheet_file);
@@ -1717,7 +1790,7 @@ fn paper_name(page: Bounds) -> String {
 
 /// KiCad's default drawing sheet: a double border with reference zones every 50 mm and the
 /// title block in the lower right corner, laid out as KiCad 7 plots it.
-fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
+fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
     let (w, h) = (page.size()[0], page.size()[1]);
     // KiCad lays the sheet out from the top-left corner, Y down.
     let k = |x: f32, y: f32| [page.min[0] + x, page.max[1] - y];
@@ -1795,7 +1868,7 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
     };
     text(b, "KiCad E.D.A.", 107.0, 1.42, 1.5, 0.1524, false);
     if let (Some(n), Some(c)) = (
-        sheet.title_block.get("sheet_number"),
+        sheet.page_number_in(path),
         sheet.title_block.get("sheet_count"),
     ) {
         text(b, &format!("Id: {n}/{c}"), 22.0, 1.42, 1.5, 0.1524, false);
@@ -1856,7 +1929,14 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
     );
     text(
         b,
-        &format!("Sheet: {}", sheet.name),
+        &format!(
+            "Sheet: {}",
+            if path == "/" {
+                "/"
+            } else {
+                sheet.display_path_in(path)
+            }
+        ),
         107.0,
         14.32,
         1.5,

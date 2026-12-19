@@ -119,7 +119,7 @@ impl<'a> Aliases<'a> {
 /// pins, and a net carrying a bus member is named after the matching member of the bus
 /// chain's strongest driver.
 pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
-    nets_for_format(schematic, SourceFormat::KiCad)
+    nets_for_format(schematic, SourceFormat::KiCad, &mut HashSet::new())
 }
 
 // A saved Altium sheet entry can differ in capitalization from its child
@@ -169,7 +169,11 @@ fn port_aliases<'a>(
 }
 
 /// Project analysis knows the source tool even when the schematic alone does not.
-pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Vec<SchNet> {
+pub(super) fn nets_for_format(
+    schematic: &Schematic,
+    format: SourceFormat,
+    isolated: &mut HashSet<PinRef>,
+) -> Vec<SchNet> {
     let built;
     let instances: &[SheetInstance] = if schematic.instances.is_empty() {
         let mut copy = Schematic::default();
@@ -306,19 +310,20 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                 let alone = !touches_wire(at) && !labelled.contains(&at);
                 // Pins stacked under a no-connect marker with nothing else there stay apart:
                 // KiCad gives each its own `unconnected-(…)` net.
+                let pin_ref = PinRef {
+                    instance: ii,
+                    symbol: si,
+                    pin: pi,
+                };
                 let n = if alone && no_connects.contains(&at) {
+                    if format == SourceFormat::KiCad {
+                        isolated.insert(pin_ref);
+                    }
                     uf.add()
                 } else {
                     anchor(&mut uf, at)
                 };
-                pin_nodes.push((
-                    PinRef {
-                        instance: ii,
-                        symbol: si,
-                        pin: pi,
-                    },
-                    n,
-                ));
+                pin_nodes.push((pin_ref, n));
                 // Altium stores "Connect To" on the pin. A hidden power
                 // input without an override uses its pin name, as in KiCad.
                 let supply = pin

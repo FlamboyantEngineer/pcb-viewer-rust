@@ -478,6 +478,35 @@ pub struct PageFrame {
 }
 
 impl Sheet {
+    /// Record the display path and optional page of one placement. Keep these with the
+    /// title block, keyed by the model path, so a shared sheet has no preferred placement.
+    pub fn set_instance_page(&mut self, path: &str, display: String, page: Option<String>) {
+        self.title_block
+            .insert(format!("sheet_path:{path}"), display);
+        let key = format!("sheet_number:{path}");
+        if let Some(page) = page {
+            self.title_block.insert(key, page);
+        } else {
+            self.title_block.remove(&key);
+        }
+    }
+
+    /// The saved page identifier (which need not be numeric) in this instance.
+    pub fn page_number_in(&self, path: &str) -> Option<&str> {
+        self.title_block
+            .get(&format!("sheet_number:{path}"))
+            .or_else(|| self.title_block.get("sheet_number"))
+            .map(String::as_str)
+    }
+
+    /// Human-readable hierarchy for the drawing sheet, falling back to the sheet name.
+    pub fn display_path_in(&self, path: &str) -> &str {
+        self.title_block
+            .get(&format!("sheet_path:{path}"))
+            .filter(|text| !text.is_empty())
+            .map_or(&self.name, String::as_str)
+    }
+
     /// Whether `p` lies inside one of the sheet's enabled compile masks
     /// ([`SchAreaKind::CompileMask`]; a collapsed mask is Altium's "Collapsed and Disabled"
     /// state and masks nothing): inside its region's outline and outside its holes,
