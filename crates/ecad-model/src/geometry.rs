@@ -1195,12 +1195,143 @@ pub struct Stroke {
     pub color: Option<Color>,
     /// Dash style.
     pub dash: Dash,
+    /// Line ending drawn at the start of an open shape (KiCad 11 `start_shape`), `None` for a
+    /// plain end. See [`LineEnding`]. Ignored on closed shapes (circles, ellipses,
+    /// rectangles, polygons) and on anything that is not a drawn graphic (wires, tracks,
+    /// pads, …), where readers leave it `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub start_ending: Option<LineEnding>,
+    /// Line ending drawn at the end of an open shape (KiCad 11 `end_shape`); see
+    /// [`Stroke::start_ending`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub end_ending: Option<LineEnding>,
 }
 
 impl Stroke {
     /// Whether the outline is not stroked at all (negative width).
     pub fn is_none(&self) -> bool {
         self.width < 0
+    }
+
+    /// Whether the stroke has a line ending at either end.
+    pub fn has_endings(&self) -> bool {
+        self.start_ending.is_some() || self.end_ending.is_some()
+    }
+}
+
+/// The figure of a [`LineEnding`] (KiCad 11 `common/line_ending.cpp`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum LineEndingStyle {
+    /// A filled triangle whose tip is the end point (KiCad `arrow`). Shortens the body by the
+    /// full ending length.
+    #[default]
+    Arrow,
+    /// Two strokes from the end point back to the base corners, open at the back (KiCad
+    /// `arrow_open`). Does not shorten the body.
+    OpenArrow,
+    /// A filled ellipse centred on the end point, `length` along the line and `width` across
+    /// (KiCad `circle`). Shortens the body by half the length.
+    Circle,
+    /// A filled rectangle centred on the end point, `length` along the line and `width`
+    /// across (KiCad `square`). Shortens the body by half the length.
+    Square,
+}
+
+/// A decoration at one end of an open drawn shape (line, arc, polyline, Bézier), as KiCad 11
+/// draws it (`LINE_ENDING`): sizes follow [`LineEnding::effective_size`], the body of the line
+/// is shortened by [`LineEnding::shorten_depth`], and the figure is placed in a frame whose +X
+/// is the outward tangent at that end (pointing away from the line body) with its origin on
+/// the original, unshortened end point. Tangents are those of the unshortened shape: a line's
+/// or polyline's end segment, an arc's exact tangent at its end; for a Bézier, the direction
+/// from the point [`LineEnding::orientation_depth`] back along the curve to the end point.
+/// The figure takes the stroke's color and is never dashed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct LineEnding {
+    /// Figure.
+    pub style: LineEndingStyle,
+    /// Size along the line, nanometres; `0` is automatic (see [`LineEnding::effective_size`]).
+    pub length: Coord,
+    /// Size across the line, nanometres; `0` is automatic.
+    pub width: Coord,
+    /// Outline pen of the figure, nanometres. `0` (the usual case) draws closed figures
+    /// filled without an outline and an open arrow with the line's own width; `> 0` adds an
+    /// outline of that width around closed figures (reducing the shortening by half of it)
+    /// and draws an open arrow with it.
+    pub stroke_width: Coord,
+}
+
+impl LineEnding {
+    /// The automatic size of an ending, as a multiple of the line width (KiCad
+    /// `DEFAULT_RATIO_LENGTH` / `DEFAULT_RATIO_WIDTH`).
+    pub const DEFAULT_RATIO: f64 = 5.0;
+
+    /// An ending of `style` with automatic size and no outline.
+    pub const fn new(style: LineEndingStyle) -> Self {
+        Self {
+            style,
+            length: 0,
+            width: 0,
+            stroke_width: 0,
+        }
+    }
+
+    /// `(length, width)` as drawn on a line of `line_width`: a positive `length`/`width` is
+    /// used as is; when only one is positive the other takes the same value; when neither is,
+    /// both are `5 × line_width`.
+    pub fn effective_size(&self, line_width: Coord) -> (Coord, Coord) {
+        let auto = (line_width.max(0) as f64 * Self::DEFAULT_RATIO).round() as Coord;
+        let len = if self.length > 0 {
+            self.length
+        } else if self.width > 0 {
+            self.width
+        } else {
+            auto
+        };
+        let wid = if self.width > 0 {
+            self.width
+        } else if self.length > 0 {
+            self.length
+        } else {
+            auto
+        };
+        (len, wid)
+    }
+
+    /// How far the line body is shortened at this end on a line of `line_width`: the full
+    /// length for an arrow, half the length for a circle or square, nothing for an open
+    /// arrow; less half of a positive `stroke_width`, never below zero.
+    pub fn shorten_depth(&self, line_width: Coord) -> Coord {
+        let (len, _) = self.effective_size(line_width);
+        let raw = match self.style {
+            LineEndingStyle::Arrow => len,
+            LineEndingStyle::OpenArrow => 0,
+            LineEndingStyle::Circle | LineEndingStyle::Square => len / 2,
+        };
+        if self.stroke_width > 0 {
+            (raw - self.stroke_width / 2).max(0)
+        } else {
+            raw
+        }
+    }
+
+    /// How far back along a curved body the ending looks to orient itself: the length for
+    /// an open arrow, otherwise [`LineEnding::shorten_depth`].
+    pub fn orientation_depth(&self, line_width: Coord) -> Coord {
+        if self.style == LineEndingStyle::OpenArrow {
+            self.effective_size(line_width).0
+        } else {
+            self.shorten_depth(line_width)
+        }
     }
 }
 
@@ -1287,6 +1418,31 @@ pub struct TextStyle {
     /// box of each text); zero when the font's own advances decide.
     #[cfg_attr(feature = "serde", serde(default))]
     pub fit_width: Coord,
+    /// Multiplier of the distance between the baselines of a multi-line text (KiCad's
+    /// `(font (line_spacing x))`): `1.0`, the default, is the font's own pitch (1.61 × height
+    /// for the stroke font, 1.15 em for outline faces); `2.0` doubles it. Readers of formats
+    /// without the setting leave `1.0`. Consumers treat a value that is not finite or not
+    /// positive as `1.0`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "crate::serde_util::one",
+            skip_serializing_if = "crate::serde_util::is_one",
+            with = "crate::serde_util::angle"
+        )
+    )]
+    pub line_spacing: f64,
+}
+
+impl TextStyle {
+    /// [`TextStyle::line_spacing`] as drawn: the value when finite and positive, else `1.0`.
+    pub fn effective_line_spacing(&self) -> f64 {
+        if self.line_spacing.is_finite() && self.line_spacing > 0.0 {
+            self.line_spacing
+        } else {
+            1.0
+        }
+    }
 }
 
 /// The typeface class of a text, as the drawers approximate it: the single-stroke plotter font
@@ -1393,6 +1549,7 @@ impl Default for TextStyle {
             color: None,
             metrics: TextMetrics::KiCad,
             fit_width: 0,
+            line_spacing: 1.0,
         }
     }
 }
@@ -1433,6 +1590,71 @@ mod tests {
             max: Point::new(4, 9),
         };
         assert_eq!(b.center(), Point::new(0, 5));
+    }
+
+    /// D5-9: KiCad's ending sizes and body shortening (`common/line_ending.cpp`).
+    #[test]
+    fn line_endings_size_and_shorten_like_kicad() {
+        let w = mm(0.2);
+        let arrow = LineEnding::new(LineEndingStyle::Arrow);
+        assert_eq!(arrow.effective_size(w), (mm(1.0), mm(1.0)));
+        assert_eq!(arrow.shorten_depth(w), mm(1.0));
+        let open = LineEnding::new(LineEndingStyle::OpenArrow);
+        assert_eq!(open.shorten_depth(w), 0);
+        assert_eq!(open.orientation_depth(w), mm(1.0));
+        let circle = LineEnding {
+            length: mm(2.0),
+            ..LineEnding::new(LineEndingStyle::Circle)
+        };
+        assert_eq!(circle.effective_size(w), (mm(2.0), mm(2.0)));
+        assert_eq!(circle.shorten_depth(w), mm(1.0));
+        let square = LineEnding {
+            width: mm(0.6),
+            stroke_width: mm(0.2),
+            ..LineEnding::new(LineEndingStyle::Square)
+        };
+        assert_eq!(square.effective_size(w), (mm(0.6), mm(0.6)));
+        assert_eq!(square.shorten_depth(w), mm(0.2));
+    }
+
+    /// D5-7 / D5-9: the new fields read back from older JSON as their defaults and are left
+    /// out of the JSON at those defaults.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn line_spacing_and_endings_default_from_older_json() {
+        let style = TextStyle::default();
+        let json = serde_json::to_string(&style).unwrap();
+        assert!(!json.contains("line_spacing"), "{json}");
+        let back: TextStyle = serde_json::from_str(&json).unwrap();
+        assert!((back.line_spacing - 1.0).abs() < f64::EPSILON);
+        let spaced = TextStyle {
+            line_spacing: 1.5,
+            ..TextStyle::default()
+        };
+        let back: TextStyle =
+            serde_json::from_str(&serde_json::to_string(&spaced).unwrap()).unwrap();
+        assert_eq!(back, spaced);
+        let stroke = Stroke::default();
+        let json = serde_json::to_string(&stroke).unwrap();
+        assert!(!json.contains("ending"), "{json}");
+        let ended = Stroke {
+            end_ending: Some(LineEnding {
+                length: mm(1.0),
+                ..LineEnding::new(LineEndingStyle::OpenArrow)
+            }),
+            ..Stroke::default()
+        };
+        let json = serde_json::to_string(&ended).unwrap();
+        let back: Stroke = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ended);
+        let back: Stroke = serde_json::from_str(
+            r#"{"width":0,"color":null,"dash":"solid","end_ending":{"style":"square"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            back.end_ending,
+            Some(LineEnding::new(LineEndingStyle::Square))
+        );
     }
 
     #[test]

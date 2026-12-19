@@ -704,12 +704,21 @@ pub enum PadShape {
         /// Corner radius.
         corner_radius: Coord,
     },
-    /// Rectangle with chamfered corners.
+    /// Rectangle with chamfered corners; the corners that are not chamfered are rounded to
+    /// `corner_radius` (KiCad draws a chamfered pad as a round rectangle with some corners cut).
     Chamfered {
         /// Chamfer leg length.
         chamfer: Coord,
         /// Which corners: top-left, top-right, bottom-left, bottom-right.
         corners: [bool; 4],
+        /// Radius of the corners that are not chamfered, zero for square corners (Altium,
+        /// Gerber, KiCad `rect` pads). KiCad: `roundrect_rratio × min(width, height)` of a
+        /// chamfered `roundrect` pad. Like [`PadShape::RoundRect`], a margin adds to it.
+        #[cfg_attr(
+            feature = "serde",
+            serde(default, skip_serializing_if = "crate::serde_util::is_zero_coord")
+        )]
+        corner_radius: Coord,
     },
     /// Altium octagon with corners cut by one quarter of the shorter side.
     Octagon,
@@ -731,6 +740,67 @@ pub enum PadShape {
         /// Copper polygons.
         polygons: Vec<Polygon>,
     },
+}
+
+/// An axis-aligned rectangle with the `corners` (top-left, top-right, bottom-left,
+/// bottom-right) cut by 45-degree chamfers of leg `chamfer` and the other corners rounded to
+/// `radius` (both already clamped to half the shorter side), counter-clockwise from the
+/// bottom-left corner.
+fn round_chamfered_rect(
+    min: Point,
+    max: Point,
+    radius: Coord,
+    chamfer: Coord,
+    corners: [bool; 4],
+) -> Contour {
+    let [tl, tr, bl, br] = corners;
+    // Each corner with the direction of the side arriving at it and of the side leaving it.
+    let ring = [
+        (min, (0, -1), (1, 0), bl),
+        (Point::new(max.x, min.y), (1, 0), (0, 1), br),
+        (max, (0, 1), (-1, 0), tr),
+        (Point::new(min.x, max.y), (-1, 0), (0, -1), tl),
+    ];
+    let at = |p: Point, (dx, dy): (Coord, Coord), d: Coord| Point::new(p.x + dx * d, p.y + dy * d);
+    let mut start: Option<Point> = None;
+    let mut segments = Vec::new();
+    let mut last = Point::ZERO;
+    let mut line_to = |to: Point, arc: Option<Point>| {
+        match start {
+            None => start = Some(to),
+            Some(_) if to != last => segments.push(PathSegment::Line { to }),
+            Some(_) => {}
+        }
+        last = to;
+        if let Some(center) = arc {
+            let (dx, dy) = (to.x - center.x, to.y - center.y);
+            // A quarter turn counter-clockwise about the centre.
+            let exit = Point::new(center.x - dy, center.y + dx);
+            segments.push(PathSegment::Arc {
+                center,
+                to: exit,
+                sweep: 90.0,
+            });
+            last = exit;
+        }
+    };
+    for (p, din, dout, cut) in ring {
+        let back = (-din.0, -din.1);
+        if cut {
+            line_to(at(p, back, chamfer), None);
+            line_to(at(p, dout, chamfer), None);
+        } else if radius > 0 {
+            let entry = at(p, back, radius);
+            line_to(entry, Some(at(entry, dout, radius)));
+        } else {
+            line_to(p, None);
+        }
+    }
+    let start = start.unwrap_or(min);
+    if segments.last().map(PathSegment::end) != Some(start) {
+        segments.push(PathSegment::Line { to: start });
+    }
+    Contour { start, segments }
 }
 
 /// Copper geometry of a pad on one layer.
@@ -787,7 +857,23 @@ impl PadCopper {
             PadShape::RoundRect { corner_radius } => {
                 Contour::rounded_rect(min, max, corner_radius.saturating_add(margin))
             }
-            PadShape::Chamfered { chamfer, corners } => {
+            PadShape::Chamfered {
+                chamfer,
+                corners,
+                corner_radius,
+            } if *corner_radius > 0 => {
+                // KiCad's TransformRoundChamferedRectToPolygon: the radius grows (or shrinks)
+                // with the margin like a round rectangle's, each 45-degree cut moves by the
+                // same normal distance as the sides.
+                let side = w.min(h) / 2;
+                let r = corner_radius.saturating_add(margin).clamp(0, side);
+                let cut = *chamfer as f64 + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
+                let k = (cut.round() as Coord).clamp(0, side);
+                round_chamfered_rect(min, max, r, k, *corners)
+            }
+            PadShape::Chamfered {
+                chamfer, corners, ..
+            } => {
                 let [tl, tr, bl, br] = *corners;
                 let outline = |min: Point, max: Point, k: Coord| {
                     let mut pts = Vec::new();
@@ -2100,6 +2186,7 @@ mod model_tests {
             shape: PadShape::Chamfered {
                 chamfer: mm(0.5),
                 corners: [true; 4],
+                corner_radius: 0,
             },
             size: Size::new(mm(1.0), mm(1.0)),
             ..Pad::default()
@@ -2126,6 +2213,7 @@ mod model_tests {
             shape: PadShape::Chamfered {
                 chamfer: mm(0.2),
                 corners: [true, false, false, false],
+                corner_radius: 0,
             },
             ..pad.clone()
         };
@@ -2133,6 +2221,59 @@ mod model_tests {
         let a = area(&small.placed_polygons(&c, -mm(0.1)));
         let leg = 0.2 - 0.1 * (2.0 - std::f64::consts::SQRT_2);
         assert!((a - (0.64 - leg * leg / 2.0) * mm2).abs() < 1e7, "{a}");
+    }
+
+    /// D5-6 / K5-8: the corners of a chamfered pad that are not cut keep their radius, and a
+    /// margin grows the radius like a round rectangle's.
+    #[test]
+    fn chamfered_pads_round_their_uncut_corners() {
+        let pad = Pad {
+            shape: PadShape::Chamfered {
+                chamfer: mm(0.4),
+                corners: [true, false, false, false],
+                corner_radius: mm(0.5),
+            },
+            size: Size::new(mm(2.0), mm(2.0)),
+            ..Pad::default()
+        };
+        let c = pad.surface_geometry(Side::Top);
+        let mm2 = 1e12;
+        let rounded = |r: f64| r * r * (1.0 - std::f64::consts::FRAC_PI_4);
+        let copper = pad.placed_polygons(&c, 0);
+        assert_eq!(copper.len(), 1);
+        let arcs = copper[0]
+            .outline
+            .segments
+            .iter()
+            .filter(|s| matches!(s, PathSegment::Arc { .. }))
+            .count();
+        assert_eq!(arcs, 3, "{:?}", copper[0].outline);
+        let want = 4.0 - 3.0 * rounded(0.5) - 0.4 * 0.4 / 2.0;
+        let a = area(&copper);
+        assert!((a - want * mm2).abs() < 3e9, "{a} vs {}", want * mm2);
+        // The top-left corner is the cut one: (-1, 1 - 0.4) and (-1 + 0.4, 1) are vertices.
+        let pts = copper[0].outline.flatten(1.0);
+        assert!(pts.contains(&Point::from_mm(-1.0, 0.6)), "{pts:?}");
+        assert!(pts.contains(&Point::from_mm(-0.6, 1.0)), "{pts:?}");
+        // (Areas are of the outline flattened within 1 µm.)
+        // Grown by 0.1 mm: radius 0.6, cut leg 0.4 + 0.1·(2 − √2).
+        let grown = pad.placed_polygons(&c, mm(0.1));
+        let k = 0.4 + 0.1 * (2.0 - std::f64::consts::SQRT_2);
+        let want = 2.2 * 2.2 - 3.0 * rounded(0.6) - k * k / 2.0;
+        let a = area(&grown);
+        assert!((a - want * mm2).abs() < 3e9, "{a} vs {}", want * mm2);
+        // Without a radius nothing changes: square uncut corners.
+        let square = Pad {
+            shape: PadShape::Chamfered {
+                chamfer: mm(0.4),
+                corners: [true, false, false, false],
+                corner_radius: 0,
+            },
+            ..pad.clone()
+        };
+        let c = square.surface_geometry(Side::Top);
+        let a = area(&square.placed_polygons(&c, 0));
+        assert!((a - (4.0 - 0.08) * mm2).abs() < 1e7, "{a}");
     }
 
     /// MD6: without an outline the box covers custom-pad copper, half stroke widths and an
