@@ -1,0 +1,161 @@
+//! Exact Euclidean distance transforms and connected regions on masks.
+
+use crate::Mask;
+
+/// For every pixel, the distance in pixels from its centre to the centre of the nearest
+/// pixel where `target` is set (0 on set pixels, infinite when none is set).
+/// Felzenszwalb and Huttenlocher's linear-time algorithm.
+pub(crate) fn distance_to(target: &Mask) -> Vec<f32> {
+    const INF: f32 = 1e20;
+    let (w, h) = (target.width as usize, target.height as usize);
+    let mut d: Vec<f32> = target
+        .bits
+        .iter()
+        .map(|b| if *b { 0.0 } else { INF })
+        .collect();
+    let n = w.max(h);
+    let mut f = vec![0.0f32; n];
+    let mut out = vec![0.0f32; n];
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0f32; n + 1];
+    // Columns, then rows.
+    for x in 0..w {
+        for y in 0..h {
+            f[y] = d[y * w + x];
+        }
+        dt1(&f[..h], &mut out[..h], &mut v, &mut z);
+        for y in 0..h {
+            d[y * w + x] = out[y];
+        }
+    }
+    for y in 0..h {
+        f[..w].copy_from_slice(&d[y * w..(y + 1) * w]);
+        dt1(&f[..w], &mut out[..w], &mut v, &mut z);
+        d[y * w..(y + 1) * w].copy_from_slice(&out[..w]);
+    }
+    d.iter()
+        .map(|s| {
+            if *s >= INF / 2.0 {
+                f32::INFINITY
+            } else {
+                s.sqrt()
+            }
+        })
+        .collect()
+}
+
+/// One-dimensional squared distance transform of sampled function `f`.
+fn dt1(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = f32::NEG_INFINITY;
+    z[1] = f32::INFINITY;
+    for q in 1..n {
+        loop {
+            let p = v[k];
+            let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * (q - p) as f32);
+            if s <= z[k] && k > 0 {
+                k -= 1;
+                continue;
+            }
+            if s <= z[k] {
+                // k == 0: replace the only parabola.
+                v[0] = q;
+                z[0] = f32::NEG_INFINITY;
+                z[1] = f32::INFINITY;
+                break;
+            }
+            k += 1;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = f32::INFINITY;
+            break;
+        }
+    }
+    k = 0;
+    for (q, dq) in d.iter_mut().enumerate() {
+        while z[k + 1] < q as f32 {
+            k += 1;
+        }
+        let p = v[k];
+        let dx = q as f32 - p as f32;
+        *dq = dx * dx + f[p];
+    }
+}
+
+/// Labels the 8-connected regions of `m`: 0 off the mask, 1.. per region.
+pub(crate) fn regions(m: &Mask) -> (Vec<u32>, u32) {
+    let (w, h) = (m.width as usize, m.height as usize);
+    let mut label = vec![0u32; w * h];
+    let mut next = 0u32;
+    let mut stack = Vec::new();
+    for start in 0..w * h {
+        if !m.bits[start] || label[start] != 0 {
+            continue;
+        }
+        next += 1;
+        label[start] = next;
+        stack.push(start);
+        while let Some(i) = stack.pop() {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    let j = ny as usize * w + nx as usize;
+                    if m.bits[j] && label[j] == 0 {
+                        label[j] = next;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+    }
+    (label, next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mask(w: u32, h: u32, set: &[(u32, u32)]) -> Mask {
+        let mut bits = vec![false; (w * h) as usize];
+        for (x, y) in set {
+            bits[(y * w + x) as usize] = true;
+        }
+        Mask {
+            width: w,
+            height: h,
+            bits,
+        }
+    }
+
+    #[test]
+    fn exact_distances() {
+        let m = mask(7, 5, &[(1, 1), (6, 4)]);
+        let d = distance_to(&m);
+        assert_eq!(d[7 + 1], 0.0);
+        assert!((d[4 * 7 + 4] - 2.0).abs() < 1e-6); // (4,4) to (6,4)
+        assert!((d[4 * 7 + 1] - 3.0).abs() < 1e-6);
+        assert!((d[0] - 2f32.sqrt()).abs() < 1e-6);
+        assert!(
+            distance_to(&mask(3, 3, &[]))
+                .iter()
+                .all(|v| v.is_infinite())
+        );
+    }
+
+    #[test]
+    fn regions_split() {
+        let m = mask(5, 1, &[(0, 0), (1, 0), (3, 0)]);
+        let (l, n) = regions(&m);
+        assert_eq!(n, 2);
+        assert_eq!(l, vec![1, 1, 0, 2, 0]);
+    }
+}

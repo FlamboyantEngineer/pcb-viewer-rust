@@ -1,0 +1,572 @@
+//! Copper under component courtyards and inside keep-outs.
+
+use std::collections::{BTreeSet, HashMap};
+
+use ecad_draw::board::zone_area;
+use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
+use ecad_model::board::KeepOut;
+use ecad_model::{Board, Layer, Side};
+
+use super::{Canvas, NetRef, palette};
+use crate::capture::check_nets;
+use crate::raster::{ItemKind, drawing, mask_items, net_map_in, paint, shapes};
+use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
+
+/// What to check under courtyards.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+pub struct CourtyardRequest {
+    /// Frame of the measurement and the picture.
+    pub frame: FrameSpec,
+    /// Copper layers checked. `None`: all.
+    pub layers: Option<Vec<Layer>>,
+    /// Only these nets. `None`: all.
+    pub nets: Option<BTreeSet<usize>>,
+    /// Kinds of copper. `None`: tracks and vias.
+    pub kinds: Option<Vec<ItemKind>>,
+    /// Only these components (indices in `Board::components`). `None`: all.
+    pub components: Option<Vec<usize>>,
+    /// Also report nets that connect to the component's own pads (normally expected).
+    pub include_own_nets: bool,
+    /// Most hits returned, largest first. `0`: 50.
+    pub limit: usize,
+    /// Skip the picture.
+    pub no_images: bool,
+}
+
+/// Copper of one net on one layer under one component's courtyard.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct CourtyardHit {
+    /// Index in `Board::components`.
+    pub component: usize,
+    /// Its designator.
+    pub designator: String,
+    /// Its side.
+    pub side: Side,
+    /// Copper layer.
+    pub layer: Layer,
+    /// Net, `None` for copper without a net.
+    pub net: Option<NetRef>,
+    /// Area under the courtyard, mm².
+    pub area_mm2: f32,
+    /// Centroid of that area.
+    pub center: Pt,
+}
+
+/// What [`courtyards`] found.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct CourtyardReport {
+    /// Frame.
+    pub frame: Frame,
+    /// Components with a courtyard that were checked.
+    pub components_checked: usize,
+    /// Components without a courtyard (skipped).
+    pub without_courtyard: usize,
+    /// Largest first.
+    pub hits: Vec<CourtyardHit>,
+    /// Hits before `limit`.
+    pub total: usize,
+    /// Checked copper dim, courtyard outlines yellow, copper found under them red.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub images: Vec<Image>,
+}
+
+#[derive(Default)]
+struct Acc {
+    n: usize,
+    sum: [f64; 2],
+}
+
+impl Acc {
+    fn add(&mut self, i: usize, w: u32) {
+        self.n += 1;
+        self.sum[0] += (i % w as usize) as f64 + 0.5;
+        self.sum[1] += (i / w as usize) as f64 + 0.5;
+    }
+
+    fn center(&self, f: &Frame) -> Pt {
+        f.to_mm([
+            (self.sum[0] / self.n as f64) as f32,
+            (self.sum[1] / self.n as f64) as f32,
+        ])
+    }
+}
+
+/// The area enclosed by `prims` (outlines or filled), on `frame`: everything the outside
+/// cannot reach without crossing them. Works on the prims' bounding box only.
+fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
+    let mut b = ecad_draw::Bounds::EMPTY;
+    for p in prims {
+        b.union(&ecad_draw::Item::new(p.clone()).bounds());
+    }
+    if b.is_empty() {
+        return Vec::new();
+    }
+    let c0 = frame.to_px(b.min);
+    let c1 = frame.to_px(b.max);
+    // The whole outline, even where it reaches past the frame, so that the outside is
+    // found from a border that really is outside.
+    let i0 = c0[0].min(c1[0]).floor() as i64 - 2;
+    let i1 = c0[0].max(c1[0]).ceil() as i64 + 2;
+    let j0 = c0[1].min(c1[1]).floor() as i64 - 2;
+    let j1 = c0[1].max(c1[1]).ceil() as i64 + 2;
+    let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
+    if i1 <= 0 || j1 <= 0 || i0 >= fw || j0 >= fh {
+        return Vec::new();
+    }
+    // Larger outlines than this (a courtyard bigger than 8192 px) are skipped.
+    let max = 8192;
+    if i1 - i0 > max || j1 - j0 > max {
+        return Vec::new();
+    }
+    let sub = frame.sub(i0, j0, (i1 - i0) as u32, (j1 - j0) as u32);
+    let mut pm = resvg::tiny_skia::Pixmap::new(sub.width, sub.height).expect("non-empty");
+    for p in prims {
+        for s in shapes(p, &sub) {
+            paint(&mut pm, &s, resvg::tiny_skia::Color::WHITE, false);
+        }
+    }
+    let wall: Vec<bool> = pm.pixels().iter().map(|p| p.alpha() > 0).collect();
+    let (w, h) = (sub.width as usize, sub.height as usize);
+    let mut out = vec![false; w * h];
+    let mut stack: Vec<usize> = Vec::new();
+    for x in 0..w {
+        stack.push(x);
+        stack.push((h - 1) * w + x);
+    }
+    for y in 0..h {
+        stack.push(y * w);
+        stack.push(y * w + w - 1);
+    }
+    while let Some(i) = stack.pop() {
+        if out[i] || wall[i] {
+            continue;
+        }
+        out[i] = true;
+        let (x, y) = (i % w, i / w);
+        if x > 0 {
+            stack.push(i - 1);
+        }
+        if x + 1 < w {
+            stack.push(i + 1);
+        }
+        if y > 0 {
+            stack.push(i - w);
+        }
+        if y + 1 < h {
+            stack.push(i + w);
+        }
+    }
+    out.iter()
+        .enumerate()
+        .filter(|(_, reached)| !**reached)
+        .filter_map(|(i, _)| {
+            let (x, y) = (i0 + (i % w) as i64, j0 + (i / w) as i64);
+            (x >= 0 && y >= 0 && x < fw && y < fh).then(|| (y * fw + x) as usize)
+        })
+        .collect()
+}
+
+/// Finds copper (tracks and vias by default) of other nets under each component's
+/// courtyard, on every copper layer: traces under a crystal, an inductor, a connector.
+///
+/// # Errors
+///
+/// Fails on an unknown net or a frame that cannot be made.
+pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
+    if let Some(n) = &request.nets {
+        check_nets(board, n)?;
+    }
+    let frame = Frame::for_board(board, &request.frame)?;
+    let d = drawing(board, Side::Top);
+    let kinds = request
+        .kinds
+        .clone()
+        .unwrap_or_else(|| vec![ItemKind::Track, ItemKind::Via]);
+    let layers = request
+        .layers
+        .clone()
+        .unwrap_or_else(|| board.copper_layers());
+    let maps: Vec<(Layer, NetMap)> = layers
+        .iter()
+        .map(|&l| (l, net_map_in(&d, &frame, l, Some(&kinds))))
+        .collect();
+    let mut outlines: Vec<Prim> = Vec::new();
+    let mut hit = Mask::new(&frame);
+    let mut acc: HashMap<(usize, Layer, Option<usize>), Acc> = HashMap::new();
+    let (mut checked, mut without) = (0, 0);
+    for (ci, comp) in board.components.iter().enumerate() {
+        if request
+            .components
+            .as_ref()
+            .is_some_and(|c| !c.contains(&ci))
+        {
+            continue;
+        }
+        let prims: Vec<Prim> = board
+            .graphics
+            .iter()
+            .filter(|g| g.component == Some(ci) && g.layer == Layer::Courtyard(comp.side))
+            .flat_map(|g| shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled))
+            .collect();
+        if prims.is_empty() {
+            without += 1;
+            continue;
+        }
+        checked += 1;
+        let own: BTreeSet<usize> = board
+            .pads
+            .iter()
+            .filter(|p| p.component == Some(ci))
+            .filter_map(|p| p.net)
+            .collect();
+        let inside = enclosed(&frame, &prims);
+        outlines.extend(prims);
+        for (l, map) in &maps {
+            for &i in &inside {
+                let Some(net) = map.net(i) else { continue };
+                if net.is_some_and(|n| own.contains(&n)) && !request.include_own_nets {
+                    continue;
+                }
+                if let Some(ns) = &request.nets
+                    && !net.is_some_and(|n| ns.contains(&n))
+                {
+                    continue;
+                }
+                hit.bits[i] = true;
+                acc.entry((ci, *l, net)).or_default().add(i, frame.width);
+            }
+        }
+    }
+    let mut hits: Vec<CourtyardHit> = acc
+        .into_iter()
+        .map(|((ci, layer, net), a)| CourtyardHit {
+            component: ci,
+            designator: board.components[ci].designator.clone(),
+            side: board.components[ci].side,
+            layer,
+            net: net.map(|n| NetRef::of(board, n)),
+            area_mm2: a.n as f32 * frame.pixel_area(),
+            center: a.center(&frame),
+        })
+        .collect();
+    hits.sort_by(|a, b| {
+        b.area_mm2
+            .total_cmp(&a.area_mm2)
+            .then_with(|| a.designator.cmp(&b.designator))
+    });
+    let total = hits.len();
+    hits.truncate(if request.limit == 0 {
+        50
+    } else {
+        request.limit
+    });
+    let mut images = Vec::new();
+    if !request.no_images {
+        let mut c = Canvas::new(&frame, palette::BACKGROUND);
+        c.mask(&board_mask(board, &frame), palette::BOARD);
+        for (_, m) in &maps {
+            c.mask(&m.copper(), palette::OTHER_COPPER);
+        }
+        c.mask(&hit, palette::HIT);
+        for p in &outlines {
+            c.prim(p, palette::OUTLINE);
+        }
+        images.push(c.finish());
+    }
+    Ok(CourtyardReport {
+        frame,
+        components_checked: checked,
+        without_courtyard: without,
+        hits,
+        total,
+        images,
+    })
+}
+
+/// A keep-out: its zone, its graphic, its layer, what it forbids and its area.
+type Rule = (Option<usize>, Option<usize>, Layer, KeepOut, Vec<Prim>);
+
+/// Where a keep-out hit is counted: zone, graphic, layer, kind, net.
+type HitKey = (Option<usize>, Option<usize>, Layer, ItemKind, Option<usize>);
+
+/// What to check in keep-outs.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+pub struct KeepoutRequest {
+    /// Frame of the measurement and the picture.
+    pub frame: FrameSpec,
+    /// Most hits returned, largest first. `0`: 50.
+    pub limit: usize,
+    /// Skip the picture.
+    pub no_images: bool,
+}
+
+/// Copper a keep-out forbids, found inside it.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct KeepoutHit {
+    /// Keep-out zone, by index in `Board::zones`.
+    pub zone: Option<usize>,
+    /// Keep-out graphic, by index in `Board::graphics`.
+    pub graphic: Option<usize>,
+    /// Copper layer.
+    pub layer: Layer,
+    /// What kind of copper.
+    pub kind: ItemKind,
+    /// Net, `None` for copper without a net.
+    pub net: Option<NetRef>,
+    /// Area inside the keep-out, mm².
+    pub area_mm2: f32,
+    /// Centroid of that area.
+    pub center: Pt,
+}
+
+/// What [`keepouts`] found.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct KeepoutReport {
+    /// Frame.
+    pub frame: Frame,
+    /// Keep-outs checked.
+    pub keepouts: usize,
+    /// Largest first.
+    pub hits: Vec<KeepoutHit>,
+    /// Hits before `limit`.
+    pub total: usize,
+    /// Keep-out areas outlined yellow, copper dim, forbidden copper inside red.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub images: Vec<Image>,
+}
+
+/// Finds the copper each keep-out forbids (tracks, vias, pads, pours, as it says) inside
+/// it. A keep-out on a non-copper layer applies to every copper layer.
+///
+/// # Errors
+///
+/// Fails on a frame that cannot be made.
+pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport> {
+    let frame = Frame::for_board(board, &request.frame)?;
+    let d = drawing(board, Side::Top);
+    let copper = board.copper_layers();
+    let mut rules: Vec<Rule> = Vec::new();
+    for (i, z) in board.zones.iter().enumerate() {
+        if let Some(k) = z.keepout {
+            let rings: Vec<Vec<Pt>> = zone_area(z).map(contour_pts).collect();
+            rules.push((Some(i), None, z.layer, k, vec![Prim::Fill { rings }]));
+        }
+    }
+    for (i, g) in board.graphics.iter().enumerate() {
+        if let Some(k) = g.keepout {
+            let prims = shape_prims(&g.shape, stroke_width(g.stroke.width), true);
+            rules.push((None, Some(i), g.layer, k, prims));
+        }
+    }
+    let mut maps: HashMap<(Layer, ItemKind), NetMap> = HashMap::new();
+    let mut acc: HashMap<HitKey, Acc> = HashMap::new();
+    let mut hit = Mask::new(&frame);
+    let mut areas = Mask::new(&frame);
+    for (zone, graphic, layer, k, prims) in &rules {
+        let area = mask_items(
+            &frame,
+            &prims
+                .iter()
+                .cloned()
+                .map(ecad_draw::Item::new)
+                .collect::<Vec<_>>(),
+            |_| true,
+        );
+        areas = areas.or(&area);
+        let layers: Vec<Layer> = if layer.is_copper() {
+            vec![*layer]
+        } else {
+            copper.clone()
+        };
+        let forbidden: Vec<ItemKind> = [
+            (k.tracks, ItemKind::Track),
+            (k.vias, ItemKind::Via),
+            (k.pads, ItemKind::Pad),
+            (k.pours, ItemKind::Zone),
+        ]
+        .into_iter()
+        .filter_map(|(on, kind)| on.then_some(kind))
+        .collect();
+        for l in layers {
+            for &kind in &forbidden {
+                let map = maps
+                    .entry((l, kind))
+                    .or_insert_with(|| net_map_in(&d, &frame, l, Some(&[kind])));
+                for (i, inside) in area.bits.iter().enumerate() {
+                    if !inside {
+                        continue;
+                    }
+                    let Some(net) = map.net(i) else { continue };
+                    hit.bits[i] = true;
+                    acc.entry((*zone, *graphic, l, kind, net))
+                        .or_default()
+                        .add(i, frame.width);
+                }
+            }
+        }
+    }
+    let mut hits: Vec<KeepoutHit> = acc
+        .into_iter()
+        .map(|((zone, graphic, layer, kind, net), a)| KeepoutHit {
+            zone,
+            graphic,
+            layer,
+            kind,
+            net: net.map(|n| NetRef::of(board, n)),
+            area_mm2: a.n as f32 * frame.pixel_area(),
+            center: a.center(&frame),
+        })
+        .collect();
+    hits.sort_by(|a, b| b.area_mm2.total_cmp(&a.area_mm2));
+    let total = hits.len();
+    hits.truncate(if request.limit == 0 {
+        50
+    } else {
+        request.limit
+    });
+    let mut images = Vec::new();
+    if !request.no_images {
+        let mut c = Canvas::new(&frame, palette::BACKGROUND);
+        c.mask(&board_mask(board, &frame), palette::BOARD);
+        for l in &copper {
+            c.mask(
+                &net_map_in(&d, &frame, *l, None).copper(),
+                palette::OTHER_COPPER,
+            );
+        }
+        c.mask(&areas, [70, 60, 20]);
+        c.mask(&hit, palette::HIT);
+        for (_, _, _, _, prims) in &rules {
+            for p in prims {
+                if let Prim::Fill { rings } = p {
+                    for r in rings {
+                        c.prim(
+                            &Prim::Stroke {
+                                points: r.clone(),
+                                width: 1.5 * frame.mm_per_px(),
+                                closed: true,
+                            },
+                            palette::OUTLINE,
+                        );
+                    }
+                }
+            }
+        }
+        images.push(c.finish());
+    }
+    Ok(KeepoutReport {
+        frame,
+        keepouts: rules.len(),
+        hits,
+        total,
+        images,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::tests::slot_board;
+    use ecad_model::board::{Component, Graphic, Zone};
+    use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
+
+    fn frame() -> FrameSpec {
+        FrameSpec {
+            px_per_mm: Some(20.0),
+            max_width: 2000,
+            max_height: 2000,
+            ..FrameSpec::default()
+        }
+    }
+
+    #[test]
+    fn track_under_a_courtyard() {
+        let mut b = slot_board();
+        b.components.push(Component {
+            designator: "Y1".into(),
+            side: Side::Top,
+            ..Component::default()
+        });
+        // A 4 × 4 mm courtyard of lines around (12, 10): SIG passes through 4 mm of it.
+        let corners = [(10.0, 8.0), (14.0, 8.0), (14.0, 12.0), (10.0, 12.0)];
+        for k in 0..4 {
+            let (a, c) = (corners[k], corners[(k + 1) % 4]);
+            b.graphics.push(Graphic {
+                layer: Layer::Courtyard(Side::Top),
+                shape: Shape::Line {
+                    start: Point::from_mm(a.0, a.1),
+                    end: Point::from_mm(c.0, c.1),
+                },
+                stroke: Stroke {
+                    width: mm(0.05),
+                    ..Stroke::default()
+                },
+                filled: false,
+                component: Some(0),
+                net: None,
+                clear: false,
+                keepout: None,
+            });
+        }
+        let r = courtyards(
+            &b,
+            &CourtyardRequest {
+                frame: frame(),
+                ..CourtyardRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((r.components_checked, r.without_courtyard), (1, 0));
+        assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
+        let h = &r.hits[0];
+        assert_eq!((h.designator.as_str(), h.layer), ("Y1", Layer::TOP_COPPER));
+        assert_eq!(h.net.as_ref().unwrap().name, "SIG");
+        assert!((h.area_mm2 - 0.8).abs() < 0.1, "{h:?}");
+        assert!((h.center[0] - 12.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn track_in_a_keepout() {
+        let mut b = slot_board();
+        let c = Contour::rect(Point::from_mm(30.0, 9.0), Point::from_mm(32.0, 11.0));
+        b.zones.push(Zone {
+            layer: Layer::TOP_COPPER,
+            net: None,
+            outline: c,
+            holes: Vec::new(),
+            fill: Vec::new(),
+            priority: 0,
+            keepout: Some(KeepOut {
+                tracks: true,
+                ..KeepOut::NONE
+            }),
+            component: None,
+            name: None,
+        });
+        let r = keepouts(
+            &b,
+            &KeepoutRequest {
+                frame: frame(),
+                ..KeepoutRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.keepouts, 1);
+        assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
+        let h = &r.hits[0];
+        assert_eq!((h.zone, h.kind), (Some(2), ItemKind::Track));
+        assert!((h.area_mm2 - 0.4).abs() < 0.05, "{h:?}");
+    }
+}
