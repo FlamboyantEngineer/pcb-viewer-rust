@@ -565,3 +565,90 @@ fn pin_decorations_take_the_pins_symbol_line_width() {
     assert_eq!(widths(None), [theme.line, theme.line]);
     assert_eq!(widths(Some(mm(0.762))), [theme.line, 0.762]);
 }
+
+#[test]
+fn altium_pin_arrows_follow_the_electrical_direction() {
+    use ecad_model::schematic::PinElectrical::{Bidirectional, Input, Output, Passive};
+    let arrows = |theme: SheetTheme, electrical, direction, hidden| {
+        let mut s = Sheet::default();
+        s.symbols.push(SchSymbol {
+            pins: vec![Pin {
+                position: p(0.0, 0.0),
+                length: mm(5.08),
+                electrical,
+                direction,
+                hidden,
+                ..Pin::default()
+            }],
+            ..SchSymbol::default()
+        });
+        sheet_drawing(&s, &theme).layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match &i.prim {
+                Prim::Stroke {
+                    points,
+                    closed: true,
+                    ..
+                } if points.len() == 3 => {
+                    assert!(i.owner.is_some());
+                    Some((points[0], points[1]))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let theme = SheetTheme::altium();
+    let pair = arrows(theme.clone(), Bidirectional, 180.0, false);
+    assert_eq!(pair.len(), 2);
+    assert_eq!(pair[0].0, [-5.08, 0.0]);
+    assert!(pair[0].0[0] < pair[0].1[0] && pair[1].0[0] > pair[1].1[0]);
+    let input = arrows(theme.clone(), Input, 0.0, false);
+    assert_eq!(input.len(), 1);
+    assert!(input[0].0[0] > input[0].1[0]);
+    let output = arrows(theme.clone(), Output, 90.0, false);
+    assert_eq!(output.len(), 1);
+    assert!(output[0].0[1] < output[0].1[1]);
+    assert_eq!(arrows(theme.clone(), Passive, 0.0, false), []);
+    assert_eq!(arrows(theme, Input, 0.0, true), []);
+    assert_eq!(arrows(SheetTheme::kicad(), Bidirectional, 0.0, false), []);
+}
+
+#[test]
+fn altium_io_pin_numbers_extend_toward_the_wire() {
+    use ecad_model::geometry::HAlign;
+    use ecad_model::schematic::PinElectrical;
+    for (direction, expected) in [(0.0, HAlign::Right), (180.0, HAlign::Left)] {
+        let mut sheet = Sheet::default();
+        sheet.symbols.push(SchSymbol {
+            pins: vec![Pin {
+                position: p(0.0, 0.0),
+                number: "31".into(),
+                number_size: mm(1.4),
+                show_number: true,
+                length: mm(5.08),
+                direction,
+                electrical: PinElectrical::Bidirectional,
+                ..Pin::default()
+            }],
+            ..SchSymbol::default()
+        });
+        let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
+        let (position, anchor) = drawing.layers[0]
+            .items
+            .iter()
+            .find_map(|i| match &i.prim {
+                Prim::Text {
+                    position,
+                    anchor,
+                    text,
+                    ..
+                } if text == "31" => Some((position, anchor)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(anchor.h, expected);
+        assert!(position[1].abs() < 0.001);
+        assert!((position[0].abs() - 3.1).abs() < 0.001);
+    }
+}

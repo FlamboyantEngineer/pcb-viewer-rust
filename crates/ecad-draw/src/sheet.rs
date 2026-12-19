@@ -5,8 +5,8 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchArea,
-    SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
+    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -601,14 +601,58 @@ impl B<'_> {
         // the pin line starts (KiCad `edge_clock_high`, as its plotter draws it).
         let falling = p.decoration == PinDecoration::FallingEdgeClock;
         let k = mm(0.635);
-        let line_end = if inverted {
+        // Altium shows the electrical direction on an otherwise undecorated pin.
+        // Keep the stem outside the hollow arrows, including on short/rotated pins.
+        let arrows = th.style == SheetStyle::Altium
+            && p.decoration == PinDecoration::Line
+            && matches!(
+                p.electrical,
+                PinElectrical::Input | PinElectrical::Output | PinElectrical::Bidirectional
+            )
+            && p.length > 0;
+        let line_end = if arrows {
+            let pair = p.electrical == PinElectrical::Bidirectional;
+            let reach = mm(1.524).min(if pair { p.length / 2 } else { p.length });
+            let wing = reach / 3;
+            let outer = along(end, if pair { -2 * reach } else { -reach });
+            let mut arrow = |tip, base| {
+                let points = vec![pt(tip), pt(side(base, wing)), pt(side(base, -wing))];
+                self.push(
+                    Prim::Stroke {
+                        points,
+                        width: 0.0762,
+                        closed: true,
+                    },
+                    color,
+                    Some(owner),
+                );
+            };
+            if pair {
+                let gap = reach / 12;
+                arrow(end, along(end, -reach + gap));
+                arrow(outer, along(end, -reach - gap));
+                self.polyline(
+                    &[along(end, -reach + gap), along(end, -reach - gap)],
+                    color,
+                    line,
+                    Some(owner),
+                );
+            } else if p.electrical == PinElectrical::Input {
+                arrow(end, outer);
+            } else {
+                arrow(outer, end);
+            }
+            outer
+        } else if inverted {
             along(end, -2 * bubble)
         } else if falling {
             along(end, -k)
         } else {
             end
         };
-        self.polyline(&[p.position, line_end], color, line, Some(owner));
+        if !arrows || line_end != p.position {
+            self.polyline(&[p.position, line_end], color, line, Some(owner));
+        }
         if inverted {
             self.push(
                 Prim::Circle {
@@ -737,13 +781,23 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, v) = if p.name_offset > 0 || !show_name {
-                (side_offset(mid, gap), VAlign::Bottom)
+            let (pos, h, v) = if arrows && (p.name_offset > 0 || !show_name) {
+                // The font descent already clears the arrow. Align the nearest digit
+                // over the middle of the pin, letting extra digits grow wirewards.
+                let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
+                let h = if toward_body_is_forward {
+                    HAlign::Right
+                } else {
+                    HAlign::Left
+                };
+                (along(mid, half_digit), h, VAlign::Bottom)
+            } else if p.name_offset > 0 || !show_name {
+                (side_offset(mid, gap), HAlign::Center, VAlign::Bottom)
             } else {
-                (side_offset(mid, -gap), VAlign::Top)
+                (side_offset(mid, -gap), HAlign::Center, VAlign::Top)
             };
             self.drawn_text(
-                &mk(&p.number, pos, p.number_size, HAlign::Center, v),
+                &mk(&p.number, pos, p.number_size, h, v),
                 th.pin_number,
                 Some(owner),
                 false,

@@ -1307,13 +1307,34 @@ impl DrawingView {
             return None;
         }
         let color = tint.apply(c32(it.color.unwrap_or(layer.color)));
-        // Quantise the font size so zooming reuses laid-out text.
-        let size = (px * 4.0).round() / 4.0;
+        // egui snaps glyph origins and line spacing to pixels. Lay out monospaced
+        // Altium text on a reference grid where both 0.6 em columns and 1.15 em
+        // rows have integral pixel sizes. Scale that mesh continuously with the
+        // drawing, only increasing atlas resolution at high magnification.
+        let table = *font == TextFont::Mono && layout.baseline_on_anchor;
+        let ppp = ui.ctx().pixels_per_point();
+        let (size, zoom) = if table {
+            let mut grid = 20.0;
+            while px * ppp > grid * 1.25 && grid < 320.0 {
+                grid *= 2.0;
+            }
+            (grid / ppp, px * ppp / grid)
+        } else {
+            ((px * 4.0).round() / 4.0, 1.0)
+        };
         let (plain, bars) = ecad_draw::font::overbars(text, layout.net_bars);
-        let family = crate::fonts::family(self.fonts_ready, *font);
+        let family = if table {
+            crate::fonts::table_family(ui.ctx())
+        } else {
+            crate::fonts::family(self.fonts_ready, *font)
+        };
         let mut job =
             egui::text::LayoutJob::simple(plain, FontId::new(size, family), color, f32::INFINITY);
         job.sections[0].format.italics = *italic;
+        if table {
+            job.sections[0].format.line_height = Some(size * ecad_draw::OUTLINE_LINE_PITCH);
+            job.round_output_to_gui = false;
+        }
         let galley = ui.painter().layout_job(job);
         let h_align = match layout.h {
             HAlign::Left => egui::Align::Min,
@@ -1337,14 +1358,26 @@ impl DrawingView {
             match layout.v {
                 VAlign::Bottom => pivot.y = baseline,
                 VAlign::Middle if galley.rows.len() == 1 => {
-                    pivot.y = baseline - height * self.camera.scale * 0.5;
+                    pivot.y = baseline - height * self.camera.scale * 0.5 / zoom;
                 }
                 _ => {}
             }
         }
         let rotation = egui::emath::Rot2::from_angle(angle.to_radians());
-        let pos = self.camera.to_screen(rect, *position) - rotation * pivot.to_vec2();
-        let shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
+        let pos = self.camera.to_screen(rect, *position) - rotation * (pivot.to_vec2() * zoom);
+        let mut shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
+        if table {
+            // The tessellator rounds the text origin but leaves row offsets alone.
+            // Put the subpixel remainder there, in the rotated text's local frame.
+            shape.transform(egui::emath::TSTransform::from_scaling(zoom));
+            shape.pos = (pos * ppp).round() / ppp;
+            let residual = rotation.inverse() * (pos - shape.pos);
+            let scaled = Arc::make_mut(&mut shape.galley);
+            scaled.mesh_bounds = scaled.mesh_bounds.translate(residual);
+            for row in &mut scaled.rows {
+                row.pos += residual;
+            }
+        }
         // Overlapping impressions of translucent ink would blend twice where they overlap.
         let bold = *bold && color.is_opaque();
         if !bold && !bars.contains(&true) {
@@ -1354,7 +1387,7 @@ impl DrawingView {
         if bold {
             // Thicken the regular face along its local baseline, keeping its advances.
             // Multiple impressions prevent visible gaps even at high magnification.
-            let offset = (size * 0.038).max(0.45);
+            let offset = (size * zoom * 0.038).max(0.45);
             let steps = offset.ceil().clamp(1.0, 4.0) as usize;
             for n in 1..=steps {
                 let mut ink = shape.clone();
@@ -1364,14 +1397,15 @@ impl DrawingView {
         }
         // Overbars over the barred characters, in the galley's frame.
         let (sin, cos) = angle.to_radians().sin_cos();
-        let origin = shape.pos;
+        let origin = pos;
         let rot = |p: Pos2| {
+            let p = p * zoom;
             pos2(
                 origin.x + p.x * cos - p.y * sin,
                 origin.y + p.x * sin + p.y * cos,
             )
         };
-        let stroke = Stroke::new((size / 14.0).max(1.0), color);
+        let stroke = Stroke::new((size * zoom / 14.0).max(1.0), color);
         let mut i = 0;
         for row in &galley.rows {
             for g in &row.glyphs {
@@ -1638,6 +1672,69 @@ mod tests {
         view.fit();
         show(&mut h, &mut view);
         assert_ne!(view.camera, camera);
+    }
+
+    #[test]
+    fn altium_table_columns_and_rows_scale_continuously_in_both_directions() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign, mm};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.6, 600.4));
+        let label = Text {
+            text: "BOOT1 | BOOT0 | Boot mode\n  X   |   0   | User Flash Memory".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Courier New".into()),
+                height: mm(0.66),
+                metrics: TextMetrics::Altium,
+                ..Default::default()
+            },
+            visible: true,
+        };
+        let item = Item::new(text_prim(
+            &label,
+            0.0,
+            Anchor {
+                h: HAlign::Left,
+                v: VAlign::Top,
+            },
+            false,
+        ));
+        let bounds = item.bounds();
+        v.camera.center = [0.0, 0.0];
+        h.frame_only(|ui| {
+            let mut width_per_em = None;
+            for scale in [
+                8.0, 8.12, 8.13, 9.1, 12.0, 23.0, 25.01, 51.0, 24.99, 12.0, 8.13, 8.0,
+            ] {
+                v.camera.scale = scale;
+                let Some(Shape::Text(text)) = v.text_shape(
+                    ui,
+                    rect,
+                    &item,
+                    bounds,
+                    &v.drawing.layers[0],
+                    bounds,
+                    0.0,
+                    1.0.into(),
+                ) else {
+                    panic!("expected table");
+                };
+                let rows = &text.galley.rows;
+                assert_eq!(rows.len(), 2);
+                let origin = text.pos + rows[0].pos.to_vec2();
+                assert!(origin.distance(rect.center()) < 0.001);
+                assert!(
+                    (rows[1].pos.y - rows[0].pos.y - scale * ecad_draw::OUTLINE_LINE_PITCH).abs()
+                        < 0.001
+                );
+                let width = rows[1].size.x / scale;
+                assert!((width - *width_per_em.get_or_insert(width)).abs() < 0.001);
+            }
+        });
     }
 
     #[test]
