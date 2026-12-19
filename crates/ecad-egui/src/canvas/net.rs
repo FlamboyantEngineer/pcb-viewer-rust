@@ -155,8 +155,11 @@ impl NetCache {
 /// tessellated again.
 pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tess>)> {
     let mut on: HashMap<usize, Vec<usize>> = nets.iter().map(|&n| (n, Vec::new())).collect();
+    let mut clears = Vec::new();
     for (i, it) in layer.items.iter().enumerate() {
-        if let Some(list) = it.net.filter(|_| !it.clear).and_then(|n| on.get_mut(&n)) {
+        if it.clear {
+            clears.push((i, it.bounds()));
+        } else if let Some(list) = it.net.and_then(|n| on.get_mut(&n)) {
             list.push(i);
         }
     }
@@ -166,7 +169,7 @@ pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tes
             let items = &on[&n];
             let coat = (!items.is_empty()).then(|| {
                 if planar {
-                    Mesh2::board_layer(&net_layer(layer, items)).into()
+                    Mesh2::board_layer(&net_layer(layer, items, &clears)).into()
                 } else {
                     tessellate(
                         layer,
@@ -184,7 +187,7 @@ pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tes
 
 /// `layer` with only the items at `on` (ascending), and the clear items after the first
 /// of them that can touch them, in drawing order.
-fn net_layer(layer: &DrawLayer, on: &[usize]) -> DrawLayer {
+fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
     let mut out = DrawLayer {
         items: Vec::new(),
         key: layer.key.clone(),
@@ -194,16 +197,26 @@ fn net_layer(layer: &DrawLayer, on: &[usize]) -> DrawLayer {
         visible: layer.visible,
         grid_pitch: None,
     };
-    let mut next = on.iter().copied().peekable();
-    // A clear item erases only what was drawn before it.
+    // Merge the net's items with the clear operations in file order. Avoid
+    // rescanning every other net's copper once per selected net.
+    let Some(&first) = on.first() else { return out };
+    let mut cuts = clears.partition_point(|&(i, _)| i < first);
     let mut drawn = Bounds::EMPTY;
-    for (i, it) in layer.items.iter().enumerate() {
-        if next.peek() == Some(&i) {
-            next.next();
-            drawn.union(&it.bounds());
-            out.items.push(it.clone());
-        } else if it.clear && !out.items.is_empty() && it.bounds().intersects(&drawn) {
-            out.items.push(it.clone());
+    for (k, &i) in on.iter().enumerate() {
+        let it = &layer.items[i];
+        out.items.push(it.clone());
+        if cuts == clears.len() {
+            continue;
+        }
+        drawn.union(&it.bounds());
+        let next = on.get(k + 1).copied().unwrap_or(layer.items.len());
+        while let Some(&(cut, bounds)) = clears.get(cuts)
+            && cut < next
+        {
+            if bounds.intersects(&drawn) {
+                out.items.push(layer.items[cut].clone());
+            }
+            cuts += 1;
         }
     }
     out
@@ -494,7 +507,34 @@ mod tests {
         assert!((a(1).unwrap() - 16.0).abs() < 1e-3, "{:?}", a(1));
         assert!(a(2).is_none(), "net 9 is not on the layer");
         // The net 7 coat does not carry net 8's void with it.
-        assert_eq!(net_layer(&l, &[0]).items.len(), 2);
+        let clears = [(1, l.items[1].bounds()), (2, l.items[2].bounds())];
+        assert_eq!(net_layer(&l, &[0], &clears).items.len(), 2);
+        // A later positive on the same net must fill the earlier cutout again.
+        l.items.push(Item::new(square(0.0)).net(Some(7)));
+        let filled = super::coats(&l, &[7]);
+        assert!((area(filled[0].1.as_ref().unwrap()) - 16.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_hidden_prepared_layer_waits_until_reshown_to_build_new_net_coats() {
+        let (mut v, nets) = view(Side::Top);
+        let key = "bottom_copper";
+        let index = v.drawing.layers.iter().position(|l| l.key == key).unwrap();
+        v.visible.insert(key.into(), true);
+        shapes(&mut v, &Highlight::default());
+        v.visible.insert(key.into(), false);
+        shapes(&mut v, &net(nets[0]));
+        assert!(!v.meshes[index].as_ref().unwrap().nets.has(nets[0]));
+        v.visible.insert(key.into(), true);
+        shapes(&mut v, &net(nets[0]));
+        assert!(
+            v.meshes[index]
+                .as_ref()
+                .unwrap()
+                .nets
+                .get(nets[0])
+                .is_some()
+        );
     }
 
     #[test]

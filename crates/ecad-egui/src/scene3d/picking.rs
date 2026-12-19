@@ -65,6 +65,11 @@ impl Scene3dData {
             let Some(id) = mesh.component else {
                 continue;
             };
+            // A fully transparent model contributes no pixels or depth. It must
+            // not intercept clicks meant for the visible component behind it.
+            if mesh.color[3] <= 0.0 {
+                continue;
+            }
             if ray_box(origin, dir, &mesh.bounds).is_some_and(|near| near < closest) {
                 for hit in distances(mesh, origin, dir) {
                     if hit < closest {
@@ -157,6 +162,22 @@ mod tests {
             let bare = d.filtered(|m| m.component.is_some());
             assert_eq!(bare.pick_component([0.5, 0.0, 2.0], down), Some(1));
         }
+    }
+
+    #[test]
+    fn transparent_model_surfaces_do_not_block_the_visible_part() {
+        let mut d = Scene3dData::default();
+        let identity = m32(&IDENTITY);
+        d.push(&rectangle("back", -1.0, 1.0, 0.0), &[], identity, Some(1));
+        d.push(&rectangle("front", -1.0, 1.0, 1.0), &[], identity, Some(2));
+        let origin = [0.2, 0.0, 4.0];
+        let down = [0.0, 0.0, -1.0];
+        d.meshes[1].color[3] = 0.5;
+        assert_eq!(d.pick_component(origin, down), Some(2));
+        d.meshes[1].color[3] = 0.0;
+        assert_eq!(d.pick_component(origin, down), Some(1));
+        d.meshes[0].color[3] = 0.0;
+        assert_eq!(d.pick_component(origin, down), None);
     }
 
     #[test]

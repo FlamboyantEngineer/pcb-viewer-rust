@@ -357,8 +357,12 @@ impl OrbitCamera {
         (eye, normalize(d))
     }
 
-    /// Frames a box.
+    /// Frames a box in a square or landscape viewport.
     pub fn fit(&mut self, b: ([f32; 3], [f32; 3])) {
+        self.fit_aspect(b, 1.0);
+    }
+
+    fn fit_aspect(&mut self, b: ([f32; 3], [f32; 3]), aspect: f32) {
         if b.0[0] > b.1[0] {
             return;
         }
@@ -370,7 +374,14 @@ impl OrbitCamera {
         let r = ((b.1[0] - b.0[0]).powi(2) + (b.1[1] - b.0[1]).powi(2) + (b.1[2] - b.0[2]).powi(2))
             .sqrt()
             / 2.0;
-        self.distance = (r / (self.fov.to_radians() / 2.0).sin()).max(1.0) * 1.05;
+        // In a portrait viewport the horizontal field of view is the limiting one.
+        let vertical = self.fov.to_radians() / 2.0;
+        let half_angle = if aspect < 1.0 {
+            (vertical.tan() * aspect).atan()
+        } else {
+            vertical
+        };
+        self.distance = (r / half_angle.sin()).max(1.0) * 1.05;
     }
 
     /// Applies a preset direction.
@@ -531,11 +542,11 @@ impl Scene3dView {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
+        let aspect = rect.width() / rect.height();
         if !self.fitted {
-            self.camera.fit(self.data.bounds);
+            self.camera.fit_aspect(self.data.bounds, aspect);
             self.fitted = true;
         }
-        let aspect = rect.width() / rect.height();
         if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             let d = response.drag_delta();
             self.camera.yaw -= d.x * 0.4;
@@ -561,7 +572,7 @@ impl Scene3dView {
                 self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
             }
             if ui.input(|i| i.key_pressed(egui::Key::Home)) {
-                self.camera.fit(self.data.bounds);
+                self.camera.fit_aspect(self.data.bounds, aspect);
             }
         }
         let pick = |cam: &OrbitCamera, p: Pos2| -> Option<usize> {
@@ -597,6 +608,7 @@ impl Scene3dView {
 
         let size = (self.data.bounds.1[0] - self.data.bounds.0[0])
             .max(self.data.bounds.1[1] - self.data.bounds.0[1])
+            .max(self.data.bounds.1[2] - self.data.bounds.0[2])
             .max(1.0);
         let near = (self.camera.distance * 0.01).max(0.05);
         let far = self.camera.distance + size * 4.0;
@@ -1480,6 +1492,46 @@ mod tests {
         let data = Scene3dData::build(&board, &SceneOptions::default(), &mut loader);
         let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
         assert!((model.color[3] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn generated_body_opacity_is_applied_once() {
+        use ecad_model::board::{Component, Model3d, ModelFormat};
+        use ecad_model::geometry::{Color, Contour, Point, mm};
+        let mut board = Board::default();
+        board.components.push(Component {
+            models: vec![Model3d {
+                source: ModelSource::Extruded {
+                    outline: Contour::rect(Point::ZERO, Point::from_mm(2.0, 1.0)),
+                    height: mm(1.0),
+                    standoff: 0,
+                    color: Some(Color::rgba(10, 20, 30, 102)),
+                },
+                format: ModelFormat::Extruded,
+                opacity: 0.5,
+                ..Model3d::from_path("")
+            }],
+            ..Default::default()
+        });
+        let data = Scene3dData::build(
+            &board,
+            &SceneOptions::default(),
+            &mut MemoryModels::default(),
+        );
+        let model = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+        assert!((model.color[3] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fit_keeps_the_full_width_inside_a_portrait_viewport() {
+        let mut cam = OrbitCamera::default();
+        cam.preset(ViewPreset::Top);
+        let aspect = 0.25;
+        cam.fit_aspect(([-50.0, -10.0, -1.0], [50.0, 10.0, 1.0]), aspect);
+        let m = cam.view_proj(aspect, 0.1, 2000.0);
+        let x = 50.0 * m[0] + m[12];
+        let w = 50.0 * m[3] + m[15];
+        assert!(x > 0.7 * w && x < w);
     }
 
     #[test]

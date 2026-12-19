@@ -139,7 +139,7 @@ pub struct ViewEvents {
     pub pointer: Option<Pt>,
     /// World point of a secondary click (for context menus).
     pub context: Option<(Pt, Vec<Owner>)>,
-    /// Whether ctrl or cmd was held on the click (add to selection).
+    /// Whether Shift, Ctrl or Cmd was held on the click or box release (add to selection).
     pub additive: bool,
 }
 
@@ -440,6 +440,16 @@ impl DrawingView {
 
     /// Replaces the drawing, keeping the camera and the visibility of layers that still exist.
     pub fn set_drawing(&mut self, drawing: Arc<Drawing>) {
+        // A pending marquee belongs to the old drawing. A missing active layer
+        // would otherwise dim every copper layer in its replacement.
+        self.drag_box = None;
+        if self
+            .active_layer
+            .as_ref()
+            .is_some_and(|key| drawing.layer(key).is_none())
+        {
+            self.active_layer = None;
+        }
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
@@ -665,32 +675,27 @@ impl DrawingView {
                 self.screen = None;
             }
         }
-        let pan_button = match self.navigation {
-            NavigationScheme::Default => None,
-            NavigationScheme::KiCad => Some(PointerButton::Middle),
-            NavigationScheme::Altium => Some(PointerButton::Secondary),
-        };
         let box_drag = match self.navigation {
             NavigationScheme::Default => modifiers.shift,
             _ => true,
         };
-        let pans = |b: PointerButton| match pan_button {
-            None => b != PointerButton::Primary || !box_drag,
-            Some(pb) => b == pb || b == PointerButton::Middle,
-        };
-        let dragging_box = response.dragged_by(PointerButton::Primary) && box_drag;
         if response.drag_started_by(PointerButton::Primary) && box_drag {
-            self.drag_box = response.interact_pointer_pos();
+            // egui recognizes a drag only after the pointer has moved a few pixels.
+            // Include the movement between the press and this frame in the marquee.
+            self.drag_box = ui
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| response.interact_pointer_pos());
         }
-        for b in [
-            PointerButton::Primary,
-            PointerButton::Middle,
-            PointerButton::Secondary,
-        ] {
-            if response.dragged_by(b) && pans(b) && !(b == PointerButton::Primary && dragging_box) {
-                self.camera.pan(response.drag_delta());
-                self.screen = None;
-            }
+        // Keep the gesture chosen at drag start even if Shift changes, and apply
+        // the pointer delta just once when several buttons are down.
+        let pan = response.dragged_by(PointerButton::Middle)
+            || (self.navigation != NavigationScheme::KiCad
+                && response.dragged_by(PointerButton::Secondary))
+            || (self.navigation == NavigationScheme::Default
+                && response.dragged_by(PointerButton::Primary));
+        if self.drag_box.is_none() && pan {
+            self.camera.pan(response.drag_delta());
+            self.screen = None;
         }
         let vis_key = self.prepare_picking();
         let tol = 3.0 / self.camera.scale;
@@ -710,11 +715,12 @@ impl DrawingView {
                 };
             }
         }
+        let additive = modifiers.command || modifiers.ctrl || modifiers.shift;
         if response.clicked() {
             response.request_focus();
             if let Some(p) = response.interact_pointer_pos() {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
-                ev.additive = modifiers.command || modifiers.shift;
+                ev.additive = additive;
             }
         }
         if response.double_clicked()
@@ -739,7 +745,7 @@ impl DrawingView {
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
                     ev.boxed = Some(self.drawing.intersecting_in(self.pick_owners(), &b));
-                    ev.additive = modifiers.command || modifiers.shift;
+                    ev.additive = additive;
                 }
                 self.drag_box = None;
                 box_rect = None;
@@ -963,6 +969,7 @@ impl DrawingView {
     /// Only each net's own items are tessellated; the layer meshes are reused.
     fn prepare_nets(&mut self, n: &BTreeSet<usize>) {
         let missing: Vec<(usize, Vec<usize>)> = (0..self.drawing.layers.len())
+            .filter(|&i| self.is_visible(&self.drawing.layers[i].key))
             .filter_map(|i| {
                 let m = self.meshes.get(i)?.as_ref()?;
                 let nets: Vec<usize> = n.iter().copied().filter(|&k| !m.nets.has(k)).collect();
@@ -1684,6 +1691,74 @@ mod tests {
             assert!(view.hit_overlay(&zone, offset(left_top, -2.0, 8.0)));
             assert!(!view.hit_overlay(&zone, offset(left_top, -8.0, 8.0)));
         }
+    }
+
+    #[test]
+    fn marquee_starts_at_the_press_and_survives_releasing_shift() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let frame = |v: &mut DrawingView, modifiers, mut events: Vec<Event>| {
+            events.insert(0, Event::ModifiersChanged(modifiers));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                events,
+                ..RawInput::default()
+            };
+            let mut result = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                result = Some(v.show(ui, &Highlight::default(), &[]));
+            });
+            output.textures_delta.clear();
+            result.unwrap()
+        };
+        let press = pos2(100.0, 150.0);
+        let release = pos2(700.0, 450.0);
+        let button = |pos, pressed, modifiers| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        frame(&mut view, Modifiers::NONE, vec![Event::PointerMoved(press)]);
+        let camera = view.camera;
+        frame(
+            &mut view,
+            Modifiers::SHIFT,
+            vec![button(press, true, Modifiers::SHIFT)],
+        );
+        frame(
+            &mut view,
+            Modifiers::SHIFT,
+            vec![Event::PointerMoved(pos2(420.0, 280.0))],
+        );
+        assert_eq!(view.drag_box, Some(press));
+        frame(
+            &mut view,
+            Modifiers::NONE,
+            vec![Event::PointerMoved(release)],
+        );
+        assert_eq!(view.camera, camera);
+        let event = frame(
+            &mut view,
+            Modifiers::CTRL,
+            vec![button(release, false, Modifiers::CTRL)],
+        );
+        assert!(event.boxed.is_some_and(|owners| !owners.is_empty()));
+        assert!(event.additive);
+        assert!(view.drag_box.is_none());
+    }
+
+    #[test]
+    fn replacing_the_drawing_cancels_the_old_marquee_and_missing_active_layer() {
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        view.drag_box = Some(egui::pos2(40.0, 60.0));
+        view.active_layer = Some("top_copper".into());
+        let mut replacement = board_view_drawing(Side::Top);
+        replacement.layers.retain(|l| l.key != "top_copper");
+        view.set_drawing(arc(replacement));
+        assert!(view.drag_box.is_none());
+        assert!(view.active_layer.is_none());
     }
 
     #[test]
