@@ -168,6 +168,14 @@ fn port_aliases<'a>(
         .collect()
 }
 
+/// A saved instance list is used as an index, including parent-first display paths.
+pub(super) fn valid_instances(s: &Schematic) -> bool {
+    s.instances
+        .iter()
+        .enumerate()
+        .all(|(i, inst)| inst.sheet < s.sheets.len() && inst.parent.is_none_or(|parent| parent < i))
+}
+
 /// Project analysis knows the source tool even when the schematic alone does not.
 pub(super) fn nets_for_format(
     schematic: &Schematic,
@@ -175,15 +183,16 @@ pub(super) fn nets_for_format(
     isolated: &mut HashSet<PinRef>,
 ) -> Vec<SchNet> {
     let built;
-    let instances: &[SheetInstance] = if schematic.instances.is_empty() {
-        let mut copy = Schematic::default();
-        copy.sheets.clone_from(&schematic.sheets);
-        copy.build_instances();
-        built = copy.instances;
-        &built
-    } else {
-        &schematic.instances
-    };
+    let instances: &[SheetInstance] =
+        if schematic.instances.is_empty() || !valid_instances(schematic) {
+            let mut copy = Schematic::default();
+            copy.sheets.clone_from(&schematic.sheets);
+            copy.build_instances();
+            built = copy.instances;
+            &built
+        } else {
+            &schematic.instances
+        };
     // Display paths use sheet names, as the source tools print them: `/child/grandchild/`.
     let mut display: Vec<String> = Vec::with_capacity(instances.len());
     let mut depth: Vec<usize> = Vec::with_capacity(instances.len());
@@ -222,8 +231,14 @@ pub(super) fn nets_for_format(
     let mut harnesses = harness::Harnesses::default();
     let mut repeated_names = HashSet::new();
     let mut uses = vec![0usize; schematic.sheets.len()];
-    for inst in instances {
+    // Index placements once. Searching all instances for each sheet symbol
+    // was quadratic on repeated hierarchies.
+    let mut placements = HashMap::new();
+    for (ii, inst) in instances.iter().enumerate() {
         uses[inst.sheet] += 1;
+        if let (Some(parent), Some(symbol)) = (inst.parent, inst.symbol) {
+            placements.entry((parent, symbol)).or_insert(ii);
+        }
     }
 
     for (ii, inst) in instances.iter().enumerate() {
@@ -429,11 +444,7 @@ pub(super) fn nets_for_format(
         }
         // Sheet pins: connect to the child instance placed by that sheet symbol.
         let children: Vec<Option<usize>> = (0..sheet.sheet_symbols.len())
-            .map(|si| {
-                instances
-                    .iter()
-                    .position(|c| c.parent == Some(ii) && c.symbol == Some(si))
-            })
+            .map(|si| placements.get(&(ii, si)).copied())
             .collect();
         harnesses.add_sheet(sheet, ii, &children, &contacts, masked, |p| {
             anchor(&mut uf, p)
@@ -656,7 +667,9 @@ pub fn label_targets_for_format(
     let Some(inst) = schematic.instances.get(instance) else {
         return Vec::new();
     };
-    let sheet = &schematic.sheets[inst.sheet];
+    let Some(sheet) = schematic.sheets.get(inst.sheet) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     match label {
         LabelRef::Label { label } => {
@@ -666,21 +679,24 @@ pub fn label_targets_for_format(
             let name = &l.text.text;
             match l.kind {
                 LabelKind::Hierarchical => {
-                    if let (Some(parent), Some(sym)) = (inst.parent, inst.symbol) {
-                        let ps = &schematic.sheets[schematic.instances[parent].sheet];
-                        if let Some(ss) = ps.sheet_symbols.get(sym) {
-                            let aliases = port_aliases(format, &ss.pins, sheet);
-                            for (pi, p) in ss.pins.iter().enumerate() {
-                                let entry = p.text.text.as_str();
-                                if aliases.get(entry).copied().unwrap_or(entry) == name {
-                                    out.push((
-                                        parent,
-                                        LabelRef::SheetPin {
-                                            sheet: sym,
-                                            pin: pi,
-                                        },
-                                    ));
-                                }
+                    if let (Some(parent), Some(sym)) = (inst.parent, inst.symbol)
+                        && let Some(ss) = schematic
+                            .instances
+                            .get(parent)
+                            .and_then(|p| schematic.sheets.get(p.sheet))
+                            .and_then(|s| s.sheet_symbols.get(sym))
+                    {
+                        let aliases = port_aliases(format, &ss.pins, sheet);
+                        for (pi, p) in ss.pins.iter().enumerate() {
+                            let entry = p.text.text.as_str();
+                            if aliases.get(entry).copied().unwrap_or(entry) == name {
+                                out.push((
+                                    parent,
+                                    LabelRef::SheetPin {
+                                        sheet: sym,
+                                        pin: pi,
+                                    },
+                                ));
                             }
                         }
                     }
@@ -690,7 +706,10 @@ pub fn label_targets_for_format(
                         if l.kind == LabelKind::Local && ii != instance {
                             continue;
                         }
-                        for (li, ol) in schematic.sheets[other.sheet].labels.iter().enumerate() {
+                        let Some(other_sheet) = schematic.sheets.get(other.sheet) else {
+                            continue;
+                        };
+                        for (li, ol) in other_sheet.labels.iter().enumerate() {
                             if (ii, li) != (instance, label)
                                 && ol.kind == l.kind
                                 && &ol.text.text == name
@@ -707,11 +726,7 @@ pub fn label_targets_for_format(
             let Some(p) = sheet.sheet_symbols.get(si).and_then(|s| s.pins.get(pin)) else {
                 return out;
             };
-            if let Some(child) = schematic
-                .instances
-                .iter()
-                .position(|c| c.parent == Some(instance) && c.symbol == Some(si))
-            {
+            if let Some(child) = child_instance(schematic, instance, si) {
                 let target = &schematic.sheets[schematic.instances[child].sheet];
                 let aliases = port_aliases(format, &sheet.sheet_symbols[si].pins, target);
                 let entry = p.text.text.as_str();
@@ -729,10 +744,15 @@ pub fn label_targets_for_format(
 
 /// The instance a sheet symbol opens: the child of `instance` placed by sheet symbol `sheet`.
 pub fn child_instance(schematic: &Schematic, instance: usize, sheet: usize) -> Option<usize> {
+    let parent = schematic.instances.get(instance)?;
     schematic
-        .instances
-        .iter()
-        .position(|c| c.parent == Some(instance) && c.symbol == Some(sheet))
+        .sheets
+        .get(parent.sheet)?
+        .sheet_symbols
+        .get(sheet)?;
+    schematic.instances.iter().position(|c| {
+        c.parent == Some(instance) && c.symbol == Some(sheet) && c.sheet < schematic.sheets.len()
+    })
 }
 
 /// Driver strength of a bus item, in KiCad's order (higher wins); hierarchical labels and

@@ -130,6 +130,104 @@ fn design() -> Design {
 }
 
 #[test]
+fn duplicate_board_references_keep_each_footprint_and_its_pads() {
+    let mut d = design();
+    let b = d.board.as_mut().unwrap();
+    b.components.push(b.components[3].clone());
+    b.components.push(b.components[1].clone());
+    b.pads.push(Pad {
+        component: Some(5),
+        number: "3".into(),
+        ..Pad::default()
+    });
+    let project = Project::analyze(&d, None);
+    let rows = |des: &str| {
+        project
+            .components
+            .iter()
+            .filter(|c| c.designator == des)
+            .map(|c| (c.board, c.reconciliation))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows("R9"),
+        [
+            (Some(3), Reconciliation::PcbOnly),
+            (Some(4), Reconciliation::PcbOnly)
+        ]
+    );
+    assert_eq!(
+        rows("R2"),
+        [
+            (Some(1), Reconciliation::Matched),
+            (Some(5), Reconciliation::PcbOnly)
+        ]
+    );
+    assert_eq!(codes(&project, "AMBIGUOUS_REFERENCE").len(), 2);
+    assert!(
+        project
+            .pins
+            .iter()
+            .any(|p| p.designator == "R2" && p.number == "3")
+    );
+    assert!(
+        project
+            .pins
+            .iter()
+            .any(|p| p.designator == "R2" && p.board_net.as_deref() == Some("GND"))
+    );
+    assert_eq!(project.bom.iter().map(|row| row.quantity).sum::<usize>(), 6);
+}
+
+#[test]
+fn damaged_saved_instance_indices_are_rebuilt_and_reported() {
+    use ecad_project::{LabelRef, child_instance, label_targets, schematic_nets};
+    let mut d = design();
+    let expected = Project::analyze(&d, None);
+    let sch = d.schematic.as_mut().unwrap();
+    sch.instances[1].sheet = usize::MAX;
+    sch.instances[2].parent = Some(2);
+    assert_eq!(child_instance(sch, 0, 0), None);
+    assert_eq!(label_targets(sch, 1, LabelRef::Label { label: 0 }).len(), 0);
+    assert_eq!(schematic_nets(sch), expected.nets);
+    let project = Project::analyze(&d, None);
+    assert_eq!(codes(&project, "INVALID_SHEET_INSTANCE").len(), 1);
+    assert_eq!(project.nets, expected.nets);
+    assert_eq!(project.pins, expected.pins);
+}
+
+#[test]
+fn exact_variant_name_wins_and_metadata_tracks_the_selected_part() {
+    let mut d = design();
+    let symbol = &mut d.schematic.as_mut().unwrap().sheets[0].symbols[0];
+    for key in [
+        "Description",
+        "description",
+        "Datasheet",
+        "datasheet",
+        "Footprint",
+    ] {
+        symbol.properties.insert(key.to_owned(), "old".into());
+    }
+    let mut upper = Variant::new("LITE");
+    let part = upper.part_mut("R1");
+    part.fields.insert("Description".into(), "new".into());
+    part.fields.insert("Datasheet".into(), "~".into());
+    part.alternate = Some(AlternatePart {
+        footprint: Some("R_0402".into()),
+        ..AlternatePart::default()
+    });
+    d.variants.push(upper);
+    let p = Project::analyze(&d, Some("LITE"));
+    assert!(!p.component("R3").unwrap().dnp);
+    let c = p.component("R1").unwrap();
+    assert_eq!(c.properties["description"], "new");
+    assert!(!c.properties.contains_key("datasheet"));
+    assert_eq!(c.footprint, "R_0402");
+    assert_eq!(c.properties["Footprint"], c.footprint);
+}
+
+#[test]
 fn instances_follow_sheet_symbols() {
     let d = design();
     let project = Project::analyze(&d, None);
