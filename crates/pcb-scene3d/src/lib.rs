@@ -1,7 +1,7 @@
 //! Builds a 3D scene from an [`ecad_model`] board and writes it as glTF binary (GLB).
 //!
 //! The scene is in millimetres with Z up and the board's midplane at Z = 0; the top side faces
-//! +Z. The laminate body is the dielectric plus the inner copper; the outer copper, exposed
+//! +Z. The laminate body includes structural films and inner copper. The outer copper, exposed
 //! finish, solder mask, silkscreen and paste are flat meshes stacked on each face with the
 //! stack-up's thicknesses (defaults without one, keeping the board's total thickness), and
 //! parts are seated on the paste. Components carry their 3D models
@@ -27,7 +27,7 @@ pub mod step;
 mod surface;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
+use ecad_model::board::{Board, ComponentId, NetId, Pad, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
 
@@ -505,8 +505,19 @@ impl<'a> Builder<'a> {
             .iter()
             .map(|r| (r, r.flattened()))
             .collect();
-        let mut body_materials: std::collections::HashMap<Color, usize> =
-            std::collections::HashMap::new();
+        let mut body_materials = std::collections::HashMap::new();
+        body_materials.insert((None, 1.0_f32.to_bits()), mat::BODY);
+        // Placeholders only depend on the component's own pads. Index once
+        // instead of scanning the entire pad list for every component.
+        let pads = self.options.placeholders.then(|| {
+            let mut groups = vec![Vec::new(); board.components.len()];
+            for pad in &board.pads {
+                if let Some(group) = pad.component.and_then(|id| groups.get_mut(id)) {
+                    group.push(pad);
+                }
+            }
+            groups
+        });
         for (id, comp) in board.components.iter().enumerate() {
             if comp.do_not_populate && !self.options.show_dnp {
                 continue;
@@ -541,7 +552,7 @@ impl<'a> Builder<'a> {
                 if !m.visible {
                     continue;
                 }
-                let opacity = finite_or(m.opacity, 1.0).clamp(0.0, 1.0);
+                let opacity = finite_or(m.opacity, 1.0).clamp(0.0, 1.0) as f32;
                 let generated = match &m.source {
                     ecad_model::board::ModelSource::Extruded {
                         outline,
@@ -554,25 +565,20 @@ impl<'a> Builder<'a> {
                             .into_iter()
                             .map(local)
                             .collect();
-                        let material = match color {
-                            Some(c) => {
-                                let rgba = Color {
-                                    a: (opacity * 255.0) as u8,
-                                    ..*c
-                                };
-                                // One material per distinct body colour.
-                                *body_materials.entry(rgba).or_insert_with(|| {
-                                    self.scene.materials.push(Material::srgb(
-                                        &format!("body_{}", comp.designator),
-                                        rgba,
-                                        0.0,
-                                        0.6,
-                                    ));
-                                    self.scene.materials.len() - 1
-                                })
-                            }
-                            None => mat::BODY,
-                        };
+                        // Keep opacity even without an explicit colour, and
+                        // multiply the source alpha as for loaded meshes.
+                        let material = *body_materials
+                            .entry((*color, opacity.to_bits()))
+                            .or_insert_with(|| {
+                                let mut body = color.map_or_else(
+                                    || self.scene.materials[mat::BODY].clone(),
+                                    |c| Material::srgb("body", c, 0.0, 0.6),
+                                );
+                                body.name = format!("body_{}", comp.designator);
+                                body.color[3] *= opacity;
+                                self.scene.materials.push(body);
+                                self.scene.materials.len() - 1
+                            });
                         let mut mesh = Mesh::new(format!("{}_body", comp.designator), material);
                         mesh.prism(&[ring], *standoff as f64 / 1e6, *height as f64 / 1e6);
                         Some(mesh)
@@ -593,14 +599,12 @@ impl<'a> Builder<'a> {
                     model: mi,
                     transform,
                     generated,
-                    opacity: opacity as f32,
+                    opacity,
                 });
             }
-            let placeholder = if self.options.placeholders {
-                self.placeholder(id, comp.height, &local)
-            } else {
-                None
-            };
+            let placeholder = pads
+                .as_ref()
+                .and_then(|groups| Self::placeholder(&groups[id], comp.height, &local));
             self.scene.components.push(ComponentNode {
                 component: id,
                 designator: comp.designator.clone(),
@@ -613,15 +617,16 @@ impl<'a> Builder<'a> {
     }
 
     fn placeholder(
-        &self,
-        id: ComponentId,
+        pads: &[&Pad],
         height: Option<i64>,
         local: &impl Fn(Point) -> Xy,
     ) -> Option<Mesh> {
         let mut lo = [f64::MAX; 2];
         let mut hi = [f64::MIN; 2];
-        let mut any = false;
-        for p in self.board.pads.iter().filter(|p| p.component == Some(id)) {
+        if pads.is_empty() {
+            return None;
+        }
+        for p in pads {
             let r = p.size.width.max(p.size.height) / 2;
             for (dx, dy) in [(-r, -r), (r, -r), (r, r), (-r, r)] {
                 let q = local(Point::new(p.position.x + dx, p.position.y + dy));
@@ -630,10 +635,6 @@ impl<'a> Builder<'a> {
                     hi[k] = hi[k].max(q[k]);
                 }
             }
-            any = true;
-        }
-        if !any {
-            return None;
         }
         // Shrink to roughly the body between the pads, keeping a sensible minimum.
         let size = [(hi[0] - lo[0]).max(0.4), (hi[1] - lo[1]).max(0.4)];

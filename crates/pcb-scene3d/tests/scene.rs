@@ -518,6 +518,34 @@ fn model_opacity_reaches_the_glb_material() {
 }
 
 #[test]
+fn extruded_bodies_combine_opacity_with_both_default_and_explicit_colours() {
+    let mut b = board();
+    let mut body = b.components[1].models[0].clone();
+    body.opacity = 0.5;
+    b.components[1].models.push(body.clone());
+    if let ModelSource::Extruded { color, .. } = &mut body.source {
+        *color = Some(ecad_model::geometry::Color::rgba(10, 20, 30, 102));
+    }
+    b.components[1].models.push(body);
+    let scene = build_scene(&b, &SceneOptions::default());
+    for (model, alpha) in scene.components[1].models.iter().zip([1.0, 0.5, 0.2]) {
+        let mesh = model.generated.as_ref().unwrap();
+        assert!((scene.materials[mesh.material].color[3] - alpha).abs() < 1e-6);
+    }
+    let glb = write_glb(&scene, &b, &mut NoModels);
+    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+    for alpha in [0.5, 0.2] {
+        assert!(doc["materials"].as_array().unwrap().iter().any(|m| {
+            m["alphaMode"] == "BLEND"
+                && m["pbrMetallicRoughness"]["baseColorFactor"][3]
+                    .as_f64()
+                    .is_some_and(|v| (v - alpha).abs() < 1e-6)
+        }));
+    }
+}
+
+#[test]
 fn bodies_of_one_colour_share_one_material() {
     // S3-16: twenty extruded bodies in two colours add two materials, not twenty.
     let mut b = board();
