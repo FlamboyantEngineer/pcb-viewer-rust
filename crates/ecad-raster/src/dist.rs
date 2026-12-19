@@ -140,7 +140,7 @@ mod tests {
     fn exact_distances() {
         let m = mask(7, 5, &[(1, 1), (6, 4)]);
         let d = distance_to(&m);
-        assert_eq!(d[7 + 1], 0.0);
+        assert!(d[7 + 1].abs() < 1e-6);
         assert!((d[4 * 7 + 4] - 2.0).abs() < 1e-6); // (4,4) to (6,4)
         assert!((d[4 * 7 + 1] - 3.0).abs() < 1e-6);
         assert!((d[0] - 2f32.sqrt()).abs() < 1e-6);

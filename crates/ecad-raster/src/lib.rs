@@ -21,6 +21,7 @@
 mod capture;
 pub mod checks;
 mod color;
+mod direct;
 mod dist;
 mod frame;
 mod raster;

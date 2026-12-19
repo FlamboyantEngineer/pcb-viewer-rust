@@ -36,7 +36,11 @@ fn a_window_over_the_view_keeps_the_zoom_and_hover() {
     );
     h.zoom(2.0);
     let ev = frame(&mut h, &mut view);
-    assert_eq!(view.zoom_factor(), fitted, "zoomed through the window");
+    assert_eq!(
+        view.zoom_factor().to_bits(),
+        fitted.to_bits(),
+        "zoomed through the window"
+    );
     assert!(ev.pointer.is_none() && ev.hovered.is_none(), "{ev:?}");
     // Beside it the view zooms.
     h.hover(100.0, 100.0);

@@ -8,6 +8,7 @@ use ecad_model::{Board, Layer, Side};
 use resvg::{tiny_skia, usvg};
 
 use crate::color::fade;
+use crate::direct;
 use crate::raster::{ItemKind, drawing, layer_mask_in};
 use crate::{Error, Frame, FrameSpec, Image, Mask, Result};
 
@@ -237,6 +238,13 @@ fn styled_in(base: &Drawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
         mirrored: frame.mirrored,
         images: base.images.clone(),
     };
+    // Painted straight from the display list; the SVG renderer remains for pictures and
+    // outline-font text.
+    if direct::supported(&d)
+        && let Some(image) = direct::render(&d, frame)
+    {
+        return Ok(image);
+    }
     let svg = ecad_svg::render_drawing(&d, &|_| true);
     rasterize(&svg, frame)
 }
@@ -339,6 +347,46 @@ mod tests {
         assert_eq!(out.images[2].pixel(x, y), [255, 255, 255, 255]);
         let (sx, sy) = f.pixel_of([20.0, 5.0]).unwrap();
         assert_eq!(out.images[2].pixel(sx, sy), [0, 0, 0, 255]);
+    }
+
+    /// Styled images are painted from the display list; they match what the SVG writer
+    /// and resvg draw for the same drawing, cut-outs, layer opacity and both sides included.
+    #[test]
+    fn direct_painting_matches_the_svg_rendering() {
+        let b = slot_board();
+        for side in [Side::Top, Side::Bottom] {
+            let d = drawing(&b, side);
+            let frame = Frame::for_board(&b, &req(Vec::new()).frame).unwrap();
+            let frame = Frame {
+                mirrored: side == Side::Bottom,
+                ..frame
+            };
+            let mut d2 = d.clone();
+            d2.frame = frame.bounds();
+            d2.mirrored = frame.mirrored;
+            assert!(direct::supported(&d2));
+            let direct = direct::render(&d2, &frame).unwrap();
+            let svg = rasterize(&ecad_svg::render_drawing(&d2, &|_| true), &frame).unwrap();
+            let total: u64 = direct
+                .rgba
+                .iter()
+                .zip(&svg.rgba)
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            let far = direct
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(svg.rgba.as_chunks::<4>().0)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 48))
+                .count();
+            let mean = total as f64 / direct.rgba.len() as f64;
+            assert!(
+                mean < 0.5 && far * 1000 < direct.rgba.len() / 4,
+                "{side:?}: {mean} {far}"
+            );
+        }
     }
 
     #[test]

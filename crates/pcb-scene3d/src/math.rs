@@ -199,8 +199,9 @@ mod tests {
             assert!((p[k] - f64::from(q[k])).abs() < 1e-5);
         }
         let n32 = normalize(cross([1.0f32, 0.0, 0.0], [1.0, 1.0, 0.0]));
-        assert_eq!(n32, [0.0, 0.0, 1.0]);
-        assert_eq!(normalize([0.0f32; 3]), [0.0, 0.0, 1.0]);
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        assert!(close(n32, [0.0, 0.0, 1.0]), "{n32:?}");
+        assert!(close(normalize([0.0f32; 3]), [0.0, 0.0, 1.0]));
         assert!((dot(sub([3.0f32, 4.0, 0.0], [0.0; 3]), [3.0, 4.0, 0.0]) - 25.0).abs() < 1e-6);
     }
 

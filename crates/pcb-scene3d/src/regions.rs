@@ -56,12 +56,25 @@ impl Builder<'_> {
     fn build_section(&mut self, stack: &[Foil], area: &Area) {
         let bores = self.drills(stack);
         let Some(filter) = self.net else {
-            self.body(stack, &bores, area);
+            // The body, each foil's surface and the barrels only read the board and push
+            // their own meshes, so they are built side by side (on native targets) and
+            // appended in the order a single thread would have produced them.
+            let mut jobs = vec![Job::Body];
             if self.options.surface {
-                for foil in stack {
-                    self.surface(foil, &bores, area);
+                jobs.extend((0..stack.len()).map(Job::Surface));
+                jobs.push(Job::Barrels);
+            }
+            let made = run_jobs(jobs.len(), |i| {
+                let mut b = self.fork();
+                match jobs[i] {
+                    Job::Body => b.body(stack, &bores, area),
+                    Job::Surface(f) => b.surface(&stack[f], &bores, area),
+                    Job::Barrels => b.barrels(stack, &bores, area),
                 }
-                self.barrels(stack, &bores, area);
+                b.scene.meshes
+            });
+            for meshes in made {
+                self.scene.meshes.extend(meshes);
             }
             return;
         };
@@ -111,4 +124,54 @@ impl Builder<'_> {
         }
         stack
     }
+}
+
+/// One independent part of a board section.
+#[derive(Clone, Copy)]
+enum Job {
+    Body,
+    /// The surface of the foil at this index of the stack.
+    Surface(usize),
+    Barrels,
+}
+
+/// `make(0..count)`, in index order. On native targets the calls share up to eight threads,
+/// so a section takes about as long as its slowest part (usually a plane layer) instead of
+/// the sum of its parts; WebAssembly (one thread) runs them in turn.
+fn run_jobs<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8)
+            .min(count);
+        if threads > 1 {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            let next = AtomicUsize::new(0);
+            let run = || {
+                let mut out = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= count {
+                        break out;
+                    }
+                    out.push((i, make(i)));
+                }
+            };
+            let mut all = std::thread::scope(|scope| {
+                let workers: Vec<_> = (1..threads)
+                    .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, run).ok())
+                    .collect();
+                // If the host cannot start a helper, this thread drains the queue itself.
+                let mut all = run();
+                for w in workers {
+                    all.extend(w.join().expect("board section worker panicked"));
+                }
+                all
+            });
+            all.sort_unstable_by_key(|(i, _)| *i);
+            return all.into_iter().map(|(_, t)| t).collect();
+        }
+    }
+    (0..count).map(make).collect()
 }
