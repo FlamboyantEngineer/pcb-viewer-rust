@@ -555,19 +555,56 @@ impl B<'_> {
                 from.y as f64 + d as f64 * cos,
             )
         };
-        let bubble = mm(0.635);
+        let kicad = th.style == SheetStyle::KiCad;
+        // KiCad sizes the marks from the pin's text (`externalPinDecoSize`: half the number
+        // size; `internalPinDecoSize`: half the name size, else half the number size, D5-10).
+        let half_or = |size: Coord| if size > 0 { size / 2 } else { mm(0.635) };
+        let bubble = if kicad {
+            half_or(p.number_size)
+        } else {
+            mm(0.635)
+        };
+        let no_connect = kicad && p.electrical == PinElectrical::NoConnect;
+        // A no-connect pin is its plain line and an X on the connection point, whatever its
+        // decoration (`SCH_PAINTER::draw` for `PT_NC`, `TARGET_PIN_RADIUS` 15 mil, D5-3).
+        let decoration = if no_connect {
+            PinDecoration::Line
+        } else {
+            p.decoration
+        };
+        if no_connect {
+            let r = mm(0.381);
+            let q = p.position;
+            for (a, b) in [((-r, -r), (r, r)), ((r, -r), (-r, r))] {
+                self.polyline(
+                    &[
+                        Point::new(q.x + a.0, q.y + a.1),
+                        Point::new(q.x + b.0, q.y + b.1),
+                    ],
+                    color,
+                    line,
+                    Some(owner),
+                );
+            }
+        }
         let inverted = matches!(
-            p.decoration,
+            decoration,
             PinDecoration::Inverted | PinDecoration::InvertedClock
         );
         // A falling-edge clock's wedge sits outside the body on the pin, with its tip where
         // the pin line starts (KiCad `edge_clock_high`, as its plotter draws it).
-        let falling = p.decoration == PinDecoration::FallingEdgeClock;
-        let k = mm(0.635);
+        let falling = decoration == PinDecoration::FallingEdgeClock;
+        let k = if !kicad {
+            mm(0.635)
+        } else if p.name_size > 0 {
+            p.name_size / 2
+        } else {
+            half_or(p.number_size)
+        };
         // Altium shows the electrical direction on an otherwise undecorated pin.
         // Keep the stem outside the hollow arrows, including on short/rotated pins.
         let altium_line =
-            th.style == SheetStyle::Altium && p.decoration == PinDecoration::Line && p.length > 0;
+            th.style == SheetStyle::Altium && decoration == PinDecoration::Line && p.length > 0;
         let arrows = altium_line
             && matches!(
                 p.electrical,
@@ -637,7 +674,7 @@ impl B<'_> {
         }
         // A clock wedge inside the body; `ClockLow` adds the active-low triangle outside.
         if matches!(
-            p.decoration,
+            decoration,
             PinDecoration::Clock | PinDecoration::InvertedClock | PinDecoration::ClockLow
         ) {
             self.polyline(
@@ -660,7 +697,7 @@ impl B<'_> {
             }
         };
         let diam = 2 * bubble;
-        match p.decoration {
+        match decoration {
             PinDecoration::InputLow | PinDecoration::ClockLow => {
                 self.polyline(
                     &[out(diam), up(out(diam), diam), end],
@@ -792,6 +829,12 @@ impl B<'_> {
             return;
         }
         // The label's own metrics say whose rules place it, whatever the theme's colours.
+        if l.text.style.metrics == TextMetrics::KiCad && l.kind == LabelKind::Directive {
+            // A KiCad directive label (net-class flag) is its stem and end shape, which the
+            // reader puts in `graphics`, and its fields, which are sheet texts (D5-1).
+            self.net_text(&l.text, color, Some(owner));
+            return;
+        }
         if l.text.style.metrics == TextMetrics::KiCad
             && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
         {
@@ -831,8 +874,11 @@ impl B<'_> {
     /// List fields below a directive without authored parameter text (AS11, R12).
     /// Altium stores shown children as separately positioned sheet texts. Listing its
     /// metadata here duplicates those texts and exposes hidden fields like `ClassName`.
+    /// A KiCad directive label's fields are sheet texts placed by the file, so they are
+    /// never listed again (D5-1).
     fn label_parameters(&mut self, l: &NetLabel, owner: Owner) {
         if l.kind != LabelKind::Directive
+            || l.text.style.metrics == TextMetrics::KiCad
             || (l.text.style.metrics == TextMetrics::Altium
                 && (!l.graphics.is_empty() || !l.text.visible))
         {
@@ -917,9 +963,13 @@ const KICAD_PEN_MM: f64 = 0.1524;
 /// label sits just above its wire; a hierarchical label or sheet pin has a small flag one text
 /// height long at the anchor (KiCad's label templates in half-heights) and its text after it.
 /// Sheet pins use the opposite flag to the label (an input pin points out of the sheet).
+/// A global label is a flag around its measured text ([`kicad_global_label`]).
 /// `None` for the other kinds, which keep [`label_outline`].
 pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)> {
     let hier = matches!(l.kind, LabelKind::Hierarchical | LabelKind::SheetPin);
+    if l.kind == LabelKind::Global {
+        return Some(kicad_global_label(l));
+    }
     if l.kind != LabelKind::Local && !hier {
         return None;
     }
@@ -975,6 +1025,103 @@ pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)
     t.position = at(h + offset, 0.0);
     t.style.v_align = VAlign::Middle;
     Some((pts, t))
+}
+
+/// KiCad's label box expansion (`DEFAULT_LABEL_SIZE_RATIO`), as a fraction of the text height.
+const KICAD_LABEL_SIZE_RATIO: f64 = 0.375;
+
+/// A KiCad global label (`SCH_GLOBALLABEL::CreateGraphicShape`, `GetSchematicTextOffset`):
+/// a flag `margin = 0.375 h` larger than the text box on every side, half as tall as
+/// `h / 2 + margin + pen`, with a nose of `h / 2 + margin` at the anchor (input, bidirectional,
+/// tri-state) and/or at the far end (output, bidirectional, tri-state). The text box is the
+/// measured line (stroke text: advances less KiCad's 0.2 glyph-width inter-character gap,
+/// plus 1.5 pens each side). The text starts `margin` (plus `0.75 h` after an anchor nose)
+/// from the anchor, centred `0.0715 h` below the flag's middle line. Spun like the other
+/// labels: the file's angle is the way the flag runs from the anchor, the text upright.
+pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
+    let h = l.text.style.height as f64;
+    let spin = normalize_degrees(l.text.rotation);
+    let quarter = ((spin / 90.0).round() as i64).rem_euclid(4);
+    let (dx, dy) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][quarter as usize];
+    let (ux, uy) = if quarter % 2 == 0 {
+        (0.0, 1.0)
+    } else {
+        (-1.0, 0.0)
+    };
+    let base = l.text.position;
+    let at = |along: f64, up: f64| {
+        Point::new(
+            base.x + (dx * along + ux * up).round() as Coord,
+            base.y + (dy * along + uy * up).round() as Coord,
+        )
+    };
+    let mut t = l.text.clone();
+    t.rotation = if quarter % 2 == 0 { 0.0 } else { 90.0 };
+    t.style.h_align = if quarter < 2 {
+        HAlign::Left
+    } else {
+        HAlign::Right
+    };
+    t.style.v_align = VAlign::Middle;
+    let prim = text_prim(
+        &t,
+        0.0,
+        Anchor {
+            h: HAlign::Left,
+            v: VAlign::Middle,
+        },
+        false,
+    );
+    let pen_mm = f64::from(prim.pen());
+    // KiCad's label pen is the text's own pen (`GetEffectiveTextPenWidth`).
+    let pen = if pen_mm > 0.0 {
+        pen_mm * 1e6
+    } else if l.text.style.thickness > 0 {
+        l.text.style.thickness as f64
+    } else {
+        h / 8.0
+    };
+    let text_w = t
+        .text
+        .split('\n')
+        .filter_map(|line| line_width(&prim, line))
+        .fold(0.0_f32, f32::max);
+    let text_w = f64::from(text_w) * 1e6;
+    let text_box = if pen_mm > 0.0 {
+        // Stroke font: KiCad's box ends 0.2 glyph widths before the last advance and is
+        // inflated by 1.5 pens on each side.
+        let gw = if l.text.style.width > 0 {
+            l.text.style.width as f64
+        } else {
+            h
+        };
+        (text_w - 0.2 * gw).max(0.0) + 3.0 * pen
+    } else {
+        text_w
+    };
+    let margin = KICAD_LABEL_SIZE_RATIO * h;
+    let half = h / 2.0 + margin;
+    let x = text_box + 2.0 * margin + pen;
+    let y = half + pen;
+    let (start_nose, end_nose) = match l.shape {
+        LabelShape::Input => (true, false),
+        LabelShape::Output => (false, true),
+        LabelShape::Bidirectional | LabelShape::TriState => (true, true),
+        _ => (false, false),
+    };
+    let shift = if start_nose { half } else { 0.0 };
+    let mut pts = vec![
+        at(if start_nose { 0.0 } else { shift }, 0.0),
+        at(shift, y),
+        at(shift + x, y),
+        at(shift + x + if end_nose { half } else { 0.0 }, 0.0),
+        at(shift + x, -y),
+        at(shift, -y),
+    ];
+    pts.dedup();
+    let along = margin + if start_nose { 0.75 * h } else { 0.0 };
+    t.position = at(along, -0.0715 * h);
+    (pts, t)
 }
 
 /// The outline of a port-style label (global, hierarchical, sheet pin or port) and its text
