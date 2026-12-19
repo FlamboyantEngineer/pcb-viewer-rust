@@ -1401,6 +1401,50 @@ pub fn dash_pattern(dash: ecad_model::geometry::Dash, width: f32) -> Option<Vec<
     }
 }
 
+/// A stroked primitive split into the marks of `dash` ([`dash_pattern`], [`dashed`]): an
+/// outlined circle becomes a 72-gon first. Fills, filled circles, text and solid strokes come
+/// back unchanged.
+pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
+    let pattern = match &p {
+        Prim::Stroke { width, .. } => dash_pattern(dash, *width),
+        Prim::Circle { width, .. } if *width > 0.0 => dash_pattern(dash, *width),
+        _ => None,
+    };
+    let Some(pattern) = pattern else {
+        return vec![p];
+    };
+    let (points, width, closed) = match p {
+        Prim::Stroke {
+            points,
+            width,
+            closed,
+        } => (points, width, closed),
+        Prim::Circle {
+            center,
+            radius,
+            width,
+        } => (
+            (0..72)
+                .map(|i| {
+                    let a = i as f32 / 72.0 * std::f32::consts::TAU;
+                    [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+                })
+                .collect(),
+            width,
+            true,
+        ),
+        other => return vec![other],
+    };
+    dashed(&points, closed, &pattern)
+        .into_iter()
+        .map(|points| Prim::Stroke {
+            points,
+            width,
+            closed: false,
+        })
+        .collect()
+}
+
 /// Most dash marks one line is split into; a longer line is drawn solid (D4-13).
 pub const MAX_DASH_MARKS: usize = 20_000;
 

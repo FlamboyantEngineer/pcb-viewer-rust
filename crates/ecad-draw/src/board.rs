@@ -708,8 +708,7 @@ fn draw_negative_plane(
             continue;
         }
         let owner = g.component.map(Owner::Component);
-        let prims =
-            crate::graphic_prims(&g.shape, &g.stroke, stroke_width(g.stroke.width), g.filled);
+        let prims = board_graphic_prims(g);
         if g.clear {
             // D4-2: in a negative image a clear object is copper again, but only on the plane.
             let area = crate::tess::area_outline(&prims);
@@ -798,6 +797,19 @@ fn keepout_graphic(dl: &mut DrawLayer, g: &ecad_model::board::Graphic) {
     );
 }
 
+/// A board graphic as drawn: [`crate::graphic_prims`], with a dashed or dotted outline split
+/// into its marks (KiCad `STROKE_PARAMS::Stroke`); fills and line-ending figures stay solid
+/// (D5-8).
+fn board_graphic_prims(g: &ecad_model::board::Graphic) -> Vec<Prim> {
+    let width = stroke_width(g.stroke.width);
+    let mut prims = Vec::new();
+    for prim in crate::body_prims(&g.shape, &g.stroke, width, g.filled) {
+        prims.extend(crate::dash_prim(prim, g.stroke.dash));
+    }
+    prims.extend(crate::ending_prims(&g.shape, &g.stroke, width));
+    prims
+}
+
 fn fill_layer(
     dl: &mut DrawLayer,
     board: &Board,
@@ -839,9 +851,7 @@ fn fill_layer(
             continue;
         }
         // A zero width is a hairline, a negative one draws only the fill (R10, DR18).
-        for prim in
-            crate::graphic_prims(&g.shape, &g.stroke, stroke_width(g.stroke.width), g.filled)
-        {
+        for prim in board_graphic_prims(g) {
             let mut item = Item::new(prim)
                 .owner(g.component.map(Owner::Component))
                 .net(g.net);

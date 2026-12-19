@@ -12,8 +12,7 @@ use ecad_model::schematic::{
 use crate::board::readable;
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
-    TextFont, contour_pts, dash_pattern, dashed, flatten_shape, len, line_width, pt, shape_prims,
-    text_prim, wrap_words,
+    TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
 };
 
 /// Which tool's look a sheet is drawn in: page frame, title block and default colours.
@@ -303,50 +302,8 @@ impl B<'_> {
 
     /// Pushes a stroke, split into dashes when the style asks for them.
     fn push_dashed(&mut self, p: Prim, dash: Dash, color: Rgba, owner: Option<Owner>) {
-        let pattern = match &p {
-            Prim::Stroke { width, .. } => dash_pattern(dash, *width),
-            Prim::Circle { width, .. } if *width > 0.0 => dash_pattern(dash, *width),
-            _ => None,
-        };
-        let Some(pattern) = pattern else {
-            self.push(p, color, owner);
-            return;
-        };
-        let (points, width, closed) = match p {
-            Prim::Stroke {
-                points,
-                width,
-                closed,
-            } => (points, width, closed),
-            Prim::Circle {
-                center,
-                radius,
-                width,
-            } => (
-                (0..72)
-                    .map(|i| {
-                        let a = i as f32 / 72.0 * std::f32::consts::TAU;
-                        [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
-                    })
-                    .collect(),
-                width,
-                true,
-            ),
-            other => {
-                self.push(other, color, owner);
-                return;
-            }
-        };
-        for d in dashed(&points, closed, &pattern) {
-            self.push(
-                Prim::Stroke {
-                    points: d,
-                    width,
-                    closed: false,
-                },
-                color,
-                owner,
-            );
+        for d in crate::dash_prim(p, dash) {
+            self.push(d, color, owner);
         }
     }
 
@@ -1314,21 +1271,30 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             );
         }
     }
+    // Bus entries and buses keep their line style, as wires do (D5-8).
     for w in sheet.bus_entries.iter().filter(|w| !w.stroke.is_none()) {
-        b.polyline(
-            &w.points,
+        b.push_dashed(
+            Prim::Stroke {
+                points: w.points.iter().map(|p| pt(*p)).collect(),
+                width: width_or(w.stroke, theme.line),
+                closed: false,
+            },
+            w.stroke.dash,
             col(w.stroke.color, theme.wire),
-            width_or(w.stroke, theme.line),
             None,
         );
     }
     for w in sheet.buses.iter().filter(|w| !w.stroke.is_none()) {
-        b.polyline(
-            &w.points,
+        b.push_dashed(
+            Prim::Stroke {
+                points: w.points.iter().map(|p| pt(*p)).collect(),
+                // An explicit width is drawn as stored; the default bus is twice the default
+                // line (KiCad: 12 mil against 6 mil).
+                width: width_or(w.stroke, 2.0 * theme.line),
+                closed: false,
+            },
+            w.stroke.dash,
             col(w.stroke.color, theme.bus),
-            // An explicit width is drawn as stored; the default bus is twice the default
-            // line (KiCad: 12 mil against 6 mil).
-            width_or(w.stroke, 2.0 * theme.line),
             None,
         );
     }
