@@ -236,6 +236,27 @@ impl B<'_> {
             *font = TextFont::Serif;
         }
         if let Prim::Text {
+            font,
+            metrics: TextMetrics::Altium,
+            anchor: Anchor {
+                v: VAlign::Bottom, ..
+            },
+            height,
+            rotation,
+            position,
+            ..
+        } = &mut prim
+            && !drawn
+            && *font != TextFont::Stroke
+        {
+            // Altium puts the bottom of a TrueType character cell, descent included, on a
+            // bottom anchor: the baseline sits one descent above it, along the text's up.
+            let lift = *height / font.cap_ratio() * crate::OUTLINE_DESCENT;
+            let (sin, cos) = rotation.to_radians().sin_cos();
+            position[0] -= sin * lift;
+            position[1] += cos * lift;
+        }
+        if let Prim::Text {
             font: TextFont::Stroke,
             metrics: TextMetrics::KiCad,
             bold: false,
@@ -1059,12 +1080,15 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     }
     for t in &sheet.texts {
         let mut t = std::borrow::Cow::Borrowed(t);
-        if t.style.metrics == TextMetrics::Altium
-            && let Some(v) = altium_special_string(&t.text, sheet)
-        {
-            t.to_mut().text = v;
+        let mut color = col(t.style.color, theme.note);
+        if t.style.metrics == TextMetrics::Altium && is_special_string(&t.text) {
+            match altium_special_string(&t.text, sheet) {
+                Some(v) => t.to_mut().text = v,
+                // Altium greys out a special string that names no parameter.
+                None => color = UNRESOLVED_SPECIAL_STRING,
+            }
         }
-        b.text(&t, col(t.style.color, theme.note), None);
+        b.text(&t, color, None);
     }
     for a in &sheet.areas {
         b.area(a);
@@ -1395,19 +1419,34 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
 
 /// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
 /// parameter of that name, or one the sheet itself knows.
+/// Altium's colour for a special string it cannot interpret.
+const UNRESOLVED_SPECIAL_STRING: Rgba = Rgba::hex(0x80_80_80);
+
+/// `=Name`: a whole text that names one parameter, which Altium replaces when shown.
+fn is_special_string(text: &str) -> bool {
+    text.strip_prefix('=')
+        .map(str::trim)
+        .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace))
+}
+
 fn altium_special_string(text: &str, sheet: &Sheet) -> Option<String> {
-    let name = text.strip_prefix('=')?.trim();
-    if name.is_empty() || name.contains(char::is_whitespace) {
+    if !is_special_string(text) {
         return None;
     }
+    let name = text[1..].trim();
     let param = sheet
         .title_block
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.clone())
-        .filter(|v| !v.is_empty() && !v.starts_with('*'));
+        // `*` (not set) is shown as it is.
+        .filter(|v| !v.is_empty());
     param.or_else(|| match name.to_ascii_lowercase().as_str() {
         "documentname" | "documentfullpathandname" => Some(sheet.file_name.clone()),
+        // Built-ins of managed items, which a plain document is not.
+        "item" => Some("Item not interpreted".to_owned()),
+        "itemrevision" => Some("ItemRevision not interpreted".to_owned()),
+        "itemandrevision" => Some("ItemAndRevision not interpreted".to_owned()),
         _ => None,
     })
 }
@@ -1662,19 +1701,28 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
         zones_y: 4,
         margin: mm(5.08),
         color: None,
+        text_height: 0,
+        text_font: None,
     });
     if let Some(c) = frame.color {
         b.theme_frame = Some(Rgba::from(c));
     }
     let lw = 0.127;
-    let serif = TextFont::Serif;
+    // Altium letters the zones and its standard title block in the sheet's system font, by
+    // default 10 point Times New Roman.
+    let serif = frame.text_font.map_or(TextFont::Serif, TextFont::from);
+    let text_height = if frame.text_height > 0 {
+        len(frame.text_height)
+    } else {
+        ALTIUM_SYSTEM_FONT_CAP
+    };
     let m = len(frame.margin).max(1.0);
     let (lo, hi) = (page.min, page.max);
     let (ilo, ihi) = ([lo[0] + m, lo[1] + m], [hi[0] - m, hi[1] - m]);
     if frame.border {
         frame_line(b, rect_pts(lo, hi), true, lw);
         frame_line(b, rect_pts(ilo, ihi), true, lw);
-        let zh = (m * 0.45).min(2.2);
+        let zh = text_height;
         // A corrupt file can ask for billions of zones (D4-13).
         let nx = frame.zones_x.clamp(1, MAX_FRAME_ZONES);
         let zw = (hi[0] - lo[0]) / nx as f32;
@@ -1727,16 +1775,26 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
         }
     }
     if frame.title_block {
-        altium_title_block(b, ihi[0], ilo[1], sheet);
+        altium_title_block(b, ihi[0], ilo[1], sheet, text_height, serif);
     }
     b.theme_frame = None;
 }
+
+/// Cap height of Altium's default system font, 10 point Times New Roman (an em of 90 mil).
+const ALTIUM_SYSTEM_FONT_CAP: f32 = 90.0 * 0.0254 * 0.662;
 
 /// Most zones drawn along one side of an Altium sheet frame.
 const MAX_FRAME_ZONES: u32 = 512;
 
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
-fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
+fn altium_title_block(
+    b: &mut B<'_>,
+    right: f32,
+    bottom: f32,
+    sheet: &Sheet,
+    height: f32,
+    font: TextFont,
+) {
     let u = 0.254; // One Altium sheet unit (10 mil) in millimetres.
     let lw = 0.127;
     let at = |x: f32, y: f32| [right - (350.0 - x) * u, bottom + y * u];
@@ -1763,13 +1821,13 @@ fn altium_title_block(b: &mut B<'_>, right: f32, bottom: f32, sheet: &Sheet) {
             b,
             s,
             at(x, y),
-            1.5,
+            height,
             HAlign::Left,
             VAlign::Bottom,
             0.0,
             false,
             false,
-            TextFont::Serif,
+            font,
         );
     };
     label(b, "Title", 5.0, 70.0);
