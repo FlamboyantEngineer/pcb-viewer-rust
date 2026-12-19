@@ -570,6 +570,8 @@ fn frame_zone_counts_are_bounded() {
             zones_y: u32::MAX,
             margin: mm(5.08),
             color: None,
+            text_height: 0,
+            text_font: None,
         }),
         ..Sheet::default()
     };

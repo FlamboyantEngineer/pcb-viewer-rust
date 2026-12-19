@@ -174,6 +174,8 @@ pub fn altium_sheet() -> Drawing {
         zones_y: 4,
         margin: mm(5.08),
         color: None,
+        text_height: 0,
+        text_font: None,
     });
     for t in &mut s.texts {
         t.style.font = Some("Times New Roman".into());

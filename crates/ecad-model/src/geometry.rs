@@ -1294,6 +1294,8 @@ pub struct TextStyle {
 /// heights (Altium stores the em size, the model wants the cap height) use these ratios, so a
 /// text keeps its size from reader to screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum FontFamily {
     /// The single-stroke plotter font (no TrueType family named, or KiCad's own font).
     #[default]

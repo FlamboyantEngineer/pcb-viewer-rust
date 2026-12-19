@@ -457,6 +457,13 @@ pub struct PageFrame {
     pub margin: Coord,
     /// Border and zone colour, when the source sets one.
     pub color: Option<Color>,
+    /// Cap height of the zone labels and the standard title block's text when the source
+    /// fixes it (Altium: the sheet's system font); zero lets the drawer choose.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text_height: Coord,
+    /// Typeface of that text when the source fixes it; `None` lets the drawer choose.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text_font: Option<crate::geometry::FontFamily>,
 }
 
 impl Sheet {
