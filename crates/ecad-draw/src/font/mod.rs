@@ -136,6 +136,8 @@ pub struct StrokeStyle {
     /// Width the ink of a single line must span (Altium's autosized box less its pen and
     /// border), or zero.
     pub fit: f32,
+    /// Multiplier of the line pitch (KiCad's `line_spacing`); `1.0` is the font's own.
+    pub line_spacing: f32,
 }
 
 impl StrokeStyle {
@@ -444,7 +446,8 @@ pub fn bounds(text: &str, position: Pt, style: &StrokeStyle) -> Bounds {
 fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
     let h = style.height;
     let pen = style.pen();
-    let pitch = 1.61 * h;
+    // KiCad: interline = GetInterline(size) × line spacing (common/font/font.cpp).
+    let pitch = 1.61 * h * style.line_spacing;
     let first = match style.metrics {
         Metrics::KiCad => {
             // Measured against KiCad's plotter.
@@ -513,7 +516,30 @@ mod tests {
             anchor: Anchor { h, v },
             metrics: Metrics::KiCad,
             fit: 0.0,
+            line_spacing: 1.0,
         }
+    }
+
+    /// D5-7: KiCad's interline is the font pitch times the line spacing; a bottom anchor
+    /// keeps the last line in place and pushes the first one up.
+    #[test]
+    fn line_spacing_multiplies_the_pitch() {
+        let one = style(HAlign::Left, VAlign::Bottom);
+        let two = StrokeStyle {
+            line_spacing: 2.0,
+            ..one
+        };
+        let (p1, f1) = baselines(&one, 2.0);
+        let (p2, f2) = baselines(&two, 2.0);
+        assert!(
+            (p1 - 1.61).abs() < 1e-6 && (p2 - 3.22).abs() < 1e-6,
+            "{p1} {p2}"
+        );
+        assert!((f2 - p2 - (f1 - p1)).abs() < 1e-6, "last baseline stays");
+        let b1 = bounds("L1\nL2", [0.0, 0.0], &one);
+        let b2 = bounds("L1\nL2", [0.0, 0.0], &two);
+        let (h1, h2) = (b1.max[1] - b1.min[1], b2.max[1] - b2.min[1]);
+        assert!((h2 - h1 - 1.61).abs() < 1e-4, "{h1} {h2}");
     }
 
     fn ink_x(t: &StrokeText) -> (f32, f32) {

@@ -1331,9 +1331,13 @@ impl DrawingView {
         let mut job =
             egui::text::LayoutJob::simple(plain, FontId::new(size, family), color, f32::INFINITY);
         job.sections[0].format.italics = *italic;
+        // Baseline pitch in ems: the shared outline pitch times the text's line spacing.
+        let pitch = layout.line_pitch / layout.em;
         if table {
-            job.sections[0].format.line_height = Some(size * ecad_draw::OUTLINE_LINE_PITCH);
+            job.sections[0].format.line_height = Some(size * pitch);
             job.round_output_to_gui = false;
+        } else if (pitch - ecad_draw::OUTLINE_LINE_PITCH).abs() > 1e-4 {
+            job.sections[0].format.line_height = Some(size * pitch);
         }
         let galley = ui.painter().layout_job(job);
         let h_align = match layout.h {

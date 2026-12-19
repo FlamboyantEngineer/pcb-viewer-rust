@@ -272,6 +272,35 @@ mod font_tests {
         assert_eq!(TextFont::Mono.advance_ratio().to_bits(), 0.6f32.to_bits());
         assert_eq!(TextFont::family("Courier New"), TextFont::Mono);
     }
+
+    /// D5-7: the model's line spacing reaches the outline pitch; a bad value draws as 1.
+    #[test]
+    fn line_spacing_scales_the_outline_pitch() {
+        use ecad_model::geometry::{Point, Text, TextStyle};
+        let text = |line_spacing: f64| Text {
+            text: "A\nB".into(),
+            position: Point::ZERO,
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                line_spacing,
+                ..TextStyle::default()
+            },
+            visible: true,
+        };
+        let pitch = |s: f64| {
+            let anchor = super::Anchor {
+                h: ecad_model::geometry::HAlign::Left,
+                v: ecad_model::geometry::VAlign::Bottom,
+            };
+            let prim = super::text_prim(&text(s), 0.0, anchor, false);
+            let l = prim.outline_layout(false).unwrap();
+            l.line_pitch / l.em
+        };
+        assert!((pitch(1.0) - super::OUTLINE_LINE_PITCH).abs() < 1e-6);
+        assert!((pitch(2.0) - 2.0 * super::OUTLINE_LINE_PITCH).abs() < 1e-6);
+        assert!((pitch(f64::NAN) - super::OUTLINE_LINE_PITCH).abs() < 1e-6);
+    }
 }
 
 /// A text primitive for a model text, already turned to `rotation` and anchored at `anchor`.
@@ -294,6 +323,7 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
         thickness: len(s.thickness),
         fit: len(s.fit_width),
         net_bars: false,
+        line_spacing: s.effective_line_spacing() as f32,
     }
 }
 
@@ -356,6 +386,10 @@ pub enum Prim {
         /// bar over it. Set only for pin names, net labels, ports and sheet entries; KiCad's
         /// `~{…}` markup applies to every text.
         net_bars: bool,
+        /// Multiplier of the distance between baselines (the model's
+        /// [`ecad_model::geometry::TextStyle::line_spacing`]); `1.0` is the font's own pitch.
+        /// A value that is not finite or not positive is drawn as `1.0`.
+        line_spacing: f32,
     },
     /// An embedded image.
     Image {
@@ -404,6 +438,7 @@ impl Prim {
             width,
             thickness,
             fit,
+            line_spacing,
             ..
         } = self
         else {
@@ -420,6 +455,7 @@ impl Prim {
             anchor: *anchor,
             metrics: *metrics,
             fit: *fit,
+            line_spacing: spacing(*line_spacing),
         })
     }
 
@@ -437,6 +473,7 @@ impl Prim {
             mirrored,
             net_bars,
             metrics,
+            line_spacing,
             ..
         } = self
         else {
@@ -459,7 +496,7 @@ impl Prim {
             h,
             v: anchor.v,
             angle: if view_mirrored { *rotation } else { -*rotation },
-            line_pitch: em * OUTLINE_LINE_PITCH,
+            line_pitch: em * OUTLINE_LINE_PITCH * spacing(*line_spacing),
             lines: text.split('\n').count(),
             baseline_on_anchor: *metrics == TextMetrics::Altium,
             net_bars: *net_bars,
@@ -610,8 +647,17 @@ fn words(line: &str) -> Vec<&str> {
     out
 }
 
-/// Line pitch of outline-font text, in ems.
+/// Line pitch of outline-font text, in ems, at a line spacing of 1.
 pub const OUTLINE_LINE_PITCH: f32 = 1.15;
+
+/// A text's line spacing as drawn: the value when finite and positive, else 1.
+fn spacing(line_spacing: f32) -> f32 {
+    if line_spacing.is_finite() && line_spacing > 0.0 {
+        line_spacing
+    } else {
+        1.0
+    }
+}
 
 /// Height of an outline-font line above its baseline, in ems (Liberation's ascent, 0.905,
 /// rounded); the rest of [`OUTLINE_LINE_PITCH`] lies below the baseline.
@@ -633,7 +679,8 @@ pub struct OutlineLayout {
     pub v: VAlign,
     /// Screen angle in degrees, clockwise on a Y-down screen (SVG, egui).
     pub angle: f32,
-    /// Distance between baselines, millimetres.
+    /// Distance between baselines, millimetres ([`OUTLINE_LINE_PITCH`] ems times the text's
+    /// line spacing).
     pub line_pitch: f32,
     /// Number of lines.
     pub lines: usize,

@@ -1543,6 +1543,7 @@ fn frame_text(
             thickness: pen,
             fit: 0.0,
             net_bars: false,
+            line_spacing: 1.0,
         },
         color,
         None,
