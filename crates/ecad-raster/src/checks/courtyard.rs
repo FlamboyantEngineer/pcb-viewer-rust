@@ -1,6 +1,6 @@
 //! Copper under component courtyards and inside keep-outs.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ecad_draw::board::zone_area;
 use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
@@ -198,7 +198,7 @@ pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<Courtyard
         .collect();
     let mut outlines: Vec<Prim> = Vec::new();
     let mut hit = Mask::new(&frame);
-    let mut acc: HashMap<(usize, Layer, Option<usize>), Acc> = HashMap::new();
+    let mut acc: BTreeMap<(usize, Layer, Option<usize>), Acc> = BTreeMap::new();
     let (mut checked, mut without) = (0, 0);
     for (ci, comp) in board.components.iter().enumerate() {
         if request
@@ -371,7 +371,7 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
         }
     }
     let mut maps: HashMap<(Layer, ItemKind), NetMap> = HashMap::new();
-    let mut acc: HashMap<HitKey, Acc> = HashMap::new();
+    let mut acc: BTreeMap<HitKey, Acc> = BTreeMap::new();
     let mut hit = Mask::new(&frame);
     let mut areas = Mask::new(&frame);
     for (zone, graphic, layer, k, prims) in &rules {

@@ -48,7 +48,7 @@ pub struct SymbolRef {
 }
 
 /// A component, matched across schematic and board by designator. Every placement with an
-/// unannotated designator (no digit, such as `R?` or `REF**`) is a row of its own; an annotated
+/// unannotated designator (such as `R?` or `REF**`) is a row of its own. An annotated
 /// one that places the same unit twice in one sheet instance stays one row and raises
 /// `DUPLICATE_REFERENCE`.
 #[derive(Debug, Clone, PartialEq)]
@@ -181,8 +181,8 @@ fn altium_net_spelling(nets: &mut [SchNet], board: &ecad_model::board::Board) {
 }
 
 impl Project {
-    /// Analyses `design`, applying the variant named `variant` (ASCII case-insensitive) when it
-    /// exists; `None` or an unknown name analyses the design as drawn.
+    /// Analyses `design`, preferring an exact variant name before an ASCII case-insensitive
+    /// match. An unknown name or `None` analyses the design as drawn.
     ///
     /// For each part the variant lists ([`ecad_model::Variant::parts`], by designator): an
     /// alternate part replaces the row's `lib_id`, `footprint` and fields; field overrides
@@ -197,10 +197,12 @@ impl Project {
         let mut out = Self::default();
         let mut isolated = HashSet::new();
         let variant = variant.and_then(|v| {
-            design
-                .variants
-                .iter()
-                .find(|x| x.name.eq_ignore_ascii_case(v))
+            design.variants.iter().find(|x| x.name == v).or_else(|| {
+                design
+                    .variants
+                    .iter()
+                    .find(|x| x.name.eq_ignore_ascii_case(v))
+            })
         });
         let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
         let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
@@ -211,7 +213,15 @@ impl Project {
 
         // The schematic with its instance list, borrowed when the reader built it.
         let schematic = design.schematic.as_ref().map(|s| {
-            if s.instances.is_empty() {
+            if s.instances.is_empty() || !connectivity::valid_instances(s) {
+                if !s.instances.is_empty() {
+                    out.checks.push(check(
+                        Severity::Error,
+                        "INVALID_SHEET_INSTANCE",
+                        "The saved sheet hierarchy has invalid indices. It was rebuilt from the source sheets.".into(),
+                        None,
+                    ));
+                }
                 let mut s = s.clone();
                 if let Err(message) = s.try_build_instances() {
                     out.checks.push(check(
@@ -327,9 +337,15 @@ impl Project {
                 if c.designator.is_empty() || c.board_only {
                     continue;
                 }
-                // Unannotated footprints (`REF**`) match nothing and stay apart.
-                let key = if annotated(&c.designator) {
-                    *board_seen.entry(c.designator.clone()).or_default() += 1;
+                // Only the first footprint can match a schematic row. Otherwise a
+                // duplicate would replace the first footprint, lose its pads and
+                // even turn two PCB-only parts into a spurious schematic match.
+                let first = annotated(&c.designator) && {
+                    let count = board_seen.entry(c.designator.clone()).or_default();
+                    *count += 1;
+                    *count == 1
+                };
+                let key = if first {
                     c.designator.clone()
                 } else {
                     format!("{}\u{0}b{bi:08}", c.designator)
@@ -396,7 +412,7 @@ impl Project {
         if let Some(v) = variant {
             for row in rows.values_mut() {
                 if let Some(part) = v.part(&row.designator) {
-                    apply_variant(row, part);
+                    apply_variant(row, part, design.source.format);
                 }
             }
         }
@@ -600,23 +616,37 @@ impl Project {
 /// footprint, its fields), then the variant's own field overrides, then the fitted/BOM/board
 /// states the variant sets. Fields named like the value or the footprint
 /// ([`FieldRole::from_name`]) also replace the row's `value` / `footprint`.
-fn apply_variant(row: &mut ComponentRow, part: &VariantPart) {
-    fn fields(row: &mut ComponentRow, fields: &BTreeMap<String, String>) {
+fn apply_variant(row: &mut ComponentRow, part: &VariantPart, format: ecad_model::SourceFormat) {
+    let kicad = format == ecad_model::SourceFormat::KiCad;
+    let fields = |row: &mut ComponentRow, fields: &BTreeMap<String, String>| {
         for (k, val) in fields {
             match FieldRole::from_name(k) {
                 FieldRole::Value => row.value.clone_from(val),
                 FieldRole::Footprint => row.footprint.clone_from(val),
                 _ => {}
             }
+            // The KiCad reader keeps these fields under both their source
+            // spelling and a lowercase lookup key for meaningful values.
+            if kicad && matches!(k.as_str(), "Description" | "Datasheet") {
+                let canonical = k.to_ascii_lowercase();
+                if val.is_empty() || val == "~" {
+                    row.properties.remove(&canonical);
+                } else {
+                    row.properties.insert(canonical, val.clone());
+                }
+            }
             row.properties.insert(k.clone(), val.clone());
         }
-    }
+    };
     if let Some(alt) = &part.alternate {
         if !alt.lib_id.is_empty() {
             row.lib_id.clone_from(&alt.lib_id);
         }
         if let Some(fp) = &alt.footprint {
             row.footprint.clone_from(fp);
+            if let Some(value) = row.properties.get_mut("Footprint") {
+                value.clone_from(fp);
+            }
         }
         fields(row, &alt.fields);
     }

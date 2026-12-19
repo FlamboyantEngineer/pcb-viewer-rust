@@ -135,21 +135,37 @@ impl<'a> Builder<'a> {
                 );
             }
         }
-        // Blind and buried drill files give a hole its span (as 2D honours it).
-        for h in &self.board.holes {
-            let span = h
-                .span
-                .filter(|s| in_stack(*s))
-                .unwrap_or(LayerSpan::THROUGH);
-            add(h.drill, h.position, 0.0, h.drill.plated, None, span);
-        }
         // In a stack region a through via keeps its board span (`Top..Bottom`) although the
         // section lacks some of those layers: it is drilled where it crosses two of the
         // section's foils, or the only one (S4-3, S4-4).
         let crosses_section = |span: LayerSpan| {
-            let crossed = stack.iter().filter(|f| span.contains(f.layer)).count();
-            span.from != span.to && (crossed >= 2 || (crossed == 1 && stack.len() == 1))
+            let through = span.contains(Layer::TOP_COPPER) && span.contains(Layer::BOTTOM_COPPER);
+            (through && stack.len() == 1)
+                || stack
+                    .iter()
+                    .filter(|f| span.contains(f.layer))
+                    .nth(1)
+                    .is_some()
         };
+        // A missing endpoint in a flex section does not invalidate a span
+        // declared for the whole board. Apply the same depth rule as vias.
+        let board_layers = self.region.map(|_| self.board.copper_layers());
+        for h in &self.board.holes {
+            let span = h
+                .span
+                .filter(|s| {
+                    board_layers.as_ref().map_or_else(
+                        || in_stack(*s),
+                        |layers| {
+                            s.from != s.to && layers.contains(&s.from) && layers.contains(&s.to)
+                        },
+                    )
+                })
+                .unwrap_or(LayerSpan::THROUGH);
+            if self.region.is_none() || crosses_section(span) {
+                add(h.drill, h.position, 0.0, h.drill.plated, None, span);
+            }
+        }
         for v in &self.board.vias {
             // Missing or coincident endpoints cannot identify a drilled depth.
             let drilled = if self.region.is_some() {

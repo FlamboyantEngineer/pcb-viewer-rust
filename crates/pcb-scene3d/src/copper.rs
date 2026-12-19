@@ -16,17 +16,14 @@ pub(super) struct Foil {
 
 /// Outer foils lie on the laminate faces of `levels`. Inner foils use their centres in the
 /// authored core, measured below the top foil; mask and silk are not part of that depth. If
-/// the stack is incomplete, or has no dielectric thickness (so the body does not come from
+/// the stack is incomplete, or has no structural spacing (so the body does not come from
 /// it either, [`Levels::stackup_body`]), inner foils are spaced evenly through the body.
 pub(super) fn stack(board: &Board, levels: &Levels) -> Vec<Foil> {
     let mut depth = 0.0;
     let mut top_foil = None;
     let mut authored = Vec::new();
     for entry in &board.stackup {
-        if matches!(
-            entry.material,
-            StackMaterial::Copper | StackMaterial::Dielectric
-        ) {
+        if entry.material.structural() {
             let height = entry.thickness.max(0) as f64;
             if entry.material == StackMaterial::Copper {
                 top_foil.get_or_insert(height);

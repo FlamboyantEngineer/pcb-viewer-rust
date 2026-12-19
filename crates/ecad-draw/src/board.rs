@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
 use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
-use ecad_model::layer::{Layer, Side};
+use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::{board_regions, point_in_polygon};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::relate::FloatRelate;
@@ -106,6 +106,21 @@ impl Default for BoardOptions {
 /// Every layer of `board`, stacked as seen from `options.side`, back to front, with drill
 /// holes last. Layers with nothing on them are left out, except copper.
 pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
+    draw_board(board, options, |_| {})
+}
+
+/// Like [`board_drawing`], with the drilled copper span of each item in the
+/// `holes` layer, in drawing order. Pad drills pass through the whole board.
+pub fn board_drawing_with_drill_spans(
+    board: &Board,
+    options: &BoardOptions,
+) -> (Drawing, Vec<LayerSpan>) {
+    let mut spans = Vec::new();
+    let drawing = draw_board(board, options, |span| spans.push(span));
+    (drawing, spans)
+}
+
+fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(LayerSpan)) -> Drawing {
     let front = options.side;
     let back = front.flipped();
     let mut copper = board.copper_layers();
@@ -239,6 +254,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
     );
     for (i, p) in board.pads.iter().enumerate() {
         if let Some(d) = p.drill.filter(|d| d.diameter > 0) {
+            drill(LayerSpan::THROUGH);
             holes.items.push(
                 Item::new(Prim::Fill {
                     rings: vec![contour_pts(&d.contour(p.position, p.rotation))],
@@ -248,6 +264,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         }
     }
     for (i, v) in board.vias.iter().enumerate().filter(|(_, v)| v.drill > 0) {
+        drill(v.span);
         holes.items.push(
             Item::new(Prim::Circle {
                 center: pt(v.position),
@@ -258,6 +275,7 @@ pub fn board_drawing(board: &Board, options: &BoardOptions) -> Drawing {
         );
     }
     for h in board.holes.iter().filter(|h| h.drill.diameter > 0) {
+        drill(h.span.unwrap_or_default());
         holes.items.push(Item::new(Prim::Fill {
             rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
         }));

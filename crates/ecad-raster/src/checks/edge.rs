@@ -95,7 +95,7 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
         .clone()
         .unwrap_or_else(|| board.copper_layers());
     let mut best: HashMap<(Option<usize>, Layer), (f32, usize)> = HashMap::new();
-    let mut heat: Vec<Option<f32>> = vec![None; frame.len()];
+    let mut heat: Option<Vec<Option<f32>>> = (!request.no_images).then(|| vec![None; frame.len()]);
     for &l in &layers {
         let map = net_map_in(&d, &frame, l, request.kinds.as_deref());
         for (i, &id) in map.ids.iter().enumerate() {
@@ -118,8 +118,10 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
             if mm < e.0 {
                 *e = (mm, i);
             }
-            let h = &mut heat[i];
-            *h = Some(h.map_or(mm, |v| v.min(mm)));
+            if let Some(ref mut heat) = heat {
+                let h = &mut heat[i];
+                *h = Some(h.map_or(mm, |v| v.min(mm)));
+            }
         }
     }
     let mut nets: Vec<EdgeNet> = best
@@ -131,7 +133,12 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
             at: frame.pixel_center(i as u32 % frame.width, i as u32 / frame.width),
         })
         .collect();
-    nets.sort_by(|a, b| a.min_mm.total_cmp(&b.min_mm));
+    let key = |e: &EdgeNet| (e.layer, e.net.as_ref().map(|n| n.id));
+    nets.sort_by(|a, b| {
+        a.min_mm
+            .total_cmp(&b.min_mm)
+            .then_with(|| key(a).cmp(&key(b)))
+    });
     let total = nets.len();
     nets.truncate(if request.limit == 0 {
         50
@@ -139,7 +146,7 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
         request.limit
     });
     let mut images = Vec::new();
-    if !request.no_images {
+    if let Some(heat) = heat {
         let mut c = Canvas::new(&frame, [0, 0, 0]);
         c.mask(&inside, palette::BOARD);
         for (i, h) in heat.iter().enumerate() {

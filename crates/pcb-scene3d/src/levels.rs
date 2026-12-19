@@ -1,6 +1,6 @@
 //! Heights of the board's physical layers (S3-13).
 //!
-//! The laminate body is the dielectric plus the inner copper. Each outer copper foil sits on a
+//! The laminate body includes the structural films and inner copper. Each outer copper foil sits on a
 //! laminate face with its authored thickness; finish, solder mask, silkscreen and paste sit on
 //! the foil, and parts are seated on the paste, as KiCad's 3D viewer stacks them. Without a
 //! stack-up the outer copper and mask take default thicknesses and the body is what remains of
@@ -96,21 +96,23 @@ impl Levels {
         }
     }
 
-    /// Dielectric plus inner copper of the stack-up, when it has any dielectric. Without
-    /// dielectric the stack-up gives no usable depths (see `copper::stack`).
+    /// Core, structural films and inner copper. A copper-only stack
+    /// provides no spacing information, so it needs the fallback depths.
     pub(crate) fn stackup_body(board: &Board) -> Option<f64> {
-        let mut dielectric = 0.0;
+        let mut core = 0.0;
         let mut inner = 0.0;
         for r in &board.stackup {
             match r.material {
-                StackMaterial::Dielectric => dielectric += mm(r.thickness.max(0)),
+                StackMaterial::Dielectric | StackMaterial::Adhesive | StackMaterial::Stiffener => {
+                    core += mm(r.thickness.max(0));
+                }
                 StackMaterial::Copper if r.layer.and_then(Layer::side).is_none() => {
                     inner += mm(r.thickness.max(0));
                 }
                 _ => {}
             }
         }
-        (dielectric > 0.0).then_some(dielectric + inner)
+        (core > 0.0).then_some(core + inner)
     }
 
     /// The heights of a stack region. `region.top` and `region.bottom` bound its structural

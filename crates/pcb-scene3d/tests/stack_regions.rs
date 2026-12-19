@@ -324,6 +324,64 @@ fn through_drills_reach_sections_that_lack_some_of_their_layers() {
 }
 
 #[test]
+fn structural_films_set_uniform_board_thickness_and_inner_foil_depth() {
+    let mut board = sample();
+    board.stack_regions.clear();
+    board.thickness = mm(1.3);
+    for (index, material, thickness) in [
+        (6, StackMaterial::Stiffener, 0.1),
+        (4, StackMaterial::Adhesive, 0.2),
+    ] {
+        board.stackup.insert(
+            index,
+            StackEntry {
+                material,
+                thickness: mm(thickness),
+                ..StackEntry::default()
+            },
+        );
+    }
+    let scene = build_scene(&board, &SceneOptions::default());
+    // The 1.3 mm stack includes two 0.05 mm outer foils. Above the
+    // inner foil lie 0.2 mm of adhesive and 0.75 mm of dielectric.
+    let (lo, hi) = shaft_at(&scene, "inner_copper_1", -9.0).unwrap();
+    assert!((hi + 0.375).abs() < 1e-5 && (lo + 0.375).abs() < 1e-5);
+    let (lo, hi) = shaft_at(&scene, "board_faces", -10.0).unwrap();
+    assert!((lo + 0.6).abs() < 1e-5 && (hi - 0.6).abs() < 1e-5);
+}
+
+#[test]
+fn blind_drills_do_not_become_through_holes_when_a_foil_ends_at_a_step() {
+    use ecad_model::board::{Drill, Hole};
+    use ecad_model::layer::LayerSpan;
+    let mut board = sample();
+    let blind = LayerSpan {
+        from: Layer::TOP_COPPER,
+        to: Layer::Copper(1),
+    };
+    for (x, span) in [(-5.0, blind), (5.0, blind), (8.0, LayerSpan::THROUGH)] {
+        board.holes.push(Hole {
+            position: Point::from_mm(x, 0.0),
+            drill: Drill {
+                diameter: mm(0.6),
+                plated: true,
+                ..Drill::default()
+            },
+            span: Some(span),
+        });
+    }
+    let scene = build_scene(&board, &SceneOptions::default());
+    // The blind span crosses two rigid foils but just one on the tail.
+    assert!(shaft_at(&scene, "hole_plating", -5.0).is_some());
+    assert!(shaft_at(&scene, "hole_plating", 5.0).is_none());
+    assert!(shaft_at(&scene, "hole_plating", 8.0).is_some());
+    for mesh in ["board_faces", "inner_copper_1", "copper_bottom"] {
+        assert!(covers_at(&scene, mesh, 5.0), "spurious hole in {mesh}");
+        assert!(!covers_at(&scene, mesh, 8.0), "missing drill in {mesh}");
+    }
+}
+
+#[test]
 fn a_flex_only_region_still_clips_the_primary_top_foil() {
     let mut board = sample();
     board.stack_regions.remove(0);

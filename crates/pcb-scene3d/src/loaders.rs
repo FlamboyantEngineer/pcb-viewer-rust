@@ -317,46 +317,57 @@ fn expand(path: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
 /// Reads binary or ASCII STL, assumed to be in millimetres.
 pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
     let mut mesh = Mesh::new("stl", 0);
-    let is_ascii = bytes.starts_with(b"solid") && bytes.len() >= 84 && {
-        let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
-        84 + n * 50 != bytes.len()
-    };
-    if is_ascii {
-        let text = String::from_utf8_lossy(bytes);
-        let mut verts: Vec<[f64; 3]> = Vec::new();
+    // Binary STL headers may also start with "solid". Compare the count
+    // against the available records without multiplying it on wasm32.
+    let binary = bytes.split_at_checked(84).map(|(header, data)| {
+        let n = u32::from_le_bytes([header[80], header[81], header[82], header[83]]) as usize;
+        (n, data)
+    });
+    let exact_binary =
+        binary.is_some_and(|(n, data)| data.len() / 50 == n && data.len().is_multiple_of(50));
+    let start = bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .trim_ascii_start();
+    if !exact_binary && start.starts_with(b"solid") {
+        let text = String::from_utf8_lossy(start);
+        let mut tri = [[0.0; 3]; 3];
+        let mut used = 0;
         for line in text.lines() {
             let mut it = line.split_whitespace();
-            if it.next() == Some("vertex") {
-                let v: Vec<f64> = it.filter_map(|t| t.parse().ok()).collect();
-                if v.len() == 3 {
-                    verts.push([v[0], v[1], v[2]]);
+            match it.next() {
+                Some("vertex") => {
+                    for axis in &mut tri[used] {
+                        *axis = it.next()?.parse().ok()?;
+                    }
+                    used += 1;
+                    if used == 3 {
+                        mesh.triangle(tri[0], tri[1], tri[2]);
+                        used = 0;
+                    }
                 }
+                // A malformed facet must never borrow the next one's vertices.
+                Some("facet" | "endfacet" | "endloop") if used != 0 => return None,
+                _ => {}
             }
         }
-        for t in verts.as_chunks::<3>().0 {
-            mesh.triangle(t[0], t[1], t[2]);
-        }
-    } else {
-        if bytes.len() < 84 {
+        if used != 0 {
             return None;
         }
-        let n = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
-        let f = |o: usize| {
-            f64::from(f32::from_le_bytes([
-                bytes[o],
-                bytes[o + 1],
-                bytes[o + 2],
-                bytes[o + 3],
-            ]))
-        };
-        for i in 0..n {
-            let o = 84 + i * 50;
-            if o + 50 > bytes.len() {
-                break;
-            }
-            let v = |k: usize| [f(o + 12 + k * 12), f(o + 16 + k * 12), f(o + 20 + k * 12)];
+    } else {
+        let (n, data) = binary?;
+        if n > data.len() / 50 {
+            return None;
+        }
+        for record in data.as_chunks::<50>().0.iter().take(n) {
+            let words = record[12..48].as_chunks::<4>().0;
+            let f = |i: usize| f64::from(f32::from_le_bytes(words[i]));
+            let v = |k: usize| [f(k * 3), f(k * 3 + 1), f(k * 3 + 2)];
             mesh.triangle(v(0), v(1), v(2));
         }
+    }
+    if mesh.is_empty() {
+        return None;
     }
     Some(LoadedModel {
         materials: vec![Material::from_srgb_f32(
@@ -471,6 +482,25 @@ mod tests {
         ] {
             assert_eq!(expand(path, lookup), want);
         }
+    }
+
+    #[test]
+    fn stl_distinguishes_solid_binary_headers_and_keeps_facets_separate() {
+        let mut bytes = vec![0; 134];
+        bytes[..5].copy_from_slice(b"solid");
+        bytes[80..84].copy_from_slice(&1u32.to_le_bytes());
+        bytes[108..112].copy_from_slice(&1f32.to_le_bytes());
+        bytes[124..128].copy_from_slice(&1f32.to_le_bytes());
+        assert_eq!(
+            parse_stl(&bytes).unwrap().meshes[0].normals[0],
+            [0.0, 0.0, 1.0]
+        );
+        bytes[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_stl(&bytes).is_none());
+        let short = b"\xef\xbb\xbf  solid t\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendsolid t";
+        assert_eq!(parse_stl(short).unwrap().meshes[0].triangle_count(), 1);
+        let broken = b"solid t\nfacet\nvertex 0 0 0\nvertex 1 0 0\nendfacet\nfacet\nvertex 0 1 0\nendfacet\nendsolid t";
+        assert!(parse_stl(broken).is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::{Prim, Pt, flatten_shape, len, pt};
+use ecad_draw::{Prim, Pt, dist_to_polyline, flatten_shape, len, pt};
 use ecad_model::{Board, Layer, Side};
 
 use super::{Canvas, NetRef, is_ground_name, palette};
@@ -275,15 +275,15 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
             .collect(),
     };
     // Layer pairs and the return nets of each.
-    let mut plan: Vec<(Layer, Layer, BTreeSet<usize>, Mask)> = Vec::new();
+    let mut plan = Vec::new();
     for &sl in &signal_layers {
         let refs = request
             .reference_layers
             .clone()
             .unwrap_or_else(|| reference_layers(board, sl));
         for rl in refs.into_iter().filter(|r| *r != sl) {
-            let (nets, plane) = if let Some(n) = &request.reference_nets {
-                (n.clone(), layer_mask_in(&d, &frame, rl, Some(n), None))
+            let nets = if let Some(n) = &request.reference_nets {
+                n.clone()
             } else {
                 let pours: BTreeSet<usize> = board
                     .zones
@@ -293,15 +293,13 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                     .collect();
                 // A layer poured with something other than ground (a power plane) is
                 // the return of the signals next to it.
-                let nets = if pours.is_empty() || pours.iter().any(|n| ground.contains(n)) {
+                if pours.is_empty() || pours.iter().any(|n| ground.contains(n)) {
                     ground.clone()
                 } else {
                     pours
-                };
-                let m = layer_mask_in(&d, &frame, rl, Some(&nets), None);
-                (nets, m)
+                }
             };
-            plan.push((sl, rl, nets, plane));
+            plan.push((sl, rl, nets));
         }
     }
     let ref_nets: BTreeSet<usize> = match &request.reference_nets {
@@ -313,11 +311,13 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
             .collect(),
     };
     let vias = stitches(board, &request.nets, &ref_nets);
-    let board_area = board_mask(board, &frame);
+    let board_area = (!request.no_images).then(|| board_mask(board, &frame));
     let mut pairs = Vec::new();
     let mut images = Vec::new();
-    for (sl, rl, pair_nets, plane) in plan {
+    for (sl, rl, pair_nets) in plan {
         {
+            // Keep just this pair's plane in memory, even for a deep stack.
+            let plane = layer_mask_in(&d, &frame, rl, Some(&pair_nets), None);
             let own = lands_in(
                 &d,
                 &frame,
@@ -327,9 +327,9 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
             );
             let (labels, _) = regions(&plane);
             let mut routes = Vec::new();
-            let mut painter = (!request.no_images).then(|| {
+            let mut painter = board_area.as_ref().map(|area| {
                 let mut c = Canvas::new(&frame, palette::BACKGROUND);
-                c.mask(&board_area, palette::BOARD);
+                c.mask(area, palette::BOARD);
                 c.mask(
                     &layer_mask_in(&d, &frame, rl, None, None),
                     palette::OTHER_COPPER,
@@ -430,8 +430,12 @@ fn chains(board: &Board, layer: Layer, net: usize) -> Vec<Vec<Piece>> {
         if t.layer != layer || t.net != Some(net) {
             continue;
         }
-        for r in flatten_shape(&t.shape).rings {
+        let flat = flatten_shape(&t.shape);
+        for mut r in flat.rings {
             if r.len() >= 2 {
+                if flat.closed && r.first() != r.last() {
+                    r.push(r[0]);
+                }
                 edges.push(Piece {
                     pts: r,
                     width: len(t.width),
@@ -498,8 +502,32 @@ fn chains(board: &Board, layer: Layer, net: usize) -> Vec<Vec<Piece>> {
     out
 }
 
+/// Clip the centreline before sampling. A small inspection window may show only
+/// a few pixels of a track that extends millions of pixels off screen.
+fn visible_interval(frame: &Frame, a: Pt, b: Pt) -> Option<(f64, f64)> {
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for i in 0..2 {
+        let start = f64::from(a[i]);
+        let delta = f64::from(b[i]) - start;
+        if delta == 0.0 {
+            if a[i] < frame.min[i] || a[i] > frame.max[i] {
+                return None;
+            }
+            continue;
+        }
+        let t0 = (f64::from(frame.min[i]) - start) / delta;
+        let t1 = (f64::from(frame.max[i]) - start) / delta;
+        lo = lo.max(t0.min(t1));
+        hi = hi.min(t0.max(t1));
+    }
+    (hi > lo).then_some((lo, hi))
+}
+
 /// One sample along a route.
+#[derive(Default)]
 struct Sample {
+    /// Length represented by this sample, including fractional pixels at each end.
+    length: f64,
     /// On the net's own pad or via, or outside the frame: neither covered nor a gap.
     pad: bool,
     p: Pt,
@@ -534,32 +562,59 @@ fn measure(
     };
     // Distance from the centre to the first pixel without plane along `dir`, up to `max`.
     let reach = |p: Pt, dir: Pt, max: f32| -> (f32, bool) {
-        let mut s = 0.0;
-        while s <= max {
+        // Even a diagonal must leave the frame within this many half pixels.
+        for i in 0..=2 * (frame.width + frame.height + 1) {
+            let s = i as f32 * step / 2.0;
+            if s > max {
+                break;
+            }
             if !plane.at(frame, [p[0] + dir[0] * s, p[1] + dir[1] * s]) {
                 return (s, false);
             }
-            s += step / 2.0;
         }
         (max, true)
     };
     let mut samples: Vec<Sample> = Vec::new();
-    let mut total = 0.0f32;
-    let mut carry = 0.0f32;
+    let mut total = 0.0;
+    let skip = |samples: &mut Vec<Sample>, length: f64| {
+        if length > 0.0 {
+            if let Some(last) = samples.last_mut().filter(|s| s.pad) {
+                last.length += length;
+            } else {
+                samples.push(Sample {
+                    pad: true,
+                    length,
+                    ..Sample::default()
+                });
+            }
+        }
+    };
     for piece in chain {
         let half = piece.width / 2.0;
-        for w in piece.pts.windows(2) {
-            let (a, b) = (w[0], w[1]);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let l = d[0].hypot(d[1]);
+        for &[a, b] in piece.pts.array_windows::<2>() {
+            let dx = f64::from(b[0]) - f64::from(a[0]);
+            let dy = f64::from(b[1]) - f64::from(a[1]);
+            let l = dx.hypot(dy);
             if l <= 0.0 {
                 continue;
             }
-            let t = [d[0] / l, d[1] / l];
-            let normal = [-t[1], t[0]];
-            let mut s = carry;
-            while s <= l {
-                let p = [a[0] + t[0] * s, a[1] + t[1] * s];
+            total += l;
+            let Some((lo, hi)) = visible_interval(frame, a, b) else {
+                skip(&mut samples, l);
+                continue;
+            };
+            skip(&mut samples, lo * l);
+            let normal = [(-dy / l) as f32, (dx / l) as f32];
+            let visible = (hi - lo) * l;
+            let count = ((visible / f64::from(step)).ceil() as u32)
+                .clamp(1, frame.width + frame.height + 1);
+            let length = visible / f64::from(count);
+            for i in 0..count {
+                let t = lo + (f64::from(i) + 0.5) * (hi - lo) / f64::from(count);
+                let p = [
+                    dx.mul_add(t, f64::from(a[0])) as f32,
+                    dy.mul_add(t, f64::from(a[1])) as f32,
+                ];
                 let pad = own.at(frame, p) || frame.pixel_of(p).is_none();
                 let covered = !pad && plane.at(frame, p);
                 let (mut left, mut right) = (0.0, 0.0);
@@ -573,6 +628,7 @@ fn measure(
                     rc = c;
                 }
                 samples.push(Sample {
+                    length,
                     pad,
                     p,
                     normal,
@@ -584,31 +640,29 @@ fn measure(
                     left_capped: lc,
                     right_capped: rc,
                 });
-                s += step;
             }
-            carry = s - l;
-            total += l;
+            skip(&mut samples, (1.0 - hi) * l);
         }
     }
-    let covered_n = samples.iter().filter(|s| s.covered).count();
-    let on_pads = samples.iter().filter(|s| s.pad).count() as f32 * step;
+    let covered: f64 = samples.iter().filter(|s| s.covered).map(|s| s.length).sum();
+    let skipped: f64 = samples.iter().filter(|s| s.pad).map(|s| s.length).sum();
     let side = |get: &dyn Fn(&Sample) -> (f32, bool)| -> SideStats {
         let mut st = SideStats {
-            capped: covered_n > 0,
+            capped: covered > 0.0,
             ..SideStats::default()
         };
         let mut sum = 0.0;
         for s in samples.iter().filter(|s| s.covered) {
             let (m, c) = get(s);
-            sum += m;
+            sum += f64::from(m) * s.length;
             st.capped &= c;
             if st.min_mm.is_none_or(|x| m < x) {
                 st.min_mm = Some(m);
                 st.at = Some(s.p);
             }
         }
-        if covered_n > 0 {
-            st.mean_mm = Some(sum / covered_n as f32);
+        if covered > 0.0 {
+            st.mean_mm = Some((sum / covered) as f32);
         }
         st
     };
@@ -641,7 +695,7 @@ fn measure(
             kind,
             start: samples[j0].p,
             end: samples[i - 1].p,
-            length_mm: (i - j0) as f32 * step,
+            length_mm: samples[j0..i].iter().map(|s| s.length).sum::<f64>() as f32,
         });
     }
     if let Some(c) = canvas {
@@ -659,9 +713,9 @@ fn measure(
         tracks,
         start: first,
         end: last,
-        length_mm: total,
-        covered_mm: (covered_n as f32 * step).min(total),
-        skipped_mm: on_pads.min(total),
+        length_mm: total as f32,
+        covered_mm: covered as f32,
+        skipped_mm: skipped as f32,
         left,
         right,
         gaps,
@@ -713,7 +767,7 @@ fn summaries(board: &Board, nets: &BTreeSet<usize>, routes: &[Route]) -> Vec<Net
         }
         let length: f32 = rs.iter().map(|r| r.length_mm).sum();
         let covered: f32 = rs.iter().map(|r| r.covered_mm).sum();
-        let pads: f32 = rs.iter().map(|r| r.skipped_mm).sum();
+        let uncovered: f32 = rs.iter().flat_map(|r| &r.gaps).map(|g| g.length_mm).sum();
         let min =
             |f: &dyn Fn(&Route) -> Option<f32>| rs.iter().filter_map(|r| f(r)).reduce(f32::min);
         let count = |k: &[GapKind]| {
@@ -725,8 +779,8 @@ fn summaries(board: &Board, nets: &BTreeSet<usize>, routes: &[Route]) -> Vec<Net
         out.push(NetSummary {
             net: NetRef::of(board, n),
             length_mm: length,
-            covered_pct: if length - pads > 0.0 {
-                (100.0 * covered / (length - pads)).min(100.0)
+            covered_pct: if covered + uncovered > 0.0 {
+                (100.0 * covered / (covered + uncovered)).min(100.0)
             } else {
                 0.0
             },
@@ -753,39 +807,44 @@ fn stitches(board: &Board, nets: &BTreeSet<usize>, refs: &BTreeSet<usize>) -> Ve
         })
         .chain(board.pads.iter().enumerate().filter_map(|(i, p)| {
             p.net
-                .filter(|n| refs.contains(n) && p.drill.is_some_and(|d| d.diameter > 0))
+                .filter(|n| refs.contains(n) && p.has_plated_hole())
                 .filter(|_| p.copper.is_some_and(|s| s.from != s.to))
-                .map(|n| (None, Some(i), n, pt(p.position)))
+                .zip(p.drill)
+                .map(|(n, drill)| (None, Some(i), n, pt(drill.center(p.position, p.rotation))))
         }))
         .collect();
+    // Flatten each signal track once, even if many vias share its net.
+    let mut tracks = HashMap::new();
+    for t in &board.tracks {
+        if let Some(n) = t.net.filter(|n| nets.contains(n)) {
+            tracks
+                .entry(n)
+                .or_insert_with(Vec::new)
+                .push((t, flatten_shape(&t.shape)));
+        }
+    }
     let mut out = Vec::new();
     for (i, v) in board.vias.iter().enumerate() {
         let Some(net) = v.net.filter(|n| nets.contains(n)) else {
             continue;
         };
         let c = pt(v.position);
-        let reach = len(v.diameter) / 2.0 + 0.01;
-        let mut layers: Vec<Layer> = board
-            .tracks
-            .iter()
-            .filter(|t| t.net == Some(net))
-            .filter(|t| {
-                flatten_shape(&t.shape).rings.iter().any(|r| {
-                    [r.first(), r.last()]
-                        .into_iter()
-                        .flatten()
-                        .any(|p| (p[0] - c[0]).hypot(p[1] - c[1]) <= reach + len(t.width) / 2.0)
-                })
+        let layers: BTreeSet<_> = tracks
+            .get(&net)
+            .into_iter()
+            .flatten()
+            .filter_map(|(t, flat)| {
+                let diameter = v.diameter_on(t.layer)?.max(v.drill);
+                let reach = f32::midpoint(len(diameter), len(t.width)) + 0.01;
+                flat.rings
+                    .iter()
+                    .any(|r| dist_to_polyline(r, flat.closed, c) <= reach)
+                    .then_some(t.layer)
             })
-            .map(|t| t.layer)
             .collect();
-        layers.sort_by_key(|l| match l {
-            Layer::Copper(n) => *n,
-            _ => 0,
-        });
-        layers.dedup();
         let nearest = returns
             .iter()
+            .filter(|(via, ..)| *via != Some(i))
             .map(|(via, pad, n, p)| (via, pad, n, p, (p[0] - c[0]).hypot(p[1] - c[1])))
             .min_by(|a, b| a.4.total_cmp(&b.4))
             .map(|(via, pad, n, p, d)| NearestReturn {
@@ -800,7 +859,7 @@ fn stitches(board: &Board, nets: &BTreeSet<usize>, refs: &BTreeSet<usize>) -> Ve
             net: NetRef::of(board, net),
             position: c,
             layer_change: layers.len() >= 2,
-            layers,
+            layers: layers.into_iter().collect(),
             nearest_return: nearest,
         });
     }
@@ -952,6 +1011,82 @@ mod tests {
             "{:?}",
             route.gaps
         );
+    }
+
+    #[test]
+    fn cropped_and_subpixel_routes_conserve_length() {
+        let b = slot_board();
+        let f = crate::raster::tests::frame_10();
+        let plane = Mask::new(&f);
+        let labels = vec![0; f.len()];
+        let route = |pts| {
+            let chain = [Piece {
+                pts,
+                width: 0.2,
+                track: 0,
+            }];
+            measure(&b, &f, &plane, &labels, &plane, 1, &chain, 1.0, 1.0, None)
+        };
+        let r = route(vec![[-2_000_000.0, 10.0], [4.0, 10.0]]);
+        assert!((r.skipped_mm - 2_000_000.0).abs() < 0.1);
+        assert_eq!(r.gaps.len(), 1);
+        assert!((r.gaps[0].length_mm - 4.0).abs() < 1e-4);
+        let r = route(vec![[5.0, 10.0], [5.03, 10.0]]);
+        assert!((r.gaps[0].length_mm - 0.03).abs() < 1e-5);
+        assert!((r.length_mm - r.gaps[0].length_mm).abs() < 1e-5);
+    }
+
+    #[test]
+    fn blind_via_contacts_and_offset_plated_returns() {
+        use ecad_model::board::{Drill, Pad, PadKind};
+        let mut b = slot_board();
+        b.copper_layer_count = 4;
+        b.vias.push(Via {
+            position: Point::from_mm(15.0, 10.0),
+            diameter: mm(1.4),
+            drill: mm(0.3),
+            span: LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::Copper(1),
+            },
+            net: Some(1),
+            mask: Default::default(),
+            layer_diameters: vec![(Layer::Copper(1), mm(0.5))],
+        });
+        // This trace passes below the blind via. The inner one misses its reduced land.
+        let mut track = b.tracks[0].clone();
+        track.layer = Layer::BOTTOM_COPPER;
+        b.tracks.push(track.clone());
+        track.layer = Layer::Copper(1);
+        track.shape = ecad_model::geometry::Shape::Line {
+            start: Point::from_mm(15.5, 10.0),
+            end: Point::from_mm(20.0, 10.0),
+        };
+        b.tracks.push(track);
+        let mut pad = Pad {
+            kind: PadKind::NonPlated,
+            position: Point::from_mm(15.5, 10.0),
+            drill: Some(Drill {
+                diameter: mm(0.4),
+                plated: true,
+                ..Drill::default()
+            }),
+            net: Some(0),
+            ..Pad::default()
+        };
+        b.pads.push(pad.clone());
+        pad.kind = PadKind::ThroughHole;
+        pad.position = Point::from_mm(17.0, 10.5);
+        pad.rotation = 90.0;
+        pad.drill.as_mut().unwrap().offset = Point::from_mm(-0.5, 0.0);
+        b.pads.push(pad);
+        let found = stitches(&b, &BTreeSet::from([1]), &BTreeSet::from([0]));
+        let stitch = &found[0];
+        assert_eq!(stitch.layers, vec![Layer::TOP_COPPER]);
+        assert!(!stitch.layer_change);
+        let ret = stitch.nearest_return.as_ref().unwrap();
+        assert_eq!(ret.pad, Some(1));
+        assert!((ret.distance_mm - 2.0).abs() < 1e-5);
     }
 
     #[test]

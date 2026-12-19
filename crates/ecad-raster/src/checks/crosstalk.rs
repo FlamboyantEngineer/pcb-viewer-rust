@@ -143,7 +143,7 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
             _ => false,
         }
     };
-    let board_area = board_mask(board, &frame);
+    let board_area = (!request.no_images).then(|| board_mask(board, &frame));
     let r = r_px.ceil() as i64;
     let mut offsets = Vec::new();
     for dy in -r..=r {
@@ -157,15 +157,19 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
     let mut found: Vec<CrosstalkPair> = Vec::new();
     let mut checked = Vec::new();
     let mut images = Vec::new();
+    // Adjacent checks share the middle foil. Retain just the last map.
+    let mut previous = None;
     for (la, lb) in pairs {
-        let a = net_map_in(&d, &frame, la, Some(&kinds));
+        let a = match previous.take() {
+            Some((layer, map)) if layer == la => map,
+            _ => net_map_in(&d, &frame, la, Some(&kinds)),
+        };
         let b = net_map_in(&d, &frame, lb, Some(&kinds));
         let mut acc: HashMap<(usize, usize), Acc> = HashMap::new();
-        let mut hit = Mask::new(&frame);
+        let mut hit = board_area.as_ref().map(|_| Mask::new(&frame));
         let mut near: Vec<usize> = Vec::new();
-        for (i, &idb) in b.ids.iter().enumerate() {
+        for i in 0..b.ids.len() {
             let Some(Some(nb)) = b.net(i) else { continue };
-            let _ = idb;
             let (x, y) = ((i as i64) % w, (i as i64) / w);
             near.clear();
             for (dx, dy) in &offsets {
@@ -183,7 +187,9 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
                 if !wanted(Some(na), Some(nb)) {
                     continue;
                 }
-                hit.bits[i] = true;
+                if let Some(ref mut hit) = hit {
+                    hit.bits[i] = true;
+                }
                 let e = acc.entry((na, nb)).or_insert_with(|| Acc {
                     lo: [u32::MAX; 2],
                     ..Acc::default()
@@ -214,9 +220,9 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
                 ]),
             });
         }
-        let image = (!request.no_images).then(|| {
+        let image = board_area.as_ref().zip(hit.as_ref()).map(|(area, hit)| {
             let mut c = Canvas::new(&frame, palette::BACKGROUND);
-            c.mask(&board_area, palette::BOARD);
+            c.mask(area, palette::BOARD);
             let involved = |m: &NetMap| -> Mask {
                 match &request.nets {
                     Some(n) => m.mask_of(n),
@@ -228,17 +234,22 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
             c.mask(&b.copper(), dim(palette::B));
             c.mask(&involved(&a), palette::A);
             c.mask(&involved(&b), palette::B);
-            c.mask(&hit, palette::BOTH);
+            c.mask(hit, palette::BOTH);
             images.push(c.finish());
             images.len() - 1
         });
+        previous = Some((lb, b));
         checked.push(CheckedPair {
             layer_a: la,
             layer_b: lb,
             image,
         });
     }
-    found.sort_by(|a, b| b.overlap_mm2.total_cmp(&a.overlap_mm2));
+    found.sort_by(|a, b| {
+        b.overlap_mm2.total_cmp(&a.overlap_mm2).then_with(|| {
+            (a.layer_a, a.net_a.id, a.net_b.id).cmp(&(b.layer_a, b.net_a.id, b.net_b.id))
+        })
+    });
     let total = found.len();
     found.truncate(if request.limit == 0 {
         50
