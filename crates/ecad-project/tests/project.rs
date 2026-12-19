@@ -86,6 +86,7 @@ fn design() -> Design {
         ..Sheet::default()
     };
     let mut r2 = resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0));
+    r2.properties.insert("Reference".into(), "R2".into());
     r2.instance_designators.insert("/a".into(), "R2".into());
     r2.instance_designators.insert("/b".into(), "R3".into());
     child.symbols.push(r2);
@@ -131,6 +132,13 @@ fn design() -> Design {
 #[test]
 fn instances_follow_sheet_symbols() {
     let d = design();
+    let project = Project::analyze(&d, None);
+    for name in ["R2", "R3"] {
+        assert_eq!(
+            project.component(name).unwrap().properties["Reference"],
+            name
+        );
+    }
     let s = d.schematic.unwrap();
     let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
     assert_eq!(paths, ["/", "/a", "/b"]);
@@ -332,7 +340,17 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
     s.symbols.push(SchSymbol {
         designator: "U8".into(),
         value: "X".into(),
-        pins: vec![pin("10", p(0.0, 0.0)), pin("11", p(0.0, 0.0))],
+        pins: vec![
+            Pin {
+                name: "GL".into(),
+                ..pin("10", p(0.0, 0.0))
+            },
+            Pin {
+                name: "GL".into(),
+                ..pin("11", p(0.0, 0.0))
+            },
+            pin("12", p(1.0, 0.0)),
+        ],
         ..SchSymbol::default()
     });
     s.no_connects.push(p(0.0, 0.0));
@@ -344,6 +362,10 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
     let mismatches = codes(&project, "NET_MISMATCH");
     assert!(mismatches.is_empty(), "{mismatches:?}");
     assert!(project.nets.is_empty(), "{:?}", project.nets);
+    assert_eq!(project.pins.len(), 3);
+    for row in &project.pins {
+        assert_eq!(row.schematic_net, row.board_net);
+    }
 }
 
 /// Root sheet with a bus sheet pin `bus_pin` into `child`, where R2.1 sits on a local label

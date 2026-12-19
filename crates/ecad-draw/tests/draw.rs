@@ -488,6 +488,69 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
     };
     assert_eq!(body(&as_stored), [1.0]);
     assert_eq!(body(&b), [30.0, 31.0]);
+
+    let reference = &mut s.symbols[0].fields[0].text.style;
+    reference.metrics = ecad_model::geometry::TextMetrics::Altium;
+    reference.height = mm(1.5);
+    let altium = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &SheetTheme::altium());
+    assert_eq!(texts(&altium)[..2], ["U1B", "(U7B)"]);
+    let refs: Vec<_> = altium.layers[0]
+        .items
+        .iter()
+        .filter_map(|i| match &i.prim {
+            Prim::Text {
+                position, height, ..
+            } if matches!(i.owner, Some(Owner::Field { field: 0, .. })) => {
+                Some((*position, *height))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refs.len(), 2);
+    assert!(refs[1].1 < refs[0].1 && refs[1].0[0] > refs[0].0[0]);
+    s.symbols[0].fields[0].text.visible = false;
+    let hidden = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &SheetTheme::altium());
+    assert!(!texts(&hidden).contains(&"(U7B)".to_string()));
+
+    s.symbols[0].instance_states.insert(
+        "/b".into(),
+        ecad_model::schematic::PartStates {
+            dnp: true,
+            ..Default::default()
+        },
+    );
+    let crosses = |path| {
+        ecad_draw::sheet::sheet_drawing_in(&s, path, &theme).layers[0]
+            .items
+            .iter()
+            .filter(|i| {
+                i.owner == Some(Owner::Symbol(0))
+                    && i.color == Some(ecad_draw::Rgba::hex(0xff_0000))
+            })
+            .count()
+    };
+    assert_eq!(crosses("/a"), 0);
+    assert_eq!(crosses("/b"), 2);
+}
+
+#[test]
+fn kicad_reused_sheet_shows_its_instance_path_and_page() {
+    let mut sheet = Sheet {
+        paper: Some(Size::new(mm(297.0), mm(210.0))),
+        ..Default::default()
+    };
+    sheet.title_block.insert("sheet_count".into(), "10".into());
+    sheet.set_instance_page("/a", "/Port/PHY/".into(), Some("3".into()));
+    sheet.set_instance_page("/b", "/Port1/PHY/".into(), Some("9".into()));
+    for (path, name, id) in [
+        ("/a", "Sheet: /Port/PHY/", "Id: 3/10"),
+        ("/b", "Sheet: /Port1/PHY/", "Id: 9/10"),
+    ] {
+        let drawing = ecad_draw::sheet::sheet_drawing_in(&sheet, path, &SheetTheme::kicad());
+        let t = texts(&drawing);
+        assert!(t.iter().any(|(text, _)| text == name));
+        assert!(t.iter().any(|(text, _)| text == id));
+    }
 }
 
 /// DR21: how a label and a text are laid out follows their own metrics, not the theme.

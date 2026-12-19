@@ -8,7 +8,7 @@
 pub mod connectivity;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ecad_model::schematic::{FieldRole, Schematic};
 use ecad_model::{Design, Severity, VariantPart};
@@ -195,6 +195,7 @@ impl Project {
     /// nets.
     pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
         let mut out = Self::default();
+        let mut isolated = HashSet::new();
         let variant = variant.and_then(|v| {
             design
                 .variants
@@ -268,7 +269,17 @@ impl Project {
                         dnp: false,
                         exclude_from_bom: false,
                         exclude_from_board: false,
-                        properties: sym.properties.clone(),
+                        properties: {
+                            let mut properties = sym.properties.clone();
+                            // A reused KiCad symbol stores one placement's Reference in
+                            // the file. The component row belongs to this instance.
+                            if design.source.format == ecad_model::SourceFormat::KiCad
+                                && let Some(reference) = properties.get_mut("Reference")
+                            {
+                                reference.clone_from(&des);
+                            }
+                            properties
+                        },
                     });
                     row.symbols.push(SymbolRef {
                         instance: ii,
@@ -282,7 +293,7 @@ impl Project {
                     row.exclude_from_board |= states.exclude_from_board;
                 }
             }
-            out.nets = connectivity::nets_for_format(sch, design.source.format);
+            out.nets = connectivity::nets_for_format(sch, design.source.format, &mut isolated);
             if design.source.format == ecad_model::SourceFormat::Altium
                 && let Some(board) = &design.board
             {
@@ -416,7 +427,13 @@ impl Project {
         out.components = rows.into_values().collect();
         out.components
             .sort_by(|a, b| natural_cmp(&a.designator, &b.designator));
-        out.pins = pins(design, schematic.as_deref(), &out.components, &out.nets);
+        out.pins = pins(
+            design,
+            schematic.as_deref(),
+            &out.components,
+            &out.nets,
+            &isolated,
+        );
         out.bom = bom(&out.components);
         if has_schematic && design.board.is_some() {
             let mismatches = out.net_mismatches();
@@ -636,6 +653,7 @@ fn pins(
     sch: Option<&Schematic>,
     components: &[ComponentRow],
     nets: &[SchNet],
+    isolated: &HashSet<PinRef>,
 ) -> Vec<PinRow> {
     let mut net_of: BTreeMap<PinRef, &str> = BTreeMap::new();
     for n in nets {
@@ -657,16 +675,18 @@ fn pins(
     let mut out = Vec::new();
     for c in components {
         let mut rows: BTreeMap<String, PinRow> = BTreeMap::new();
+        let mut no_connects = Vec::new();
         if let Some(sch) = sch {
             for r in &c.symbols {
                 let inst = &sch.instances[r.instance];
                 let sym = &sch.sheets[inst.sheet].symbols[r.symbol];
                 for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
-                    let net = net_of.get(&PinRef {
+                    let id = PinRef {
                         instance: r.instance,
                         symbol: r.symbol,
                         pin: pi,
-                    });
+                    };
+                    let net = net_of.get(&id);
                     for number in pin.pad_numbers() {
                         let row = rows.entry(number.clone()).or_insert_with(|| PinRow {
                             designator: c.designator.clone(),
@@ -677,6 +697,9 @@ fn pins(
                         });
                         if row.schematic_net.is_none() {
                             row.schematic_net = net.map(|n| (*n).to_owned());
+                            if net.is_none() && isolated.contains(&id) {
+                                no_connects.push(number.clone());
+                            }
                         }
                     }
                 }
@@ -698,6 +721,21 @@ fn pins(
                 if row.board_net.is_none() {
                     row.board_net = net.filter(|n| !n.is_empty());
                 }
+            }
+        }
+        // Match KiCad XML for explicit no-connect markers, without making
+        // them wired nets. A connected unit of a shared pin takes priority.
+        for number in no_connects {
+            if let Some(row) = rows.get_mut(&number)
+                && row.schematic_net.is_none()
+            {
+                let name = if row.name.is_empty() || row.name == number || row.name == "~" {
+                    String::new()
+                } else {
+                    format!("-{}", row.name)
+                };
+                row.schematic_net =
+                    Some(format!("unconnected-({}{name}-Pad{number})", c.designator));
             }
         }
         let mut list: Vec<PinRow> = rows.into_values().collect();
