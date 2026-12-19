@@ -300,9 +300,50 @@ mod font_tests {
             let l = prim.outline_layout(false).unwrap();
             l.line_pitch / l.em
         };
-        assert!((pitch(1.0) - super::OUTLINE_LINE_PITCH).abs() < 1e-6);
-        assert!((pitch(2.0) - 2.0 * super::OUTLINE_LINE_PITCH).abs() < 1e-6);
-        assert!((pitch(f64::NAN) - super::OUTLINE_LINE_PITCH).abs() < 1e-6);
+        // The default metrics are KiCad's (D5-11: 1.2 em).
+        let one = super::KICAD_OUTLINE_LINE_PITCH;
+        assert!((pitch(1.0) - one).abs() < 1e-6);
+        assert!((pitch(2.0) - 2.0 * one).abs() < 1e-6);
+        assert!((pitch(f64::NAN) - one).abs() < 1e-6);
+    }
+
+    /// D5-11: KiCad outline text is 1.4 sizes to the em in every face, lines 1.2 em apart;
+    /// Altium keeps the face's cap ratio and 1.15 em.
+    #[test]
+    fn kicad_outline_em_is_a_fixed_multiple_of_the_size() {
+        use ecad_model::geometry::{Point, Text, TextMetrics, TextStyle, mm};
+        for face in ["Arial", "Times New Roman", "Courier New"] {
+            for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
+                let t = Text {
+                    text: "A".into(),
+                    position: Point::ZERO,
+                    rotation: 0.0,
+                    style: TextStyle {
+                        font: Some(face.into()),
+                        height: mm(2.0),
+                        metrics,
+                        ..TextStyle::default()
+                    },
+                    visible: true,
+                };
+                let anchor = super::Anchor {
+                    h: ecad_model::geometry::HAlign::Left,
+                    v: ecad_model::geometry::VAlign::Bottom,
+                };
+                let prim = super::text_prim(&t, 0.0, anchor, false);
+                let l = prim.outline_layout(false).unwrap();
+                let (em, pitch) = if metrics == TextMetrics::KiCad {
+                    (2.8, 1.2)
+                } else {
+                    (2.0 / super::TextFont::family(face).cap_ratio(), 1.15)
+                };
+                assert!((l.em - em).abs() < 1e-5, "{face} {metrics:?}: {l:?}");
+                assert!(
+                    (l.line_pitch - em * pitch).abs() < 1e-5,
+                    "{face} {metrics:?}"
+                );
+            }
+        }
     }
 }
 
@@ -327,6 +368,7 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
         fit: len(s.fit_width),
         net_bars: false,
         line_spacing: s.effective_line_spacing() as f32,
+        kicad_em: s.metrics == TextMetrics::KiCad,
     }
 }
 
@@ -409,6 +451,12 @@ pub enum Prim {
         /// [`ecad_model::geometry::TextStyle::line_spacing`]); `1.0` is the font's own pitch.
         /// A value that is not finite or not positive is drawn as `1.0`.
         line_spacing: f32,
+        /// An outline face is sized as KiCad sizes it: an em of [`KICAD_OUTLINE_EM`] text
+        /// heights and lines [`KICAD_OUTLINE_LINE_PITCH`] ems apart, whatever the face
+        /// (D5-11). Otherwise the height is the face's cap height ([`TextFont::cap_ratio`])
+        /// and lines are [`OUTLINE_LINE_PITCH`] ems apart. [`text_prim`] sets it for KiCad
+        /// metrics. Stroke text ignores it.
+        kicad_em: bool,
     },
     /// An embedded image.
     Image {
@@ -498,6 +546,7 @@ impl Prim {
             net_bars,
             metrics,
             line_spacing,
+            kicad_em,
             ..
         } = self
         else {
@@ -506,7 +555,14 @@ impl Prim {
         if *font == TextFont::Stroke {
             return None;
         }
-        let em = height / font.cap_ratio();
+        // KiCad sizes every outline face at an em of 1.4 × the text size and spaces lines
+        // 1.2 em apart (`OUTLINE_FONT::GetEmSize`, `GetInterline`, D5-11); Altium's size is
+        // the cap height of the face.
+        let (em, pitch) = if *kicad_em {
+            (height * KICAD_OUTLINE_EM, KICAD_OUTLINE_LINE_PITCH)
+        } else {
+            (height / font.cap_ratio(), OUTLINE_LINE_PITCH)
+        };
         // Glyphs stay upright on screen; text mirrored onto the far side runs the other way
         // from its anchor, so the horizontal alignment flips when exactly one of text and
         // view is mirrored.
@@ -520,7 +576,7 @@ impl Prim {
             h,
             v: anchor.v,
             angle: if view_mirrored { *rotation } else { -*rotation },
-            line_pitch: em * OUTLINE_LINE_PITCH * spacing(*line_spacing),
+            line_pitch: em * pitch * spacing(*line_spacing),
             lines: text.split('\n').count(),
             baseline_on_anchor: *metrics == TextMetrics::Altium,
             net_bars: *net_bars,
@@ -674,6 +730,12 @@ fn words(line: &str) -> Vec<&str> {
 /// Line pitch of outline-font text, in ems, at a line spacing of 1.
 pub const OUTLINE_LINE_PITCH: f32 = 1.15;
 
+/// KiCad's outline-font em in text sizes, for every face (`OUTLINE_FONT::GetEmSize`).
+pub const KICAD_OUTLINE_EM: f32 = 1.4;
+
+/// KiCad's outline-font line pitch in ems (`OUTLINE_FONT::GetInterline`: 1.68 × size).
+pub const KICAD_OUTLINE_LINE_PITCH: f32 = 1.2;
+
 /// A text's line spacing as drawn: the value when finite and positive, else 1.
 fn spacing(line_spacing: f32) -> f32 {
     if line_spacing.is_finite() && line_spacing > 0.0 {
@@ -695,7 +757,8 @@ pub const OUTLINE_DESCENT: f32 = 0.212;
 /// The placement of an outline-font text, from [`Prim::outline_layout`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutlineLayout {
-    /// Font size (em) in millimetres: the cap height over the typeface's cap ratio.
+    /// Font size (em) in millimetres: the cap height over the typeface's cap ratio
+    /// (Altium), or [`KICAD_OUTLINE_EM`] text sizes (KiCad).
     pub em: f32,
     /// Horizontal alignment on screen, after mirroring.
     pub h: HAlign,
@@ -703,7 +766,8 @@ pub struct OutlineLayout {
     pub v: VAlign,
     /// Screen angle in degrees, clockwise on a Y-down screen (SVG, egui).
     pub angle: f32,
-    /// Distance between baselines, millimetres ([`OUTLINE_LINE_PITCH`] ems times the text's
+    /// Distance between baselines, millimetres ([`OUTLINE_LINE_PITCH`] ems, or
+    /// [`KICAD_OUTLINE_LINE_PITCH`] for KiCad text, times the text's
     /// line spacing).
     pub line_pitch: f32,
     /// Number of lines.

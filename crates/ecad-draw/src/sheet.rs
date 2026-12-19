@@ -228,12 +228,14 @@ impl B<'_> {
         } else {
             t.style.metrics == TextMetrics::Altium
         };
-        if let Prim::Text { font, .. } = &mut prim
+        if let Prim::Text { font, kicad_em, .. } = &mut prim
             && altium
             && matches!(font, TextFont::Stroke)
         {
-            // Altium sheets use TrueType text; Times New Roman is the default system font.
+            // Altium sheets use TrueType text; Times New Roman is the default system font,
+            // sized by its cap height.
             *font = TextFont::Serif;
+            *kicad_em = false;
         }
         if let Prim::Text {
             font,
@@ -1552,6 +1554,7 @@ fn frame_text(
             fit: 0.0,
             net_bars: false,
             line_spacing: 1.0,
+            kicad_em: false,
         },
         color,
         None,

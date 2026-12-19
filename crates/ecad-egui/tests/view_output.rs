@@ -179,36 +179,36 @@ fn altium_sheet_draws_the_same() {
 
 const BOARD_TOP: &str = r#"
 idle0: 62b8d475f1d708e8 hovered=None pointer=None clicked=None
-idle1: 7cd55131e2d237c8 hovered=None pointer=None clicked=None
-idle2: 7cd55131e2d237c8 hovered=None pointer=None clicked=None
-hover-centre: 7cd55131e2d237c8 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-hover-still: 7cd55131e2d237c8 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-hover-moved: cb6d9a8a2c4c9d30 hovered=Some(Component(63)) pointer=Some("[22.043,30.511]") clicked=None
+idle1: c680adc092fe89b4 hovered=None pointer=None clicked=None
+idle2: c680adc092fe89b4 hovered=None pointer=None clicked=None
+hover-centre: c680adc092fe89b4 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+hover-still: c680adc092fe89b4 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+hover-moved: 55be81d3c3457cf8 hovered=Some(Component(75)) pointer=Some("[22.043,30.511]") clicked=None
 sweep: None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pad(168)) Some(Via(28)) Some(Track(85)) Some(Component(86)) Some(Track(86)) Some(Via(29)) Some(Pad(177)) Some(Component(89)) Some(Track(89)) Some(Track(90)) Some(Pad(183)) Some(Track(91)) Some(Track(92)) Some(Track(93)) Some(Component(94)) Some(Track(94)) Some(Track(95)) None None Some(Component(72)) None None Some(Component(74)) Some(Component(75)) None None Some(Component(77)) None None Some(Component(79)) Some(Component(80)) None None Some(Component(82)) Some(Component(83)) None None None None None None Some(Component(62)) Some(Component(63)) None Some(Component(64)) None None None Some(Component(67)) Some(Component(68)) None None None Some(Component(71)) None None None None None None Some(Component(62)) None None None None None None Some(Component(67)) Some(Component(68)) None None None None None None None Some(Component(48)) None None Some(Component(50)) None None None Some(Component(53)) None None Some(Component(55)) Some(Component(56)) None None Some(Component(58)) None None None None Some(Pad(72)) Some(Via(12)) Some(Track(37)) None Some(Track(38)) Some(Via(13)) Some(Pad(81)) Some(Component(41)) Some(Track(41)) Some(Track(42)) Some(Track(43)) Some(Pad(88)) Some(Track(44)) Some(Track(45)) Some(Component(46)) Some(Track(46)) Some(Track(47)) None None Some(Component(24)) None None Some(Component(26)) None None Some(Component(28)) Some(Component(29)) None None Some(Component(31)) None None None Some(Component(34)) Some(Component(35)) None None None Some(Component(12)) None None Some(Component(14)) Some(Component(15)) None None Some(Component(17)) None None Some(Component(19)) Some(Component(20)) None None Some(Component(22)) Some(Component(23)) None None None Some(Component(12)) None None Some(Component(14)) None None None Some(Component(17)) None None Some(Component(19)) Some(Component(20)) None None Some(Component(22)) None None None None None None None Some(Component(2)) None Some(Via(1)) Some(Component(4)) None None None Some(Component(7)) Some(Pad(16)) None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None
-click: 7cd55131e2d237c8 hovered=None pointer=Some("[38.000,22.000]") clicked=Some([])
-selected-dim: 5f76398c69f9346a hovered=None pointer=Some("[38.000,22.000]") clicked=None
-net: 4633885ce9e580b8 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-active-layer: 79fcce5ce44187ca hovered=None pointer=Some("[38.000,22.000]") clicked=None
-overlays: a5f3f06d1837cdb9 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+click: c680adc092fe89b4 hovered=None pointer=Some("[38.000,22.000]") clicked=Some([])
+selected-dim: b1dacf068eca9ef6 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+net: afc00c493310d654 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+active-layer: 7a3bc528718beef6 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+overlays: f41d53fbac0d51bd hovered=None pointer=Some("[38.000,22.000]") clicked=None
 zoomed-out: 294d741884be8d67 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
-zoomed-in: 1335efa943307cf3 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-half-hidden: 8a2bf39c9cb538ba hovered=None pointer=Some("[38.000,22.000]") clicked=None
+zoomed-in: 4ace2b8a95150647 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+half-hidden: 8b82daae0ab62126 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
 const BOARD_BOTTOM: &str = r#"
 idle0: abc6903ced96fb5f hovered=None pointer=None clicked=None
-idle1: a968efa0814e804f hovered=None pointer=None clicked=None
-idle2: a968efa0814e804f hovered=None pointer=None clicked=None
-hover-centre: a968efa0814e804f hovered=None pointer=Some("[38.000,22.000]") clicked=None
-hover-still: a968efa0814e804f hovered=None pointer=Some("[38.000,22.000]") clicked=None
-hover-moved: a968efa0814e804f hovered=None pointer=Some("[53.957,30.511]") clicked=None
+idle1: 4ae4a003b49d07d3 hovered=None pointer=None clicked=None
+idle2: 4ae4a003b49d07d3 hovered=None pointer=None clicked=None
+hover-centre: 4ae4a003b49d07d3 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+hover-still: 4ae4a003b49d07d3 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+hover-moved: 4ae4a003b49d07d3 hovered=None pointer=Some("[53.957,30.511]") clicked=None
 sweep: None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None Some(Track(95)) Some(Track(94)) None Some(Track(93)) Some(Track(92)) Some(Pad(184)) Some(Track(91)) Some(Via(30)) Some(Track(89)) None Some(Track(88)) Some(Via(29)) Some(Pad(174)) None Some(Track(85)) Some(Via(28)) None None None None None None None None None None None None None Some(Component(76)) None None None None None None None None None None Some(Component(70)) None None None None None None Some(Component(65)) None None None None None None Some(Component(60)) None None None None Some(Component(70)) None None None None None None Some(Component(65)) None None None None None None Some(Component(60)) None None None None None None None None None None None None None None None None None None None None None Some(Track(47)) Some(Track(46)) None Some(Track(45)) Some(Track(44)) Some(Track(43)) Some(Pad(87)) Some(Via(14)) Some(Track(41)) None Some(Track(40)) Some(Via(13)) Some(Track(38)) Some(Component(38)) Some(Track(37)) Some(Via(12)) None None None None None None None None Some(Component(32)) None None None None None None Some(Component(27)) None None None None None None None None None None None None None None None None Some(Component(16)) None None None None None None None None None None None None None None None None None None None None None None None None None None None None None Some(Component(10)) None None None None None None Some(Component(5)) None Some(Via(1)) None None None None Some(Pad(0)) None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None
-click: a968efa0814e804f hovered=None pointer=Some("[38.000,22.000]") clicked=Some([])
-selected-dim: 694c13c54d5426ac hovered=None pointer=Some("[38.000,22.000]") clicked=None
-net: f3bfdcb92055e78c hovered=None pointer=Some("[38.000,22.000]") clicked=None
-active-layer: 302ca6b078f9f156 hovered=None pointer=Some("[38.000,22.000]") clicked=None
-overlays: 32a1f344777ce9f6 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+click: 4ae4a003b49d07d3 hovered=None pointer=Some("[38.000,22.000]") clicked=Some([])
+selected-dim: 712411323c5797f8 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+net: 7a13321474adb978 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+active-layer: e9d621af9d986f92 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+overlays: a304185b9e126a3a hovered=None pointer=Some("[38.000,22.000]") clicked=None
 zoomed-out: e12a8112f1ac0bd8 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
-zoomed-in: 5b71407461f2c331 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+zoomed-in: accc7379bf6c9f9d hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 707652497adc7880 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
 const KICAD_SHEET: &str = r#"
