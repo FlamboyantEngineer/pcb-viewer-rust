@@ -15,6 +15,7 @@ use egui::{
 
 use crate::camera::Camera2d;
 
+mod gpu;
 mod net;
 #[cfg(feature = "images")]
 mod picture;
@@ -179,6 +180,12 @@ struct LayerMesh {
     images: Vec<usize>,
     /// The coats of highlighted nets, made the first time each net is shown.
     nets: NetCache,
+    /// With [`DrawingView::set_gpu`]: the layer's artwork kept on the GPU, in place of
+    /// `mesh` (left empty), unmerged even on a layer drawn as one coat.
+    gpu: Option<Arc<gpu::GpuMesh>>,
+    /// With [`DrawingView::set_gpu`]: the stroke-font text of a layer not drawn as one coat,
+    /// in place of `text_mesh`.
+    gpu_text: Option<Arc<gpu::GpuMesh>>,
 }
 
 struct TextLines {
@@ -189,7 +196,7 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer) -> LayerMesh {
+fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
     let is_stroke_text = |it: &Item| {
         matches!(
             it.prim,
@@ -203,7 +210,20 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
     // drawing is prepared. Keep the display list unchanged for selection and hits.
     // Schematic items retain their individual paint and z-order.
     let planar = l.needs_coverage_mesh();
-    let mesh = if planar {
+    let (gpu, gpu_text) = if on_gpu {
+        // No merging: the GPU resolves overlaps and cut-outs while it draws (see `gpu`).
+        let ink = gpu::GpuMesh::layer(l, planar, |it| {
+            gpu::on_gpu(it) && (planar || !is_stroke_text(it))
+        });
+        let text =
+            (!planar).then(|| gpu::GpuMesh::layer(l, false, |it| !it.clear && is_stroke_text(it)));
+        (Some(Arc::new(ink)), text.map(Arc::new))
+    } else {
+        (None, None)
+    };
+    let mesh = if on_gpu {
+        Mesh2::default()
+    } else if planar {
         Mesh2::board_layer(l)
     } else {
         tessellate(
@@ -225,9 +245,11 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
         let Some(t) = it.prim.stroke_text() else {
             continue;
         };
-        let color = it.color.unwrap_or(l.color);
-        for s in &t.strokes {
-            text_mesh.polyline(s, t.pen, false, color);
+        if !on_gpu {
+            let color = it.color.unwrap_or(l.color);
+            for s in &t.strokes {
+                text_mesh.polyline(s, t.pen, false, color);
+            }
         }
         let Prim::Text { height, .. } = it.prim else {
             continue;
@@ -285,6 +307,8 @@ fn layer_mesh(l: &DrawLayer) -> LayerMesh {
         texts,
         min_pen,
         nets: NetCache::default(),
+        gpu,
+        gpu_text,
     }
 }
 
@@ -295,6 +319,12 @@ pub struct DrawingView {
     meshes: Vec<Option<LayerMesh>>,
     /// The substrate fill, tessellated once per drawing.
     substrate: Option<Tess>,
+    /// Whether layers are kept on the GPU ([`DrawingView::set_gpu`]).
+    gpu: bool,
+    /// The substrate on the GPU, when layers are.
+    gpu_substrate: Option<Arc<gpu::GpuMesh>>,
+    /// The highlighted nets as the GPU looks them up.
+    net_mask: Option<Arc<gpu::NetMask>>,
     /// Camera.
     pub camera: Camera2d,
     /// Layer visibility by key.
@@ -382,6 +412,9 @@ impl DrawingView {
             }),
             meshes: Vec::new(),
             substrate: None,
+            gpu: false,
+            gpu_substrate: None,
+            net_mask: None,
             camera: Camera2d::default(),
             visible,
             active_layer: None,
@@ -419,6 +452,7 @@ impl DrawingView {
             }
             m.into()
         });
+        self.gpu_substrate = self.gpu_substrate_mesh();
         self.camera.mirrored = drawing.mirrored;
         #[cfg(feature = "images")]
         {
@@ -431,6 +465,56 @@ impl DrawingView {
         self.item_bounds = self.drawing.item_bounds();
         self.pick_owners = None;
         self.last_hover = None;
+    }
+
+    /// Keeps the layers on the GPU (`true`) instead of handing egui new triangles every
+    /// frame. Needs the glow backend (eframe's default renderer, also on the web): the layers
+    /// are drawn by `egui_glow` paint callbacks, which other backends skip. Off by default.
+    ///
+    /// Each layer is uploaded once in world coordinates. Panning, zooming, hovering and
+    /// highlighting then change shader uniforms only, and layers drawn as one coat (copper,
+    /// translucent or cut-out layers) are composited on the GPU instead of being merged on
+    /// the CPU, so a board also opens faster. Text, hairlines, images and feedback are still
+    /// drawn by egui.
+    pub fn set_gpu(&mut self, on: bool) {
+        if self.gpu == on {
+            return;
+        }
+        self.gpu = on;
+        self.meshes = self.drawing.layers.iter().map(|_| None).collect();
+        self.gpu_substrate = self.gpu_substrate_mesh();
+        self.net_mask = None;
+        self.screen = None;
+    }
+
+    /// Whether layers are kept on the GPU ([`DrawingView::set_gpu`]).
+    pub fn gpu(&self) -> bool {
+        self.gpu
+    }
+
+    fn gpu_substrate_mesh(&self) -> Option<Arc<gpu::GpuMesh>> {
+        let m = self.substrate.as_ref().filter(|_| self.gpu)?;
+        Some(Arc::new(gpu::GpuMesh::plain(&m.mesh)))
+    }
+
+    /// A paint callback drawing `mesh` with the current camera, when it has triangles.
+    fn gpu_shape(
+        &self,
+        rect: Rect,
+        mesh: &Arc<gpu::GpuMesh>,
+        tint: impl Into<Tint>,
+        only: Option<&Arc<gpu::NetMask>>,
+    ) -> Option<Shape> {
+        (!mesh.is_empty() && only.is_none_or(|o| mesh.has_any(o))).then(|| {
+            gpu::Draw::new(
+                Arc::clone(mesh),
+                &self.camera,
+                rect,
+                tint.into(),
+                only.cloned(),
+            )
+            .shape(rect)
+        })
     }
 
     /// The drawing shown.
@@ -868,7 +952,8 @@ impl DrawingView {
         }
         let drawing = Arc::clone(&self.drawing);
         let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
-        let made = prepare::layers(&layers, layer_mesh);
+        let on_gpu = self.gpu;
+        let made = prepare::layers(&layers, |l| layer_mesh(l, on_gpu));
         for (i, m) in missing.into_iter().zip(made) {
             self.meshes[i] = Some(m);
         }
@@ -960,15 +1045,24 @@ impl DrawingView {
         let cam = self.camera;
         let mut shapes = Vec::new();
         let to = |p: Pt| cam.to_screen(rect, p);
-        if let Some(m) = &self.substrate {
+        if let Some(m) = &self.gpu_substrate {
+            shapes.extend(self.gpu_shape(rect, m, 1.0, None));
+        } else if let Some(m) = &self.substrate {
             shapes.extend(self.mesh_shape(rect, m, 1.0));
         }
         // A highlighted net fades every other coat layer by layer, so the net keeps its
         // colours and its place in the stack. A selection alone veils the scene once.
         let net = self.board_nets(h);
         if let Some(n) = net {
-            self.prepare_nets(n);
+            if self.gpu {
+                if self.net_mask.as_ref().is_none_or(|m| !m.is_for(n)) {
+                    self.net_mask = Some(Arc::new(gpu::NetMask::new(n)));
+                }
+            } else {
+                self.prepare_nets(n);
+            }
         }
+        let mask = net.and(self.net_mask.as_ref());
         let net_dim = Tint {
             alpha: 1.0,
             dim: net.map(|_| (c32(self.drawing.background), self.style.others_brightness)),
@@ -1038,17 +1132,28 @@ impl DrawingView {
             let second_pass = |it: &Item| schematic || ink(it).alpha >= 1.0;
             if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
                 // The whole layer dimmed, then each highlighted net's coat over it.
-                shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
-                for coat in net.into_iter().flatten().filter_map(|&n| m.nets.get(n)) {
-                    let coat = self.mesh_shape(rect, coat, alpha);
-                    if self.style.nets_on_top {
-                        lit.extend(coat);
-                    } else {
-                        shapes.extend(coat);
+                let mut coats = Vec::new();
+                if let Some(g) = &m.gpu {
+                    // Drawn by the GPU: the layer, then the nets' own items again.
+                    shapes.extend(self.gpu_shape(rect, g, rest, None));
+                    coats.extend(mask.and_then(|o| self.gpu_shape(rect, g, alpha, Some(o))));
+                } else {
+                    shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
+                    for coat in net.into_iter().flatten().filter_map(|&n| m.nets.get(n)) {
+                        coats.extend(self.mesh_shape(rect, coat, alpha));
                     }
                 }
+                if self.style.nets_on_top {
+                    lit.extend(coats);
+                } else {
+                    shapes.extend(coats);
+                }
                 if m.min_pen * cam.scale >= 1.5 {
-                    shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
+                    if let Some(t) = &m.gpu_text {
+                        shapes.extend(self.gpu_shape(rect, t, rest, None));
+                    } else {
+                        shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
+                    }
                 } else if hairlines {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
                     // mesh: draw the glyphs as anti-aliased lines at least a pixel wide.
@@ -1803,6 +1908,78 @@ mod tests {
         v.camera.center = [10_000.0, 10_000.0];
         v.paper_grid(rect, 2.54, &mut shapes);
         assert_eq!(shapes.len(), 0);
+    }
+
+    /// With `set_gpu`, layers reach the GPU as paint callbacks in world units: no union is
+    /// computed, egui gets no layer triangles, and panning re-uploads nothing. A highlighted
+    /// net adds a coat callback only on the layers that have that net.
+    #[test]
+    fn gpu_layers_are_paint_callbacks_without_unions() {
+        let d = board_view_drawing(Side::Top);
+        let mut h = Harness::new();
+        let mut cpu = DrawingView::new(arc(d.clone()));
+        let mut gpu = DrawingView::new(arc(d));
+        gpu.set_gpu(true);
+        assert!(gpu.gpu());
+        let count = |prims: &[egui::ClippedPrimitive]| {
+            let mut vertices = 0;
+            let mut callbacks = 0;
+            for p in prims {
+                match &p.primitive {
+                    egui::epaint::Primitive::Mesh(m) => vertices += m.vertices.len(),
+                    egui::epaint::Primitive::Callback(_) => callbacks += 1,
+                    egui::epaint::Primitive::Clear(_) => {}
+                }
+            }
+            (vertices, callbacks)
+        };
+        let none = Highlight::default();
+        let (cpu_vertices, cpu_callbacks) = count(&h.frame(|ui| {
+            cpu.show(ui, &none, &[]);
+        }));
+        let (gpu_vertices, gpu_callbacks) = count(&h.frame(|ui| {
+            gpu.show(ui, &none, &[]);
+        }));
+        assert_eq!(cpu_callbacks, 0);
+        assert!(gpu_callbacks > 0);
+        assert!(gpu_vertices < cpu_vertices, "{gpu_vertices} {cpu_vertices}");
+        for m in gpu.meshes.iter().flatten() {
+            assert!(m.mesh.mesh.indices.is_empty(), "no CPU coat");
+            assert!(m.gpu.is_some());
+        }
+        // A net: one more callback per layer carrying it, and no coats tessellated.
+        let net = gpu
+            .drawing
+            .layers
+            .iter()
+            .flat_map(|l| &l.items)
+            .find_map(|it| it.net)
+            .expect("a net");
+        let layers_with_net = gpu
+            .meshes
+            .iter()
+            .flatten()
+            .filter(|m| {
+                m.gpu
+                    .as_ref()
+                    .is_some_and(|g| g.has_any(&super::gpu::NetMask::new(&[net].into())))
+            })
+            .count();
+        let lit = Highlight {
+            nets: [net].into(),
+            ..Highlight::default()
+        };
+        let (_, with_net) = count(&h.frame(|ui| {
+            gpu.show(ui, &lit, &[]);
+        }));
+        assert_eq!(with_net, gpu_callbacks + layers_with_net);
+        assert!(gpu.meshes.iter().flatten().all(|m| !m.nets.has(net)));
+        // Switching back prepares CPU coats again.
+        gpu.set_gpu(false);
+        let (vertices, callbacks) = count(&h.frame(|ui| {
+            gpu.show(ui, &none, &[]);
+        }));
+        assert_eq!((vertices, callbacks), (cpu_vertices, 0));
     }
 
     /// DR23: hidden layers are tessellated only once they are shown.

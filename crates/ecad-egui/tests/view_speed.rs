@@ -64,4 +64,30 @@ fn large_board_frame_times() {
             view.show(ui, &sel, &[]);
         });
     });
+    // Layers kept on the GPU: egui tessellates only text and feedback.
+    let mut gpu = DrawingView::new(arc(board_drawing(
+        &fixture::board(80, 50),
+        &BoardOptions::default(),
+    )));
+    gpu.set_gpu(true);
+    time("gpu layers: full frame with tessellation, first", 1, |_| {
+        h.frame(|ui| {
+            gpu.show(ui, &none, &[]);
+        });
+    });
+    time("gpu layers: full frame with tessellation, idle", 20, |_| {
+        h.frame(|ui| {
+            gpu.show(ui, &none, &[]);
+        });
+    });
+    time(
+        "gpu layers: panning with a net highlighted, tessellated",
+        30,
+        |i| {
+            gpu.camera.center[0] += 0.1 * (i as f32);
+            h.frame(|ui| {
+                gpu.show(ui, &sel, &[]);
+            });
+        },
+    );
 }

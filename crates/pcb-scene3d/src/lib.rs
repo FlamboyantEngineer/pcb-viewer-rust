@@ -310,6 +310,21 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// A builder of the same board, section and options that starts with no meshes, so a
+    /// part of the section can be built on another thread.
+    fn fork(&self) -> Self {
+        Self {
+            scene: Scene {
+                origin: self.scene.origin,
+                thickness: self.scene.thickness,
+                materials: self.scene.materials.clone(),
+                meshes: Vec::new(),
+                components: Vec::new(),
+            },
+            ..*self
+        }
+    }
+
     /// Whether an item on `net` belongs in what is being built: always for a whole board,
     /// only the filter's own net for a net overlay.
     fn on_net(&self, net: Option<NetId>) -> bool {

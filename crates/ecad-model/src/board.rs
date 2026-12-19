@@ -2333,7 +2333,10 @@ mod tests {
         assert!(json.contains(r#""rotation":"inf""#), "{json}");
         let back: Board = serde_json::from_str(&json).unwrap();
         assert!(back.pads[0].rotation.is_nan());
-        assert_eq!(back.components[0].rotation, f64::INFINITY);
+        assert_eq!(
+            back.components[0].rotation.to_bits(),
+            f64::INFINITY.to_bits()
+        );
         let r = back.components[0].models[0].rotation;
         assert!(r[0].is_nan());
         assert_eq!(

@@ -720,14 +720,21 @@ mod selection_tests {
     fn a_net_highlight_tints_its_copper_and_fades_the_rest() {
         let look = Look::new(NET_COLOR, Color32::from_rgb(0, 0, 255), Some(0.5));
         let (tint, fade) = look.of(false);
-        assert_eq!(tint[3], 0.0);
-        assert_eq!(fade, [0.0, 0.0, 1.0, 0.5]);
+        let bits = |v: f32| v.to_bits();
+        assert_eq!(bits(tint[3]), bits(0.0));
+        assert_eq!(fade.map(bits), [0.0, 0.0, 1.0, 0.5].map(bits));
         let (tint, fade) = look.of(true);
-        assert_eq!(fade[3], 0.0);
+        assert_eq!(bits(fade[3]), bits(0.0));
         assert!((tint[0] - 1.0).abs() < 1e-6 && tint[3] > 0.0);
         // No net, no fade; the amount is clamped.
-        assert_eq!(Look::new(NET_COLOR, Color32::BLACK, None).fade[3], 0.0);
-        assert_eq!(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3], 1.0);
+        assert_eq!(
+            bits(Look::new(NET_COLOR, Color32::BLACK, None).fade[3]),
+            bits(0.0)
+        );
+        assert_eq!(
+            bits(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3]),
+            bits(1.0)
+        );
     }
 
     #[test]
