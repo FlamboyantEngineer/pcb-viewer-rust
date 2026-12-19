@@ -733,11 +733,7 @@ impl B<'_> {
             !(90.0..=270.0).contains(&dir)
         };
         // KiCad keeps pin text 4 mil clear of the pin's pen.
-        let gap = if arrows {
-            mm(0.508)
-        } else {
-            mm(0.1016) + mm(f64::from(line) / 2.0)
-        };
+        let gap = mm(0.1016) + mm(f64::from(line) / 2.0);
         let show_name = p.show_name && !p.name.is_empty() && p.name != "~";
         let side_offset = |q: Point, d: Coord| {
             if vertical {
@@ -785,13 +781,23 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, v) = if p.name_offset > 0 || !show_name {
-                (side_offset(mid, gap), VAlign::Bottom)
+            let (pos, h, v) = if arrows && (p.name_offset > 0 || !show_name) {
+                // The font descent already clears the arrow. Align the nearest digit
+                // over the middle of the pin, letting extra digits grow wirewards.
+                let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
+                let h = if toward_body_is_forward {
+                    HAlign::Right
+                } else {
+                    HAlign::Left
+                };
+                (along(mid, half_digit), h, VAlign::Bottom)
+            } else if p.name_offset > 0 || !show_name {
+                (side_offset(mid, gap), HAlign::Center, VAlign::Bottom)
             } else {
-                (side_offset(mid, -gap), VAlign::Top)
+                (side_offset(mid, -gap), HAlign::Center, VAlign::Top)
             };
             self.drawn_text(
-                &mk(&p.number, pos, p.number_size, HAlign::Center, v),
+                &mk(&p.number, pos, p.number_size, h, v),
                 th.pin_number,
                 Some(owner),
                 false,

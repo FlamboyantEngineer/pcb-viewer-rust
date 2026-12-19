@@ -613,3 +613,42 @@ fn altium_pin_arrows_follow_the_electrical_direction() {
     assert_eq!(arrows(theme, Input, 0.0, true), []);
     assert_eq!(arrows(SheetTheme::kicad(), Bidirectional, 0.0, false), []);
 }
+
+#[test]
+fn altium_io_pin_numbers_extend_toward_the_wire() {
+    use ecad_model::geometry::HAlign;
+    use ecad_model::schematic::PinElectrical;
+    for (direction, expected) in [(0.0, HAlign::Right), (180.0, HAlign::Left)] {
+        let mut sheet = Sheet::default();
+        sheet.symbols.push(SchSymbol {
+            pins: vec![Pin {
+                position: p(0.0, 0.0),
+                number: "31".into(),
+                number_size: mm(1.4),
+                show_number: true,
+                length: mm(5.08),
+                direction,
+                electrical: PinElectrical::Bidirectional,
+                ..Pin::default()
+            }],
+            ..SchSymbol::default()
+        });
+        let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
+        let (position, anchor) = drawing.layers[0]
+            .items
+            .iter()
+            .find_map(|i| match &i.prim {
+                Prim::Text {
+                    position,
+                    anchor,
+                    text,
+                    ..
+                } if text == "31" => Some((position, anchor)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(anchor.h, expected);
+        assert!(position[1].abs() < 0.001);
+        assert!((position[0].abs() - 3.1).abs() < 0.001);
+    }
+}
