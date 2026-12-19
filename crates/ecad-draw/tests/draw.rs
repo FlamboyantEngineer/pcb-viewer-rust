@@ -723,3 +723,47 @@ fn altium_pin_numbers_align_with_or_without_direction_symbols() {
         assert!((position[0].abs() - 3.1).abs() < 0.001);
     }
 }
+
+#[cfg(feature = "liberation-fonts")]
+#[test]
+fn altium_borderless_notes_keep_near_fit_lines_together() {
+    use ecad_model::geometry::{Fill, Stroke, Text, TextMetrics, TextStyle, mil};
+    use ecad_model::schematic::{BoxMargins, SchTextBox};
+    let note = |width, margin, border| {
+        let mut s = Sheet::default();
+        s.text_boxes.push(SchTextBox {
+            min: Point::ZERO,
+            max: Point::new(mil(width), mil(300.0)),
+            margins: BoxMargins::uniform(mil(margin)),
+            text: Text {
+                position: Point::new(mil(margin), mil(280.0)),
+                text: "Decoupling capacitors for VDD1, VDD2 and VDD3.".into(),
+                rotation: 0.0,
+                visible: true,
+                style: TextStyle {
+                    metrics: TextMetrics::Altium,
+                    font: Some("Times New Roman".into()),
+                    height: mil(90.0 * 0.662),
+                    ..Default::default()
+                },
+            },
+            stroke: Stroke {
+                width: if border { mil(2.0) } else { -1 },
+                ..Default::default()
+            },
+            fill: Fill::None,
+        });
+        texts(&sheet_drawing(&s, &SheetTheme::altium())).remove(0).0
+    };
+    assert_eq!(
+        note(1000.0, 20.0, false),
+        "Decoupling capacitors for\nVDD1, VDD2 and VDD3."
+    );
+    for other in [
+        note(990.0, 20.0, false),
+        note(960.0, 0.0, false),
+        note(1000.0, 20.0, true),
+    ] {
+        assert!(other.ends_with("\nVDD3."), "{other}");
+    }
+}
