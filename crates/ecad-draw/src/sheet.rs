@@ -325,9 +325,24 @@ impl B<'_> {
             return;
         };
         let pen = prim.pen();
-        let wrapped = wrap_words(&tb.text.text, len(tb.wrap_width()), pen, |s| {
-            line_width(&prim, s).unwrap_or(0.0)
-        });
+        // The bundled outline face can put a line just over the nominal
+        // width of an Altium note. Allow rounding to the nearest 10 mil
+        // sheet unit, limited to available padding on unframed notes.
+        let allowance = if tb.text.style.metrics == TextMetrics::Altium
+            && tb.text.rotation == 0.0
+            && tb.stroke.is_none()
+            && tb.fill == Fill::None
+        {
+            tb.margins.left.min(tb.margins.right).clamp(0, mm(0.127))
+        } else {
+            0
+        };
+        let wrapped = wrap_words(
+            &tb.text.text,
+            len(tb.wrap_width()) + len(allowance),
+            pen,
+            |s| line_width(&prim, s).unwrap_or(0.0),
+        );
         if let Prim::Text { text, .. } = &mut prim {
             *text = wrapped;
         }
