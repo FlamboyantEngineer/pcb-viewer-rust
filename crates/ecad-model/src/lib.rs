@@ -46,6 +46,8 @@ pub enum SourceFormat {
     Altium,
     /// Gerber and Excellon fabrication files.
     Gerber,
+    /// An ODB++ job (Siemens/Valor product model): a directory tree or a `.tgz`/`.zip` of one.
+    OdbPlusPlus,
     /// Anything else.
     #[default]
     Other,
