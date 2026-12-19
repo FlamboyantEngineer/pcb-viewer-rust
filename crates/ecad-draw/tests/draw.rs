@@ -200,6 +200,8 @@ fn altium_sheet_uses_its_paper_zones_and_serif_text() {
             zones_y: 4,
             margin: mm(5.08),
             color: None,
+            text_height: 0,
+            text_font: None,
         }),
         ..Sheet::default()
     };
@@ -329,6 +331,8 @@ fn title_blocks_read_the_canonical_keys() {
         zones_y: 4,
         margin: mm(5.08),
         color: None,
+        text_height: 0,
+        text_font: None,
     });
     let t = texts(&sheet_drawing(&s, &SheetTheme::altium()));
     for want in ["T", "B", "2026-01-02", "2", "5"] {

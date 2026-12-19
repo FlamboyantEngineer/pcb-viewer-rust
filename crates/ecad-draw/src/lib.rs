@@ -617,6 +617,11 @@ pub const OUTLINE_LINE_PITCH: f32 = 1.15;
 /// rounded); the rest of [`OUTLINE_LINE_PITCH`] lies below the baseline.
 pub const OUTLINE_ASCENT: f32 = 0.9;
 
+/// Depth of an outline-font line below its baseline, in ems (Liberation's descent: 0.212 sans,
+/// 0.216 serif). Altium sheets put the bottom of a text's character cell, this descent included,
+/// on a bottom anchor; the sheet drawer lifts such texts by it.
+pub const OUTLINE_DESCENT: f32 = 0.212;
+
 /// The placement of an outline-font text, from [`Prim::outline_layout`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutlineLayout {
