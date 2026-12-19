@@ -1,0 +1,75 @@
+//! Pixel captures of [`ecad_model`] boards for agents and automated review.
+//!
+//! Every capture of one request shares a [`Frame`]: the same board window, scale and pixel
+//! grid. So pixel `(x, y)` of one image covers the same spot of the board as pixel `(x, y)`
+//! of any other image, and images can be compared pixel for pixel. The bottom side is not
+//! mirrored unless asked, so top and bottom images overlay too.
+//!
+//! - [`capture`] draws styled images (the viewer's colours, chosen layers, highlighted nets
+//!   with the rest dimmed or hidden) and flat layer masks, as PNG.
+//! - [`Mask`] and [`NetMap`] are the raw rasters behind the masks and the checks.
+//! - [`checks`] does the pixel arithmetic and returns numbers, locations in board
+//!   millimetres and a picture of the problem spots: return path margins with a distance
+//!   heatmap, split and void crossings and stitching vias ([`checks::return_path`]),
+//!   crosstalk overlap between layers ([`checks::crosstalk`]), copper near the board edge
+//!   ([`checks::edge`]), copper under courtyards and inside keep-outs
+//!   ([`checks::courtyards`], [`checks::keepouts`]) and a generic mask comparison
+//!   ([`checks::compare`]).
+//!
+//! Everything works on in-memory data and runs on the web too.
+
+mod capture;
+pub mod checks;
+mod color;
+mod dist;
+mod frame;
+mod raster;
+mod stack;
+
+pub use capture::{
+    CaptureRequest, Captured, ImageSpec, Look, MAX_IMAGES, Others, capture, render_mask,
+    render_styled,
+};
+pub use color::{HEAT_LEGEND, heat_color};
+pub use frame::{Frame, FrameSpec};
+pub use raster::{Image, ItemKind, Mask, NetMap, board_mask, layer_mask, net_map};
+pub use stack::{copper_stack, reference_layers};
+
+/// Why a capture or check could not be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Error {
+    /// Stable code, such as `too_many_images`.
+    pub code: String,
+    /// What went wrong and what to do instead.
+    pub message: String,
+}
+
+impl Error {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Result of this crate.
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// The name of net `id`, or `""`.
+pub(crate) fn net_name(board: &ecad_model::Board, id: usize) -> String {
+    board
+        .nets
+        .get(id)
+        .map(|n| n.name.clone())
+        .unwrap_or_default()
+}
