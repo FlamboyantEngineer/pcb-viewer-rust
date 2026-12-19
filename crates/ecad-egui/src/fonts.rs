@@ -18,6 +18,8 @@ use egui::{Context, FontFamily};
 
 const SANS: &str = "ecad-sans";
 const SERIF: &str = "ecad-serif";
+#[cfg(all(windows, feature = "liberation-fonts"))]
+const COURIER: &str = "ecad-courier";
 
 /// Adds the outline fonts to `ctx` unless it has them. Fonts added after text was laid
 /// out in a pass take effect from the next pass. Returns whether fonts were added, so
@@ -34,6 +36,21 @@ pub fn install(ctx: &Context) -> bool {
 
 #[cfg(feature = "liberation-fonts")]
 fn add_bundled(ctx: &Context) {
+    // Use the original face for fixed-column Altium tables when installed. Keep
+    // it private to ECAD drawings so the application's UI fonts don't change.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot")
+        && let Ok(data) = std::fs::read(std::path::Path::new(&root).join("Fonts/cour.ttf"))
+    {
+        ctx.add_font(FontInsert::new(
+            COURIER,
+            FontData::from_owned(data),
+            vec![InsertFontFamily {
+                family: FontFamily::Name(COURIER.into()),
+                priority: FontPriority::Highest,
+            }],
+        ));
+    }
     for (name, data) in [
         (SANS, ecad_draw::lettering::SANS),
         (SERIF, ecad_draw::lettering::SERIF),
@@ -66,6 +83,18 @@ pub fn family(installed: bool, font: TextFont) -> FontFamily {
         TextFont::Mono => FontFamily::Monospace,
         _ => FontFamily::Proportional,
     }
+}
+
+pub(crate) fn table_family(ctx: &Context) -> FontFamily {
+    #[cfg(all(windows, feature = "liberation-fonts"))]
+    {
+        let courier = FontFamily::Name(COURIER.into());
+        if ctx.fonts(|f| f.definitions().families.contains_key(&courier)) {
+            return courier;
+        }
+    }
+    let _ = ctx;
+    FontFamily::Monospace
 }
 
 #[cfg(test)]

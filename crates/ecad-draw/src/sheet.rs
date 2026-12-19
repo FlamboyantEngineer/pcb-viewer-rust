@@ -5,8 +5,8 @@ use ecad_model::geometry::{
     normalize_degrees,
 };
 use ecad_model::schematic::{
-    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, SchArea,
-    SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
+    FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
+    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -601,14 +601,58 @@ impl B<'_> {
         // the pin line starts (KiCad `edge_clock_high`, as its plotter draws it).
         let falling = p.decoration == PinDecoration::FallingEdgeClock;
         let k = mm(0.635);
-        let line_end = if inverted {
+        // Altium shows the electrical direction on an otherwise undecorated pin.
+        // Keep the stem outside the hollow arrows, including on short/rotated pins.
+        let arrows = th.style == SheetStyle::Altium
+            && p.decoration == PinDecoration::Line
+            && matches!(
+                p.electrical,
+                PinElectrical::Input | PinElectrical::Output | PinElectrical::Bidirectional
+            )
+            && p.length > 0;
+        let line_end = if arrows {
+            let pair = p.electrical == PinElectrical::Bidirectional;
+            let reach = mm(1.524).min(if pair { p.length / 2 } else { p.length });
+            let wing = reach / 3;
+            let outer = along(end, if pair { -2 * reach } else { -reach });
+            let mut arrow = |tip, base| {
+                let points = vec![pt(tip), pt(side(base, wing)), pt(side(base, -wing))];
+                self.push(
+                    Prim::Stroke {
+                        points,
+                        width: 0.0762,
+                        closed: true,
+                    },
+                    color,
+                    Some(owner),
+                );
+            };
+            if pair {
+                let gap = reach / 12;
+                arrow(end, along(end, -reach + gap));
+                arrow(outer, along(end, -reach - gap));
+                self.polyline(
+                    &[along(end, -reach + gap), along(end, -reach - gap)],
+                    color,
+                    line,
+                    Some(owner),
+                );
+            } else if p.electrical == PinElectrical::Input {
+                arrow(end, outer);
+            } else {
+                arrow(outer, end);
+            }
+            outer
+        } else if inverted {
             along(end, -2 * bubble)
         } else if falling {
             along(end, -k)
         } else {
             end
         };
-        self.polyline(&[p.position, line_end], color, line, Some(owner));
+        if !arrows || line_end != p.position {
+            self.polyline(&[p.position, line_end], color, line, Some(owner));
+        }
         if inverted {
             self.push(
                 Prim::Circle {
@@ -689,7 +733,11 @@ impl B<'_> {
             !(90.0..=270.0).contains(&dir)
         };
         // KiCad keeps pin text 4 mil clear of the pin's pen.
-        let gap = mm(0.1016) + mm(f64::from(line) / 2.0);
+        let gap = if arrows {
+            mm(0.508)
+        } else {
+            mm(0.1016) + mm(f64::from(line) / 2.0)
+        };
         let show_name = p.show_name && !p.name.is_empty() && p.name != "~";
         let side_offset = |q: Point, d: Coord| {
             if vertical {
