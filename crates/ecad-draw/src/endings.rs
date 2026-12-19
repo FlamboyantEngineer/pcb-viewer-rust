@@ -1,0 +1,448 @@
+//! Line endings (arrows, circles, squares) on open drawn shapes, as KiCad 11 draws them
+//! (`common/line_ending.cpp`, `common/eda_shape.cpp`): the figure sits on the original end
+//! point, turned to the outward tangent there, and the line body is shortened under it.
+
+use ecad_model::geometry::{Coord, LineEnding, LineEndingStyle, Shape, Stroke};
+
+use crate::{HAIRLINE, Prim, Pt, flatten_shape, len, pt, shape_prims};
+
+/// Primitives for a drawn graphic: [`shape_prims`] for its body, shortened for the stroke's
+/// line endings, then the ending figures ([`ending_prims`]). `width` is the drawn stroke width
+/// in millimetres as [`shape_prims`] takes it.
+pub fn graphic_prims(s: &Shape, stroke: &Stroke, width: f32, filled: bool) -> Vec<Prim> {
+    let mut out = body_prims(s, stroke, width, filled);
+    out.extend(ending_prims(s, stroke, width));
+    out
+}
+
+/// The body of a shape: [`shape_prims`], with an open shape (line, arc, polyline, Bézier)
+/// shortened at each end by [`LineEnding::shorten_depth`]. A body shorter than its endings'
+/// depths is not drawn.
+pub fn body_prims(s: &Shape, stroke: &Stroke, width: f32, filled: bool) -> Vec<Prim> {
+    let Some(ends) = Ends::of(s, stroke, width) else {
+        return shape_prims(s, width, filled);
+    };
+    let (d0, d1) = (
+        ends.depth(stroke.start_ending, LineEnding::shorten_depth),
+        ends.depth(stroke.end_ending, LineEnding::shorten_depth),
+    );
+    if d0 <= 0.0 && d1 <= 0.0 {
+        return shape_prims(s, width, filled);
+    }
+    let body = if matches!(s, Shape::Polyline { .. }) {
+        shorten_ends(&ends.points, d0, d1)
+    } else {
+        trim(&ends.points, d0, d1)
+    };
+    body.map(|points| Prim::Stroke {
+        points,
+        width: ends.line,
+        closed: false,
+    })
+    .into_iter()
+    .collect()
+}
+
+/// The ending figures of an open shape's stroke; empty for closed shapes, unstroked shapes
+/// and strokes without endings. Closed figures are filled (and outlined when the ending has
+/// a stroke width); an open arrow is two strokes.
+pub fn ending_prims(s: &Shape, stroke: &Stroke, width: f32) -> Vec<Prim> {
+    let Some(ends) = Ends::of(s, stroke, width) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (ending, at_start) in [(stroke.start_ending, true), (stroke.end_ending, false)] {
+        let Some(e) = ending else { continue };
+        let (tip, dir) = ends.tangent(s, &e, at_start);
+        if let Some(dir) = dir {
+            figure(&mut out, &e, ends.line_nm, ends.line, tip, dir);
+        }
+    }
+    out
+}
+
+/// An open, stroked shape with endings, flattened.
+struct Ends {
+    /// The flattened, unshortened body (at least two points, finite).
+    points: Vec<Pt>,
+    /// Drawn line width, millimetres.
+    line: f32,
+    /// The same, nanometres, for the model's ending sizes.
+    line_nm: Coord,
+}
+
+impl Ends {
+    fn of(s: &Shape, stroke: &Stroke, width: f32) -> Option<Self> {
+        let open = matches!(
+            s,
+            Shape::Line { .. } | Shape::Arc { .. } | Shape::Polyline { .. } | Shape::Bezier { .. }
+        );
+        // A NaN or negative width is not stroked; neither body nor endings are drawn then.
+        if !open || !stroke.has_endings() || width.is_nan() || width < 0.0 {
+            return None;
+        }
+        let line = if width > 0.0 { width } else { HAIRLINE };
+        let mut points = flatten_shape(s).rings.into_iter().next()?;
+        points.dedup();
+        if points.len() < 2 || points.iter().flatten().any(|v| !v.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            points,
+            line,
+            line_nm: (f64::from(line) * 1e6).round() as Coord,
+        })
+    }
+
+    fn depth(&self, e: Option<LineEnding>, f: fn(&LineEnding, Coord) -> Coord) -> f32 {
+        e.map_or(0.0, |e| len(f(&e, self.line_nm)).max(0.0))
+    }
+
+    /// The end point and the outward unit tangent there, of the unshortened shape.
+    fn tangent(&self, s: &Shape, e: &LineEnding, at_start: bool) -> (Pt, Option<Pt>) {
+        let p = &self.points;
+        let tip = if at_start { p[0] } else { p[p.len() - 1] };
+        let dir = match s {
+            Shape::Arc {
+                start_angle, sweep, ..
+            } if start_angle.is_finite() && sweep.is_finite() && *sweep != 0.0 => {
+                // The exact tangent at the end, not along the shortened body (KiCad keeps a
+                // quarter arc's arrow square to the axes).
+                let a = if at_start {
+                    *start_angle
+                } else {
+                    start_angle + sweep
+                }
+                .to_radians();
+                let (sin, cos) = (a.sin() as f32, a.cos() as f32);
+                let motion = if *sweep > 0.0 {
+                    [-sin, cos]
+                } else {
+                    [sin, -cos]
+                };
+                Some(if at_start {
+                    [-motion[0], -motion[1]]
+                } else {
+                    motion
+                })
+            }
+            Shape::Bezier { points } => {
+                // From the point the ending's depth back along the curve to the end point;
+                // with no depth, from the neighbouring control point.
+                let d = len(e.orientation_depth(self.line_nm)).max(0.0);
+                let back = if d > 0.0 {
+                    let along = if at_start {
+                        point_along(p.iter().copied(), d)
+                    } else {
+                        point_along(p.iter().rev().copied(), d)
+                    };
+                    unit(sub(tip, along))
+                } else {
+                    None
+                };
+                back.or_else(|| {
+                    let c = if at_start { points[1] } else { points[2] };
+                    unit(sub(tip, pt(c)))
+                })
+                .or_else(|| self.segment_tangent(at_start))
+            }
+            _ => self.segment_tangent(at_start),
+        };
+        (tip, dir)
+    }
+
+    fn segment_tangent(&self, at_start: bool) -> Option<Pt> {
+        let p = &self.points;
+        let n = p.len();
+        if at_start {
+            unit(sub(p[0], p[1]))
+        } else {
+            unit(sub(p[n - 1], p[n - 2]))
+        }
+    }
+}
+
+fn sub(a: Pt, b: Pt) -> Pt {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn unit(v: Pt) -> Option<Pt> {
+    let l = v[0].hypot(v[1]);
+    (l > 0.0 && l.is_finite()).then(|| [v[0] / l, v[1] / l])
+}
+
+fn lerp(a: Pt, b: Pt, t: f32) -> Pt {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+}
+
+/// The point `d` along a polyline from its first point (its last point when shorter).
+fn point_along(mut points: impl Iterator<Item = Pt>, d: f32) -> Pt {
+    let Some(mut prev) = points.next() else {
+        return [0.0, 0.0];
+    };
+    let mut left = d;
+    for p in points {
+        let l = dist(prev, p);
+        if l >= left && l > 0.0 {
+            return lerp(prev, p, left / l);
+        }
+        left -= l;
+        prev = p;
+    }
+    prev
+}
+
+fn dist(a: Pt, b: Pt) -> f32 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+fn length(points: &[Pt]) -> f32 {
+    points.windows(2).map(|w| dist(w[0], w[1])).sum()
+}
+
+/// A path with `d0` cut off its start and `d1` off its end, measured along it (KiCad's
+/// segment, arc and Bézier shortening); `None` when nothing is left.
+fn trim(points: &[Pt], d0: f32, d1: f32) -> Option<Vec<Pt>> {
+    let total = length(points);
+    if d0 + d1 >= total {
+        return None;
+    }
+    let (from, to) = (d0, total - d1);
+    let mut out = Vec::new();
+    let mut at = 0.0_f32;
+    for w in points.windows(2) {
+        let l = dist(w[0], w[1]);
+        let s = at;
+        at += l;
+        if l <= 0.0 || at < from {
+            continue;
+        }
+        if out.is_empty() {
+            out.push(lerp(w[0], w[1], ((from - s) / l).clamp(0.0, 1.0)));
+        }
+        if at >= to {
+            out.push(lerp(w[0], w[1], ((to - s) / l).clamp(0.0, 1.0)));
+            break;
+        }
+        out.push(w[1]);
+    }
+    (out.len() >= 2).then_some(out)
+}
+
+/// A polyline with its first point moved `d0` towards the second and its last point `d1`
+/// towards the one before, never past them (KiCad's `ShortenPolyForEndings`); `None` when a
+/// two-point polyline is no longer than both depths.
+fn shorten_ends(points: &[Pt], d0: f32, d1: f32) -> Option<Vec<Pt>> {
+    let n = points.len();
+    if n == 2 {
+        return trim(points, d0, d1);
+    }
+    let mut out = points.to_vec();
+    let move_towards = |a: Pt, b: Pt, d: f32| {
+        let l = dist(a, b);
+        if d <= 0.0 {
+            a
+        } else if l > d {
+            lerp(a, b, d / l)
+        } else {
+            b
+        }
+    };
+    out[0] = move_towards(points[0], points[1], d0);
+    out[n - 1] = move_towards(points[n - 1], points[n - 2], d1);
+    out.dedup();
+    (out.len() >= 2).then_some(out)
+}
+
+/// Pushes the figure of `e` with its tip or centre on `at`, +X along `dir`.
+fn figure(out: &mut Vec<Prim>, e: &LineEnding, line_nm: Coord, line: f32, at: Pt, dir: Pt) {
+    let (l, w) = e.effective_size(line_nm);
+    let (l, w) = (len(l), len(w));
+    if !(l > 0.0 && w > 0.0) {
+        return;
+    }
+    let pen = len(e.stroke_width);
+    let n = [-dir[1], dir[0]];
+    let map = |x: f32, y: f32| [at[0] + dir[0] * x + n[0] * y, at[1] + dir[1] * x + n[1] * y];
+    let ring: Vec<Pt> = match e.style {
+        LineEndingStyle::OpenArrow => {
+            out.push(Prim::Stroke {
+                points: vec![map(-l, -w / 2.0), map(0.0, 0.0), map(-l, w / 2.0)],
+                width: if pen > 0.0 { pen } else { line },
+                closed: false,
+            });
+            return;
+        }
+        LineEndingStyle::Arrow => vec![map(0.0, 0.0), map(-l, w / 2.0), map(-l, -w / 2.0)],
+        LineEndingStyle::Circle => (0..32)
+            .map(|i| {
+                let a = i as f32 / 32.0 * std::f32::consts::TAU;
+                map(l / 2.0 * a.cos(), w / 2.0 * a.sin())
+            })
+            .collect(),
+        LineEndingStyle::Square => vec![
+            map(l / 2.0, w / 2.0),
+            map(l / 2.0, -w / 2.0),
+            map(-l / 2.0, -w / 2.0),
+            map(-l / 2.0, w / 2.0),
+        ],
+    };
+    if pen > 0.0 {
+        out.push(Prim::Stroke {
+            points: ring.clone(),
+            width: pen,
+            closed: true,
+        });
+    }
+    out.push(Prim::Fill { rings: vec![ring] });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecad_model::geometry::{Point, mm};
+
+    fn ended(style: LineEndingStyle) -> Stroke {
+        Stroke {
+            width: mm(0.2),
+            end_ending: Some(LineEnding::new(style)),
+            ..Stroke::default()
+        }
+    }
+
+    fn close(a: Pt, b: Pt) -> bool {
+        (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4
+    }
+
+    #[test]
+    fn an_arrow_sits_on_the_end_and_shortens_the_line() {
+        let line = Shape::Line {
+            start: Point::from_mm(0.0, 0.0),
+            end: Point::from_mm(10.0, 0.0),
+        };
+        let prims = graphic_prims(&line, &ended(LineEndingStyle::Arrow), 0.2, false);
+        let [Prim::Stroke { points, .. }, Prim::Fill { rings }] = &prims[..] else {
+            panic!("{prims:?}");
+        };
+        // 5 × 0.2 mm long and wide; the body stops at the arrow's base.
+        assert!(
+            close(points[0], [0.0, 0.0]) && close(points[1], [9.0, 0.0]),
+            "{points:?}"
+        );
+        assert!(close(rings[0][0], [10.0, 0.0]), "{rings:?}");
+        assert!(
+            close(rings[0][1], [9.0, 0.5]) && close(rings[0][2], [9.0, -0.5]),
+            "{rings:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_arrow_keeps_the_line_whole_and_strokes_its_legs() {
+        let line = Shape::Line {
+            start: Point::from_mm(0.0, 0.0),
+            end: Point::from_mm(0.0, 10.0),
+        };
+        let mut stroke = ended(LineEndingStyle::OpenArrow);
+        stroke.start_ending = stroke.end_ending.take();
+        let prims = graphic_prims(&line, &stroke, 0.2, false);
+        let [
+            Prim::Stroke { points, .. },
+            Prim::Stroke {
+                points: legs,
+                width,
+                ..
+            },
+        ] = &prims[..]
+        else {
+            panic!("{prims:?}");
+        };
+        assert!(close(points[0], [0.0, 0.0]) && close(points[1], [0.0, 10.0]));
+        // At the start the outward tangent points down: the legs reach back up to y = 1.
+        assert!(
+            close(legs[1], [0.0, 0.0]) && close(legs[0], [-0.5, 1.0]),
+            "{legs:?}"
+        );
+        assert!((width - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn arc_endings_follow_the_exact_tangent_and_trim_by_arc_length() {
+        // A quarter arc from (10, 0) to (0, 10) counter-clockwise: the end tangent points -X.
+        let arc = Shape::Arc {
+            center: Point::ZERO,
+            radius: mm(10.0),
+            start_angle: 0.0,
+            sweep: 90.0,
+        };
+        let stroke = Stroke {
+            end_ending: Some(LineEnding {
+                length: mm(2.0),
+                width: mm(1.0),
+                ..LineEnding::new(LineEndingStyle::Square)
+            }),
+            ..ended(LineEndingStyle::Arrow)
+        };
+        let prims = graphic_prims(&arc, &stroke, 0.2, false);
+        let Prim::Stroke { points, .. } = &prims[0] else {
+            panic!("{prims:?}");
+        };
+        // Square: shortened by half its length, 1 mm of arc.
+        let end = points[points.len() - 1];
+        let a = end[1].atan2(end[0]).to_degrees();
+        assert!((a - (90.0 - 1.0_f32 / 10.0 * 57.29578)).abs() < 0.05, "{a}");
+        let Prim::Fill { rings } = &prims[1] else {
+            panic!("{prims:?}");
+        };
+        // 2 mm along the -X tangent, 1 mm across, centred on the end point (0, 10).
+        assert!(close(rings[0][0], [-1.0, 9.5]), "{rings:?}");
+        assert!(close(rings[0][2], [1.0, 10.5]), "{rings:?}");
+    }
+
+    #[test]
+    fn a_polyline_shortens_only_its_end_segments_and_unstroked_shapes_have_no_ends() {
+        let poly = Shape::Polyline {
+            points: vec![
+                Point::from_mm(0.0, 0.0),
+                Point::from_mm(0.5, 0.0),
+                Point::from_mm(0.5, 5.0),
+            ],
+        };
+        let mut stroke = ended(LineEndingStyle::Circle);
+        stroke.start_ending = Some(LineEnding {
+            length: mm(4.0),
+            ..LineEnding::new(LineEndingStyle::Arrow)
+        });
+        let body = body_prims(&poly, &stroke, 0.2, false);
+        let [Prim::Stroke { points, .. }] = &body[..] else {
+            panic!("{body:?}");
+        };
+        // The 4 mm arrow stops at the first corner; the circle takes 0.5 mm off the end.
+        assert!(close(points[0], [0.5, 0.0]), "{points:?}");
+        assert!(close(points[points.len() - 1], [0.5, 4.5]), "{points:?}");
+        let none = ending_prims(&poly, &stroke, -1.0);
+        assert!(none.is_empty(), "{none:?}");
+        let closed = Shape::Circle {
+            center: Point::ZERO,
+            radius: mm(1.0),
+        };
+        let none = ending_prims(&closed, &stroke, 0.2);
+        assert!(none.is_empty(), "{none:?}");
+        assert_eq!(
+            body_prims(&closed, &stroke, 0.2, false),
+            shape_prims(&closed, 0.2, false)
+        );
+    }
+
+    #[test]
+    fn endings_longer_than_the_line_leave_only_the_figures() {
+        let line = Shape::Line {
+            start: Point::from_mm(0.0, 0.0),
+            end: Point::from_mm(1.0, 0.0),
+        };
+        let mut stroke = ended(LineEndingStyle::Arrow);
+        stroke.start_ending = stroke.end_ending;
+        let prims = graphic_prims(&line, &stroke, 0.2, false);
+        assert_eq!(prims.len(), 2, "{prims:?}");
+        assert!(prims.iter().all(|p| matches!(p, Prim::Fill { .. })));
+    }
+}

@@ -196,6 +196,9 @@ impl Builder<'_> {
                 clear = g.clear;
             }
             run.extend(self.shape_polygons(&g.shape, g.filled, g.stroke.width));
+            if g.stroke.has_endings() {
+                run.extend(ending_polygons(g));
+            }
         }
         flush(&mut merged, &mut run, clear);
         for zone in self
@@ -632,4 +635,32 @@ impl Builder<'_> {
             .meshes
             .extend([foil_mesh, edges, finish, film, relief, stencil, silk]);
     }
+}
+
+/// The line-ending figures of a graphic's stroke (D5-9), as ecad-draw draws them, as filled
+/// rings in millimetres. The body is not shortened here: the figures cover its end.
+fn ending_polygons(g: &ecad_model::board::Graphic) -> Vec<Vec<Vec<Xy>>> {
+    let xy = |p: &ecad_draw::Pt| [f64::from(p[0]), f64::from(p[1])];
+    let mut out = Vec::new();
+    for prim in
+        ecad_draw::ending_prims(&g.shape, &g.stroke, ecad_draw::stroke_width(g.stroke.width))
+    {
+        match prim {
+            ecad_draw::Prim::Fill { rings } => {
+                out.push(rings.iter().map(|r| r.iter().map(xy).collect()).collect());
+            }
+            ecad_draw::Prim::Stroke { points, width, .. } => {
+                for w in points.windows(2) {
+                    out.push(vec![crate::mesh::stadium(
+                        xy(&w[0]),
+                        xy(&w[1]),
+                        f64::from(width),
+                        4,
+                    )]);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }

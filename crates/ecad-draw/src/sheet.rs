@@ -290,8 +290,12 @@ impl B<'_> {
         if g.stroke.is_none() {
             return;
         }
-        for p in shape_prims(&g.shape, width, false) {
+        for p in crate::body_prims(&g.shape, &g.stroke, width, false) {
             self.push_dashed(p, g.stroke.dash, stroke, owner);
+        }
+        // Line endings are never dashed (KiCad draws them solid).
+        for p in crate::ending_prims(&g.shape, &g.stroke, width) {
+            self.push(p, stroke, owner);
         }
     }
 
@@ -1121,6 +1125,8 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 min: pt(img.min),
                 max: pt(img.max),
                 image: images.len() - 1,
+                rotation: img.rotation as f32,
+                opacity: img.effective_opacity() as f32,
             },
             theme.note,
             None,
@@ -1225,6 +1231,8 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                     min: pt(img.min),
                     max: pt(img.max),
                     image: images.len() - 1,
+                    rotation: img.rotation as f32,
+                    opacity: img.effective_opacity() as f32,
                 },
                 theme.body,
                 Some(Owner::Symbol(si)),

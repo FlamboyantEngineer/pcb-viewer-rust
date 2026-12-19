@@ -12,11 +12,14 @@
 //! - [`tess`] turns primitives into triangles for GPU renderers.
 
 pub mod board;
+mod endings;
 pub mod font;
 #[cfg(feature = "liberation-fonts")]
 pub mod lettering;
 pub mod sheet;
 pub mod tess;
+
+pub use endings::{body_prims, ending_prims, graphic_prims};
 
 use std::collections::HashMap;
 
@@ -327,6 +330,22 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
     }
 }
 
+/// The corners of an image primitive as drawn, turned `rotation` degrees counter-clockwise
+/// about the centre of `min`..`max`: lower-left, lower-right, upper-right, upper-left of the
+/// unturned picture (so the picture's top row runs from the fourth corner to the third).
+pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
+    let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
+    if rotation == 0.0 || !rotation.is_finite() {
+        return corners;
+    }
+    let c = [f32::midpoint(min[0], max[0]), f32::midpoint(min[1], max[1])];
+    let (s, k) = rotation.to_radians().sin_cos();
+    corners.map(|p| {
+        let (x, y) = (p[0] - c[0], p[1] - c[1]);
+        [c[0] + x * k - y * s, c[1] + x * s + y * k]
+    })
+}
+
 /// A drawable primitive, in millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prim {
@@ -399,6 +418,11 @@ pub enum Prim {
         max: Pt,
         /// Index into [`Drawing::images`].
         image: usize,
+        /// Rotation about the centre of `min`..`max`, degrees counter-clockwise; `min`/`max`
+        /// are the corners before the turn (the model's [`ecad_model::schematic::SchImage`]).
+        rotation: f32,
+        /// Opacity in `[0, 1]`.
+        opacity: f32,
     },
 }
 
@@ -775,9 +799,12 @@ impl Item {
                     b
                 });
             }
-            Prim::Image { min, max, .. } => {
-                b.include(*min);
-                b.include(*max);
+            Prim::Image {
+                min, max, rotation, ..
+            } => {
+                for c in image_corners(*min, *max, *rotation) {
+                    b.include(c);
+                }
             }
         }
         b

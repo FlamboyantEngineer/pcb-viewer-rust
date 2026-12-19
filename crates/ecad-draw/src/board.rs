@@ -708,7 +708,8 @@ fn draw_negative_plane(
             continue;
         }
         let owner = g.component.map(Owner::Component);
-        let prims = shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled);
+        let prims =
+            crate::graphic_prims(&g.shape, &g.stroke, stroke_width(g.stroke.width), g.filled);
         if g.clear {
             // D4-2: in a negative image a clear object is copper again, but only on the plane.
             let area = crate::tess::area_outline(&prims);
@@ -838,7 +839,9 @@ fn fill_layer(
             continue;
         }
         // A zero width is a hairline, a negative one draws only the fill (R10, DR18).
-        for prim in shape_prims(&g.shape, stroke_width(g.stroke.width), g.filled) {
+        for prim in
+            crate::graphic_prims(&g.shape, &g.stroke, stroke_width(g.stroke.width), g.filled)
+        {
             let mut item = Item::new(prim)
                 .owner(g.component.map(Owner::Component))
                 .net(g.net);

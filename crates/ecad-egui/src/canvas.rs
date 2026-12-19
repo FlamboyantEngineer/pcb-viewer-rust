@@ -1237,18 +1237,43 @@ impl DrawingView {
                 .map_or(&[][..], |m| &m.images[..]);
             for &i in images {
                 let it = &layer.items[i];
-                if let Prim::Image { min, max, image } = it.prim
+                if let Prim::Image {
+                    min,
+                    max,
+                    image,
+                    rotation,
+                    opacity,
+                } = it.prim
                     && self.item_bounds.0[li][i].intersects(&view)
                 {
                     if let Some(texture) = self.texture(image) {
-                        // The image's top row at the top of its box, unmirrored in any
-                        // view, as the SVG writer places it.
+                        let tint = ink(it).image().gamma_multiply(opacity.clamp(0.0, 1.0));
                         let mut mesh = Mesh::with_texture(texture);
-                        mesh.add_rect_with_uv(
-                            Rect::from_two_pos(to(min), to(max)),
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            ink(it).image(),
-                        );
+                        if rotation == 0.0 || !rotation.is_finite() {
+                            // The image's top row at the top of its box, unmirrored in any
+                            // view, as the SVG writer places it.
+                            mesh.add_rect_with_uv(
+                                Rect::from_two_pos(to(min), to(max)),
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                tint,
+                            );
+                        } else {
+                            // A turned picture (S5-7): its corners turned about the centre,
+                            // the top row from the upper-left to the upper-right corner.
+                            let uv = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
+                            for (c, (u, v)) in ecad_draw::image_corners(min, max, rotation)
+                                .into_iter()
+                                .zip(uv)
+                            {
+                                mesh.vertices.push(Vertex {
+                                    pos: to(c),
+                                    uv: pos2(u, v),
+                                    color: tint,
+                                });
+                            }
+                            mesh.add_triangle(0, 1, 2);
+                            mesh.add_triangle(0, 2, 3);
+                        }
                         shapes.push(Shape::mesh(mesh));
                         continue;
                     }
@@ -2113,6 +2138,8 @@ mod tests {
                     min: [10.0, 10.0],
                     max: [90.0, 60.0],
                     image: 0,
+                    rotation: 0.0,
+                    opacity: 1.0,
                 }));
             }
             Drawing {
@@ -2166,6 +2193,8 @@ mod tests {
                 min: [10.0, 10.0],
                 max: [90.0, 60.0],
                 image: 0,
+                rotation: 0.0,
+                opacity: 1.0,
             }));
             Drawing {
                 targets: ecad_draw::SelectionTargets::default(),

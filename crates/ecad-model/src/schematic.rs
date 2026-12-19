@@ -1571,7 +1571,10 @@ mod tests {
         let back: Schematic = serde_json::from_str(&plain).unwrap();
         assert!(!back.labels_name_nets_before_power);
         let img = &back.sheets[0].images[0];
-        assert!(img.rotation == 0.0 && img.opacity == 1.0, "{img:?}");
+        assert!(
+            img.rotation.abs() < f64::EPSILON && (img.opacity - 1.0).abs() < f64::EPSILON,
+            "{img:?}"
+        );
     }
 
     #[test]

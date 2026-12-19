@@ -155,16 +155,40 @@ impl W<'_> {
                 }
             }
             Prim::Text { .. } => self.text(prim, color),
-            Prim::Image { min, max, image } => {
+            Prim::Image {
+                min,
+                max,
+                image,
+                rotation,
+                opacity,
+            } => {
                 let Some(img) = self.drawing.images.get(*image) else {
                     return;
                 };
                 let mut b64 = String::new();
                 base64_encode(&img.data, &mut b64);
                 let x0 = self.x(min[0]).min(self.x(max[0]));
+                // S5-7: a turn about the box centre (counter-clockwise in the model, so
+                // clockwise-negative in Y-down SVG unless the view is mirrored too) and the
+                // image's opacity; neither is written at its default.
+                let mut extra = String::new();
+                if *rotation != 0.0 && rotation.is_finite() {
+                    let c = [f32::midpoint(min[0], max[0]), f32::midpoint(min[1], max[1])];
+                    let a = if self.mirrored { *rotation } else { -*rotation };
+                    let _ = write!(
+                        extra,
+                        r#" transform="rotate({} {} {})""#,
+                        n(a),
+                        n(self.x(c[0])),
+                        n(-c[1])
+                    );
+                }
+                if *opacity < 1.0 {
+                    let _ = write!(extra, r#" opacity="{}""#, n(opacity.max(0.0)));
+                }
                 let _ = write!(
                     self.out,
-                    r#"<image x="{}" y="{}" width="{}" height="{}" href="data:{};base64,{b64}" preserveAspectRatio="none"/>"#,
+                    r#"<image x="{}" y="{}" width="{}" height="{}"{extra} href="data:{};base64,{b64}" preserveAspectRatio="none"/>"#,
                     n(x0),
                     n(-max[1]),
                     n(max[0] - min[0]),
