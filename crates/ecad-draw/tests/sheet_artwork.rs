@@ -72,8 +72,11 @@ fn altium_saved_port_keeps_one_outline_after_hierarchy_resolution() {
         panic!("missing label")
     };
     assert_eq!(text, "Signal");
-    assert_eq!(position, [30.0, 24.0]);
-    assert_eq!(rotation, 0.0);
+    assert_eq!(
+        position.map(f32::to_bits),
+        [30.0f32, 24.0].map(f32::to_bits)
+    );
+    assert_eq!(rotation.to_bits(), 0.0f32.to_bits());
     assert_eq!((anchor.h, anchor.v), (HAlign::Center, VAlign::Middle));
 }
 

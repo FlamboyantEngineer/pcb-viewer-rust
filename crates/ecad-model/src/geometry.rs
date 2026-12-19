@@ -1701,7 +1701,10 @@ mod round2_tests {
         cw.reverse();
         let out = inset_points(&cw, mm(1.0)).unwrap();
         assert!(signed_area(&out) < 0.0);
-        assert_eq!(signed_area(&out).abs(), signed_area(&sq(1.0, 9.0)));
+        assert_eq!(
+            signed_area(&out).abs().to_bits(),
+            signed_area(&sq(1.0, 9.0)).to_bits()
+        );
         // Exactly the inradius and beyond: nothing left.
         assert_eq!(inset_points(&sq(0.0, 10.0), mm(5.0)), None);
         assert_eq!(inset_points(&sq(0.0, 10.0), mm(6.0)), None);
