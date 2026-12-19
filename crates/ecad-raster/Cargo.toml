@@ -1,0 +1,26 @@
+[package]
+name = "ecad-raster"
+description = "Pixel captures of ecad-model boards on a locked frame: styled layer and net images, flat layer masks, and pixel checks (return path, crosstalk overlap, board edge, courtyards and keep-outs)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ecad-model = { workspace = true }
+ecad-draw = { workspace = true, features = ["liberation-fonts"] }
+ecad-svg = { workspace = true, features = ["liberation-fonts"] }
+resvg = { version = "0.45", default-features = false, features = ["text"] }
+serde = { workspace = true, optional = true }
+
+[features]
+default = []
+# Serialize and deserialize the requests and reports (for agent tools that speak JSON).
+serde = ["dep:serde"]
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

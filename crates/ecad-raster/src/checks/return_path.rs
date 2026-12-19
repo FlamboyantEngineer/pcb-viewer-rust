@@ -1,0 +1,964 @@
+//! Is a signal routed over its return path? Plane margin on each side of the trace, split
+//! and void crossings, and the return vias next to each layer change.
+
+use std::collections::{BTreeSet, HashMap};
+
+use ecad_draw::{Prim, Pt, flatten_shape, len, pt};
+use ecad_model::{Board, Layer, Side};
+
+use super::{Canvas, NetRef, is_ground_name, palette};
+use crate::capture::check_nets;
+use crate::color::heat_color;
+use crate::dist::regions;
+use crate::raster::{ItemKind, drawing, lands_in, layer_mask_in};
+use crate::{Error, Frame, FrameSpec, Image, Mask, Result, board_mask, reference_layers};
+
+/// What to check.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+pub struct ReturnPathRequest {
+    /// Frame of the measurement and the pictures. Pixel size bounds the precision.
+    pub frame: FrameSpec,
+    /// Signal nets (indices in `Board::nets`). Required.
+    pub nets: BTreeSet<usize>,
+    /// Layers whose tracks are checked. `None`: every copper layer the nets route on.
+    pub signal_layers: Option<Vec<Layer>>,
+    /// Reference layers for every signal layer. `None`: [`reference_layers`] of each.
+    pub reference_layers: Option<Vec<Layer>>,
+    /// Nets that carry the return current. `None`: on each reference layer, the nets named
+    /// like ground (`GND`, `AGND`, `VSS`, …), unless the layer is poured only with other
+    /// nets (a power plane): then those. Return vias are searched on all of them.
+    pub reference_nets: Option<BTreeSet<usize>>,
+    /// How far past each trace edge to look for the end of the plane, millimetres. `None`:
+    /// five times the widest trace, at least 1 mm. Wider margins are reported as this value
+    /// with `capped`.
+    pub search_mm: Option<f32>,
+    /// Distance shown as full blue in the heatmap. `None`: `search_mm`.
+    pub heat_scale_mm: Option<f32>,
+    /// Skip the pictures.
+    pub no_images: bool,
+}
+
+/// The margin on one side of a route.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct SideStats {
+    /// Smallest distance from the trace edge to the edge of the plane, over the covered
+    /// length; negative where the plane edge runs under the trace. `None` when nothing is
+    /// covered.
+    pub min_mm: Option<f32>,
+    /// Mean of the same distance.
+    pub mean_mm: Option<f32>,
+    /// Where the smallest margin is, board millimetres.
+    pub at: Option<Pt>,
+    /// The plane reached past the search distance everywhere on this side.
+    pub capped: bool,
+}
+
+/// Why a stretch of trace has no plane under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub enum GapKind {
+    /// The trace crosses from one plane piece to another that is not connected to it on
+    /// the reference layer: the return current must detour.
+    Split,
+    /// The trace crosses a hole in the plane (slot, antipads, clearance) and the plane
+    /// continues on the other side.
+    Void,
+    /// The trace starts or ends off the plane.
+    EndsOff,
+    /// No plane under the whole route.
+    NoPlane,
+}
+
+/// A stretch of trace without plane under its centreline.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Gap {
+    /// What kind of gap.
+    pub kind: GapKind,
+    /// First uncovered point.
+    pub start: Pt,
+    /// Last uncovered point.
+    pub end: Pt,
+    /// Uncovered length.
+    pub length_mm: f32,
+}
+
+/// A run of track between branch points, pads or ends.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Route {
+    /// Net.
+    pub net: NetRef,
+    /// Tracks in order, by index in `Board::tracks`.
+    pub tracks: Vec<usize>,
+    /// Start point.
+    pub start: Pt,
+    /// End point.
+    pub end: Pt,
+    /// Length.
+    pub length_mm: f32,
+    /// Length with plane under the centreline.
+    pub covered_mm: f32,
+    /// Length on the net's own pads and vias or outside the frame, left out of the check.
+    pub skipped_mm: f32,
+    /// Margin on the left, looking from `start` toward `end` on the board seen from above.
+    pub left: SideStats,
+    /// Margin on the right.
+    pub right: SideStats,
+    /// Uncovered stretches.
+    pub gaps: Vec<Gap>,
+}
+
+/// Totals of one net on one layer pair.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct NetSummary {
+    /// Net.
+    pub net: NetRef,
+    /// Routed length on the signal layer.
+    pub length_mm: f32,
+    /// Share of the checked length (off its own pads, inside the frame) with plane under
+    /// it, 0 to 100.
+    pub covered_pct: f32,
+    /// Smallest left margin of its routes.
+    pub min_left_mm: Option<f32>,
+    /// Smallest right margin of its routes.
+    pub min_right_mm: Option<f32>,
+    /// Split crossings.
+    pub splits: usize,
+    /// Void crossings.
+    pub voids: usize,
+    /// Stretches that start or end off the plane, or routes with no plane at all.
+    pub off_plane: usize,
+}
+
+/// Results for one signal layer over one reference layer.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct LayerPair {
+    /// Layer of the tracks.
+    pub signal_layer: Layer,
+    /// Layer of the plane.
+    pub reference_layer: Layer,
+    /// Nets taken as the plane on that layer: the requested ones, else the ground nets,
+    /// unless the layer is poured only with other nets (a power plane): then those.
+    pub reference_nets: Vec<NetRef>,
+    /// Per net.
+    pub nets: Vec<NetSummary>,
+    /// Per route.
+    pub routes: Vec<Route>,
+    /// Index of this pair's picture in [`ReturnPathReport::images`].
+    pub image: Option<usize>,
+}
+
+/// The nearest return via of a signal via.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct NearestReturn {
+    /// Via index in `Board::vias`, or `None` for a plated through-hole pad.
+    pub via: Option<usize>,
+    /// Pad index in `Board::pads` when it is a pad.
+    pub pad: Option<usize>,
+    /// Its net.
+    pub net: NetRef,
+    /// Its centre.
+    pub position: Pt,
+    /// Centre-to-centre distance.
+    pub distance_mm: f32,
+}
+
+/// A via of a signal net.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Stitch {
+    /// Index in `Board::vias`.
+    pub via: usize,
+    /// Net.
+    pub net: NetRef,
+    /// Centre.
+    pub position: Pt,
+    /// Copper layers on which the net's tracks reach this via.
+    pub layers: Vec<Layer>,
+    /// The signal changes layer here (tracks on two or more layers).
+    pub layer_change: bool,
+    /// Closest via or plated hole of a reference net.
+    pub nearest_return: Option<NearestReturn>,
+}
+
+/// What [`return_path`] found.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct ReturnPathReport {
+    /// Frame of the measurement and the pictures.
+    pub frame: Frame,
+    /// Nets taken as the return path on any layer, and for the return vias.
+    pub reference_nets: Vec<NetRef>,
+    /// Search distance past the trace edges.
+    pub search_mm: f32,
+    /// Heat scale: margin 0 is red, `heat_scale_mm` and more is blue.
+    pub heat_scale_mm: f32,
+    /// One entry per signal layer and reference layer.
+    pub pairs: Vec<LayerPair>,
+    /// Every via of the signal nets, layer changes first, farthest return first.
+    pub vias: Vec<Stitch>,
+    /// Pictures: the plane grey, other copper of the reference layer darker, the signal
+    /// nets' own copper light grey, each half of a trace coloured by the margin on its
+    /// side ([`crate::HEAT_LEGEND`]), uncovered trace magenta, white rings on split crossings,
+    /// yellow rings on void crossings, cyan rings on layer-change vias with a cyan line to
+    /// their nearest return via.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub images: Vec<Image>,
+}
+
+/// One flattened track, oriented.
+#[derive(Clone)]
+struct Piece {
+    pts: Vec<Pt>,
+    width: f32,
+    track: usize,
+}
+
+/// Measures, along every track of `request.nets`, how far the reference plane reaches past
+/// each edge, where the trace leaves the plane, and how far each signal via is from a
+/// return via.
+///
+/// # Errors
+///
+/// Fails without signal nets, on an unknown net or a frame that cannot be made.
+pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnPathReport> {
+    if request.nets.is_empty() {
+        return Err(Error::new("no_nets", "Name at least one signal net"));
+    }
+    check_nets(board, &request.nets)?;
+    if let Some(n) = &request.reference_nets {
+        check_nets(board, n)?;
+    }
+    let ground: BTreeSet<usize> = (0..board.nets.len())
+        .filter(|&i| is_ground_name(&board.nets[i].name))
+        .collect();
+    let frame = Frame::for_board(board, &request.frame)?;
+    let d = drawing(board, Side::Top);
+    let widest = board
+        .tracks
+        .iter()
+        .filter(|t| t.net.is_some_and(|n| request.nets.contains(&n)))
+        .map(|t| len(t.width))
+        .fold(0.0f32, f32::max);
+    let search = request
+        .search_mm
+        .filter(|s| *s > 0.0)
+        .unwrap_or((5.0 * widest).max(1.0));
+    let scale = request.heat_scale_mm.filter(|s| *s > 0.0).unwrap_or(search);
+    let signal_layers: Vec<Layer> = match &request.signal_layers {
+        Some(l) => l.clone(),
+        None => board
+            .copper_layers()
+            .into_iter()
+            .filter(|l| {
+                board
+                    .tracks
+                    .iter()
+                    .any(|t| t.layer == *l && t.net.is_some_and(|n| request.nets.contains(&n)))
+            })
+            .collect(),
+    };
+    // Layer pairs and the return nets of each.
+    let mut plan: Vec<(Layer, Layer, BTreeSet<usize>, Mask)> = Vec::new();
+    for &sl in &signal_layers {
+        let refs = request
+            .reference_layers
+            .clone()
+            .unwrap_or_else(|| reference_layers(board, sl));
+        for rl in refs.into_iter().filter(|r| *r != sl) {
+            let (nets, plane) = if let Some(n) = &request.reference_nets {
+                (n.clone(), layer_mask_in(&d, &frame, rl, Some(n), None))
+            } else {
+                let pours: BTreeSet<usize> = board
+                    .zones
+                    .iter()
+                    .filter(|z| z.layer == rl && z.keepout.is_none())
+                    .filter_map(|z| z.net)
+                    .collect();
+                // A layer poured with something other than ground (a power plane) is
+                // the return of the signals next to it.
+                let nets = if pours.is_empty() || pours.iter().any(|n| ground.contains(n)) {
+                    ground.clone()
+                } else {
+                    pours
+                };
+                let m = layer_mask_in(&d, &frame, rl, Some(&nets), None);
+                (nets, m)
+            };
+            plan.push((sl, rl, nets, plane));
+        }
+    }
+    let ref_nets: BTreeSet<usize> = match &request.reference_nets {
+        Some(n) => n.clone(),
+        None => plan
+            .iter()
+            .flat_map(|p| p.2.iter().copied())
+            .chain(ground.iter().copied())
+            .collect(),
+    };
+    let vias = stitches(board, &request.nets, &ref_nets);
+    let board_area = board_mask(board, &frame);
+    let mut pairs = Vec::new();
+    let mut images = Vec::new();
+    for (sl, rl, pair_nets, plane) in plan {
+        {
+            let own = lands_in(
+                &d,
+                &frame,
+                sl,
+                Some(&request.nets),
+                Some(&[ItemKind::Pad, ItemKind::Via]),
+            );
+            let (labels, _) = regions(&plane);
+            let mut routes = Vec::new();
+            let mut painter = (!request.no_images).then(|| {
+                let mut c = Canvas::new(&frame, palette::BACKGROUND);
+                c.mask(&board_area, palette::BOARD);
+                c.mask(
+                    &layer_mask_in(&d, &frame, rl, None, None),
+                    palette::OTHER_COPPER,
+                );
+                c.mask(&plane, palette::PLANE);
+                c.mask(
+                    &layer_mask_in(
+                        &d,
+                        &frame,
+                        sl,
+                        Some(&request.nets),
+                        Some(&[ItemKind::Pad, ItemKind::Via, ItemKind::Zone]),
+                    ),
+                    palette::OWN_COPPER,
+                );
+                c
+            });
+            for &net in &request.nets {
+                for chain in chains(board, sl, net) {
+                    routes.push(measure(
+                        board,
+                        &frame,
+                        &plane,
+                        &labels,
+                        &own,
+                        net,
+                        &chain,
+                        search,
+                        scale,
+                        painter.as_mut(),
+                    ));
+                }
+            }
+            let image = painter.map(|mut c| {
+                for r in &routes {
+                    for g in &r.gaps {
+                        let color = match g.kind {
+                            GapKind::Split => palette::SPLIT,
+                            GapKind::Void => palette::VOID,
+                            _ => continue,
+                        };
+                        let gap_px = g.length_mm * frame.px_per_mm;
+                        if gap_px < 16.0 {
+                            let mid = [
+                                f32::midpoint(g.start[0], g.end[0]),
+                                f32::midpoint(g.start[1], g.end[1]),
+                            ];
+                            c.ring(mid, gap_px / 2.0 + 6.0, color);
+                        } else {
+                            c.ring(g.start, 7.0, color);
+                            c.ring(g.end, 7.0, color);
+                        }
+                    }
+                }
+                for s in vias
+                    .iter()
+                    .filter(|s| s.layer_change && s.layers.contains(&sl))
+                {
+                    c.ring(s.position, 7.0, palette::STITCH);
+                    if let Some(n) = &s.nearest_return {
+                        c.line(s.position, n.position, 1.5, palette::STITCH);
+                        c.ring(n.position, 4.0, palette::STITCH);
+                    }
+                }
+                images.push(c.finish());
+                images.len() - 1
+            });
+            pairs.push(LayerPair {
+                signal_layer: sl,
+                reference_layer: rl,
+                reference_nets: pair_nets.iter().map(|&n| NetRef::of(board, n)).collect(),
+                nets: summaries(board, &request.nets, &routes),
+                routes,
+                image,
+            });
+        }
+    }
+    Ok(ReturnPathReport {
+        frame,
+        reference_nets: ref_nets.iter().map(|&n| NetRef::of(board, n)).collect(),
+        search_mm: search,
+        heat_scale_mm: scale,
+        pairs,
+        vias,
+        images,
+    })
+}
+
+/// Key of an end point, on a 5 µm grid.
+fn node(p: Pt) -> (i64, i64) {
+    ((p[0] * 200.0).round() as i64, (p[1] * 200.0).round() as i64)
+}
+
+/// The tracks of `net` on `layer` joined into runs between ends and branch points.
+fn chains(board: &Board, layer: Layer, net: usize) -> Vec<Vec<Piece>> {
+    let mut edges: Vec<Piece> = Vec::new();
+    for (i, t) in board.tracks.iter().enumerate() {
+        if t.layer != layer || t.net != Some(net) {
+            continue;
+        }
+        for r in flatten_shape(&t.shape).rings {
+            if r.len() >= 2 {
+                edges.push(Piece {
+                    pts: r,
+                    width: len(t.width),
+                    track: i,
+                });
+            }
+        }
+    }
+    let ends = |e: &Piece| (node(e.pts[0]), node(*e.pts.last().expect("two points")));
+    let mut at: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, e) in edges.iter().enumerate() {
+        let (a, b) = ends(e);
+        at.entry(a).or_default().push(i);
+        if b != a {
+            at.entry(b).or_default().push(i);
+        }
+    }
+    let mut used = vec![false; edges.len()];
+    let mut out = Vec::new();
+    let walk = |start_node: (i64, i64), first: usize, used: &mut Vec<bool>| -> Vec<Piece> {
+        let mut chain = Vec::new();
+        let mut cur = start_node;
+        let mut e = first;
+        loop {
+            used[e] = true;
+            let mut p = edges[e].clone();
+            let (a, b) = ends(&p);
+            if a != cur {
+                p.pts.reverse();
+            }
+            cur = if a == cur { b } else { a };
+            chain.push(p);
+            let next = at
+                .get(&cur)
+                .filter(|v| v.len() == 2)
+                .and_then(|v| v.iter().copied().find(|&n| !used[n]));
+            match next {
+                Some(n) => e = n,
+                None => break,
+            }
+        }
+        chain
+    };
+    // Start at ends and branch points, then whatever is left (loops).
+    let mut starts: Vec<(i64, i64)> = at
+        .iter()
+        .filter(|(_, v)| v.len() != 2)
+        .map(|(k, _)| *k)
+        .collect();
+    starts.sort_unstable();
+    for s in starts {
+        for &e in &at[&s] {
+            if !used[e] {
+                out.push(walk(s, e, &mut used));
+            }
+        }
+    }
+    for e in 0..edges.len() {
+        if !used[e] {
+            let s = ends(&edges[e]).0;
+            out.push(walk(s, e, &mut used));
+        }
+    }
+    out
+}
+
+/// One sample along a route.
+struct Sample {
+    /// On the net's own pad or via, or outside the frame: neither covered nor a gap.
+    pad: bool,
+    p: Pt,
+    normal: Pt,
+    half: f32,
+    covered: bool,
+    label: u32,
+    left: f32,
+    right: f32,
+    left_capped: bool,
+    right_capped: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure(
+    board: &Board,
+    frame: &Frame,
+    plane: &Mask,
+    labels: &[u32],
+    own: &Mask,
+    net: usize,
+    chain: &[Piece],
+    search: f32,
+    scale: f32,
+    canvas: Option<&mut Canvas<'_>>,
+) -> Route {
+    let step = frame.mm_per_px();
+    let label_at = |p: Pt| -> u32 {
+        frame
+            .pixel_of(p)
+            .map_or(0, |(x, y)| labels[(y * frame.width + x) as usize])
+    };
+    // Distance from the centre to the first pixel without plane along `dir`, up to `max`.
+    let reach = |p: Pt, dir: Pt, max: f32| -> (f32, bool) {
+        let mut s = 0.0;
+        while s <= max {
+            if !plane.at(frame, [p[0] + dir[0] * s, p[1] + dir[1] * s]) {
+                return (s, false);
+            }
+            s += step / 2.0;
+        }
+        (max, true)
+    };
+    let mut samples: Vec<Sample> = Vec::new();
+    let mut total = 0.0f32;
+    let mut carry = 0.0f32;
+    for piece in chain {
+        let half = piece.width / 2.0;
+        for w in piece.pts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l = d[0].hypot(d[1]);
+            if l <= 0.0 {
+                continue;
+            }
+            let t = [d[0] / l, d[1] / l];
+            let normal = [-t[1], t[0]];
+            let mut s = carry;
+            while s <= l {
+                let p = [a[0] + t[0] * s, a[1] + t[1] * s];
+                let pad = own.at(frame, p) || frame.pixel_of(p).is_none();
+                let covered = !pad && plane.at(frame, p);
+                let (mut left, mut right) = (0.0, 0.0);
+                let (mut lc, mut rc) = (false, false);
+                if covered {
+                    let (r, c) = reach(p, normal, half + search);
+                    left = r - half;
+                    lc = c;
+                    let (r, c) = reach(p, [-normal[0], -normal[1]], half + search);
+                    right = r - half;
+                    rc = c;
+                }
+                samples.push(Sample {
+                    pad,
+                    p,
+                    normal,
+                    half,
+                    covered,
+                    label: if covered { label_at(p) } else { 0 },
+                    left,
+                    right,
+                    left_capped: lc,
+                    right_capped: rc,
+                });
+                s += step;
+            }
+            carry = s - l;
+            total += l;
+        }
+    }
+    let covered_n = samples.iter().filter(|s| s.covered).count();
+    let on_pads = samples.iter().filter(|s| s.pad).count() as f32 * step;
+    let side = |get: &dyn Fn(&Sample) -> (f32, bool)| -> SideStats {
+        let mut st = SideStats {
+            capped: covered_n > 0,
+            ..SideStats::default()
+        };
+        let mut sum = 0.0;
+        for s in samples.iter().filter(|s| s.covered) {
+            let (m, c) = get(s);
+            sum += m;
+            st.capped &= c;
+            if st.min_mm.is_none_or(|x| m < x) {
+                st.min_mm = Some(m);
+                st.at = Some(s.p);
+            }
+        }
+        if covered_n > 0 {
+            st.mean_mm = Some(sum / covered_n as f32);
+        }
+        st
+    };
+    let left = side(&|s| (s.left, s.left_capped));
+    let right = side(&|s| (s.right, s.right_capped));
+    // Gaps: runs of uncovered samples.
+    let mut gaps = Vec::new();
+    let mut i = 0;
+    let gap = |s: &Sample| !s.covered && !s.pad;
+    while i < samples.len() {
+        if !gap(&samples[i]) {
+            i += 1;
+            continue;
+        }
+        let j0 = i;
+        while i < samples.len() && gap(&samples[i]) {
+            i += 1;
+        }
+        // A pad next to the gap counts as off the plane.
+        let label = |s: &Sample| (!s.pad).then_some(s.label);
+        let before = j0.checked_sub(1).and_then(|k| label(&samples[k]));
+        let after = samples.get(i).and_then(label);
+        let kind = match (before, after) {
+            (Some(a), Some(b)) if a != b => GapKind::Split,
+            (Some(_), Some(_)) => GapKind::Void,
+            (None, None) => GapKind::NoPlane,
+            _ => GapKind::EndsOff,
+        };
+        gaps.push(Gap {
+            kind,
+            start: samples[j0].p,
+            end: samples[i - 1].p,
+            length_mm: (i - j0) as f32 * step,
+        });
+    }
+    if let Some(c) = canvas {
+        paint_route(c, &samples, scale);
+    }
+    let mut tracks: Vec<usize> = chain.iter().map(|p| p.track).collect();
+    tracks.dedup();
+    let first = chain.first().map_or([0.0, 0.0], |p| p.pts[0]);
+    let last = chain
+        .last()
+        .and_then(|p| p.pts.last().copied())
+        .unwrap_or(first);
+    Route {
+        net: NetRef::of(board, net),
+        tracks,
+        start: first,
+        end: last,
+        length_mm: total,
+        covered_mm: (covered_n as f32 * step).min(total),
+        skipped_mm: on_pads.min(total),
+        left,
+        right,
+        gaps,
+    }
+}
+
+/// Colours each half of the trace by the margin on its side.
+fn paint_route(c: &mut Canvas<'_>, samples: &[Sample], scale: f32) {
+    let step = c.frame.mm_per_px();
+    for s in samples {
+        let half_step = step * 0.75;
+        let along = [s.normal[1], -s.normal[0]];
+        let quad = |from: f32, to: f32| -> Prim {
+            let corner = |o: f32, a: f32| {
+                [
+                    s.p[0] + s.normal[0] * o + along[0] * a,
+                    s.p[1] + s.normal[1] * o + along[1] * a,
+                ]
+            };
+            Prim::Fill {
+                rings: vec![vec![
+                    corner(from, -half_step),
+                    corner(to, -half_step),
+                    corner(to, half_step),
+                    corner(from, half_step),
+                ]],
+            }
+        };
+        // At least a pixel each side, so thin traces still show both colours.
+        let h = s.half.max(step);
+        if s.pad {
+            continue;
+        }
+        if s.covered {
+            c.prim(&quad(0.0, h), heat_color(s.left, scale));
+            c.prim(&quad(-h, 0.0), heat_color(s.right, scale));
+        } else {
+            c.prim(&quad(-h, h), palette::UNCOVERED);
+        }
+    }
+}
+
+fn summaries(board: &Board, nets: &BTreeSet<usize>, routes: &[Route]) -> Vec<NetSummary> {
+    let mut out = Vec::new();
+    for &n in nets {
+        let rs: Vec<&Route> = routes.iter().filter(|r| r.net.id == n).collect();
+        if rs.is_empty() {
+            continue;
+        }
+        let length: f32 = rs.iter().map(|r| r.length_mm).sum();
+        let covered: f32 = rs.iter().map(|r| r.covered_mm).sum();
+        let pads: f32 = rs.iter().map(|r| r.skipped_mm).sum();
+        let min =
+            |f: &dyn Fn(&Route) -> Option<f32>| rs.iter().filter_map(|r| f(r)).reduce(f32::min);
+        let count = |k: &[GapKind]| {
+            rs.iter()
+                .flat_map(|r| &r.gaps)
+                .filter(|g| k.contains(&g.kind))
+                .count()
+        };
+        out.push(NetSummary {
+            net: NetRef::of(board, n),
+            length_mm: length,
+            covered_pct: if length - pads > 0.0 {
+                (100.0 * covered / (length - pads)).min(100.0)
+            } else {
+                0.0
+            },
+            min_left_mm: min(&|r| r.left.min_mm),
+            min_right_mm: min(&|r| r.right.min_mm),
+            splits: count(&[GapKind::Split]),
+            voids: count(&[GapKind::Void]),
+            off_plane: count(&[GapKind::EndsOff, GapKind::NoPlane]),
+        });
+    }
+    out
+}
+
+/// Every via of the signal nets with the layers its tracks reach and its nearest return.
+fn stitches(board: &Board, nets: &BTreeSet<usize>, refs: &BTreeSet<usize>) -> Vec<Stitch> {
+    let returns: Vec<(Option<usize>, Option<usize>, usize, Pt)> = board
+        .vias
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| {
+            v.net
+                .filter(|n| refs.contains(n))
+                .map(|n| (Some(i), None, n, pt(v.position)))
+        })
+        .chain(board.pads.iter().enumerate().filter_map(|(i, p)| {
+            p.net
+                .filter(|n| refs.contains(n) && p.drill.is_some_and(|d| d.diameter > 0))
+                .filter(|_| p.copper.is_some_and(|s| s.from != s.to))
+                .map(|n| (None, Some(i), n, pt(p.position)))
+        }))
+        .collect();
+    let mut out = Vec::new();
+    for (i, v) in board.vias.iter().enumerate() {
+        let Some(net) = v.net.filter(|n| nets.contains(n)) else {
+            continue;
+        };
+        let c = pt(v.position);
+        let reach = len(v.diameter) / 2.0 + 0.01;
+        let mut layers: Vec<Layer> = board
+            .tracks
+            .iter()
+            .filter(|t| t.net == Some(net))
+            .filter(|t| {
+                flatten_shape(&t.shape).rings.iter().any(|r| {
+                    [r.first(), r.last()]
+                        .into_iter()
+                        .flatten()
+                        .any(|p| (p[0] - c[0]).hypot(p[1] - c[1]) <= reach + len(t.width) / 2.0)
+                })
+            })
+            .map(|t| t.layer)
+            .collect();
+        layers.sort_by_key(|l| match l {
+            Layer::Copper(n) => *n,
+            _ => 0,
+        });
+        layers.dedup();
+        let nearest = returns
+            .iter()
+            .map(|(via, pad, n, p)| (via, pad, n, p, (p[0] - c[0]).hypot(p[1] - c[1])))
+            .min_by(|a, b| a.4.total_cmp(&b.4))
+            .map(|(via, pad, n, p, d)| NearestReturn {
+                via: *via,
+                pad: *pad,
+                net: NetRef::of(board, *n),
+                position: *p,
+                distance_mm: d,
+            });
+        out.push(Stitch {
+            via: i,
+            net: NetRef::of(board, net),
+            position: c,
+            layer_change: layers.len() >= 2,
+            layers,
+            nearest_return: nearest,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.layer_change.cmp(&a.layer_change).then_with(|| {
+            let d = |s: &Stitch| {
+                s.nearest_return
+                    .as_ref()
+                    .map_or(f32::INFINITY, |n| n.distance_mm)
+            };
+            d(b).total_cmp(&d(a))
+        })
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::tests::slot_board;
+    use ecad_model::board::Via;
+    use ecad_model::geometry::{Point, mm};
+    use ecad_model::layer::LayerSpan;
+
+    fn request() -> ReturnPathRequest {
+        ReturnPathRequest {
+            frame: FrameSpec {
+                px_per_mm: Some(20.0),
+                max_width: 2000,
+                max_height: 2000,
+                ..FrameSpec::default()
+            },
+            nets: BTreeSet::from([1]),
+            ..ReturnPathRequest::default()
+        }
+    }
+
+    #[test]
+    fn finds_the_split_and_measures_both_sides() {
+        let b = slot_board();
+        let r = return_path(&b, &request()).unwrap();
+        assert_eq!(r.reference_nets[0].name, "GND");
+        assert_eq!(r.pairs.len(), 1);
+        let p = &r.pairs[0];
+        assert_eq!(
+            (p.signal_layer, p.reference_layer),
+            (Layer::TOP_COPPER, Layer::BOTTOM_COPPER)
+        );
+        assert_eq!(p.routes.len(), 1);
+        let route = &p.routes[0];
+        assert!((route.length_mm - 30.0).abs() < 0.01);
+        // 2 mm slot under a 0.2 mm trace.
+        assert_eq!(route.gaps.len(), 1, "{:?}", route.gaps);
+        let g = &route.gaps[0];
+        assert_eq!(g.kind, GapKind::Split);
+        assert!((g.length_mm - 2.0).abs() < 0.15, "{g:?}");
+        assert!((g.start[0] - 19.0).abs() < 0.1, "{g:?}");
+        // The plane ends 9 mm either side of y = 10; the edge of a 0.2 mm trace is 8.9 mm
+        // from it. The default search is 1 mm, so both sides are capped.
+        assert!(route.left.capped && route.right.capped);
+        assert_eq!(p.nets[0].splits, 1);
+        assert!(p.nets[0].covered_pct > 92.0 && p.nets[0].covered_pct < 94.0);
+        assert_eq!(r.images.len(), 1);
+    }
+
+    #[test]
+    fn margin_each_side() {
+        let mut b = slot_board();
+        // Move the trace to 1 mm above the bottom plane edge (y = 1): right margin
+        // 1 - 0.1 = 0.9 mm going toward +x, left capped at 3 mm.
+        if let ecad_model::geometry::Shape::Line { start, end } = &mut b.tracks[0].shape {
+            start.y = mm(2.0);
+            end.y = mm(2.0);
+        }
+        let mut req = request();
+        req.search_mm = Some(3.0);
+        let r = return_path(&b, &req).unwrap();
+        let route = &r.pairs[0].routes[0];
+        let rm = route.right.min_mm.unwrap();
+        assert!((rm - 0.9).abs() < 0.06, "{rm}");
+        assert!(route.left.capped, "{:?}", route.left);
+        assert!((route.left.min_mm.unwrap() - 3.0).abs() < 0.06);
+        // In the image, the right half is warm (small margin) and the left half blue.
+        let img = &r.images[0];
+        let f = r.frame;
+        let (x, yl) = f.pixel_of([10.0, 2.06]).unwrap();
+        let (_, yr) = f.pixel_of([10.0, 1.94]).unwrap();
+        let (l, rr) = (img.pixel(x, yl), img.pixel(x, yr));
+        assert!(l[2] > 200 && l[0] < 100, "left {l:?}");
+        assert!(rr[0] > 150, "right {rr:?}");
+    }
+
+    #[test]
+    fn stitching_distance() {
+        let mut b = slot_board();
+        b.copper_layer_count = 2;
+        let via = |x: f64, net| Via {
+            position: Point::from_mm(x, 10.0),
+            diameter: mm(0.6),
+            drill: mm(0.3),
+            span: LayerSpan::THROUGH,
+            net: Some(net),
+            mask: Default::default(),
+            layer_diameters: Vec::new(),
+        };
+        b.vias.push(via(35.0, 1));
+        b.vias.push(via(37.5, 0));
+        b.tracks.push(ecad_model::board::Track {
+            layer: Layer::BOTTOM_COPPER,
+            width: mm(0.2),
+            shape: ecad_model::geometry::Shape::Line {
+                start: Point::from_mm(35.0, 10.0),
+                end: Point::from_mm(38.0, 15.0),
+            },
+            net: Some(1),
+            component: None,
+        });
+        let r = return_path(&b, &request()).unwrap();
+        assert_eq!(r.vias.len(), 1);
+        let s = &r.vias[0];
+        assert!(s.layer_change);
+        assert_eq!(s.layers, vec![Layer::TOP_COPPER, Layer::BOTTOM_COPPER]);
+        let n = s.nearest_return.as_ref().unwrap();
+        assert!((n.distance_mm - 2.5).abs() < 1e-3);
+        assert_eq!(n.via, Some(1));
+    }
+
+    #[test]
+    fn own_vias_and_the_frame_edge_are_skipped() {
+        let mut b = slot_board();
+        b.vias.push(Via {
+            position: Point::from_mm(5.0, 10.0),
+            diameter: mm(1.0),
+            drill: mm(0.4),
+            span: LayerSpan::THROUGH,
+            net: Some(1),
+            mask: Default::default(),
+            layer_diameters: Vec::new(),
+        });
+        let mut req = request();
+        // The window ends at x = 30: the last 5 mm are outside.
+        req.frame.window = Some([0.0, 0.0, 30.0, 20.0]);
+        let r = return_path(&b, &req).unwrap();
+        let route = &r.pairs[0].routes[0];
+        assert!((route.skipped_mm - 5.5).abs() < 0.1, "{}", route.skipped_mm);
+        // The via does not count as a stretch off the plane.
+        assert!(
+            route.gaps.iter().all(|g| g.kind == GapKind::Split),
+            "{:?}",
+            route.gaps
+        );
+    }
+
+    #[test]
+    fn needs_nets() {
+        let b = slot_board();
+        let mut req = request();
+        req.nets.clear();
+        assert_eq!(return_path(&b, &req).unwrap_err().code, "no_nets");
+    }
+}

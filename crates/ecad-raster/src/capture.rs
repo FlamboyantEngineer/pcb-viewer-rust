@@ -1,0 +1,362 @@
+//! Styled images and flat masks of chosen layers and nets, on one shared frame.
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
+
+use ecad_draw::{DrawLayer, Drawing, LayerKind};
+use ecad_model::{Board, Layer, Side};
+use resvg::{tiny_skia, usvg};
+
+use crate::color::fade;
+use crate::raster::{ItemKind, drawing, layer_mask_in};
+use crate::{Error, Frame, FrameSpec, Image, Mask, Result};
+
+/// Most images one request may ask for: each costs the agent context.
+pub const MAX_IMAGES: usize = 6;
+
+/// How an image looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub enum Look {
+    /// The viewer's colours and text, anti-aliased, for looking at.
+    #[default]
+    Styled,
+    /// White where the chosen layers (and nets) have anything, black elsewhere, no
+    /// anti-aliasing: a pixel is covered or not. For comparing.
+    Mask,
+}
+
+/// What happens to everything that is not on a highlighted net.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub enum Others {
+    /// Faded toward the background, as the viewer's net highlight does.
+    #[default]
+    Dim,
+    /// Copper of other nets is left out; other layers are faded.
+    Hide,
+    /// Drawn as usual.
+    Show,
+}
+
+/// One image of a request.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+pub struct ImageSpec {
+    /// Styled or mask.
+    pub look: Look,
+    /// Layers to draw. `None` draws what the viewer shows when a board opens (copper,
+    /// silkscreen, outline) for a styled image, and every copper layer for a mask.
+    /// `Layer::Drill` draws the drill holes.
+    pub layers: Option<Vec<Layer>>,
+    /// Nets to highlight (styled) or to keep (mask), by index in `Board::nets`. Empty
+    /// highlights nothing and keeps everything.
+    pub nets: BTreeSet<usize>,
+    /// Styled: what happens to everything else when `nets` is not empty.
+    pub others: Others,
+    /// Styled: which side's layers are in front. The frame decides mirroring.
+    pub side: Side,
+    /// Styled: draw drill holes on top. Masks always cut holes out of copper.
+    pub hide_holes: bool,
+    /// Mask: only these kinds of objects (tracks, pads, vias, zones, other). `None` keeps
+    /// all.
+    pub kinds: Option<Vec<ItemKind>>,
+}
+
+/// Images that share a frame.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+pub struct CaptureRequest {
+    /// The shared frame.
+    pub frame: FrameSpec,
+    /// Up to [`MAX_IMAGES`] images.
+    pub images: Vec<ImageSpec>,
+}
+
+/// The images of a request and the frame they share.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Captured {
+    /// Pixel grid of every image.
+    pub frame: Frame,
+    /// One image per [`ImageSpec`], in order.
+    pub images: Vec<Image>,
+}
+
+/// Draws every image of `request` on one frame.
+///
+/// # Errors
+///
+/// Fails with no images or more than [`MAX_IMAGES`], an unknown net, or a frame that
+/// cannot be made ([`Frame::for_board`]).
+pub fn capture(board: &Board, request: &CaptureRequest) -> Result<Captured> {
+    if request.images.is_empty() {
+        return Err(Error::new("no_images", "Ask for at least one image"));
+    }
+    if request.images.len() > MAX_IMAGES {
+        return Err(Error::new(
+            "too_many_images",
+            format!(
+                "At most {MAX_IMAGES} images per request; split it (the frame stays the same for the same frame settings)"
+            ),
+        ));
+    }
+    let frame = Frame::for_board(board, &request.frame)?;
+    let mut top: Option<Drawing> = None;
+    let mut bottom: Option<Drawing> = None;
+    let mut images = Vec::new();
+    for spec in &request.images {
+        check_nets(board, &spec.nets)?;
+        let slot = if spec.side == Side::Top {
+            &mut top
+        } else {
+            &mut bottom
+        };
+        let d = slot.get_or_insert_with(|| drawing(board, spec.side));
+        images.push(match spec.look {
+            Look::Styled => styled_in(d, &frame, spec)?,
+            Look::Mask => mask_in(board, d, &frame, spec).to_image(),
+        });
+    }
+    Ok(Captured { frame, images })
+}
+
+pub(crate) fn check_nets(board: &Board, nets: &BTreeSet<usize>) -> Result<()> {
+    match nets.iter().find(|n| **n >= board.nets.len()) {
+        Some(n) => Err(Error::new(
+            "unknown_net",
+            format!(
+                "Net {n} does not exist; the board has {} nets",
+                board.nets.len()
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The styled image `spec` asks for on `frame`.
+///
+/// # Errors
+///
+/// Fails on an unknown net, or when the drawing cannot be rasterised.
+pub fn render_styled(board: &Board, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
+    check_nets(board, &spec.nets)?;
+    styled_in(&drawing(board, spec.side), frame, spec)
+}
+
+/// The mask `spec` asks for on `frame`: the union of its layers, only its nets when it
+/// names any, with drill holes cut out of copper.
+pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
+    mask_in(board, &drawing(board, Side::Top), frame, spec)
+}
+
+fn mask_in(board: &Board, d: &Drawing, frame: &Frame, spec: &ImageSpec) -> Mask {
+    let layers = spec.layers.clone().unwrap_or_else(|| board.copper_layers());
+    let nets = (!spec.nets.is_empty()).then_some(&spec.nets);
+    let mut m = Mask::new(frame);
+    for l in layers {
+        m = m.or(&layer_mask_in(d, frame, l, nets, spec.kinds.as_deref()));
+    }
+    m
+}
+
+/// Share of a colour that stays when it is dimmed.
+const DIM_KEEP: f32 = 0.35;
+
+fn styled_in(base: &Drawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
+    let wanted: Option<Vec<String>> = spec
+        .layers
+        .as_ref()
+        .map(|ls| ls.iter().map(|l| l.key()).collect());
+    let shown = |l: &DrawLayer| -> bool {
+        if l.key == "holes" {
+            return !spec.hide_holes;
+        }
+        match &wanted {
+            Some(keys) => keys.contains(&l.key),
+            None => l.visible,
+        }
+    };
+    let bg = base.background;
+    let mut layers: Vec<DrawLayer> = Vec::new();
+    let mut overlays: Vec<DrawLayer> = Vec::new();
+    for l in base.layers.iter().filter(|l| shown(l)) {
+        if spec.nets.is_empty() || spec.others == Others::Show || l.key == "holes" {
+            layers.push(l.clone());
+            continue;
+        }
+        let copper = l.kind == LayerKind::Copper;
+        let mut dim = l.clone();
+        dim.items.clear();
+        for it in &l.items {
+            let on_net = it.net.is_some_and(|n| spec.nets.contains(&n));
+            if copper && !it.clear && !on_net && spec.others == Others::Hide {
+                continue;
+            }
+            let mut it = it.clone();
+            if !it.clear {
+                it.color = Some(fade(
+                    it.color.unwrap_or(l.color.with_alpha(255)),
+                    bg,
+                    DIM_KEEP,
+                ));
+            }
+            dim.items.push(it);
+        }
+        layers.push(dim);
+        if copper {
+            // The highlighted nets again, opaque, above every layer: a net on a back layer
+            // is not hidden by the copper in front of it.
+            let mut over = l.clone();
+            over.key = format!("{}#nets", l.key);
+            over.color = l.color.with_alpha(255);
+            over.items
+                .retain(|it| it.clear || it.net.is_some_and(|n| spec.nets.contains(&n)));
+            if over.items.iter().any(|it| !it.clear) {
+                overlays.push(over);
+            }
+        }
+    }
+    // Holes stay on top of the overlays.
+    let holes = layers
+        .iter()
+        .position(|l| l.key == "holes")
+        .map(|i| layers.remove(i));
+    layers.extend(overlays);
+    layers.extend(holes);
+    let d = Drawing {
+        targets: ecad_draw::SelectionTargets::default(),
+        layers,
+        frame: frame.bounds(),
+        background: base.background,
+        substrate: base.substrate.clone(),
+        substrate_regions: base.substrate_regions.clone(),
+        mirrored: frame.mirrored,
+        images: base.images.clone(),
+    };
+    let svg = ecad_svg::render_drawing(&d, &|_| true);
+    rasterize(&svg, frame)
+}
+
+fn fonts() -> Arc<usvg::fontdb::Database> {
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_font_data(ecad_draw::lettering::SANS.to_vec());
+            db.load_font_data(ecad_draw::lettering::SERIF.to_vec());
+            db.set_sans_serif_family("Liberation Sans");
+            db.set_serif_family("Liberation Serif");
+            db.set_monospace_family("Liberation Sans");
+            Arc::new(db)
+        })
+        .clone()
+}
+
+/// Renders an SVG whose view box is exactly `frame` onto `frame`'s pixels.
+fn rasterize(svg: &str, frame: &Frame) -> Result<Image> {
+    let opt = usvg::Options {
+        fontdb: fonts(),
+        font_family: "Liberation Sans".into(),
+        ..usvg::Options::default()
+    };
+    let tree =
+        usvg::Tree::from_str(svg, &opt).map_err(|e| Error::new("render_failed", e.to_string()))?;
+    let size = tree.size();
+    let mut pixmap = tiny_skia::Pixmap::new(frame.width, frame.height)
+        .ok_or_else(|| Error::new("render_failed", "empty image"))?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(
+            frame.width as f32 / size.width(),
+            frame.height as f32 / size.height(),
+        ),
+        &mut pixmap.as_mut(),
+    );
+    Ok(Image::from_pixmap(&pixmap))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raster::tests::slot_board;
+
+    fn req(images: Vec<ImageSpec>) -> CaptureRequest {
+        CaptureRequest {
+            frame: FrameSpec {
+                max_width: 400,
+                max_height: 400,
+                ..FrameSpec::default()
+            },
+            images,
+        }
+    }
+
+    #[test]
+    fn images_share_the_frame_and_dim_other_nets() {
+        let b = slot_board();
+        let out = capture(
+            &b,
+            &req(vec![
+                ImageSpec::default(),
+                ImageSpec {
+                    nets: BTreeSet::from([1]),
+                    ..ImageSpec::default()
+                },
+                ImageSpec {
+                    look: Look::Mask,
+                    layers: Some(vec![Layer::BOTTOM_COPPER]),
+                    ..ImageSpec::default()
+                },
+                ImageSpec {
+                    side: Side::Bottom,
+                    ..ImageSpec::default()
+                },
+            ]),
+        )
+        .unwrap();
+        let f = out.frame;
+        // 44 × 24 mm with the margin, fitted to 400 px wide.
+        assert_eq!((f.width, f.height), (400, 219));
+        assert!(
+            out.images
+                .iter()
+                .all(|i| (i.width, i.height) == (f.width, f.height))
+        );
+        let (x, y) = f.pixel_of([10.0, 5.0]).unwrap();
+        let plain = out.images[0].pixel(x, y);
+        let dimmed = out.images[1].pixel(x, y);
+        let sum = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        assert!(sum(dimmed) < sum(plain), "{plain:?} {dimmed:?}");
+        // The highlighted track keeps its colour (top copper red).
+        let (tx, ty) = f.pixel_of([12.0, 10.0]).unwrap();
+        let track = out.images[1].pixel(tx, ty);
+        assert!(track[0] > 150 && track[1] < 90, "{track:?}");
+        // The mask is flat white on the plane, black in the slot.
+        assert_eq!(out.images[2].pixel(x, y), [255, 255, 255, 255]);
+        let (sx, sy) = f.pixel_of([20.0, 5.0]).unwrap();
+        assert_eq!(out.images[2].pixel(sx, sy), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn limits() {
+        let b = slot_board();
+        assert_eq!(
+            capture(&b, &req(vec![ImageSpec::default(); 7]))
+                .unwrap_err()
+                .code,
+            "too_many_images"
+        );
+        let bad = ImageSpec {
+            nets: BTreeSet::from([9]),
+            ..ImageSpec::default()
+        };
+        assert_eq!(
+            capture(&b, &req(vec![bad])).unwrap_err().code,
+            "unknown_net"
+        );
+    }
+}
