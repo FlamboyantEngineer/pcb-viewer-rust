@@ -19,6 +19,17 @@ pub struct Schematic {
     /// Where each sheet is used in the hierarchy. A sheet placed twice has two instances.
     /// Empty until [`Schematic::build_instances`] runs.
     pub instances: Vec<SheetInstance>,
+    /// Net naming rule: when `true`, a local or hierarchical net label (and a sheet entry or
+    /// port) names its net ahead of a power port on the same net; when `false` (the default,
+    /// KiCad's rule), a power port's name wins over local and hierarchical labels. Global
+    /// labels outrank power names either way. Altium: `!PowerPortNamesTakePriority` of the
+    /// project's `[Design]` section, which is off by default, so the reader sets `true` for a
+    /// project without the key and for a lone SchDoc. KiCad readers leave `false`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub labels_name_nets_before_power: bool,
 }
 
 /// One use of a sheet in the hierarchy.
@@ -636,6 +647,10 @@ pub struct SchSymbol {
     /// Graphics and pins of the other units that `instance_units` names, placed exactly like
     /// this symbol (same position, rotation and mirroring, sheet coordinates). The unit
     /// `unit` itself is `graphics` / `pins` and is not repeated here.
+    ///
+    /// A library symbol (one read from a symbol library: Altium SchLib, KiCad `.kicad_sym`)
+    /// lists every one of its other units here, units `1..=unit_count` except `unit`, in
+    /// unit order, so a library browser, pin count or symbol diff sees the whole part.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
@@ -1177,6 +1192,75 @@ pub struct SchImage {
     /// has none and reads back with an empty `data`.
     #[cfg_attr(feature = "serde", serde(default, with = "crate::serde_util::bytes"))]
     pub data: Vec<u8>,
+    /// Rotation of the image about the centre of `min`..`max`, degrees counter-clockwise
+    /// (sheet frame, Y-up). `min`/`max` are the corners of the image *before* it is turned,
+    /// so `max.x - min.x` is always the width of the picture's own top row; the image covers
+    /// that rectangle turned by `rotation`. `0` (the default) is upright. KiCad 11 `(rotate a)`
+    /// with KiCad's clockwise-on-screen angle negated.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "crate::serde_util::is_zero",
+            with = "crate::serde_util::angle"
+        )
+    )]
+    pub rotation: f64,
+    /// Opacity in `[0, 1]`, `1` (the default) opaque (KiCad 11 `(opacity x)`). Consumers clamp
+    /// it to `[0, 1]` and treat a non-finite value as `1`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default = "crate::serde_util::one",
+            skip_serializing_if = "crate::serde_util::is_one",
+            with = "crate::serde_util::angle"
+        )
+    )]
+    pub opacity: f64,
+}
+
+impl Default for SchImage {
+    fn default() -> Self {
+        Self {
+            min: Point::ZERO,
+            max: Point::ZERO,
+            mime: String::new(),
+            data: Vec::new(),
+            rotation: 0.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl SchImage {
+    /// The image's corners as drawn (`rotation` applied), counter-clockwise from the
+    /// unrotated lower-left corner.
+    pub fn corners(&self) -> [Point; 4] {
+        let c = Point::new(
+            self.min.x + (self.max.x - self.min.x) / 2,
+            self.min.y + (self.max.y - self.min.y) / 2,
+        );
+        let pts = [
+            self.min,
+            Point::new(self.max.x, self.min.y),
+            self.max,
+            Point::new(self.min.x, self.max.y),
+        ];
+        if self.rotation == 0.0 || !self.rotation.is_finite() {
+            pts
+        } else {
+            pts.map(|p| p.rotated(c, self.rotation))
+        }
+    }
+
+    /// [`SchImage::opacity`] as drawn: clamped to `[0, 1]`, `1` when not finite.
+    pub fn effective_opacity(&self) -> f64 {
+        if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
 }
 
 /// The default wire width when a source leaves it at zero, 6 mil like KiCad.
@@ -1277,6 +1361,7 @@ mod tests {
                 sheet("Top2", &["Child2"]),
             ],
             instances: Vec::new(),
+            labels_name_nets_before_power: false,
         };
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
@@ -1289,6 +1374,7 @@ mod tests {
         let mut s = Schematic {
             sheets: vec![sheet("Root", &[]), sheet("A", &["B"]), sheet("B", &["A"])],
             instances: Vec::new(),
+            labels_name_nets_before_power: false,
         };
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
@@ -1306,6 +1392,7 @@ mod tests {
         let mut s = Schematic {
             sheets: vec![root, a, b],
             instances: Vec::new(),
+            labels_name_nets_before_power: false,
         };
         s.build_instances();
         // Neither A nor B is the root's child: both become roots of their own.
@@ -1420,6 +1507,7 @@ mod tests {
             max: Point::new(10, 10),
             mime: "image/png".into(),
             data: vec![0x89, b'P', b'N', b'G', 0, 255],
+            ..SchImage::default()
         });
         sheet.labels.push(NetLabel {
             kind: LabelKind::Directive,
@@ -1445,6 +1533,48 @@ mod tests {
         assert_ne!(old, json);
         let back: Sheet = serde_json::from_str(&old).unwrap();
         assert!(back.images[0].data.is_empty() && back.labels[0].parameters.is_empty());
+    }
+
+    /// S5-7 / AS5-4: image rotation and opacity and the net naming flag round-trip, are left
+    /// out at their defaults and read back as defaults from older JSON.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn image_rotation_opacity_and_label_priority_round_trip() {
+        let mut s = Schematic::default();
+        let mut sheet = Sheet::default();
+        sheet.images.push(SchImage {
+            min: Point::new(-20, -10),
+            max: Point::new(20, 10),
+            mime: "image/png".into(),
+            rotation: 90.0,
+            opacity: 0.5,
+            ..SchImage::default()
+        });
+        s.sheets.push(sheet);
+        s.labels_name_nets_before_power = true;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Schematic = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+        let corners = back.sheets[0].images[0].corners();
+        assert_eq!(corners[0], Point::new(10, -20), "{corners:?}");
+        let plain = serde_json::to_string(&Schematic {
+            sheets: vec![Sheet {
+                images: vec![SchImage::default()],
+                ..Sheet::default()
+            }],
+            ..Schematic::default()
+        })
+        .unwrap();
+        for key in ["rotation", "opacity", "labels_name_nets_before_power"] {
+            assert!(!plain.contains(key), "{plain}");
+        }
+        let back: Schematic = serde_json::from_str(&plain).unwrap();
+        assert!(!back.labels_name_nets_before_power);
+        let img = &back.sheets[0].images[0];
+        assert!(
+            img.rotation.abs() < f64::EPSILON && (img.opacity - 1.0).abs() < f64::EPSILON,
+            "{img:?}"
+        );
     }
 
     #[test]

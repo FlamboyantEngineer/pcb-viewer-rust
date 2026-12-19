@@ -98,7 +98,7 @@ fn design() -> Design {
         .push(label(LabelKind::Global, "GND", p(15.0, 0.0)));
     let mut schematic = Schematic {
         sheets: vec![root, child],
-        instances: Vec::new(),
+        ..Schematic::default()
     };
     schematic.build_instances();
 
@@ -252,7 +252,7 @@ fn sheet(name: &str) -> Sheet {
 fn flat(sheets: Vec<Sheet>, board: Option<Board>) -> Design {
     let mut schematic = Schematic {
         sheets,
-        instances: Vec::new(),
+        ..Schematic::default()
     };
     schematic.build_instances();
     let mut d = Design::new(SourceFormat::KiCad, "test");
@@ -1018,7 +1018,7 @@ fn repeated_channels_fan_out_repeated_ports_and_share_the_others() {
     ]);
     let mut schematic = Schematic {
         sheets: vec![top, channel],
-        instances: Vec::new(),
+        ..Schematic::default()
     };
     schematic.build_instances();
     let paths: Vec<&str> = schematic
@@ -1594,4 +1594,32 @@ fn hierarchy_navigation_uses_the_same_unique_port_spelling_in_both_directions() 
         label_targets_for_format(&sch, 0, entry, altium),
         [(1, port)]
     );
+}
+
+/// AS5-4: with `labels_name_nets_before_power` (Altium's default) a net label names a net
+/// ahead of a power port on it; without it (KiCad's rule) the power name wins. Global labels
+/// win either way.
+#[test]
+fn net_labels_can_name_nets_ahead_of_power_ports() {
+    let analyse = |labels_first: bool, global: bool| {
+        let mut s = sheet("root");
+        s.symbols
+            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
+        s.labels.push(label(LabelKind::Local, "AGND", p(0.0, 5.0)));
+        s.labels.push(label(LabelKind::Power, "GND", p(0.0, 10.0)));
+        if global {
+            s.labels
+                .push(label(LabelKind::Global, "SHIELD", p(0.0, 0.0)));
+        }
+        let mut d = flat(vec![s], None);
+        d.source.format = SourceFormat::Altium;
+        d.schematic.as_mut().unwrap().labels_name_nets_before_power = labels_first;
+        let project = Project::analyze(&d, None);
+        net_of(&project, "R1", "1")
+    };
+    assert_eq!(analyse(false, false).as_deref(), Some("GND"));
+    assert_eq!(analyse(true, false).as_deref(), Some("AGND"));
+    assert_eq!(analyse(true, true).as_deref(), Some("SHIELD"));
+    assert_eq!(analyse(false, true).as_deref(), Some("SHIELD"));
 }

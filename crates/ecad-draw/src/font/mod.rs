@@ -136,6 +136,8 @@ pub struct StrokeStyle {
     /// Width the ink of a single line must span (Altium's autosized box less its pen and
     /// border), or zero.
     pub fit: f32,
+    /// Multiplier of the line pitch (KiCad's `line_spacing`); `1.0` is the font's own.
+    pub line_spacing: f32,
 }
 
 impl StrokeStyle {
@@ -319,10 +321,12 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
         for r in runs(line) {
             let k = script_scale(r.script);
             let (sx, sy) = (gw * k / UNITS, h * k / UNITS);
+            // KiCad moves a script run's baseline by 0.15 (down) or 0.35 (up) of its 0.8×
+            // size (`STROKE_FONT::GetTextAsGlyphs`, D5-5).
             let shift = match r.script {
                 Script::Normal => 0.0,
-                Script::Sub => -0.3 * h,
-                Script::Super => 0.5 * h,
+                Script::Sub => -0.12 * h,
+                Script::Super => 0.28 * h,
             };
             let start = x;
             for c in r.text.chars() {
@@ -350,8 +354,10 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
                 x += (g.right - g.left) * sx;
             }
             if r.overbar {
-                let y = shift + h * k * 1.2 + pen / 2.0;
-                let tl = h * k * 1.2 * tilt;
+                // The bar sits at the line's full-size height whatever script the run is in
+                // (KiCad passes the unscaled size and baseline to the overbar, D5-5).
+                let y = h * 1.2 + pen / 2.0;
+                let tl = h * 1.2 * tilt;
                 local.push(vec![[start + pen / 2.0 + tl, y], [x - pen / 2.0 + tl, y]]);
             }
         }
@@ -444,7 +450,8 @@ pub fn bounds(text: &str, position: Pt, style: &StrokeStyle) -> Bounds {
 fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
     let h = style.height;
     let pen = style.pen();
-    let pitch = 1.61 * h;
+    // KiCad: interline = GetInterline(size) × line spacing (common/font/font.cpp).
+    let pitch = 1.61 * h * style.line_spacing;
     let first = match style.metrics {
         Metrics::KiCad => {
             // Measured against KiCad's plotter.
@@ -513,7 +520,66 @@ mod tests {
             anchor: Anchor { h, v },
             metrics: Metrics::KiCad,
             fit: 0.0,
+            line_spacing: 1.0,
         }
+    }
+
+    /// D5-7: KiCad's interline is the font pitch times the line spacing; a bottom anchor
+    /// keeps the last line in place and pushes the first one up.
+    #[test]
+    fn line_spacing_multiplies_the_pitch() {
+        let one = style(HAlign::Left, VAlign::Bottom);
+        let two = StrokeStyle {
+            line_spacing: 2.0,
+            ..one
+        };
+        let (p1, f1) = baselines(&one, 2.0);
+        let (p2, f2) = baselines(&two, 2.0);
+        assert!(
+            (p1 - 1.61).abs() < 1e-6 && (p2 - 3.22).abs() < 1e-6,
+            "{p1} {p2}"
+        );
+        assert!((f2 - p2 - (f1 - p1)).abs() < 1e-6, "last baseline stays");
+        let b1 = bounds("L1\nL2", [0.0, 0.0], &one);
+        let b2 = bounds("L1\nL2", [0.0, 0.0], &two);
+        let (h1, h2) = (b1.max[1] - b1.min[1], b2.max[1] - b2.min[1]);
+        assert!((h2 - h1 - 1.61).abs() < 1e-4, "{h1} {h2}");
+    }
+
+    /// D5-5: a script run is 0.8 high with its baseline 0.12 h below (sub) or 0.28 h above
+    /// (super) the line's; an overbar over a script sits where it sits over normal text.
+    #[test]
+    fn scripts_sit_where_kicad_puts_them() {
+        let st = style(HAlign::Left, VAlign::Bottom);
+        let base = layout("X", [0.0, 0.0], &st);
+        let lo = |t: &StrokeText, from: usize| {
+            t.strokes[from..]
+                .iter()
+                .flatten()
+                .map(|p| p[1])
+                .fold(f32::INFINITY, f32::min)
+        };
+        let n = base.strokes.len();
+        let baseline = lo(&base, 0);
+        let sub = layout("X_{I}", [0.0, 0.0], &st);
+        let sup = layout("X^{I}", [0.0, 0.0], &st);
+        assert!(
+            (lo(&sub, n) - baseline + 0.12).abs() < 1e-4,
+            "{}",
+            lo(&sub, n)
+        );
+        assert!(
+            (lo(&sup, n) - baseline - 0.28).abs() < 1e-4,
+            "{}",
+            lo(&sup, n)
+        );
+        let bar_y = |t: &StrokeText| t.strokes.last().unwrap()[0][1];
+        let plain_bar = bar_y(&layout("~{X}", [0.0, 0.0], &st));
+        let script_bar = bar_y(&layout("X_{~{I}}", [0.0, 0.0], &st));
+        assert!(
+            (plain_bar - script_bar).abs() < 1e-4,
+            "{plain_bar} {script_bar}"
+        );
     }
 
     fn ink_x(t: &StrokeText) -> (f32, f32) {

@@ -136,6 +136,8 @@ fn non_finite_primitives_leave_the_rest_of_a_layer_drawn() {
         thickness: 0.0,
         fit: 0.0,
         net_bars: false,
+        line_spacing: 1.0,
+        kicad_em: true,
     }));
     l.items.push(Item::new(Prim::Stroke {
         points: vec![[f32::NAN, 1.0], [2.0, 2.0]],

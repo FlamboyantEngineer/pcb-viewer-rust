@@ -12,11 +12,14 @@
 //! - [`tess`] turns primitives into triangles for GPU renderers.
 
 pub mod board;
+mod endings;
 pub mod font;
 #[cfg(feature = "liberation-fonts")]
 pub mod lettering;
 pub mod sheet;
 pub mod tess;
+
+pub use endings::{body_prims, ending_prims, graphic_prims};
 
 use std::collections::HashMap;
 
@@ -272,6 +275,76 @@ mod font_tests {
         assert_eq!(TextFont::Mono.advance_ratio().to_bits(), 0.6f32.to_bits());
         assert_eq!(TextFont::family("Courier New"), TextFont::Mono);
     }
+
+    /// D5-7: the model's line spacing reaches the outline pitch; a bad value draws as 1.
+    #[test]
+    fn line_spacing_scales_the_outline_pitch() {
+        use ecad_model::geometry::{Point, Text, TextStyle};
+        let text = |line_spacing: f64| Text {
+            text: "A\nB".into(),
+            position: Point::ZERO,
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                line_spacing,
+                ..TextStyle::default()
+            },
+            visible: true,
+        };
+        let pitch = |s: f64| {
+            let anchor = super::Anchor {
+                h: ecad_model::geometry::HAlign::Left,
+                v: ecad_model::geometry::VAlign::Bottom,
+            };
+            let prim = super::text_prim(&text(s), 0.0, anchor, false);
+            let l = prim.outline_layout(false).unwrap();
+            l.line_pitch / l.em
+        };
+        // The default metrics are KiCad's (D5-11: 1.2 em).
+        let one = super::KICAD_OUTLINE_LINE_PITCH;
+        assert!((pitch(1.0) - one).abs() < 1e-6);
+        assert!((pitch(2.0) - 2.0 * one).abs() < 1e-6);
+        assert!((pitch(f64::NAN) - one).abs() < 1e-6);
+    }
+
+    /// D5-11: KiCad outline text is 1.4 sizes to the em in every face, lines 1.2 em apart;
+    /// Altium keeps the face's cap ratio and 1.15 em.
+    #[test]
+    fn kicad_outline_em_is_a_fixed_multiple_of_the_size() {
+        use ecad_model::geometry::{Point, Text, TextMetrics, TextStyle, mm};
+        for face in ["Arial", "Times New Roman", "Courier New"] {
+            for metrics in [TextMetrics::KiCad, TextMetrics::Altium] {
+                let t = Text {
+                    text: "A".into(),
+                    position: Point::ZERO,
+                    rotation: 0.0,
+                    style: TextStyle {
+                        font: Some(face.into()),
+                        height: mm(2.0),
+                        metrics,
+                        ..TextStyle::default()
+                    },
+                    visible: true,
+                };
+                let anchor = super::Anchor {
+                    h: ecad_model::geometry::HAlign::Left,
+                    v: ecad_model::geometry::VAlign::Bottom,
+                };
+                let prim = super::text_prim(&t, 0.0, anchor, false);
+                let l = prim.outline_layout(false).unwrap();
+                let (em, pitch) = if metrics == TextMetrics::KiCad {
+                    (2.8, 1.2)
+                } else {
+                    (2.0 / super::TextFont::family(face).cap_ratio(), 1.15)
+                };
+                assert!((l.em - em).abs() < 1e-5, "{face} {metrics:?}: {l:?}");
+                assert!(
+                    (l.line_pitch - em * pitch).abs() < 1e-5,
+                    "{face} {metrics:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A text primitive for a model text, already turned to `rotation` and anchored at `anchor`.
@@ -294,7 +367,25 @@ pub fn text_prim(t: &Text, rotation: f32, anchor: Anchor, mirrored: bool) -> Pri
         thickness: len(s.thickness),
         fit: len(s.fit_width),
         net_bars: false,
+        line_spacing: s.effective_line_spacing() as f32,
+        kicad_em: s.metrics == TextMetrics::KiCad,
     }
+}
+
+/// The corners of an image primitive as drawn, turned `rotation` degrees counter-clockwise
+/// about the centre of `min`..`max`: lower-left, lower-right, upper-right, upper-left of the
+/// unturned picture (so the picture's top row runs from the fourth corner to the third).
+pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
+    let corners = [min, [max[0], min[1]], max, [min[0], max[1]]];
+    if rotation == 0.0 || !rotation.is_finite() {
+        return corners;
+    }
+    let c = [f32::midpoint(min[0], max[0]), f32::midpoint(min[1], max[1])];
+    let (s, k) = rotation.to_radians().sin_cos();
+    corners.map(|p| {
+        let (x, y) = (p[0] - c[0], p[1] - c[1]);
+        [c[0] + x * k - y * s, c[1] + x * s + y * k]
+    })
 }
 
 /// A drawable primitive, in millimetres.
@@ -356,6 +447,16 @@ pub enum Prim {
         /// bar over it. Set only for pin names, net labels, ports and sheet entries; KiCad's
         /// `~{…}` markup applies to every text.
         net_bars: bool,
+        /// Multiplier of the distance between baselines (the model's
+        /// [`ecad_model::geometry::TextStyle::line_spacing`]); `1.0` is the font's own pitch.
+        /// A value that is not finite or not positive is drawn as `1.0`.
+        line_spacing: f32,
+        /// An outline face is sized as KiCad sizes it: an em of [`KICAD_OUTLINE_EM`] text
+        /// heights and lines [`KICAD_OUTLINE_LINE_PITCH`] ems apart, whatever the face
+        /// (D5-11). Otherwise the height is the face's cap height ([`TextFont::cap_ratio`])
+        /// and lines are [`OUTLINE_LINE_PITCH`] ems apart. [`text_prim`] sets it for KiCad
+        /// metrics. Stroke text ignores it.
+        kicad_em: bool,
     },
     /// An embedded image.
     Image {
@@ -365,6 +466,11 @@ pub enum Prim {
         max: Pt,
         /// Index into [`Drawing::images`].
         image: usize,
+        /// Rotation about the centre of `min`..`max`, degrees counter-clockwise; `min`/`max`
+        /// are the corners before the turn (the model's [`ecad_model::schematic::SchImage`]).
+        rotation: f32,
+        /// Opacity in `[0, 1]`.
+        opacity: f32,
     },
 }
 
@@ -404,6 +510,7 @@ impl Prim {
             width,
             thickness,
             fit,
+            line_spacing,
             ..
         } = self
         else {
@@ -420,6 +527,7 @@ impl Prim {
             anchor: *anchor,
             metrics: *metrics,
             fit: *fit,
+            line_spacing: spacing(*line_spacing),
         })
     }
 
@@ -437,6 +545,8 @@ impl Prim {
             mirrored,
             net_bars,
             metrics,
+            line_spacing,
+            kicad_em,
             ..
         } = self
         else {
@@ -445,7 +555,14 @@ impl Prim {
         if *font == TextFont::Stroke {
             return None;
         }
-        let em = height / font.cap_ratio();
+        // KiCad sizes every outline face at an em of 1.4 × the text size and spaces lines
+        // 1.2 em apart (`OUTLINE_FONT::GetEmSize`, `GetInterline`, D5-11); Altium's size is
+        // the cap height of the face.
+        let (em, pitch) = if *kicad_em {
+            (height * KICAD_OUTLINE_EM, KICAD_OUTLINE_LINE_PITCH)
+        } else {
+            (height / font.cap_ratio(), OUTLINE_LINE_PITCH)
+        };
         // Glyphs stay upright on screen; text mirrored onto the far side runs the other way
         // from its anchor, so the horizontal alignment flips when exactly one of text and
         // view is mirrored.
@@ -459,7 +576,7 @@ impl Prim {
             h,
             v: anchor.v,
             angle: if view_mirrored { *rotation } else { -*rotation },
-            line_pitch: em * OUTLINE_LINE_PITCH,
+            line_pitch: em * pitch * spacing(*line_spacing),
             lines: text.split('\n').count(),
             baseline_on_anchor: *metrics == TextMetrics::Altium,
             net_bars: *net_bars,
@@ -610,8 +727,23 @@ fn words(line: &str) -> Vec<&str> {
     out
 }
 
-/// Line pitch of outline-font text, in ems.
+/// Line pitch of outline-font text, in ems, at a line spacing of 1.
 pub const OUTLINE_LINE_PITCH: f32 = 1.15;
+
+/// KiCad's outline-font em in text sizes, for every face (`OUTLINE_FONT::GetEmSize`).
+pub const KICAD_OUTLINE_EM: f32 = 1.4;
+
+/// KiCad's outline-font line pitch in ems (`OUTLINE_FONT::GetInterline`: 1.68 × size).
+pub const KICAD_OUTLINE_LINE_PITCH: f32 = 1.2;
+
+/// A text's line spacing as drawn: the value when finite and positive, else 1.
+fn spacing(line_spacing: f32) -> f32 {
+    if line_spacing.is_finite() && line_spacing > 0.0 {
+        line_spacing
+    } else {
+        1.0
+    }
+}
 
 /// Height of an outline-font line above its baseline, in ems (Liberation's ascent, 0.905,
 /// rounded); the rest of [`OUTLINE_LINE_PITCH`] lies below the baseline.
@@ -625,7 +757,8 @@ pub const OUTLINE_DESCENT: f32 = 0.212;
 /// The placement of an outline-font text, from [`Prim::outline_layout`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutlineLayout {
-    /// Font size (em) in millimetres: the cap height over the typeface's cap ratio.
+    /// Font size (em) in millimetres: the cap height over the typeface's cap ratio
+    /// (Altium), or [`KICAD_OUTLINE_EM`] text sizes (KiCad).
     pub em: f32,
     /// Horizontal alignment on screen, after mirroring.
     pub h: HAlign,
@@ -633,7 +766,9 @@ pub struct OutlineLayout {
     pub v: VAlign,
     /// Screen angle in degrees, clockwise on a Y-down screen (SVG, egui).
     pub angle: f32,
-    /// Distance between baselines, millimetres.
+    /// Distance between baselines, millimetres ([`OUTLINE_LINE_PITCH`] ems, or
+    /// [`KICAD_OUTLINE_LINE_PITCH`] for KiCad text, times the text's
+    /// line spacing).
     pub line_pitch: f32,
     /// Number of lines.
     pub lines: usize,
@@ -728,9 +863,12 @@ impl Item {
                     b
                 });
             }
-            Prim::Image { min, max, .. } => {
-                b.include(*min);
-                b.include(*max);
+            Prim::Image {
+                min, max, rotation, ..
+            } => {
+                for c in image_corners(*min, *max, *rotation) {
+                    b.include(c);
+                }
             }
         }
         b
@@ -1261,6 +1399,50 @@ pub fn dash_pattern(dash: ecad_model::geometry::Dash, width: f32) -> Option<Vec<
         Dash::DashDot => Some(vec![d, g, o, g]),
         Dash::DashDotDot => Some(vec![d, g, o, g, o, g]),
     }
+}
+
+/// A stroked primitive split into the marks of `dash` ([`dash_pattern`], [`dashed`]): an
+/// outlined circle becomes a 72-gon first. Fills, filled circles, text and solid strokes come
+/// back unchanged.
+pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
+    let pattern = match &p {
+        Prim::Stroke { width, .. } => dash_pattern(dash, *width),
+        Prim::Circle { width, .. } if *width > 0.0 => dash_pattern(dash, *width),
+        _ => None,
+    };
+    let Some(pattern) = pattern else {
+        return vec![p];
+    };
+    let (points, width, closed) = match p {
+        Prim::Stroke {
+            points,
+            width,
+            closed,
+        } => (points, width, closed),
+        Prim::Circle {
+            center,
+            radius,
+            width,
+        } => (
+            (0..72)
+                .map(|i| {
+                    let a = i as f32 / 72.0 * std::f32::consts::TAU;
+                    [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+                })
+                .collect(),
+            width,
+            true,
+        ),
+        other => return vec![other],
+    };
+    dashed(&points, closed, &pattern)
+        .into_iter()
+        .map(|points| Prim::Stroke {
+            points,
+            width,
+            closed: false,
+        })
+        .collect()
 }
 
 /// Most dash marks one line is split into; a longer line is drawn solid (D4-13).

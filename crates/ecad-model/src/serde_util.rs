@@ -98,6 +98,29 @@ pub(crate) mod angle {
 }
 
 /// [`angle`] for three-component values such as rotations and scales.
+/// Serde default of a ratio that is 1 when absent (text line spacing, image opacity).
+pub(crate) fn one() -> f64 {
+    1.0
+}
+
+/// Skips a ratio that holds its default of 1, so older readers' output is unchanged.
+#[allow(clippy::trivially_copy_pass_by_ref, clippy::float_cmp)]
+pub(crate) fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+/// Skips an angle or length that holds its default of 0.
+#[allow(clippy::trivially_copy_pass_by_ref, clippy::float_cmp)]
+pub(crate) fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Skips an integer length that holds its default of 0.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+pub(crate) fn is_zero_coord(v: &crate::geometry::Coord) -> bool {
+    *v == 0
+}
+
 pub(crate) mod angle3 {
     use super::{Angle, Deserialize, Deserializer, Serialize, Serializer};
 

@@ -172,10 +172,7 @@ fn port_aliases<'a>(
 pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Vec<SchNet> {
     let built;
     let instances: &[SheetInstance] = if schematic.instances.is_empty() {
-        let mut copy = Schematic {
-            sheets: Vec::new(),
-            instances: Vec::new(),
-        };
+        let mut copy = Schematic::default();
         copy.sheets.clone_from(&schematic.sheets);
         copy.build_instances();
         built = copy.instances;
@@ -207,7 +204,11 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
     let mut pin_nodes: Vec<(PinRef, usize)> = Vec::new();
     let mut wire_nodes: Vec<((usize, usize), usize)> = Vec::new();
     let mut label_nodes: Vec<((usize, usize), usize)> = Vec::new();
-    // Names attached to nodes, with a priority (lower wins) and the instance depth.
+    // Names attached to nodes, with a priority (lower wins) and the instance depth. Priorities:
+    // 0 global label, 1 local label when labels name nets before power ports (Altium's
+    // default, AS5-4), 2 power name, 4 local label, 6 hierarchical label; Altium adds 4 to a
+    // label that needs a sheet path.
+    let labels_first = schematic.labels_name_nets_before_power;
     let mut names: Vec<(usize, u8, usize, String)> = Vec::new();
     // Local and hierarchical label names, as (index into `names`, instance, name as written):
     // a bus member among them takes the name of the bus that carries it.
@@ -337,7 +338,7 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                         .or_insert_with(|| uf.add());
                     globals_on.insert((ii, name.to_owned()));
                     uf.join(n, g);
-                    names.push((n, 1, 0, name.to_owned()));
+                    names.push((n, 2, 0, name.to_owned()));
                 }
             }
         }
@@ -388,7 +389,7 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                     globals_on.insert((ii, name.clone()));
                     uf.join(n, g);
                     // A global label outranks a power name.
-                    let prio = u8::from(l.kind != LabelKind::Global);
+                    let prio = if l.kind == LabelKind::Global { 0 } else { 2 };
                     names.push((n, prio, 0, name));
                 }
                 LabelKind::Hierarchical => {
@@ -402,7 +403,7 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                         .or_insert_with(|| uf.add());
                     uf.join(n, l);
                     label_names.push((names.len(), ii, name.clone()));
-                    names.push((n, 3, depth[ii], format!("{}{name}", display[ii])));
+                    names.push((n, 6, depth[ii], format!("{}{name}", display[ii])));
                 }
                 LabelKind::Local => {
                     let h = *local_names
@@ -410,7 +411,13 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
                         .or_insert_with(|| uf.add());
                     uf.join(n, h);
                     label_names.push((names.len(), ii, name.clone()));
-                    names.push((n, 2, depth[ii], format!("{}{name}", display[ii])));
+                    // A sheet-local power port (kind turned Local above) stays a power name.
+                    let prio = if labels_first && l.kind == LabelKind::Local {
+                        1
+                    } else {
+                        4
+                    };
+                    names.push((n, prio, depth[ii], format!("{}{name}", display[ii])));
                 }
                 LabelKind::SheetPin | LabelKind::Directive => {}
             }
@@ -484,7 +491,7 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
             // Altium compares the compiled names, including physical room
             // suffixes. A deeper channel label can win over a parent alias.
             names[*i].2 = 0;
-            if names[*i].1 == 2 && uses[inst.sheet] > 1 && !inst.name.is_empty() {
+            if matches!(names[*i].1, 1 | 4) && uses[inst.sheet] > 1 && !inst.name.is_empty() {
                 raw.push('_');
                 raw.push_str(&inst.name);
             }
@@ -503,8 +510,11 @@ pub(super) fn nets_for_format(schematic: &Schematic, format: SourceFormat) -> Ve
         if format == SourceFormat::Altium {
             // Reused local names and global homonyms need a sheet path.
             // Prefer an unambiguous label, then a port, before either
-            // qualified fallback. Keep the local/port order within each pair.
-            names[i].1 += 2;
+            // qualified fallback. Keep the local/port order within each pair. A label that
+            // names nets before power ports keeps doing so.
+            if names[i].1 != 1 {
+                names[i].1 += 4;
+            }
         }
         if let Some(n) = renamed.get(&(ii, raw)) {
             names[i].3.clone_from(n);

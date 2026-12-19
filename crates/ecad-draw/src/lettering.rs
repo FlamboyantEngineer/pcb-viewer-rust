@@ -105,6 +105,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     let face = Face::parse(if font == TextFont::Serif { SERIF } else { SANS }, 0).ok()?;
     let cap = len(style.height);
     let em = cap / font.cap_ratio();
+    let pitch = em * crate::OUTLINE_LINE_PITCH * style.effective_line_spacing() as f32;
     let mut pen = Glyphs {
         scale: em / f32::from(face.units_per_em()),
         slant: if style.italic { 0.21 } else { 0. },
@@ -121,7 +122,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
             pen.cursor += f32::from(face.glyph_hor_advance(glyph)?) * pen.scale;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
-            p[1] -= lines as f32 * em * 1.15;
+            p[1] -= lines as f32 * pitch;
         }
         width = width.max(pen.cursor);
         lines += 1;
@@ -134,7 +135,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     if style.bold {
         ink = ink.outline(&OutlineStyle::new(cap * 0.028));
     }
-    let descent = (lines - 1) as f32 * em * 1.15;
+    let descent = (lines - 1) as f32 * pitch;
     let (dx, dy, background) = if let Some(frame) = t.frame {
         let (w, h) = (len(frame.size.width), len(frame.size.height));
         let margin = len(frame.border);
