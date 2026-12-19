@@ -615,20 +615,28 @@ fn altium_pin_arrows_follow_the_electrical_direction() {
 }
 
 #[test]
-fn altium_io_pin_numbers_extend_toward_the_wire() {
+fn altium_pin_numbers_align_with_or_without_direction_symbols() {
     use ecad_model::geometry::HAlign;
-    use ecad_model::schematic::PinElectrical;
-    for (direction, expected) in [(0.0, HAlign::Right), (180.0, HAlign::Left)] {
+    use ecad_model::schematic::PinElectrical::{Bidirectional, Passive, PowerIn};
+    for (direction, expected, electrical, number) in [
+        (0.0, HAlign::Right, Bidirectional, "10"),
+        (180.0, HAlign::Left, Bidirectional, "15"),
+        (0.0, HAlign::Right, PowerIn, "19"),
+        (0.0, HAlign::Right, PowerIn, "1"),
+        (180.0, HAlign::Left, PowerIn, "36"),
+        (180.0, HAlign::Left, PowerIn, "5"),
+        (0.0, HAlign::Right, Passive, "2"),
+    ] {
         let mut sheet = Sheet::default();
         sheet.symbols.push(SchSymbol {
             pins: vec![Pin {
                 position: p(0.0, 0.0),
-                number: "31".into(),
+                number: number.into(),
                 number_size: mm(1.4),
                 show_number: true,
                 length: mm(5.08),
                 direction,
-                electrical: PinElectrical::Bidirectional,
+                electrical,
                 ..Pin::default()
             }],
             ..SchSymbol::default()
@@ -643,7 +651,7 @@ fn altium_io_pin_numbers_extend_toward_the_wire() {
                     anchor,
                     text,
                     ..
-                } if text == "31" => Some((position, anchor)),
+                } if text == number => Some((position, anchor)),
                 _ => None,
             })
             .unwrap();

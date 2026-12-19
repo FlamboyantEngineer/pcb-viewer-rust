@@ -603,13 +603,13 @@ impl B<'_> {
         let k = mm(0.635);
         // Altium shows the electrical direction on an otherwise undecorated pin.
         // Keep the stem outside the hollow arrows, including on short/rotated pins.
-        let arrows = th.style == SheetStyle::Altium
-            && p.decoration == PinDecoration::Line
+        let altium_line =
+            th.style == SheetStyle::Altium && p.decoration == PinDecoration::Line && p.length > 0;
+        let arrows = altium_line
             && matches!(
                 p.electrical,
                 PinElectrical::Input | PinElectrical::Output | PinElectrical::Bidirectional
-            )
-            && p.length > 0;
+            );
         let line_end = if arrows {
             let pair = p.electrical == PinElectrical::Bidirectional;
             let reach = mm(1.524).min(if pair { p.length / 2 } else { p.length });
@@ -781,9 +781,9 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, h, v) = if arrows && (p.name_offset > 0 || !show_name) {
-                // The font descent already clears the arrow. Align the nearest digit
-                // over the middle of the pin, letting extra digits grow wirewards.
+            let (pos, h, v) = if altium_line && (p.name_offset > 0 || !show_name) {
+                // Altium aligns the body-facing edge of the number even when the pin
+                // has no direction symbol. The font descent gives the stem clearance.
                 let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
                 let h = if toward_body_is_forward {
                     HAlign::Right
