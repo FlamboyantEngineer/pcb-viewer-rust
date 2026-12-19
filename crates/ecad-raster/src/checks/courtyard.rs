@@ -478,6 +478,7 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net_map;
     use crate::raster::tests::slot_board;
     use ecad_model::board::{Component, Graphic, Zone};
     use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
@@ -568,5 +569,8 @@ mod tests {
         let h = &r.hits[0];
         assert_eq!((h.zone, h.kind), (Some(2), ItemKind::Track));
         assert!((h.area_mm2 - 0.4).abs() < 0.05, "{h:?}");
+        // The keep-out's own outline is not copper.
+        let pours = net_map(&b, &r.frame, Layer::TOP_COPPER, Some(&[ItemKind::Zone]));
+        assert!(pours.ids.iter().all(|i| *i == 0));
     }
 }

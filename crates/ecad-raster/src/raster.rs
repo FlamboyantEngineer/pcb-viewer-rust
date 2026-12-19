@@ -270,6 +270,11 @@ impl ItemKind {
     ];
 }
 
+/// The dashed outline the drawing gives a keep-out or an unfilled zone: not copper.
+pub(crate) fn zone_outline(it: &Item) -> bool {
+    matches!(it.owner, Some(Owner::Zone(_))) && !matches!(it.prim, Prim::Fill { .. })
+}
+
 /// A path to fill or stroke, in pixels.
 pub(crate) enum Shape {
     Fill(Path),
@@ -473,7 +478,8 @@ pub(crate) fn lands_in(
 ) -> Mask {
     match draw_layer(d, layer) {
         Some(l) => mask_items(frame, &l.items, |it| {
-            nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
+            !zone_outline(it)
+                && nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
                 && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
         }),
         None => Mask::new(frame),
@@ -496,7 +502,7 @@ pub(crate) fn net_map_in(
         for it in &l.items {
             let color = if it.clear {
                 Color::TRANSPARENT
-            } else if kinds.is_none_or(|k| k.contains(&ItemKind::of(it))) {
+            } else if !zone_outline(it) && kinds.is_none_or(|k| k.contains(&ItemKind::of(it))) {
                 let id = it
                     .net
                     .map_or(NetMap::NO_NET, |n| (n as u32 + 1) & 0x00ff_ffff);
