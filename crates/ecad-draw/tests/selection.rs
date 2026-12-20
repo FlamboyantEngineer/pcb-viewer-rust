@@ -10,6 +10,61 @@ use ecad_model::layer::{LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, SheetSymbol};
 
 #[test]
+fn cleared_artwork_only_hides_earlier_owners_on_the_same_layer() {
+    use ecad_draw::{DrawLayer, Item, LayerKind, Prim, Rgba};
+
+    let mut drawing = board_drawing(&Board::default(), &BoardOptions::default());
+    let disk = |radius| {
+        Item::new(Prim::Circle {
+            center: [0.0, 0.0],
+            radius,
+            width: 0.0,
+        })
+    };
+    let mut lower = DrawLayer::new("bottom", "Bottom", LayerKind::Copper, Rgba::hex(1), true);
+    lower.items.push(disk(5.0).owner(Some(Owner::Zone(0))));
+    let mut top = DrawLayer::new("top", "Top", LayerKind::Copper, Rgba::hex(2), true);
+    top.items.push(disk(5.0).owner(Some(Owner::Zone(1))));
+    let mut clear = disk(3.0);
+    clear.clear = true;
+    top.items.push(clear);
+    top.items.push(disk(1.0).owner(Some(Owner::Pad(0))));
+    drawing.layers = vec![lower, top];
+    assert_eq!(drawing.hit([2.0, 0.0], 0.1, |_| true), [Owner::Zone(0)]);
+    assert_eq!(
+        drawing.hit([0.0, 0.0], 0.0, |_| true),
+        [Owner::Pad(0), Owner::Zone(0)]
+    );
+    assert_eq!(
+        drawing.hit([3.1, 0.0], 0.5, |_| true),
+        [Owner::Zone(0), Owner::Zone(1)]
+    );
+}
+
+#[test]
+fn rotated_images_do_not_capture_the_empty_corners_of_their_bounds() {
+    use ecad_draw::{DrawLayer, Item, LayerKind, Prim, Rgba};
+    let mut drawing = board_drawing(&Board::default(), &BoardOptions::default());
+    let mut layer = DrawLayer::new("image", "Image", LayerKind::Other, Rgba::hex(3), true);
+    layer.items.push(
+        Item::new(Prim::Image {
+            min: [-5.0, -1.0],
+            max: [5.0, 1.0],
+            rotation: 45.0,
+            image: 0,
+            opacity: 1.0,
+        })
+        .owner(Some(Owner::Component(0))),
+    );
+    drawing.layers = vec![layer];
+    assert_eq!(
+        drawing.hit([3.0, 3.0], 0.0, |_| true),
+        [Owner::Component(0)]
+    );
+    assert_eq!(drawing.hit([-3.0, 3.0], 0.0, |_| true).len(), 0);
+}
+
+#[test]
 fn sheet_target_includes_empty_interior_but_excludes_titles_and_stroke_slop() {
     let sheet = Sheet {
         sheet_symbols: vec![SheetSymbol {
