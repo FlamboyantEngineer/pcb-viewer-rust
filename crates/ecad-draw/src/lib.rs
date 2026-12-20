@@ -795,6 +795,10 @@ pub struct Item {
     /// Part of a text's lettering that is not a [`Prim::Text`]: filled TrueType ink, a
     /// knockout plate and its glyphs. Like text, it never widens a component's pick body.
     pub lettering: bool,
+    /// Drawn in the keep-out style: a dashed outline that marks an area which holds no
+    /// copper (a keep-out, a rule area, a zone saved unfilled). It is part of the picture
+    /// but never copper, even on a copper layer. `false` from [`Item::new`].
+    pub keepout: bool,
 }
 
 impl Item {
@@ -807,6 +811,7 @@ impl Item {
             net: None,
             clear: false,
             lettering: false,
+            keepout: false,
         }
     }
 

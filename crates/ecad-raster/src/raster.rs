@@ -271,9 +271,11 @@ impl ItemKind {
     ];
 }
 
-/// The dashed outline the drawing gives a keep-out or an unfilled zone: not copper.
-pub(crate) fn zone_outline(it: &Item) -> bool {
-    matches!(it.owner, Some(Owner::Zone(_))) && !matches!(it.prim, Prim::Fill { .. })
+/// Artwork on a copper layer that is not copper: the dashed outline the drawing gives a
+/// keep-out (a zone, or a keep-out graphic on that layer) or an unfilled zone.
+pub(crate) fn not_copper(it: &Item) -> bool {
+    it.keepout
+        || (matches!(it.owner, Some(Owner::Zone(_))) && !matches!(it.prim, Prim::Fill { .. }))
 }
 
 /// A path to fill or stroke, in pixels.
@@ -484,7 +486,7 @@ pub(crate) fn lands_in(
 ) -> Mask {
     match draw_layer(&d.drawing, layer) {
         Some(l) => mask_items(frame, &l.items, |it| {
-            !zone_outline(it)
+            !not_copper(it)
                 && nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
                 && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
         }),
@@ -511,7 +513,7 @@ fn layer_pixels(
         for it in &l.items {
             if it.clear {
                 draw(it, Color::TRANSPARENT);
-            } else if !zone_outline(it)
+            } else if !not_copper(it)
                 && kinds.is_none_or(|k| k.contains(&ItemKind::of(it)))
                 && let Some(color) = ink(it)
             {
@@ -754,6 +756,53 @@ pub(crate) mod tests {
         let top = styled(Layer::TOP_COPPER);
         assert_eq!(bottom.pixel(70, 100), bottom.pixel(90, 100));
         assert_ne!(top.pixel(70, 100), top.pixel(90, 100));
+    }
+
+    #[test]
+    fn keepout_graphics_on_copper_are_not_copper() {
+        use crate::checks::{EdgeRequest, edge};
+        use ecad_model::board::{Graphic, KeepOut};
+        use ecad_model::geometry::Stroke;
+        let plain = slot_board();
+        let mut fenced = slot_board();
+        // A keep-out line on top copper, 0.2 mm inside the left edge.
+        fenced.graphics.push(Graphic {
+            layer: Layer::TOP_COPPER,
+            shape: MShape::Line {
+                start: Point::from_mm(0.2, 1.0),
+                end: Point::from_mm(0.2, 19.0),
+            },
+            stroke: Stroke {
+                width: mm(0.2),
+                ..Stroke::default()
+            },
+            filled: false,
+            component: None,
+            net: None,
+            clear: false,
+            keepout: Some(KeepOut::ALL),
+        });
+        let f = frame_10();
+        for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
+            assert_eq!(
+                layer_mask(&fenced, &f, layer, None, None),
+                layer_mask(&plain, &f, layer, None, None)
+            );
+            assert_eq!(
+                net_map(&fenced, &f, layer, None),
+                net_map(&plain, &f, layer, None)
+            );
+        }
+        // The fence is still part of the picture.
+        let d = drawing(&fenced, Side::Top);
+        let top = draw_layer(&d.drawing, Layer::TOP_COPPER).unwrap();
+        assert!(top.items.iter().any(|it| it.keepout), "drawn as a keep-out");
+        let report = edge(&fenced, &EdgeRequest::default()).unwrap();
+        assert!(
+            report.nets.iter().all(|n| n.net.is_some()),
+            "{:?}",
+            report.nets
+        );
     }
 
     #[test]

@@ -85,6 +85,7 @@ pub(super) fn clip(board: &Board, layer: Layer, dl: &mut DrawLayer) {
                     color: item.color,
                     clear: item.clear,
                     lettering: item.lettering,
+                    keepout: item.keepout,
                 });
             };
             match &item.prim {

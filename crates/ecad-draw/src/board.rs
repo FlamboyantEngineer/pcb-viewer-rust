@@ -790,15 +790,15 @@ fn keepout_style(
     let pattern = dash_pattern(Dash::Dash, HAIRLINE).unwrap_or_default();
     for ring in rings {
         for points in dashed(&ring, true, &pattern) {
-            dl.items.push(
-                Item::new(Prim::Stroke {
-                    points,
-                    width: HAIRLINE,
-                    closed: false,
-                })
-                .owner(owner)
-                .net(net),
-            );
+            let mut it = Item::new(Prim::Stroke {
+                points,
+                width: HAIRLINE,
+                closed: false,
+            })
+            .owner(owner)
+            .net(net);
+            it.keepout = true;
+            dl.items.push(it);
         }
     }
 }
