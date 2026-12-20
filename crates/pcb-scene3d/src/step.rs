@@ -8,6 +8,7 @@
 mod tessellation;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
@@ -36,8 +37,14 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
         return None;
     }
+    if !nesting_within(text, MAX_NESTING) {
+        return None;
+    }
     let mut exchange = truck_stepio::r#in::ruststep::parser::parse(text).ok()?;
     let data = exchange.data.first_mut()?;
+    if !knots_are_sound(&data.entities) {
+        return None;
+    }
     prefer_spatial_curves(&mut data.entities);
     normalize_cone_angles(&mut data.entities);
     drop_degenerate_directions(&mut data.entities);
@@ -53,7 +60,10 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     shell_ids.sort_unstable();
     for &id in shell_ids {
         let shell = &table.shell[&id];
-        let Ok(compressed) = table.to_compressed_shell(shell) else {
+        // A second defence behind `knots_are_sound`: the geometry kernel unwraps what it
+        // reads, so a shell it panics on is skipped (where panics unwind).
+        let converted = catch_unwind(AssertUnwindSafe(|| table.to_compressed_shell(shell)));
+        let Ok(Ok(compressed)) = converted else {
             continue;
         };
         let unplaced = [Instance::new(fallback)];
@@ -64,8 +74,12 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             .map(|pose| pose.mm_per_unit)
             .fold(0.0, f64::max);
         let tol = (tolerance_mm / scale).max(TOLERANCE);
-        let (compressed, original_faces) = tessellation::prepare(compressed, tol);
-        let meshed = compressed.robust_triangulation(tol);
+        let Ok((meshed, original_faces)) = catch_unwind(AssertUnwindSafe(|| {
+            let (compressed, original_faces) = tessellation::prepare(compressed, tol);
+            (compressed.robust_triangulation(tol), original_faces)
+        })) else {
+            continue;
+        };
         let reach = shell_reach(&meshed);
         let face_ids: Vec<Option<u64>> = shell
             .cfs_faces
@@ -117,6 +131,96 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
         }
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Deepest parenthesis nesting read. Entity records nest three or four deep (a complex
+/// entity, a list of lists of points); the exchange parser recurses once per level and
+/// overflows the stack a few thousand levels down (S6-4).
+const MAX_NESTING: usize = 64;
+
+/// Whether no parenthesis of the exchange text nests deeper than `limit`, outside strings
+/// (`'...'`, a quote doubled within) and comments (`/* ... */`).
+fn nesting_within(text: &str, limit: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            // A doubled quote closes and reopens the string, so the toggle reads it right.
+            b'\'' => match bytes[i + 1..].iter().position(|&c| c == b'\'') {
+                Some(end) => i += end + 1,
+                None => return true,
+            },
+            b'/' if bytes.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
+                Some(end) => i += end + 3,
+                None => return true,
+            },
+            b'(' => {
+                depth += 1;
+                if depth > limit {
+                    return false;
+                }
+            }
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Largest knot multiplicity read. A multiplicity is at most the degree plus one, and real
+/// degrees are far below this; the geometry kernel pushes one knot per unit of multiplicity
+/// and reads a negative one as `usize::MAX` (S6-3).
+const MAX_MULTIPLICITY: i64 = 64;
+
+/// Whether every B-spline knot list (`B_SPLINE_CURVE_WITH_KNOTS`,
+/// `B_SPLINE_SURFACE_WITH_KNOTS`, simple or part of a complex rational spline) can be handed
+/// to the geometry kernel, which unwraps or indexes what it reads: as many multiplicities as
+/// knots, each in `1..=MAX_MULTIPLICITY`, the knots finite and non-decreasing (S6-3).
+fn knots_are_sound(entities: &[EntityInstance]) -> bool {
+    let records = entities.iter().flat_map(|e| match e {
+        EntityInstance::Simple { record, .. } => vec![(record, true)],
+        EntityInstance::Complex { subsuper, .. } => subsuper.0.iter().map(|r| (r, false)).collect(),
+    });
+    for (record, simple) in records {
+        let a = args(record);
+        // (multiplicities, knots) argument positions, per parameter direction.
+        let lists: &[(usize, usize)] = match (record.name.as_str(), simple) {
+            ("B_SPLINE_CURVE_WITH_KNOTS", true) => &[(6, 7)],
+            ("B_SPLINE_CURVE_WITH_KNOTS", false) => &[(0, 1)],
+            ("B_SPLINE_SURFACE_WITH_KNOTS", true) => &[(8, 10), (9, 11)],
+            ("B_SPLINE_SURFACE_WITH_KNOTS", false) => &[(0, 2), (1, 3)],
+            _ => continue,
+        };
+        for &(m, k) in lists {
+            if !knot_list_is_sound(a.get(m), a.get(k)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn knot_list_is_sound(multiplicities: Option<&Parameter>, knots: Option<&Parameter>) -> bool {
+    let (Some(Parameter::List(m)), Some(Parameter::List(k))) = (multiplicities, knots) else {
+        return false;
+    };
+    if m.len() != k.len() {
+        return false;
+    }
+    let counts_ok = m
+        .iter()
+        .all(|p| matches!(p, Parameter::Integer(n) if (1..=MAX_MULTIPLICITY).contains(n)));
+    let mut previous = f64::NEG_INFINITY;
+    let knots_ok = k.iter().all(|p| {
+        as_f64(p).is_some_and(|v| {
+            let ok = v.is_finite() && v >= previous;
+            previous = v;
+            ok
+        })
+    });
+    counts_ok && knots_ok
 }
 
 /// Bounds of a meshed shell's vertices and edge polylines, grown by one diagonal of
@@ -725,6 +829,11 @@ impl<'a> Index<'a> {
         }
 
         let mut out = HashMap::new();
+        let mut ascent = Ascent {
+            up: &up,
+            budget: WALK_BUDGET,
+            expanded: HashSet::new(),
+        };
         for (&shell, &solid) in &self.solid_of_shell {
             let mut found = Vec::new();
             let mut standalone = None;
@@ -736,7 +845,8 @@ impl<'a> Index<'a> {
                 let scale = self.representation_scale(rep);
                 standalone = standalone.or(scale);
                 let local = Instance::new(scale.unwrap_or(fallback));
-                walk_up(rep, local, false, &up, &mut vec![rep], &mut found);
+                ascent.expanded.clear();
+                walk_up(rep, local, false, &mut ascent, &mut vec![rep], &mut found);
             }
             if found.is_empty() {
                 found.push(Instance::new(standalone.unwrap_or(fallback)));
@@ -770,17 +880,45 @@ impl Instance {
 // A plain representation link alone does not.
 type Links = HashMap<u64, Vec<(u64, Option<Mat4>)>>;
 
+/// Steps of [`walk_up`] one file may take: each step is one placement link, so this is far
+/// beyond any real assembly, and it bounds a link graph built to multiply paths (S6-5).
+const WALK_BUDGET: usize = 200_000;
+
+/// The state of the placement walk of one file.
+struct Ascent<'a> {
+    up: &'a Links,
+    /// Steps left for the whole file.
+    budget: usize,
+    /// The (representation, placed, matrix) states already expanded from the current start:
+    /// reaching one again by another path finds the same placements.
+    expanded: HashSet<(u64, bool, [i64; 16])>,
+}
+
+/// A matrix rounded to the 1e-9 that tells placements apart.
+fn matrix_key(m: &Mat4) -> [i64; 16] {
+    // `as` saturates, and maps NaN to 0.
+    m.map(|v| (v * 1e9).round() as i64)
+}
+
 fn walk_up(
     rep: u64,
     acc: Instance,
     placed: bool,
-    up: &Links,
+    ascent: &mut Ascent<'_>,
     path: &mut Vec<u64>,
     found: &mut Vec<Instance>,
 ) {
-    if found.len() >= 256 || path.len() > 32 {
+    if found.len() >= 256 || path.len() > 32 || ascent.budget == 0 {
         return;
     }
+    ascent.budget -= 1;
+    if !ascent
+        .expanded
+        .insert((rep, placed, matrix_key(&acc.matrix)))
+    {
+        return;
+    }
+    let up = ascent.up;
     let mut leaf = true;
     for &(parent, relation) in up.get(&rep).into_iter().flatten() {
         if path.contains(&parent) {
@@ -793,7 +931,7 @@ fn walk_up(
             parent,
             Instance { matrix, ..acc },
             placed || relation.is_some(),
-            up,
+            ascent,
             path,
             found,
         );
@@ -1081,6 +1219,57 @@ END-ISO-10303-21;
         );
         assert!((at[2] - 1.751).abs() < 1e-9);
         assert!((index.colors()[&13][0] - 1.0).abs() < 1e-6);
+    }
+
+    /// S6-5: links that repeat between the same representations multiply the paths up an
+    /// assembly (4^31 here); each state is expanded once and the whole walk has a budget.
+    #[test]
+    fn repeated_assembly_links_do_not_multiply_the_work() {
+        use std::fmt::Write as _;
+        let mut extra = String::from(
+            "#12 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#4),#99);\n\
+             #13 = ITEM_DEFINED_TRANSFORMATION('','',#4,#4);\n",
+        );
+        let mut id = 100;
+        let mut child = 12;
+        for _ in 0..31 {
+            let parent = id;
+            id += 1;
+            writeln!(extra, "#{parent} = SHAPE_REPRESENTATION('',(#4),#99);").unwrap();
+            for _ in 0..4 {
+                writeln!(
+                    extra,
+                    "#{id} = ( REPRESENTATION_RELATIONSHIP('','',#{child},#{parent}) \
+                     REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#13) \
+                     SHAPE_REPRESENTATION_RELATIONSHIP() );"
+                )
+                .unwrap();
+                id += 1;
+            }
+            child = parent;
+        }
+        let entities = part(&extra);
+        let index = Index::new(&entities);
+        let start = std::time::Instant::now();
+        let poses = index.shell_placements(1.0);
+        assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
+        assert_eq!(poses[&10].len(), 1);
+        assert_eq!(
+            apply(&poses[&10][0].matrix, [1.0, 2.0, 3.0]),
+            [1.0, 2.0, 3.0]
+        );
+    }
+
+    /// S6-4: the nesting scan counts parentheses outside strings and comments only.
+    #[test]
+    fn nesting_is_counted_outside_strings_and_comments() {
+        assert!(nesting_within("#1 = A((1,(2)));", 3));
+        assert!(!nesting_within("#1 = A((1,(2)));", 2));
+        assert!(nesting_within("#1 = A('((((it''s', /* (((( */ 1);", 1));
+        assert!(!nesting_within("#1 = A('it''s', ((1)));", 2));
+        // An unterminated string or comment hides nothing from the parser, which refuses it.
+        assert!(nesting_within("#1 = A('(((", 1));
+        assert!(nesting_within("#1 = A(/* (((", 1));
     }
 
     #[test]

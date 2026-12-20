@@ -346,3 +346,84 @@ fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
         assert!(tris.is_some_and(|t| t >= 12), "{what}: {tris:?}");
     }
 }
+
+/// The box with the `LINE` of its first edge replaced by a degree-1 B-spline through the
+/// edge's end points, with these multiplicities and knots.
+fn box_with_spline_edge(multiplicities: &str, knots: &str) -> String {
+    let text = box_step(2.0, 3.0, 4.0);
+    let record = |prefix: &str, id: &str| {
+        let rest = text
+            .lines()
+            .find_map(|l| {
+                let (head, body) = l.split_once(" = ")?;
+                (head == id).then_some(body)?.strip_prefix(prefix)
+            })
+            .unwrap_or_else(|| panic!("no {prefix} {id}"));
+        rest.trim_end_matches(");")
+            .split(", ")
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let edge = text
+        .lines()
+        .find_map(|l| l.split_once(" = EDGE_CURVE('', ").map(|(_, rest)| rest))
+        .unwrap();
+    let a: Vec<&str> = edge.trim_end_matches(");").split(", ").collect();
+    let point = |vertex: &str| record("VERTEX_POINT('', ", vertex)[0].clone();
+    let (mut from, mut to) = (point(a[0]), point(a[1]));
+    if a[3] == ".F." {
+        std::mem::swap(&mut from, &mut to);
+    }
+    let curve = a[2];
+    assert!(text.contains(&format!("{curve} = LINE(")), "{curve}");
+    text.lines()
+        .map(|l| {
+            if l.starts_with(&format!("{curve} = LINE(")) {
+                format!(
+                    "{curve} = B_SPLINE_CURVE_WITH_KNOTS('',1,({from},{to}),.UNSPECIFIED.,\
+                     .F.,.F.,({multiplicities}),({knots}),.UNSPECIFIED.);"
+                )
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// S6-3: knot data the geometry kernel would unwrap, index past or allocate without end
+/// on is refused before it gets there; a sound spline edge still reads.
+#[test]
+fn a_spline_with_bad_knots_is_refused_without_a_panic() {
+    let triangles = |text: &str| {
+        pcb_scene3d::step::parse(text).map(|m| {
+            m.meshes
+                .iter()
+                .map(pcb_scene3d::mesh::Mesh::triangle_count)
+                .sum::<usize>()
+        })
+    };
+    let sound = triangles(&box_with_spline_edge("2,2", "0.,1."));
+    assert!(sound.is_some_and(|t| t >= 12), "{sound:?}");
+    for (multiplicities, knots) in [
+        ("2,2", "1.,0."),
+        ("2", "0.,1."),
+        ("2,-1", "0.,1."),
+        ("2,400000000", "0.,1."),
+    ] {
+        let start = std::time::Instant::now();
+        let read = triangles(&box_with_spline_edge(multiplicities, knots));
+        assert_eq!(read, None, "({multiplicities}) ({knots})");
+        assert!(start.elapsed().as_secs() < 1, "{:?}", start.elapsed());
+    }
+    // The same checks reach the knot record of a complex (rational) spline.
+    let complex = box_step(2.0, 3.0, 4.0).replace(
+        "ENDSEC;\nEND-ISO",
+        "#9000 = ( BOUNDED_CURVE() B_SPLINE_CURVE(1,(#1,#1),.UNSPECIFIED.,.F.,.F.) \
+         B_SPLINE_CURVE_WITH_KNOTS((2,-1),(0.,1.),.UNSPECIFIED.) CURVE() \
+         GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE((1.,1.)) \
+         REPRESENTATION_ITEM('') );\nENDSEC;\nEND-ISO",
+    );
+    assert!(complex.contains("#9000"));
+    assert_eq!(triangles(&complex), None);
+}
