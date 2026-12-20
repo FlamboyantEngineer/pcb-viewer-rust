@@ -127,6 +127,30 @@ pub fn apply<T: Real>(m: &[T; 16], p: [T; 3]) -> [T; 3] {
     ]
 }
 
+/// Column-major normal matrix and whether the placement reverses winding.
+/// The result is proportional to the inverse transpose. Normalize the
+/// transformed normals afterwards. Works for non-uniform model scales.
+pub fn normal_transform(m: &Mat4) -> ([f64; 9], bool) {
+    let [a, b, c] = [0, 4, 8].map(|i| [m[i], m[i + 1], m[i + 2]]);
+    let columns = [cross(b, c), cross(c, a), cross(a, b)];
+    let reversed = dot(a, columns[0]) < 0.0;
+    // Only the sign of the determinant is needed. Scale by the largest
+    // cofactor so even a tiny model keeps its normal directions in f32.
+    let largest = columns
+        .iter()
+        .flatten()
+        .map(|v| v.abs())
+        .fold(0.0, f64::max);
+    let divisor = if reversed { -largest } else { largest };
+    if largest == 0.0 || !largest.is_finite() {
+        return ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], false);
+    }
+    (
+        std::array::from_fn(|i| columns[i / 3][i % 3] / divisor),
+        reversed,
+    )
+}
+
 /// Inverse of a rotation-plus-translation matrix.
 pub fn rigid_inverse(m: &Mat4) -> Mat4 {
     let mut out = IDENTITY;

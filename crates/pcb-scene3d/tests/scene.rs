@@ -263,6 +263,17 @@ fn writes_valid_glb() {
     let bin_len = u32::from_le_bytes(glb[20 + json_len..24 + json_len].try_into().unwrap());
     assert_eq!(doc["buffers"][0]["byteLength"], bin_len);
     let nodes = doc["nodes"].as_array().unwrap();
+    let root = &nodes[doc["scenes"][0]["nodes"][0].as_u64().unwrap() as usize];
+    assert_eq!(root["scale"], serde_json::json!([0.001, 0.001, 0.001]));
+    assert_eq!(root["extras"]["units"], "m");
+    assert_eq!(root["extras"]["thickness_mm"], 1.6);
+    let legacy = pcb_scene3d::glb::write_glb_legacy_mm(&scene, &b, &mut NoModels);
+    let len = u32::from_le_bytes(legacy[12..16].try_into().unwrap()) as usize;
+    let old: serde_json::Value = serde_json::from_slice(&legacy[20..20 + len]).unwrap();
+    let old_root = &old["nodes"][old["scenes"][0]["nodes"][0].as_u64().unwrap() as usize];
+    assert!(old_root.get("scale").is_none());
+    assert_eq!(old_root["extras"]["units"], "mm");
+    assert_eq!(&legacy[20 + len..], &glb[20 + json_len..]);
     let r1 = nodes.iter().find(|n| n["name"] == "R1").unwrap();
     assert_eq!(r1["extras"]["value"], "10k");
     assert_eq!(r1["extras"]["side"], "top");
@@ -501,6 +512,17 @@ fn model_opacity_reaches_the_glb_material() {
     let glb = write_glb(&scene, &b, &mut One);
     let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    let instances: Vec<_> = doc["meshes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|mesh| mesh["name"] == "m.stl")
+        .map(|mesh| &mesh["primitives"][0])
+        .collect();
+    assert_eq!(instances.len(), 2);
+    assert_ne!(instances[0]["material"], instances[1]["material"]);
+    assert_eq!(instances[0]["attributes"], instances[1]["attributes"]);
+    assert_eq!(instances[0]["indices"], instances[1]["indices"]);
     let alphas: Vec<f64> = doc["materials"]
         .as_array()
         .unwrap()
@@ -543,6 +565,30 @@ fn extruded_bodies_combine_opacity_with_both_default_and_explicit_colours() {
                     .is_some_and(|v| (v - alpha).abs() < 1e-6)
         }));
     }
+}
+
+#[test]
+fn glb_omits_unavailable_attributes_and_rejects_invalid_triangles() {
+    use pcb_scene3d::{Scene, mesh::Mesh};
+    let mut triangle = Mesh::new("triangle", 17);
+    triangle.triangle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    triangle.normals.clear();
+    let mut broken = triangle.clone();
+    broken.indices[1] = 3;
+    let mut invalid = triangle.clone();
+    invalid.positions[2][1] = f32::NAN;
+    let scene = Scene {
+        meshes: vec![triangle, broken, invalid],
+        ..Scene::default()
+    };
+    let glb = write_glb(&scene, &Board::default(), &mut NoModels);
+    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+    assert_eq!(doc["meshes"].as_array().unwrap().len(), 1);
+    let p = &doc["meshes"][0]["primitives"][0];
+    assert!(p.get("material").is_none());
+    assert!(p["attributes"].get("NORMAL").is_none());
+    assert_eq!(doc["accessors"].as_array().unwrap().len(), 2);
 }
 
 #[test]
