@@ -28,7 +28,7 @@ pub enum Look {
     Mask,
 }
 
-/// What happens to everything that is not on a highlighted net.
+/// What happens to objects outside the requested nets and kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
@@ -36,7 +36,7 @@ pub enum Others {
     /// Faded toward the background, as the viewer's net highlight does.
     #[default]
     Dim,
-    /// Copper of other nets is left out; other layers are faded.
+    /// Nonmatching copper is left out and other layers are faded.
     Hide,
     /// Drawn as usual.
     Show,
@@ -56,14 +56,14 @@ pub struct ImageSpec {
     /// Nets to highlight (styled) or to keep (mask), by index in `Board::nets`. Empty
     /// highlights nothing and keeps everything.
     pub nets: BTreeSet<usize>,
-    /// Styled: what happens to everything else when `nets` is not empty.
+    /// Styled: how to draw everything outside the net and kind selection.
     pub others: Others,
     /// Styled: which side's layers are in front. The frame decides mirroring.
     pub side: Side,
     /// Styled: draw drill holes on top. Masks always cut holes out of copper.
     pub hide_holes: bool,
-    /// Mask: only these kinds of objects (tracks, pads, vias, zones, other). `None` keeps
-    /// all.
+    /// Object kinds to highlight on styled copper layers or retain in a mask.
+    /// When supplied with nets, both filters must match. `None` accepts all kinds.
     pub kinds: Option<Vec<ItemKind>>,
 }
 
@@ -183,6 +183,13 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
         }
     };
     let bg = base.background;
+    let selected = |it: &ecad_draw::Item| {
+        (spec.nets.is_empty() || it.net.is_some_and(|n| spec.nets.contains(&n)))
+            && spec
+                .kinds
+                .as_ref()
+                .is_none_or(|kinds| kinds.contains(&ItemKind::of(it)))
+    };
     let mut layers: Vec<DrawLayer> = Vec::new();
     let mut overlays: Vec<DrawLayer> = Vec::new();
     for l in base.layers.iter().filter(|l| shown(l)) {
@@ -202,7 +209,7 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
             layers.push(holes);
             continue;
         }
-        if spec.nets.is_empty() || spec.others == Others::Show {
+        if (spec.nets.is_empty() && spec.kinds.is_none()) || spec.others == Others::Show {
             layers.push(l.clone());
             continue;
         }
@@ -217,8 +224,7 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
             grid_pitch: l.grid_pitch,
         };
         for it in &l.items {
-            let on_net = it.net.is_some_and(|n| spec.nets.contains(&n));
-            if copper && !it.clear && !on_net && spec.others == Others::Hide {
+            if copper && !it.clear && spec.others == Others::Hide && !selected(it) {
                 continue;
             }
             let mut it = it.clone();
@@ -233,13 +239,11 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
         }
         layers.push(dim);
         if copper {
-            // The highlighted nets again, opaque, above every layer: a net on a back layer
-            // is not hidden by the copper in front of it.
+            // Repeat matching copper above every layer, keeping clear polarity in order.
             let mut over = l.clone();
             over.key = format!("{}#nets", l.key);
             over.color = l.color.with_alpha(255);
-            over.items
-                .retain(|it| it.clear || it.net.is_some_and(|n| spec.nets.contains(&n)));
+            over.items.retain(|it| it.clear || selected(it));
             if over.items.iter().any(|it| !it.clear) {
                 overlays.push(over);
             }
@@ -325,6 +329,54 @@ mod tests {
             },
             images,
         }
+    }
+
+    #[test]
+    fn styled_copper_intersects_kinds_with_nets_and_keeps_context() {
+        let mut board = slot_board();
+        // The front track and the rear zone now share a net.
+        board.tracks[0].net = Some(0);
+        let all = ImageSpec {
+            nets: BTreeSet::from([0]),
+            ..Default::default()
+        };
+        let tracks = ImageSpec {
+            kinds: Some(vec![ItemKind::Track]),
+            ..all.clone()
+        };
+        let result = capture(
+            &board,
+            &req(vec![
+                all,
+                tracks.clone(),
+                ImageSpec {
+                    others: Others::Hide,
+                    ..tracks.clone()
+                },
+                ImageSpec {
+                    nets: BTreeSet::from([1]),
+                    ..tracks.clone()
+                },
+                ImageSpec {
+                    nets: BTreeSet::new(),
+                    ..tracks
+                },
+            ]),
+        )
+        .unwrap();
+        let pixel = |i: usize, at| {
+            let (x, y) = result.frame.pixel_of(at).unwrap();
+            result.images[i].pixel(x, y)
+        };
+        let track = [12.0, 10.0];
+        let zone = [10.0, 5.0];
+        assert_eq!(pixel(1, track), pixel(2, track));
+        assert_ne!(pixel(1, track), pixel(3, track));
+        assert_ne!(pixel(1, zone), pixel(0, zone));
+        assert_ne!(pixel(1, zone), pixel(2, zone));
+        assert_eq!(pixel(1, zone), pixel(3, zone));
+        assert_eq!(pixel(1, track), pixel(4, track));
+        assert_eq!(pixel(1, zone), pixel(4, zone));
     }
 
     #[test]
