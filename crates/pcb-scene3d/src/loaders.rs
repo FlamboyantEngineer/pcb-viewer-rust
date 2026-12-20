@@ -160,7 +160,9 @@ impl FileLoader {
     /// `KICAD<N>_3DMODEL_DIR` that is not set falls back to the newest
     /// `KICAD<N>_3DMODEL_DIR` that is.
     fn variable(&self, name: &str) -> Option<String> {
-        let env: Vec<(String, String)> = std::env::vars().collect();
+        // `vars_os`: `std::env::vars` panics on a name or value that is not Unicode, which
+        // cannot name a model directory anyway and is left out.
+        let env = unicode_pairs(std::env::vars_os());
         let known = self
             .vars
             .iter()
@@ -188,6 +190,15 @@ impl ModelLoader for FileLoader {
             ModelSource::Extruded { .. } => None,
         }
     }
+}
+
+/// The pairs of `vars` whose name and value are both Unicode.
+fn unicode_pairs(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
 }
 
 /// The format of a model file by its name: [`ModelFormat::from_path`], which also names the
@@ -384,6 +395,35 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
+
+    /// S6-8: an environment entry whose name or value is not Unicode is skipped, not a panic,
+    /// and the others still resolve.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_unicode_environment_value_is_ignored() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let bad = || OsString::from_vec(b"caf\xe9".to_vec());
+        let env = unicode_pairs([
+            (OsString::from("BAD_VALUE"), bad()),
+            (bad(), OsString::from("/bad/name")),
+            (
+                OsString::from("KICAD9_3DMODEL_DIR"),
+                OsString::from("/models"),
+            ),
+        ]);
+        assert_eq!(
+            env,
+            [("KICAD9_3DMODEL_DIR".to_owned(), "/models".to_owned())]
+        );
+        let known = env.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        assert_eq!(
+            variable("KICAD9_3DMODEL_DIR", known, None).as_deref(),
+            Some("/models")
+        );
+        // The process environment goes through the same filter.
+        let _ = FileLoader::new("/tmp").candidates("${KICAD9_3DMODEL_DIR}/R.step");
+    }
 
     #[test]
     fn embedded_keys_share_by_buffer_and_still_tell_contents_apart() {
