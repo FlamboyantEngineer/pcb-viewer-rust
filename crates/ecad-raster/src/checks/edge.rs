@@ -42,10 +42,18 @@ pub struct EdgeNet {
     pub net: Option<NetRef>,
     /// Layer.
     pub layer: Layer,
-    /// Distance from the copper to the nearest board edge or cut-out.
+    /// Distance from the copper to the nearest board edge or cut-out. With `capped`, a lower
+    /// bound: the distance to the border of the frame.
     pub min_mm: f32,
     /// Where.
     pub at: Pt,
+    /// No edge of the board was measured from this copper: in a window
+    /// ([`FrameSpec::window`]) that does not show it, the border of the window was nearer
+    /// than any edge in view, so `min_mm` is the distance to the border. When some of the
+    /// copper measured an edge, `min_mm` is the smallest of those distances and this is
+    /// `false`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub capped: bool,
 }
 
 /// What [`edge`] found.
@@ -94,7 +102,8 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
         .layers
         .clone()
         .unwrap_or_else(|| board.copper_layers());
-    let mut best: HashMap<(Option<usize>, Layer), (f32, usize)> = HashMap::new();
+    // Per net and layer: (capped, distance, pixel); a measured edge beats a capped one.
+    let mut best: HashMap<(Option<usize>, Layer), (bool, f32, usize)> = HashMap::new();
     let mut heat: Option<Vec<Option<f32>>> = (!request.no_images).then(|| vec![None; frame.len()]);
     for &l in &layers {
         let map = net_map_in(&d, &frame, l, request.kinds.as_deref());
@@ -108,15 +117,18 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
             {
                 continue;
             }
-            // Pixel centres are half a pixel inside the edge they touch.
-            let mm = if dist[i].is_finite() {
-                (dist[i] - 0.5).max(0.0) * px
-            } else {
-                f32::INFINITY
-            };
-            let e = best.entry((net, l)).or_insert((f32::INFINITY, i));
-            if mm < e.0 {
-                *e = (mm, i);
+            // Pixel centres are half a pixel inside the edge they touch. The frame border
+            // is the edge of what can be seen: an edge farther away may be hidden by it.
+            let (x, y) = (i as u32 % frame.width, i as u32 / frame.width);
+            let border = (x + 1)
+                .min(y + 1)
+                .min(frame.width - x)
+                .min(frame.height - y) as f32;
+            let capped = border < dist[i];
+            let mm = (dist[i].min(border) - 0.5).max(0.0) * px;
+            let e = best.entry((net, l)).or_insert((capped, mm, i));
+            if (capped, mm) < (e.0, e.1) {
+                *e = (capped, mm, i);
             }
             if let Some(ref mut heat) = heat {
                 let h = &mut heat[i];
@@ -126,11 +138,12 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     }
     let mut nets: Vec<EdgeNet> = best
         .into_iter()
-        .map(|((net, layer), (mm, i))| EdgeNet {
+        .map(|((net, layer), (capped, mm, i))| EdgeNet {
             net: net.map(|n| NetRef::of(board, n)),
             layer,
             min_mm: mm,
             at: frame.pixel_center(i as u32 % frame.width, i as u32 / frame.width),
+            capped,
         })
         .collect();
     let key = |e: &EdgeNet| (e.layer, e.net.as_ref().map(|n| n.id));
@@ -200,5 +213,56 @@ mod tests {
         // Track ends at x = 5 with a round cap of 0.1 mm.
         assert!((sig.min_mm - 4.9).abs() < 0.06, "{sig:?}");
         assert_eq!(r.images.len(), 1);
+        assert!(r.nets.iter().all(|n| !n.capped), "{:?}", r.nets);
+    }
+
+    #[test]
+    fn edge_outside_the_window_is_capped_not_infinite() {
+        let b = slot_board();
+        let at = |window: [f32; 4]| {
+            let r = edge(
+                &b,
+                &EdgeRequest {
+                    frame: FrameSpec {
+                        window: Some(window),
+                        px_per_mm: Some(20.0),
+                        max_width: 2000,
+                        max_height: 2000,
+                        ..FrameSpec::default()
+                    },
+                    ..EdgeRequest::default()
+                },
+            )
+            .unwrap();
+            let net = |name: &str| {
+                r.nets
+                    .iter()
+                    .find(|n| n.net.as_ref().is_some_and(|x| x.name == name))
+                    .cloned()
+                    .unwrap()
+            };
+            assert!(r.nets.iter().all(|n| n.min_mm.is_finite()), "{:?}", r.nets);
+            (net("GND"), net("SIG"))
+        };
+        // The left edge in view and every border farther than it: measured, as on the
+        // whole board.
+        let (gnd, sig) = at([-1.0, 4.0, 20.0, 12.0]);
+        assert!(!gnd.capped && (gnd.min_mm - 1.0).abs() < 0.06, "{gnd:?}");
+        assert!(!sig.capped && (sig.min_mm - 4.9).abs() < 0.06, "{sig:?}");
+        // The left edge in view, but the track runs on past the right border, nearer than
+        // that edge: an edge could hide there, so the track's distance is a lower bound.
+        let (gnd, sig) = at([-1.0, 5.0, 10.0, 10.0]);
+        assert!(!gnd.capped && (gnd.min_mm - 1.0).abs() < 0.06, "{gnd:?}");
+        assert!(sig.capped && sig.min_mm < 4.9, "{sig:?}");
+        // No edge in view: the distances to the border, capped.
+        for window in [[0.5, 5.0, 10.0, 10.0], [5.0, 5.0, 10.0, 10.0]] {
+            let (gnd, sig) = at(window);
+            assert!(gnd.capped && gnd.min_mm < 1.0, "{gnd:?}");
+            assert!(sig.capped && sig.min_mm < 4.9, "{sig:?}");
+        }
+        // Only the bottom edge in view, 10 mm from the track: the top border is nearer.
+        let (gnd, sig) = at([0.5, -1.0, 10.0, 12.0]);
+        assert!(!gnd.capped && (gnd.min_mm - 1.0).abs() < 0.06, "{gnd:?}");
+        assert!(sig.capped && sig.min_mm < 4.9, "{sig:?}");
     }
 }

@@ -53,7 +53,9 @@ pub struct SideStats {
     pub mean_mm: Option<f32>,
     /// Where the smallest margin is, board millimetres.
     pub at: Option<Pt>,
-    /// The plane reached past the search distance everywhere on this side.
+    /// No plane edge was measured on this side: the plane reached past the search distance,
+    /// or past the border of the frame (a window), everywhere. `min_mm` is then a lower
+    /// bound. When some samples measured an edge, `min_mm` is the smallest of those.
     pub capped: bool,
 }
 
@@ -568,7 +570,12 @@ fn measure(
             if s > max {
                 break;
             }
-            if !plane.at(frame, [p[0] + dir[0] * s, p[1] + dir[1] * s]) {
+            let q = [p[0] + dir[0] * s, p[1] + dir[1] * s];
+            // The border of a window is not a plane edge: the plane reaches at least this far.
+            if frame.pixel_of(q).is_none() {
+                return (s, true);
+            }
+            if !plane.at(frame, q) {
                 return (s, false);
             }
         }
@@ -647,20 +654,20 @@ fn measure(
     let covered: f64 = samples.iter().filter(|s| s.covered).map(|s| s.length).sum();
     let skipped: f64 = samples.iter().filter(|s| s.pad).map(|s| s.length).sum();
     let side = |get: &dyn Fn(&Sample) -> (f32, bool)| -> SideStats {
-        let mut st = SideStats {
-            capped: covered > 0.0,
-            ..SideStats::default()
-        };
+        let mut st = SideStats::default();
         let mut sum = 0.0;
+        // A measured edge beats a capped margin (a lower bound), whatever their sizes.
+        let mut best: Option<(bool, f32)> = None;
         for s in samples.iter().filter(|s| s.covered) {
             let (m, c) = get(s);
             sum += f64::from(m) * s.length;
-            st.capped &= c;
-            if st.min_mm.is_none_or(|x| m < x) {
-                st.min_mm = Some(m);
+            if best.is_none_or(|b| (c, m) < b) {
+                best = Some((c, m));
                 st.at = Some(s.p);
             }
         }
+        st.min_mm = best.map(|(_, m)| m);
+        st.capped = best.is_some_and(|(c, _)| c);
         if covered > 0.0 {
             st.mean_mm = Some((sum / covered) as f32);
         }
@@ -923,6 +930,42 @@ mod tests {
         assert_eq!(p.nets[0].splits, 1);
         assert!(p.nets[0].covered_pct > 92.0 && p.nets[0].covered_pct < 94.0);
         assert_eq!(r.images.len(), 1);
+    }
+
+    #[test]
+    fn window_border_is_not_a_plane_edge() {
+        let b = slot_board();
+        let mut req = request();
+        req.frame = FrameSpec {
+            window: Some([6.0, 9.5, 10.0, 1.0]),
+            px_per_mm: Some(100.0),
+            max_width: 2000,
+            max_height: 2000,
+            ..FrameSpec::default()
+        };
+        let r = return_path(&b, &req).unwrap();
+        let route = &r.pairs[0].routes[0];
+        for side in [&route.left, &route.right] {
+            // The plane runs on past the window: at least the 0.4 mm to its border.
+            assert!(side.capped, "{side:?}");
+            assert!(side.min_mm.is_some_and(|m| m > 0.38), "{side:?}");
+        }
+        // A real edge in a window is still measured: the plane ends at y = 1.
+        let mut b = slot_board();
+        if let ecad_model::geometry::Shape::Line { start, end } = &mut b.tracks[0].shape {
+            start.y = mm(2.0);
+            end.y = mm(2.0);
+        }
+        req.frame.window = Some([6.0, 0.5, 10.0, 2.0]);
+        let r = return_path(&b, &req).unwrap();
+        let route = &r.pairs[0].routes[0];
+        assert!(!route.right.capped, "{:?}", route.right);
+        assert!(
+            (route.right.min_mm.unwrap() - 0.9).abs() < 0.02,
+            "{:?}",
+            route.right
+        );
+        assert!(route.left.capped, "{:?}", route.left);
     }
 
     #[test]
