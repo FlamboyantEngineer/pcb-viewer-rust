@@ -24,14 +24,14 @@ struct Gltf {
 }
 
 impl Gltf {
-    fn view(&mut self, bytes: &[u8], target: u32) -> usize {
+    fn view(&mut self, bytes: impl Iterator<Item = u8>, target: u32) -> usize {
         while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         let offset = self.bin.len();
-        self.bin.extend_from_slice(bytes);
+        self.bin.extend(bytes);
         self.views.push(json!({
-            "buffer": 0, "byteOffset": offset, "byteLength": bytes.len(), "target": target
+            "buffer": 0, "byteOffset": offset, "byteLength": self.bin.len() - offset, "target": target
         }));
         self.views.len() - 1
     }
@@ -46,50 +46,68 @@ impl Gltf {
                 "roughnessFactor": m.roughness,
             }
         });
-        if m.color[3] < 0.999 {
+        if m.color[3] < 1.0 {
             v["alphaMode"] = json!("BLEND");
         }
         self.materials.push(v);
         self.materials.len() - 1
     }
 
-    /// Adds a primitive for a mesh, with `material` already a glTF material index.
-    fn primitive(&mut self, mesh: &Mesh, material: usize) -> Option<Value> {
-        if mesh.is_empty() {
+    /// Upload vertex and index data once, independently of the material.
+    fn geometry(&mut self, mesh: &Mesh) -> Option<Value> {
+        let n = mesh.positions.len();
+        if mesh.is_empty()
+            || !mesh.indices.len().is_multiple_of(3)
+            || mesh.indices.iter().any(|&i| i as usize >= n)
+            || mesh.positions.iter().flatten().any(|v| !v.is_finite())
+        {
             return None;
         }
         let (lo, hi) = mesh.bounds()?;
-        let pos: Vec<u8> = mesh
-            .positions
-            .iter()
-            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
-            .collect();
-        let nor: Vec<u8> = mesh
-            .normals
-            .iter()
-            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
-            .collect();
-        let idx: Vec<u8> = mesh.indices.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let pv = self.view(&pos, 34962);
-        let nv = self.view(&nor, 34962);
-        let iv = self.view(&idx, 34963);
-        let n = mesh.positions.len();
+        let pv = self.view(
+            mesh.positions
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes()),
+            34962,
+        );
+        let position = self.accessors.len();
         self.accessors.push(json!({
             "bufferView": pv, "componentType": 5126, "count": n, "type": "VEC3",
             "min": lo, "max": hi
         }));
-        self.accessors.push(json!({
-            "bufferView": nv, "componentType": 5126, "count": n, "type": "VEC3"
-        }));
+        let mut attributes = json!({ "POSITION": position });
+        // Without a complete set of usable normals glTF can compute flat
+        // normals. Never advertise more normals than the view contains.
+        if mesh.normals.len() == n
+            && mesh
+                .normals
+                .iter()
+                .all(|&v| (crate::math::dot(v, v) - 1.0).abs() < 1e-4)
+        {
+            let nv = self.view(
+                mesh.normals.iter().flatten().flat_map(|v| v.to_le_bytes()),
+                34962,
+            );
+            attributes["NORMAL"] = json!(self.accessors.len());
+            self.accessors.push(json!({
+                "bufferView": nv, "componentType": 5126, "count": n, "type": "VEC3"
+            }));
+        }
+        let iv = self.view(mesh.indices.iter().flat_map(|v| v.to_le_bytes()), 34963);
+        let indices = self.accessors.len();
         self.accessors.push(json!({
             "bufferView": iv, "componentType": 5125, "count": mesh.indices.len(), "type": "SCALAR"
         }));
-        let a = self.accessors.len();
-        Some(json!({
-            "attributes": { "POSITION": a - 3, "NORMAL": a - 2 },
-            "indices": a - 1,
-            "material": material,
-        }))
+        Some(json!({ "attributes": attributes, "indices": indices }))
+    }
+
+    fn primitive(&mut self, mesh: &Mesh, materials: &[usize]) -> Option<Value> {
+        let mut primitive = self.geometry(mesh)?;
+        if let Some(&index) = materials.get(mesh.material) {
+            primitive["material"] = json!(index);
+        }
+        Some(primitive)
     }
 
     #[allow(clippy::needless_pass_by_value)]
@@ -107,38 +125,66 @@ impl Gltf {
         self.nodes.len() - 1
     }
 
-    /// A glTF mesh for a loaded model, its material alphas multiplied by `opacity`.
-    fn loaded(&mut self, name: &str, model: &LoadedModel, opacity: f32) -> Option<usize> {
-        let mats: Vec<usize> = model
-            .materials
-            .iter()
-            .map(|m| {
-                let mut m = m.clone();
-                m.color[3] *= opacity;
-                self.material(&m)
-            })
-            .collect();
-        let prims: Vec<Value> = model
+    fn upload(&mut self, model: LoadedModel) -> Uploaded {
+        let primitives = model
             .meshes
             .iter()
-            .filter_map(|m| {
-                let mat = mats.get(m.material).copied().unwrap_or(0);
-                self.primitive(m, mat)
+            .filter_map(|mesh| Some((mesh.material, self.geometry(mesh)?)))
+            .collect();
+        Uploaded {
+            primitives,
+            materials: model.materials,
+        }
+    }
+
+    /// Opacity affects the material, never the vertex or index streams.
+    fn loaded(&mut self, name: &str, model: &Uploaded, opacity: f32) -> Option<usize> {
+        let mut materials = HashMap::new();
+        let prims = model
+            .primitives
+            .iter()
+            .map(|(slot, geometry)| {
+                let mut prim = geometry.clone();
+                if let Some(original) = model.materials.get(*slot) {
+                    let index = materials.entry(*slot).or_insert_with(|| {
+                        let mut m = original.clone();
+                        m.color[3] *= opacity;
+                        self.material(&m)
+                    });
+                    prim["material"] = json!(*index);
+                }
+                prim
             })
             .collect();
         self.mesh(name, prims)
     }
 }
 
+/// Small glTF descriptors replace the source model after its first use.
+struct Uploaded {
+    primitives: Vec<(usize, Value)>,
+    materials: Vec<Material>,
+}
+
 /// Writes the scene as GLB, loading component models through `loader`. Models are loaded
-/// once per distinct path or embedded file.
+/// once per distinct path or embedded file. The root converts the scene's
+/// millimetres to metres, including all component translations.
 pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Vec<u8> {
+    encode(scene, board, loader, true)
+}
+
+/// Exports the original, unscaled millimetre coordinates for consumers that
+/// already convert the model to metres. For standard glTF, use [`write_glb`].
+pub fn write_glb_legacy_mm(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Vec<u8> {
+    encode(scene, board, loader, false)
+}
+
+fn encode(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader, metres: bool) -> Vec<u8> {
     let mut g = Gltf::default();
     let materials: Vec<usize> = scene.materials.iter().map(|m| g.material(m)).collect();
     let mut children = Vec::new();
     for mesh in &scene.meshes {
-        let mat = materials.get(mesh.material).copied().unwrap_or(0);
-        let Some(p) = g.primitive(mesh, mat) else {
+        let Some(p) = g.primitive(mesh, &materials) else {
             continue;
         };
         if let Some(mi) = g.mesh(&mesh.name, vec![p]) {
@@ -146,25 +192,28 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
         }
     }
     // Each distinct model is loaded once; each opacity it is shown at is one glTF mesh.
-    let mut loaded: HashMap<ModelKey, Option<LoadedModel>> = HashMap::new();
+    let mut loaded: HashMap<ModelKey, Option<Uploaded>> = HashMap::new();
     let mut meshes: HashMap<(ModelKey, u32), Option<usize>> = HashMap::new();
     for c in &scene.components {
-        let comp = &board.components[c.component];
+        let Some(comp) = board.components.get(c.component) else {
+            continue;
+        };
         let mut kids = Vec::new();
         for m in &c.models {
-            let model = &comp.models[m.model];
             let gltf_mesh = if let Some(mesh) = &m.generated {
-                let mat = materials.get(mesh.material).copied().unwrap_or(0);
-                g.primitive(mesh, mat)
+                g.primitive(mesh, &materials)
                     .and_then(|p| g.mesh(&mesh.name, vec![p]))
             } else {
+                let Some(model) = comp.models.get(m.model) else {
+                    continue;
+                };
                 let Some(key) = ModelKey::new(model) else {
                     continue;
                 };
                 *meshes.entry((key, m.opacity.to_bits())).or_insert_with(|| {
                     loaded
                         .entry(key)
-                        .or_insert_with(|| loader.load(model))
+                        .or_insert_with(|| loader.load(model).map(|asset| g.upload(asset)))
                         .as_ref()
                         .and_then(|l| g.loaded(key.name(), l, m.opacity))
                 })
@@ -175,14 +224,11 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
         }
         if kids.is_empty()
             && let Some(ph) = &c.placeholder
-        {
-            let mat = materials.get(ph.material).copied().unwrap_or(0);
-            if let Some(mi) = g
-                .primitive(ph, mat)
+            && let Some(mi) = g
+                .primitive(ph, &materials)
                 .and_then(|p| g.mesh(&format!("{}_placeholder", c.designator), vec![p]))
-            {
-                kids.push(g.node(json!({ "mesh": mi })));
-            }
+        {
+            kids.push(g.node(json!({ "mesh": mi })));
         }
         if kids.is_empty() {
             continue;
@@ -208,11 +254,14 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
         "name": "pcb",
         "rotation": [-h, 0.0, 0.0, h],
         "extras": {
-            "units": "mm",
+            "units": if metres { "m" } else { "mm" },
             "origin_nm": [scene.origin.x, scene.origin.y],
             "thickness_mm": scene.thickness,
         }
     });
+    if metres {
+        root["scale"] = json!([0.001, 0.001, 0.001]);
+    }
     // glTF requires every array it carries to be non-empty: leave out what an empty scene
     // does not have.
     if !children.is_empty() {

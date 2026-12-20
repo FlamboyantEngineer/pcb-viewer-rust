@@ -122,10 +122,11 @@ impl Mesh {
     }
 
     fn flat_split(&mut self, rings: &[Vec<Xy>], z: f64, up: bool, depth: usize) {
-        let rings: Vec<&Vec<Xy>> = rings.iter().filter(|r| r.len() >= 3).collect();
-        let Some(outer) = rings.first() else {
+        if rings.first().is_none_or(|ring| ring.len() < 3) {
             return;
-        };
+        }
+        let rings: Vec<&Vec<Xy>> = rings.iter().filter(|r| r.len() >= 3).collect();
+        let outer = rings[0];
         if rings.len() > MAX_HOLES + 1
             && depth < MAX_SPLITS
             && let Some(pieces) = split(&rings)
@@ -206,34 +207,33 @@ impl Mesh {
 
     /// Adds a closed prism: `rings[0]` is the outline, the rest are holes, from `z0` up to `z1`.
     pub fn prism(&mut self, rings: &[Vec<Xy>], z0: f64, z1: f64) {
+        if rings.first().is_none_or(|ring| ring.len() < 3) {
+            return;
+        }
         let (lo, hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
         self.flat(rings, hi, true);
         self.flat(rings, lo, false);
         for (i, r) in rings.iter().enumerate() {
-            self.wall(r, lo, hi, i == 0);
+            if r.len() >= 3 {
+                self.wall(r, lo, hi, i == 0);
+            }
         }
     }
 
-    /// Transforms positions and normals in place. `m` must not shear.
+    /// Transforms positions and normals in place, retaining outward winding.
     pub fn transform(&mut self, m: &Mat4) {
-        let mut linear = *m;
-        linear[12] = 0.0;
-        linear[13] = 0.0;
-        linear[14] = 0.0;
-        let det = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
-            + m[8] * (m[1] * m[6] - m[5] * m[2]);
+        let (normal, reversed) = crate::math::normal_transform(m);
         for p in &mut self.positions {
             let q = apply(m, [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
             *p = [q[0] as f32, q[1] as f32, q[2] as f32];
         }
         for n in &mut self.normals {
-            let q = normalize(apply(
-                &linear,
-                [f64::from(n[0]), f64::from(n[1]), f64::from(n[2])],
-            ));
+            let [x, y, z] = n.map(f64::from);
+            let q =
+                normalize([0, 1, 2].map(|i| normal[i] * x + normal[3 + i] * y + normal[6 + i] * z));
             *n = [q[0] as f32, q[1] as f32, q[2] as f32];
         }
-        if det < 0.0 {
+        if reversed {
             for t in self.indices.as_chunks_mut::<3>().0 {
                 t.swap(1, 2);
             }
@@ -405,6 +405,35 @@ pub fn circle(center: Xy, radius: f64, segments: usize) -> Vec<Xy> {
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_uniform_and_mirrored_scales_keep_normals_perpendicular() {
+        use crate::math::{dot, mul, rotate_z, scale};
+        for sx in [4.0_f64, -4.0, 0.000_004] {
+            let mut mesh = Mesh::new("slope", 0);
+            mesh.triangle([0.0; 3], [1.0, -1.0, 0.0], [0.0, 0.0, 1.0]);
+            let unit = sx.abs() / 4.0_f64;
+            mesh.transform(&mul(&rotate_z(35.0), &scale(sx, unit, unit)));
+            let [a, b, c] = [0, 1, 2].map(|i| mesh.positions[mesh.indices[i] as usize]);
+            let normal = normalize(cross(sub(b, a), sub(c, a)));
+            assert!(
+                dot(normal, mesh.normals[0]) > 0.99999,
+                "{normal:?} vs {:?}",
+                mesh.normals[0]
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_outline_never_promotes_a_cutout_to_a_solid() {
+        let mut mesh = Mesh::new("missing", 0);
+        mesh.prism(
+            &[vec![], vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]],
+            0.0,
+            1.0,
+        );
+        assert!(mesh.is_empty());
+    }
 
     #[test]
     fn square_with_hole_prism() {

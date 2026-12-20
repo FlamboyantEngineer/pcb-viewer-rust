@@ -30,6 +30,11 @@ let mut view = ecad_egui::DrawingView::new(std::sync::Arc::new(drawing));
 
 The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 24`).
 
+`pcb_scene3d::glb::write_glb` exports at physical size. The root applies a scale of
+0.001 to convert scene millimetres to [glTF metres](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#coordinate-system-and-units).
+If your importer already applies this conversion, remove that extra scaling or use
+`pcb_scene3d::glb::write_glb_legacy_mm` for the original unscaled output.
+
 ## Connectivity and saved designs
 
 `Project::analyze` uses the design's source format to name unlabelled nets. A pin's

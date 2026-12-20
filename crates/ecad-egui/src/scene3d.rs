@@ -104,30 +104,9 @@ fn to_srgb(c: [f32; 4]) -> [f32; 4] {
     [f(c[0]), f(c[1]), f(c[2]), c[3]]
 }
 
-/// The matrix that carries normals of a mesh placed by `m` (column-major 4×4): the inverse
-/// transpose of its upper 3×3, column-major. Rotations and uniform scales give `m`'s own 3×3
-/// up to scale; a non-uniform model scale needs the inverse transpose to keep normals
-/// perpendicular to their faces. A singular matrix falls back to its 3×3.
 fn normal_matrix(m: &[f32; 16]) -> [f32; 9] {
-    let a = |r: usize, c: usize| f64::from(m[c * 4 + r]);
-    // Cofactors; cof[r][c] = (-1)^(r+c) · minor(r, c).
-    let cof = |r: usize, c: usize| {
-        let (r0, r1) = ((r + 1) % 3, (r + 2) % 3);
-        let (c0, c1) = ((c + 1) % 3, (c + 2) % 3);
-        a(r0, c0) * a(r1, c1) - a(r0, c1) * a(r1, c0)
-    };
-    let det = a(0, 0) * cof(0, 0) + a(0, 1) * cof(0, 1) + a(0, 2) * cof(0, 2);
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]];
-    }
-    // (M⁻¹)ᵀ = cof / det; column-major element (r, c) at c * 3 + r.
-    let mut out = [0.0; 9];
-    for c in 0..3 {
-        for r in 0..3 {
-            out[c * 3 + r] = (cof(r, c) / det) as f32;
-        }
-    }
-    out
+    let (matrix, _) = pcb_scene3d::math::normal_transform(&m.map(f64::from));
+    matrix.map(|v| v as f32)
 }
 
 fn m32(m: &Mat4) -> [f32; 16] {
