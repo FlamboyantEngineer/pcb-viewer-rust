@@ -21,6 +21,7 @@ mod net;
 mod picture;
 mod prepare;
 mod selection;
+pub use selection::SelectionLook;
 
 pub use net::{LayerStyle, NET_DIM};
 use net::{NetCache, Tint};
@@ -335,6 +336,8 @@ pub struct DrawingView {
     pub navigation: NavigationScheme,
     /// Layer opacity and the fading of artwork off a highlighted net.
     pub style: LayerStyle,
+    /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
+    pub selection_look: SelectionLook,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
     highlight_cache: Option<(u64, Vec<Shape>)>,
@@ -422,6 +425,7 @@ impl DrawingView {
             style: LayerStyle::default(),
             fitted: false,
             screen: None,
+            selection_look: SelectionLook::default(),
             highlight_cache: None,
             hover_cache: None,
             drag_box: None,

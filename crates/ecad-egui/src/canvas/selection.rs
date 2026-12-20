@@ -1,10 +1,148 @@
 //! Screen-space feedback kept separate from cached document artwork.
 
 use super::{
-    Bounds, Color32, DrawingView, Highlight, Mesh2, Owner, Prim, Rect, Rgba, Shape, Stroke,
+    Bounds, Color32, DrawingView, Highlight, Mesh2, Owner, Pos2, Prim, Rect, Rgba, Shape, Stroke,
     StrokeKind, c32, vec2,
 };
+use ecad_draw::{LayerKind, Pt};
 use std::hash::{Hash, Hasher};
+
+/// How selected objects are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum SelectionLook {
+    /// Gold boxes around components and symbols, orange overlays on their parts.
+    #[default]
+    Markers,
+    /// Like KiCad: on sheets a glow that follows the selected strokes, text and pins, with
+    /// a lighter symbol background; on boards the selected artwork whitened in its own colours.
+    KiCad,
+    /// Like Altium: on sheets green dashed boxes around symbols and text and a dashed line
+    /// along wires; on boards a white veil over the whole footprint.
+    Altium,
+}
+
+impl SelectionLook {
+    /// The look of the tool a design comes from: Altium's for Altium, KiCad's otherwise.
+    pub fn for_format(format: ecad_model::SourceFormat) -> Self {
+        match format {
+            ecad_model::SourceFormat::Altium => Self::Altium,
+            _ => Self::KiCad,
+        }
+    }
+}
+
+/// KiCad's selection glow, a light cyan.
+const GLOW: Rgba = Rgba::hex(0xa8_e4ff);
+/// Glow width: 0.12 mm on the sheet, held between 1.5 and 5 screen pixels so it stays
+/// thin when zoomed in and visible when zoomed out.
+const GLOW_MM: f32 = 0.12;
+const GLOW_PX: (f32, f32) = (1.5, 5.0);
+/// How far a selected symbol's background fill moves toward white.
+const BACKGROUND_LIFT: f32 = 0.6;
+/// How far it is then tinted toward the glow colour.
+const GLOW_TINT: f32 = 0.25;
+/// How far selected board artwork moves toward white.
+const BOARD_LIFT: f32 = 0.55;
+/// Altium's selection green, its wire vertex grips and its footprint veil.
+const ALTIUM_GREEN: Color32 = Color32::from_rgb(0, 230, 0);
+const ALTIUM_GRIP: Color32 = Color32::from_rgb(0, 220, 220);
+const ALTIUM_VEIL: Color32 = Color32::from_rgba_premultiplied(0x80, 0x80, 0x80, 0x80);
+
+fn lift(c: Rgba, t: f32) -> Rgba {
+    let [r, g, b, a] = c.0;
+    let up = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * t).round() as u8;
+    Rgba([up(r), up(g), up(b), a])
+}
+
+/// A selected symbol's background: lightened and tinted toward the glow.
+fn lit_background(c: Rgba) -> Rgba {
+    let [r, g, b, a] = lift(c, BACKGROUND_LIFT).0;
+    let mix =
+        |v: u8, w: u8| (f32::from(v) + (f32::from(w) - f32::from(v)) * GLOW_TINT).round() as u8;
+    Rgba([mix(r, GLOW.0[0]), mix(g, GLOW.0[1]), mix(b, GLOW.0[2]), a])
+}
+
+fn light(c: Rgba) -> bool {
+    let [r, g, b, _] = c.0;
+    0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b) > 160.0
+}
+
+/// A background fill: filled, and pale (a symbol body), not ink-coloured (a pin arrow).
+fn background(prim: &Prim, color: Rgba) -> bool {
+    matches!(prim, Prim::Fill { .. }) && light(color)
+}
+
+/// Adds the glow of `prim`, `g` millimetres wide around its ink.
+fn add_glow(mesh: &mut Mesh2, prim: &Prim, bounds: Bounds, g: f32) {
+    match prim {
+        Prim::Fill { rings } => {
+            mesh.fill(rings, GLOW);
+            for ring in rings {
+                mesh.polyline(ring, 2.0 * g, true, GLOW);
+            }
+        }
+        Prim::Stroke {
+            points,
+            width,
+            closed,
+        } => mesh.polyline(points, width + 2.0 * g, *closed, GLOW),
+        Prim::Circle {
+            center,
+            radius,
+            width,
+        } => {
+            if *width > 0.0 {
+                mesh.ring(
+                    *center,
+                    (radius - width / 2.0 - g).max(0.0),
+                    radius + width / 2.0 + g,
+                    GLOW,
+                );
+            } else {
+                mesh.disc(*center, radius + g, GLOW);
+            }
+        }
+        Prim::Text { .. } => {
+            if let Some(t) = prim.stroke_text() {
+                for s in &t.strokes {
+                    mesh.polyline(s, t.pen + 2.0 * g, false, GLOW);
+                }
+            } else if !bounds.is_empty() {
+                // Outline text is painted by egui over the artwork, not into this mesh:
+                // a translucent plate keeps it readable.
+                let b = bounds.expand(g);
+                mesh.fill(&[rect_ring(&b)], GLOW.with_alpha(0x70));
+            }
+        }
+        Prim::Image { .. } => {
+            mesh.polyline(&rect_ring(&bounds), 2.0 * g, true, GLOW);
+        }
+    }
+}
+
+fn rect_ring(b: &Bounds) -> Vec<Pt> {
+    vec![b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]]
+}
+
+fn dashed(shapes: &mut Vec<Shape>, points: &[Pos2], width: f32) {
+    shapes.extend(Shape::dashed_line(
+        points,
+        Stroke::new(width, ALTIUM_GREEN),
+        4.0,
+        3.0,
+    ));
+}
+
+fn grip(shapes: &mut Vec<Shape>, at: Pos2, fill: Color32) {
+    let r = Rect::from_center_size(at, vec2(6.0, 6.0));
+    shapes.push(Shape::rect_filled(r, 0.0, fill));
+    shapes.push(Shape::rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0, Color32::from_rgb(0, 80, 80)),
+        StrokeKind::Inside,
+    ));
+}
 
 const GOLD: Rgba = Rgba::hex(0xff_ce58);
 const LABEL: Rgba = Rgba::hex(0x8c_e4ff);
@@ -172,6 +310,229 @@ impl DrawingView {
     }
 
     fn selection_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        let sheet = self
+            .drawing
+            .layers
+            .iter()
+            .any(|l| l.kind == LayerKind::Schematic);
+        match (self.selection_look, sheet) {
+            (SelectionLook::Markers, _) => self.marker_shapes(rect, h),
+            (SelectionLook::KiCad, true) => self.glow_shape(rect, h).into_iter().collect(),
+            (SelectionLook::KiCad, false) => self.lift_shape(rect, h, true).into_iter().collect(),
+            (SelectionLook::Altium, true) => self.altium_sheet_shapes(rect, h),
+            (SelectionLook::Altium, false) => self.altium_board_shapes(rect, h),
+        }
+    }
+
+    /// Whether an item of `owner` is drawn as selected. With `parts`, the pins and fields of
+    /// a selected symbol, the pins of a selected sheet link and the pads of a selected
+    /// component count too.
+    fn covers(&self, h: &Highlight, owner: Owner, parts: bool) -> bool {
+        if self.drawing.targets.opposite.contains(&owner) {
+            return false;
+        }
+        h.selected.contains(&owner)
+            || parts
+                && match owner {
+                    Owner::Pin { symbol, .. } | Owner::Field { symbol, .. } => {
+                        h.selected.contains(&Owner::Symbol(symbol))
+                    }
+                    Owner::SheetPin { sheet, .. } => {
+                        h.selected.contains(&Owner::SheetSymbol(sheet))
+                    }
+                    _ => self
+                        .drawing
+                        .targets
+                        .members
+                        .get(&owner)
+                        .is_some_and(|c| h.selected.contains(c)),
+                }
+    }
+
+    /// Selected items on visible layers, `(layer, item)`, back to front. A through pad
+    /// keeps only its foremost visible copy, with the drill over it.
+    fn selected_items(&self, h: &Highlight, parts: bool) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut pads = std::collections::HashMap::new();
+        for index in self.layer_order().into_iter().rev() {
+            let layer = &self.drawing.layers[index];
+            if !self.is_visible(&layer.key) {
+                continue;
+            }
+            for (i, item) in layer.items.iter().enumerate().rev() {
+                if item.clear || !item.owner.is_some_and(|o| self.covers(h, o, parts)) {
+                    continue;
+                }
+                if let Some(Owner::Pad(p)) = item.owner
+                    && layer.kind != LayerKind::Drill
+                    && *pads.entry(p).or_insert(index) != index
+                {
+                    continue;
+                }
+                out.push((index, i));
+            }
+        }
+        out.reverse();
+        out
+    }
+
+    /// KiCad sheets: a glow behind every selected stroke, fill and text, the artwork
+    /// painted again over it and the symbol background lightened.
+    fn glow_shape(&self, rect: Rect, h: &Highlight) -> Option<Shape> {
+        let items = self.selected_items(h, true);
+        if items.is_empty() {
+            return None;
+        }
+        let scale = self.camera.scale.max(f32::EPSILON);
+        let g = (GLOW_MM * scale).clamp(GLOW_PX.0, GLOW_PX.1) / scale;
+        let item = |&(l, i): &(usize, usize)| {
+            let layer = &self.drawing.layers[l];
+            let it = &layer.items[i];
+            (it, it.color.unwrap_or(layer.color))
+        };
+        let mut mesh = Mesh2::default();
+        // A symbol or sheet link drawn without a background fill gets one: its closed body outlines
+        // filled with lightened paper.
+        let filled: std::collections::HashSet<Owner> = items
+            .iter()
+            .map(item)
+            .filter(|(it, color)| background(&it.prim, *color))
+            .filter_map(|(it, _)| it.owner)
+            .collect();
+        let paper = lit_background(self.drawing.background);
+        for (it, _) in items.iter().map(item) {
+            if let (
+                Some(owner @ (Owner::Symbol(_) | Owner::SheetSymbol(_))),
+                Prim::Stroke { points, closed, .. },
+            ) = (it.owner, &it.prim)
+                && !filled.contains(&owner)
+                && (*closed || points.first() == points.last())
+                && points.len() >= 3
+            {
+                mesh.fill(std::slice::from_ref(points), paper);
+            }
+        }
+        // Backgrounds first, so the glow and ink of what lies on them stay on top.
+        for (it, color) in items.iter().map(item) {
+            if background(&it.prim, color) {
+                add_glow(&mut mesh, &it.prim, it.bounds(), g);
+                mesh.add(&it.prim, lit_background(color));
+            }
+        }
+        for (it, color) in items.iter().map(item) {
+            if !background(&it.prim, color) {
+                add_glow(&mut mesh, &it.prim, it.bounds(), g);
+            }
+        }
+        for (it, color) in items.iter().map(item) {
+            if !background(&it.prim, color) {
+                mesh.add(&it.prim, color);
+            }
+        }
+        self.mesh_shape(rect, &mesh.into(), 1.0)
+    }
+
+    /// Boards: the selected artwork painted again in its own colours moved toward white.
+    /// Drill holes keep their colour so pads stay open.
+    fn lift_shape(&self, rect: Rect, h: &Highlight, parts: bool) -> Option<Shape> {
+        let mut mesh = Mesh2::default();
+        for (l, i) in self.selected_items(h, parts) {
+            let layer = &self.drawing.layers[l];
+            let it = &layer.items[i];
+            let color = it.color.unwrap_or(layer.color);
+            let color = if layer.kind == LayerKind::Drill {
+                color
+            } else {
+                lift(color, BOARD_LIFT)
+            };
+            mesh.add(&it.prim, color);
+        }
+        self.mesh_shape(rect, &mesh.into(), 1.0)
+    }
+
+    /// Altium boards: a white veil over each selected footprint; other selected objects
+    /// whitened like KiCad's.
+    fn altium_board_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        let mut shapes: Vec<Shape> = self.lift_shape(rect, h, false).into_iter().collect();
+        for &owner in &h.selected {
+            if matches!(owner, Owner::Component(_))
+                && let Some(b) = self.mark_bounds(owner)
+            {
+                shapes.push(Shape::rect_filled(
+                    self.screen_rect(rect, &b),
+                    0.0,
+                    ALTIUM_VEIL,
+                ));
+            }
+        }
+        shapes
+    }
+
+    /// Altium sheets: a green dashed box around each selected symbol, its fields and other
+    /// selected text and objects, grips on a symbol's corners, and a dashed line along a
+    /// selected wire with grips on its vertices.
+    fn altium_sheet_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
+        let mut shapes = Vec::new();
+        let mut boxes = Vec::new();
+        for &owner in &h.selected {
+            if let Owner::Wire(_) = owner {
+                for layer in &self.drawing.layers {
+                    if !self.is_visible(&layer.key) {
+                        continue;
+                    }
+                    for it in layer.items.iter().filter(|it| it.owner == Some(owner)) {
+                        if let Prim::Stroke { points, closed, .. } = &it.prim {
+                            let mut line: Vec<Pos2> = points
+                                .iter()
+                                .map(|p| self.camera.to_screen(rect, *p))
+                                .collect();
+                            if *closed && let Some(&first) = line.first() {
+                                line.push(first);
+                            }
+                            dashed(&mut shapes, &line, 1.0);
+                            for &p in &line {
+                                grip(&mut shapes, p, ALTIUM_GRIP);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            boxes.push((owner, matches!(owner, Owner::Symbol(_))));
+            if let Owner::Symbol(s) = owner {
+                let fields: Vec<Owner> = self
+                    .owner_bounds()
+                    .keys()
+                    .filter(|o| matches!(o, Owner::Field { symbol, .. } if *symbol == s))
+                    .copied()
+                    .collect();
+                boxes.extend(fields.into_iter().map(|f| (f, false)));
+            }
+        }
+        for (owner, grips) in boxes {
+            let Some(b) = self.mark_bounds(owner) else {
+                continue;
+            };
+            let r = self.screen_rect(rect, &b).expand(2.0);
+            let corners = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ];
+            let mut ring = corners.to_vec();
+            ring.push(r.left_top());
+            dashed(&mut shapes, &ring, 1.0);
+            if grips {
+                for c in corners {
+                    grip(&mut shapes, c, ALTIUM_GREEN);
+                }
+            }
+        }
+        shapes
+    }
+
+    fn marker_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
         let mut shapes = Vec::new();
         if h.selected.iter().any(|&o| !box_owner(o)) {
             shapes.extend(self.detail_shape(rect, h, None));
@@ -199,6 +560,7 @@ impl DrawingView {
         } else {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             key.hash(&mut hasher);
+            self.selection_look.hash(&mut hasher);
             h.selected.hash(&mut hasher);
             let hash = hasher.finish();
             if self
@@ -392,5 +754,187 @@ mod tests {
         assert!(mesh.colors.contains(&DETAIL));
         assert!(mesh.colors.contains(&DETAIL.with_alpha(0x47)));
         assert!(mesh.colors.iter().all(|c| c.0[0..3] == DETAIL.0[0..3]));
+    }
+
+    fn sheet_view(
+        sheet: &ecad_model::schematic::Sheet,
+        theme: &ecad_draw::sheet::SheetTheme,
+    ) -> DrawingView {
+        DrawingView::new(std::sync::Arc::new(ecad_draw::sheet::sheet_drawing(
+            sheet, theme,
+        )))
+    }
+
+    fn one_symbol_sheet() -> ecad_model::schematic::Sheet {
+        use ecad_model::geometry::Shape as Geometry;
+        use ecad_model::geometry::{Point, mm};
+        use ecad_model::schematic::{SchGraphic, SchSymbol, Sheet};
+        let body = SchGraphic {
+            shape: Geometry::Rect {
+                min: Point::new(mm(0.0), mm(0.0)),
+                max: Point::new(mm(10.0), mm(5.0)),
+                corner_radius: 0,
+            },
+            stroke: ecad_model::geometry::Stroke::default(),
+            fill: ecad_model::geometry::Fill::None,
+        };
+        Sheet {
+            symbols: vec![SchSymbol {
+                designator: "U1".into(),
+                graphics: vec![body],
+                ..SchSymbol::default()
+            }],
+            ..Sheet::default()
+        }
+    }
+
+    fn colours(shape: &Shape) -> Vec<Color32> {
+        match shape {
+            Shape::Mesh(m) => m.vertices.iter().map(|v| v.color).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn kicad_sheet_glow_follows_the_ink_and_keeps_its_colour_on_top() {
+        let sheet = one_symbol_sheet();
+        let mut view = sheet_view(&sheet, &ecad_draw::sheet::SheetTheme::kicad());
+        view.selection_look = SelectionLook::KiCad;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(400.0));
+        let mut h = Highlight::default();
+        h.selected.insert(Owner::Symbol(0));
+        let glow = |view: &mut DrawingView, scale: f32| {
+            view.camera.scale = scale;
+            let shapes = view.selection_shapes(rect, &h);
+            let [shape] = shapes.as_slice() else {
+                panic!("one glow mesh expected")
+            };
+            let c = colours(shape);
+            assert!(c.contains(&c32(GLOW)), "glow");
+            assert!(c.contains(&c32(Rgba::hex(0x84_0000))), "outline redrawn");
+            assert!(
+                c.contains(&c32(lit_background(view.drawing.background))),
+                "body lit"
+            );
+            shape.visual_bounding_rect()
+        };
+        // The glow keeps at least two pixels around the outline when zoomed out, and at
+        // most five when zoomed in.
+        let far = glow(&mut view, 2.0);
+        let b = view.owner_bounds()[&Owner::Symbol(0)];
+        let body = view.screen_rect(rect, &b);
+        assert!(far.width() - body.width() >= 2.0 * GLOW_PX.0);
+        let near = glow(&mut view, 200.0);
+        let b = view.owner_bounds()[&Owner::Symbol(0)];
+        let body = view.screen_rect(rect, &b);
+        assert!(near.width() - body.width() <= 2.0 * GLOW_PX.1 + 1.0);
+    }
+
+    #[test]
+    fn kicad_board_selection_whitens_its_own_colours_and_leaves_holes() {
+        use crate::canvas::fixture::{arc, board_view_drawing};
+        use ecad_model::layer::Side;
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        view.selection_look = SelectionLook::KiCad;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
+        let mut h = Highlight::default();
+        h.selected.insert(Owner::Pad(2));
+        let shapes = view.selection_shapes(rect, &h);
+        let [shape] = shapes.as_slice() else {
+            panic!("one whitened mesh expected")
+        };
+        let lifted: Vec<Color32> = view
+            .drawing
+            .layers
+            .iter()
+            .filter(|l| l.items.iter().any(|it| it.owner == Some(Owner::Pad(2))))
+            .map(|l| {
+                if l.kind == LayerKind::Drill {
+                    c32(l.color)
+                } else {
+                    c32(lift(l.color, BOARD_LIFT))
+                }
+            })
+            .collect();
+        assert!(!lifted.is_empty());
+        assert!(colours(shape).iter().all(|c| lifted.contains(c)));
+        assert!(shapes.iter().all(|s| !matches!(s, Shape::Rect(_))));
+    }
+
+    #[test]
+    fn altium_board_veils_the_whole_footprint() {
+        use crate::canvas::fixture::{arc, board_view_drawing};
+        use ecad_model::layer::Side;
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        view.selection_look = SelectionLook::Altium;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
+        let mut h = Highlight::default();
+        h.selected.insert(Owner::Component(1));
+        let shapes = view.selection_shapes(rect, &h);
+        let bounds = view.mark_bounds(Owner::Component(1)).unwrap();
+        let expected = view.screen_rect(rect, &bounds);
+        assert!(shapes.iter().any(|s| matches!(
+            s,
+            Shape::Rect(r) if r.fill == ALTIUM_VEIL && r.rect == expected
+        )));
+    }
+
+    #[test]
+    fn altium_sheet_dashes_boxes_and_runs_along_wires() {
+        use ecad_model::geometry::{Point, mm};
+        use ecad_model::schematic::Wire;
+        let mut sheet = one_symbol_sheet();
+        sheet.wires.push(Wire {
+            points: vec![
+                Point::new(mm(20.0), mm(0.0)),
+                Point::new(mm(30.0), mm(0.0)),
+                Point::new(mm(30.0), mm(10.0)),
+            ],
+            ..Wire::default()
+        });
+        let mut view = sheet_view(&sheet, &ecad_draw::sheet::SheetTheme::altium());
+        view.selection_look = SelectionLook::Altium;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(400.0));
+        view.camera.scale = 8.0;
+        let green = |shapes: &[Shape]| {
+            shapes
+                .iter()
+                .filter(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == ALTIUM_GREEN))
+                .count()
+        };
+        let grips = |shapes: &[Shape], fill| {
+            shapes
+                .iter()
+                .filter(|s| matches!(s, Shape::Rect(r) if r.fill == fill))
+                .count()
+        };
+        let mut h = Highlight::default();
+        h.selected.insert(Owner::Symbol(0));
+        let symbol = view.selection_shapes(rect, &h);
+        assert!(green(&symbol) > 4, "dashed box");
+        assert_eq!(grips(&symbol, ALTIUM_GREEN), 4, "corner grips");
+        h.selected.clear();
+        h.selected.insert(Owner::Wire(0));
+        let wire = view.selection_shapes(rect, &h);
+        assert!(green(&wire) > 2, "dashed run");
+        assert_eq!(grips(&wire, ALTIUM_GRIP), 3, "one grip per vertex");
+    }
+
+    #[test]
+    fn selection_look_follows_the_source_format() {
+        use ecad_model::SourceFormat;
+        assert_eq!(
+            SelectionLook::for_format(SourceFormat::Altium),
+            SelectionLook::Altium
+        );
+        assert_eq!(
+            SelectionLook::for_format(SourceFormat::KiCad),
+            SelectionLook::KiCad
+        );
+        assert_eq!(
+            SelectionLook::for_format(SourceFormat::Gerber),
+            SelectionLook::KiCad
+        );
+        assert_eq!(SelectionLook::default(), SelectionLook::Markers);
     }
 }
