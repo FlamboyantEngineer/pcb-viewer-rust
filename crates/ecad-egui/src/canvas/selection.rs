@@ -902,7 +902,7 @@ mod tests {
                 }
             })
             .collect();
-        assert!(!lifted.is_empty());
+        assert_ne!(lifted.len(), 0);
         assert!(colours(shape).iter().all(|c| lifted.contains(c)));
         assert!(shapes.iter().all(|s| !matches!(s, Shape::Rect(_))));
     }
