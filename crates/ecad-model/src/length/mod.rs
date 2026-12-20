@@ -358,6 +358,7 @@ fn net_lengths(
     for (i, t) in board.tracks.iter().enumerate() {
         if let Some(net) = t.net
             && t.layer.is_copper()
+            && graph::routable(t)
         {
             tracks_by_net.entry(net).or_default().push(i);
         }
@@ -405,25 +406,52 @@ fn net_lengths(
     out
 }
 
-/// Height of every copper layer from the top of the stack, nanometres, at the middle of the
-/// foil, in stack order. Uses the board stack-up when it lists every copper layer, otherwise
-/// spreads the copper layers evenly over [`Board::thickness`].
-pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
-    let layers = board.copper_layers();
-    let mut found = HashMap::new();
-    let mut acc = 0.0;
-    for e in &board.stackup {
-        let t = e.thickness.max(0) as f64;
-        if let Some(l) = e.layer
-            && l.is_copper()
-        {
-            found.insert(l, acc + t / 2.0);
+/// Indices of the physical foils in logical order, with a positive gap
+/// between each pair. Reject partial, duplicated and reordered stacks.
+fn stackup_foils(board: &Board, layers: &[Layer]) -> Option<Vec<usize>> {
+    let mut positions = Vec::with_capacity(layers.len());
+    let mut separated = true;
+    for (i, row) in board.stackup.iter().enumerate() {
+        if row.material == crate::layer::StackMaterial::Copper {
+            if !separated || row.layer? != *layers.get(positions.len())? {
+                return None;
+            }
+            positions.push(i);
+            separated = false;
+        } else if row.material.structural() && row.thickness > 0 {
+            separated = true;
         }
-        acc += t;
     }
-    if layers.iter().all(|l| found.contains_key(l)) {
-        return layers.into_iter().map(|l| (l, found[&l])).collect();
+    (positions.len() == layers.len()).then_some(positions)
+}
+
+/// Depth of each foil centre in nanometres from the surface of the first
+/// copper layer. Includes structural films, excluding surface coatings.
+/// Returns `None` when the stack cannot place every copper layer reliably.
+pub fn stackup_copper_heights(board: &Board) -> Option<Vec<(Layer, f64)>> {
+    let layers = board.copper_layers();
+    let positions = stackup_foils(board, &layers)?;
+    let mut depth = 0.0;
+    let mut heights = Vec::with_capacity(layers.len());
+    for row in &board.stackup[positions[0]..] {
+        let thickness = row.thickness.max(0) as f64;
+        if row.material == crate::layer::StackMaterial::Copper {
+            heights.push((row.layer?, depth + thickness / 2.0));
+        }
+        if row.material.structural() {
+            depth += thickness;
+        }
     }
+    Some(heights)
+}
+
+/// Depth of each foil centre in stack order from [`stackup_copper_heights`].
+/// Falls back to even spacing over [`Board::thickness`] for incomplete stacks.
+pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
+    if let Some(heights) = stackup_copper_heights(board) {
+        return heights;
+    }
+    let layers = board.copper_layers();
     let thickness = if board.thickness > 0 {
         board.thickness
     } else {
@@ -465,6 +493,10 @@ pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
         let Some(&neg) = ids.get(format!("{stem}{other}").as_str()) else {
             continue;
         };
+        let negative = &board.nets[neg];
+        if is_power_net(&negative.name, negative.class.as_deref()) {
+            continue;
+        }
         let short = stem.rsplit('/').next().unwrap_or(stem);
         let short = short.trim_end_matches(['_', '-', '.']);
         out.push(DiffPair {
@@ -492,6 +524,11 @@ pub(crate) fn pad_ref(board: &Board, pad: usize) -> PadRef {
 }
 
 fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths> {
+    fn prefix(d: &str) -> &str {
+        let len = d.bytes().take_while(u8::is_ascii_alphabetic).count();
+        &d[..len]
+    }
+
     let by_net: HashMap<NetId, &NetLengths> = nets.iter().map(|n| (n.net, n)).collect();
     board
         .diff_pairs
@@ -511,23 +548,25 @@ fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths>
                 // Same two parts first; then a part shared at one end with the other end on
                 // parts of the same kind (`C13`/`C12` AC-coupling caps on each leg).
                 let mut matched = Vec::new();
+                let mut unmatched = Vec::new();
                 for (k, a) in &pos {
                     if let Some(b) = neg.remove(k) {
                         matched.push((k.clone(), *a, b));
+                    } else {
+                        unmatched.push((k, a));
                     }
                 }
-                for (k, a) in &pos {
-                    if matched.iter().any(|(m, _, _)| m == k) {
-                        continue;
+                for (k, a) in unmatched {
+                    if neg.is_empty() {
+                        break;
                     }
-                    let prefix = |d: &str| {
-                        d.chars()
-                            .take_while(char::is_ascii_alphabetic)
-                            .collect::<String>()
-                    };
                     let hit = neg.keys().find(|nk| {
                         (0..2).any(|i| {
-                            (0..2).any(|j| nk[j] == k[i] && prefix(&nk[1 - j]) == prefix(&k[1 - i]))
+                            (0..2).any(|j| {
+                                let left = &nk[1 - j];
+                                let right = &k[1 - i];
+                                nk[j] == k[i] && prefix(left) == prefix(right)
+                            })
                         })
                     });
                     if let Some(nk) = hit.cloned()
@@ -635,8 +674,8 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
             if let Some(hops) = route {
                 for &(a, b) in &hops {
                     if let Some(p) = pairs.get(&(a, b)) {
-                        out.track_length += p.track_length;
-                        out.via_length += p.via_length;
+                        out.track_length = out.track_length.saturating_add(p.track_length);
+                        out.via_length = out.via_length.saturating_add(p.via_length);
                         out.delay_ps += p.track_delay_ps + p.via_delay_ps;
                     }
                     out.hops.push([pad_ref(board, a), pad_ref(board, b)]);
@@ -644,11 +683,14 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
                 if let (Some(&(a, _)), Some(&(_, b))) = (hops.first(), hops.last()) {
                     for pad in [a, b] {
                         let (l, d) = model.die(&board.pads[pad]);
-                        out.die_length += l;
+                        out.die_length = out.die_length.saturating_add(l);
                         out.delay_ps += d;
                     }
                 }
-                out.length = out.track_length + out.via_length + out.die_length;
+                out.length = out
+                    .track_length
+                    .saturating_add(out.via_length)
+                    .saturating_add(out.die_length);
             }
             out
         })
@@ -690,7 +732,7 @@ fn xsignal_route(
             let same_part = board.pads[m].component.is_some()
                 && board.pads[m].component == board.pads[n].component;
             let w = if let Some(p) = pairs.get(&(n, m)) {
-                (p.track_length + p.via_length) as f64
+                p.track_length as f64 + p.via_length as f64
             } else if same_part {
                 0.0
             } else {

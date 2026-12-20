@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use crate::board::{Board, Pad};
 use crate::geometry::Coord;
-use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, StackMaterial};
+use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer};
 
 /// Permittivity assumed for a dielectric the source gives none for (FR-4 core, as KiCad).
 pub const DEFAULT_DIELECTRIC_CONSTANT: f64 = 4.5;
@@ -79,48 +79,29 @@ impl DelayModel {
     /// Builds the model from the board's stack-up.
     pub fn from_board(board: &Board) -> Self {
         let copper = board.copper_layers();
-        // Copper positions in the stack-up and the dielectrics between them.
         let mut assumed = false;
-        let mut slots: Vec<(Option<Layer>, f64, f64)> = Vec::new(); // (copper, thickness, er)
-        for e in &board.stackup {
-            match e.material {
-                StackMaterial::Copper => slots.push((e.layer, 0.0, 0.0)),
-                StackMaterial::Dielectric
-                | StackMaterial::Adhesive
-                | StackMaterial::Stiffener
-                | StackMaterial::Coverlay => {
-                    let er = e
-                        .dielectric_constant
-                        .filter(|v| *v >= 1.0)
-                        .unwrap_or_else(|| {
-                            assumed = true;
-                            DEFAULT_DIELECTRIC_CONSTANT
-                        });
-                    slots.push((None, e.thickness.max(0) as f64, er));
-                }
-                _ => {}
-            }
-        }
-        let positions: Vec<usize> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.0.is_some_and(Layer::is_copper))
-            .map(|(i, _)| i)
-            .collect();
-        let have_stack = positions.len() == copper.len()
+        // Only dielectric runs between actual foils affect delay. A cover
+        // film or reinforcement outside the stack needs no assumed Er.
+        let gaps: Vec<(f64, f64)> = if let Some(positions) = super::stackup_foils(board, &copper)
             && copper.len() >= 2
-            && positions
-                .iter()
-                .zip(&copper)
-                .all(|(&i, l)| slots[i].0 == Some(*l));
-        // (thickness, thickness*er) of the dielectric run between copper i and i+1.
-        let gaps: Vec<(f64, f64)> = if have_stack {
+        {
             positions
                 .windows(2)
                 .map(|w| {
-                    slots[w[0] + 1..w[1]]
+                    board.stackup[w[0] + 1..w[1]]
                         .iter()
-                        .fold((0.0, 0.0), |(t, te), s| (t + s.1, te + s.1 * s.2))
+                        .filter(|row| row.material.structural() && row.thickness > 0)
+                        .fold((0.0, 0.0), |(t, te), row| {
+                            let h = row.thickness as f64;
+                            let er = row
+                                .dielectric_constant
+                                .filter(|v| *v >= 1.0 && (h * *v).is_finite())
+                                .unwrap_or_else(|| {
+                                    assumed = true;
+                                    DEFAULT_DIELECTRIC_CONSTANT
+                                });
+                            (t + h, te + h * er)
+                        })
                 })
                 .collect()
         } else {
@@ -139,11 +120,12 @@ impl DelayModel {
                 n
             ]
         };
-        let mean = |g: &[(f64, f64)]| {
+        let mut mean = |g: &[(f64, f64)]| {
             let (t, te) = g.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-            if t > 0.0 {
+            if t > 0.0 && te.is_finite() {
                 te / t
             } else {
+                assumed = true;
                 DEFAULT_DIELECTRIC_CONSTANT
             }
         };

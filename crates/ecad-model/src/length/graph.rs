@@ -9,8 +9,10 @@ use crate::board::{Board, FlatRegion, Track};
 use crate::geometry::{Coord, Point, Shape};
 use crate::layer::{Layer, LayerSpan};
 
-/// Points closer than this (1 µm) are the same point.
-const SNAP: f64 = 1_000.0;
+/// End points within one micrometre on a layer share a node.
+const SNAP_NM: Coord = 1_000;
+const SNAP: f64 = SNAP_NM as f64;
+type EndCells = HashMap<(Layer, Coord, Coord), Vec<usize>>;
 
 /// Search cost of a leg per nanometre, relative to a track.
 const LEG_COST: f64 = 1.5;
@@ -97,15 +99,44 @@ impl Graph {
     }
 
     /// The track-end node at `point` on `layer`, shared with any end within [`SNAP`].
-    fn end_node(&mut self, ends: &mut Vec<usize>, layer: Layer, point: Point) -> usize {
-        if let Some(&n) = ends
-            .iter()
-            .find(|&&n| self.nodes[n].layer == layer && self.nodes[n].point.distance(point) <= SNAP)
-        {
+    fn end_node(
+        &mut self,
+        cells: Option<&mut EndCells>,
+        first: usize,
+        layer: Layer,
+        point: Point,
+    ) -> usize {
+        let Some(cells) = cells else {
+            // Small nets need only a few comparisons, with no hash table.
+            return (first..self.nodes.len())
+                .find(|&n| {
+                    self.nodes[n].layer == layer && self.nodes[n].point.distance(point) <= SNAP
+                })
+                .unwrap_or_else(|| self.node(layer, point, None));
+        };
+        // Only the containing cell and its neighbours can be in range.
+        // Retain the first inserted node if multiple candidates qualify.
+        let x = point.x.div_euclid(SNAP_NM);
+        let y = point.y.div_euclid(SNAP_NM);
+        let mut best: Option<usize> = None;
+        for i in x - 1..=x + 1 {
+            for j in y - 1..=y + 1 {
+                if let Some(cell) = cells.get(&(layer, i, j)) {
+                    for &n in cell {
+                        if best.is_none_or(|earlier| n < earlier)
+                            && self.nodes[n].point.distance(point) <= SNAP
+                        {
+                            best = Some(n);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(n) = best {
             return n;
         }
         let n = self.node(layer, point, None);
-        ends.push(n);
+        cells.entry((layer, x, y)).or_default().push(n);
         n
     }
 
@@ -173,14 +204,20 @@ impl Graph {
 
         // Vias: a node on every spanned layer, barrels between them.
         let mut via_faces: Vec<(usize, Coord)> = Vec::new();
+        // Stacked microvias meet at a shared landing, even when no track
+        // terminates there. Keep each barrel's identity and vertical length.
+        let mut landings = HashMap::new();
         for &vi in vias {
             let v = &board.vias[vi];
             let mut column = Vec::new();
             for layer in layers_in(v.span) {
-                let n = g.node(layer, v.position, None);
+                let index = *landings.entry((layer, v.position)).or_insert_with(|| {
+                    via_faces.push((g.node(layer, v.position, None), 0));
+                    via_faces.len() - 1
+                });
                 let reach = v.diameter_on(layer).unwrap_or(0).max(v.drill);
-                via_faces.push((n, reach));
-                column.push(n);
+                via_faces[index].1 = via_faces[index].1.max(reach);
+                column.push(via_faces[index].0);
             }
             for w in column.windows(2) {
                 let h = (z[&g.nodes[w[1]].layer] - z[&g.nodes[w[0]].layer]).abs();
@@ -189,19 +226,25 @@ impl Graph {
         }
 
         // Track ends.
-        let mut ends = Vec::new();
+        let mut cells = (tracks.len() >= 32).then(EndCells::new);
+        let first_end = g.nodes.len();
         let mut track_ends = Vec::with_capacity(tracks.len());
         let mut end_width: HashMap<usize, Coord> = HashMap::new();
         for &ti in tracks {
             let t = &board.tracks[ti];
             let (s, e) = endpoints(&t.shape);
-            let a = g.end_node(&mut ends, t.layer, s);
-            let b = g.end_node(&mut ends, t.layer, e);
+            let a = g.end_node(cells.as_mut(), first_end, t.layer, s);
+            let b = g.end_node(cells.as_mut(), first_end, t.layer, e);
             track_ends.push((a, b));
             for n in [a, b] {
-                end_width.entry(n).or_insert(t.width);
+                // The widest round cap determines how far this junction
+                // reaches, independently of the track order in the file.
+                let width = end_width.entry(n).or_default();
+                *width = (*width).max(t.width);
             }
         }
+        drop(cells);
+        let ends = first_end..g.nodes.len();
         // Delay of a straight leg of length `w` from node `n` on `layer`.
         let leg = |end_width: &HashMap<usize, Coord>, n: usize, layer: Layer, w: f64| {
             let width = end_width.get(&n).copied().unwrap_or(REFERENCE_WIDTH);
@@ -215,8 +258,8 @@ impl Graph {
             .map(|&(a, b)| vec![Split { t: 0.0, node: a }, Split { t: 1.0, node: b }])
             .collect();
         let crossers = ends
-            .iter()
-            .map(|&n| (n, Anchor::End))
+            .clone()
+            .map(|n| (n, Anchor::End))
             .chain(pad_faces.iter().map(|(n, faces)| (*n, Anchor::Pad(faces))))
             .chain(via_faces.iter().map(|&(n, reach)| (n, Anchor::Via(reach))));
         for (n, anchor) in crossers {
@@ -261,9 +304,10 @@ impl Graph {
                             continue;
                         }
                     }
-                    // A via centre: the centre line passes within its land.
+                    // A via land can meet the side of a trace. Use the same
+                    // copper overlap test as for an end cap below.
                     Anchor::Via(reach) => {
-                        if near_end || dist > reach as f64 / 2.0 {
+                        if near_end || dist > f64::midpoint(reach as f64, t.width as f64) {
                             continue;
                         }
                     }
@@ -294,7 +338,7 @@ impl Graph {
 
         // Legs: track ends inside (or within half their width of) pad or via copper, vias
         // inside pads.
-        for &n in &ends {
+        for n in ends {
             let (layer, p) = (g.nodes[n].layer, g.nodes[n].point);
             let half = end_width.get(&n).copied().unwrap_or(0) as f64 / 2.0;
             for (c, rings) in &pad_faces {
@@ -393,10 +437,19 @@ impl Graph {
     ) {
         // Which edges reach a pad at all.
         let mut reached = vec![false; self.nodes.len()];
-        let all_pad_nodes: Vec<usize> = self.pad_nodes.values().flatten().copied().collect();
-        let (d, _) = self.dijkstra(&all_pad_nodes);
-        for (i, v) in d.iter().enumerate() {
-            reached[i] = v.is_finite();
+        // Floating copper only needs reachability, not distances or paths.
+        let mut pending: Vec<usize> = self.pad_nodes.values().flatten().copied().collect();
+        while let Some(node) = pending.pop() {
+            if std::mem::replace(&mut reached[node], true) {
+                continue;
+            }
+            for &index in &self.adj[node] {
+                let edge = self.edges[index];
+                let other = if node == edge.a { edge.b } else { edge.a };
+                if !reached[other] {
+                    pending.push(other);
+                }
+            }
         }
         let mut floating: Vec<usize> = self
             .edges
@@ -411,7 +464,7 @@ impl Graph {
         entry.floating_tracks = floating;
 
         let none = Vec::new();
-        for (i, &a) in pads.iter().enumerate() {
+        for (i, &a) in pads.iter().take(pads.len().saturating_sub(1)).enumerate() {
             let a_nodes = self.pad_nodes.get(&a).unwrap_or(&none);
             let (dist, prev) = self.dijkstra(a_nodes);
             for &b in &pads[i + 1..] {
@@ -528,12 +581,12 @@ impl Graph {
         let stubs = self.stubs(board, &on_path, &along, total, (a, b), &ends);
         let (die_a, ps_a) = model.die(&board.pads[a]);
         let (die_b, ps_b) = model.die(&board.pads[b]);
-        let (die, die_ps) = (die_a + die_b, ps_a + ps_b);
+        let (die, die_ps) = (die_a.saturating_add(die_b), ps_a + ps_b);
         let (track_length, via_length) = (round(planar), round(vertical));
         PadToPad {
             from: pad_ref(board, a),
             to: pad_ref(board, b),
-            length: track_length + via_length + die,
+            length: track_length.saturating_add(via_length).saturating_add(die),
             track_length,
             via_length,
             die_length: die,
@@ -632,7 +685,7 @@ impl Graph {
                 }
                 let (track_length, via_length) = (round(planar), round(vertical));
                 out.push(Stub {
-                    length: track_length + via_length,
+                    length: track_length.saturating_add(via_length),
                     track_length,
                     via_length,
                     from_start: round(from_start),
@@ -666,13 +719,17 @@ fn touches(faces: &[FlatRegion], p: Point, margin: f64) -> bool {
     })
 }
 
+fn delta(end: Coord, start: Coord) -> f64 {
+    (i128::from(end) - i128::from(start)) as f64
+}
+
 fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let (dx, dy) = (delta(b.x, a.x), delta(b.y, a.y));
     let len2 = dx * dx + dy * dy;
     if len2 == 0.0 {
         return p.distance(a);
     }
-    let t = (((p.x - a.x) as f64 * dx + (p.y - a.y) as f64 * dy) / len2).clamp(0.0, 1.0);
+    let t = ((delta(p.x, a.x) * dx + delta(p.y, a.y) * dy) / len2).clamp(0.0, 1.0);
     let (x, y) = (a.x as f64 + t * dx, a.y as f64 + t * dy);
     ((p.x as f64 - x).powi(2) + (p.y as f64 - y).powi(2)).sqrt()
 }
@@ -705,8 +762,32 @@ fn arc_point(center: Point, radius: Coord, degrees: f64) -> Point {
     )
 }
 
+/// Only defined centre lines can form edges. In particular a negative
+/// radius must never give the undirected shortest-path search a negative cost.
+pub(super) fn routable(track: &Track) -> bool {
+    match track.shape {
+        Shape::Line { .. } => true,
+        Shape::Arc {
+            radius,
+            start_angle,
+            sweep,
+            ..
+        } => {
+            radius > 0
+                && start_angle.is_finite()
+                && (start_angle + sweep).is_finite()
+                && (radius as f64 * sweep.to_radians()).is_finite()
+        }
+        _ => false,
+    }
+}
+
 /// Centre-line length of a track: segment length, or radius × sweep for an arc.
+/// Invalid centre lines have zero length.
 pub fn track_length(track: &Track) -> f64 {
+    if !routable(track) {
+        return 0.0;
+    }
     match track.shape {
         Shape::Line { start, end } => start.distance(end),
         Shape::Arc { radius, sweep, .. } => radius as f64 * sweep.abs().to_radians(),
@@ -718,13 +799,12 @@ pub fn track_length(track: &Track) -> f64 {
 fn project(shape: &Shape, p: Point) -> Option<(f64, Point, f64)> {
     match *shape {
         Shape::Line { start, end } => {
-            let (dx, dy) = ((end.x - start.x) as f64, (end.y - start.y) as f64);
+            let (dx, dy) = (delta(end.x, start.x), delta(end.y, start.y));
             let len2 = dx * dx + dy * dy;
             if len2 == 0.0 {
                 return Some((0.0, start, p.distance(start)));
             }
-            let t = (((p.x - start.x) as f64 * dx + (p.y - start.y) as f64 * dy) / len2)
-                .clamp(0.0, 1.0);
+            let t = ((delta(p.x, start.x) * dx + delta(p.y, start.y) * dy) / len2).clamp(0.0, 1.0);
             let on = Point::from_f64(start.x as f64 + t * dx, start.y as f64 + t * dy);
             Some((t, on, p.distance(on)))
         }
@@ -737,8 +817,8 @@ fn project(shape: &Shape, p: Point) -> Option<(f64, Point, f64)> {
             if sweep == 0.0 {
                 return None;
             }
-            let ang = ((p.y - center.y) as f64)
-                .atan2((p.x - center.x) as f64)
+            let ang = delta(p.y, center.y)
+                .atan2(delta(p.x, center.x))
                 .to_degrees();
             // Angle travelled from the start in the sweep's direction, in [0, 360).
             let rel = ((ang - start_angle) * sweep.signum()).rem_euclid(360.0);
