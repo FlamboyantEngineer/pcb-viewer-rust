@@ -70,6 +70,9 @@ impl W<'_> {
     fn path(&self, rings: &[Vec<Pt>], close: bool) -> String {
         let mut d = String::new();
         for r in rings {
+            if r.is_empty() {
+                continue;
+            }
             for (i, p) in r.iter().enumerate() {
                 d.push(if i == 0 { 'M' } else { 'L' });
                 d.push_str(&self.pt(*p));
@@ -389,17 +392,16 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         }
         flush(&mut w, &mut run, &mut held);
         let closed = std::mem::replace(&mut w.out, before);
-        let mut body =
-            String::with_capacity(closed.len() + openers.iter().map(String::len).sum::<usize>());
+        // Append directly, so a large copper layer needs no second copy
+        // of the complete group while its masks are being assembled.
+        let _ = write!(w.out, r#"<g data-layer="{}"{opacity}>"#, esc(&l.key));
+        w.out
+            .reserve(closed.len() + openers.iter().map(String::len).sum::<usize>() + 4);
         for opener in openers.iter().rev() {
-            body.push_str(opener);
+            w.out.push_str(opener);
         }
-        body.push_str(&closed);
-        let _ = write!(
-            w.out,
-            r#"<g data-layer="{}"{opacity}>{body}</g>"#,
-            esc(&l.key)
-        );
+        w.out.push_str(&closed);
+        w.out.push_str("</g>");
     }
     w.out.push_str("</svg>");
     if masks > 0 {

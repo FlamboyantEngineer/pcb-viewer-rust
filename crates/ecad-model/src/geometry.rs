@@ -68,7 +68,7 @@ impl Point {
 
     /// Euclidean distance to `other`, in nanometres.
     pub fn distance(self, other: Point) -> f64 {
-        ((self.x - other.x) as f64).hypot((self.y - other.y) as f64)
+        (self.x.abs_diff(other.x) as f64).hypot(self.y.abs_diff(other.y) as f64)
     }
 
     /// Rotates the point counter-clockwise by `degrees` around `center`.
@@ -189,8 +189,14 @@ impl BBox {
 
     /// Grows the box to include a circle.
     pub fn include_circle(&mut self, center: Point, radius: Coord) {
-        self.include(Point::new(center.x - radius, center.y - radius));
-        self.include(Point::new(center.x + radius, center.y + radius));
+        self.include(Point::new(
+            center.x.saturating_sub(radius),
+            center.y.saturating_sub(radius),
+        ));
+        self.include(Point::new(
+            center.x.saturating_add(radius),
+            center.y.saturating_add(radius),
+        ));
     }
 
     /// Grows the box to include another box.
@@ -206,7 +212,7 @@ impl BBox {
         if self.is_empty() {
             0
         } else {
-            self.max.x - self.min.x
+            self.max.x.saturating_sub(self.min.x)
         }
     }
 
@@ -215,7 +221,7 @@ impl BBox {
         if self.is_empty() {
             0
         } else {
-            self.max.y - self.min.y
+            self.max.y.saturating_sub(self.min.y)
         }
     }
 
@@ -1585,6 +1591,12 @@ mod tests {
             max: Point::new(Coord::MAX, Coord::MAX),
         };
         assert_eq!(huge.center(), Point::new(-1, 0));
+        assert_eq!((huge.width(), huge.height()), (Coord::MAX, Coord::MAX));
+        assert!(huge.min.distance(huge.max) > Coord::MAX as f64);
+        let mut edge = BBox::EMPTY;
+        edge.include_circle(Point::new(Coord::MAX, Coord::MIN), 100);
+        assert_eq!(edge.min, Point::new(Coord::MAX - 100, Coord::MIN));
+        assert_eq!(edge.max, Point::new(Coord::MAX, Coord::MIN + 100));
         let b = BBox {
             min: Point::new(-3, 2),
             max: Point::new(4, 9),

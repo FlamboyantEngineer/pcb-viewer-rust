@@ -1076,7 +1076,7 @@ impl DrawingView {
         let mask = net.and(self.net_mask.as_ref());
         let net_dim = Tint {
             alpha: 1.0,
-            dim: net.map(|_| (c32(self.drawing.background), self.style.others_brightness)),
+            dim: net.map(|_| (c32(self.drawing.fade_color()), self.style.others_brightness)),
         };
         let dim = h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && net.is_none();
         let dim_board = dim
@@ -2373,13 +2373,13 @@ mod tests {
             let bounds = mesh
                 .vertices
                 .iter()
-                .filter(|vertex| vertex.color.a() == 255)
+                .filter(|vertex| vertex.color.a() > 0)
                 .fold(Rect::NOTHING, |mut bounds, vertex| {
                     bounds.extend_with(vertex.pos);
                     bounds
                 });
-            // Only the 20 mil trunk is opaque. Slashes extend past it.
-            assert!((bounds.height() - 0.508 * scale).abs() < 0.01);
+            // The 50 mil band around the 20 mil line holds the marks too.
+            assert!((bounds.height() - (0.508 + 1.016) * scale).abs() < 0.01);
         }
     }
 

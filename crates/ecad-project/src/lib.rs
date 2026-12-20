@@ -223,7 +223,7 @@ impl Project {
                     ));
                 }
                 let mut s = s.clone();
-                if let Err(message) = s.try_build_instances() {
+                if let Err(message) = connectivity::rebuild_instances(&mut s, design.source.format) {
                     out.checks.push(check(
                         Severity::Error,
                         "SHEET_INSTANCE_LIMIT",

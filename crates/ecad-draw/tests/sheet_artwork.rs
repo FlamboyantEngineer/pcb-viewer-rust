@@ -232,20 +232,54 @@ fn harness_draws_a_rail_with_diagonal_marks_on_each_segment() {
     let drawing = sheet_drawing(&sheet, &SheetTheme::altium());
     let layer = drawing.layer("sheet").unwrap();
     assert_eq!(layer.grid_pitch, None);
-    assert_eq!(layer.items[1].color, Some(Rgba::hex(0xe3_ebfa)));
-    let mut horizontal = false;
-    let mut vertical = false;
+    // A translucent 50 mil band over the 20 mil line, then the marks.
+    let band = Rgba::hex(0xcd_dafe).with_alpha(128);
+    let ink = Rgba::hex(0xae_bbe7).with_alpha(128);
+    let Prim::Stroke { width, .. } = layer.items[0].prim else {
+        panic!("missing band")
+    };
+    assert_eq!(layer.items[0].color, Some(band));
+    assert!((width - (0.508 + 40.0 * 0.0254)).abs() < 1e-4);
+    assert_eq!(layer.items[1].color, Some(ink));
+    // Marks every 100 mil from 40 mil, none closer than 40 mil to the end: 8 on the
+    // 20 mm (787 mil) run, 5 on the 14 mm (551 mil) one.
+    let (mut horizontal, mut vertical) = (0, 0);
     for item in &layer.items[2..] {
-        let Prim::Stroke { points, .. } = &item.prim else {
-            panic!("missing slash")
+        let Prim::Fill { rings } = &item.prim else {
+            panic!("missing mark")
         };
-        assert_eq!(points.len(), 2);
-        assert!((points[0][0] - points[1][0]).abs() > 0.1);
-        assert!((points[0][1] - points[1][1]).abs() > 0.1);
-        horizontal |= (points[0][1] + points[1][1]).abs() < 0.01;
-        vertical |= (points[0][0] + points[1][0] - 40.0).abs() < 0.01;
+        assert_eq!(item.color, Some(ink));
+        let ring = &rings[0];
+        assert_eq!(ring.len(), 4);
+        // A 45 degree band across the trunk.
+        let (dx, dy) = (ring[2][0] - ring[1][0], ring[2][1] - ring[1][1]);
+        assert!((dx.abs() - dy.abs()).abs() < 1e-4 && dx.abs() > 1.0);
+        if ring.iter().all(|p| p[1].abs() < 1.0) {
+            horizontal += 1;
+        } else if ring.iter().all(|p| (p[0] - 20.0).abs() < 1.0) {
+            vertical += 1;
+        }
     }
-    assert!(horizontal && vertical);
+    assert_eq!((horizontal, vertical), (8, 5));
+}
+
+#[test]
+fn altium_paper_lies_on_a_grey_workspace() {
+    let sheet = Sheet {
+        paper: Some(Size::default()),
+        background: None,
+        ..Default::default()
+    };
+    let altium = sheet_drawing(&sheet, &SheetTheme::altium());
+    assert_eq!(altium.background, Rgba::hex(0xde_dede));
+    let (rings, paper) = altium.substrate.as_ref().expect("paper");
+    assert_eq!(*paper, Rgba::hex(0xff_fcf8));
+    assert_eq!(altium.fade_color(), *paper);
+    let page = altium.frame;
+    assert!(rings[0].contains(&page.min) && rings[0].contains(&page.max));
+    let kicad = sheet_drawing(&sheet, &SheetTheme::kicad());
+    assert!(kicad.substrate.is_none());
+    assert_eq!(kicad.fade_color(), kicad.background);
 }
 
 #[test]

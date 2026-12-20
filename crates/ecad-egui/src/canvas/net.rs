@@ -369,7 +369,7 @@ mod tests {
     fn dimmed(v: &DrawingView, key: &str) -> Color32 {
         Tint {
             alpha: v.style.copper_opacity * v.style.others_opacity,
-            dim: Some((c32(v.drawing().background), v.style.others_brightness)),
+            dim: Some((c32(v.drawing().fade_color()), v.style.others_brightness)),
         }
         .apply(c32(v.drawing().layer(key).unwrap().color))
     }
