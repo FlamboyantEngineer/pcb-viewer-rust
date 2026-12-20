@@ -474,7 +474,8 @@ impl Project {
     ///
     /// A schematic net with a generated name (`Net-(R1-Pad2)`) that maps to exactly one board
     /// net, which in turn carries no other schematic net, is shown under the board's name: the
-    /// tools generate those names differently and the board's is the one users search for.
+    /// tools generate those names differently and the board's is the one users search for. Pins
+    /// that only the board has on that net (a pad with no symbol pin) join the same row.
     pub fn net_rows(&self) -> Vec<NetRow> {
         struct Acc {
             row: NetRow,
@@ -511,13 +512,25 @@ impl Project {
             boards: BTreeSet::new(),
             designators: BTreeSet::new(),
         };
+        // A pin only on the board joins the schematic net shown under its board net's name, so
+        // that one name is one row.
+        let shown_as_board = |board: &str| -> Option<String> {
+            let sch = board_to_sch.get(board).filter(|s| s.len() == 1)?.first()?;
+            (shown(sch) == board).then(|| sch.clone())
+        };
         for p in &self.pins {
-            let Some(key) = p.schematic_net.clone().or_else(|| p.board_net.clone()) else {
+            let Some(key) = p.schematic_net.clone().or_else(|| {
+                let board = p.board_net.as_deref()?;
+                shown_as_board(board).or_else(|| Some(board.to_owned()))
+            }) else {
                 continue;
             };
             let acc = rows.entry(key.clone()).or_insert_with(|| {
-                let name = p.schematic_net.as_deref().map_or(key, shown);
-                new_row(name, p.schematic_net.clone())
+                let sch = p
+                    .schematic_net
+                    .clone()
+                    .or_else(|| p.board_net.as_deref().and_then(shown_as_board));
+                new_row(sch.as_deref().map_or(key, shown), sch)
             });
             if let Some(b) = &p.board_net
                 && acc.boards.insert(b.clone())

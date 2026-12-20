@@ -617,6 +617,42 @@ fn generated_net_names_show_the_board_name_when_one_to_one() {
 }
 
 #[test]
+fn board_only_pads_join_the_row_shown_under_the_board_name() {
+    // RM6-3: R2.3 has no symbol pin and TP1 is only on the board; both sit on the board net
+    // that the generated schematic net `Net-(R1-Pad2)` is shown as.
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
+    s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    let board = board_of(&[
+        ("R1", "2", "Net-(U1-CAP+)"),
+        ("R2", "1", "Net-(U1-CAP+)"),
+        ("R2", "3", "Net-(U1-CAP+)"),
+        ("TP1", "1", "Net-(U1-CAP+)"),
+    ]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let rows = project.net_rows();
+    let shown: Vec<_> = rows.iter().filter(|r| r.name == "Net-(U1-CAP+)").collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let row = shown[0];
+    assert_eq!(row.schematic_name.as_deref(), Some("Net-(R1-Pad2)"));
+    assert_eq!(row.board_names, ["Net-(U1-CAP+)"]);
+    let pins: Vec<(&str, &str)> = row
+        .pins
+        .iter()
+        .map(|(d, n)| (d.as_str(), n.as_str()))
+        .collect();
+    assert_eq!(pins, [("R1", "2"), ("R2", "1"), ("R2", "3"), ("TP1", "1")]);
+    let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    names.sort_unstable();
+    let count = names.len();
+    names.dedup();
+    assert_eq!(names.len(), count, "{names:?}");
+}
+
+#[test]
 fn generated_names_are_unique_across_sheet_instances() {
     // CX3: one sheet placed twice without per-instance designators.
     let mut root = sheet("root");
