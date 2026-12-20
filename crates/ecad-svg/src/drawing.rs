@@ -168,8 +168,6 @@ impl W<'_> {
                 let Some(img) = self.drawing.images.get(*image) else {
                     return;
                 };
-                let mut b64 = String::new();
-                base64_encode(&img.data, &mut b64);
                 let x0 = self.x(min[0]).min(self.x(max[0]));
                 // S5-7: a turn about the box centre (counter-clockwise in the model, so
                 // clockwise-negative in Y-down SVG unless the view is mirrored too) and the
@@ -191,13 +189,18 @@ impl W<'_> {
                 }
                 let _ = write!(
                     self.out,
-                    r#"<image x="{}" y="{}" width="{}" height="{}"{extra} href="data:{};base64,{b64}" preserveAspectRatio="none"/>"#,
+                    r#"<image x="{}" y="{}" width="{}" height="{}"{extra} href="data:{};base64,"#,
                     n(x0),
                     n(-max[1]),
                     n(max[0] - min[0]),
                     n(max[1] - min[1]),
                     esc(&img.mime)
                 );
+                // Stream into the document instead of allocating and copying
+                // a second string the size of the encoded picture.
+                self.out.reserve(img.data.len().div_ceil(3) * 4);
+                base64_encode(&img.data, &mut self.out);
+                self.out.push_str(r#"" preserveAspectRatio="none"/>"#);
             }
         }
     }

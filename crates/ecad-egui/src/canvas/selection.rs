@@ -114,8 +114,17 @@ fn add_glow(mesh: &mut Mesh2, prim: &Prim, bounds: Bounds, g: f32) {
                 mesh.fill(&[rect_ring(&b)], GLOW.with_alpha(0x70));
             }
         }
-        Prim::Image { .. } => {
-            mesh.polyline(&rect_ring(&bounds), 2.0 * g, true, GLOW);
+        Prim::Image {
+            min,
+            max,
+            rotation,
+            opacity,
+            ..
+        } => {
+            if *opacity > 0.0 || !opacity.is_finite() {
+                let corners = ecad_draw::image_corners(*min, *max, *rotation);
+                mesh.polyline(&corners, 2.0 * g, true, GLOW);
+            }
         }
     }
 }
@@ -647,6 +656,30 @@ impl DrawingView {
 mod tests {
     use super::*;
     use egui::{Vec2, pos2};
+
+    #[test]
+    fn picture_glow_follows_the_turned_frame() {
+        let min = [-4.0, -1.0];
+        let max = [4.0, 1.0];
+        let picture = Prim::Image {
+            min,
+            max,
+            rotation: 45.0,
+            image: 0,
+            opacity: 1.0,
+        };
+        let mut mesh = Mesh2::default();
+        let bounds = ecad_draw::Item::new(picture.clone()).bounds();
+        add_glow(&mut mesh, &picture, bounds, 0.1);
+        let corners = ecad_draw::image_corners(min, max, 45.0);
+        assert!(!mesh.positions.is_empty(), "missing frame");
+        assert!(
+            mesh.positions
+                .iter()
+                .all(|&p| ecad_draw::dist_to_polyline(&corners, true, p) <= 0.101)
+        );
+    }
+
     #[test]
     fn selecting_and_clearing_reuses_document_artwork() {
         use ecad_draw::sheet::{SheetTheme, sheet_drawing};

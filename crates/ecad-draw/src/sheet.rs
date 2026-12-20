@@ -6,7 +6,7 @@ use ecad_model::geometry::{
 };
 use ecad_model::schematic::{
     FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
-    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchTextBox, Sheet, SheetSymbol, Wire,
+    SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchTextBox, Sheet, SheetSymbol, Wire,
 };
 
 use crate::board::readable;
@@ -1215,6 +1215,33 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     Some((pts, t))
 }
 
+/// Identical artwork often repeats across symbol instances. Store the bytes
+/// once so a viewer can also reuse the decoded texture across placements.
+#[derive(Default)]
+struct Pictures<'a> {
+    index: std::collections::HashMap<(&'a str, &'a [u8]), usize>,
+    images: Vec<Image>,
+}
+
+impl<'a> Pictures<'a> {
+    fn place(&mut self, img: &'a SchImage) -> Prim {
+        let image = *self.index.entry((&img.mime, &img.data)).or_insert_with(|| {
+            self.images.push(Image {
+                mime: img.mime.clone(),
+                data: img.data.clone(),
+            });
+            self.images.len() - 1
+        });
+        Prim::Image {
+            min: pt(img.min),
+            max: pt(img.max),
+            image,
+            rotation: img.rotation as f32,
+            opacity: img.effective_opacity() as f32,
+        }
+    }
+}
+
 /// One sheet as a single-layer drawing. Symbol bodies, pins and fields
 /// have distinct [`Owner`] values so they can be selected independently.
 ///
@@ -1255,23 +1282,9 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             SheetStyle::Altium => altium_frame(&mut b, page, sheet),
         }
     }
-    let mut images = Vec::new();
+    let mut pictures = Pictures::default();
     for img in &sheet.images {
-        images.push(Image {
-            mime: img.mime.clone(),
-            data: img.data.clone(),
-        });
-        b.push(
-            Prim::Image {
-                min: pt(img.min),
-                max: pt(img.max),
-                image: images.len() - 1,
-                rotation: img.rotation as f32,
-                opacity: img.effective_opacity() as f32,
-            },
-            theme.note,
-            None,
-        );
+        b.push(pictures.place(img), theme.note, None);
     }
     for harness in &sheet.harnesses {
         b.harness(harness);
@@ -1363,21 +1376,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             b.graphic(g, theme.body, Some(Owner::Symbol(si)));
         }
         for img in &sym.images {
-            images.push(Image {
-                mime: img.mime.clone(),
-                data: img.data.clone(),
-            });
-            b.push(
-                Prim::Image {
-                    min: pt(img.min),
-                    max: pt(img.max),
-                    image: images.len() - 1,
-                    rotation: img.rotation as f32,
-                    opacity: img.effective_opacity() as f32,
-                },
-                theme.body,
-                Some(Owner::Symbol(si)),
-            );
+            b.push(pictures.place(img), theme.body, Some(Owner::Symbol(si)));
         }
         for tb in &sym.text_boxes {
             b.text_box(tb, theme.body, Some(Owner::Symbol(si)));
@@ -1615,7 +1614,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         substrate,
         substrate_regions: Vec::new(),
         mirrored: false,
-        images,
+        images: pictures.images,
     }
 }
 
