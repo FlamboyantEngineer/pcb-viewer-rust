@@ -910,7 +910,7 @@ fn fill_layer(
             .enumerate()
             .filter(|(_, p)| p.mask_open(side))
         {
-            let c = p.surface_geometry(side);
+            let c = p.mask_geometry(side);
             for prim in pad_prims(p, &c, p.mask_margin.unwrap_or(0)) {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }

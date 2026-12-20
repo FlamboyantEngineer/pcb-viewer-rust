@@ -466,8 +466,11 @@ impl Builder<'_> {
             let size = (c.size.width as f64).hypot(c.size.height as f64) / 2.0;
             size.max(shape) + (c.offset.x as f64).hypot(c.offset.y as f64)
         };
+        // The mask opening can be wider than the copper on that side (a removed outer land).
         let mut r =
             reach(&pad.surface_geometry(Side::Top)).max(reach(&pad.surface_geometry(Side::Bottom)));
+        r = r
+            .max(reach(&pad.mask_geometry(Side::Top)).max(reach(&pad.mask_geometry(Side::Bottom))));
         for layer in self.board.copper_layers() {
             if let Some(c) = pad.copper_on(layer) {
                 r = r.max(reach(&c));
@@ -583,10 +586,7 @@ impl Builder<'_> {
             }
             if let Some(s) = side {
                 if pad.mask_open(s) {
-                    windows.extend(placed(
-                        &pad.surface_geometry(s),
-                        pad.mask_margin.unwrap_or(0),
-                    ));
+                    windows.extend(placed(&pad.mask_geometry(s), pad.mask_margin.unwrap_or(0)));
                 }
                 // Each pad axis grows by its own paste margin (KP18, R5), as in 2D.
                 if self.net.is_none() {

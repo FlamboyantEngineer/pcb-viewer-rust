@@ -1267,6 +1267,24 @@ impl Pad {
         })
     }
 
+    /// Shape of the solder mask opening on this side, before the mask margin. A plated hole
+    /// keeps the opening of its full pad shape where its outer land was removed (stored as a
+    /// layer override that does not reach past the hole, such as KiCad's
+    /// `remove_unused_layers`): KiCad opens the mask of a plated through-hole pad whether the
+    /// land is flashed or not (`PAD::FlashLayer`). Otherwise this is
+    /// [`Pad::surface_geometry`].
+    pub fn mask_geometry(&self, side: Side) -> PadCopper {
+        let geometry = self.surface_geometry(side);
+        match &self.drill {
+            Some(drill) if self.has_plated_hole() && geometry.within_hole(drill) => PadCopper {
+                shape: self.shape.clone(),
+                size: self.size,
+                offset: Point::ZERO,
+            },
+            _ => geometry,
+        }
+    }
+
     /// Place local pad contours once, using the pad's board angle. The layer offset
     /// rotates with the pad. Both faces already use board coordinates, including on
     /// mirrored footprints, so the bottom face needs no further reflection.
@@ -2072,6 +2090,68 @@ mod model_tests {
             ViaMask::open_with_margin(mm(0.3), -mm(0.2)),
             ViaMask::Covered
         );
+    }
+
+    /// KP6-2: a plated pad whose outer land was removed keeps its full mask opening, while
+    /// its copper there is the bare hole. A real land override still shapes the opening.
+    #[test]
+    fn mask_geometry_ignores_a_removed_outer_land() {
+        let drill = Drill {
+            diameter: mm(1.0),
+            slot_length: None,
+            slot_rotation: 0.0,
+            offset: Point::ZERO,
+            plated: true,
+        };
+        let hole = PadCopper {
+            shape: PadShape::Circle,
+            size: Size::new(mm(1.0), mm(1.0)),
+            offset: Point::ZERO,
+        };
+        let land = PadCopper {
+            shape: PadShape::Rect,
+            size: Size::new(mm(1.5), mm(1.5)),
+            offset: Point::ZERO,
+        };
+        let pad = Pad {
+            kind: PadKind::ThroughHole,
+            shape: PadShape::Circle,
+            size: Size::new(mm(2.0), mm(2.0)),
+            drill: Some(drill),
+            mask: [true, true],
+            layer_overrides: vec![
+                (Layer::TOP_COPPER, hole.clone()),
+                (Layer::BOTTOM_COPPER, land.clone()),
+            ],
+            ..Pad::default()
+        };
+        assert_eq!(pad.surface_geometry(Side::Top), hole);
+        let top = pad.mask_geometry(Side::Top);
+        assert_eq!(
+            (top.shape, top.size, top.offset),
+            (PadShape::Circle, Size::new(mm(2.0), mm(2.0)), Point::ZERO)
+        );
+        assert_eq!(pad.mask_geometry(Side::Bottom), land);
+        // An unplated hole has no copper to remove: the opening is the pad shape as before.
+        let unplated = Pad {
+            kind: PadKind::NonPlated,
+            drill: Some(Drill {
+                plated: false,
+                ..drill
+            }),
+            ..pad.clone()
+        };
+        assert_eq!(
+            unplated.mask_geometry(Side::Top),
+            unplated.surface_geometry(Side::Top)
+        );
+        // A surface pad without a hole keeps its copper shape.
+        let smd = Pad {
+            kind: PadKind::Smd,
+            drill: None,
+            ..pad
+        };
+        assert_eq!(smd.mask_geometry(Side::Top), hole);
     }
 
     #[test]
