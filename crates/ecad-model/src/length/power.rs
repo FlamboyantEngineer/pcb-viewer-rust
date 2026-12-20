@@ -1,11 +1,15 @@
 //! Recognises power and ground rails by name.
 
 /// Rail words that must be followed by nothing, a digit or a separator.
-const WORDS: [&str; 26] = [
+const WORDS: [&str; 27] = [
     "GND", "AGND", "DGND", "PGND", "SGND", "CGND", "GNDA", "GNDD", "GROUND", "EARTH", "VSS", "VCC",
-    "VDD", "VEE", "VBAT", "VBUS", "VIN", "VSYS", "VMAIN", "VPP", "VIO", "VREF", "VSUPPLY", "PWR",
-    "POWER", "VCORE",
+    "VDD", "VEE", "VBAT", "VBATT", "VBUS", "VIN", "VSYS", "VMAIN", "VPP", "VIO", "VREF", "VSUPPLY",
+    "PWR", "POWER", "VCORE",
 ];
+
+/// Longest letter prefix before an open rail word in a first token (`A`VDD, `IO`VDD, `PLL`VDD).
+/// Longer prefixes are ordinary words that happen to end in a rail word.
+const RAIL_PREFIX: usize = 3;
 
 /// Rail words that take any suffix: VDDIO, VCCINT, VSSA, GNDA, GNDPWR.
 const OPEN: [&str; 5] = ["GND", "VCC", "VDD", "VSS", "VEE"];
@@ -17,8 +21,11 @@ const OPEN: [&str; 5] = ["GND", "VCC", "VDD", "VSS", "VEE"];
 /// case, is or starts with a rail word followed by nothing, a digit or a separator:
 /// `GND`, `AGND`, `DGND`, `PGND`, `SGND`, `CGND`, `GNDA`, `GNDD`, `GROUND`, `EARTH`, `VSS`,
 /// `VCC`, `VDD`, `VEE`, `VBAT`, `VBUS`, `VIN`, `VSYS`, `VMAIN`, `VPP`, `VIO`, `VREF`, `VSUPPLY`,
-/// `PWR`, `POWER`, `VCORE`, or it is a voltage such as `3V3`, `1V8`, `5V`, `12V`, `3.3V`,
+/// `PWR`, `POWER`, `VCORE`, `VBATT`, or it is a voltage such as `3V3`, `1V8`, `5V`, `12V`, `3.3V`,
 /// `+5V0`, `V3P3`, `P3V3`, optionally followed by a suffix (`3V3_AUX`, `VDD_IO`, `GND_ISO`).
+/// `GND`, `VCC`, `VDD`, `VSS` and `VEE` also count behind a prefix of at most three letters
+/// (`AVDD`, `DVSS`, `IOVDD_1V8`, `DVDD18`), and as a later token (`LCD_VCC`, `IO_AVDD`), as do
+/// `VBUS`, `VBAT`, `VBATT`, `VSYS`, `VIN` and `PWR` (`USB_VBUS`, `SYS_PWR`).
 pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     if let Some(class) = class {
         let c = class.to_ascii_lowercase();
@@ -50,11 +57,21 @@ pub fn is_power_net(name: &str, class: Option<&str>) -> bool {
     {
         return true;
     }
+    // A short prefix before an open rail word: AVDD, DVSS, PVDD, IOVDD, AVDD_3V3, DVDD18.
+    if OPEN.iter().any(|w| {
+        base.match_indices(w).any(|(at, _)| {
+            (1..=RAIL_PREFIX).contains(&at)
+                && base[..at].bytes().all(|b| b.is_ascii_alphabetic())
+                && separator(&base[at + w.len()..])
+        })
+    }) {
+        return true;
+    }
     let tokens: Vec<&str> = base.split(['_', ' ']).filter(|t| !t.is_empty()).collect();
-    // A rail word as its own token: BATT_VDD, LCD_VCC, CHASSIS_GND, USB_VBUS, IO_AVDD.
+    // A rail word as its own token: BATT_VDD, LCD_VCC, CHASSIS_GND, USB_VBUS, IO_AVDD, SYS_PWR.
     let rail_token = |t: &str| {
         OPEN.iter().any(|w| t.starts_with(w) || t.ends_with(w))
-            || ["VBUS", "VBAT", "VSYS", "VIN"].contains(&t)
+            || ["VBUS", "VBAT", "VBATT", "VSYS", "VIN", "PWR"].contains(&t)
     };
     if tokens.iter().skip(1).any(|t| rail_token(t)) {
         return true;
@@ -151,6 +168,21 @@ mod tests {
             "USB_VID_P5V",
             "LCD_VCC",
             "USB_VBUS",
+            "AVDD",
+            "DVDD",
+            "AVCC",
+            "AVSS",
+            "DVSS",
+            "PVDD",
+            "IOVDD",
+            "AVDD_3V3",
+            "DVDD18",
+            "HVDD",
+            "PLLVDD",
+            "/sub/AVDD",
+            "VBATT",
+            "SYS_PWR",
+            "VPH_PWR",
         ] {
             assert!(is_power_net(n, None), "{n}");
         }
@@ -174,6 +206,14 @@ mod tests {
             "LVDS0_TX_0_P",
             "USB_VID_P",
             "I2C_ADR",
+            // A longer prefix before a rail word is an ordinary word.
+            "SENSEVDD",
+            "MONITORGND",
+            "TESTVCC",
+            // A rail word inside a token without a short letter prefix.
+            "U1VDD",
+            "AVDDX",
+            "PWRGOOD",
         ] {
             assert!(!is_power_net(n, None), "{n}");
         }

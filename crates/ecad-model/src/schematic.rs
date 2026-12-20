@@ -30,6 +30,32 @@ pub struct Schematic {
         serde(default, skip_serializing_if = "std::ops::Not::not")
     )]
     pub labels_name_nets_before_power: bool,
+    /// Whether a port names its net. A port is a [`LabelKind::Global`] label with an outline
+    /// ([`NetLabel::shape`] other than [`LabelShape::None`]); off-sheet connectors and other
+    /// global labels without an outline are not affected. `None` (the default, KiCad's rule and
+    /// older JSON): a port names its net like any global label, ahead of every other name.
+    /// `Some(true)`: a port names its net only below net labels and power ports, ahead of a
+    /// generated name. `Some(false)`: a port connects but never names its net. Altium:
+    /// `AllowPortNetNames` of the project's `[Design]` section ("Allow Ports to Name Nets"),
+    /// off by default, so the reader sets `Some(false)` for a project without the key and for
+    /// a lone SchDoc. KiCad readers leave `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub ports_name_nets: Option<bool>,
+    /// Which of two names of equal rank on different hierarchy levels names a net. `None`
+    /// (the default and older JSON): the source format's own rule (KiCad: the name on the
+    /// shallowest sheet; Altium: the alphabetically first). `Some(true)`: the name on the
+    /// higher (shallower) sheet. `Some(false)`: the name on the lower (deeper) sheet. Altium:
+    /// `NameNetsHierarchically` of the project's `[Design]` section ("Higher Level Names Take
+    /// Priority"), off by default, so the reader sets `Some(false)` for a project without the
+    /// key and for a lone SchDoc. KiCad readers leave `None`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub higher_level_names_win: Option<bool>,
 }
 
 /// One use of a sheet in the hierarchy.
@@ -965,6 +991,8 @@ pub struct Pin {
     /// Whether the number is drawn.
     pub show_number: bool,
     /// Offset of the name inside the body; zero puts the name outside along the pin.
+    /// An Altium custom name margin is stored as read and may be zero or negative: it is
+    /// then a signed distance from the body end, negative toward the pin.
     pub name_offset: Coord,
     /// Name text height.
     pub name_size: Coord,
@@ -1101,13 +1129,33 @@ pub enum LabelShape {
     Earth,
 }
 
+impl LabelShape {
+    /// Whether this is a power port's symbol (bar, arrow, circle, wave or one of the grounds).
+    /// A [`LabelKind::Local`] label with such a shape is a power name confined to its sheet: an
+    /// Altium power port under the strict hierarchical scope, or the hidden label of a KiCad
+    /// `(power local)` symbol, which KiCad readers mark with [`LabelShape::PowerBar`].
+    pub fn is_power(self) -> bool {
+        matches!(
+            self,
+            Self::PowerBar
+                | Self::PowerArrow
+                | Self::PowerCircle
+                | Self::PowerWave
+                | Self::Ground
+                | Self::SignalGround
+                | Self::Earth
+        )
+    }
+}
+
 /// A net label, port or power symbol.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct NetLabel {
     /// Kind of label.
     pub kind: LabelKind,
-    /// Shape of the outline.
+    /// Shape of the outline. On a [`LabelKind::Local`] label a power shape
+    /// ([`LabelShape::is_power`]) marks a power name confined to its sheet.
     pub shape: LabelShape,
     /// Net name and placement. `text.position` is the connection point. For labels drawn with an
     /// outline (ports, global, hierarchical and sheet pins), `text.rotation` is the direction the
@@ -1412,6 +1460,8 @@ mod tests {
             ],
             instances: Vec::new(),
             labels_name_nets_before_power: false,
+            ports_name_nets: None,
+            higher_level_names_win: None,
         };
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
@@ -1425,6 +1475,8 @@ mod tests {
             sheets: vec![sheet("Root", &[]), sheet("A", &["B"]), sheet("B", &["A"])],
             instances: Vec::new(),
             labels_name_nets_before_power: false,
+            ports_name_nets: None,
+            higher_level_names_win: None,
         };
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
@@ -1462,6 +1514,8 @@ mod tests {
             sheets: vec![root, a, b],
             instances: Vec::new(),
             labels_name_nets_before_power: false,
+            ports_name_nets: None,
+            higher_level_names_win: None,
         };
         s.build_instances();
         // Neither A nor B is the root's child: both become roots of their own.
@@ -1604,7 +1658,7 @@ mod tests {
         assert!(back.images[0].data.is_empty() && back.labels[0].parameters.is_empty());
     }
 
-    /// S5-7 / AS5-4: image rotation and opacity and the net naming flag round-trip, are left
+    /// S5-7 / AS5-4 / AS6-1: image rotation and opacity and the net naming flags round-trip, are left
     /// out at their defaults and read back as defaults from older JSON.
     #[cfg(feature = "serde")]
     #[test]
@@ -1621,6 +1675,8 @@ mod tests {
         });
         s.sheets.push(sheet);
         s.labels_name_nets_before_power = true;
+        s.ports_name_nets = Some(false);
+        s.higher_level_names_win = Some(true);
         let json = serde_json::to_string(&s).unwrap();
         let back: Schematic = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
@@ -1634,11 +1690,21 @@ mod tests {
             ..Schematic::default()
         })
         .unwrap();
-        for key in ["rotation", "opacity", "labels_name_nets_before_power"] {
+        for key in [
+            "rotation",
+            "opacity",
+            "labels_name_nets_before_power",
+            "ports_name_nets",
+            "higher_level_names_win",
+        ] {
             assert!(!plain.contains(key), "{plain}");
         }
         let back: Schematic = serde_json::from_str(&plain).unwrap();
         assert!(!back.labels_name_nets_before_power);
+        assert_eq!(
+            (back.ports_name_nets, back.higher_level_names_win),
+            (None, None)
+        );
         let img = &back.sheets[0].images[0];
         assert!(
             img.rotation.abs() < f64::EPSILON && (img.opacity - 1.0).abs() < f64::EPSILON,

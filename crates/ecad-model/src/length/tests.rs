@@ -657,3 +657,140 @@ fn a_track_in_a_custom_pad_void_must_reach_its_rim() {
     b.tracks[0].width = mm(0.9);
     assert_eq!(compute(&b).nets[0].pairs.len(), 1);
 }
+
+/// A comb on the top layer: a trunk along y = 0 cut at every tooth, and one tooth per pad up to
+/// a pad at y = 2 mm, 1 mm apart.
+fn comb(pads: usize) -> Board {
+    let mut b = base();
+    let top = Layer::TOP_COPPER;
+    for i in 0..pads {
+        let x = i as Coord * mm(1.0);
+        smd(&mut b, 0, &(i + 1).to_string(), Point::new(x, mm(2.0)), top);
+        line(&mut b, top, Point::new(x, 0), Point::new(x, mm(2.0)));
+        if i + 1 < pads {
+            line(&mut b, top, Point::new(x, 0), Point::new(x + mm(1.0), 0));
+        }
+    }
+    b
+}
+
+fn stub_count(lengths: &Lengths) -> usize {
+    lengths
+        .nets
+        .iter()
+        .flat_map(|n| &n.pairs)
+        .map(|p| p.stubs.len())
+        .sum()
+}
+
+#[test]
+fn large_nets_do_not_store_cubic_stubs() {
+    // RM6-1: every pair of a bus-shaped net branches at every other tooth.
+    let small = compute(&comb(MAX_STUB_PADS));
+    let pairs = MAX_STUB_PADS * (MAX_STUB_PADS - 1) / 2;
+    assert_eq!(small.nets[0].pairs.len(), pairs);
+    let stubs = stub_count(&small);
+    assert!(stubs > 0 && stubs <= pairs * MAX_STUB_PADS, "{stubs}");
+
+    let pads = 128;
+    let board = comb(pads);
+    assert_eq!(
+        compute(&board).nets[0].skipped,
+        Some(SkipReason::TooManyPads)
+    );
+    let started = std::time::Instant::now();
+    let large = compute_with(
+        &board,
+        LengthOptions {
+            max_pads: pads,
+            skip_power: true,
+        },
+    );
+    let elapsed = started.elapsed();
+    let net = &large.nets[0];
+    assert_eq!(net.skipped, None);
+    assert_eq!(net.pairs.len(), pads * (pads - 1) / 2);
+    assert!(net.unrouted.is_empty(), "{:?}", net.unrouted);
+    // Neighbouring teeth: one trunk step and two teeth.
+    assert_eq!(net.pairs[0].length, mm(5.0));
+    assert_eq!(stub_count(&large), 0);
+    // A generous bound: storing the stubs took seconds even in a release build.
+    assert!(elapsed.as_secs() < 60, "{elapsed:?}");
+}
+
+#[test]
+fn long_segmented_nets_build_in_linear_time() {
+    // RM6-6: two pads joined by 8,000 collinear pieces of 50 µm.
+    let segments: Coord = 8_000;
+    let step = mm(0.05);
+    let top = Layer::TOP_COPPER;
+    let end = Point::new(segments * step, 0);
+    let mut whole = base();
+    smd(&mut whole, 0, "1", Point::ZERO, top);
+    smd(&mut whole, 1, "1", end, top);
+    let mut cut = whole.clone();
+    line(&mut whole, top, Point::ZERO, end);
+    for i in 0..segments {
+        line(
+            &mut cut,
+            top,
+            Point::new(i * step, 0),
+            Point::new((i + 1) * step, 0),
+        );
+    }
+    let expected = compute(&whole).nets[0].pairs[0].length;
+    graph::PROJECTIONS.with(|n| n.set(0));
+    let started = std::time::Instant::now();
+    let lengths = compute(&cut);
+    let elapsed = started.elapsed();
+    let projections = graph::PROJECTIONS.with(std::cell::Cell::get);
+    let pair = &lengths.nets[0].pairs[0];
+    assert_eq!(pair.length, expected);
+    assert_eq!(pair.tracks.len(), segments as usize);
+    // Each point meets only the tracks around it, not all 8,000 (64 million before).
+    assert!(projections < 64 * segments as usize, "{projections}");
+    assert!(elapsed.as_secs() < 60, "{elapsed:?}");
+}
+
+#[test]
+fn diff_pairs_with_an_index_after_the_polarity_are_found() {
+    // RM6-4: KiCad skips trailing digits and `_` before the polarity.
+    let mut b = base();
+    b.nets.clear();
+    for name in [
+        "ETH_TX_P1",
+        "ETH_TX_N1",
+        "USB_D+_1",
+        "USB_D-_1",
+        "HDMI_D0P",
+        "HDMI_D0N",
+        "LVDS_P12",
+        "LVDS_N12",
+        "GPIO_P1",
+        "GPIO_N2",
+        "P1",
+        "N1",
+    ] {
+        net(&mut b, name);
+    }
+    let pairs = infer_diff_pairs(&b);
+    let found: Vec<(&str, &str, &str)> = pairs
+        .iter()
+        .map(|p| {
+            (
+                p.name.as_str(),
+                b.nets[p.positive].name.as_str(),
+                b.nets[p.negative].name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("ETH_TX_1", "ETH_TX_P1", "ETH_TX_N1"),
+            ("USB_D_1", "USB_D+_1", "USB_D-_1"),
+            ("HDMI_D0", "HDMI_D0P", "HDMI_D0N"),
+            ("LVDS_12", "LVDS_P12", "LVDS_N12"),
+        ]
+    );
+}

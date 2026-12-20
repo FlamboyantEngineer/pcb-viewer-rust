@@ -675,3 +675,89 @@ fn every_exposed_copper_gets_the_finish() {
     assert!(hit("finish_bottom", [5.35, 0.0]));
     assert!(!hit("finish_top", [5.0, 0.0]));
 }
+
+#[test]
+fn line_endings_sit_at_the_end_of_their_line() {
+    // S6-2: a board whose origin is not (0, 0): scene points are board points less (10, 5).
+    use ecad_model::geometry::{Dash, LineEnding, LineEndingStyle};
+    let mut b = Board {
+        outlines: vec![Contour::rect(
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(20.0, 10.0),
+        )],
+        ..board()
+    };
+    let silk = |shape, stroke| Graphic {
+        layer: Layer::Silkscreen(Side::Top),
+        shape,
+        stroke,
+        filled: false,
+        component: None,
+        net: None,
+        clear: false,
+        keepout: None,
+    };
+    // A 0.15 mm line from (2, 2) to (4, 2) with an arrow of the automatic size (0.75 mm) at
+    // its end: the arrow's tip is the end point, and the shortened body ends under it.
+    b.graphics.push(silk(
+        Shape::Line {
+            start: Point::from_mm(2.0, 2.0),
+            end: Point::from_mm(4.0, 2.0),
+        },
+        Stroke {
+            width: mm(0.15),
+            end_ending: Some(LineEnding::new(LineEndingStyle::Arrow)),
+            ..Stroke::default()
+        },
+    ));
+    let scene = build_scene(&b, &SceneOptions::default());
+    let mesh = scene
+        .meshes
+        .iter()
+        .find(|m| m.name == "silkscreen_top")
+        .unwrap();
+    let (lo, hi) = mesh.bounds().unwrap();
+    // The round cap is a polygon: allow for its chords.
+    let near = |a: f32, b: f32| (a - b).abs() < 0.012;
+    assert!(near(lo[0], -8.075) && near(hi[0], -6.0), "{lo:?} {hi:?}");
+    assert!(near(lo[1], -3.375) && near(hi[1], -2.625), "{lo:?} {hi:?}");
+
+    // A dashed line has the gaps of the 2D drawing.
+    b.graphics.clear();
+    b.graphics.push(silk(
+        Shape::Line {
+            start: Point::from_mm(2.0, 6.0),
+            end: Point::from_mm(18.0, 6.0),
+        },
+        Stroke {
+            width: mm(0.2),
+            dash: Dash::Dash,
+            ..Stroke::default()
+        },
+    ));
+    let scene = build_scene(&b, &SceneOptions::default());
+    let drawing = ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
+    let flat = ecad_draw::tess::Mesh2::board_layer(
+        drawing.layer(&Layer::Silkscreen(Side::Top).key()).unwrap(),
+    );
+    let (mut gaps, mut dashes) = (0, 0);
+    for i in 0..=320 {
+        let x = 2.0 + i as f32 * 0.05;
+        let in_2d = paints(&flat, [x, 6.0]);
+        // Skip probes near the end of a dash, where the two tessellations may differ.
+        if paints(&flat, [x - 0.03, 6.0]) != in_2d || paints(&flat, [x + 0.03, 6.0]) != in_2d {
+            continue;
+        }
+        assert_eq!(
+            covers_xy(&scene, "silkscreen_top", [x - 10.0, 1.0]),
+            in_2d,
+            "at x = {x}"
+        );
+        if in_2d {
+            dashes += 1;
+        } else {
+            gaps += 1;
+        }
+    }
+    assert!(gaps > 10 && dashes > 10, "{gaps} gaps, {dashes} dashes");
+}

@@ -789,8 +789,11 @@ impl B<'_> {
             },
             visible: true,
         };
+        // Altium measures its name margin from the body end along the pin for any sign
+        // (zero or negative moves the name toward the pin) and keeps the number above the
+        // pin; KiCad's "name outside" layout (name above, number below) is for KiCad pins.
         if show_name {
-            let t = if p.name_offset > 0 {
+            let t = if p.name_offset > 0 || altium_line {
                 let h = if toward_body_is_forward {
                     HAlign::Left
                 } else {
@@ -816,7 +819,7 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, h, v) = if altium_line && (p.name_offset > 0 || !show_name) {
+            let (pos, h, v) = if altium_line {
                 // Altium aligns the body-facing edge of the number even when the pin
                 // has no direction symbol. The font descent gives the stem clearance.
                 let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
@@ -1880,7 +1883,8 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
             stroke,
         );
     };
-    let cols = ((w - 20.0) / 50.0).ceil() as usize;
+    // Like Altium's, bounded: a caller may give any paper size.
+    let cols = (((w - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
     for i in 0..cols {
         let x = 10.0 + 50.0 * i as f32;
         if i > 0 {
@@ -1891,7 +1895,7 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
         zone(b, &n, k(x + 25.0, 11.0), HAlign::Left);
         zone(b, &n, k(x + 25.0, h - 11.0), HAlign::Left);
     }
-    let rows = ((h - 20.0) / 50.0).ceil() as usize;
+    let rows = (((h - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
     for i in 0..rows {
         let y = 10.0 + 50.0 * i as f32;
         if i > 0 {
@@ -2109,7 +2113,7 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
 /// Cap height of Altium's default system font, 10 point Times New Roman (an em of 90 mil).
 const ALTIUM_SYSTEM_FONT_CAP: f32 = 90.0 * 0.0254 * 0.662;
 
-/// Most zones drawn along one side of an Altium sheet frame.
+/// Most zones drawn along one side of a sheet frame (Altium or KiCad).
 const MAX_FRAME_ZONES: u32 = 512;
 
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.

@@ -563,6 +563,19 @@ impl Prim {
         } else {
             (height / font.cap_ratio(), OUTLINE_LINE_PITCH)
         };
+        let line_pitch = em * pitch * spacing(*line_spacing);
+        let lines = text.split('\n').count();
+        // KiCad puts the first baseline one size below the top of a block that is
+        // 1.17 sizes tall for the first line plus one pitch per further line, for stroke and
+        // outline fonts alike (`FONT::getLinePositions`).
+        let first_baseline = kicad_em.then(|| {
+            let block = KICAD_FIRST_LINE * height + (lines - 1) as f32 * line_pitch;
+            match anchor.v {
+                VAlign::Top => *height,
+                VAlign::Middle => height - block / 2.0,
+                VAlign::Bottom => height - block,
+            }
+        });
         // Glyphs stay upright on screen; text mirrored onto the far side runs the other way
         // from its anchor, so the horizontal alignment flips when exactly one of text and
         // view is mirrored.
@@ -576,8 +589,9 @@ impl Prim {
             h,
             v: anchor.v,
             angle: if view_mirrored { *rotation } else { -*rotation },
-            line_pitch: em * pitch * spacing(*line_spacing),
-            lines: text.split('\n').count(),
+            line_pitch,
+            lines,
+            first_baseline,
             baseline_on_anchor: *metrics == TextMetrics::Altium,
             net_bars: *net_bars,
         })
@@ -613,15 +627,17 @@ impl Prim {
             HAlign::Center => -w / 2.0,
             HAlign::Right => -w,
         };
-        let y0 = match layout.v {
+        let y0 = match (layout.v, layout.first_baseline) {
+            // KiCad: the first line's ascent above its baseline, further lines below.
+            (_, Some(first)) => -first + OUTLINE_ASCENT * em - h,
             // Altium's bottom anchor is the first line's baseline: that line's descenders
             // hang below it and further lines stack below (DR26 c), as the renderers draw.
-            VAlign::Bottom if layout.baseline_on_anchor => {
+            (VAlign::Bottom, None) if layout.baseline_on_anchor => {
                 -(h - layout.line_pitch) - (layout.line_pitch - OUTLINE_ASCENT * em)
             }
-            VAlign::Bottom => 0.0,
-            VAlign::Middle => -h / 2.0,
-            VAlign::Top => -h,
+            (VAlign::Bottom, None) => 0.0,
+            (VAlign::Middle, None) => -h / 2.0,
+            (VAlign::Top, None) => -h,
         };
         let (s, c) = rotation.to_radians().sin_cos();
         Some(
@@ -736,6 +752,10 @@ pub const KICAD_OUTLINE_EM: f32 = 1.4;
 /// KiCad's outline-font line pitch in ems (`OUTLINE_FONT::GetInterline`: 1.68 × size).
 pub const KICAD_OUTLINE_LINE_PITCH: f32 = 1.2;
 
+/// Height of the first line of a KiCad text block in text sizes, for its vertical
+/// alignment (`FONT::getLinePositions`: "1.17 is a fudge to match 6.0 positioning").
+pub const KICAD_FIRST_LINE: f32 = 1.17;
+
 /// A text's line spacing as drawn: the value when finite and positive, else 1.
 fn spacing(line_spacing: f32) -> f32 {
     if line_spacing.is_finite() && line_spacing > 0.0 {
@@ -772,6 +792,11 @@ pub struct OutlineLayout {
     pub line_pitch: f32,
     /// Number of lines.
     pub lines: usize,
+    /// KiCad text: how far the first line's baseline lies below the anchor, in millimetres
+    /// along the text's own downward direction (negative above it), by KiCad's rule for
+    /// the vertical alignment. Renderers put the baseline there. `None` for other text,
+    /// which is aligned by the em box of its lines (and [`Self::baseline_on_anchor`]).
+    pub first_baseline: Option<f32>,
     /// A bottom anchor is the first line's baseline (Altium); otherwise it is the bottom of
     /// the descenders of the last line (KiCad).
     pub baseline_on_anchor: bool,
@@ -795,6 +820,10 @@ pub struct Item {
     /// Part of a text's lettering that is not a [`Prim::Text`]: filled TrueType ink, a
     /// knockout plate and its glyphs. Like text, it never widens a component's pick body.
     pub lettering: bool,
+    /// Drawn in the keep-out style: a dashed outline that marks an area which holds no
+    /// copper (a keep-out, a rule area, a zone saved unfilled). It is part of the picture
+    /// but never copper, even on a copper layer. `false` from [`Item::new`].
+    pub keepout: bool,
 }
 
 impl Item {
@@ -807,6 +836,7 @@ impl Item {
             net: None,
             clear: false,
             lettering: false,
+            keepout: false,
         }
     }
 

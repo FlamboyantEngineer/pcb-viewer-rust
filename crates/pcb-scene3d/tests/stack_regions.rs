@@ -392,3 +392,68 @@ fn a_flex_only_region_still_clips_the_primary_top_foil() {
     assert!(covers_at(&scene, "copper_top", -5.0));
     assert!(!covers_at(&scene, "copper_top", 5.0));
 }
+
+/// S6-6: a through hole pierces every structural layer of its section, also a stiffener or
+/// a film above the section's top foil, not only the laminate between its outer foils.
+#[test]
+fn a_through_hole_pierces_a_stiffener_above_the_top_foil() {
+    use StackMaterial::{Copper, Dielectric, Stiffener};
+    use ecad_model::board::{Drill, Hole};
+    let row = |material, layer: Option<Layer>, thickness| StackEntry {
+        layer,
+        material,
+        name: layer.map(Layer::key).unwrap_or_default(),
+        color: None,
+        thickness: mm(thickness),
+        ..Default::default()
+    };
+    for cover in [Stiffener, Dielectric] {
+        let layers = vec![
+            row(cover, None, 0.2),
+            row(Copper, Some(Layer::TOP_COPPER), 0.05),
+            row(Dielectric, None, 0.1),
+            row(Copper, Some(Layer::BOTTOM_COPPER), 0.05),
+        ];
+        let outline = Contour::rect(Point::from_mm(-10.0, -5.0), Point::from_mm(10.0, 5.0));
+        let board = Board {
+            thickness: mm(0.4),
+            copper_layer_count: 2,
+            outlines: vec![outline.clone()],
+            stack_regions: vec![StackRegion {
+                name: String::new(),
+                stack_name: String::new(),
+                is_flex: true,
+                polygon: Polygon::simple(outline),
+                materials: vec![String::new(); layers.len()],
+                layers: layers.clone(),
+                top: mm(0.2),
+                bottom: mm(-0.2),
+            }],
+            stackup: layers,
+            holes: vec![Hole {
+                position: Point::from_mm(0.0, 0.0),
+                drill: Drill {
+                    diameter: mm(1.0),
+                    ..Drill::default()
+                },
+                span: None,
+            }],
+            ..Board::default()
+        };
+        let scene = build_scene(&board, &SceneOptions::default());
+        assert!(covers_at(&scene, "board_faces", 2.0), "{cover:?}: no body");
+        assert!(
+            !covers_at(&scene, "board_faces", 0.0),
+            "{cover:?}: the hole is closed"
+        );
+        // The body reaches the top of the cover, and the hole goes through all of it.
+        let top = scene
+            .meshes
+            .iter()
+            .filter(|m| m.name == "board_faces")
+            .flat_map(|m| m.positions.iter())
+            .map(|p| p[2])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((top - 0.2).abs() < 1e-4, "{cover:?}: {top}");
+    }
+}

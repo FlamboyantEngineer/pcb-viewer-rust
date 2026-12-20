@@ -199,3 +199,60 @@ fn a_vrml_use_bomb_is_refused_quickly() {
         assert!(time.as_secs() < 2, "{levels} levels: {time:?}");
     }
 }
+
+/// S6-7: each visit of a shape transforms all of its points, so they count against the work
+/// budget like its face indices: a reused shape with a long, mostly unused point list is
+/// refused quickly.
+#[test]
+fn a_vrml_use_bomb_of_a_shape_with_many_points_is_refused_quickly() {
+    let points = "0 0 0, ".repeat(20_000);
+    let bomb = |levels: usize| {
+        let mut s = format!(
+            "#VRML V2.0 utf8\nDEF a0 Shape {{ geometry IndexedFaceSet {{ coord Coordinate \
+             {{ point [1 0 0, 0 1 0, {points}] }} coordIndex [0 1 2 -1] }} }}\n"
+        );
+        for i in 1..=levels {
+            write!(s, "DEF a{i} Group {{ children [").unwrap();
+            for _ in 0..10 {
+                write!(s, " USE a{}", i - 1).unwrap();
+            }
+            s.push_str(" ] }\n");
+        }
+        s
+    };
+    // A few instances still read.
+    assert_eq!(parse_on_thread(bomb(1)).0, Some(11));
+    for levels in [3, 6] {
+        let (tris, time) = parse_on_thread(bomb(levels));
+        assert_eq!(tris, None, "{levels} levels");
+        assert!(time.as_secs() < 2, "{levels} levels: {time:?}");
+    }
+}
+
+/// S6-4: a STEP record nested far deeper than any real file is refused, not a stack
+/// overflow in the exchange parser, on a model loading thread's stack.
+#[cfg(feature = "step")]
+#[test]
+fn a_deeply_nested_step_record_is_refused_without_overflowing_the_stack() {
+    let nested = |levels: usize| {
+        format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+             FILE_NAME('a','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
+             ENDSEC;\nDATA;\n/* ((((( */\n#1 = FOO('((((', {}1{});\nENDSEC;\nEND-ISO-10303-21;\n",
+            "(".repeat(levels),
+            ")".repeat(levels)
+        )
+    };
+    let text = nested(20_000);
+    let (model, time) = std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            (pcb_scene3d::step::parse(&text), start.elapsed())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(model.is_none(), "{model:?}");
+    assert!(time.as_secs() < 2, "{time:?}");
+}

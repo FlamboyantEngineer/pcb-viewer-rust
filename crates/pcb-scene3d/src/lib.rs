@@ -355,21 +355,26 @@ impl<'a> Builder<'a> {
         arc_steps(radius_mm * 1e6, 360.0, self.tol_nm).clamp(8, 96)
     }
 
+    /// Whether a shape stroked `width` wide lies wholly outside the board's outlines.
+    fn beyond_limit(&self, shape: &Shape, width: i64) -> bool {
+        let Some(limit) = &self.limit else {
+            return false;
+        };
+        let b = shape.bbox();
+        let w = width.max(0);
+        // Saturate: a stroke width near `i64::MAX` must not overflow (S4-6).
+        b.max.x.saturating_add(w) < limit.min.x
+            || b.min.x.saturating_sub(w) > limit.max.x
+            || b.max.y.saturating_add(w) < limit.min.y
+            || b.min.y.saturating_sub(w) > limit.max.y
+    }
+
     /// The filled area a shape covers: its inside when filled and closed, plus a band of
     /// `width` along its path.
     fn shape_polygons(&self, shape: &Shape, filled: bool, width: i64) -> Vec<Vec<Vec<Xy>>> {
         let mut out = Vec::new();
-        if let Some(limit) = &self.limit {
-            let b = shape.bbox();
-            let w = width.max(0);
-            // Saturate: a stroke width near `i64::MAX` must not overflow (S4-6).
-            if b.max.x.saturating_add(w) < limit.min.x
-                || b.min.x.saturating_sub(w) > limit.max.x
-                || b.max.y.saturating_add(w) < limit.min.y
-                || b.min.y.saturating_sub(w) > limit.max.y
-            {
-                return out;
-            }
+        if self.beyond_limit(shape, width) {
+            return out;
         }
         let (paths, closed) = self.shape_paths(shape);
         if filled && closed {

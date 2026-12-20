@@ -890,6 +890,8 @@ fn upload_plan<'a>(
     plan
 }
 
+pub(crate) use gl::free_orphans;
+
 #[allow(unsafe_code)]
 mod gl {
     //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
@@ -933,6 +935,9 @@ mod gl {
 
     #[derive(Default)]
     pub(super) struct Gpu {
+        /// The context the objects below were made in (its address), 0 before the first
+        /// paint.
+        context: usize,
         program: Option<glow::Program>,
         failed: bool,
         /// Generations of the scene and of the net overlay last uploaded.
@@ -949,6 +954,70 @@ mod gl {
     // only touched from the paint callback, on the thread that owns the context.
     #[allow(clippy::non_send_fields_in_send_ty)]
     unsafe impl Send for Gpu {}
+
+    /// A GL object of a dropped view, freed by the next paint on its context.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Orphan {
+        /// A mesh's vertex array and its vertex and index buffers.
+        Mesh(glow::VertexArray, glow::Buffer, glow::Buffer),
+        /// A view's shader program.
+        Program(glow::Program),
+    }
+
+    /// GL objects of dropped 3D views with the context they belong to. glow handles are
+    /// plain ids, so a view cannot free them when it drops (it has no context then); the
+    /// next 3D paint, or 2D GPU paint, on that context does.
+    static ORPHANS: std::sync::Mutex<Vec<(usize, Orphan)>> = std::sync::Mutex::new(Vec::new());
+
+    /// Removes and returns the orphans of `context`.
+    pub(super) fn take_orphans(context: usize) -> Vec<Orphan> {
+        let Ok(mut all) = ORPHANS.lock() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        all.retain(|&(c, o)| {
+            if c == context {
+                out.push(o);
+            }
+            c != context
+        });
+        out
+    }
+
+    /// Frees the objects that dropped 3D views left in `gl`.
+    pub(crate) fn free_orphans(gl: &Arc<glow::Context>) {
+        for o in take_orphans(Arc::as_ptr(gl) as usize) {
+            unsafe {
+                match o {
+                    Orphan::Mesh(vao, vbo, ebo) => {
+                        gl.delete_vertex_array(vao);
+                        gl.delete_buffer(vbo);
+                        gl.delete_buffer(ebo);
+                    }
+                    Orphan::Program(p) => gl.delete_program(p),
+                }
+            }
+        }
+    }
+
+    impl Drop for Gpu {
+        /// Hands every GL object to the next paint on the same context. Runs once the view
+        /// and the paint callbacks that shared this `Gpu` are gone.
+        fn drop(&mut self) {
+            let objects: Vec<Orphan> = self
+                .buffers
+                .drain()
+                .map(|(_, up)| Orphan::Mesh(up.vao, up.vbo, up.ebo))
+                .chain(self.program.take().map(Orphan::Program))
+                .collect();
+            if self.context == 0 || objects.is_empty() {
+                return;
+            }
+            if let Ok(mut all) = ORPHANS.lock() {
+                all.extend(objects.into_iter().map(|o| (self.context, o)));
+            }
+        }
+    }
 
     const VS: &str = include_str!("scene3d/scene.vert");
     const FS: &str = include_str!("scene3d/scene.frag");
@@ -1083,6 +1152,8 @@ mod gl {
             eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
+            free_orphans(gl);
+            self.context = Arc::as_ptr(gl) as usize;
             let Some(program) = self.program(gl) else {
                 return;
             };
@@ -1195,6 +1266,67 @@ mod gl {
                 gl.bind_vertex_array(None);
                 gl.disable(glow::DEPTH_TEST);
             }
+        }
+    }
+
+    /// No GL here, so the handles are made up: what is checked is that a dropped view
+    /// hands every object it made to the sweep of its context, and only of its context.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    mod tests {
+        use super::{Gpu, Orphan, Uploaded, take_orphans};
+        use std::num::NonZeroU32;
+        use std::sync::Arc;
+
+        fn id(n: u32) -> NonZeroU32 {
+            NonZeroU32::new(n).unwrap()
+        }
+
+        #[test]
+        fn dropped_view_hands_its_buffers_to_the_sweep() {
+            // A context address no real context has in these tests.
+            let context = 0x5eed_0001;
+            let vertices: Arc<[f32]> = Arc::from(vec![0.0_f32; 6]);
+            let indices: Arc<[u32]> = Arc::from(vec![0_u32; 3]);
+            let mut gpu = Gpu::default();
+            gpu.context = context;
+            gpu.program = Some(glow::NativeProgram(id(9)));
+            for k in 1..=2_u32 {
+                gpu.buffers.insert(
+                    super::BufferKey(k as usize, 0),
+                    Uploaded {
+                        _vertices: Arc::downgrade(&vertices),
+                        _indices: Arc::downgrade(&indices),
+                        vao: glow::NativeVertexArray(id(k)),
+                        vbo: glow::NativeBuffer(id(10 + k)),
+                        ebo: glow::NativeBuffer(id(20 + k)),
+                        count: 3,
+                    },
+                );
+            }
+            // A view that was never painted made nothing and hands nothing over.
+            drop(Gpu::default());
+            drop(gpu);
+            assert!(take_orphans(context + 1).is_empty(), "another context");
+            let mut freed = take_orphans(context);
+            freed.sort_by_key(|o| format!("{o:?}"));
+            let mesh = |k: u32| {
+                Orphan::Mesh(
+                    glow::NativeVertexArray(id(k)),
+                    glow::NativeBuffer(id(10 + k)),
+                    glow::NativeBuffer(id(20 + k)),
+                )
+            };
+            let mut want = vec![
+                mesh(1),
+                mesh(2),
+                Orphan::Program(glow::NativeProgram(id(9))),
+            ];
+            want.sort_by_key(|o| format!("{o:?}"));
+            assert_eq!(freed, want);
+            assert!(
+                take_orphans(context).is_empty(),
+                "the sweep empties the list"
+            );
         }
     }
 }

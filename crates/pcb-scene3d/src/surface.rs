@@ -2,7 +2,7 @@
 //! before triangulation so an aperture removes material even in isolation.
 
 use ecad_model::board::{Board, PadShape};
-use ecad_model::geometry::{Color, Point, Shape};
+use ecad_model::geometry::{Color, Dash, Point, Shape};
 use ecad_model::layer::{Layer, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
@@ -155,30 +155,54 @@ impl Builder<'_> {
         self.drawn(layer, true, false)
     }
 
-    /// The layer's drawn items: graphics in order (clear ones erase what came before),
-    /// tracks, texts and, with `zones`, the stored zone fills. A net overlay takes only its
-    /// net's copper, unless `every_net` asks for all of it.
+    /// The layer's drawn items. With `zones` (a positive layer), as the 2D drawing orders
+    /// them: the stored zone fills and the tracks, then the graphics in order, a clear one
+    /// erasing everything before it, then texts. Without (the items a negative plane
+    /// removes), as the 2D negative plane orders them: graphics, then tracks, then texts. A
+    /// net overlay takes only its net's copper, unless `every_net` asks for all of it.
     ///
     /// Keep-out graphics (R4, AP16) are never drawn: they restrict the layer and are not
     /// artwork, as in the 2D drawing.
     fn drawn(&self, layer: Layer, zones: bool, every_net: bool) -> Region {
         let on_net = |net| every_net || self.on_net(net);
+        let tracks = |merged: &mut Region| {
+            for trace in self
+                .board
+                .tracks
+                .iter()
+                .filter(|t| t.layer == layer && (!layer.is_copper() || on_net(t.net)))
+            {
+                merged.extend(self.shape_polygons(&trace.shape, false, trace.width));
+            }
+        };
         let mut merged = Region::new();
+        if zones {
+            for zone in self
+                .board
+                .zones
+                .iter()
+                .filter(|z| z.layer == layer && z.keepout.is_none())
+                .filter(|z| !layer.is_copper() || on_net(z.net))
+            {
+                merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
+            }
+            tracks(&mut merged);
+            wind(&mut merged);
+        }
         let mut run = Region::new();
         let mut clear = false;
+        // Dark runs only add shapes (non-zero fill unites them later); clear runs subtract.
         let flush = |merged: &mut Region, run: &mut Region, clear| {
             if run.is_empty() {
                 return;
             }
             wind(run);
-            *merged = if clear {
-                combine(merged, run, OverlayRule::Difference)
-            } else if merged.is_empty() {
-                std::mem::take(run)
+            if clear {
+                *merged = combine(merged, run, OverlayRule::Difference);
+                run.clear();
             } else {
-                combine(merged, run, OverlayRule::Union)
-            };
-            run.clear();
+                merged.append(run);
+            }
         };
         // A graphic with no outline (negative stroke width, CONTRACT D8) and no fill draws
         // nothing, as in the 2D drawing.
@@ -195,28 +219,11 @@ impl Builder<'_> {
                 flush(&mut merged, &mut run, clear);
                 clear = g.clear;
             }
-            run.extend(self.shape_polygons(&g.shape, g.filled, g.stroke.width));
-            if g.stroke.has_endings() {
-                run.extend(ending_polygons(g));
-            }
+            run.extend(self.graphic_polygons(g));
         }
         flush(&mut merged, &mut run, clear);
-        for zone in self
-            .board
-            .zones
-            .iter()
-            .filter(|z| zones && z.layer == layer && z.keepout.is_none())
-            .filter(|z| !layer.is_copper() || on_net(z.net))
-        {
-            merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
-        }
-        for trace in self
-            .board
-            .tracks
-            .iter()
-            .filter(|t| t.layer == layer && (!layer.is_copper() || on_net(t.net)))
-        {
-            merged.extend(self.shape_polygons(&trace.shape, false, trace.width));
+        if !zones {
+            tracks(&mut merged);
         }
         for t in self
             .board
@@ -291,6 +298,86 @@ impl Builder<'_> {
             }
         }
         merged
+    }
+
+    /// The area a graphic covers. A plain one is [`Builder::shape_polygons`]; one with line
+    /// endings or a dashed outline is drawn as the 2D drawing draws it (D5-8, D5-9): its body
+    /// shortened under the endings and split into dashes, then the ending figures.
+    fn graphic_polygons(&self, g: &ecad_model::board::Graphic) -> Region {
+        if !g.stroke.has_endings() && g.stroke.dash == Dash::Solid {
+            return self.shape_polygons(&g.shape, g.filled, g.stroke.width);
+        }
+        let width = ecad_draw::stroke_width(g.stroke.width);
+        let mut prims = Vec::new();
+        if !self.beyond_limit(&g.shape, g.stroke.width) {
+            for prim in ecad_draw::body_prims(&g.shape, &g.stroke, width, g.filled) {
+                prims.extend(ecad_draw::dash_prim(prim, g.stroke.dash));
+            }
+        }
+        // The figures reach past the shape's box; the board clip removes what lies outside.
+        prims.extend(ecad_draw::ending_prims(&g.shape, &g.stroke, width));
+        self.prim_polygons(&prims)
+    }
+
+    /// Filled areas of drawn primitives (board millimetres) in scene millimetres.
+    fn prim_polygons(&self, prims: &[ecad_draw::Prim]) -> Region {
+        let xy = |p: &ecad_draw::Pt| self.xy(Point::from_mm(f64::from(p[0]), f64::from(p[1])));
+        let mut out = Region::new();
+        for prim in prims {
+            match prim {
+                ecad_draw::Prim::Fill { rings } => {
+                    out.push(rings.iter().map(|r| r.iter().map(xy).collect()).collect());
+                }
+                ecad_draw::Prim::Stroke {
+                    points,
+                    width,
+                    closed,
+                } => {
+                    let w = f64::from(*width);
+                    if !(w > 0.0 && w.is_finite()) {
+                        continue;
+                    }
+                    let half = (self.circle_segments(w / 2.0) / 2).clamp(3, 12);
+                    let path: Vec<Xy> = points.iter().map(xy).collect();
+                    if let [only] = path.as_slice() {
+                        out.push(vec![crate::mesh::circle(*only, w / 2.0, half * 2)]);
+                    }
+                    let n = path.len();
+                    let segs = if *closed { n } else { n.saturating_sub(1) };
+                    for i in 0..segs {
+                        out.push(vec![crate::mesh::stadium(
+                            path[i],
+                            path[(i + 1) % n],
+                            w,
+                            half,
+                        )]);
+                    }
+                }
+                ecad_draw::Prim::Circle {
+                    center,
+                    radius,
+                    width,
+                } => {
+                    let (r, w) = (f64::from(*radius), f64::from(width.max(0.0)));
+                    if !(r.is_finite() && w.is_finite()) {
+                        continue;
+                    }
+                    let c = xy(center);
+                    let outer = r + w / 2.0;
+                    if outer <= 0.0 {
+                        continue;
+                    }
+                    let steps = self.circle_segments(outer);
+                    let mut shape = vec![crate::mesh::circle(c, outer, steps)];
+                    if w > 0.0 && r - w / 2.0 > 0.0 {
+                        shape.push(crate::mesh::circle(c, r - w / 2.0, steps));
+                    }
+                    out.push(shape);
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// The copper of a negative plane layer (CONTRACT D6): the zone outlines of
@@ -379,8 +466,11 @@ impl Builder<'_> {
             let size = (c.size.width as f64).hypot(c.size.height as f64) / 2.0;
             size.max(shape) + (c.offset.x as f64).hypot(c.offset.y as f64)
         };
+        // The mask opening can be wider than the copper on that side (a removed outer land).
         let mut r =
             reach(&pad.surface_geometry(Side::Top)).max(reach(&pad.surface_geometry(Side::Bottom)));
+        r = r
+            .max(reach(&pad.mask_geometry(Side::Top)).max(reach(&pad.mask_geometry(Side::Bottom))));
         for layer in self.board.copper_layers() {
             if let Some(c) = pad.copper_on(layer) {
                 r = r.max(reach(&c));
@@ -496,10 +586,7 @@ impl Builder<'_> {
             }
             if let Some(s) = side {
                 if pad.mask_open(s) {
-                    windows.extend(placed(
-                        &pad.surface_geometry(s),
-                        pad.mask_margin.unwrap_or(0),
-                    ));
+                    windows.extend(placed(&pad.mask_geometry(s), pad.mask_margin.unwrap_or(0)));
                 }
                 // Each pad axis grows by its own paste margin (KP18, R5), as in 2D.
                 if self.net.is_none() {
@@ -635,32 +722,4 @@ impl Builder<'_> {
             .meshes
             .extend([foil_mesh, edges, finish, film, relief, stencil, silk]);
     }
-}
-
-/// The line-ending figures of a graphic's stroke (D5-9), as ecad-draw draws them, as filled
-/// rings in millimetres. The body is not shortened here: the figures cover its end.
-fn ending_polygons(g: &ecad_model::board::Graphic) -> Vec<Vec<Vec<Xy>>> {
-    let xy = |p: &ecad_draw::Pt| [f64::from(p[0]), f64::from(p[1])];
-    let mut out = Vec::new();
-    for prim in
-        ecad_draw::ending_prims(&g.shape, &g.stroke, ecad_draw::stroke_width(g.stroke.width))
-    {
-        match prim {
-            ecad_draw::Prim::Fill { rings } => {
-                out.push(rings.iter().map(|r| r.iter().map(xy).collect()).collect());
-            }
-            ecad_draw::Prim::Stroke { points, width, .. } => {
-                for w in points.windows(2) {
-                    out.push(vec![crate::mesh::stadium(
-                        xy(&w[0]),
-                        xy(&w[1]),
-                        f64::from(width),
-                        4,
-                    )]);
-                }
-            }
-            _ => {}
-        }
-    }
-    out
 }

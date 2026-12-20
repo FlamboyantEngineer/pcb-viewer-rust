@@ -224,7 +224,7 @@ fn outline_layout_and_box_agree_in_both_views() {
 
 /// DR26 (c): an Altium outline text anchored at the bottom sits with its first baseline on
 /// the anchor, so its box reaches below the anchor by the descent and further lines stack
-/// below; a KiCad bottom anchor stays the box's bottom.
+/// below; a KiCad bottom anchor follows KiCad's line block.
 #[test]
 fn altium_bottom_anchored_outline_text_box_hangs_from_its_baseline() {
     let boxed = |text: &str, metrics: TextMetrics| {
@@ -254,6 +254,11 @@ fn altium_bottom_anchored_outline_text_box_hangs_from_its_baseline() {
     let (two, _) = boxed("SFP1\nJ2", TextMetrics::Altium);
     assert!((two.max[1] - one.max[1]).abs() < 1e-4);
     assert!((two.min[1] - (one.min[1] - pitch)).abs() < 1e-4, "{two:?}");
-    let (kicad, _) = boxed("SFP1\nJ2", TextMetrics::KiCad);
-    assert!((kicad.min[1] - 20.0).abs() < 1e-4, "{kicad:?}");
+    // KiCad's bottom anchor is the bottom of its line block (D6-2): the last baseline
+    // 0.17 sizes above it, and the box reaches that line's descent below.
+    let (kicad, em) = boxed("SFP1\nJ2", TextMetrics::KiCad);
+    let size = em / ecad_draw::KICAD_OUTLINE_EM;
+    let last = 20.0 + (ecad_draw::KICAD_FIRST_LINE - 1.0) * size;
+    let descent = (ecad_draw::KICAD_OUTLINE_LINE_PITCH - ecad_draw::OUTLINE_ASCENT) * em;
+    assert!((kicad.min[1] - (last - descent)).abs() < 1e-4, "{kicad:?}");
 }

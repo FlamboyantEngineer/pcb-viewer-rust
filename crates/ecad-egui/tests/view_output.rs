@@ -178,7 +178,7 @@ fn altium_sheet_draws_the_same() {
 }
 
 const BOARD_TOP: &str = r#"
-idle0: 62b8d475f1d708e8 hovered=None pointer=None clicked=None
+idle0: f5c893acf95811dc hovered=None pointer=None clicked=None
 idle1: c680adc092fe89b4 hovered=None pointer=None clicked=None
 idle2: c680adc092fe89b4 hovered=None pointer=None clicked=None
 hover-centre: c680adc092fe89b4 hovered=None pointer=Some("[38.000,22.000]") clicked=None
@@ -191,11 +191,11 @@ net: afc00c493310d654 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 active-layer: 7a3bc528718beef6 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 overlays: f41d53fbac0d51bd hovered=None pointer=Some("[38.000,22.000]") clicked=None
 zoomed-out: 294d741884be8d67 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
-zoomed-in: 4ace2b8a95150647 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+zoomed-in: 8097ec8897696b27 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 8b82daae0ab62126 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
 const BOARD_BOTTOM: &str = r#"
-idle0: abc6903ced96fb5f hovered=None pointer=None clicked=None
+idle0: a577722e6b45c91b hovered=None pointer=None clicked=None
 idle1: 4ae4a003b49d07d3 hovered=None pointer=None clicked=None
 idle2: 4ae4a003b49d07d3 hovered=None pointer=None clicked=None
 hover-centre: 4ae4a003b49d07d3 hovered=None pointer=Some("[38.000,22.000]") clicked=None
@@ -208,7 +208,7 @@ net: 7a13321474adb978 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 active-layer: e9d621af9d986f92 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 overlays: a304185b9e126a3a hovered=None pointer=Some("[38.000,22.000]") clicked=None
 zoomed-out: e12a8112f1ac0bd8 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
-zoomed-in: accc7379bf6c9f9d hovered=None pointer=Some("[38.000,22.000]") clicked=None
+zoomed-in: fe46e04f7d8e5de5 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 707652497adc7880 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
 const KICAD_SHEET: &str = r#"
@@ -229,19 +229,19 @@ zoomed-in: b60c783c4fc8edfc hovered=None pointer=Some("[148.500,105.000]") click
 half-hidden: b32355ad0d51dd6f hovered=None pointer=Some("[148.500,105.000]") clicked=None
 "#;
 const ALTIUM_SHEET: &str = r#"
-idle0: 1301c79753b6c8b1 hovered=None pointer=None clicked=None
-idle1: ad0497a1a9d2d239 hovered=None pointer=None clicked=None
-idle2: ad0497a1a9d2d239 hovered=None pointer=None clicked=None
-hover-centre: ad0497a1a9d2d239 hovered=None pointer=Some("[148.500,105.000]") clicked=None
-hover-still: ad0497a1a9d2d239 hovered=None pointer=Some("[148.500,105.000]") clicked=None
-hover-moved: ad0497a1a9d2d239 hovered=None pointer=Some("[89.258,136.596]") clicked=None
-sweep: None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 24, pin: 0 }) None Some(Wire(25)) None Some(Wire(26)) None None Some(Pin { symbol: 27, pin: 0 }) None Some(Wire(28)) None None Some(Pin { symbol: 29, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 18, pin: 0 }) None Some(Wire(19)) None Some(Wire(20)) None None Some(Pin { symbol: 21, pin: 0 }) None Some(Wire(22)) None None Some(Pin { symbol: 23, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 12, pin: 0 }) None Some(Wire(13)) None Some(Wire(14)) None None Some(Pin { symbol: 15, pin: 0 }) None Some(Wire(16)) None None Some(Pin { symbol: 17, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 6, pin: 0 }) None None None Some(Wire(8)) None None Some(Pin { symbol: 9, pin: 0 }) None Some(Wire(10)) None None Some(Pin { symbol: 11, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 0, pin: 0 }) None None None Some(Wire(2)) None None Some(Pin { symbol: 3, pin: 0 }) None Some(Wire(4)) None None Some(Pin { symbol: 5, pin: 1 }) None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None
-click: ad0497a1a9d2d239 hovered=None pointer=Some("[148.500,105.000]") clicked=Some([])
-selected-dim: 12d4e5b802ff4b4f hovered=None pointer=Some("[148.500,105.000]") clicked=None
-net: ad0497a1a9d2d239 hovered=None pointer=Some("[148.500,105.000]") clicked=None
-active-layer: ad0497a1a9d2d239 hovered=None pointer=Some("[148.500,105.000]") clicked=None
-overlays: 94feec831c8d18e0 hovered=None pointer=Some("[148.500,105.000]") clicked=None
+idle0: b9c37f2612851cb5 hovered=None pointer=None clicked=None
+idle1: b1e895433a366c0d hovered=None pointer=None clicked=None
+idle2: b1e895433a366c0d hovered=None pointer=None clicked=None
+hover-centre: b1e895433a366c0d hovered=None pointer=Some("[148.500,105.000]") clicked=None
+hover-still: b1e895433a366c0d hovered=None pointer=Some("[148.500,105.000]") clicked=None
+hover-moved: b1e895433a366c0d hovered=None pointer=Some("[89.258,136.596]") clicked=None
+sweep: None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 24, pin: 0 }) None Some(Wire(25)) None Some(Wire(26)) Some(Pin { symbol: 26, pin: 0 }) None Some(Wire(27)) None Some(Wire(28)) Some(Pin { symbol: 28, pin: 0 }) None Some(Pin { symbol: 29, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 18, pin: 0 }) None Some(Wire(19)) None Some(Wire(20)) Some(Pin { symbol: 20, pin: 0 }) None Some(Wire(21)) None Some(Wire(22)) Some(Pin { symbol: 22, pin: 0 }) None Some(Pin { symbol: 23, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 12, pin: 1 }) None Some(Wire(13)) None Some(Wire(14)) Some(Pin { symbol: 14, pin: 0 }) None Some(Wire(15)) None Some(Wire(16)) Some(Pin { symbol: 16, pin: 0 }) None Some(Pin { symbol: 17, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 6, pin: 1 }) None None None Some(Wire(8)) Some(Pin { symbol: 8, pin: 0 }) None None None Some(Wire(10)) Some(Pin { symbol: 10, pin: 0 }) None None None None None None None None None None None None None None None None None None None None None None None None None None None Some(Pin { symbol: 0, pin: 1 }) None None None Some(Wire(2)) None None None None Some(Wire(4)) None None Some(Pin { symbol: 5, pin: 1 }) None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None None
+click: b1e895433a366c0d hovered=None pointer=Some("[148.500,105.000]") clicked=Some([])
+selected-dim: 45f9f9d57d98ae37 hovered=None pointer=Some("[148.500,105.000]") clicked=None
+net: b1e895433a366c0d hovered=None pointer=Some("[148.500,105.000]") clicked=None
+active-layer: b1e895433a366c0d hovered=None pointer=Some("[148.500,105.000]") clicked=None
+overlays: dd4552495d448d8c hovered=None pointer=Some("[148.500,105.000]") clicked=None
 zoomed-out: 4d1d1ca5f830625b hovered=Some(Pin { symbol: 15, pin: 3 }) pointer=Some("[148.500,105.000]") clicked=None
-zoomed-in: 1f659ae468e3f641 hovered=None pointer=Some("[148.500,105.000]") clicked=None
+zoomed-in: 89044f3853f996fe hovered=None pointer=Some("[148.500,105.000]") clicked=None
 half-hidden: 9531fd14db27a25d hovered=None pointer=Some("[148.500,105.000]") clicked=None
 "#;

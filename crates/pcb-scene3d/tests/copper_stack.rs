@@ -1016,3 +1016,90 @@ fn via_with_only_per_layer_lands_still_has_a_barrel() {
     assert!(!covers(mesh(&scene, "board_faces"), 0.0, 0.0, FACE));
     assert_eq!(depths(mesh(&scene, "via_barrels"), 0.0), [-COPPER, COPPER]);
 }
+
+#[test]
+fn a_clear_graphic_erases_zone_fills_and_tracks_drawn_before_it() {
+    // S6-1: as in 2D, a positive layer is its zone fills and tracks, then its graphics in
+    // order (a clear one erases everything before it), then pads, which nothing erases. The
+    // board is not centred on the origin: 3D probes are at (x - 10, y - 5).
+    let mut b = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(
+            Point::from_mm(0.0, 0.0),
+            Point::from_mm(20.0, 10.0),
+        )],
+        ..Board::default()
+    };
+    let pour = Contour::rect(Point::from_mm(1.0, 1.0), Point::from_mm(9.0, 9.0));
+    b.zones.push(Zone {
+        layer: TOP,
+        net: Some(0),
+        outline: pour.clone(),
+        holes: Vec::new(),
+        fill: vec![Polygon::simple(pour)],
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    });
+    b.tracks.push(Track {
+        layer: TOP,
+        width: mm(1.0),
+        shape: Shape::Line {
+            start: Point::from_mm(11.0, 5.0),
+            end: Point::from_mm(19.0, 5.0),
+        },
+        net: Some(0),
+        component: None,
+    });
+    b.pads.push(Pad {
+        position: Point::from_mm(7.0, 8.0),
+        shape: PadShape::Rect,
+        size: Size::new(mm(1.0), mm(1.0)),
+        net: Some(0),
+        ..Pad::default()
+    });
+    for (x, y) in [(5.0, 5.0), (15.0, 5.0), (7.0, 8.0)] {
+        b.graphics.push(Graphic {
+            layer: TOP,
+            shape: Shape::Circle {
+                center: Point::from_mm(x, y),
+                radius: mm(1.5),
+            },
+            stroke: Stroke::default(),
+            filled: true,
+            component: None,
+            net: None,
+            clear: true,
+            keepout: None,
+        });
+    }
+    let probes: [([f32; 2], bool); 6] = [
+        ([5.0, 5.0], false),  // the pour under a clear disc
+        ([3.0, 3.0], true),   // the pour beside it
+        ([15.0, 5.0], false), // the track under a clear disc
+        ([12.0, 5.0], true),  // the track beside it
+        ([7.0, 8.0], true),   // a pad under a clear disc
+        ([7.0, 6.8], false),  // the pour around that pad, under the disc
+    ];
+    let drawing = ecad_draw::board::board_drawing(&b, &ecad_draw::board::BoardOptions::default());
+    let flat = ecad_draw::tess::Mesh2::board_layer(drawing.layer(&TOP.key()).unwrap());
+    let scene = build_scene(&b, &SceneOptions::default());
+    let overlay = pcb_scene3d::build_net_overlay(
+        &b,
+        &SceneOptions::default(),
+        &pcb_scene3d::NetFilter::all(0),
+    );
+    for ([x, y], expected) in probes {
+        assert_eq!(coats_2d(&flat, [x, y]) > 0, expected, "2D at ({x}, {y})");
+        for (what, built) in [("scene", &scene), ("net overlay", &overlay)] {
+            let foil = mesh(built, "copper_top");
+            assert_eq!(
+                covers(foil, x - 10.0, y - 5.0, COPPER),
+                expected,
+                "{what} at ({x}, {y})"
+            );
+        }
+    }
+}

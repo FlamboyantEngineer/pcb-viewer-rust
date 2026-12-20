@@ -172,6 +172,48 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
         .collect()
 }
 
+/// The pixels of `frame` that `prims` cover, as indices into the frame. Rasterises only
+/// the prims' bounding box, so the work follows the size of the prims, not of the frame.
+fn covered_pixels(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
+    let items: Vec<ecad_draw::Item> = prims.iter().cloned().map(ecad_draw::Item::new).collect();
+    let mut b = ecad_draw::Bounds::EMPTY;
+    for it in &items {
+        b.union(&it.bounds());
+    }
+    if b.is_empty() {
+        return Vec::new();
+    }
+    let c0 = frame.to_px(b.min);
+    let c1 = frame.to_px(b.max);
+    let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
+    // One pixel of slack each side; the sub-frame shares the frame's pixel grid.
+    let i0 = (c0[0].min(c1[0]).floor() as i64 - 1).max(0);
+    let i1 = (c0[0].max(c1[0]).ceil() as i64 + 1).min(fw);
+    let j0 = (c0[1].min(c1[1]).floor() as i64 - 1).max(0);
+    let j1 = (c0[1].max(c1[1]).ceil() as i64 + 1).min(fh);
+    if i0 >= i1 || j0 >= j1 {
+        return Vec::new();
+    }
+    let sub = frame.sub(i0, j0, (i1 - i0) as u32, (j1 - j0) as u32);
+    let w = i64::from(sub.width);
+    mask_items(&sub, &items, |_| true)
+        .bits
+        .iter()
+        .enumerate()
+        .filter(|(_, set)| **set)
+        .map(|(k, _)| {
+            let k = k as i64;
+            ((j0 + k / w) * fw + i0 + k % w) as usize
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Keep-out pixels tested against copper by [`keepouts`] on this thread.
+    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Finds copper (tracks and vias by default) of other nets under each component's
 /// courtyard, on every copper layer: traces under a crystal, an inductor, a connector.
 ///
@@ -375,16 +417,10 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
     let mut hit = Mask::new(&frame);
     let mut areas = Mask::new(&frame);
     for (zone, graphic, layer, k, prims) in &rules {
-        let area = mask_items(
-            &frame,
-            &prims
-                .iter()
-                .cloned()
-                .map(ecad_draw::Item::new)
-                .collect::<Vec<_>>(),
-            |_| true,
-        );
-        areas = areas.or(&area);
+        let area = covered_pixels(&frame, prims);
+        for &i in &area {
+            areas.bits[i] = true;
+        }
         let layers: Vec<Layer> = if layer.is_copper() {
             vec![*layer]
         } else {
@@ -404,10 +440,9 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
                 let map = maps
                     .entry((l, kind))
                     .or_insert_with(|| net_map_in(&d, &frame, l, Some(&[kind])));
-                for (i, inside) in area.bits.iter().enumerate() {
-                    if !inside {
-                        continue;
-                    }
+                #[cfg(test)]
+                VISITED.with(|v| v.set(v.get() + area.len()));
+                for &i in &area {
                     let Some(net) = map.net(i) else { continue };
                     hit.bits[i] = true;
                     acc.entry((*zone, *graphic, l, kind, net))
@@ -572,5 +607,58 @@ mod tests {
         // The keep-out's own outline is not copper.
         let pours = net_map(&b, &r.frame, Layer::TOP_COPPER, Some(&[ItemKind::Zone]));
         assert!(pours.ids.iter().all(|i| *i == 0));
+    }
+
+    #[test]
+    fn keepouts_cost_follows_rule_area() {
+        use ecad_model::board::Track;
+        let mut b = slot_board();
+        b.copper_layer_count = 4;
+        // A track on every layer through the fence, so that the result is not empty.
+        for layer in b.copper_layers() {
+            let mut t: Track = b.tracks[0].clone();
+            t.layer = layer;
+            b.tracks.push(t);
+        }
+        // 400 short keep-out lines, 0.5 mm long, on the keep-out layer: all copper layers.
+        let fence = |b: &mut Board, n: usize| {
+            for k in 0..n {
+                let x = 2.0 + (k % 40) as f64 * 0.9;
+                let y = 2.0 + (k / 40) as f64 * 1.6;
+                b.graphics.push(Graphic {
+                    layer: Layer::KeepOut,
+                    shape: Shape::Line {
+                        start: Point::from_mm(x, y),
+                        end: Point::from_mm(x + 0.5, y),
+                    },
+                    stroke: Stroke {
+                        width: mm(0.2),
+                        ..Stroke::default()
+                    },
+                    filled: false,
+                    component: None,
+                    net: None,
+                    clear: false,
+                    keepout: Some(KeepOut::ALL),
+                });
+            }
+        };
+        fence(&mut b, 400);
+        let request = KeepoutRequest {
+            frame: frame(),
+            no_images: true,
+            ..KeepoutRequest::default()
+        };
+        VISITED.with(|v| v.set(0));
+        let r = keepouts(&b, &request).unwrap();
+        let visited = VISITED.with(std::cell::Cell::get);
+        assert_eq!(r.keepouts, 400);
+        // The fences on the track row (y = 10) cross it on every layer.
+        assert!(r.total > 0, "{r:?}");
+        // Each rule covers about 0.7 × 0.2 mm (56 px at 20 px/mm), tested on 4 layers for
+        // 4 kinds; the whole frame would be 880 × 480 px per test.
+        let per_rule = 0.7 * 0.2 * 400.0;
+        let bound = (400.0 * 16.0 * per_rule * 2.0) as usize;
+        assert!(visited <= bound, "{visited} pixels visited, bound {bound}");
     }
 }

@@ -6,7 +6,8 @@ use ecad_model::{Point, SourceFormat};
 
 mod harness;
 use ecad_model::schematic::{
-    LabelKind, NetLabel, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet, SheetInstance,
+    LabelKind, LabelShape, NetLabel, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
+    SheetInstance,
 };
 
 #[cfg(feature = "serde")]
@@ -108,8 +109,9 @@ impl<'a> Aliases<'a> {
 /// `Local` names within one sheet instance (also on a power symbol that is local), and
 /// `Hierarchical` labels meet the sheet pin of the same name on the sheet symbol that places
 /// the instance. A net takes the name of its strongest driver (global label, power, hidden
-/// power pin, local label, hierarchical label), then the one on the shallowest sheet, then
-/// the alphabetically first; unnamed nets get a generated `Net-(R1-Pad2)` name, prefixed by
+/// power pin, local power symbol, local label, hierarchical label), then the one on the
+/// shallowest sheet (or as [`Schematic::higher_level_names_win`] says), then the
+/// alphabetically first; a port names its net as [`Schematic::ports_name_nets`] says; unnamed nets get a generated `Net-(R1-Pad2)` name, prefixed by
 /// the instance path when that name would repeat, and numbered ` #2`, ` #3`, … in pin order
 /// when it still repeats. Objects wholly inside an Altium compile mask ([`Sheet::masked`]:
 /// symbols with their origin and every pin masked, wires with every vertex masked, labels,
@@ -221,6 +223,13 @@ pub(super) fn nets_for_format(
     let mut uf = UnionFind::default();
     // Named anchors: global names join across the whole design, local ones within an instance.
     let mut global_names: HashMap<String, usize> = HashMap::new();
+    // Global names that are net names wherever they are used: all but the ports whose names
+    // rank by the schematic's option (AS6-1). A local label written the same as one of these
+    // needs a sheet path; one written as a port's name only when that port is on another net.
+    let mut named_globals: HashSet<String> = HashSet::new();
+    // Nodes of ports that connect without naming their net: a pin on such a port alone is
+    // still a net, with a generated name.
+    let mut silent_ports: Vec<usize> = Vec::new();
     // Global names used on each instance (global labels, power symbols, hidden power pins).
     let mut globals_on: HashSet<(usize, String)> = HashSet::new();
     let mut local_names: HashMap<(usize, String), usize> = HashMap::new();
@@ -232,9 +241,16 @@ pub(super) fn nets_for_format(
     let mut label_nodes: Vec<((usize, usize), usize)> = Vec::new();
     // Names attached to nodes, with a priority (lower wins) and the instance depth. Priorities:
     // 0 global label, 1 local label when labels name nets before power ports (Altium's
-    // default, AS5-4), 2 power name, 4 local label, 6 hierarchical label; Altium adds 4 to a
-    // label that needs a sheet path.
+    // default, AS5-4), 2 power name, 3 KiCad local power symbol (KS6-8), 4 local label,
+    // 6 hierarchical label, `PORT_NAME` a port when ports name nets last (AS6-1); Altium adds 4
+    // to a label that needs a sheet path.
     let labels_first = schematic.labels_name_nets_before_power;
+    // Rank of a label's sheet depth among names of equal priority (AS6-1): the lower level
+    // first when higher-level names do not win.
+    let level = |d: usize| match schematic.higher_level_names_win {
+        Some(false) => usize::MAX - d,
+        _ => d,
+    };
     let mut names: Vec<(usize, u8, usize, String)> = Vec::new();
     // Local and hierarchical label names, as (index into `names`, instance, name as written):
     // a bus member among them takes the name of the bus that carries it.
@@ -370,6 +386,7 @@ pub(super) fn nets_for_format(
                         .entry(name.to_owned())
                         .or_insert_with(|| uf.add());
                     globals_on.insert((ii, name.to_owned()));
+                    named_globals.insert(name.to_owned());
                     uf.join(n, g);
                     names.push((n, 2, 0, name.to_owned()));
                 }
@@ -421,8 +438,21 @@ pub(super) fn nets_for_format(
                     let g = *global_names.entry(name.clone()).or_insert_with(|| uf.add());
                     globals_on.insert((ii, name.clone()));
                     uf.join(n, g);
-                    // A global label outranks a power name.
-                    let prio = if l.kind == LabelKind::Global { 0 } else { 2 };
+                    // A global label outranks a power name. A port (a global label with an
+                    // outline) names its net as the schematic's option says (AS6-1).
+                    let port = l.kind == LabelKind::Global && l.shape != LabelShape::None;
+                    if !port || schematic.ports_name_nets.is_none() {
+                        named_globals.insert(name.clone());
+                    }
+                    let prio = match (l.kind, port, schematic.ports_name_nets) {
+                        (LabelKind::Global, true, Some(false)) => {
+                            silent_ports.push(n);
+                            continue;
+                        }
+                        (LabelKind::Global, true, Some(true)) => PORT_NAME,
+                        (LabelKind::Global, _, _) => 0,
+                        _ => 2,
+                    };
                     names.push((n, prio, 0, name));
                 }
                 LabelKind::Hierarchical => {
@@ -436,7 +466,7 @@ pub(super) fn nets_for_format(
                         .or_insert_with(|| uf.add());
                     uf.join(n, l);
                     label_names.push((names.len(), ii, name.clone()));
-                    names.push((n, 6, depth[ii], format!("{}{name}", display[ii])));
+                    names.push((n, 6, level(depth[ii]), format!("{}{name}", display[ii])));
                 }
                 LabelKind::Local => {
                     let h = *local_names
@@ -445,12 +475,19 @@ pub(super) fn nets_for_format(
                     uf.join(n, h);
                     label_names.push((names.len(), ii, name.clone()));
                     // A sheet-local power port (kind turned Local above) stays a power name.
+                    // A KiCad local power symbol outranks a local label (KiCad's
+                    // LOCAL_POWER_PIN driver, KS6-8); Altium keeps its own order.
                     let prio = if labels_first && l.kind == LabelKind::Local {
                         1
+                    } else if format != SourceFormat::Altium
+                        && l.kind == LabelKind::Local
+                        && l.shape.is_power()
+                    {
+                        3
                     } else {
                         4
                     };
-                    names.push((n, prio, depth[ii], format!("{}{name}", display[ii])));
+                    names.push((n, prio, level(depth[ii]), format!("{}{name}", display[ii])));
                 }
                 LabelKind::SheetPin | LabelKind::Directive => {}
             }
@@ -518,8 +555,11 @@ pub(super) fn nets_for_format(
         for (i, ii, raw) in &mut label_names {
             let inst = &instances[*ii];
             // Altium compares the compiled names, including physical room
-            // suffixes. A deeper channel label can win over a parent alias.
-            names[*i].2 = 0;
+            // suffixes. A deeper channel label can win over a parent alias. The project's
+            // "Higher Level Names Take Priority" option, when read, decides by level instead.
+            if schematic.higher_level_names_win.is_none() {
+                names[*i].2 = 0;
+            }
             if matches!(names[*i].1, 1 | 4) && uses[inst.sheet] > 1 && !inst.name.is_empty() {
                 raw.push('_');
                 raw.push_str(&inst.name);
@@ -532,7 +572,10 @@ pub(super) fn nets_for_format(
         }
     }
     for (i, ii, raw) in label_names {
-        if local_roots.get(&raw).is_some_and(Option::is_some) && !global_names.contains_key(&raw) {
+        let homonym = global_names
+            .get(&raw)
+            .is_some_and(|&g| named_globals.contains(&raw) || uf.find(g) != uf.find(names[i].0));
+        if local_roots.get(&raw).is_some_and(Option::is_some) && !homonym {
             names[i].3 = raw;
             continue;
         }
@@ -572,7 +615,8 @@ pub(super) fn nets_for_format(
             *e = (prio, deep, name);
         }
     }
-    let mut nets: Vec<SchNet> = groups
+    let roots: Vec<usize> = groups.keys().copied().collect();
+    let nets: Vec<SchNet> = groups
         .into_iter()
         .map(|(root, mut pins)| {
             pins.sort_unstable();
@@ -592,8 +636,15 @@ pub(super) fn nets_for_format(
             }
         })
         .collect();
-    // Unconnected single pins are not nets, unless a label names them.
-    nets.retain(|n| n.named || n.pins.len() > 1);
+    // Unconnected single pins are not nets, unless a label names them or a port that does not
+    // name nets connects them (Altium still compiles that net under a generated name).
+    let silent: HashSet<usize> = silent_ports.iter().map(|&n| uf.find(n)).collect();
+    let mut nets: Vec<SchNet> = nets
+        .into_iter()
+        .zip(roots)
+        .filter(|(n, root)| n.named || n.pins.len() > 1 || silent.contains(root))
+        .map(|(n, _)| n)
+        .collect();
     // A sheet used several times repeats its designators unless the reader gave each
     // instance its own: keep generated names apart with the instance path.
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -622,6 +673,11 @@ pub(super) fn nets_for_format(
     nets.sort_by(|a, b| natural_cmp(&a.name, &b.name));
     nets
 }
+
+/// Name priority of a port when ports name nets after net labels and power ports
+/// ([`Schematic::ports_name_nets`] `Some(true)`): below every local label, qualified or not
+/// (at most 8), and power names.
+const PORT_NAME: u8 = 9;
 
 /// Whether the sheet has any enabled Altium compile mask (a collapsed mask is disabled).
 pub(crate) fn has_compile_masks(sheet: &Sheet) -> bool {

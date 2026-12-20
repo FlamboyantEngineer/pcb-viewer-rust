@@ -617,6 +617,42 @@ fn generated_net_names_show_the_board_name_when_one_to_one() {
 }
 
 #[test]
+fn board_only_pads_join_the_row_shown_under_the_board_name() {
+    // RM6-3: R2.3 has no symbol pin and TP1 is only on the board; both sit on the board net
+    // that the generated schematic net `Net-(R1-Pad2)` is shown as.
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R2", "1k", p(20.0, 0.0), p(30.0, 0.0)));
+    s.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+    let board = board_of(&[
+        ("R1", "2", "Net-(U1-CAP+)"),
+        ("R2", "1", "Net-(U1-CAP+)"),
+        ("R2", "3", "Net-(U1-CAP+)"),
+        ("TP1", "1", "Net-(U1-CAP+)"),
+    ]);
+    let project = Project::analyze(&flat(vec![s], Some(board)), None);
+    let rows = project.net_rows();
+    let shown: Vec<_> = rows.iter().filter(|r| r.name == "Net-(U1-CAP+)").collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let row = shown[0];
+    assert_eq!(row.schematic_name.as_deref(), Some("Net-(R1-Pad2)"));
+    assert_eq!(row.board_names, ["Net-(U1-CAP+)"]);
+    let pins: Vec<(&str, &str)> = row
+        .pins
+        .iter()
+        .map(|(d, n)| (d.as_str(), n.as_str()))
+        .collect();
+    assert_eq!(pins, [("R1", "2"), ("R2", "1"), ("R2", "3"), ("TP1", "1")]);
+    let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+    names.sort_unstable();
+    let count = names.len();
+    names.dedup();
+    assert_eq!(names.len(), count, "{names:?}");
+}
+
+#[test]
 fn generated_names_are_unique_across_sheet_instances() {
     // CX3: one sheet placed twice without per-instance designators.
     let mut root = sheet("root");
@@ -1742,4 +1778,198 @@ fn net_labels_can_name_nets_ahead_of_power_ports() {
     assert_eq!(analyse(true, false).as_deref(), Some("AGND"));
     assert_eq!(analyse(true, true).as_deref(), Some("SHIELD"));
     assert_eq!(analyse(false, true).as_deref(), Some("SHIELD"));
+}
+
+/// KS6-8: a KiCad local power symbol (its hidden label is `Local` with a power shape) names
+/// its net ahead of a local label, after a global power name (KiCad: `LOCAL_POWER_PIN` between
+/// `GLOBAL_POWER_PIN` and `LOCAL_LABEL`). Altium keeps its own order for the same labels.
+#[test]
+fn local_power_outranks_a_local_label() {
+    let analyse = |format: SourceFormat, global_power: bool| {
+        let mut s = sheet("root");
+        s.symbols
+            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
+        s.labels.push(label(LabelKind::Local, "ABC", p(0.0, 5.0)));
+        let mut power = label(LabelKind::Local, "VLOC", p(0.0, 10.0));
+        power.shape = LabelShape::PowerBar;
+        power.text.visible = false;
+        s.labels.push(power);
+        if global_power {
+            s.labels.push(label(LabelKind::Power, "VCC", p(0.0, 0.0)));
+        }
+        let mut d = flat(vec![s], None);
+        d.source.format = format;
+        let project = Project::analyze(&d, None);
+        net_of(&project, "R1", "1")
+    };
+    assert_eq!(
+        analyse(SourceFormat::KiCad, false).as_deref(),
+        Some("/VLOC")
+    );
+    assert_eq!(analyse(SourceFormat::KiCad, true).as_deref(), Some("VCC"));
+    // Altium: a local power port and a net label of the same rank, so the first name wins.
+    assert_eq!(analyse(SourceFormat::Altium, false).as_deref(), Some("ABC"));
+}
+
+/// One sheet with R1 and R2 on a wire, a port `PORTNAME` on it and, when `net_label`, a net
+/// label `SIG`; `power` adds a power port `PWR`.
+fn port_probe(ports_name_nets: Option<bool>, net_label: bool, power: bool) -> Option<String> {
+    let mut s = sheet("root");
+    s.symbols
+        .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+    s.symbols
+        .push(resistor("R2", "1k", p(0.0, 20.0), p(10.0, 20.0)));
+    s.wires.push(wire(p(0.0, 0.0), p(0.0, 20.0)));
+    s.wires.push(wire(p(0.0, 10.0), p(-10.0, 10.0)));
+    let mut port = label(LabelKind::Global, "PORTNAME", p(-10.0, 10.0));
+    port.shape = LabelShape::Bidirectional;
+    s.labels.push(port);
+    if net_label {
+        s.labels.push(label(LabelKind::Local, "SIG", p(0.0, 5.0)));
+    }
+    if power {
+        s.labels.push(label(LabelKind::Power, "PWR", p(0.0, 15.0)));
+    }
+    let mut d = flat(vec![s], None);
+    d.source.format = SourceFormat::Altium;
+    let sch = d.schematic.as_mut().unwrap();
+    sch.labels_name_nets_before_power = true;
+    sch.ports_name_nets = ports_name_nets;
+    let project = Project::analyze(&d, None);
+    let name = net_of(&project, "R1", "1");
+    assert_eq!(name, net_of(&project, "R2", "1"));
+    name
+}
+
+/// AS6-1: a port names its net only as the project's "Allow Ports to Name Nets" says. Off, it
+/// connects and the net takes its label's name or a generated one; on, it names the net only
+/// when no net label or power port does. Unset (KiCad, older data) it names the net first.
+#[test]
+fn ports_name_nets_only_when_the_schematic_allows_it() {
+    // Unset: today's rule, the port outranks every other name.
+    assert_eq!(port_probe(None, true, false).as_deref(), Some("PORTNAME"));
+    assert_eq!(port_probe(None, false, false).as_deref(), Some("PORTNAME"));
+    // Off (Altium's default): the label names the net, else a generated name.
+    assert_eq!(port_probe(Some(false), true, false).as_deref(), Some("SIG"));
+    assert_eq!(
+        port_probe(Some(false), false, false).as_deref(),
+        Some("NetR1_1")
+    );
+    assert_eq!(port_probe(Some(false), false, true).as_deref(), Some("PWR"));
+    // On: below net labels and power ports, ahead of a generated name.
+    assert_eq!(port_probe(Some(true), true, false).as_deref(), Some("SIG"));
+    assert_eq!(port_probe(Some(true), false, true).as_deref(), Some("PWR"));
+    assert_eq!(
+        port_probe(Some(true), false, false).as_deref(),
+        Some("PORTNAME")
+    );
+    assert_eq!(port_probe(Some(true), true, true).as_deref(), Some("SIG"));
+}
+
+/// AS6-1: a net label written like a port on the same net keeps its plain name when ports do
+/// not outrank labels, and a pin whose only other contact is a silent port is still a net.
+#[test]
+fn ports_that_do_not_name_nets_leave_their_labels_and_pins_alone() {
+    let analyse = |ports: Option<bool>, other_net: bool| {
+        let mut s = sheet("root");
+        s.symbols
+            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        s.wires.push(wire(p(0.0, 0.0), p(0.0, 10.0)));
+        s.labels.push(label(LabelKind::Local, "IN1", p(0.0, 5.0)));
+        let mut port = label(LabelKind::Global, "IN1", p(0.0, 10.0));
+        port.shape = LabelShape::Input;
+        // On another sheet the port is on another net (a label and a port written the same
+        // on one sheet join).
+        let mut other = sheet("other");
+        if other_net {
+            port.text.position = p(0.0, 0.0);
+            other
+                .symbols
+                .push(resistor("R3", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+            other.labels.push(port);
+        } else {
+            s.labels.push(port);
+        }
+        let mut out = label(LabelKind::Global, "OUT", p(30.0, 0.0));
+        out.shape = LabelShape::Output;
+        s.symbols
+            .push(resistor("R2", "1k", p(30.0, 0.0), p(40.0, 0.0)));
+        s.labels.push(out);
+        let mut d = flat(vec![s, other], None);
+        d.source.format = SourceFormat::Altium;
+        let sch = d.schematic.as_mut().unwrap();
+        sch.labels_name_nets_before_power = true;
+        sch.ports_name_nets = ports;
+        let project = Project::analyze(&d, None);
+        (
+            net_of(&project, "R1", "1"),
+            net_of(&project, "R2", "1"),
+            net_of(&project, "R3", "1"),
+        )
+    };
+    let some = |s: &str| Some(s.to_owned());
+    assert_eq!(analyse(None, false), (some("IN1"), some("OUT"), None));
+    // The port's name is on the label's own net: the label keeps its plain name.
+    assert_eq!(
+        analyse(Some(false), false),
+        (some("IN1"), some("NetR2_1"), None)
+    );
+    assert_eq!(analyse(Some(true), false), (some("IN1"), some("OUT"), None));
+    // A port of that name on another net still sends the label to its sheet path.
+    // A port of that name on another net still sends the label to its sheet path; alone
+    // with R3 the silent port leaves a one-pin net under a generated name.
+    assert_eq!(
+        analyse(None, true),
+        (some("/IN1"), some("OUT"), some("IN1"))
+    );
+    assert_eq!(
+        analyse(Some(false), true),
+        (some("/IN1"), some("NetR2_1"), some("NetR3_1"))
+    );
+    assert_eq!(
+        analyse(Some(true), true),
+        (some("/IN1"), some("OUT"), some("IN1"))
+    );
+}
+
+/// AS6-1: "Higher Level Names Take Priority" decides between a net label on the parent sheet
+/// and one on the child sheet of the same net; unset, Altium takes the alphabetically first.
+#[test]
+fn higher_level_names_win_only_when_the_schematic_says_so() {
+    let analyse = |top: &str, child_name: &str, higher: Option<bool>| {
+        let mut root = sheet("root");
+        root.symbols
+            .push(resistor("R1", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        root.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+        root.labels.push(label(LabelKind::Local, top, p(15.0, 0.0)));
+        root.sheet_symbols
+            .push(sheet_symbol("child", vec![sheet_pin("P", p(20.0, 0.0))]));
+        let mut child = sheet("child");
+        child
+            .symbols
+            .push(resistor("R2", "1k", p(0.0, 0.0), p(10.0, 0.0)));
+        child.wires.push(wire(p(10.0, 0.0), p(20.0, 0.0)));
+        child
+            .labels
+            .push(label(LabelKind::Hierarchical, "P", p(20.0, 0.0)));
+        child
+            .labels
+            .push(label(LabelKind::Local, child_name, p(15.0, 0.0)));
+        let mut d = flat(vec![root, child], None);
+        d.source.format = SourceFormat::Altium;
+        let sch = d.schematic.as_mut().unwrap();
+        sch.labels_name_nets_before_power = true;
+        sch.higher_level_names_win = higher;
+        let project = Project::analyze(&d, None);
+        let name = net_of(&project, "R1", "2");
+        assert_eq!(name, net_of(&project, "R2", "2"));
+        name
+    };
+    for (top, child) in [("A_TOP", "Z_CHILD"), ("Z_TOP", "A_CHILD")] {
+        let first = top.min(child);
+        assert_eq!(analyse(top, child, None).as_deref(), Some(first));
+        assert_eq!(analyse(top, child, Some(false)).as_deref(), Some(child));
+        assert_eq!(analyse(top, child, Some(true)).as_deref(), Some(top));
+    }
 }

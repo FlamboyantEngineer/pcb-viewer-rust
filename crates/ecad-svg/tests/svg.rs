@@ -523,3 +523,38 @@ fn repeated_sheet_pictures_keep_their_data_and_individual_transforms() {
         assert!(pictures[1].contains(r#"opacity="0.5""#));
     }
 }
+
+/// D6-2: KiCad TrueType text is written from its first baseline, where KiCad puts it for
+/// each vertical alignment, not aligned by its em box.
+#[test]
+fn svg_outline_text_is_drawn_from_its_baseline() {
+    // 2 mm text: an em of 2.8 mm, lines 3.36 mm apart, a block of 1.17 × 2 + 3.36 mm.
+    for (v, first) in [
+        (VAlign::Top, ["2", "5.36"]),
+        (VAlign::Middle, ["-0.85", "2.51"]),
+        (VAlign::Bottom, ["-3.7", "-0.34"]),
+    ] {
+        let mut t = text("A\nB", p(60.0, 60.0));
+        t.style.font = Some("Arial".into());
+        t.style.height = mm(2.0);
+        t.style.v_align = v;
+        let s = Sheet {
+            paper: Some(Size::new(mm(297.0), mm(210.0))),
+            texts: vec![t],
+            ..Sheet::default()
+        };
+        let svg = render_sheet(&s, &ecad_svg::SheetTheme::default());
+        let start = svg.find("<text ").expect("outline text");
+        let element = &svg[start..svg[start..].find("</text>").unwrap() + start];
+        assert!(
+            element.contains(r#"dominant-baseline="alphabetic""#),
+            "{element}"
+        );
+        for y in first {
+            assert!(
+                element.contains(&format!(r#"<tspan x="0" y="{y}">"#)),
+                "{v:?}: {element}"
+            );
+        }
+    }
+}

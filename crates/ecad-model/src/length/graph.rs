@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use super::delay::{DelayModel, heights_map};
-use super::{LayerLength, NetLengths, PadToPad, Stub, pad_ref};
+use super::{LayerLength, MAX_STUB_PADS, NetLengths, PadToPad, Stub, pad_ref};
 use crate::board::{Board, FlatRegion, Track};
 use crate::geometry::{Coord, Point, Shape};
 use crate::layer::{Layer, LayerSpan};
@@ -13,6 +13,26 @@ use crate::layer::{Layer, LayerSpan};
 const SNAP_NM: Coord = 1_000;
 const SNAP: f64 = SNAP_NM as f64;
 type EndCells = HashMap<(Layer, Coord, Coord), Vec<usize>>;
+
+/// Nets with at least this many tracks look up the tracks near a point in a grid.
+const GRID_TRACKS: usize = 32;
+
+/// Grid cells one track may cover before it is tested against every point instead (a long
+/// track among short ones).
+const MAX_TRACK_CELLS: i128 = 64;
+
+/// Grid cells one lookup may scan before it tests every track instead (a large pad).
+const MAX_QUERY_CELLS: i128 = 4_096;
+
+/// Margin around a track's box beyond its half width: the snap distance of the end test, the
+/// flattening tolerance of an arc's box and rounding, with room to spare.
+const CELL_SLACK: f64 = 4.0 * SNAP;
+
+#[cfg(test)]
+thread_local! {
+    /// Centre-line projections made on this thread, to test how the graph build scales.
+    pub(super) static PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Search cost of a leg per nanometre, relative to a track.
 const LEG_COST: f64 = 1.5;
@@ -74,6 +94,101 @@ enum Anchor<'a> {
 struct Split {
     t: f64,
     node: usize,
+}
+
+/// The net's tracks by grid cell and layer, so that a point is only projected onto the tracks
+/// whose copper can be near it. Every track a point can touch is found: a track is filed under
+/// every cell its box, grown by half its width and [`CELL_SLACK`], overlaps.
+struct TrackCells {
+    cell: f64,
+    cells: HashMap<(Layer, i64, i64), Vec<usize>>,
+    /// Tracks, by position in the net's list, that are tested against every point.
+    always: Vec<usize>,
+}
+
+impl TrackCells {
+    fn new(board: &Board, tracks: &[usize]) -> Option<Self> {
+        if tracks.len() < GRID_TRACKS {
+            return None;
+        }
+        // About one track per cell: the mean extent of a track and its width.
+        let sum: f64 = tracks
+            .iter()
+            .map(|&ti| {
+                let t = &board.tracks[ti];
+                let b = t.shape.bbox();
+                b.width().max(b.height()) as f64 + t.width.max(0) as f64
+            })
+            .sum();
+        let cell = (sum / tracks.len() as f64).max(10.0 * SNAP);
+        if !cell.is_finite() {
+            return None;
+        }
+        let mut grid = Self {
+            cell,
+            cells: HashMap::new(),
+            always: Vec::new(),
+        };
+        for (k, &ti) in tracks.iter().enumerate() {
+            let t = &board.tracks[ti];
+            let b = t.shape.bbox();
+            let grow = t.width.max(0) as f64 / 2.0 + CELL_SLACK;
+            let range = (!b.is_empty())
+                .then(|| {
+                    grid.range(
+                        (b.min.x as f64 - grow, b.min.y as f64 - grow),
+                        (b.max.x as f64 + grow, b.max.y as f64 + grow),
+                        MAX_TRACK_CELLS,
+                    )
+                })
+                .flatten();
+            let Some((xs, ys)) = range else {
+                grid.always.push(k);
+                continue;
+            };
+            for i in xs {
+                for j in ys.clone() {
+                    grid.cells.entry((t.layer, i, j)).or_default().push(k);
+                }
+            }
+        }
+        Some(grid)
+    }
+
+    /// The cells covering a box, unless there are more than `limit`.
+    fn range(
+        &self,
+        min: (f64, f64),
+        max: (f64, f64),
+        limit: i128,
+    ) -> Option<(std::ops::RangeInclusive<i64>, std::ops::RangeInclusive<i64>)> {
+        let index = |v: f64| (v / self.cell).floor() as i64;
+        let (x0, y0, x1, y1) = (index(min.0), index(min.1), index(max.0), index(max.1));
+        let count = (i128::from(x1) - i128::from(x0) + 1) * (i128::from(y1) - i128::from(y0) + 1);
+        (count > 0 && count <= limit).then_some((x0..=x1, y0..=y1))
+    }
+
+    /// Positions of the tracks that can come within `reach` of `p` on `layer`, in order, or
+    /// `None` when every track must be tested.
+    fn near(&self, layer: Layer, p: Point, reach: f64) -> Option<Vec<usize>> {
+        let (x, y) = (p.x as f64, p.y as f64);
+        let (xs, ys) = self.range(
+            (x - reach, y - reach),
+            (x + reach, y + reach),
+            MAX_QUERY_CELLS,
+        )?;
+        let mut out = self.always.clone();
+        for i in xs {
+            for j in ys.clone() {
+                if let Some(cell) = self.cells.get(&(layer, i, j)) {
+                    out.extend_from_slice(cell);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
 }
 
 impl Graph {
@@ -262,9 +377,27 @@ impl Graph {
             .map(|n| (n, Anchor::End))
             .chain(pad_faces.iter().map(|(n, faces)| (*n, Anchor::Pad(faces))))
             .chain(via_faces.iter().map(|&(n, reach)| (n, Anchor::Via(reach))));
+        let grid = TrackCells::new(board, tracks);
+        let every: Vec<usize> = (0..tracks.len()).collect();
         for (n, anchor) in crossers {
             let (layer, p) = (g.nodes[n].layer, g.nodes[n].point);
-            for (k, &ti) in tracks.iter().enumerate() {
+            // How far from `p` the copper that the anchor brings reaches.
+            let reach = match anchor {
+                Anchor::End => 0.0,
+                Anchor::Pad(faces) => {
+                    faces
+                        .iter()
+                        .flat_map(FlatRegion::rings)
+                        .flatten()
+                        .map(|v| v.distance(p))
+                        .fold(0.0, f64::max)
+                        + SNAP
+                }
+                Anchor::Via(reach) => reach.max(0) as f64 / 2.0,
+            };
+            let near = grid.as_ref().and_then(|grid| grid.near(layer, p, reach));
+            for &k in near.as_deref().unwrap_or(&every) {
+                let ti = tracks[k];
                 let t = &board.tracks[ti];
                 let (a, b) = track_ends[k];
                 if t.layer != layer || a == n || b == n {
@@ -464,6 +597,7 @@ impl Graph {
         entry.floating_tracks = floating;
 
         let none = Vec::new();
+        let with_stubs = pads.len() <= MAX_STUB_PADS;
         for (i, &a) in pads.iter().take(pads.len().saturating_sub(1)).enumerate() {
             let a_nodes = self.pad_nodes.get(&a).unwrap_or(&none);
             let (dist, prev) = self.dijkstra(a_nodes);
@@ -477,24 +611,27 @@ impl Graph {
                     entry.unrouted.push([pad_ref(board, a), pad_ref(board, b)]);
                     continue;
                 };
-                entry
-                    .pairs
-                    .push(self.pair(board, model, a, b, end, &prev, a_nodes, b_nodes));
+                entry.pairs.push(self.pair(
+                    board,
+                    model,
+                    (a, b),
+                    (end, &prev),
+                    (a_nodes, b_nodes),
+                    with_stubs,
+                ));
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn pair(
         &self,
         board: &Board,
         model: &DelayModel,
-        a: usize,
-        b: usize,
-        end: usize,
-        prev: &[Option<usize>],
-        a_nodes: &[usize],
-        b_nodes: &[usize],
+        (a, b): (usize, usize),
+        // The node of B the search reached, and the search's tree.
+        (end, prev): (usize, &[Option<usize>]),
+        (a_nodes, b_nodes): (&[usize], &[usize]),
+        with_stubs: bool,
     ) -> PadToPad {
         // Walk back from B.
         let mut path_edges = Vec::new();
@@ -516,13 +653,11 @@ impl Graph {
         }
         let total = cur.1;
 
-        let mut on_path = vec![false; self.edges.len()];
         let mut per_layer: BTreeMap<usize, (Layer, f64, f64)> = BTreeMap::new();
         let (mut planar, mut vertical) = (0.0, 0.0);
         let (mut planar_ps, mut vertical_ps) = (0.0, 0.0);
         let (mut vias, mut tracks) = (Vec::new(), Vec::new());
         for &e in &path_edges {
-            on_path[e] = true;
             let edge = self.edges[e];
             match edge.kind {
                 EdgeKind::Track(_) | EdgeKind::Leg => {
@@ -553,32 +688,11 @@ impl Graph {
                 }
             }
         }
-        // Pad barrels of A and B are never path or stub.
-        for (i, edge) in self.edges.iter().enumerate() {
-            if let EdgeKind::PadBarrel(p) = edge.kind
-                && (p == a || p == b)
-            {
-                on_path[i] = true;
-            }
-        }
-
-        // Distance from A of every node on the path; A's and B's other layers count as their
-        // ends.
-        let mut along: HashMap<usize, f64> = HashMap::new();
-        for &n in a_nodes {
-            along.insert(n, 0.0);
-        }
-        for &e in &path_edges {
-            let edge = self.edges[e];
-            along.insert(edge.a, at[&edge.a]);
-            along.insert(edge.b, at[&edge.b]);
-        }
-        for &n in b_nodes {
-            along.insert(n, total);
-        }
-
-        let ends: Vec<usize> = a_nodes.iter().chain(b_nodes).copied().collect();
-        let stubs = self.stubs(board, &on_path, &along, total, (a, b), &ends);
+        let stubs = if with_stubs {
+            self.pair_stubs(board, (a, b), (a_nodes, b_nodes), &path_edges, &at, total)
+        } else {
+            Vec::new()
+        };
         let (die_a, ps_a) = model.die(&board.pads[a]);
         let (die_b, ps_b) = model.die(&board.pads[b]);
         let (die, die_ps) = (die_a.saturating_add(die_b), ps_a + ps_b);
@@ -606,6 +720,49 @@ impl Graph {
             tracks,
             stubs,
         }
+    }
+
+    /// The branches off the path from A to B, given its edges and each path node's distance
+    /// from A.
+    fn pair_stubs(
+        &self,
+        board: &Board,
+        (a, b): (usize, usize),
+        (a_nodes, b_nodes): (&[usize], &[usize]),
+        path_edges: &[usize],
+        at: &HashMap<usize, f64>,
+        total: f64,
+    ) -> Vec<Stub> {
+        let mut on_path = vec![false; self.edges.len()];
+        for &e in path_edges {
+            on_path[e] = true;
+        }
+        // Pad barrels of A and B are never path or stub.
+        for (i, edge) in self.edges.iter().enumerate() {
+            if let EdgeKind::PadBarrel(p) = edge.kind
+                && (p == a || p == b)
+            {
+                on_path[i] = true;
+            }
+        }
+
+        // Distance from A of every node on the path; A's and B's other layers count as their
+        // ends.
+        let mut along: HashMap<usize, f64> = HashMap::new();
+        for &n in a_nodes {
+            along.insert(n, 0.0);
+        }
+        for &e in path_edges {
+            let edge = self.edges[e];
+            along.insert(edge.a, at[&edge.a]);
+            along.insert(edge.b, at[&edge.b]);
+        }
+        for &n in b_nodes {
+            along.insert(n, total);
+        }
+
+        let ends: Vec<usize> = a_nodes.iter().chain(b_nodes).copied().collect();
+        self.stubs(board, &on_path, &along, total, (a, b), &ends)
     }
 
     /// Groups the edges reachable from the path but not on it into branches.
@@ -797,6 +954,8 @@ pub fn track_length(track: &Track) -> f64 {
 
 /// The closest point of the centre line to `p`: (fraction along the track, point, distance).
 fn project(shape: &Shape, p: Point) -> Option<(f64, Point, f64)> {
+    #[cfg(test)]
+    PROJECTIONS.with(|n| n.set(n.get() + 1));
     match *shape {
         Shape::Line { start, end } => {
             let (dx, dy) = (delta(end.x, start.x), delta(end.y, start.y));

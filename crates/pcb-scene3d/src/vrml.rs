@@ -352,11 +352,16 @@ fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Option<()
         w.spend(1)?;
         let n = &nodes[id];
         if n.kind == "Shape" {
-            let indices = n
-                .child(nodes, "geometry")
+            // Each visit transforms every point of the shape, used or not (S6-7).
+            let geometry = n.child(nodes, "geometry");
+            let indices = geometry
                 .and_then(|g| g.nums("coordIndex"))
                 .map_or(0, <[f64]>::len);
-            w.spend(indices)?;
+            let points = geometry
+                .and_then(|g| g.child(nodes, "coord"))
+                .and_then(|c| c.nums("point"))
+                .map_or(0, |p| p.len() / 3);
+            w.spend(indices.saturating_add(points))?;
             shape(nodes, n, parent, &mut w.out, &mut w.by_color);
         } else {
             let children = n.nodes("children");
