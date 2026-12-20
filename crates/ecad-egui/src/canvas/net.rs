@@ -448,11 +448,19 @@ mod tests {
             .iter()
             .position(|l| l.key == "top_copper")
             .unwrap();
-        let base = v.meshes[i].as_ref().unwrap().mesh.mesh.indices.as_ptr();
+        let base = v.meshes[i].as_ref().unwrap().batches[0]
+            .mesh
+            .mesh
+            .indices
+            .as_ptr();
         shapes(&mut v, &net(nets[0]));
         let m = v.meshes[i].as_ref().unwrap();
-        assert_eq!(base, m.mesh.mesh.indices.as_ptr(), "layer mesh reused");
-        let (whole, lit) = (area(&m.mesh), area(m.nets.get(nets[0]).unwrap()));
+        assert_eq!(
+            base,
+            m.batches[0].mesh.mesh.indices.as_ptr(),
+            "layer mesh reused"
+        );
+        let (whole, lit) = (area(&m.batches[0].mesh), area(m.nets.get(nets[0]).unwrap()));
         // The 10 x 0.5 mm track with round ends, plus the part of the 1.6 mm pad land
         // beside it: the pour it runs under is not in the coat.
         assert!(
@@ -546,7 +554,7 @@ mod tests {
             .iter()
             .map(|m| {
                 m.as_ref()
-                    .map_or(0, |m| m.mesh.mesh.indices.as_ptr() as usize)
+                    .map_or(0, |m| m.batches[0].mesh.mesh.indices.as_ptr() as usize)
             })
             .collect();
         let none = Highlight::default();
@@ -568,7 +576,7 @@ mod tests {
             .iter()
             .map(|m| {
                 m.as_ref()
-                    .map_or(0, |m| m.mesh.mesh.indices.as_ptr() as usize)
+                    .map_or(0, |m| m.batches[0].mesh.mesh.indices.as_ptr() as usize)
             })
             .collect();
         assert_eq!(base, after);
@@ -613,7 +621,11 @@ mod tests {
         assert!(all.contains(&top));
         let m = v.meshes[i].as_ref().unwrap();
         let lit: f64 = nets.iter().map(|&n| area(m.nets.get(n).unwrap())).sum();
-        assert!(lit >= area(&m.mesh) - 1e-3, "{lit} < {}", area(&m.mesh));
+        assert!(
+            lit >= area(&m.batches[0].mesh) - 1e-3,
+            "{lit} < {}",
+            area(&m.batches[0].mesh)
+        );
     }
 
     #[test]

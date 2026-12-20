@@ -161,6 +161,14 @@ impl From<Mesh2> for Tess {
 type HoverKey = ([u32; 2], u32, u64);
 
 struct LayerMesh {
+    batches: Vec<Batch>,
+    /// The coats of highlighted nets, made the first time each net is shown.
+    nets: NetCache,
+}
+
+/// A stretch of vector artwork followed by any pictures at this point in the
+/// paint order. Keeps indexing the original layer for picking and highlighting.
+struct Batch {
     mesh: Tess,
     /// Stroke-font text of the layer, tessellated with its true pen width.
     text_mesh: Tess,
@@ -179,8 +187,6 @@ struct LayerMesh {
     /// and drawn as a texture; without it, or when it cannot be decoded, it is drawn as a
     /// framed placeholder naming its type, so the picture's place stays visible.
     images: Vec<usize>,
-    /// The coats of highlighted nets, made the first time each net is shown.
-    nets: NetCache,
     /// With [`DrawingView::set_gpu`]: the layer's artwork kept on the GPU, in place of
     /// `mesh` (left empty), unmerged even on a layer drawn as one coat.
     gpu: Option<Arc<gpu::GpuMesh>>,
@@ -198,6 +204,31 @@ struct TextLines {
 }
 
 fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
+    // A sheet picture can be behind wires or between symbol graphics and pins.
+    // End a batch only after the last picture in a run. Never split a PCB film:
+    // clear polarity and net coats apply to the whole layer.
+    let mut batches = Vec::with_capacity(1);
+    let mut start = 0;
+    if l.kind == ecad_draw::LayerKind::Schematic {
+        for (i, pair) in l.items.windows(2).enumerate() {
+            if matches!(pair[0].prim, Prim::Image { .. })
+                && !matches!(pair[1].prim, Prim::Image { .. })
+            {
+                batches.push(batch(l, start..i + 1, on_gpu));
+                start = i + 1;
+            }
+        }
+    }
+    batches.push(batch(l, start..l.items.len(), on_gpu));
+    LayerMesh {
+        batches,
+        nets: NetCache::default(),
+    }
+}
+
+fn batch(l: &DrawLayer, range: std::ops::Range<usize>, on_gpu: bool) -> Batch {
+    let items = &l.items[range.clone()];
+    let indexed = || range.clone().zip(items);
     let is_stroke_text = |it: &Item| {
         matches!(
             it.prim,
@@ -213,11 +244,12 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
     let planar = l.needs_coverage_mesh();
     let (gpu, gpu_text) = if on_gpu {
         // No merging: the GPU resolves overlaps and cut-outs while it draws (see `gpu`).
-        let ink = gpu::GpuMesh::layer(l, planar, |it| {
+        let ink = gpu::GpuMesh::layer(items, l.color, planar, |it| {
             gpu::on_gpu(it) && (planar || !is_stroke_text(it))
         });
-        let text =
-            (!planar).then(|| gpu::GpuMesh::layer(l, false, |it| !it.clear && is_stroke_text(it)));
+        let text = (!planar).then(|| {
+            gpu::GpuMesh::layer(items, l.color, false, |it| !it.clear && is_stroke_text(it))
+        });
         (Some(Arc::new(ink)), text.map(Arc::new))
     } else {
         (None, None)
@@ -229,16 +261,14 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
     } else {
         tessellate(
             l,
-            l.items
-                .iter()
-                .enumerate()
+            indexed()
                 .filter(|(_, it)| !is_stroke_text(it))
                 .map(|(i, it)| (i, it.color.unwrap_or(l.color))),
         )
     };
     let mut text_mesh = Mesh2::default();
     let mut texts = Vec::new();
-    for (i, it) in l.items.iter().enumerate() {
+    for (i, it) in indexed() {
         // A layer with clear items is always planar: its coverage mesh has erased them.
         if it.clear || !is_stroke_text(it) || planar {
             continue;
@@ -267,13 +297,7 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
     let mut lines = Vec::new();
     let mut min_line = f32::INFINITY;
     let mut outline_texts = Vec::new();
-    let images = l
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, it)| matches!(it.prim, Prim::Image { .. }))
-        .map(|(i, _)| i)
-        .collect();
+    let mut images = Vec::new();
     // A second pass would paint back over cutouts or authored transparent ink.
     let allow_hairlines = !planar
         || (l.color.0[3] == 255
@@ -281,7 +305,7 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
                 .items
                 .iter()
                 .any(|it| it.clear || it.color.is_some_and(|c| c.0[3] < 255)));
-    for (i, it) in l.items.iter().enumerate() {
+    for (i, it) in indexed() {
         if planar && it.clear {
             continue;
         }
@@ -295,10 +319,11 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
                 min_line = min_line.min(*width);
             }
             Prim::Text { font, .. } if !matches!(font, TextFont::Stroke) => outline_texts.push(i),
+            Prim::Image { opacity, .. } if *opacity > 0.0 || !opacity.is_finite() => images.push(i),
             _ => {}
         }
     }
-    LayerMesh {
+    Batch {
         lines,
         min_line,
         outline_texts,
@@ -307,7 +332,6 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
         text_mesh: text_mesh.into(),
         texts,
         min_pen,
-        nets: NetCache::default(),
         gpu,
         gpu_text,
     }
@@ -1006,16 +1030,13 @@ impl DrawingView {
             let Some(m) = self.meshes.get(li).and_then(Option::as_ref) else {
                 continue;
             };
-            let wanted: Vec<usize> = m
-                .images
-                .iter()
-                .filter(|&&i| self.item_bounds.0[li][i].intersects(&view))
-                .filter_map(|&i| match layer.items[i].prim {
-                    Prim::Image { image, .. } => Some(image),
-                    _ => None,
-                })
-                .collect();
-            for image in wanted {
+            for &i in m.batches.iter().flat_map(|batch| &batch.images) {
+                if !self.item_bounds.0[li][i].intersects(&view) {
+                    continue;
+                }
+                let Prim::Image { image, .. } = layer.items[i].prim else {
+                    continue;
+                };
                 if !matches!(self.pictures.get(image), Some(Picture::Pending)) {
                     continue;
                 }
@@ -1141,7 +1162,10 @@ impl DrawingView {
                 }
             };
             let second_pass = |it: &Item| schematic || ink(it).alpha >= 1.0;
-            if let Some(m) = self.meshes.get(li).and_then(Option::as_ref) {
+            let Some(prepared) = self.meshes.get(li).and_then(Option::as_ref) else {
+                continue;
+            };
+            for m in &prepared.batches {
                 // The whole layer dimmed, then each highlighted net's coat over it.
                 let mut coats = Vec::new();
                 if let Some(g) = &m.gpu {
@@ -1150,8 +1174,15 @@ impl DrawingView {
                     coats.extend(mask.and_then(|o| self.gpu_shape(rect, g, alpha, Some(o))));
                 } else {
                     shapes.extend(self.mesh_shape(rect, &m.mesh, rest));
-                    for coat in net.into_iter().flatten().filter_map(|&n| m.nets.get(n)) {
-                        coats.extend(self.mesh_shape(rect, coat, alpha));
+                    // Board coats are stored once per layer.
+                    if !schematic {
+                        for coat in net
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|&n| prepared.nets.get(n))
+                        {
+                            coats.extend(self.mesh_shape(rect, coat, alpha));
+                        }
                     }
                 }
                 if self.style.nets_on_top {
@@ -1186,122 +1217,117 @@ impl DrawingView {
                         }
                     }
                 }
-            }
-            // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
-            // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
-            let lines = match self.meshes.get(li).and_then(Option::as_ref) {
-                Some(m) if hairlines && m.min_line * cam.scale < 1.0 => &m.lines[..],
-                _ => &[],
-            };
-            for it in lines
-                .iter()
-                .map(|&i| &layer.items[i])
-                .filter(|it| second_pass(it))
-            {
-                let color = || ink(it).apply(c32(it.color.unwrap_or(layer.color)));
-                match &it.prim {
-                    Prim::Stroke {
-                        points,
-                        width,
-                        closed,
-                    } if *width * cam.scale < 1.0 && points.len() >= 2 => {
-                        let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
-                        let stroke = egui::Stroke::new(1.0, color());
-                        shapes.push(if *closed {
-                            Shape::closed_line(pts, stroke)
-                        } else {
-                            Shape::line(pts, stroke)
-                        });
-                    }
-                    Prim::Circle {
-                        center,
-                        radius,
-                        width,
-                    } if *width > 0.0 && *width * cam.scale < 1.0 => {
-                        shapes.push(Shape::circle_stroke(
-                            to(*center),
-                            radius * cam.scale,
-                            egui::Stroke::new(1.0, color()),
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            let texts = self
-                .meshes
-                .get(li)
-                .and_then(Option::as_ref)
-                .map_or(&[][..], |m| &m.outline_texts[..]);
-            for &i in texts {
-                let it = &layer.items[i];
-                let bounds = self.item_bounds.0[li][i];
-                if let Some(s) = self.text_shape(
-                    ui.painter(),
-                    rect,
-                    it,
-                    bounds,
-                    layer,
-                    view,
-                    min_text_px,
-                    ink(it),
-                ) {
-                    shapes.push(s);
-                }
-            }
-            let images = self
-                .meshes
-                .get(li)
-                .and_then(Option::as_ref)
-                .map_or(&[][..], |m| &m.images[..]);
-            for &i in images {
-                let it = &layer.items[i];
-                if let Prim::Image {
-                    min,
-                    max,
-                    image,
-                    rotation,
-                    opacity,
-                } = it.prim
-                    && self.item_bounds.0[li][i].intersects(&view)
+                // Strokes thinner than a pixel vanish from an unsmoothed mesh: draw them as
+                // anti-aliased hairlines so outlines such as Edge.Cuts stay visible.
+                let lines = if hairlines && m.min_line * cam.scale < 1.0 {
+                    &m.lines[..]
+                } else {
+                    &[]
+                };
+                for it in lines
+                    .iter()
+                    .map(|&i| &layer.items[i])
+                    .filter(|it| second_pass(it))
                 {
-                    if let Some(texture) = self.texture(image) {
-                        let tint = ink(it).image().gamma_multiply(opacity.clamp(0.0, 1.0));
-                        let mut mesh = Mesh::with_texture(texture);
-                        if rotation == 0.0 || !rotation.is_finite() {
-                            // The image's top row at the top of its box, unmirrored in any
-                            // view, as the SVG writer places it.
-                            mesh.add_rect_with_uv(
-                                Rect::from_two_pos(to(min), to(max)),
-                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                tint,
-                            );
+                    let color = || ink(it).apply(c32(it.color.unwrap_or(layer.color)));
+                    match &it.prim {
+                        Prim::Stroke {
+                            points,
+                            width,
+                            closed,
+                        } if *width * cam.scale < 1.0 && points.len() >= 2 => {
+                            let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
+                            let stroke = egui::Stroke::new(1.0, color());
+                            shapes.push(if *closed {
+                                Shape::closed_line(pts, stroke)
+                            } else {
+                                Shape::line(pts, stroke)
+                            });
+                        }
+                        Prim::Circle {
+                            center,
+                            radius,
+                            width,
+                        } if *width > 0.0 && *width * cam.scale < 1.0 => {
+                            shapes.push(Shape::circle_stroke(
+                                to(*center),
+                                radius * cam.scale,
+                                egui::Stroke::new(1.0, color()),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                for &i in &m.outline_texts {
+                    let it = &layer.items[i];
+                    let bounds = self.item_bounds.0[li][i];
+                    if let Some(s) = self.text_shape(
+                        ui.painter(),
+                        rect,
+                        it,
+                        bounds,
+                        layer,
+                        view,
+                        min_text_px,
+                        ink(it),
+                    ) {
+                        shapes.push(s);
+                    }
+                }
+                for &i in &m.images {
+                    let it = &layer.items[i];
+                    if let Prim::Image {
+                        min,
+                        max,
+                        image,
+                        rotation,
+                        opacity,
+                    } = it.prim
+                        && self.item_bounds.0[li][i].intersects(&view)
+                    {
+                        let opacity = if opacity.is_finite() {
+                            opacity.clamp(0.0, 1.0)
                         } else {
-                            // A turned picture (S5-7): its corners turned about the centre,
-                            // the top row from the upper-left to the upper-right corner.
-                            let uv = [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)];
-                            for (c, (u, v)) in ecad_draw::image_corners(min, max, rotation)
-                                .into_iter()
-                                .zip(uv)
-                            {
+                            1.0
+                        };
+                        // World corners are lower-left first. Restore the picture's
+                        // own left-to-right direction after reflecting its placement,
+                        // as in the SVG writer, for upright and turned pictures alike.
+                        let mut corners = ecad_draw::image_corners(min, max, rotation).map(to);
+                        if cam.mirrored {
+                            corners.swap(0, 1);
+                            corners.swap(2, 3);
+                        }
+                        if let Some(texture) = self.texture(image) {
+                            let color = ink(it).image().gamma_multiply(opacity);
+                            let mut mesh = Mesh::with_texture(texture);
+                            for (pos, (u, v)) in corners.into_iter().zip([
+                                (0.0, 1.0),
+                                (1.0, 1.0),
+                                (1.0, 0.0),
+                                (0.0, 0.0),
+                            ]) {
                                 mesh.vertices.push(Vertex {
-                                    pos: to(c),
+                                    pos,
                                     uv: pos2(u, v),
-                                    color: tint,
+                                    color,
                                 });
                             }
                             mesh.add_triangle(0, 1, 2);
                             mesh.add_triangle(0, 2, 3);
+                            shapes.push(Shape::mesh(mesh));
+                            continue;
                         }
-                        shapes.push(Shape::mesh(mesh));
-                        continue;
+                        let color = ink(it)
+                            .apply(c32(it.color.unwrap_or(layer.color)))
+                            .gamma_multiply(opacity);
+                        let mime = self
+                            .drawing
+                            .images
+                            .get(image)
+                            .map_or("", |m| m.mime.as_str());
+                        image_placeholder(ui, &mut shapes, corners, mime, color);
                     }
-                    let color = ink(it).apply(c32(it.color.unwrap_or(layer.color)));
-                    let mime = self
-                        .drawing
-                        .images
-                        .get(image)
-                        .map_or("", |m| m.mime.as_str());
-                    image_placeholder(ui, &mut shapes, to(min), to(max), mime, color);
                 }
             }
         }
@@ -1576,27 +1602,24 @@ impl DrawingView {
 fn image_placeholder(
     ui: &Ui,
     shapes: &mut Vec<Shape>,
-    a: Pos2,
-    b: Pos2,
+    corners: [Pos2; 4],
     mime: &str,
     color: Color32,
 ) {
-    let r = Rect::from_two_pos(a, b);
+    let [bl, br, tr, tl] = corners;
     let stroke = Stroke::new(1.0, color);
-    shapes.push(Shape::rect_stroke(r, 0.0, stroke, StrokeKind::Middle));
-    shapes.push(Shape::line_segment(
-        [r.left_top(), r.right_bottom()],
-        stroke,
-    ));
-    shapes.push(Shape::line_segment(
-        [r.right_top(), r.left_bottom()],
-        stroke,
-    ));
-    if r.width() > 60.0 && r.height() > 16.0 && !mime.is_empty() {
+    shapes.push(Shape::closed_line(corners.to_vec(), stroke));
+    shapes.push(Shape::line_segment([tl, br], stroke));
+    shapes.push(Shape::line_segment([tr, bl], stroke));
+    if tl.distance(tr) > 60.0 && tl.distance(bl) > 16.0 && !mime.is_empty() {
         let galley =
             ui.painter()
                 .layout_no_wrap(mime.to_owned(), FontId::proportional(11.0), color);
-        shapes.push(Shape::galley(r.left_top() + vec2(3.0, 2.0), galley, color));
+        let right = (tr - tl).normalized();
+        let at = tl + right * 3.0 + (bl - tl).normalized() * 2.0;
+        shapes.push(Shape::Text(
+            TextShape::new(at, galley, color).with_angle(right.angle()),
+        ));
     }
 }
 
@@ -2155,7 +2178,7 @@ mod tests {
         assert_eq!(cpu_callbacks, 0);
         assert!(gpu_callbacks > 0);
         assert!(gpu_vertices < cpu_vertices, "{gpu_vertices} {cpu_vertices}");
-        for m in gpu.meshes.iter().flatten() {
+        for m in gpu.meshes.iter().flatten().flat_map(|l| &l.batches) {
             assert!(m.mesh.mesh.indices.is_empty(), "no CPU coat");
             assert!(m.gpu.is_some());
         }
@@ -2171,6 +2194,7 @@ mod tests {
             .meshes
             .iter()
             .flatten()
+            .flat_map(|l| &l.batches)
             .filter(|m| {
                 m.gpu
                     .as_ref()
@@ -2213,39 +2237,116 @@ mod tests {
         assert!(v.meshes[hidden[0]].is_some());
     }
 
+    fn image_sheet(data: Vec<u8>, rotation: f32, opacity: f32) -> ecad_draw::Drawing {
+        use ecad_draw::{DrawLayer, Drawing, Image, Item, LayerKind, Prim, Rgba};
+        let mut l = DrawLayer::new("sheet", "s", LayerKind::Schematic, Rgba::hex(0), true);
+        l.items.push(Item::new(Prim::Image {
+            min: [10.0, 10.0],
+            max: [90.0, 60.0],
+            image: 0,
+            rotation,
+            opacity,
+        }));
+        Drawing {
+            targets: ecad_draw::SelectionTargets::default(),
+            layers: vec![l],
+            frame: ecad_draw::Bounds {
+                min: [0.0, 0.0],
+                max: [100.0, 70.0],
+            },
+            background: Rgba::hex(0xff_ffff),
+            substrate: None,
+            substrate_regions: Vec::new(),
+            mirrored: false,
+            images: vec![Image {
+                mime: "image/png".into(),
+                data,
+            }],
+        }
+    }
+
+    #[test]
+    fn transparent_pictures_have_no_placeholder() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(image_sheet(Vec::new(), 30.0, 0.0)));
+        h.frame_only(|ui| {
+            let rect = ui.max_rect();
+            v.camera.fit(rect, &v.drawing.frame);
+            let shapes = v.build_shapes(ui, rect, &Highlight::default());
+            assert_eq!(shapes.len(), 0, "{shapes:?}");
+            #[cfg(feature = "images")]
+            assert!(matches!(v.pictures[0], super::Picture::Pending));
+        });
+    }
+
+    #[cfg(feature = "images")]
+    #[test]
+    fn embedded_images_preserve_sheet_order_on_cpu_and_gpu() {
+        use ecad_draw::{Item, Prim};
+        use egui::Shape;
+        let mut d = image_sheet(super::picture::tests::png(4, 2), 0.0, 1.0);
+        let wire = Item::new(Prim::Stroke {
+            points: vec![[0.0, 40.0], [100.0, 40.0]],
+            width: 2.0,
+            closed: false,
+        });
+        d.layers[0].items.insert(0, wire.clone());
+        d.layers[0].items.push(wire);
+        for gpu in [false, true] {
+            let mut h = Harness::new();
+            let mut v = DrawingView::new(arc(d.clone()));
+            v.set_gpu(gpu);
+            h.frame_only(|ui| {
+                let rect = ui.max_rect();
+                v.camera.fit(rect, &v.drawing.frame);
+                let shapes = v.build_shapes(ui, rect, &Highlight::default());
+                let order: Vec<_> = shapes
+                    .iter()
+                    .map(|shape| match shape {
+                        Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => "picture",
+                        Shape::Mesh(_) if !gpu => "wire",
+                        Shape::Callback(_) if gpu => "wire",
+                        _ => "unexpected",
+                    })
+                    .collect();
+                assert_eq!(order, ["wire", "picture", "wire"]);
+            });
+        }
+    }
+
+    #[cfg(feature = "images")]
+    #[test]
+    fn rotated_picture_top_row_stays_readable_in_a_mirrored_view() {
+        let mut d = image_sheet(super::picture::tests::png(4, 2), 30.0, 1.0);
+        d.mirrored = true;
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(d));
+        h.frame_only(|ui| {
+            let rect = ui.max_rect();
+            v.camera.fit(rect, &v.drawing.frame);
+            let shapes = v.build_shapes(ui, rect, &Highlight::default());
+            let egui::Shape::Mesh(m) = &shapes[0] else {
+                panic!("picture mesh")
+            };
+            let top = |u| {
+                m.vertices
+                    .iter()
+                    .find(|p| p.uv == egui::pos2(u, 0.0))
+                    .unwrap()
+                    .pos
+            };
+            // The same clockwise 30 degree turn as SVG in a mirrored view.
+            let row = top(1.0) - top(0.0);
+            assert!((row.angle().to_degrees() - 30.0).abs() < 0.01);
+        });
+    }
+
     /// DR11: an embedded image is not silently dropped: its frame is drawn.
     #[test]
     fn embedded_images_are_drawn_as_a_framed_placeholder() {
-        use ecad_draw::{DrawLayer, Drawing, Image, Item, LayerKind, Prim, Rgba};
-        let drawing = |with_image: bool| {
-            let mut l = DrawLayer::new("sheet", "s", LayerKind::Schematic, Rgba::hex(0), true);
-            if with_image {
-                l.items.push(Item::new(Prim::Image {
-                    min: [10.0, 10.0],
-                    max: [90.0, 60.0],
-                    image: 0,
-                    rotation: 0.0,
-                    opacity: 1.0,
-                }));
-            }
-            Drawing {
-                targets: ecad_draw::SelectionTargets::default(),
-                layers: vec![l],
-                frame: ecad_draw::Bounds {
-                    min: [0.0, 0.0],
-                    max: [100.0, 70.0],
-                },
-                background: Rgba::hex(0xff_ffff),
-                substrate: None,
-                substrate_regions: Vec::new(),
-                mirrored: false,
-                images: vec![Image {
-                    mime: "image/png".into(),
-                    data: vec![0; 8],
-                }],
-            }
-        };
-        let vertices = |d: Drawing| {
+        let mut empty = image_sheet(Vec::new(), 0.0, 1.0);
+        empty.layers[0].items.clear();
+        let vertices = |d: ecad_draw::Drawing| {
             let mut h = Harness::new();
             let mut v = DrawingView::new(arc(d));
             let mut n = 0;
@@ -2263,7 +2364,7 @@ mod tests {
             }
             n
         };
-        assert!(vertices(drawing(true)) > vertices(drawing(false)) + 8);
+        assert!(vertices(image_sheet(vec![0; 8], 0.0, 1.0)) > vertices(empty) + 8);
     }
 
     /// DR11, R13: with the `images` feature an embedded PNG or BMP is drawn as a textured
@@ -2272,35 +2373,9 @@ mod tests {
     #[test]
     fn embedded_images_are_decoded_into_textures() {
         use super::picture::tests::{bmp, png};
-        use ecad_draw::{DrawLayer, Drawing, Image, Item, LayerKind, Prim, Rgba};
-        let drawing = |data: Vec<u8>| {
-            let mut l = DrawLayer::new("sheet", "s", LayerKind::Schematic, Rgba::hex(0), true);
-            l.items.push(Item::new(Prim::Image {
-                min: [10.0, 10.0],
-                max: [90.0, 60.0],
-                image: 0,
-                rotation: 0.0,
-                opacity: 1.0,
-            }));
-            Drawing {
-                targets: ecad_draw::SelectionTargets::default(),
-                layers: vec![l],
-                frame: ecad_draw::Bounds {
-                    min: [0.0, 0.0],
-                    max: [100.0, 70.0],
-                },
-                background: Rgba::hex(0xff_ffff),
-                substrate: None,
-                substrate_regions: Vec::new(),
-                mirrored: false,
-                images: vec![Image {
-                    mime: "image/png".into(),
-                    data,
-                }],
-            }
-        };
+        let drawing = |data| image_sheet(data, 0.0, 1.0);
         // Textured meshes and the screen box they cover.
-        let textured = |d: Drawing| {
+        let textured = |d: ecad_draw::Drawing| {
             let mut h = Harness::new();
             let mut v = DrawingView::new(arc(d));
             let mut out = Vec::new();
@@ -2366,7 +2441,7 @@ mod tests {
         for scale in [5.0, 10.0, 20.0] {
             v.camera.scale = scale;
             let Some(Shape::Mesh(mesh)) =
-                v.mesh_shape(rect, &v.meshes[0].as_ref().unwrap().mesh, 1.0)
+                v.mesh_shape(rect, &v.meshes[0].as_ref().unwrap().batches[0].mesh, 1.0)
             else {
                 panic!("expected a harness drawing");
             };

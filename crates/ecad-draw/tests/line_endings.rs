@@ -98,6 +98,57 @@ fn dashed_sheet_lines_keep_a_solid_arrowhead() {
 }
 
 #[test]
+fn sheet_and_symbols_share_picture_data_but_keep_each_placement() {
+    use ecad_model::schematic::SchSymbol;
+    let picture = SchImage {
+        min: Point::ZERO,
+        max: Point::from_mm(4.0, 2.0),
+        mime: "image/png".into(),
+        data: vec![1, 2, 3],
+        ..SchImage::default()
+    };
+    let mut sheet = Sheet::default();
+    sheet.images.push(picture.clone());
+    sheet.symbols.push(SchSymbol {
+        images: vec![
+            SchImage {
+                rotation: 30.0,
+                opacity: 0.5,
+                ..picture.clone()
+            },
+            SchImage {
+                data: vec![3, 2, 1],
+                ..picture.clone()
+            },
+            SchImage {
+                mime: "image/bmp".into(),
+                ..picture
+            },
+        ],
+        ..SchSymbol::default()
+    });
+    let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+    assert_eq!(d.images.len(), 3);
+    let placements: Vec<_> = d.layers[0]
+        .items
+        .iter()
+        .filter_map(|it| match it.prim {
+            Prim::Image {
+                image,
+                rotation,
+                opacity,
+                ..
+            } => Some((image, rotation, opacity)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        placements,
+        [(0, 0.0, 1.0), (0, 30.0, 0.5), (1, 0.0, 1.0), (2, 0.0, 1.0)]
+    );
+}
+
+#[test]
 fn sheet_images_keep_rotation_and_opacity() {
     let mut sheet = Sheet::default();
     sheet.images.push(SchImage {

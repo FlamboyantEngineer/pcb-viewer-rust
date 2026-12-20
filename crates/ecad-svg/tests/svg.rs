@@ -480,3 +480,46 @@ fn outline_text_keeps_its_spaces() {
     let open = svg[..at].rfind("<text").unwrap();
     assert!(svg[open..at].contains(r#"xml:space="preserve""#), "{svg}");
 }
+
+#[test]
+fn repeated_sheet_pictures_keep_their_data_and_individual_transforms() {
+    use ecad_model::schematic::SchImage;
+    let image = SchImage {
+        min: p(1.0, 2.0),
+        max: p(9.0, 6.0),
+        mime: "image/png".into(),
+        data: vec![0x89, b'P', b'N', b'G'],
+        ..SchImage::default()
+    };
+    let sheet = Sheet {
+        images: vec![
+            image.clone(),
+            SchImage {
+                rotation: 30.0,
+                opacity: 0.5,
+                ..image
+            },
+        ],
+        ..Sheet::default()
+    };
+    let mut drawing = ecad_draw::sheet::sheet_drawing(&sheet, &ecad_svg::SheetTheme::default());
+    for (mirrored, transform) in [(false, "rotate(-30 5 -4)"), (true, "rotate(30 -5 -4)")] {
+        drawing.mirrored = mirrored;
+        let svg = ecad_svg::render_drawing(&drawing, &|_| true);
+        let pictures: Vec<_> = svg
+            .split("<image ")
+            .skip(1)
+            .map(|image| image.split_once("/>").unwrap().0)
+            .collect();
+        assert_eq!(pictures.len(), 2);
+        for &pic in &pictures {
+            assert!(
+                pic.contains(r#"href="data:image/png;base64,iVBORw==" preserveAspectRatio="none""#),
+                "{pic}"
+            );
+        }
+        assert!(!pictures[0].contains("transform="));
+        assert!(pictures[1].contains(transform), "{}", pictures[1]);
+        assert!(pictures[1].contains(r#"opacity="0.5""#));
+    }
+}

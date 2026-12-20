@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use ecad_draw::tess::Mesh2;
-use ecad_draw::{DrawLayer, Item, Prim, Rgba, TextFont};
+use ecad_draw::{Item, Prim, Rgba, TextFont};
 use egui::{Color32, Rect};
 
 use super::Tint;
@@ -151,22 +151,27 @@ impl GpuMesh {
         });
     }
 
-    /// The items of `layer` that `keep` accepts, each tessellated on its own in drawing
+    /// The items that `keep` accepts, each tessellated on its own in drawing
     /// order. Nothing is merged: the overlap of two items is resolved by the GPU.
     ///
     /// On a `planar` layer the colours follow [`Mesh2::board_layer`]: authored ink takes the
     /// layer's opacity too, and clear items are kept as transparent erasers.
-    pub(super) fn layer(layer: &DrawLayer, planar: bool, keep: impl Fn(&Item) -> bool) -> Self {
+    pub(super) fn layer(
+        items: &[Item],
+        layer_color: Rgba,
+        planar: bool,
+        keep: impl Fn(&Item) -> bool,
+    ) -> Self {
         let mut out = Self::new(planar);
         let mut scratch = Mesh2::default();
-        for it in &layer.items {
+        for it in items {
             if !keep(it) || (it.clear && !planar) {
                 continue;
             }
             scratch.positions.clear();
             scratch.colors.clear();
             scratch.indices.clear();
-            let base = it.color.unwrap_or(layer.color);
+            let base = it.color.unwrap_or(layer_color);
             let stencil = match &it.prim {
                 Prim::Fill { rings } if planar => {
                     let points = rings.iter().map(Vec::len).sum::<usize>();
@@ -184,8 +189,8 @@ impl GpuMesh {
             let (color, net) = if it.clear {
                 (Color32::TRANSPARENT, CLEAR)
             } else if planar {
-                let ink = it.color.map_or(layer.color, |ink| {
-                    let alpha = u16::from(ink.0[3]) * u16::from(layer.color.0[3]);
+                let ink = it.color.map_or(layer_color, |ink| {
+                    let alpha = u16::from(ink.0[3]) * u16::from(layer_color.0[3]);
                     ink.with_alpha(((alpha + 127) / 255) as u8)
                 });
                 (c32(ink), net_of(it))
@@ -935,7 +940,7 @@ void main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_draw::LayerKind;
+    use ecad_draw::{DrawLayer, LayerKind};
 
     fn square(x: f32, n: usize) -> Vec<ecad_draw::Pt> {
         // `n` points around a 1 mm square at `x`.
@@ -966,7 +971,7 @@ mod tests {
         ink.color = Some(Rgba([0, 0, 255, 128]));
         l.items.push(ink);
 
-        let m = GpuMesh::layer(&l, true, |_| true);
+        let m = GpuMesh::layer(&l.items, l.color, true, |_| true);
         assert!(m.planar);
         assert_eq!(m.nets, vec![3, 7]);
         assert!(matches!(
@@ -988,7 +993,7 @@ mod tests {
         let last = m.vertices.last().unwrap();
         assert_eq!(last.color, c32(Rgba([0, 0, 255, 64])).to_array());
         // Not one coat: no clear items, no stencil areas.
-        let m = GpuMesh::layer(&l, false, |_| true);
+        let m = GpuMesh::layer(&l.items, l.color, false, |_| true);
         assert!(m.vertices.iter().all(|v| v.net != CLEAR));
         assert!(m.runs.iter().all(|r| matches!(r, Run::Tris(..))));
     }
