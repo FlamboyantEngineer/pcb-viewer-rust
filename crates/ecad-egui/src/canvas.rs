@@ -1457,7 +1457,13 @@ impl DrawingView {
         // The galley's origin is its top-left corner. Offset the requested anchor
         // before rotating, including an Altium baseline measured from the first line.
         let mut pivot = Align2([h_align, v_align]).pos_in_rect(&galley.rect);
-        if layout.baseline_on_anchor
+        if let Some(first) = layout.first_baseline
+            && let Some(row) = galley.rows.first()
+            && let Some(g) = row.glyphs.first()
+        {
+            // KiCad: the first baseline lies `first` below the anchor, at the galley's em.
+            pivot.y = row.pos.y + g.pos.y - first / layout.em * size;
+        } else if layout.baseline_on_anchor
             && let Some(row) = galley.rows.first()
             && let Some(g) = row.glyphs.first()
         {
@@ -2044,8 +2050,18 @@ mod tests {
                 let Some(Shape::Text(text)) = shape else {
                     panic!("expected text");
                 };
+                // KiCad text: the first baseline sits where KiCad puts it below a middle
+                // anchor, measured at the galley's em.
+                let layout = item.prim.outline_layout(mirrored).unwrap();
+                let first = layout.first_baseline.expect("KiCad text");
+                let em = text.galley.job.sections[0].format.font_id.size;
+                let row = &text.galley.rows[0];
+                let baseline = row.pos.y + row.glyphs[0].pos.y;
                 let size = text.galley.size();
-                let pivot = vec2(if mirrored { 0.0 } else { size.x }, size.y / 2.0);
+                let pivot = vec2(
+                    if mirrored { 0.0 } else { size.x },
+                    baseline - first / layout.em * em,
+                );
                 let anchor = text.pos + egui::emath::Rot2::from_angle(text.angle) * pivot;
                 assert!(anchor.distance(rect.center()) < 0.01);
             }

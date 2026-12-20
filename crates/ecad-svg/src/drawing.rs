@@ -241,7 +241,9 @@ impl W<'_> {
             HAlign::Center => "middle",
             HAlign::Right => "end",
         };
+        // KiCad text is placed by its first baseline; other text by the em box of its lines.
         let baseline = match layout.v {
+            _ if layout.first_baseline.is_some() => "alphabetic",
             VAlign::Top => "text-before-edge",
             VAlign::Middle => "central",
             VAlign::Bottom if layout.baseline_on_anchor => "alphabetic",
@@ -271,12 +273,12 @@ impl W<'_> {
         );
         let lines: Vec<&str> = text.split('\n').collect();
         let line_h = layout.line_pitch;
-        let first = match layout.v {
+        let first = layout.first_baseline.unwrap_or(match layout.v {
             VAlign::Top => 0.0,
             VAlign::Middle => -line_h * (lines.len() - 1) as f32 / 2.0,
             VAlign::Bottom if layout.baseline_on_anchor => 0.0,
             VAlign::Bottom => -line_h * (lines.len() - 1) as f32,
-        };
+        });
         for (i, line) in lines.iter().enumerate() {
             let _ = write!(
                 self.out,

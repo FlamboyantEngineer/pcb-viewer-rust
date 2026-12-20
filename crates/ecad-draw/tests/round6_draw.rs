@@ -1,8 +1,9 @@
 //! Round-6 drawing fixes.
 
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
+use ecad_draw::{Anchor, text_prim};
 use ecad_draw::{Bounds, Item, Owner, Prim};
-use ecad_model::geometry::{Coord, Point, Size, mm};
+use ecad_model::geometry::{Coord, HAlign, Point, Size, Text, TextStyle, VAlign, mm};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet};
 
 fn p(x: f64, y: f64) -> Point {
@@ -106,4 +107,70 @@ fn kicad_frame_zones_are_bounded_on_a_huge_page() {
     let d = sheet_drawing(&a4, &SheetTheme::kicad());
     let items: usize = d.layers.iter().map(|l| l.items.len()).sum();
     assert!(items > 40, "{items} items on A4");
+}
+
+/// D6-2: KiCad places the first baseline of TrueType text as it does for its stroke font:
+/// one size below the top of a block 1.17 sizes tall for the first line plus one line pitch
+/// per further line (`FONT::getLinePositions`), so top-justified capitals hang from the
+/// anchor.
+#[test]
+fn kicad_outline_text_puts_its_first_baseline_where_kicad_does() {
+    let size = 2.0_f32;
+    for lines in ["A", "A\nB"] {
+        for v in [VAlign::Top, VAlign::Middle, VAlign::Bottom] {
+            let t = Text {
+                text: lines.into(),
+                position: Point::ZERO,
+                rotation: 0.0,
+                style: TextStyle {
+                    font: Some("Arial".into()),
+                    height: mm(f64::from(size)),
+                    ..TextStyle::default()
+                },
+                visible: true,
+            };
+            let anchor = Anchor { h: HAlign::Left, v };
+            let prim = text_prim(&t, 0.0, anchor, false);
+            let layout = prim.outline_layout(false).unwrap();
+            let pitch = size * 1.4 * 1.2;
+            let block = 1.17 * size + (layout.lines - 1) as f32 * pitch;
+            let expected = match v {
+                VAlign::Top => size,
+                VAlign::Middle => size - block / 2.0,
+                VAlign::Bottom => size - block,
+            };
+            let first = layout.first_baseline.expect("KiCad text");
+            assert!((first - expected).abs() < 1e-5, "{lines:?} {v:?}: {first}");
+            // The hit box holds the first line's ascent above that baseline and the last
+            // line's descent below its own.
+            let b = Item::new(prim.clone()).bounds();
+            let ascent = ecad_draw::OUTLINE_ASCENT * layout.em;
+            assert!((b.max[1] - (ascent - first)).abs() < 1e-4, "{v:?} {b:?}");
+            let last = -first - (layout.lines - 1) as f32 * pitch;
+            assert!(
+                b.min[1] < last && b.min[1] > last - 0.4 * layout.em,
+                "{v:?} {b:?}"
+            );
+        }
+    }
+    // Altium text keeps its own rule.
+    let t = Text {
+        text: "A".into(),
+        position: Point::ZERO,
+        rotation: 0.0,
+        style: TextStyle {
+            font: Some("Arial".into()),
+            metrics: ecad_model::geometry::TextMetrics::Altium,
+            ..TextStyle::default()
+        },
+        visible: true,
+    };
+    let anchor = Anchor {
+        h: HAlign::Left,
+        v: VAlign::Top,
+    };
+    let layout = text_prim(&t, 0.0, anchor, false)
+        .outline_layout(false)
+        .unwrap();
+    assert_eq!(layout.first_baseline, None);
 }

@@ -178,7 +178,7 @@ fn altium_sheet_draws_the_same() {
 }
 
 const BOARD_TOP: &str = r#"
-idle0: 62b8d475f1d708e8 hovered=None pointer=None clicked=None
+idle0: f5c893acf95811dc hovered=None pointer=None clicked=None
 idle1: c680adc092fe89b4 hovered=None pointer=None clicked=None
 idle2: c680adc092fe89b4 hovered=None pointer=None clicked=None
 hover-centre: c680adc092fe89b4 hovered=None pointer=Some("[38.000,22.000]") clicked=None
@@ -191,11 +191,11 @@ net: afc00c493310d654 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 active-layer: 7a3bc528718beef6 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 overlays: f41d53fbac0d51bd hovered=None pointer=Some("[38.000,22.000]") clicked=None
 zoomed-out: 294d741884be8d67 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
-zoomed-in: 4ace2b8a95150647 hovered=None pointer=Some("[38.000,22.000]") clicked=None
+zoomed-in: 8097ec8897696b27 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 8b82daae0ab62126 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
 const BOARD_BOTTOM: &str = r#"
-idle0: abc6903ced96fb5f hovered=None pointer=None clicked=None
+idle0: a577722e6b45c91b hovered=None pointer=None clicked=None
 idle1: 4ae4a003b49d07d3 hovered=None pointer=None clicked=None
 idle2: 4ae4a003b49d07d3 hovered=None pointer=None clicked=None
 hover-centre: 4ae4a003b49d07d3 hovered=None pointer=Some("[38.000,22.000]") clicked=None
@@ -208,7 +208,7 @@ net: 7a13321474adb978 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 active-layer: e9d621af9d986f92 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 overlays: a304185b9e126a3a hovered=None pointer=Some("[38.000,22.000]") clicked=None
 zoomed-out: e12a8112f1ac0bd8 hovered=Some(Track(53)) pointer=Some("[38.000,22.000]") clicked=None
-zoomed-in: accc7379bf6c9f9d hovered=None pointer=Some("[38.000,22.000]") clicked=None
+zoomed-in: fe46e04f7d8e5de5 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 half-hidden: 707652497adc7880 hovered=None pointer=Some("[38.000,22.000]") clicked=None
 "#;
 const KICAD_SHEET: &str = r#"
