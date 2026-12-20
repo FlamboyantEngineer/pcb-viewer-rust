@@ -789,8 +789,11 @@ impl B<'_> {
             },
             visible: true,
         };
+        // Altium measures its name margin from the body end along the pin for any sign
+        // (zero or negative moves the name toward the pin) and keeps the number above the
+        // pin; KiCad's "name outside" layout (name above, number below) is for KiCad pins.
         if show_name {
-            let t = if p.name_offset > 0 {
+            let t = if p.name_offset > 0 || altium_line {
                 let h = if toward_body_is_forward {
                     HAlign::Left
                 } else {
@@ -816,7 +819,7 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, h, v) = if altium_line && (p.name_offset > 0 || !show_name) {
+            let (pos, h, v) = if altium_line {
                 // Altium aligns the body-facing edge of the number even when the pin
                 // has no direction symbol. The font descent gives the stem clearance.
                 let half_digit = (p.number_size * 2 / 5).min(p.length / 2);

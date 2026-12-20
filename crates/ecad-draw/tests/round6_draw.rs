@@ -1,0 +1,90 @@
+//! Round-6 drawing fixes.
+
+use ecad_draw::sheet::{SheetTheme, sheet_drawing};
+use ecad_draw::{Bounds, Item, Owner, Prim};
+use ecad_model::geometry::{Coord, Point, mm};
+use ecad_model::schematic::{Pin, SchSymbol, Sheet};
+
+fn p(x: f64, y: f64) -> Point {
+    Point::new(mm(x), mm(y))
+}
+
+/// Two Altium pins one 100 mil pitch apart, both with `name_offset` as the reader stores
+/// a custom name margin.
+fn two_pins(name_offset: Coord) -> Sheet {
+    let pin = |k: usize, y: f64| Pin {
+        number: format!("{}", k + 1),
+        name: ["A", "B"][k].into(),
+        position: p(0.0, y),
+        direction: 0.0,
+        length: mm(7.62),
+        show_name: true,
+        show_number: true,
+        name_offset,
+        name_size: mm(1.778),
+        number_size: mm(1.778),
+        ..Pin::default()
+    };
+    Sheet {
+        symbols: vec![SchSymbol {
+            designator: "U1".into(),
+            pins: vec![pin(0, 0.0), pin(1, -2.54)],
+            ..SchSymbol::default()
+        }],
+        ..Sheet::default()
+    }
+}
+
+/// The bounds of the text `s` of pin `k`.
+fn pin_text(items: &[Item], k: usize, s: &str) -> Bounds {
+    let mut found = items.iter().filter(|i| {
+        i.owner == Some(Owner::Pin { symbol: 0, pin: k })
+            && matches!(&i.prim, Prim::Text { text, .. } if text == s)
+    });
+    let b = found.next().map(Item::bounds).expect("pin text");
+    assert!(found.next().is_none(), "one {s}");
+    b
+}
+
+/// D6-1: an Altium pin with a zero or negative custom name margin keeps its number above
+/// the pin, clear of the next pin's name, and its name along the pin.
+#[test]
+fn altium_pins_with_a_negative_name_margin_keep_their_numbers_above_the_pin() {
+    for offset in [mm(-0.254), 0, mm(1.27)] {
+        let d = sheet_drawing(&two_pins(offset), &SheetTheme::altium());
+        let items = &d.layers[0].items;
+        for (k, y) in [(0, 0.0), (1, -2.54)] {
+            let number = pin_text(items, k, &format!("{}", k + 1));
+            let name = pin_text(items, k, ["A", "B"][k]);
+            assert!(number.min[1] >= y - 0.01, "{offset}: number {k} {number:?}");
+            // The name sits on the pin's line, starting at the signed margin from the body end.
+            assert!(
+                name.min[1] < y && name.max[1] > y,
+                "{offset}: name {k} {name:?}"
+            );
+            let start = 7.62 + offset as f32 / 1e6;
+            assert!(
+                (name.min[0] - start).abs() < 0.3,
+                "{offset}: name {k} {name:?}"
+            );
+            let other = pin_text(items, 1 - k, ["A", "B"][1 - k]);
+            assert!(
+                !number.intersects(&other),
+                "{offset}: {number:?} meets {other:?}"
+            );
+        }
+    }
+}
+
+/// D6-1: KiCad's layout for names outside (`name_offset` 0) is unchanged: the name above
+/// the pin and the number below it.
+#[test]
+fn kicad_pins_with_names_outside_keep_the_number_below() {
+    let d = sheet_drawing(&two_pins(0), &SheetTheme::kicad());
+    let items = &d.layers[0].items;
+    let number = pin_text(items, 0, "1");
+    let name = pin_text(items, 0, "A");
+    let mid = |b: Bounds| f32::midpoint(b.min[1], b.max[1]);
+    assert!(mid(number) < 0.0, "{number:?}");
+    assert!(mid(name) > 0.0, "{name:?}");
+}

@@ -965,6 +965,8 @@ pub struct Pin {
     /// Whether the number is drawn.
     pub show_number: bool,
     /// Offset of the name inside the body; zero puts the name outside along the pin.
+    /// An Altium custom name margin is stored as read and may be zero or negative: it is
+    /// then a signed distance from the body end, negative toward the pin.
     pub name_offset: Coord,
     /// Name text height.
     pub name_size: Coord,
