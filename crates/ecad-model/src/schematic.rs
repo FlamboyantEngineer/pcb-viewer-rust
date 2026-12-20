@@ -52,7 +52,8 @@ pub struct SheetInstance {
 
 impl Schematic {
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
-    /// symbol's file name against [`Sheet::file_name`]. Cycles and missing files are skipped.
+    /// symbol's file name against [`Sheet::file_name`]. A unique basename is accepted
+    /// when the full path is absent. Cycles and missing files are skipped.
     ///
     /// Roots are sheet 0 and every sheet that no sheet symbol of any sheet places, in sheet
     /// order. A sheet that is still unreached after all roots were walked (it is only placed
@@ -74,7 +75,23 @@ impl Schematic {
     /// checks, replaces the partial hierarchy with one root per source sheet and returns
     /// a diagnostic message. Symbol indices and paths never refer to a discarded parent.
     pub fn try_build_instances(&mut self) -> Result<(), &'static str> {
-        if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000) {
+        self.build_checked(true)
+    }
+
+    /// Builds instances for a reader that has already resolved all sheet links
+    /// relative to the project root. Compares complete paths, ignoring ASCII
+    /// case and slash direction. A missing file cannot place a sheet from a
+    /// different directory with the same basename.
+    ///
+    /// # Errors
+    ///
+    /// Uses the same limits and fallback as [`Self::try_build_instances`].
+    pub fn try_build_instances_by_path(&mut self) -> Result<(), &'static str> {
+        self.build_checked(false)
+    }
+
+    fn build_checked(&mut self, allow_basename: bool) -> Result<(), &'static str> {
+        if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000, allow_basename) {
             return Ok(());
         }
         self.instances = self
@@ -102,6 +119,7 @@ impl Schematic {
         max_instances: usize,
         mut bytes: usize,
         mut checks: usize,
+        allow_basename: bool,
     ) -> bool {
         self.instances.clear();
         if self.sheets.is_empty() {
@@ -122,16 +140,19 @@ impl Schematic {
             .sheets
             .iter()
             .enumerate()
+            .filter(|(_, sheet)| !sheet.file_name.is_empty())
             .map(|(i, s)| (norm(&s.file_name), i))
             .collect();
         // Resolve each source symbol just once, even when its sheet is reused.
         let mut by_base = BTreeMap::new();
-        for (file, &i) in &by_file {
-            let base = file.rsplit('/').next().unwrap_or(file);
-            by_base
-                .entry(base)
-                .and_modify(|v| *v = None)
-                .or_insert(Some(i));
+        if allow_basename {
+            for (file, &i) in &by_file {
+                let base = file.rsplit('/').next().unwrap_or(file);
+                by_base
+                    .entry(base)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(i));
+            }
         }
         let mut placed = vec![false; self.sheets.len()];
         let children: Vec<Vec<_>> = self
@@ -1375,8 +1396,8 @@ mod tests {
                 .all(|(i, x)| { x.sheet == i && x.parent.is_none() && x.symbol.is_none() })
         );
         s.sheets.truncate(2);
-        assert!(!s.expand_instances(10, 3, 100));
-        assert!(!s.expand_instances(10, 100, 1));
+        assert!(!s.expand_instances(10, 3, 100, true));
+        assert!(!s.expand_instances(10, 100, 1, true));
         s.try_build_instances().unwrap();
         assert_eq!(s.instances.len(), 3);
     }
@@ -1408,6 +1429,25 @@ mod tests {
         s.build_instances();
         let paths: Vec<&str> = s.instances.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(paths, ["/", "/A", "/A/B"]);
+    }
+
+    #[test]
+    fn resolved_paths_do_not_substitute_other_directories_or_unnamed_sheets() {
+        let mut root = sheet("Root", &["correct", "missing", "child", "unnamed"]);
+        root.sheet_symbols[0].file_name = r"X\CHILD.sch".into();
+        root.sheet_symbols[1].file_name = "z/child.sch".into();
+        root.sheet_symbols[3].file_name.clear();
+        let mut child = sheet("Child", &[]);
+        child.file_name = "x/child.sch".into();
+        let mut unknown = sheet("Unknown", &[]);
+        unknown.file_name.clear();
+        let mut s = Schematic {
+            sheets: vec![root, child, unknown],
+            ..Schematic::default()
+        };
+        s.try_build_instances_by_path().unwrap();
+        let paths: Vec<_> = s.instances.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(paths, ["/", "/correct", "/Unknown"]);
     }
 
     #[test]
