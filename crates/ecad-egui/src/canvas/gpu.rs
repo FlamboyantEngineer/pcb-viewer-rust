@@ -788,6 +788,7 @@ void main() {
             }
             self.adopt(gl);
             self.sweep(gl);
+            crate::scene3d::free_orphans(gl);
             let Some(programs) = self.programs(gl) else {
                 return;
             };
