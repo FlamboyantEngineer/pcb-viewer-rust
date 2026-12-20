@@ -133,13 +133,65 @@ fn rect_ring(b: &Bounds) -> Vec<Pt> {
     vec![b.min, [b.max[0], b.min[1]], b.max, [b.min[0], b.max[1]]]
 }
 
-fn dashed(shapes: &mut Vec<Shape>, points: &[Pos2], width: f32) {
-    shapes.extend(Shape::dashed_line(
-        points,
-        Stroke::new(width, ALTIUM_GREEN),
-        4.0,
-        3.0,
-    ));
+/// Altium's selection dashes: 4 px on, 3 px off.
+const DASH: f32 = 4.0;
+const DASH_GAP: f32 = 3.0;
+
+/// Dashes along the polyline `points`, only where it crosses `clip`, in the phase they have
+/// along the whole polyline, so that panning does not make them crawl.
+fn dashed(shapes: &mut Vec<Shape>, points: &[Pos2], width: f32, clip: Rect) {
+    let stroke = Stroke::new(width, ALTIUM_GREEN);
+    let period = f64::from(DASH + DASH_GAP);
+    let mut along = 0.0_f64;
+    for &[a, b] in points.array_windows::<2>() {
+        let length = f64::from((b - a).length());
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        if let Some((t0, t1)) = clip_segment(a, b, clip) {
+            let (u0, u1) = (along + t0 * length, along + t1 * length);
+            let at = |u: f64| a + (b - a) * (((u - along) / length) as f32);
+            // The dashes that start before `u1`, from the one that covers `u0`.
+            let first = (u0 / period).floor();
+            let count = ((u1 - first * period) / period).ceil().max(0.0) as u64;
+            for k in 0..count {
+                let start = (first + k as f64) * period;
+                let (lo, hi) = (start.max(u0), (start + f64::from(DASH)).min(u1));
+                if hi > lo {
+                    shapes.push(Shape::line_segment([at(lo), at(hi)], stroke));
+                }
+            }
+        }
+        along += length;
+    }
+}
+
+/// The part of segment `a`–`b` inside `clip`, as parameters from `a` (0) to `b` (1)
+/// (Liang–Barsky).
+fn clip_segment(a: Pos2, b: Pos2, clip: Rect) -> Option<(f64, f64)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-d.x, a.x - clip.min.x),
+        (d.x, clip.max.x - a.x),
+        (-d.y, a.y - clip.min.y),
+        (d.y, clip.max.y - a.y),
+    ] {
+        let (p, q) = (f64::from(p), f64::from(q));
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    (t0 < t1).then_some((t0, t1))
 }
 
 fn grip(shapes: &mut Vec<Shape>, at: Pos2, fill: Color32) {
@@ -528,64 +580,98 @@ impl DrawingView {
 
     /// Altium sheets: a green dashed box around each selected symbol, its fields and other
     /// selected text and objects, grips on a symbol's corners, and a dashed line along a
-    /// selected wire with grips on its vertices.
+    /// selected wire with grips on its vertices. One pass over the items serves every
+    /// selected owner, and only what crosses the view is dashed.
     fn altium_sheet_shapes(
         &mut self,
         painter: Option<&egui::Painter>,
         rect: Rect,
         h: &Highlight,
     ) -> Vec<Shape> {
+        // Dashes and grips just past the view's edge are cut by the painter's clip.
+        let clip = rect.expand(8.0);
         let mut shapes = Vec::new();
-        let mut boxes = Vec::new();
-        for &owner in &h.selected {
-            if let Owner::Wire(_) = owner {
-                for layer in &self.drawing.layers {
-                    if !self.is_visible(&layer.key) {
-                        continue;
-                    }
-                    for it in layer.items.iter().filter(|it| it.owner == Some(owner)) {
-                        if let Prim::Stroke { points, closed, .. } = &it.prim {
-                            let mut line: Vec<Pos2> = points
-                                .iter()
-                                .map(|p| self.camera.to_screen(rect, *p))
-                                .collect();
-                            if *closed && let Some(&first) = line.first() {
-                                line.push(first);
-                            }
-                            dashed(&mut shapes, &line, 1.0);
-                            for &p in &line {
-                                grip(&mut shapes, p, ALTIUM_GRIP);
-                            }
-                        }
-                    }
-                }
+        let wires: std::collections::HashSet<Owner> = h
+            .selected
+            .iter()
+            .copied()
+            .filter(|o| matches!(o, Owner::Wire(_)))
+            .collect();
+        let symbols: std::collections::HashSet<usize> = h
+            .selected
+            .iter()
+            .filter_map(|o| match o {
+                Owner::Symbol(s) => Some(*s),
+                _ => None,
+            })
+            .collect();
+        let mut boxes: Vec<(Owner, bool)> = h
+            .selected
+            .iter()
+            .filter(|o| !matches!(o, Owner::Wire(_)))
+            .map(|&o| (o, matches!(o, Owner::Symbol(_))))
+            .collect();
+        if !symbols.is_empty() {
+            let mut fields: Vec<Owner> = self
+                .owner_bounds()
+                .keys()
+                .filter(|o| matches!(o, Owner::Field { symbol, .. } if symbols.contains(symbol)))
+                .copied()
+                .collect();
+            fields.sort_unstable();
+            boxes.extend(fields.into_iter().map(|f| (f, false)));
+        }
+        // A symbol's box is its body and pins; anything else is boxed around what is
+        // actually painted, so outline text is measured as egui lays it out.
+        let measured: std::collections::HashSet<Owner> = boxes
+            .iter()
+            .filter(|(_, grips)| !grips)
+            .map(|(o, _)| *o)
+            .collect();
+        let mut drawn: std::collections::HashMap<Owner, Rect> = std::collections::HashMap::new();
+        for layer in &self.drawing.layers {
+            if !self.is_visible(&layer.key) {
                 continue;
             }
-            boxes.push((owner, matches!(owner, Owner::Symbol(_))));
-            if let Owner::Symbol(s) = owner {
-                let fields: Vec<Owner> = self
-                    .owner_bounds()
-                    .keys()
-                    .filter(|o| matches!(o, Owner::Field { symbol, .. } if *symbol == s))
-                    .copied()
-                    .collect();
-                boxes.extend(fields.into_iter().map(|f| (f, false)));
+            for it in &layer.items {
+                let Some(owner) = it.owner else { continue };
+                if wires.contains(&owner) {
+                    if let Prim::Stroke { points, closed, .. } = &it.prim {
+                        let mut line: Vec<Pos2> = points
+                            .iter()
+                            .map(|p| self.camera.to_screen(rect, *p))
+                            .collect();
+                        if *closed && let Some(&first) = line.first() {
+                            line.push(first);
+                        }
+                        dashed(&mut shapes, &line, 1.0, clip);
+                        for &p in line.iter().filter(|p| clip.contains(**p)) {
+                            grip(&mut shapes, p, ALTIUM_GRIP);
+                        }
+                    }
+                } else if let Some(painter) = painter
+                    && measured.contains(&owner)
+                    && let Some(r) = self.drawn_item_rect(painter, rect, layer, it)
+                {
+                    drawn
+                        .entry(owner)
+                        .and_modify(|o| *o = o.union(r))
+                        .or_insert(r);
+                }
             }
         }
         for (owner, grips) in boxes {
             let Some(b) = self.mark_bounds(owner) else {
                 continue;
             };
-            // A symbol's box is its body and pins; anything else is boxed around what is
-            // actually painted, so outline text is measured as egui lays it out.
-            let drawn = if grips {
-                None
-            } else {
-                painter.and_then(|p| self.drawn_rect(p, rect, owner))
-            };
             let r = drawn
+                .get(&owner)
+                .copied()
                 .unwrap_or_else(|| self.screen_rect(rect, &b))
                 .expand(2.0);
+            if !r.intersects(clip) {
+                continue;
+            }
             let corners = [
                 r.left_top(),
                 r.right_top(),
@@ -594,9 +680,9 @@ impl DrawingView {
             ];
             let mut ring = corners.to_vec();
             ring.push(r.left_top());
-            dashed(&mut shapes, &ring, 1.0);
+            dashed(&mut shapes, &ring, 1.0, clip);
             if grips {
-                for c in corners {
+                for c in corners.into_iter().filter(|c| clip.contains(*c)) {
                     grip(&mut shapes, c, ALTIUM_GREEN);
                 }
             }
@@ -604,31 +690,28 @@ impl DrawingView {
         shapes
     }
 
-    /// The screen box of what `owner` paints on visible layers, with outline text measured
-    /// from its laid-out glyphs rather than the model's estimate.
-    fn drawn_rect(&self, painter: &egui::Painter, rect: Rect, owner: Owner) -> Option<Rect> {
-        let mut out: Option<Rect> = None;
-        for layer in &self.drawing.layers {
-            if !self.is_visible(&layer.key) {
-                continue;
-            }
-            for it in layer.items.iter().filter(|it| it.owner == Some(owner)) {
-                let b = it.bounds();
-                if b.is_empty() {
-                    continue;
-                }
-                let outline_text =
-                    matches!(it.prim, Prim::Text { .. }) && it.prim.stroke_text().is_none();
-                let r = outline_text
-                    .then(|| self.text_shape(painter, rect, it, b, layer, b, 0.0, 1.0.into()))
-                    .flatten()
-                    .map(|s| s.visual_bounding_rect())
-                    .filter(Rect::is_positive)
-                    .unwrap_or_else(|| self.screen_rect(rect, &b));
-                out = Some(out.map_or(r, |o| o.union(r)));
-            }
+    /// The screen box of one item as painted, with outline text measured from its laid-out
+    /// glyphs rather than the model's estimate. `None` for an item without extent.
+    fn drawn_item_rect(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        layer: &ecad_draw::DrawLayer,
+        it: &ecad_draw::Item,
+    ) -> Option<Rect> {
+        let b = it.bounds();
+        if b.is_empty() {
+            return None;
         }
-        out
+        let outline_text = matches!(it.prim, Prim::Text { .. }) && it.prim.stroke_text().is_none();
+        Some(
+            outline_text
+                .then(|| self.text_shape(painter, rect, it, b, layer, b, 0.0, 1.0.into()))
+                .flatten()
+                .map(|s| s.visual_bounding_rect())
+                .filter(Rect::is_positive)
+                .unwrap_or_else(|| self.screen_rect(rect, &b)),
+        )
     }
 
     /// Markers look: a box around each selected component, symbol, field and label (the
@@ -834,6 +917,72 @@ mod tests {
             // Still drawn, and following the camera.
             assert_eq!(meshes.len(), 10, "{look:?}");
             assert!(meshes.windows(2).all(|w| w[0] != w[1]), "{look:?}");
+        }
+    }
+
+    #[test]
+    fn altium_boxes_are_clipped_to_the_view() {
+        use crate::canvas::fixture::{Harness, altium_sheet, arc};
+        let mut harness = Harness::new();
+        let mut view = DrawingView::new(arc(altium_sheet()));
+        view.selection_look = SelectionLook::Altium;
+        let mut h = Highlight::default();
+        harness.frame_only(|ui| {
+            view.show(ui, &h, &[]);
+        });
+        // Select every symbol and wire.
+        let owners: Vec<Owner> = view
+            .owner_bounds()
+            .keys()
+            .copied()
+            .filter(|o| matches!(o, Owner::Symbol(_) | Owner::Wire(_)))
+            .collect();
+        assert!(owners.len() >= 60, "{}", owners.len());
+        h.selected.extend(owners);
+        let mut count = |view: &mut DrawingView| {
+            harness.frame_only(|ui| {
+                view.show(ui, &h, &[]);
+            });
+            view.highlight_cache.as_ref().map_or(0, |(_, s)| s.len())
+        };
+        let fitted = count(&mut view);
+        assert!(fitted > 100, "{fitted}");
+        // Zoomed far in on one symbol, only what crosses the view is dashed: fewer shapes,
+        // not the many screens of dashes of every box.
+        let scale = view.camera.scale;
+        view.camera.center = [30.0, 30.0];
+        view.camera.scale = scale * 40.0;
+        let zoomed = count(&mut view);
+        assert!(
+            zoomed > 0 && zoomed < fitted,
+            "{zoomed} against {fitted} fitted"
+        );
+        // Clipped dashes keep the phase they have along the whole line.
+        let line = [pos2(-50.0, 5.0), pos2(150.0, 5.0), pos2(150.0, 300.0)];
+        let segments = |clip: Rect| {
+            let mut shapes = Vec::new();
+            dashed(&mut shapes, &line, 1.0, clip);
+            shapes
+                .into_iter()
+                .map(|s| match s {
+                    Shape::LineSegment { points, .. } => points,
+                    _ => panic!("dash"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let whole = segments(Rect::from_min_max(pos2(-1e4, -1e4), pos2(1e4, 1e4)));
+        let clipped = segments(Rect::from_min_max(pos2(10.0, 0.0), pos2(160.0, 40.0)));
+        assert!(!clipped.is_empty() && clipped.len() < whole.len());
+        for [a, b] in &clipped {
+            assert!(
+                whole.iter().any(|[c, d]| {
+                    let inside = |p: &Pos2| {
+                        (p.x - c.x) * (p.x - d.x) <= 1e-3 && (p.y - c.y) * (p.y - d.y) <= 1e-3
+                    };
+                    inside(a) && inside(b)
+                }),
+                "{a:?}-{b:?} is not on a dash of the whole line"
+            );
         }
     }
 
@@ -1074,6 +1223,8 @@ mod tests {
         assert_eq!(grips(&symbol, ALTIUM_GREEN), 4, "corner grips");
         h.selected.clear();
         h.selected.insert(Owner::Wire(0));
+        // Grips are drawn where they are seen: put the whole wire in view.
+        view.camera.center = [25.0, 5.0];
         let wire = view.selection_shapes(None, rect, &h);
         assert!(green(&wire) > 2, "dashed run");
         assert_eq!(grips(&wire, ALTIUM_GRIP), 3, "one grip per vertex");
