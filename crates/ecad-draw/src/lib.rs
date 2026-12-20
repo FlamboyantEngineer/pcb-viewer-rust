@@ -1075,28 +1075,33 @@ impl Drawing {
             if !visible(l) {
                 continue;
             }
-            for (i, b) in l.items.iter().zip(lb) {
-                let Some(o) = i.owner else { continue };
+            // Walk front to back. A knockout hides earlier paint on this
+            // layer only. Later copper and the layers below remain pickable.
+            for (i, b) in l.items.iter().zip(lb).rev() {
                 // The cheap box test first: most items are far from the pointer.
                 if !b.expand(tolerance).contains(p) {
                     continue;
                 }
-                if self.targets.opposite.contains(&o) || matches!(o, Owner::SheetSymbol(_)) {
-                    continue;
+                if let Some(o) = i.owner
+                    && !self.targets.opposite.contains(&o)
+                    && !matches!(o, Owner::SheetSymbol(_))
+                {
+                    let tol = if matches!(o, Owner::Field { .. } | Owner::Pad(_)) {
+                        0.0
+                    } else {
+                        tolerance
+                    };
+                    if b.expand(tol).contains(p) && item_hit(i, p, tol) {
+                        let area = b.area();
+                        found
+                            .entry(o)
+                            .and_modify(|a| *a = a.min(area))
+                            .or_insert(area);
+                    }
                 }
-                let tolerance = if matches!(o, Owner::Field { .. } | Owner::Pad(_)) {
-                    0.0
-                } else {
-                    tolerance
-                };
-                if !b.expand(tolerance).contains(p) || !item_hit(i, p, tolerance) {
-                    continue;
+                if i.clear && b.contains(p) && item_hit(i, p, 0.0) {
+                    break;
                 }
-                let area = b.area();
-                found
-                    .entry(o)
-                    .and_modify(|a| *a = a.min(area))
-                    .or_insert(area);
             }
         }
         // Only the body rectangle is a sheet link. Its text can extend beyond
@@ -1176,7 +1181,28 @@ fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
                 d <= radius + tol
             }
         }
-        Prim::Text { .. } | Prim::Image { .. } => true,
+        Prim::Text { .. } => {
+            if i.clear
+                && let Some(glyphs) = i.prim.stroke_text()
+            {
+                return glyphs
+                    .strokes
+                    .iter()
+                    .any(|line| dist_to_polyline(line, false, p) <= glyphs.pen / 2.0 + tol);
+            }
+            // Normal labels, including pin text, own their full layout box.
+            true
+        }
+        Prim::Image {
+            min,
+            max,
+            rotation,
+            opacity,
+            ..
+        } => {
+            let ring = image_corners(*min, *max, *rotation);
+            *opacity > 0.0 && (point_in_ring(&ring, p) || dist_to_polyline(&ring, true, p) <= tol)
+        }
     }
 }
 

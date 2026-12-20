@@ -1,33 +1,22 @@
 //! Copper layers in the stack and their neighbours.
 
-use ecad_model::layer::StackMaterial;
 use ecad_model::{Board, Layer};
 
 /// Copper layers top to bottom with the depth of each, in millimetres from the top copper,
 /// taken from the stackup when it lists the copper, else `None`.
 pub fn copper_stack(board: &Board) -> Vec<(Layer, Option<f64>)> {
-    let copper = board.copper_layers();
-    let mut depths = Vec::new();
-    let mut z = 0.0f64;
-    for e in &board.stackup {
-        let t = ecad_model::geometry::to_mm(e.thickness.max(0));
-        if e.material == StackMaterial::Copper {
-            depths.push((e.layer, z + t / 2.0));
-        }
-        // Depth starts at the first foil and includes bonding films between foils.
-        if !depths.is_empty() && e.material.structural() {
-            z += t;
-        }
+    if let Some(heights) = ecad_model::length::stackup_copper_heights(board) {
+        heights
+            .into_iter()
+            .map(|(l, z)| (l, Some(z / 1e6)))
+            .collect()
+    } else {
+        board
+            .copper_layers()
+            .into_iter()
+            .map(|l| (l, None))
+            .collect()
     }
-    // Incomplete or reordered foils cannot give a reliable nearest plane.
-    let known = depths.len() == copper.len()
-        && depths.iter().zip(&copper).all(|((l, _), &c)| *l == Some(c))
-        && depths.windows(2).all(|p| p[0].1 < p[1].1);
-    copper
-        .into_iter()
-        .enumerate()
-        .map(|(i, l)| (l, known.then(|| depths[i].1)))
-        .collect()
 }
 
 /// The copper layers a signal on `layer` returns its current on: the nearest copper layer
@@ -59,7 +48,7 @@ pub fn reference_layers(board: &Board, layer: Layer) -> Vec<Layer> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_model::layer::StackEntry;
+    use ecad_model::layer::{StackEntry, StackMaterial};
 
     #[test]
     fn bonding_films_affect_the_nearest_plane_and_reordered_foils_fall_back() {

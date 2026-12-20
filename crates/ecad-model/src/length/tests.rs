@@ -57,6 +57,135 @@ fn base() -> Board {
 }
 
 #[test]
+fn stacked_microvias_share_only_their_common_copper_layer() {
+    let mut b = base();
+    b.copper_layer_count = 4;
+    let top = Layer::TOP_COPPER;
+    let bottom = Layer::BOTTOM_COPPER;
+    let at = Point::from_mm(5.0, 0.0);
+    let end = Point::from_mm(10.0, 0.0);
+    smd(&mut b, 0, "1", Point::ZERO, top);
+    smd(&mut b, 1, "1", end, bottom);
+    line(&mut b, top, Point::ZERO, at);
+    line(&mut b, bottom, at, end);
+    let via = |from, to| Via {
+        position: at,
+        diameter: mm(0.35),
+        drill: mm(0.15),
+        span: LayerSpan { from, to },
+        net: Some(0),
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    };
+    b.vias = vec![via(top, Layer::Copper(1)), via(Layer::Copper(2), bottom)];
+    assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
+    b.vias.push(via(Layer::Copper(1), Layer::Copper(2)));
+    let lengths = compute(&b);
+    assert_eq!(lengths.nets[0].unrouted.len(), 0);
+    let pair = &lengths.nets[0].pairs[0];
+    assert_eq!(pair.vias, [0, 2, 1]);
+    assert_eq!(pair.length, mm(11.6));
+    assert_eq!(pair.via_length, mm(1.6));
+    assert_eq!(pair.stubs.len(), 0);
+}
+
+#[test]
+fn a_wide_trace_at_a_shared_end_reaches_the_pad_in_either_order() {
+    let mut b = base();
+    let layer = Layer::TOP_COPPER;
+    let junction = Point::from_mm(5.0, 0.0);
+    smd(&mut b, 0, "1", Point::ZERO, layer);
+    smd(&mut b, 1, "1", Point::from_mm(5.8, 0.0), layer);
+    line(&mut b, layer, Point::ZERO, junction);
+    line(&mut b, layer, junction, Point::from_mm(5.0, 2.0));
+    b.tracks[1].width = mm(0.8);
+    for _ in 0..2 {
+        let lengths = compute(&b);
+        assert_eq!(lengths.nets[0].pairs.len(), 1);
+        assert_eq!(lengths.nets[0].pairs[0].length, mm(5.8));
+        b.tracks.reverse();
+    }
+}
+
+#[test]
+fn a_via_overlapping_the_side_of_a_trace_connects() {
+    let mut b = base();
+    let top = Layer::TOP_COPPER;
+    let bottom = Layer::BOTTOM_COPPER;
+    let via = Point::from_mm(5.0, 0.35);
+    let end = Point::from_mm(5.0, 4.0);
+    smd(&mut b, 0, "1", Point::ZERO, top);
+    smd(&mut b, 1, "1", end, bottom);
+    line(&mut b, top, Point::ZERO, Point::from_mm(10.0, 0.0));
+    line(&mut b, bottom, via, end);
+    b.vias.push(Via {
+        position: via,
+        diameter: mm(0.6),
+        drill: mm(0.2),
+        span: LayerSpan::THROUGH,
+        net: Some(0),
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    });
+    assert_eq!(compute(&b).nets[0].pairs.len(), 1);
+    b.vias[0].layer_diameters.push((top, mm(0.4)));
+    assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
+}
+
+#[test]
+fn power_class_on_either_side_excludes_inferred_pairs() {
+    let mut b = base();
+    b.nets[0].name = "RX_P".into();
+    let n = net(&mut b, "RX_N");
+    assert_eq!(infer_diff_pairs(&b).len(), 1);
+    b.nets[n].class = Some("Power".into());
+    assert_eq!(infer_diff_pairs(&b).len(), 0);
+}
+
+#[test]
+fn snap_across_negative_cells_keeps_the_same_route_on_long_nets() {
+    let mut b = base();
+    let top = Layer::TOP_COPPER;
+    smd(&mut b, 0, "1", Point::from_mm(-16.0, 0.0), top);
+    smd(&mut b, 1, "1", Point::from_mm(16.0, 0.0), top);
+    for i in -16..16 {
+        let a = i * mm(1.0);
+        line(
+            &mut b,
+            top,
+            Point::new(a + 300, 0),
+            Point::new(a + mm(1.0) - 300, 0),
+        );
+    }
+    let result = compute(&b);
+    let pair = &result.nets[0].pairs[0];
+    assert_eq!(pair.tracks.len(), 32);
+    assert_eq!(pair.length, mm(32.0) - 31 * 600);
+}
+
+#[test]
+fn invalid_arcs_do_not_create_graph_edges() {
+    let mut b = base();
+    let top = Layer::TOP_COPPER;
+    smd(&mut b, 0, "1", Point::from_mm(-1.0, 0.0), top);
+    smd(&mut b, 1, "1", Point::from_mm(0.0, -1.0), top);
+    b.tracks.push(Track {
+        layer: top,
+        width: mm(0.1),
+        net: Some(0),
+        component: None,
+        shape: Shape::Arc {
+            center: Point::ZERO,
+            radius: -mm(1.0),
+            start_angle: 0.0,
+            sweep: 90.0,
+        },
+    });
+    assert_eq!(track_length(&b.tracks[0]).to_bits(), 0.0_f64.to_bits());
+    assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
+}
+
+#[test]
 fn straight_with_offset_entry() {
     let mut b = base();
     smd(&mut b, 0, "1", Point::from_mm(0.0, 0.0), Layer::TOP_COPPER);
@@ -277,6 +406,65 @@ fn net(b: &mut Board, name: &str) -> usize {
         class: None,
     });
     b.nets.len() - 1
+}
+
+#[test]
+fn via_depth_and_delay_agree_on_stack_order_and_missing_gaps() {
+    let mut b = base();
+    let foil = |layer| StackEntry {
+        layer: Some(layer),
+        material: StackMaterial::Copper,
+        thickness: mm(0.04),
+        ..StackEntry::default()
+    };
+    let top = foil(Layer::TOP_COPPER);
+    let bottom = foil(Layer::BOTTOM_COPPER);
+    b.stackup = vec![
+        StackEntry {
+            material: StackMaterial::Coverlay,
+            thickness: mm(0.03),
+            ..StackEntry::default()
+        },
+        top.clone(),
+        StackEntry {
+            material: StackMaterial::Adhesive,
+            thickness: mm(0.2),
+            dielectric_constant: Some(3.2),
+            ..StackEntry::default()
+        },
+        bottom.clone(),
+    ];
+    let depths = copper_heights(&b);
+    assert_eq!(
+        depths,
+        [
+            (Layer::TOP_COPPER, 20_000.0),
+            (Layer::BOTTOM_COPPER, 260_000.0)
+        ]
+    );
+    assert!(!DelayModel::from_board(&b).assumed);
+    b.stackup[2].dielectric_constant = Some(f64::INFINITY);
+    let delayed = DelayModel::from_board(&b);
+    assert!(delayed.assumed && delayed.via_ps_per_mm.is_finite());
+    b.stackup[2].dielectric_constant = Some(6e302);
+    b.stackup.insert(2, b.stackup[2].clone());
+    let delayed = DelayModel::from_board(&b);
+    assert!(delayed.assumed && delayed.via_ps_per_mm.is_finite());
+    let gap = StackEntry {
+        thickness: mm(0.3),
+        dielectric_constant: Some(4.0),
+        ..StackEntry::default()
+    };
+    for stack in [
+        vec![bottom.clone(), gap.clone(), top.clone()],
+        vec![top.clone(), bottom.clone()],
+        vec![top.clone(), gap.clone(), top, gap, bottom],
+    ] {
+        b.stackup = stack;
+        assert!(stackup_copper_heights(&b).is_none());
+        assert_eq!(copper_heights(&b)[1].1, b.thickness as f64);
+        assert!(DelayModel::from_board(&b).assumed);
+    }
 }
 
 #[test]
