@@ -309,7 +309,12 @@ impl DrawingView {
         self.mesh_shape(rect, &mesh.into(), 1.0)
     }
 
-    fn selection_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
+    fn selection_shapes(
+        &mut self,
+        painter: Option<&egui::Painter>,
+        rect: Rect,
+        h: &Highlight,
+    ) -> Vec<Shape> {
         let sheet = self
             .drawing
             .layers
@@ -319,7 +324,7 @@ impl DrawingView {
             (SelectionLook::Markers, _) => self.marker_shapes(rect, h),
             (SelectionLook::KiCad, true) => self.glow_shape(rect, h).into_iter().collect(),
             (SelectionLook::KiCad, false) => self.lift_shape(rect, h, true).into_iter().collect(),
-            (SelectionLook::Altium, true) => self.altium_sheet_shapes(rect, h),
+            (SelectionLook::Altium, true) => self.altium_sheet_shapes(painter, rect, h),
             (SelectionLook::Altium, false) => self.altium_board_shapes(rect, h),
         }
     }
@@ -471,7 +476,12 @@ impl DrawingView {
     /// Altium sheets: a green dashed box around each selected symbol, its fields and other
     /// selected text and objects, grips on a symbol's corners, and a dashed line along a
     /// selected wire with grips on its vertices.
-    fn altium_sheet_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
+    fn altium_sheet_shapes(
+        &mut self,
+        painter: Option<&egui::Painter>,
+        rect: Rect,
+        h: &Highlight,
+    ) -> Vec<Shape> {
         let mut shapes = Vec::new();
         let mut boxes = Vec::new();
         for &owner in &h.selected {
@@ -513,7 +523,16 @@ impl DrawingView {
             let Some(b) = self.mark_bounds(owner) else {
                 continue;
             };
-            let r = self.screen_rect(rect, &b).expand(2.0);
+            // A symbol's box is its body and pins; anything else is boxed around what is
+            // actually painted, so outline text is measured as egui lays it out.
+            let drawn = if grips {
+                None
+            } else {
+                painter.and_then(|p| self.drawn_rect(p, rect, owner))
+            };
+            let r = drawn
+                .unwrap_or_else(|| self.screen_rect(rect, &b))
+                .expand(2.0);
             let corners = [
                 r.left_top(),
                 r.right_top(),
@@ -530,6 +549,33 @@ impl DrawingView {
             }
         }
         shapes
+    }
+
+    /// The screen box of what `owner` paints on visible layers, with outline text measured
+    /// from its laid-out glyphs rather than the model's estimate.
+    fn drawn_rect(&self, painter: &egui::Painter, rect: Rect, owner: Owner) -> Option<Rect> {
+        let mut out: Option<Rect> = None;
+        for layer in &self.drawing.layers {
+            if !self.is_visible(&layer.key) {
+                continue;
+            }
+            for it in layer.items.iter().filter(|it| it.owner == Some(owner)) {
+                let b = it.bounds();
+                if b.is_empty() {
+                    continue;
+                }
+                let outline_text =
+                    matches!(it.prim, Prim::Text { .. }) && it.prim.stroke_text().is_none();
+                let r = outline_text
+                    .then(|| self.text_shape(painter, rect, it, b, layer, b, 0.0, 1.0.into()))
+                    .flatten()
+                    .map(|s| s.visual_bounding_rect())
+                    .filter(Rect::is_positive)
+                    .unwrap_or_else(|| self.screen_rect(rect, &b));
+                out = Some(out.map_or(r, |o| o.union(r)));
+            }
+        }
+        out
     }
 
     fn marker_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
@@ -568,7 +614,7 @@ impl DrawingView {
                 .as_ref()
                 .is_none_or(|(k, _)| *k != hash)
             {
-                self.highlight_cache = Some((hash, self.selection_shapes(rect, h)));
+                self.highlight_cache = Some((hash, self.selection_shapes(Some(painter), rect, h)));
             }
             if let Some((_, shapes)) = &self.highlight_cache {
                 painter.extend(shapes.iter().cloned());
@@ -686,7 +732,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
         let mut h = Highlight::default();
         h.selected.insert(Owner::Component(1));
-        let shapes = view.selection_shapes(rect, &h);
+        let shapes = view.selection_shapes(None, rect, &h);
         assert!(shapes.iter().any(|s| matches!(s, Shape::Rect(_))));
         assert!(shapes.iter().all(|s| !matches!(s, Shape::Mesh(_))));
         h.selected.clear();
@@ -699,7 +745,7 @@ mod tests {
         h.selected.clear();
         h.nets.insert(0);
         assert!(view.detail_shape(rect, &h, None).is_none());
-        assert_eq!(view.selection_shapes(rect, &h), Vec::<Shape>::new());
+        assert_eq!(view.selection_shapes(None, rect, &h), Vec::<Shape>::new());
         h.nets.clear();
         assert!(view.detail_shape(rect, &h, None).is_none());
     }
@@ -805,7 +851,7 @@ mod tests {
         h.selected.insert(Owner::Symbol(0));
         let glow = |view: &mut DrawingView, scale: f32| {
             view.camera.scale = scale;
-            let shapes = view.selection_shapes(rect, &h);
+            let shapes = view.selection_shapes(None, rect, &h);
             let [shape] = shapes.as_slice() else {
                 panic!("one glow mesh expected")
             };
@@ -839,7 +885,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
         let mut h = Highlight::default();
         h.selected.insert(Owner::Pad(2));
-        let shapes = view.selection_shapes(rect, &h);
+        let shapes = view.selection_shapes(None, rect, &h);
         let [shape] = shapes.as_slice() else {
             panic!("one whitened mesh expected")
         };
@@ -870,7 +916,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::splat(500.0));
         let mut h = Highlight::default();
         h.selected.insert(Owner::Component(1));
-        let shapes = view.selection_shapes(rect, &h);
+        let shapes = view.selection_shapes(None, rect, &h);
         let bounds = view.mark_bounds(Owner::Component(1)).unwrap();
         let expected = view.screen_rect(rect, &bounds);
         assert!(shapes.iter().any(|s| matches!(
@@ -910,12 +956,12 @@ mod tests {
         };
         let mut h = Highlight::default();
         h.selected.insert(Owner::Symbol(0));
-        let symbol = view.selection_shapes(rect, &h);
+        let symbol = view.selection_shapes(None, rect, &h);
         assert!(green(&symbol) > 4, "dashed box");
         assert_eq!(grips(&symbol, ALTIUM_GREEN), 4, "corner grips");
         h.selected.clear();
         h.selected.insert(Owner::Wire(0));
-        let wire = view.selection_shapes(rect, &h);
+        let wire = view.selection_shapes(None, rect, &h);
         assert!(green(&wire) > 2, "dashed run");
         assert_eq!(grips(&wire, ALTIUM_GRIP), 3, "one grip per vertex");
     }
