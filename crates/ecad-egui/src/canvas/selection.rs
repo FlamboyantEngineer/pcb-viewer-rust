@@ -281,6 +281,11 @@ impl DrawingView {
     }
 
     fn detail_shape(&self, rect: Rect, h: &Highlight, hovered: Option<Owner>) -> Option<Shape> {
+        self.mesh_shape(rect, &self.detail_mesh(h, hovered).into(), 1.0)
+    }
+
+    /// The selected (or `hovered`) parts traced in the detail colour, in world space.
+    fn detail_mesh(&self, h: &Highlight, hovered: Option<Owner>) -> Mesh2 {
         let mut mesh = Mesh2::default();
         let mut pads = std::collections::HashMap::new();
         for index in self.layer_order().into_iter().rev() {
@@ -315,7 +320,7 @@ impl DrawingView {
                 add_detail(&mut mesh, &item.prim, self.camera.scale, hovered.is_some());
             }
         }
-        self.mesh_shape(rect, &mesh.into(), 1.0)
+        mesh
     }
 
     fn selection_shapes(
@@ -329,13 +334,59 @@ impl DrawingView {
             .layers
             .iter()
             .any(|l| l.kind == LayerKind::Schematic);
+        let mut shapes: Vec<Shape> = self
+            .selection_mesh_shape(rect, h, sheet)
+            .into_iter()
+            .collect();
         match (self.selection_look, sheet) {
-            (SelectionLook::Markers, _) => self.marker_shapes(rect, h),
-            (SelectionLook::KiCad, true) => self.glow_shape(rect, h).into_iter().collect(),
-            (SelectionLook::KiCad, false) => self.lift_shape(rect, h, true).into_iter().collect(),
-            (SelectionLook::Altium, true) => self.altium_sheet_shapes(painter, rect, h),
-            (SelectionLook::Altium, false) => self.altium_board_shapes(rect, h),
+            (SelectionLook::Markers, _) => self.marker_boxes(rect, h, &mut shapes),
+            (SelectionLook::KiCad, _) => {}
+            (SelectionLook::Altium, true) => {
+                shapes.extend(self.altium_sheet_shapes(painter, rect, h));
+            }
+            (SelectionLook::Altium, false) => self.altium_veils(rect, h, &mut shapes),
         }
+        shapes
+    }
+
+    /// The selection artwork that follows the document (glow, lift, detail), tessellated in
+    /// world space once per selection, look, visibility and screen-sized width, and only
+    /// projected for a new camera position.
+    fn selection_mesh_shape(&mut self, rect: Rect, h: &Highlight, sheet: bool) -> Option<Shape> {
+        let scale = self.camera.scale.max(f32::EPSILON);
+        // The widths held in screen pixels, as world lengths: they change with the zoom.
+        let width = match (self.selection_look, sheet) {
+            (SelectionLook::Markers, _) => scale,
+            (SelectionLook::KiCad, true) => (GLOW_MM * scale).clamp(GLOW_PX.0, GLOW_PX.1) / scale,
+            _ => 0.0,
+        };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self.selection_look, sheet).hash(&mut hasher);
+        h.selected.hash(&mut hasher);
+        self.visible.hash(&mut hasher);
+        self.active_layer.hash(&mut hasher);
+        width.to_bits().hash(&mut hasher);
+        let key = hasher.finish();
+        if self.selection_tess.as_ref().is_none_or(|(k, _)| *k != key) {
+            let mesh = match (self.selection_look, sheet) {
+                (SelectionLook::Markers, _) => {
+                    if h.selected.iter().any(|&o| !box_owner(o)) {
+                        self.detail_mesh(h, None)
+                    } else {
+                        Mesh2::default()
+                    }
+                }
+                (SelectionLook::KiCad, true) => self.glow_mesh(h, width),
+                (SelectionLook::KiCad, false) => self.lift_mesh(h, true),
+                (SelectionLook::Altium, true) => Mesh2::default(),
+                (SelectionLook::Altium, false) => self.lift_mesh(h, false),
+            };
+            self.selection_tessellations += 1;
+            self.selection_tess = Some((key, mesh.into()));
+        }
+        self.selection_tess
+            .as_ref()
+            .and_then(|(_, t)| self.mesh_shape(rect, t, 1.0))
     }
 
     /// Whether an item of `owner` is drawn as selected. With `parts`, the pins and fields of
@@ -390,15 +441,10 @@ impl DrawingView {
         out
     }
 
-    /// KiCad sheets: a glow behind every selected stroke, fill and text, the artwork
-    /// painted again over it and the symbol background lightened.
-    fn glow_shape(&self, rect: Rect, h: &Highlight) -> Option<Shape> {
+    /// KiCad sheets: a glow `g` millimetres wide behind every selected stroke, fill and
+    /// text, the artwork painted again over it and the symbol background lightened.
+    fn glow_mesh(&self, h: &Highlight, g: f32) -> Mesh2 {
         let items = self.selected_items(h, true);
-        if items.is_empty() {
-            return None;
-        }
-        let scale = self.camera.scale.max(f32::EPSILON);
-        let g = (GLOW_MM * scale).clamp(GLOW_PX.0, GLOW_PX.1) / scale;
         let item = |&(l, i): &(usize, usize)| {
             let layer = &self.drawing.layers[l];
             let it = &layer.items[i];
@@ -443,12 +489,12 @@ impl DrawingView {
                 mesh.add(&it.prim, color);
             }
         }
-        self.mesh_shape(rect, &mesh.into(), 1.0)
+        mesh
     }
 
     /// Boards: the selected artwork painted again in its own colours moved toward white.
     /// Drill holes keep their colour so pads stay open.
-    fn lift_shape(&self, rect: Rect, h: &Highlight, parts: bool) -> Option<Shape> {
+    fn lift_mesh(&self, h: &Highlight, parts: bool) -> Mesh2 {
         let mut mesh = Mesh2::default();
         for (l, i) in self.selected_items(h, parts) {
             let layer = &self.drawing.layers[l];
@@ -461,13 +507,12 @@ impl DrawingView {
             };
             mesh.add(&it.prim, color);
         }
-        self.mesh_shape(rect, &mesh.into(), 1.0)
+        mesh
     }
 
-    /// Altium boards: a white veil over each selected footprint; other selected objects
-    /// whitened like KiCad's.
-    fn altium_board_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
-        let mut shapes: Vec<Shape> = self.lift_shape(rect, h, false).into_iter().collect();
+    /// Altium boards: a white veil over each selected footprint (other selected objects are
+    /// whitened like KiCad's, by [`Self::lift_mesh`]).
+    fn altium_veils(&mut self, rect: Rect, h: &Highlight, shapes: &mut Vec<Shape>) {
         for &owner in &h.selected {
             if matches!(owner, Owner::Component(_))
                 && let Some(b) = self.mark_bounds(owner)
@@ -479,7 +524,6 @@ impl DrawingView {
                 ));
             }
         }
-        shapes
     }
 
     /// Altium sheets: a green dashed box around each selected symbol, its fields and other
@@ -587,19 +631,16 @@ impl DrawingView {
         out
     }
 
-    fn marker_shapes(&mut self, rect: Rect, h: &Highlight) -> Vec<Shape> {
-        let mut shapes = Vec::new();
-        if h.selected.iter().any(|&o| !box_owner(o)) {
-            shapes.extend(self.detail_shape(rect, h, None));
-        }
+    /// Markers look: a box around each selected component, symbol, field and label (the
+    /// other selected parts are traced by [`Self::detail_mesh`]).
+    fn marker_boxes(&mut self, rect: Rect, h: &Highlight, shapes: &mut Vec<Shape>) {
         for &owner in &h.selected {
             if box_owner(owner)
                 && let Some(b) = self.mark_bounds(owner)
             {
-                marked_box(&mut shapes, self.screen_rect(rect, &b), owner, false);
+                marked_box(shapes, self.screen_rect(rect, &b), owner, false);
             }
         }
-        shapes
     }
 
     pub(super) fn paint_feedback(
@@ -754,6 +795,45 @@ mod tests {
             assert_eq!(marker.rect, rect.expand(2.5));
             assert_eq!(marker.fill, c32(ink.with_alpha(0x47)));
             assert_eq!(marker.stroke.color, c32(ink));
+        }
+    }
+
+    #[test]
+    fn selected_artwork_is_not_tessellated_on_pan() {
+        use crate::canvas::fixture::{Harness, arc, board_view_drawing};
+        use ecad_model::layer::Side;
+        let mut harness = Harness::new();
+        let mut view = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let mut h = Highlight::default();
+        h.selected
+            .extend([Owner::Track(0), Owner::Pad(0), Owner::Component(1)]);
+        for look in [
+            SelectionLook::KiCad,
+            SelectionLook::Altium,
+            SelectionLook::Markers,
+        ] {
+            view.selection_look = look;
+            harness.frame_only(|ui| {
+                view.show(ui, &h, &[]);
+            });
+            let before = view.selection_tessellations;
+            let mut meshes = Vec::new();
+            for step in 0..10 {
+                view.camera.center[0] += 0.7;
+                view.camera.center[1] -= 0.3 * step as f32;
+                harness.frame_only(|ui| {
+                    view.show(ui, &h, &[]);
+                });
+                let shapes = &view.highlight_cache.as_ref().expect("feedback").1;
+                meshes.extend(shapes.iter().filter_map(|s| match s {
+                    Shape::Mesh(m) => Some(m.vertices[0].pos),
+                    _ => None,
+                }));
+            }
+            assert_eq!(view.selection_tessellations, before, "{look:?}");
+            // Still drawn, and following the camera.
+            assert_eq!(meshes.len(), 10, "{look:?}");
+            assert!(meshes.windows(2).all(|w| w[0] != w[1]), "{look:?}");
         }
     }
 

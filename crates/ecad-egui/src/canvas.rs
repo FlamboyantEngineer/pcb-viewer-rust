@@ -369,6 +369,11 @@ pub struct DrawingView {
     /// texels that now hold other glyphs; a lower ratio than this one tells that it happened.
     atlas_fill: f32,
     highlight_cache: Option<(u64, Vec<Shape>)>,
+    /// The world-space mesh of the selection feedback, keyed by what it depends on (not the
+    /// camera position), projected again for each new view.
+    selection_tess: Option<(u64, Tess)>,
+    /// Times the selection feedback was tessellated (for tests that count work).
+    selection_tessellations: u64,
     hover_cache: Option<(u64, Owner, Option<Shape>)>,
     drag_box: Option<Pos2>,
     last_rect: Rect,
@@ -461,6 +466,8 @@ impl DrawingView {
             atlas_fill: 0.0,
             selection_look: SelectionLook::default(),
             highlight_cache: None,
+            selection_tess: None,
+            selection_tessellations: 0,
             hover_cache: None,
             drag_box: None,
             last_rect: Rect::NOTHING,
@@ -509,6 +516,7 @@ impl DrawingView {
         self.drawing = drawing;
         self.screen = None;
         self.highlight_cache = None;
+        self.selection_tess = None;
         self.hover_cache = None;
         self.item_bounds = self.drawing.item_bounds();
         self.pick_owners = None;
