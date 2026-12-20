@@ -21,6 +21,7 @@ mod net;
 mod picture;
 mod prepare;
 mod selection;
+pub use selection::SelectionLook;
 
 pub use net::{LayerStyle, NET_DIM};
 use net::{NetCache, Tint};
@@ -335,6 +336,8 @@ pub struct DrawingView {
     pub navigation: NavigationScheme,
     /// Layer opacity and the fading of artwork off a highlighted net.
     pub style: LayerStyle,
+    /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
+    pub selection_look: SelectionLook,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
     highlight_cache: Option<(u64, Vec<Shape>)>,
@@ -422,6 +425,7 @@ impl DrawingView {
             style: LayerStyle::default(),
             fitted: false,
             screen: None,
+            selection_look: SelectionLook::default(),
             highlight_cache: None,
             hover_cache: None,
             drag_box: None,
@@ -1231,9 +1235,16 @@ impl DrawingView {
             for &i in texts {
                 let it = &layer.items[i];
                 let bounds = self.item_bounds.0[li][i];
-                if let Some(s) =
-                    self.text_shape(ui, rect, it, bounds, layer, view, min_text_px, ink(it))
-                {
+                if let Some(s) = self.text_shape(
+                    ui.painter(),
+                    rect,
+                    it,
+                    bounds,
+                    layer,
+                    view,
+                    min_text_px,
+                    ink(it),
+                ) {
                     shapes.push(s);
                 }
             }
@@ -1310,7 +1321,7 @@ impl DrawingView {
     #[allow(clippy::too_many_arguments)]
     fn text_shape(
         &self,
-        ui: &Ui,
+        painter: &egui::Painter,
         rect: Rect,
         it: &Item,
         bounds: Bounds,
@@ -1344,7 +1355,7 @@ impl DrawingView {
         // rows have integral pixel sizes. Scale that mesh continuously with the
         // drawing, only increasing atlas resolution at high magnification.
         let table = *font == TextFont::Mono && layout.baseline_on_anchor;
-        let ppp = ui.ctx().pixels_per_point();
+        let ppp = painter.ctx().pixels_per_point();
         let (size, zoom) = if table {
             let mut grid = 20.0;
             while px * ppp > grid * 1.25 && grid < 320.0 {
@@ -1356,7 +1367,7 @@ impl DrawingView {
         };
         let (plain, bars) = ecad_draw::font::overbars(text, layout.net_bars);
         let family = if table {
-            crate::fonts::table_family(ui.ctx())
+            crate::fonts::table_family(painter.ctx())
         } else {
             crate::fonts::family(self.fonts_ready, *font)
         };
@@ -1371,7 +1382,7 @@ impl DrawingView {
         } else if (pitch - ecad_draw::OUTLINE_LINE_PITCH).abs() > 1e-4 {
             job.sections[0].format.line_height = Some(size * pitch);
         }
-        let galley = ui.painter().layout_job(job);
+        let galley = painter.layout_job(job);
         let h_align = match layout.h {
             HAlign::Left => egui::Align::Min,
             HAlign::Center => egui::Align::Center,
@@ -1816,7 +1827,7 @@ mod tests {
             ] {
                 v.camera.scale = scale;
                 let Some(Shape::Text(text)) = v.text_shape(
-                    ui,
+                    ui.painter(),
                     rect,
                     &item,
                     bounds,
@@ -1875,7 +1886,7 @@ mod tests {
                 ));
                 let bounds = item.bounds();
                 let shape = v.text_shape(
-                    ui,
+                    ui.painter(),
                     rect,
                     &item,
                     bounds,
@@ -1908,7 +1919,7 @@ mod tests {
             ));
             let bounds = item.bounds();
             let shape = v.text_shape(
-                ui,
+                ui.painter(),
                 rect,
                 &item,
                 bounds,
@@ -1960,7 +1971,7 @@ mod tests {
             let item = Item::new(text_prim(&label, 0.0, anchor, false));
             let bounds = item.bounds();
             let shape = v.text_shape(
-                ui,
+                ui.painter(),
                 rect,
                 &item,
                 bounds,
@@ -2068,7 +2079,7 @@ mod tests {
             let bounds = item.bounds();
             let layer = v.drawing.layer("extra").unwrap();
             let impressions = |alpha: f32| match v.text_shape(
-                ui,
+                ui.painter(),
                 rect,
                 &item,
                 bounds,
