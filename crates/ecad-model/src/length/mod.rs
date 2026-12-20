@@ -14,7 +14,7 @@
 //! Copper that joins the A–B path but is not on it is a [`Stub`]: its length, and the distance
 //! from A and from B along the path to where it branches. An unused via barrel beyond the
 //! layers the path uses is a stub too (a via stub); the barrels of pads A and B themselves are
-//! not.
+//! not. Nets with more than [`MAX_STUB_PADS`] pads get no stubs.
 //!
 //! Power and ground nets ([`is_power_net`]) are listed but not measured.
 //!
@@ -44,8 +44,15 @@ pub use delay::{DelayModel, LayerDelay, TraceStructure};
 pub use graph::track_length;
 pub use power::is_power_net;
 
-/// Nets with more pads than this are not measured (`skipped`), see [`LengthOptions`].
-pub const DEFAULT_MAX_PADS: usize = 256;
+/// Nets with more pads than this are not measured (`skipped`), see [`LengthOptions`]. Every
+/// pad pair is stored, so the output grows with the square of this (64 pads: 2,016 pairs).
+pub const DEFAULT_MAX_PADS: usize = 64;
+
+/// Nets with more pads than this are measured without [`PadToPad::stubs`]. Each pair lists the
+/// branches off its own path, so stubs grow with the cube of the pad count on a bus-shaped net
+/// (256 pads: 2.8 million). 32 pads covers every length-tuned topology (point to point, T,
+/// fly-by with terminations).
+pub const MAX_STUB_PADS: usize = 32;
 
 /// Settings for [`compute_with`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,7 +205,7 @@ pub struct PadToPad {
     /// Tracks on the path, by index into [`Board::tracks`], from A to B (a track split by a
     /// branch appears once).
     pub tracks: Vec<usize>,
-    /// Copper that branches off the path.
+    /// Copper that branches off the path. Empty on nets with more than [`MAX_STUB_PADS`] pads.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
