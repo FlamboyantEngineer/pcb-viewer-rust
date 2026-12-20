@@ -465,10 +465,13 @@ pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
         .collect()
 }
 
-/// Differential pairs found from net names as KiCad finds them: two nets whose names differ
-/// only in the last character, `+`/`-` or `P`/`N` (`USB_D+`/`USB_D-`, `CLK_P`/`CLK_N`,
-/// `TXP`/`TXN`). The pair is named after the shared part without a trailing `_`, and marked
-/// [`ValueSource::Inferred`]. Power nets are left out.
+/// Differential pairs found from net names as KiCad finds them (`BOARD::MatchDpSuffix`): the
+/// polarity is the last character that is not a digit or `_`, `+`/`-` or `P`/`N`, and the two
+/// names agree everywhere else (`USB_D+`/`USB_D-`, `CLK_P`/`CLK_N`, `TXP`/`TXN`, `ETH_TX_P1`/
+/// `ETH_TX_N1`, `USB_D+_1`/`USB_D-_1`). The pair is named after the part before the polarity
+/// without a trailing `_`, `-` or `.`, followed by `_` and the index after it when there is one
+/// (`USB_D`, `ETH_TX_1`, `LVDS_12`), and marked [`ValueSource::Inferred`]. Power nets are left
+/// out.
 pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
     let ids: HashMap<&str, NetId> = board
         .nets
@@ -479,18 +482,13 @@ pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
     let mut out = Vec::new();
     for (i, n) in board.nets.iter().enumerate() {
         let name = n.name.as_str();
-        let Some(base) = name
-            .strip_suffix('+')
-            .map(|b| (b, '-'))
-            .or_else(|| name.strip_suffix('P').map(|b| (b, 'N')))
-        else {
+        let Some((stem, other, tail)) = positive_suffix(name) else {
             continue;
         };
-        let (stem, other) = base;
         if stem.is_empty() || is_power_net(name, n.class.as_deref()) {
             continue;
         }
-        let Some(&neg) = ids.get(format!("{stem}{other}").as_str()) else {
+        let Some(&neg) = ids.get(format!("{stem}{other}{tail}").as_str()) else {
             continue;
         };
         let negative = &board.nets[neg];
@@ -499,8 +497,14 @@ pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
         }
         let short = stem.rsplit('/').next().unwrap_or(stem);
         let short = short.trim_end_matches(['_', '-', '.']);
+        let short = if short.is_empty() { stem } else { short };
+        let index = tail.trim_start_matches('_');
         out.push(DiffPair {
-            name: if short.is_empty() { stem } else { short }.to_owned(),
+            name: if index.is_empty() {
+                short.to_owned()
+            } else {
+                format!("{short}_{index}")
+            },
             positive: i,
             negative: neg,
             classes: Vec::new(),
@@ -508,6 +512,19 @@ pub fn infer_diff_pairs(board: &Board) -> Vec<DiffPair> {
         });
     }
     out
+}
+
+/// Splits a positive net name into the part before its polarity, the negative polarity and the
+/// index after it, skipping trailing digits and `_` as KiCad does: `ETH_TX_P1` gives
+/// (`ETH_TX_`, `N`, `1`).
+fn positive_suffix(name: &str) -> Option<(&str, char, &str)> {
+    let head = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let tail = &name[head.len()..];
+    let (stem, other) = head
+        .strip_suffix('+')
+        .map(|b| (b, '-'))
+        .or_else(|| head.strip_suffix('P').map(|b| (b, 'N')))?;
+    Some((stem, other, tail))
 }
 
 pub(crate) fn pad_ref(board: &Board, pad: usize) -> PadRef {

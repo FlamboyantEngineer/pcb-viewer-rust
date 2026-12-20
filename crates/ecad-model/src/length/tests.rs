@@ -657,3 +657,46 @@ fn a_track_in_a_custom_pad_void_must_reach_its_rim() {
     b.tracks[0].width = mm(0.9);
     assert_eq!(compute(&b).nets[0].pairs.len(), 1);
 }
+
+#[test]
+fn diff_pairs_with_an_index_after_the_polarity_are_found() {
+    // RM6-4: KiCad skips trailing digits and `_` before the polarity.
+    let mut b = base();
+    b.nets.clear();
+    for name in [
+        "ETH_TX_P1",
+        "ETH_TX_N1",
+        "USB_D+_1",
+        "USB_D-_1",
+        "HDMI_D0P",
+        "HDMI_D0N",
+        "LVDS_P12",
+        "LVDS_N12",
+        "GPIO_P1",
+        "GPIO_N2",
+        "P1",
+        "N1",
+    ] {
+        net(&mut b, name);
+    }
+    let pairs = infer_diff_pairs(&b);
+    let found: Vec<(&str, &str, &str)> = pairs
+        .iter()
+        .map(|p| {
+            (
+                p.name.as_str(),
+                b.nets[p.positive].name.as_str(),
+                b.nets[p.negative].name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("ETH_TX_1", "ETH_TX_P1", "ETH_TX_N1"),
+            ("USB_D_1", "USB_D+_1", "USB_D-_1"),
+            ("HDMI_D0", "HDMI_D0P", "HDMI_D0N"),
+            ("LVDS_12", "LVDS_P12", "LVDS_N12"),
+        ]
+    );
+}
