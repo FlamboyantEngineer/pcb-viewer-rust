@@ -149,25 +149,7 @@ fn clear_artwork_still_erases_the_nets_copper() {
         clear: true,
         keepout: None,
     });
-    // Clear artwork erases only what is drawn before it, so draw the track as a graphic.
-    b.graphics.insert(
-        0,
-        Graphic {
-            layer: Layer::TOP_COPPER,
-            shape: Shape::Rect {
-                min: Point::from_mm(-8.0, -0.25),
-                max: Point::from_mm(-1.0, 0.25),
-                corner_radius: 0,
-            },
-            stroke: Stroke::default(),
-            filled: true,
-            component: None,
-            net: Some(0),
-            clear: false,
-            keepout: None,
-        },
-    );
-    b.tracks.clear();
+    // The clear rectangle erases the net's track, drawn before it (S6-1).
     let net = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(0));
     assert!(covers(&net, "copper_top", [-7.0, 0.0]));
     assert!(!covers(&net, "copper_top", [-5.0, 0.0]));
