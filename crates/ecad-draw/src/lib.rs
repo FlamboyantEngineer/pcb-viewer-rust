@@ -996,6 +996,17 @@ pub struct Drawing {
 }
 
 impl Drawing {
+    /// The colour faded items blend towards: the paper of a schematic laid on a workspace
+    /// ([`sheet::SheetTheme::workspace`]), otherwise the background.
+    pub fn fade_color(&self) -> Rgba {
+        match &self.substrate {
+            Some((_, paper)) if self.layers.iter().all(|l| l.kind == LayerKind::Schematic) => {
+                *paper
+            }
+            _ => self.background,
+        }
+    }
+
     /// The layer with `key`.
     pub fn layer(&self, key: &str) -> Option<&DrawLayer> {
         self.layers.iter().find(|l| l.key == key)

@@ -34,6 +34,9 @@ pub struct SheetTheme {
     pub background: Rgba,
     /// Use the paper colour the sheet itself sets, when it sets one.
     pub sheet_background: bool,
+    /// Colour around the paper (Altium's grey workspace), or `None` to fill the whole view
+    /// with the paper colour.
+    pub workspace: Option<Rgba>,
     /// Page border and title block.
     pub frame: Rgba,
     /// Wires.
@@ -87,6 +90,7 @@ impl SheetTheme {
             style: SheetStyle::KiCad,
             background: Rgba::hex(0xf5_f4ef),
             sheet_background: true,
+            workspace: None,
             frame: Rgba::hex(0x84_0000),
             wire: Rgba::hex(0x00_9600),
             bus: Rgba::hex(0x00_0084),
@@ -118,6 +122,7 @@ impl SheetTheme {
             style: SheetStyle::Altium,
             background: Rgba::hex(0xff_fcf8),
             sheet_background: true,
+            workspace: Some(Rgba::hex(0xde_dede)),
             frame: Rgba::hex(0x00_0000),
             wire: Rgba::hex(0x00_0080),
             bus: Rgba::hex(0x00_0080),
@@ -457,37 +462,52 @@ impl B<'_> {
         }
     }
 
-    /// A signal harness has a pale trunk and diagonal marks at regular intervals.
-    /// Draw the rail first so its rounded ends stop underneath each terminal.
+    /// A signal harness, as Altium draws it: a translucent 50 mil band with a darker centre
+    /// line and a 45 degree mark every 100 mil, the first 40 mil from each segment's start.
+    /// Draw the band first so its rounded ends stop underneath each terminal.
     fn harness(&mut self, wire: &Wire) {
-        let ink = Rgba::hex(0x72_91cd);
-        let width = len(wire.stroke.width).max(0.508);
-        self.polyline(&wire.points, ink.with_alpha(75), width + 0.254, None);
-        self.polyline(&wire.points, Rgba::hex(0xe3_ebfa), width, None);
+        const MIL: f32 = 0.0254;
+        let line = len(wire.stroke.width).max(10.0 * MIL);
+        let band = line + 40.0 * MIL;
+        let ink = Rgba::hex(0xae_bbe7).with_alpha(128);
+        self.polyline(
+            &wire.points,
+            Rgba::hex(0xcd_dafe).with_alpha(128),
+            band,
+            None,
+        );
+        self.polyline(&wire.points, ink, line, None);
+        let h = band / 2.0;
+        // Half the mark's width along the trunk.
+        let t = band * 0.2;
         for pair in wire.points.windows(2) {
             let [x, y] = pt(pair[0]);
             let [end_x, end_y] = pt(pair[1]);
-            let (dx, dy) = (end_x - x, end_y - y);
-            let length = dx.hypot(dy);
+            let length = (end_x - x).hypot(end_y - y);
             if length < 0.001 {
                 continue;
             }
-            let count = (length / (5.0 * width)).floor().clamp(1.0, 4096.0) as u32;
-            let along = (width * 0.9).min(length * 0.45) / length;
-            let normal = width * 0.9 / length;
-            let (sx, sy) = (dx * along + dy * normal, dy * along - dx * normal);
-            for i in 0..count {
-                let t = (i as f32 + 0.5) / count as f32;
-                let (cx, cy) = (x + dx * t, y + dy * t);
+            let (dx, dy) = ((end_x - x) / length, (end_y - y) / length);
+            let at = |along: f32, across: f32| {
+                [x + dx * along - dy * across, y + dy * along + dx * across]
+            };
+            let mut c = (40.0 * MIL).min(length / 2.0);
+            let mut marks = 0;
+            while c <= length.max(80.0 * MIL) - 40.0 * MIL && marks < 4096 {
                 self.push(
-                    Prim::Stroke {
-                        points: vec![[cx - sx, cy - sy], [cx + sx, cy + sy]],
-                        width: 0.3048,
-                        closed: false,
+                    Prim::Fill {
+                        rings: vec![vec![
+                            at(c - h - t, h),
+                            at(c - h + t, h),
+                            at(c + h + t, -h),
+                            at(c + h - t, -h),
+                        ]],
                     },
-                    ink.with_alpha(93),
+                    ink,
                     None,
                 );
+                c += 100.0 * MIL;
+                marks += 1;
             }
         }
     }
@@ -1458,6 +1478,21 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             }
         }
     }
+    // Altium draws wires over ports: a wire's round end overlaps the port it lands on.
+    let under_wires = |l: &NetLabel| {
+        theme.style == SheetStyle::Altium
+            && l.kind == LabelKind::Global
+            && l.text.style.metrics == TextMetrics::Altium
+            && !l.graphics.is_empty()
+    };
+    for (li, l) in sheet
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| under_wires(l))
+    {
+        b.label(l, Owner::Label(li));
+    }
     for (wi, w) in sheet.wires.iter().enumerate() {
         if w.points.len() >= 2 && !w.stroke.is_none() {
             b.push_dashed(
@@ -1530,7 +1565,12 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             None,
         );
     }
-    for (li, l) in sheet.labels.iter().enumerate() {
+    for (li, l) in sheet
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !under_wires(l))
+    {
         b.label(l, Owner::Label(li));
     }
     let mut layer = DrawLayer::new(
@@ -1551,15 +1591,28 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         }
         c.expand(5.0)
     };
+    let paper = sheet
+        .background
+        .filter(|c| theme.sheet_background && c.a > 0)
+        .map_or(theme.background, Rgba::from);
+    // With a workspace colour, the paper is a sheet laid on it.
+    let (background, substrate) = match theme.workspace.filter(|_| sheet.paper.is_some()) {
+        Some(around) => {
+            let Bounds {
+                min: [x0, y0],
+                max: [x1, y1],
+            } = page;
+            let ring = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+            (around, Some((vec![ring], paper)))
+        }
+        None => (paper, None),
+    };
     Drawing {
         targets,
         layers: vec![layer],
         frame,
-        background: sheet
-            .background
-            .filter(|c| theme.sheet_background && c.a > 0)
-            .map_or(theme.background, Rgba::from),
-        substrate: None,
+        background,
+        substrate,
         substrate_regions: Vec::new(),
         mirrored: false,
         images,
