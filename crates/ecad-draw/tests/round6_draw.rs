@@ -2,7 +2,7 @@
 
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{Bounds, Item, Owner, Prim};
-use ecad_model::geometry::{Coord, Point, mm};
+use ecad_model::geometry::{Coord, Point, Size, mm};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet};
 
 fn p(x: f64, y: f64) -> Point {
@@ -87,4 +87,23 @@ fn kicad_pins_with_names_outside_keep_the_number_below() {
     let mid = |b: Bounds| f32::midpoint(b.min[1], b.max[1]);
     assert!(mid(number) < 0.0, "{number:?}");
     assert!(mid(name) > 0.0, "{name:?}");
+}
+
+/// D6-3: the KiCad frame's zone marks are bounded however large the paper is.
+#[test]
+fn kicad_frame_zones_are_bounded_on_a_huge_page() {
+    let sheet = Sheet {
+        paper: Some(Size::new(mm(2_000_000.0), mm(2_000_000.0))),
+        ..Sheet::default()
+    };
+    let d = sheet_drawing(&sheet, &SheetTheme::kicad());
+    let items: usize = d.layers.iter().map(|l| l.items.len()).sum();
+    assert!(items < 8 * 512 + 64, "{items} items");
+    let a4 = Sheet {
+        paper: Some(Size::new(mm(297.0), mm(210.0))),
+        ..Sheet::default()
+    };
+    let d = sheet_drawing(&a4, &SheetTheme::kicad());
+    let items: usize = d.layers.iter().map(|l| l.items.len()).sum();
+    assert!(items > 40, "{items} items on A4");
 }

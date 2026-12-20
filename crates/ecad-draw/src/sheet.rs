@@ -1883,7 +1883,8 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
             stroke,
         );
     };
-    let cols = ((w - 20.0) / 50.0).ceil() as usize;
+    // Like Altium's, bounded: a caller may give any paper size.
+    let cols = (((w - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
     for i in 0..cols {
         let x = 10.0 + 50.0 * i as f32;
         if i > 0 {
@@ -1894,7 +1895,7 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
         zone(b, &n, k(x + 25.0, 11.0), HAlign::Left);
         zone(b, &n, k(x + 25.0, h - 11.0), HAlign::Left);
     }
-    let rows = ((h - 20.0) / 50.0).ceil() as usize;
+    let rows = (((h - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
     for i in 0..rows {
         let y = 10.0 + 50.0 * i as f32;
         if i > 0 {
@@ -2112,7 +2113,7 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
 /// Cap height of Altium's default system font, 10 point Times New Roman (an em of 90 mil).
 const ALTIUM_SYSTEM_FONT_CAP: f32 = 90.0 * 0.0254 * 0.662;
 
-/// Most zones drawn along one side of an Altium sheet frame.
+/// Most zones drawn along one side of a sheet frame (Altium or KiCad).
 const MAX_FRAME_ZONES: u32 = 512;
 
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
