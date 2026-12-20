@@ -364,6 +364,10 @@ pub struct DrawingView {
     pub selection_look: SelectionLook,
     fitted: bool,
     screen: Option<(u64, Vec<Shape>)>,
+    /// The font atlas fill ratio at the end of the last [`DrawingView::show`]. egui clears
+    /// the atlas when it passes 80 %, which leaves the glyphs of cached text pointing at
+    /// texels that now hold other glyphs; a lower ratio than this one tells that it happened.
+    atlas_fill: f32,
     highlight_cache: Option<(u64, Vec<Shape>)>,
     hover_cache: Option<(u64, Owner, Option<Shape>)>,
     drag_box: Option<Pos2>,
@@ -403,6 +407,11 @@ impl std::fmt::Debug for DrawingView {
             .field("layers", &self.drawing.layers.len())
             .finish()
     }
+}
+
+/// How full egui's font atlas is (for [`DrawingView::show`]'s text cache).
+fn atlas_fill_ratio(fonts: &egui::epaint::FontsView<'_>) -> f32 {
+    fonts.font_atlas_fill_ratio()
 }
 
 fn c32(c: Rgba) -> Color32 {
@@ -449,6 +458,7 @@ impl DrawingView {
             style: LayerStyle::default(),
             fitted: false,
             screen: None,
+            atlas_fill: 0.0,
             selection_look: SelectionLook::default(),
             highlight_cache: None,
             hover_cache: None,
@@ -784,6 +794,7 @@ impl DrawingView {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, c32(self.drawing.background));
         let key = self.view_key(ui, rect, highlight);
+        self.drop_text_after_atlas_reset(ui.ctx());
         if self.screen.as_ref().is_none_or(|(k, _)| *k != key) {
             let shapes = self.build_shapes(ui, rect, highlight);
             self.screen = Some((key, shapes));
@@ -804,7 +815,22 @@ impl DrawingView {
                 StrokeKind::Inside,
             );
         }
+        self.atlas_fill = ui.ctx().fonts(atlas_fill_ratio);
         ev
+    }
+
+    /// Drops the cached screen shapes when egui has cleared its font atlas since they were
+    /// built: their galleys hold glyph positions in the old atlas.
+    fn drop_text_after_atlas_reset(&mut self, ctx: &egui::Context) {
+        /// egui clears the atlas at the start of a pass once it is fuller than this
+        /// (`epaint::text::Fonts::begin_pass`).
+        const ATLAS_RESET_FILL: f32 = 0.8;
+        let fill = ctx.fonts(atlas_fill_ratio);
+        if fill < self.atlas_fill || self.atlas_fill > ATLAS_RESET_FILL {
+            self.screen = None;
+            self.highlight_cache = None;
+            self.hover_cache = None;
+        }
     }
 
     /// Builds the owner bounds over the visible layers when visibility changed; returns the
@@ -1873,6 +1899,95 @@ mod tests {
                 assert!((width - *width_per_em.get_or_insert(width)).abs() < 0.001);
             }
         });
+    }
+
+    /// egui clears its font atlas once it is 80 % full; cached text must be laid
+    /// out again then, or its glyphs are drawn from texels that now hold other glyphs.
+    #[test]
+    fn atlas_reset_rebuilds_cached_text() {
+        use ecad_draw::{Anchor, DrawLayer, Item, LayerKind, Rgba, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign, mm};
+        use egui::Shape;
+
+        fn texts<'s>(shapes: &'s [Shape], out: &mut Vec<&'s egui::epaint::TextShape>) {
+            for s in shapes {
+                match s {
+                    Shape::Text(t) => out.push(t),
+                    Shape::Vec(v) => texts(v, out),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut d = board_view_drawing(Side::Top);
+        let mut notes = DrawLayer::new(
+            "notes",
+            "Notes",
+            LayerKind::Other,
+            Rgba::hex(0xc0_c0c0),
+            true,
+        );
+        let glyphs: Vec<char> = ('!'..='~').collect();
+        for (i, chunk) in glyphs.chunks(24).cycle().take(20).enumerate() {
+            let line = Text {
+                text: chunk.iter().collect(),
+                position: Point::new(0, mm(i as f64 * 0.5)),
+                rotation: 0.0,
+                style: TextStyle {
+                    font: Some("Arial".into()),
+                    height: mm(0.4),
+                    ..Default::default()
+                },
+                visible: true,
+            };
+            let anchor = Anchor {
+                h: HAlign::Left,
+                v: VAlign::Bottom,
+            };
+            notes
+                .items
+                .push(Item::new(text_prim(&line, 0.0, anchor, false)));
+        }
+        d.layers.push(notes);
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(d));
+        show(&mut h, &mut v);
+        v.camera.center = [2.0, 5.0];
+        let mut full = false;
+        for i in 0..2000 {
+            // Every frame zooms a little, so every frame lays text out at new pixel sizes.
+            v.camera.scale = 6.0 + i as f32 * 0.25;
+            show(&mut h, &mut v);
+            if h.ctx.fonts(super::atlas_fill_ratio) > 0.8 {
+                full = true;
+                break;
+            }
+        }
+        assert!(full, "zooming over text fills the atlas");
+        // An idle frame: egui clears the atlas, the camera has not moved.
+        show(&mut h, &mut v);
+        assert!(
+            h.ctx.fonts(super::atlas_fill_ratio) < 0.5,
+            "the atlas was reset"
+        );
+        let mut cached = Vec::new();
+        texts(&v.screen.as_ref().expect("screen shapes").1, &mut cached);
+        assert!(cached.len() >= 10, "text in view: {}", cached.len());
+        let (mut glyphs, mut stale) = (0, 0);
+        for t in cached {
+            let fresh = h.ctx.fonts_mut(|f| f.layout_job((*t.galley.job).clone()));
+            for (a, b) in t.galley.rows.iter().zip(&fresh.rows) {
+                for (ga, gb) in a.glyphs.iter().zip(&b.glyphs) {
+                    glyphs += 1;
+                    stale += usize::from(ga.uv_rect != gb.uv_rect);
+                }
+            }
+        }
+        assert!(glyphs > 100, "{glyphs} glyphs compared");
+        assert_eq!(
+            stale, 0,
+            "{stale} of {glyphs} cached glyphs point into the old atlas"
+        );
     }
 
     #[test]
