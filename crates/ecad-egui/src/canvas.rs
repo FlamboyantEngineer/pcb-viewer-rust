@@ -350,6 +350,8 @@ pub struct DrawingView {
     gpu_substrate: Option<Arc<gpu::GpuMesh>>,
     /// The highlighted nets as the GPU looks them up.
     net_mask: Option<Arc<gpu::NetMask>>,
+    /// Set by a paint callback when the layer shaders cannot be built on the context.
+    gpu_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Camera.
     pub camera: Camera2d,
     /// Layer visibility by key.
@@ -456,6 +458,7 @@ impl DrawingView {
             gpu: false,
             gpu_substrate: None,
             net_mask: None,
+            gpu_failed: Arc::default(),
             camera: Camera2d::default(),
             visible,
             active_layer: None,
@@ -532,11 +535,17 @@ impl DrawingView {
     /// translucent or cut-out layers) are composited on the GPU instead of being merged on
     /// the CPU, so a board also opens faster. Text, hairlines, images and feedback are still
     /// drawn by egui.
+    ///
+    /// The layer shaders need GLSL 1.30 or ES 3.00 (desktop GL 3, WebGL 2). Where they
+    /// cannot be built the view goes back to egui triangles by itself on the next frame, and
+    /// [`DrawingView::gpu`] reports `false`.
     pub fn set_gpu(&mut self, on: bool) {
         if self.gpu == on {
             return;
         }
         self.gpu = on;
+        self.gpu_failed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         self.meshes = self.drawing.layers.iter().map(|_| None).collect();
         self.gpu_substrate = self.gpu_substrate_mesh();
         self.net_mask = None;
@@ -568,6 +577,7 @@ impl DrawingView {
                 rect,
                 tint.into(),
                 only.cloned(),
+                Arc::clone(&self.gpu_failed),
             )
             .shape(rect)
         })
@@ -642,6 +652,11 @@ impl DrawingView {
         if self.fonts_ready != fonts_ready {
             self.fonts_ready = fonts_ready;
             self.screen = None;
+        }
+        // The GPU path could not build its shaders: draw the layers as egui triangles.
+        if self.gpu && self.gpu_failed.load(std::sync::atomic::Ordering::Relaxed) {
+            self.set_gpu(false);
+            ui.ctx().request_repaint();
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let mut ev = ViewEvents::default();
@@ -2282,6 +2297,46 @@ mod tests {
         v.camera.center = [10_000.0, 10_000.0];
         v.paper_grid(rect, 2.54, &mut shapes);
         assert_eq!(shapes.len(), 0);
+    }
+
+    /// A context where the layer shaders cannot be built (GL 2, WebGL 1) reports it through
+    /// the paint callbacks; the view then draws its layers as egui triangles.
+    #[test]
+    fn gpu_failure_falls_back_to_cpu_layers() {
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        v.set_gpu(true);
+        let none = Highlight::default();
+        let callbacks = |prims: &[egui::ClippedPrimitive]| {
+            prims
+                .iter()
+                .filter(|p| matches!(p.primitive, egui::epaint::Primitive::Callback(_)))
+                .count()
+        };
+        assert!(
+            callbacks(&h.frame(|ui| {
+                v.show(ui, &none, &[]);
+            })) > 0
+        );
+        // What a paint callback does when the shaders fail to build.
+        v.gpu_failed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let prims = h.frame(|ui| {
+            v.show(ui, &none, &[]);
+        });
+        assert!(!v.gpu(), "fell back");
+        assert_eq!(callbacks(&prims), 0);
+        assert!(
+            v.meshes
+                .iter()
+                .flatten()
+                .flat_map(|l| &l.batches)
+                .any(|b| !b.mesh.mesh.indices.is_empty()),
+            "CPU layers"
+        );
+        // Turning the path on again tries the GPU again.
+        v.set_gpu(true);
+        assert!(v.gpu());
     }
 
     /// With `set_gpu`, layers reach the GPU as paint callbacks in world units: no union is

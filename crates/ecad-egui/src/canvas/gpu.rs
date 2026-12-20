@@ -10,7 +10,7 @@
 //! layers beneath.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use ecad_draw::tess::Mesh2;
@@ -287,6 +287,9 @@ pub(super) struct Draw {
     pub tint: Tint,
     /// Draw only the items on these nets (and the clear items that erase them).
     pub only: Option<Arc<NetMask>>,
+    /// Set when the layer shaders cannot be built on the context: the view then draws its
+    /// layers on the CPU.
+    pub failed: Arc<AtomicBool>,
 }
 
 impl Draw {
@@ -296,6 +299,7 @@ impl Draw {
         rect: Rect,
         tint: Tint,
         only: Option<Arc<NetMask>>,
+        failed: Arc<AtomicBool>,
     ) -> Self {
         let sx = cam.scale * 2.0 / rect.width();
         let sy = cam.scale * 2.0 / rect.height();
@@ -305,14 +309,17 @@ impl Draw {
             scale: [if cam.mirrored { -sx } else { sx }, sy],
             tint,
             only,
+            failed,
         }
     }
 
     /// The paint callback that draws this mesh over `rect`.
     pub(super) fn shape(self, rect: Rect) -> egui::Shape {
         let cb = egui_glow::CallbackFn::new(move |info, painter| {
-            if let Ok(mut g) = SHARED.lock() {
-                g.paint(painter.gl(), &info, &self);
+            if let Ok(mut g) = SHARED.lock()
+                && !g.paint(painter.gl(), &info, &self)
+            {
+                self.failed.store(true, Ordering::Relaxed);
             }
         });
         egui::Shape::Callback(egui::PaintCallback {
@@ -562,16 +569,27 @@ void main() {
         unsafe {
             let program = gl.create_program().ok()?;
             let mut shaders = Vec::new();
+            // Frees what was made so far when a step fails.
+            let discard = |shaders: &[glow::Shader]| {
+                for &s in shaders {
+                    gl.delete_shader(s);
+                }
+                gl.delete_program(program);
+            };
             for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
-                let s = gl.create_shader(kind).ok()?;
+                let Ok(s) = gl.create_shader(kind) else {
+                    discard(&shaders);
+                    return None;
+                };
+                shaders.push(s);
                 gl.shader_source(s, &format!("{header}{src}"));
                 gl.compile_shader(s);
                 if !gl.get_shader_compile_status(s) {
                     eprintln!("2D shader: {}", gl.get_shader_info_log(s));
+                    discard(&shaders);
                     return None;
                 }
                 gl.attach_shader(program, s);
-                shaders.push(s);
             }
             for (i, a) in attributes.iter().enumerate() {
                 gl.bind_attrib_location(program, i as u32, a);
@@ -579,6 +597,7 @@ void main() {
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
                 eprintln!("2D program: {}", gl.get_program_info_log(program));
+                discard(&shaders);
                 return None;
             }
             for s in shaders {
@@ -626,6 +645,15 @@ void main() {
                 );
                 let empty = unsafe { gl.create_vertex_array().ok() };
                 let (Some(ink), Some(composite), Some(empty)) = (ink, composite, empty) else {
+                    // Free the parts that were made: they are never used.
+                    unsafe {
+                        ink.into_iter()
+                            .chain(composite)
+                            .for_each(|p| gl.delete_program(p));
+                        if let Some(vao) = empty {
+                            gl.delete_vertex_array(vao);
+                        }
+                    }
                     self.failed = true;
                     return None;
                 };
@@ -777,29 +805,31 @@ void main() {
             self.target.as_ref()
         }
 
+        /// Draws `draw`; `false` when the layer shaders cannot be built on this context
+        /// (nothing is drawn then).
         pub(super) fn paint(
             &mut self,
             gl: &Arc<glow::Context>,
             info: &egui::PaintCallbackInfo,
             draw: &Draw,
-        ) {
+        ) -> bool {
             if draw.mesh.is_empty() {
-                return;
+                return true;
             }
             self.adopt(gl);
             self.sweep(gl);
             crate::scene3d::free_orphans(gl);
             let Some(programs) = self.programs(gl) else {
-                return;
+                return false;
             };
             let (ink, composite, empty) = (programs.ink, programs.composite, programs.empty);
             let Some((vao, count)) = self.upload(gl, &draw.mesh) else {
-                return;
+                return true;
             };
             let nets = match &draw.only {
                 Some(mask) => match self.nets(gl, mask) {
                     Some(n) => Some(n),
-                    None => return,
+                    None => return true,
                 },
                 None => None,
             };
@@ -831,13 +861,13 @@ void main() {
                     gl.bind_vertex_array(Some(vao));
                     gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
                     gl.bind_vertex_array(None);
-                    return;
+                    return true;
                 }
 
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
                 let Some(t) = self.target(gl, size) else {
-                    return;
+                    return true;
                 };
                 let (draw_fb, resolve, texture) = (t.draw, t.resolve, t.texture);
                 // Draw the coat: last ink wins, clear items write transparency.
@@ -886,6 +916,7 @@ void main() {
                 gl.bind_vertex_array(None);
                 gl.bind_texture(glow::TEXTURE_2D, None);
             }
+            true
         }
     }
 
