@@ -45,18 +45,34 @@ impl Bore<'_> {
         circle(self.center, diameter as f64 / 2e6, self.ring.len())
     }
 
-    /// The drilled depth: between the outermost foils the span crosses. A section with a
+    /// The plated depth: between the outermost foils the span crosses. A section with a
     /// single foil (a one-sided flexible tail) is drilled from that foil through its
     /// laminate (S4-4).
     fn depths(&self, stack: &[Foil], levels: &Levels) -> Option<(f64, f64)> {
+        self.span_depths(stack, levels, false)
+    }
+
+    /// The depth cut in the body: [`Bore::depths`], except that a through hole pierces the
+    /// whole laminate of the section, structural layers outside its outer foils included
+    /// (a stiffener or a bare film over the first foil of a stack region).
+    fn cut_depths(&self, stack: &[Foil], levels: &Levels) -> Option<(f64, f64)> {
+        let through =
+            self.span.contains(Layer::TOP_COPPER) && self.span.contains(Layer::BOTTOM_COPPER);
+        self.span_depths(stack, levels, through)
+    }
+
+    fn span_depths(&self, stack: &[Foil], levels: &Levels, whole: bool) -> Option<(f64, f64)> {
         let mut crossed = stack.iter().filter(|f| self.span.contains(f.layer));
         let top = crossed.next()?.z;
         let (bottom, top) = match crossed.next_back() {
-            Some(bottom) => (bottom.z, top),
-            None => (
-                levels.laminate(Side::Bottom).min(top),
-                levels.laminate(Side::Top).max(top),
-            ),
+            Some(bottom) if !whole => (bottom.z, top),
+            last => {
+                let bottom = last.map_or(top, |f| f.z);
+                (
+                    levels.laminate(Side::Bottom).min(bottom),
+                    levels.laminate(Side::Top).max(top),
+                )
+            }
         };
         (bottom < top).then_some((bottom, top))
     }
@@ -225,7 +241,7 @@ impl<'a> Builder<'a> {
         let mut levels = vec![bottom_face, top_face];
         let mut cuts = Vec::with_capacity(bores.len());
         for bore in bores {
-            if let Some((bottom, top)) = bore.depths(stack, &self.levels) {
+            if let Some((bottom, top)) = bore.cut_depths(stack, &self.levels) {
                 let lo = bottom.max(bottom_face);
                 let hi = top.min(top_face);
                 if lo < hi {
