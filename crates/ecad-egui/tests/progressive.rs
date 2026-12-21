@@ -209,6 +209,7 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
     };
     view.restore_camera(camera);
     view.show_components = false;
+    view.show_board = false;
     let selected = std::collections::BTreeSet::from([1]);
     egui::__run_test_ui(|ui| {
         view.show(ui, &selected);
@@ -226,6 +227,7 @@ fn board_coordinates_keep_the_midplane_and_restored_camera_survives_loading() {
             });
             assert_eq!(view.camera, camera);
             assert!(!view.show_components);
+            assert!(!view.show_board);
             true
         },
     );
