@@ -10,10 +10,13 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/FlamboyantEngineer/pcb-viewer-rust"
 
 [workspace.dependencies]
-ecad-model = { path = "crates/ecad-model", version = "0.1.0" }
+# Crates that serialize model types enable ecad-model/serde in their own serde feature.
+ecad-model = { path = "crates/ecad-model", version = "0.1.0", default-features = false }
 ecad-svg = { path = "crates/ecad-svg", version = "0.1.0" }
 ecad-draw = { path = "crates/ecad-draw", version = "0.1.0" }
 pcb-scene3d = { path = "crates/pcb-scene3d", version = "0.1.0", default-features = false }
+earcut = "0.4"
+i_overlay = { version = "9.3.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

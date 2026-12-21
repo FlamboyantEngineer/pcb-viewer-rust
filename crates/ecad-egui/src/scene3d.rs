@@ -904,7 +904,7 @@ mod gl {
     use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Weak};
 
-    use glow::HasContext as _;
+    use egui_glow::glow::{self, HasContext as _};
 
     use super::{BufferKey, Scene3dData, upload_plan};
 
@@ -1284,7 +1284,7 @@ mod gl {
     /// hands every object it made to the sweep of its context, and only of its context.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     mod tests {
-        use super::{Gpu, Orphan, Uploaded, take_orphans};
+        use super::{Gpu, Orphan, Uploaded, glow, take_orphans};
         use std::num::NonZeroU32;
         use std::sync::Arc;
 

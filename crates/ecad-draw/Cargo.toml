@@ -9,9 +9,10 @@ repository.workspace = true
 
 [dependencies]
 ecad-model = { workspace = true }
-earcut = "0.4"
-ttf-parser = { version = "0.25", optional = true }
-i_overlay = { version = "9.3.0", default-features = false }
+earcut = { workspace = true }
+i_overlay = { workspace = true }
+# The two bundled faces only need static TrueType outlines and advances.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"], optional = true }
 
 [features]
 default = []

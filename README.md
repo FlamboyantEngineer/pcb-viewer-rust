@@ -37,6 +37,11 @@ If your importer already applies this conversion, remove that extra scaling or u
 
 ## Connectivity and saved designs
 
+`ecad-model` and `ecad-project` enable their `serde` features by default. Set
+`default-features = false` on both for in-memory analysis without serialization.
+The readers and renderers leave model serialization off. Enable `ecad-raster/serde`
+to serialize capture requests and reports, including their model types.
+
 `Project::analyze` uses the design's source format to name unlabelled nets. A pin's
 `number` stays on the schematic. Use `Pin::pad_numbers()` to find all of its physical
 pads. With no saved mapping, the method returns just the logical number. A hidden

@@ -339,7 +339,7 @@ mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
     use super::{Draw, GpuMesh, GpuVertex, HashMap, Run, Weak};
-    use glow::HasContext as _;
+    use egui_glow::glow::{self, HasContext as _};
     use std::sync::Arc;
 
     const INK_VS: &str = r"

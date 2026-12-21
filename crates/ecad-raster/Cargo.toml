@@ -17,10 +17,7 @@ serde = { workspace = true, optional = true }
 [features]
 default = []
 # Serialize and deserialize the requests and reports (for agent tools that speak JSON).
-serde = ["dep:serde"]
-
-[dev-dependencies]
-serde_json = { workspace = true }
+serde = ["dep:serde", "ecad-model/serde"]
 
 [lints]
 workspace = true
