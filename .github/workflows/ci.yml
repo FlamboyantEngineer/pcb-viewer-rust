@@ -50,12 +50,14 @@ jobs:
         run: |
           python -B scripts/test_clean_build.py
           python -B scripts/test_viewer_cleanup.py
-      # Keep both feature sets and the WebAssembly build in one managed run.
+      # Check raster serialization separately so other crates cannot enable model serde for it.
       - name: Lint, test and build the viewers for the web
         working-directory: pcb-viewer-rust
         run: >-
           python scripts/clean-build.py
-          clippy --locked --workspace --all-targets -- -D warnings
+          check --locked --workspace --no-default-features
+          ::: check --locked -p ecad-raster --features serde
+          ::: clippy --locked --workspace --all-targets -- -D warnings
           ::: clippy --locked --workspace --all-targets --all-features -- -D warnings
           ::: test --locked --workspace
           ::: test --locked --workspace --all-features

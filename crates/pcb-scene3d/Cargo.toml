@@ -10,26 +10,26 @@ repository.workspace = true
 [dependencies]
 ecad-model = { workspace = true }
 ecad-draw = { workspace = true }
-earcut = "0.4"
+earcut = { workspace = true }
+i_overlay = { workspace = true }
+miniz_oxide = "0.9"
 serde_json = { workspace = true }
-truck-meshalgo = { version = "0.4", optional = true }
+truck-meshalgo = { version = "0.4", default-features = false, features = ["tessellation"], optional = true }
+# STEP tests build sample solids. Keep their dependency behind the same feature
+# as truck-stepio, which already depends on truck-modeling.
+truck-modeling = { version = "0.6", optional = true }
 truck-stepio = { version = "0.3", optional = true }
 truck-topology = { version = "0.6", optional = true }
-i_overlay = { version = "9.3.0", default-features = false }
-miniz_oxide = "0.9"
 
 [features]
 default = []
 liberation-fonts = ["ecad-draw/liberation-fonts"]
 ## STEP model support (pulls in the truck B-rep crates). Off by default:
 ## applications that show STEP models turn it on.
-step = ["dep:truck-meshalgo", "dep:truck-stepio", "dep:truck-topology"]
+step = ["dep:truck-meshalgo", "dep:truck-modeling", "dep:truck-stepio", "dep:truck-topology"]
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-truck-modeling = "0.6"
 
 [[example]]
 name = "model2glb"
