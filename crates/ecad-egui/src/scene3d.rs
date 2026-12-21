@@ -412,6 +412,8 @@ pub struct Scene3dView {
     pub camera: OrbitCamera,
     /// Show component models.
     pub show_components: bool,
+    /// Show the board itself: laminate, copper, mask, silkscreen and holes.
+    pub show_board: bool,
     /// Background colour.
     pub background: Color32,
     /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
@@ -442,6 +444,7 @@ impl Scene3dView {
             gpu: Arc::new(Mutex::new(gl::Gpu::default())),
             camera: OrbitCamera::default(),
             show_components: true,
+            show_board: true,
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
             dim: NET_FADE,
@@ -604,6 +607,7 @@ impl Scene3dView {
         let gpu = self.gpu.clone();
         let selected = selected.clone();
         let show_components = self.show_components;
+        let show_board = self.show_board;
         let (eye, fwd, _, _) = self.camera.basis();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
@@ -615,6 +619,7 @@ impl Scene3dView {
                     &vp,
                     &selected,
                     show_components,
+                    show_board,
                     eye,
                     fwd,
                 );
@@ -1149,6 +1154,7 @@ mod gl {
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
             show_components: bool,
+            show_board: bool,
             eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
@@ -1212,7 +1218,12 @@ mod gl {
                         .zip(&self.order)
                         .enumerate()
                     {
-                        if Pass::of(m) != pass || (m.component.is_some() && !show_components) {
+                        let shown = if m.component.is_some() {
+                            show_components
+                        } else {
+                            show_board
+                        };
+                        if Pass::of(m) != pass || !shown {
                             continue;
                         }
                         let on_net = i >= board;
