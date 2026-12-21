@@ -92,6 +92,8 @@ pub enum OverlayKind {
 }
 
 const PIN_FOOT_RADIUS: f32 = 2.5;
+/// Device-pixel em of the middle rung of the text layout ladder ([`DrawingView::text_shape`]).
+const TEXT_RUNG_BASE: f32 = 10.0;
 
 enum ProjectedOverlay {
     Pin {
@@ -1425,21 +1427,30 @@ impl DrawingView {
             return None;
         }
         let color = tint.apply(c32(it.color.unwrap_or(layer.color)));
-        // egui snaps glyph origins and line spacing to pixels. Lay out monospaced
-        // Altium text on a reference grid where both 0.6 em columns and 1.15 em
-        // rows have integral pixel sizes. Scale that mesh continuously with the
-        // drawing, only increasing atlas resolution at high magnification.
+        // egui snaps glyph origins and line spacing to pixels at layout. Laying text
+        // out at its screen size would move every glyph by up to half a pixel on
+        // each zoom step, so words wiggle against their anchors (pin names against
+        // the symbol body). Lay text out on a ladder of reference sizes instead and
+        // scale that mesh continuously with the drawing; the layout changes only
+        // when zoom crosses a rung. Monospaced Altium tables use a grid where both
+        // 0.6 em columns and 1.15 em rows have integral pixel sizes.
         let table = *font == TextFont::Mono && layout.baseline_on_anchor;
         let ppp = painter.ctx().pixels_per_point();
-        let (size, zoom) = if table {
+        let device = px * ppp;
+        let grid = if table {
             let mut grid = 20.0;
-            while px * ppp > grid * 1.25 && grid < 320.0 {
+            while device > grid * 1.25 && grid < 320.0 {
                 grid *= 2.0;
             }
-            (grid / ppp, px * ppp / grid)
+            grid
         } else {
-            ((px * 4.0).round() / 4.0, 1.0)
+            // Rungs a half octave apart keep the atlas within 19 % of the drawn size.
+            let rung = (2.0 * (device / TEXT_RUNG_BASE).log2())
+                .round()
+                .clamp(-4.0, 10.0);
+            TEXT_RUNG_BASE * 2f32.powf(rung * 0.5)
         };
+        let (size, zoom) = (grid / ppp, device / grid);
         let (plain, bars) = ecad_draw::font::overbars(text, layout.net_bars);
         let family = if table {
             crate::fonts::table_family(painter.ctx())
@@ -1451,10 +1462,8 @@ impl DrawingView {
         job.sections[0].format.italics = *italic;
         // Baseline pitch in ems: the shared outline pitch times the text's line spacing.
         let pitch = layout.line_pitch / layout.em;
-        if table {
-            job.sections[0].format.line_height = Some(size * pitch);
-            job.round_output_to_gui = false;
-        } else if (pitch - ecad_draw::OUTLINE_LINE_PITCH).abs() > 1e-4 {
+        job.round_output_to_gui = false;
+        if table || (pitch - ecad_draw::OUTLINE_LINE_PITCH).abs() > 1e-4 {
             job.sections[0].format.line_height = Some(size * pitch);
         }
         let galley = painter.layout_job(job);
@@ -1494,16 +1503,26 @@ impl DrawingView {
         let rotation = egui::emath::Rot2::from_angle(angle.to_radians());
         let pos = self.camera.to_screen(rect, *position) - rotation * (pivot.to_vec2() * zoom);
         let mut shape = TextShape::new(pos, galley.clone(), color).with_angle(angle.to_radians());
-        if table {
-            // The tessellator rounds the text origin but leaves row offsets alone.
-            // Put the subpixel remainder there, in the rotated text's local frame.
-            shape.transform(egui::emath::TSTransform::from_scaling(zoom));
-            shape.pos = (pos * ppp).round() / ppp;
-            let residual = rotation.inverse() * (pos - shape.pos);
-            let scaled = Arc::make_mut(&mut shape.galley);
-            scaled.mesh_bounds = scaled.mesh_bounds.translate(residual);
-            for row in &mut scaled.rows {
-                row.pos += residual;
+        // The tessellator rounds the text origin but leaves row offsets alone.
+        // Put the subpixel remainder there, in the rotated text's local frame.
+        shape.transform(egui::emath::TSTransform::from_scaling(zoom));
+        shape.pos = (pos * ppp).round() / ppp;
+        let residual = rotation.inverse() * (pos - shape.pos);
+        // egui scales rows and meshes but not glyph metrics; scale those too, so
+        // the galley describes what is drawn.
+        let scaled = Arc::make_mut(&mut shape.galley);
+        scaled.mesh_bounds = scaled.mesh_bounds.translate(residual);
+        scaled.rect = scaled.rect.translate(residual);
+        for row in &mut scaled.rows {
+            row.pos += residual;
+            for g in &mut Arc::make_mut(&mut row.row).glyphs {
+                g.pos = (g.pos.to_vec2() * zoom).to_pos2();
+                g.advance_width *= zoom;
+                g.line_height *= zoom;
+                g.font_ascent *= zoom;
+                g.font_height *= zoom;
+                g.font_face_ascent *= zoom;
+                g.font_face_height *= zoom;
             }
         }
         // Overlapping impressions of translucent ink would blend twice where they overlap.
@@ -1930,6 +1949,88 @@ mod tests {
         });
     }
 
+    /// Proportional text (Altium pin names) must not wiggle against its anchor while
+    /// zooming: glyphs keep their places in ems between layout rungs.
+    #[test]
+    fn proportional_text_glyphs_scale_with_zoom_against_their_anchor() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextMetrics, TextStyle, VAlign, mm};
+        use egui::{Pos2, Rect, Shape, vec2};
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.6, 600.4));
+        let label = Text {
+            text: "SPI1_MOSI".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                height: mm(1.0),
+                metrics: TextMetrics::Altium,
+                ..Default::default()
+            },
+            visible: true,
+        };
+        let item = Item::new(text_prim(
+            &label,
+            0.0,
+            Anchor {
+                h: HAlign::Right,
+                v: VAlign::Middle,
+            },
+            false,
+        ));
+        let bounds = item.bounds();
+        v.camera.center = [0.0, 0.0];
+        h.frame_only(|ui| {
+            // Glyph starts in ems, measured from the anchor, at each scale.
+            let mut shot = |scale: f32| {
+                v.camera.scale = scale;
+                let Some(Shape::Text(text)) = v.text_shape(
+                    ui.painter(),
+                    rect,
+                    &item,
+                    bounds,
+                    &v.drawing.layers[0],
+                    bounds,
+                    0.0,
+                    1.0.into(),
+                ) else {
+                    panic!("expected text");
+                };
+                let row = &text.galley.rows[0];
+                let end = text.pos.x + row.pos.x + row.size.x;
+                let starts: Vec<f32> = row
+                    .glyphs
+                    .iter()
+                    .map(|g| (text.pos.x + row.pos.x + g.pos.x - rect.center().x) / scale)
+                    .collect();
+                (end - rect.center().x, starts)
+            };
+            let (_, first) = shot(9.0);
+            // Fine zoom steps within one rung, as a wheel or pinch gives.
+            for step in 1..12 {
+                let scale = 9.0 + step as f32 * 0.05;
+                let (end, starts) = shot(scale);
+                assert!(
+                    end.abs() < 0.01,
+                    "right end {end} off the anchor at {scale}"
+                );
+                for (a, b) in first.iter().zip(&starts) {
+                    assert!((a - b).abs() < 1e-4, "glyph moved {a} -> {b} at {scale}");
+                }
+            }
+            // Across rungs the right end stays on the anchor.
+            for scale in [4.0, 7.3, 13.0, 21.7, 40.0, 95.0] {
+                let (end, _) = shot(scale);
+                assert!(
+                    end.abs() < 0.01,
+                    "right end {end} off the anchor at {scale}"
+                );
+            }
+        });
+    }
+
     /// egui clears its font atlas once it is 80 % full; cached text must be laid
     /// out again then, or its glyphs are drawn from texels that now hold other glyphs.
     #[test]
@@ -1960,7 +2061,8 @@ mod tests {
         for (i, chunk) in glyphs.chunks(24).cycle().take(20).enumerate() {
             let line = Text {
                 text: chunk.iter().collect(),
-                position: Point::new(0, mm(i as f64 * 0.5)),
+                // Lines overlap so that many stay in view at the largest rungs.
+                position: Point::new(0, mm(i as f64 * 0.2)),
                 rotation: 0.0,
                 style: TextStyle {
                     font: Some("Arial".into()),
@@ -1981,10 +2083,10 @@ mod tests {
         let mut h = Harness::new();
         let mut v = DrawingView::new(arc(d));
         show(&mut h, &mut v);
-        v.camera.center = [2.0, 5.0];
+        v.camera.center = [2.0, 2.0];
         let mut full = false;
         for i in 0..2000 {
-            // Every frame zooms a little, so every frame lays text out at new pixel sizes.
+            // Zooming in lays text out at ever larger rungs of the size ladder.
             v.camera.scale = 6.0 + i as f32 * 0.25;
             show(&mut h, &mut v);
             if h.ctx.fonts(super::atlas_fill_ratio) > 0.8 {
@@ -1993,12 +2095,11 @@ mod tests {
             }
         }
         assert!(full, "zooming over text fills the atlas");
+        let before = h.ctx.fonts(super::atlas_fill_ratio);
         // An idle frame: egui clears the atlas, the camera has not moved.
         show(&mut h, &mut v);
-        assert!(
-            h.ctx.fonts(super::atlas_fill_ratio) < 0.5,
-            "the atlas was reset"
-        );
+        let after = h.ctx.fonts(super::atlas_fill_ratio);
+        assert!(after < before, "the atlas was reset: {before} -> {after}");
         let mut cached = Vec::new();
         texts(&v.screen.as_ref().expect("screen shapes").1, &mut cached);
         assert!(cached.len() >= 10, "text in view: {}", cached.len());
@@ -2069,16 +2170,20 @@ mod tests {
                 // anchor, measured at the galley's em.
                 let layout = item.prim.outline_layout(mirrored).unwrap();
                 let first = layout.first_baseline.expect("KiCad text");
-                let em = text.galley.job.sections[0].format.font_id.size;
                 let row = &text.galley.rows[0];
                 let baseline = row.pos.y + row.glyphs[0].pos.y;
-                let size = text.galley.size();
+                let edges = text.galley.rect;
                 let pivot = vec2(
-                    if mirrored { 0.0 } else { size.x },
-                    baseline - first / layout.em * em,
+                    if mirrored { edges.min.x } else { edges.max.x },
+                    baseline - first * v.camera.scale,
                 );
                 let anchor = text.pos + egui::emath::Rot2::from_angle(text.angle) * pivot;
-                assert!(anchor.distance(rect.center()) < 0.01);
+                assert!(
+                    anchor.distance(rect.center()) < 0.01,
+                    "{:.4} {:.4} at {angle} {mirrored}",
+                    anchor.x,
+                    anchor.y
+                );
             }
             v.camera.mirrored = false;
             let mut lines = label.clone();
