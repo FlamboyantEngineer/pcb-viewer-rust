@@ -467,6 +467,7 @@ fn shape(
             })
         };
     let colors = Colors::of(nodes, geom);
+    let given = Normals::of(nodes, geom, m);
     let world: Vec<[f64; 3]> = points
         .as_chunks::<3>()
         .0
@@ -518,8 +519,9 @@ fn shape(
             let mi = mesh_for(out, by_color, color);
             let mesh = &mut out.meshes[mi];
             let p = [a, b, c].map(|k| world[k.0]);
-            if crease.is_some() {
-                mesh.triangle_with_normals(p, [a, b, c].map(|k| smooth(k.0)));
+            if given.any() || crease.is_some() {
+                let normal = |k: (usize, usize)| given.get(k, f.ordinal).or_else(|| smooth(k.0));
+                mesh.triangle_with_normals(p, [a, b, c].map(normal));
             } else {
                 mesh.triangle(p[0], p[1], p[2]);
             }
@@ -614,6 +616,58 @@ impl<'a> Colors<'a> {
             sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
         }
         Some(sum.map(|v| v / 3.0))
+    }
+}
+
+/// The normals of an `IndexedFaceSet`'s `Normal` node (VRML 97, 6.23), which replace those of
+/// `creaseAngle`: per vertex (the default) through `normalIndex` or else `coordIndex`, or per
+/// face through `normalIndex` or else the face's number.
+struct Normals<'a> {
+    vectors: &'a [[f64; 3]],
+    index: &'a [f64],
+    per_vertex: bool,
+    /// Turns a normal of the file into one of the model.
+    turn: [[f64; 3]; 3],
+}
+
+impl<'a> Normals<'a> {
+    fn of(nodes: &'a [Node], geom: &'a Node, m: &Mat4) -> Self {
+        let vectors = geom
+            .child(nodes, "normal")
+            .and_then(|c| c.nums("vector"))
+            .map_or(&[][..], |v| v.as_chunks::<3>().0);
+        // Normals go by the inverse transpose: the cofactors, turned over by a mirroring.
+        let column = |k: usize| [m[4 * k], m[4 * k + 1], m[4 * k + 2]];
+        let (a, b, c) = (column(0), column(1), column(2));
+        let sign = det3(m).signum();
+        Self {
+            vectors,
+            index: geom.nums("normalIndex").unwrap_or_default(),
+            per_vertex: geom.flag("normalPerVertex") != Some(false),
+            turn: [cross(b, c), cross(c, a), cross(a, b)].map(|v| v.map(|x| x * sign)),
+        }
+    }
+
+    fn any(&self) -> bool {
+        !self.vectors.is_empty()
+    }
+
+    /// The normal at a face's corner, given as (point index, position in `coordIndex`).
+    fn get(&self, (point, j): (usize, usize), ordinal: usize) -> Option<[f64; 3]> {
+        let (direct, through) = if self.per_vertex {
+            (point, j)
+        } else {
+            (ordinal, ordinal)
+        };
+        let i = if self.index.is_empty() {
+            direct
+        } else {
+            self.index.get(through).copied().filter(|i| *i >= 0.0)? as usize
+        };
+        let n = self.vectors.get(i)?;
+        let [a, b, c] = self.turn;
+        let turned = [0, 1, 2].map(|k| a[k] * n[0] + b[k] * n[1] + c[k] * n[2]);
+        (dot(turned, turned) > 0.0).then_some(turned)
     }
 }
 
@@ -846,6 +900,43 @@ mod tests {
                 .filter(|(p, _)| (p[0] - 2.54).abs() < 1e-5)
                 .all(|(_, n)| n[2] > 0.9999)
         );
+    }
+
+    /// A `Normal` node decides the shading, through any transform.
+    #[test]
+    fn given_normals_replace_the_crease_angle() {
+        let square = "coord Coordinate { point [0 0 0, 1 0 0, 1 1 0, 0 1 0] }";
+        let index = "0,1,2,3,-1";
+        let lean = "normal Normal { vector [0.6 0 0.8, 0 0 1] }";
+        let normals = |transform: &str, node: &str| {
+            let m = face_set(transform, &format!("creaseAngle 3 {node} {square}"), index);
+            let mesh = &m.meshes[0];
+            let at = |x: f32| {
+                let k = mesh.positions.iter().position(|p| (p[0] - x).abs() < 1e-5);
+                mesh.normals[k.expect("a corner there")]
+            };
+            [
+                at(0.0),
+                at(mesh.positions.iter().map(|p| p[0]).fold(0.0, f32::max)),
+            ]
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+        // Per corner: the first and the last lean, the others are upright.
+        let n = normals("", &format!("{lean} normalIndex [0 1 1 0 -1]"));
+        assert!(
+            near(n[0], [0.6, 0.0, 0.8]) && near(n[1], [0.0, 0.0, 1.0]),
+            "{n:?}"
+        );
+        // Per face, by its number.
+        let n = normals("", &format!("{lean} normalPerVertex FALSE"));
+        assert!(n.iter().all(|n| near(*n, [0.6, 0.0, 0.8])), "{n:?}");
+        // Stretched along X, a normal leans less.
+        let n = normals("scale 2 1 1", &format!("{lean} normalPerVertex FALSE"));
+        let l = (0.3f32 * 0.3 + 0.8 * 0.8).sqrt();
+        assert!(near(n[0], [0.3 / l, 0.0, 0.8 / l]), "{n:?}");
+        // An index out of range falls back on the crease angle.
+        let n = normals("", &format!("{lean} normalIndex [9 9 9 9 -1]"));
+        assert!(near(n[0], [0.0, 0.0, 1.0]), "{n:?}");
     }
 
     #[test]
