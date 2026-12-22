@@ -11,7 +11,9 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 - **1.1** The built-in stroke font is Newstroke, always available. It covers U+0020 to U+052F and
   U+2000 to U+23FF. Chinese, Japanese and Korean characters are not included. A missing character
   draws as `?`.
-- **1.2** The pen is `TextStyle::thickness`; when 0, an eighth of the height, or a fifth when bold.
+- **1.2** The pen is `TextStyle::thickness`; when 0 or 1 nm (KiCad's "automatic"), an eighth of the
+  height, or a fifth when bold. On sheets, KiCad text that is not bold takes the default line width
+  instead of the eighth, at most a quarter of the height.
   Italic text leans by an eighth.
 - **1.3** Lines are 1.61 heights apart, times `line_spacing`.
 - **1.4** `~{text}` draws a bar above, `_{text}` a subscript and `^{text}` a superscript. In Altium net

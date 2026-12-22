@@ -135,7 +135,8 @@ fn kicad_global_labels_fit_their_text() {
             0.0
         };
         assert!(tail - nose < h, "{text}: {tail}");
-        let pen = h / 8.0;
+        // The default pen, which also draws the text.
+        let pen = 0.1524;
         let half = (outline.max[1] - outline.min[1]) / 2.0;
         assert!(
             (half - (h / 2.0 + 0.375 * h + pen)).abs() < 1e-3,

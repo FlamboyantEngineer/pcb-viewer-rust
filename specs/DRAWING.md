@@ -78,7 +78,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   running the way the label's angle says. With letters of height `h`:
   - the margin around the text is `0.375 h`;
   - the box is as long as the text, two margins and a pen, and reaches `h / 2`, a margin and a pen to
-    either side of its axis;
+    either side of its axis. The pen is the one PV-FONT-1.2 gives for the text;
   - the length of stroke text is its advance width less a fifth of a glyph width, plus three pens;
     outline text counts with its advance width;
   - a nose, `h / 2` and a margin long, is put on the end at the anchor (input), on the far end

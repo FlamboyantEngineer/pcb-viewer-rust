@@ -12,7 +12,7 @@ use ecad_model::schematic::{
 };
 
 use crate::board::readable;
-use crate::font::StrokeFont;
+use crate::font::{AUTOMATIC_THICKNESS, StrokeFont};
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
     TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
@@ -246,14 +246,15 @@ impl B<'_> {
             },
         );
         let mut prim = text_prim(t, rotation, anchor, false);
-        if let Prim::Text { net_bars, .. } = &mut prim {
-            *net_bars = bars;
-        }
         let altium = if drawn {
             self.theme.style == SheetStyle::Altium
         } else {
             t.style.metrics == TextMetrics::Altium
         };
+        if let Prim::Text { net_bars, .. } = &mut prim {
+            // In KiCad a backslash is a character of the net's name.
+            *net_bars = bars && altium;
+        }
         if let Prim::Text { font, kicad_em, .. } = &mut prim
             && altium
             && matches!(font, TextFont::Stroke)
@@ -287,16 +288,11 @@ impl B<'_> {
         if let Prim::Text {
             font: TextFont::Stroke,
             metrics: TextMetrics::KiCad,
-            bold: false,
             thickness,
-            height,
             ..
         } = &mut prim
-            && *thickness <= 0.0
         {
-            // KiCad draws schematic text without its own thickness with the default pen,
-            // clamped to a quarter of the size.
-            *thickness = self.theme.line.min(*height * 0.25);
+            *thickness = kicad_text_pen(t, self.theme.line);
         }
         Some(prim)
     }
@@ -899,7 +895,7 @@ impl B<'_> {
             return;
         }
         if l.text.style.metrics == TextMetrics::KiCad
-            && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
+            && let Some((shape, text)) = kicad_label_with(l, self.label_offset_ratio, th.line)
         {
             if shape.len() > 1 {
                 self.push(
@@ -1018,8 +1014,24 @@ fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
 
 /// KiCad's default gap between label text and its wire, as a fraction of the text height.
 const KICAD_TEXT_OFFSET_RATIO: f64 = 0.15;
+/// The largest such gap drawn: a damaged project file can ask for any number, and more would
+/// tear the label from its wire.
+const MAX_TEXT_OFFSET_RATIO: f64 = 10.0;
 /// KiCad's default schematic pen, which it also draws label text with.
 const KICAD_PEN_MM: f64 = 0.1524;
+
+/// The pen KiCad writes a schematic text with, millimetres: the text's own, else a fifth of the
+/// height for bold text, else the default pen `line`, at most a quarter of the height.
+fn kicad_text_pen(t: &Text, line: f32) -> f32 {
+    let height = len(t.style.height);
+    if t.style.thickness > AUTOMATIC_THICKNESS {
+        len(t.style.thickness)
+    } else if t.style.bold {
+        height / 5.0
+    } else {
+        line.min(height * 0.25)
+    }
+}
 
 /// The direction a KiCad label runs in. The file's angle, to the nearest quarter turn, is the
 /// way the label leaves its anchor; its text is drawn upright all the same.
@@ -1051,8 +1063,8 @@ impl LabelAxis {
     fn point(&self, along: f64, across: f64) -> Point {
         let step = |run: f64, up: f64| (run * along + up * across).round() as Coord;
         Point::new(
-            self.anchor.x + step(self.run.0, self.up.0),
-            self.anchor.y + step(self.run.1, self.up.1),
+            self.anchor.x.saturating_add(step(self.run.0, self.up.0)),
+            self.anchor.y.saturating_add(step(self.run.1, self.up.1)),
         )
     }
 
@@ -1077,16 +1089,25 @@ impl LabelAxis {
 /// pin points out of the sheet). A global label is a flag around its measured text
 /// ([`kicad_global_label`]). `None` for the other kinds, which keep [`label_outline`].
 pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)> {
+    kicad_label_with(l, offset_ratio, KICAD_PEN_MM as f32)
+}
+
+/// [`kicad_label`] on a sheet whose default line is `line` millimetres wide.
+fn kicad_label_with(l: &NetLabel, offset_ratio: f64, line: f32) -> Option<(Vec<Point>, Text)> {
     let hier = matches!(l.kind, LabelKind::Hierarchical | LabelKind::SheetPin);
     if l.kind == LabelKind::Global {
-        return Some(kicad_global_label(l));
+        return Some(kicad_global_label_with(l, line));
     }
     if l.kind != LabelKind::Local && !hier {
         return None;
     }
     let h = l.text.style.height as f64;
     let axis = LabelAxis::of(l);
-    let offset = offset_ratio * h;
+    let offset = h * if offset_ratio.is_finite() {
+        offset_ratio.clamp(0.0, MAX_TEXT_OFFSET_RATIO)
+    } else {
+        KICAD_TEXT_OFFSET_RATIO
+    };
     if !hier {
         let above = axis.point(0.0, offset + mm(KICAD_PEN_MM) as f64);
         return Some((Vec::new(), axis.text(l, above, VAlign::Bottom)));
@@ -1126,6 +1147,11 @@ const KICAD_LABEL_DROP: f64 = 0.0715;
 /// both (bidirectional, tri-state). It starts at the anchor and runs the way the label's angle
 /// says. PV-DRAW-3.9 gives the measures.
 pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
+    kicad_global_label_with(l, KICAD_PEN_MM as f32)
+}
+
+/// [`kicad_global_label`] on a sheet whose default line is `line` millimetres wide.
+fn kicad_global_label_with(l: &NetLabel, line: f32) -> (Vec<Point>, Text) {
     let h = l.text.style.height as f64;
     let margin = KICAD_LABEL_MARGIN * h;
     let nose = h / 2.0 + margin;
@@ -1135,7 +1161,7 @@ pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
         LabelShape::Bidirectional | LabelShape::TriState => (true, true),
         _ => (false, false),
     };
-    let (text_length, pen) = kicad_label_text_size(&l.text);
+    let (text_length, pen) = kicad_label_text_size(&l.text, line);
     let axis = LabelAxis::of(l);
     let box_start = if enters { nose } else { 0.0 };
     let box_end = box_start + text_length + 2.0 * margin + pen;
@@ -1156,7 +1182,7 @@ pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
 /// The length KiCad reserves for a label's text and the pen it writes it with, in nanometres.
 /// Stroke text counts without the space after its last letter, a fifth of a glyph, and with
 /// one and a half pens of air at either end.
-fn kicad_label_text_size(text: &Text) -> (f64, f64) {
+fn kicad_label_text_size(text: &Text, line: f32) -> (f64, f64) {
     let anchor = Anchor {
         h: HAlign::Left,
         v: VAlign::Middle,
@@ -1169,16 +1195,17 @@ fn kicad_label_text_size(text: &Text) -> (f64, f64) {
         .fold(0.0_f32, f32::max);
     let widest = f64::from(widest) * 1e6;
     let style = &text.style;
-    let or_height = |size: Coord, share: f64| match size {
-        1.. => size as f64,
-        _ => style.height as f64 * share,
-    };
-    let stroke_pen = f64::from(prim.pen()) * 1e6;
-    if stroke_pen > 0.0 {
-        let gap = or_height(style.width, 1.0) / 5.0;
-        ((widest - gap).max(0.0) + 3.0 * stroke_pen, stroke_pen)
+    let pen = f64::from(kicad_text_pen(text, line)) * 1e6;
+    if TextFont::of(style) == TextFont::Stroke {
+        let glyph = if style.width > 0 {
+            style.width
+        } else {
+            style.height
+        };
+        let gap = glyph as f64 / 5.0;
+        ((widest - gap).max(0.0) + 3.0 * pen, pen)
     } else {
-        (widest, or_height(style.thickness, 1.0 / 8.0))
+        (widest, pen)
     }
 }
 
@@ -1199,7 +1226,7 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     let half = (h as f64 * 0.75).round() as Coord;
     let nose = half;
     let base = l.text.position;
-    let dir = normalize_degrees(l.text.rotation);
+    let dir = finite_degrees(l.text.rotation);
     let local = |x: Coord, y: Coord| Point::new(base.x + x, base.y + y).rotated(base, dir);
     let (start_nose, end_nose) = match l.shape {
         LabelShape::Input => (true, false),
