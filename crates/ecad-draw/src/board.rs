@@ -10,6 +10,7 @@ use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::{board_regions, point_in_polygon};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::relate::FloatRelate;
+use i_overlay::float::simplify::SimplifyShape;
 use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::{
@@ -340,8 +341,9 @@ pub fn board_area(board: &Board) -> Vec<Vec<Vec<Pt>>> {
 /// Material shared by the 2D substrate and 3D laminate, before drilling.
 /// The caller flattens each contour at its own tolerance and origin. Each returned shape
 /// starts with a counter-clockwise outline, followed by its clockwise holes.
-/// Subtract each outline's direct cut-outs, preserving islands. A cut-out without a
-/// parent can notch an edge, so subtract it from every outline it crosses.
+/// Subtract each outline's direct cut-outs, preserving islands: a cut-out around a whole
+/// outline leaves it solid. A cut-out in no outline can notch an edge, so subtract it from
+/// every outline it crosses.
 pub fn board_area_with(
     board: &Board,
     flatten: impl Fn(&Contour) -> Vec<[f64; 2]>,
@@ -350,34 +352,24 @@ pub fn board_area_with(
         return Vec::new();
     }
     let regions = board_regions(&board.outlines, &board.cutouts);
-    let mut assigned = vec![false; board.cutouts.len()];
-    for r in &regions {
-        for &c in &r.cutouts {
-            assigned[c] = true;
-        }
-    }
-    // Non-zero fill unions overlapping cuts if they wind the same way.
-    let cutout = |i: usize| {
-        let mut ring = flatten(&board.cutouts[i]);
-        let area = ring
-            .iter()
-            .zip(ring.iter().cycle().skip(1))
-            .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-            .sum::<f64>();
-        if area < 0.0 {
-            ring.reverse();
-        }
-        ring
+    // Each cut on its own first: the lobes of one that crosses itself wind both ways, and
+    // would cancel where they lie over another.
+    let cutout = |i: usize| -> Vec<Vec<[f64; 2]>> {
+        vec![flatten(&board.cutouts[i])]
+            .simplify_shape(FillRule::NonZero)
+            .into_iter()
+            .flatten()
+            .collect()
     };
-    let orphans: Vec<_> = (0..board.cutouts.len())
-        .filter(|&c| !assigned[c])
-        .map(cutout)
-        .collect();
     let mut area = Vec::new();
     for r in &regions {
         let outline = vec![flatten(&board.outlines[r.outline])];
-        let mut holes: Vec<_> = r.cutouts.iter().map(|&c| cutout(c)).collect();
-        holes.extend(orphans.iter().cloned());
+        let holes: Vec<_> = r
+            .cutouts
+            .iter()
+            .chain(&r.notches)
+            .flat_map(|&c| cutout(c))
+            .collect();
         area.extend(outline.overlay(&holes, OverlayRule::Difference, FillRule::NonZero));
     }
     if regions.len() > 1 {

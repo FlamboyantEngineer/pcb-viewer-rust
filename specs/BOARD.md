@@ -38,8 +38,10 @@ files.
   with an edge or over it is a cut-out, and boards that only touch are separate outlines. Of two boards
   that overlap by more, the smaller reads as a cut-out.
 - **2.4** `outline::board_regions` pairs each outline with the cut-outs directly inside it; a cut-out
-  across the edge between two outlines belongs to both. `outline::board_polygons` gives the same as
-  polygons, and adds a cut-out that lies in no contour to every outline whose box it meets.
+  across the edge between two outlines belongs to both. A cut-out in no outline is a notch of every
+  outline whose box it meets, except one that it surrounds: that board stays whole. A notch removes only
+  what lies in the outline. `outline::board_polygons` gives the same as polygons, and every picture
+  and the 3D scene draw this area.
 - **2.5** `Board::bbox()` is the box of the outlines. A board without an outline takes the box of all
   its geometry, with an estimate for visible text; hidden text does not count. A board without
   geometry has an empty box. A contour without segments never counts, and a zone counts with its

@@ -563,3 +563,26 @@ fn extreme_coordinates_do_not_panic() {
         }
     }
 }
+
+/// MD8-10: a cut-out that surrounds a whole outline leaves it solid; one that lies across its
+/// edge, however large, is a notch, and one beside it is nothing.
+#[test]
+fn a_cutout_in_no_outline_notches_what_it_crosses() {
+    let square = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Contour::rect(Point::from_mm(x0, y0), Point::from_mm(x1, y1))
+    };
+    let outlines = [square(0.0, 0.0, 10.0, 10.0)];
+    for (cutout, notch) in [
+        (square(-5.0, -5.0, 15.0, 15.0), false),
+        (square(-5.0, -5.0, 10.0, 15.0), false),
+        (square(-20.0, -20.0, 5.0, 30.0), true),
+        (square(9.0, -5.0, 12.0, 15.0), true),
+        (square(20.0, 0.0, 30.0, 10.0), false),
+    ] {
+        let r = &board_regions(&outlines, std::slice::from_ref(&cutout))[0];
+        assert!(r.cutouts.is_empty(), "{cutout:?}");
+        assert_eq!(r.notches.len(), usize::from(notch), "{cutout:?}");
+        let holes = &board_polygons(&outlines, &[cutout])[0].holes;
+        assert_eq!(holes.len(), usize::from(notch));
+    }
+}

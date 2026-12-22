@@ -929,6 +929,15 @@ impl Loop {
         on_edge && other.inner_point().is_some_and(|p| self.encloses(p))
     }
 
+    /// Whether all of the smaller `other` lies inside this contour or on its edge.
+    fn surrounds(&self, other: &Loop) -> bool {
+        self.contains(other)
+            && other
+                .points
+                .iter()
+                .all(|&p| self.encloses(p) || self.near_edge(p, DEFAULT_TOLERANCE as f64))
+    }
+
     /// A point inside the contour, well away from its edge where there is room: the middle of
     /// the widest stretch at the middle of its tallest gap between vertices.
     fn inner_point(&self) -> Option<Point> {
@@ -970,8 +979,7 @@ struct Nest {
 
 /// Nesting of a set of contours. Only a contour of larger area can contain another, so two
 /// coincident contours (a shape drawn twice) do not count as nested in each other.
-fn nesting(contours: &[&Contour]) -> Vec<Nest> {
-    let loops: Vec<Loop> = contours.iter().map(|c| Loop::new(c)).collect();
+fn nesting(loops: &[Loop]) -> Vec<Nest> {
     let mut order: Vec<usize> = (0..loops.len()).collect();
     order.sort_by(|&a, &b| loops[b].area.total_cmp(&loops[a].area));
     let mut nest: Vec<Nest> = (0..loops.len())
@@ -1002,8 +1010,8 @@ fn nesting(contours: &[&Contour]) -> Vec<Nest> {
 }
 
 fn classify(contours: Vec<Contour>) -> Outlines {
-    let refs: Vec<&Contour> = contours.iter().collect();
-    let nest = nesting(&refs);
+    let loops: Vec<Loop> = contours.iter().map(Loop::new).collect();
+    let nest = nesting(&loops);
     let mut out = Outlines::default();
     for (contour, n) in contours.into_iter().zip(nest) {
         if n.depth % 2 == 0 {
@@ -1026,51 +1034,62 @@ pub struct BoardRegion {
     /// For an island (an outline inside a cut-out, such as a board in a panel frame), the
     /// index of the cut-out it sits in; `None` for a top-level outline.
     pub inside_cutout: Option<usize>,
+    /// Indices of the cut-outs in no outline's `cutouts` whose box meets this outline's. Each
+    /// may notch the edge, so it is taken out as well; what lies outside removes nothing. A
+    /// cut-out around the whole outline is not one: the outline is an island in it.
+    pub notches: Vec<usize>,
 }
 
 /// Pairs every outline with the cut-outs directly inside it, following the nesting rule of
 /// this module (even depth outline, odd depth cut-out), for outlines and cut-outs as stored in
 /// a [`crate::Board`]. The board area is the union over the returned regions of
-/// `outline − its cut-outs`; islands inside cut-outs are separate regions, so they stay solid.
+/// `outline − its cut-outs − its notches`; islands inside cut-outs are separate regions, so they
+/// stay solid.
 /// One region per outline, in outline order.
 pub fn board_regions(outlines: &[Contour], cutouts: &[Contour]) -> Vec<BoardRegion> {
-    let all: Vec<&Contour> = outlines.iter().chain(cutouts).collect();
-    let nest = nesting(&all);
+    let loops: Vec<Loop> = outlines.iter().chain(cutouts).map(Loop::new).collect();
+    let nest = nesting(&loops);
     let n = outlines.len();
     let mut regions: Vec<BoardRegion> = (0..n)
         .map(|i| BoardRegion {
             outline: i,
             cutouts: Vec::new(),
             inside_cutout: nest[i].parents.iter().find(|&&p| p >= n).map(|p| p - n),
+            notches: Vec::new(),
         })
         .collect();
     for (k, nest) in nest.iter().enumerate().skip(n) {
+        let mut assigned = false;
         for &p in nest.parents.iter().filter(|&&p| p < n) {
             regions[p].cutouts.push(k - n);
+            assigned = true;
+        }
+        if assigned {
+            continue;
+        }
+        for r in &mut regions {
+            let outline = &loops[r.outline];
+            if boxes_meet(&outline.bbox, &loops[k].bbox) && !loops[k].surrounds(outline) {
+                r.notches.push(k - n);
+            }
         }
     }
     regions
 }
 
-/// The board area as polygons: one [`Polygon`] per outline with its direct cut-outs as holes
-/// (see [`board_regions`]). Islands inside cut-outs come out as polygons of their own. A cut-out
-/// that lies in no outline or cut-out is a hole of every outline whose box it meets: it may
-/// still notch an edge, so a hole can reach outside its outline and removes only what is inside.
+/// The board area as polygons: one [`Polygon`] per outline with its direct cut-outs and its
+/// notches as holes (see [`board_regions`]). Islands inside cut-outs come out as polygons of
+/// their own. A notch can reach outside its outline and removes only what is inside.
 pub fn board_polygons(outlines: &[Contour], cutouts: &[Contour]) -> Vec<Polygon> {
-    let all: Vec<&Contour> = outlines.iter().chain(cutouts).collect();
-    let nest = nesting(&all);
-    let boxes: Vec<BBox> = all.iter().map(|c| c.bbox()).collect();
-    let n = outlines.len();
-    (0..n)
-        .map(|i| Polygon {
-            outline: outlines[i].clone(),
-            holes: (n..all.len())
-                .filter(|&k| {
-                    let parents = &nest[k].parents;
-                    parents.contains(&i) || (parents.is_empty() && boxes_meet(&boxes[i], &boxes[k]))
-                })
-                .map(|k| all[k].clone())
-                .collect(),
+    board_regions(outlines, cutouts)
+        .into_iter()
+        .map(|mut r| {
+            r.cutouts.append(&mut r.notches);
+            r.cutouts.sort_unstable();
+            Polygon {
+                outline: outlines[r.outline].clone(),
+                holes: r.cutouts.iter().map(|&c| cutouts[c].clone()).collect(),
+            }
         })
         .collect()
 }
