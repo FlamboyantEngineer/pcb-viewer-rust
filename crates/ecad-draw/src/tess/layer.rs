@@ -8,10 +8,8 @@ use i_overlay::{
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
 };
 
-use super::{Mesh2, segments};
+use super::{Mesh2, Ring, fill_rings, narrow, segments};
 use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba};
-
-type Ring = Vec<[f64; 2]>;
 
 /// The rings of one item (or of one erased piece) with their bounds, so that a clear run
 /// only reworks the paint it can touch.
@@ -139,14 +137,10 @@ impl Mesh2 {
                 rings.overlay(&covered, OverlayRule::Difference, FillRule::Positive)
             };
             for shape in shapes {
-                let polygon = shape
-                    .iter()
-                    .map(|ring| ring.iter().map(|p| [p[0] as f32, p[1] as f32]).collect())
-                    .collect::<Vec<_>>();
-                meshes[usize::from(on)].fill(&polygon, paint);
                 if !order.is_empty() {
-                    covered.extend(shape);
+                    covered.extend(shape.iter().cloned());
                 }
+                meshes[usize::from(on)].fill_simple(&narrow(shape), paint);
             }
         }
         meshes
@@ -163,12 +157,7 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
     rings
         .simplify_shape(FillRule::Positive)
         .into_iter()
-        .flatten()
-        .map(|ring| {
-            ring.into_iter()
-                .map(|p| [p[0] as f32, p[1] as f32])
-                .collect()
-        })
+        .flat_map(narrow)
         .collect()
 }
 
@@ -200,35 +189,9 @@ fn erase(paints: &mut [(Rgba, Vec<Group>)], clear: &[Ring]) {
 
 fn contours(prim: &Prim, out: &mut Vec<Ring>) {
     match prim {
-        Prim::Fill { rings } => {
-            // Fill primitives define holes by index, regardless of source winding.
-            // A global even-odd rule would instead punch out every overlap.
-            for (index, ring) in rings.iter().enumerate() {
-                if ring.len() < 3 {
-                    if index == 0 {
-                        return;
-                    }
-                    continue;
-                }
-                let mut r = ring.iter().map(|p| p.map(f64::from)).collect::<Ring>();
-                let signed = r
-                    .iter()
-                    .zip(r.iter().cycle().skip(1))
-                    .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-                    .sum::<f64>();
-                if !signed.is_finite() {
-                    // A non-finite coordinate would abort the boolean operations.
-                    if index == 0 {
-                        return;
-                    }
-                    continue;
-                }
-                if (signed < 0.0) == (index == 0) {
-                    r.reverse();
-                }
-                out.push(r);
-            }
-        }
+        // Fill primitives define holes by index, regardless of source winding.
+        // A global even-odd rule would instead punch out every overlap.
+        Prim::Fill { rings } => fill_rings(rings, out),
         Prim::Stroke {
             points,
             width,

@@ -407,7 +407,10 @@ pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
 /// A drawable primitive, in millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prim {
-    /// A filled area: the first ring is the outline, the rest are holes (even-odd).
+    /// A filled area: the first ring is the outline, the rest are holes. The area is where
+    /// the outline winds a non-zero number of times, less the inside of every hole; in the
+    /// drawings of this crate's board functions the rings never cross or overlap, so that
+    /// the even-odd rule gives the same picture. [`tess::resolve_fill`] does this for others.
     Fill {
         /// Rings.
         rings: Vec<Vec<Pt>>,
@@ -1194,12 +1197,9 @@ fn rank(o: Owner) -> u8 {
 fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
     match &i.prim {
         Prim::Fill { rings } => {
-            let mut inside = false;
-            for r in rings {
-                if point_in_ring(r, p) {
-                    inside = !inside;
-                }
-            }
+            let inside = rings.split_first().is_some_and(|(outline, holes)| {
+                winds(outline, p) && !holes.iter().any(|h| winds(h, p))
+            });
             inside || rings.iter().any(|r| dist_to_polyline(r, true, p) <= tol)
         }
         Prim::Stroke {
@@ -1242,6 +1242,19 @@ fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
             *opacity > 0.0 && (point_in_ring(&ring, p) || dist_to_polyline(&ring, true, p) <= tol)
         }
     }
+}
+
+/// Whether the closed ring winds around `p` a non-zero number of times.
+fn winds(ring: &[Pt], p: Pt) -> bool {
+    let mut turns = 0i64;
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            turns += if b[1] > a[1] { 1 } else { -1 };
+        }
+    }
+    turns != 0
 }
 
 /// Whether `p` is inside the closed ring (even-odd).
@@ -1621,9 +1634,7 @@ pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
     let f = flatten_shape(s);
     let mut out = Vec::new();
     if filled && f.closed {
-        out.push(Prim::Fill {
-            rings: f.rings.clone(),
-        });
+        out.extend(tess::fill_prims(f.rings.clone()));
     }
     if stroked && (width > 0.0 || !filled || !f.closed) {
         for r in f.rings {

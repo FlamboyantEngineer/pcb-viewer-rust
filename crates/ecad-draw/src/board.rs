@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
-use ecad_model::geometry::{Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
+use ecad_model::geometry::{BBox, Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::{board_regions, point_in_polygon};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -15,6 +15,7 @@ use i_overlay::float::single::SingleFloatOverlay;
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Item, LayerKind, Owner, Prim, Pt, Rgba,
     contour_pts, dash_pattern, dashed, len, polygon_rings, pt, shape_prims, stroke_width,
+    tess::{fill_prims, fill_rings, narrow},
     text_prim,
 };
 
@@ -570,12 +571,17 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         .map(|(i, _)| i)
         .collect();
     // Each zone's outline, then its holes: a point in a hole is not in the zone (KP18).
-    let rings: Vec<Vec<Vec<Point>>> = zones
+    let rings: Vec<(BBox, Vec<Vec<Point>>)> = zones
         .iter()
         .map(|&i| {
-            zone_area(&board.zones[i])
+            let rings: Vec<Vec<Point>> = zone_area(&board.zones[i])
                 .map(|c| c.flatten(PLANE_TOLERANCE))
-                .collect()
+                .collect();
+            let mut bounds = BBox::EMPTY;
+            for p in rings.first().into_iter().flatten() {
+                bounds.include(*p);
+            }
+            (bounds, rings)
         })
         .collect();
     // Many vias can lie in one split. Compare a pair of zones only once.
@@ -584,10 +590,13 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
         zones
             .iter()
             .zip(&rings)
-            .filter(|(_, rings)| {
-                rings.split_first().is_some_and(|(outline, holes)| {
-                    point_in_polygon(p, outline) && !holes.iter().any(|h| point_in_polygon(p, h))
-                })
+            .filter(|(_, (b, rings))| {
+                // The cheap box test first: most zones are far from the hole.
+                (b.min.x..=b.max.x).contains(&p.x)
+                    && (b.min.y..=b.max.y).contains(&p.y)
+                    && rings.split_first().is_some_and(|(outline, holes)| {
+                        in_outline(p, outline) && !holes.iter().any(|h| in_outline(p, h))
+                    })
             })
             .map(|(&i, _)| i)
             .reduce(|i, j| {
@@ -625,10 +634,29 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
 }
 
 /// The rings of a plane zone's area: its outline, then its holes (KP18), which are not
-/// part of the plane. Every view draws a [`NegativePlane`] zone from these rings (even-odd),
-/// and [`negative_plane`] finds the plane net at a point with the same rule.
+/// part of the plane. Every view draws a [`NegativePlane`] zone from these rings by the rule
+/// of [`crate::tess::resolve_fill`] (the inside of the outline by non-zero winding, less the
+/// inside of every hole), and [`negative_plane`] finds the plane net at a point with the same rule.
 pub fn zone_area(zone: &ecad_model::board::Zone) -> impl Iterator<Item = &Contour> {
     std::iter::once(&zone.outline).chain(&zone.holes)
+}
+
+/// Whether `p` is inside a ring by the rule every fill is drawn by: in it by the even-odd
+/// rule (which also settles points on the edge), or where it winds more than once.
+fn in_outline(p: Point, ring: &[Point]) -> bool {
+    if point_in_polygon(p, ring) {
+        return true;
+    }
+    let mut turns = 0i64;
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (a.y > p.y) != (b.y > p.y) {
+            let t = (p.y as f64 - a.y as f64) / (b.y as f64 - a.y as f64);
+            if (p.x as f64) < a.x as f64 + t * (b.x as f64 - a.x as f64) {
+                turns += if b.y > a.y { 1 } else { -1 };
+            }
+        }
+    }
+    turns != 0
 }
 
 /// Chord tolerance for the zone outlines used to find the plane net at a point, nanometres.
@@ -682,6 +710,94 @@ pub fn plane_zone_beats(board: &Board, j: usize, i: usize) -> bool {
     if nested { j < i } else { j > i }
 }
 
+fn rings_bounds(rings: &[Vec<Pt>]) -> Bounds {
+    let mut b = Bounds::EMPTY;
+    rings.iter().flatten().for_each(|p| b.include(*p));
+    b
+}
+
+/// The copper of every zone of a plane as simple shapes: its area less the zones of other
+/// nets that win over it (D4-10: an island of another net inside the zone is not this zone's
+/// copper), ending at routed edges and cut-outs as in the 3D foil. Zones that lie apart cost
+/// nothing but a comparison of their boxes, and a zone that no board edge comes near is not
+/// clipped.
+fn plane_zone_shapes(
+    board: &Board,
+    plane: &NegativePlane,
+    board_area: &[Vec<Vec<Pt>>],
+) -> Vec<(usize, Vec<Vec<Vec<Pt>>>)> {
+    struct Area {
+        zone: usize,
+        rings: Vec<Vec<[f64; 2]>>,
+        bounds: Bounds,
+    }
+    let zones: Vec<Area> = plane
+        .zones
+        .iter()
+        .map(|&zone| {
+            let flat: Vec<Vec<Pt>> = zone_area(&board.zones[zone]).map(contour_pts).collect();
+            let mut rings = Vec::new();
+            fill_rings(&flat, &mut rings);
+            Area {
+                zone,
+                rings,
+                bounds: rings_bounds(&flat[..1]),
+            }
+        })
+        .collect();
+    let mut edge = Vec::new();
+    for shape in board_area {
+        fill_rings(shape, &mut edge);
+    }
+    let area = narrow(edge.clone());
+    let on_board = |p: [f64; 2]| {
+        let p = p.map(|v| v as f32);
+        let around = |ring: &&Vec<Pt>| crate::point_in_ring(ring, p);
+        area.iter().filter(around).count() % 2 == 1
+    };
+    zones
+        .iter()
+        .map(|z| {
+            // Closed boxes, so that zones that touch still take part.
+            let winners: Vec<Vec<[f64; 2]>> = zones
+                .iter()
+                .filter(|w| {
+                    w.bounds.intersects(&z.bounds)
+                        && board.zones[w.zone].net != board.zones[z.zone].net
+                        && plane_zone_beats(board, w.zone, z.zone)
+                })
+                .flat_map(|w| w.rings.iter().cloned())
+                .collect();
+            // Also splits the rings into one shape per outline.
+            let mut shapes = z
+                .rings
+                .overlay(&winners, OverlayRule::Difference, FillRule::NonZero);
+            if !board.outlines.is_empty() {
+                if edge_near(&edge, &z.bounds) {
+                    shapes = shapes.overlay(&edge, OverlayRule::Intersect, FillRule::NonZero);
+                } else if !z.rings.first().is_some_and(|r| on_board(r[0])) {
+                    // Wholly beside the board, or in one of its cut-outs.
+                    shapes.clear();
+                }
+            }
+            (z.zone, shapes.into_iter().map(narrow).collect())
+        })
+        .collect()
+}
+
+/// Whether an edge of `rings` comes near `b`, by the boxes of the edges.
+fn edge_near(rings: &[Vec<[f64; 2]>], b: &Bounds) -> bool {
+    let b = b.expand(1e-3);
+    rings.iter().any(|r| {
+        r.iter().zip(r.iter().cycle().skip(1)).any(|(p, q)| {
+            let mut e = Bounds::EMPTY;
+            e.include(p.map(|v| v as f32));
+            e.include(q.map(|v| v as f32));
+            e.intersects(&b)
+        })
+    })
+}
+
 /// Draws a negative plane layer (CONTRACT D6): the plane area first (each zone on the layer
 /// less the zones of other nets that win over it ([`plane_zone_beats`]), or the board area
 /// when there are none), then the layer's graphics in order, then its tracks, texts and the
@@ -697,8 +813,8 @@ fn draw_negative_plane(
     plane: &NegativePlane,
     board_area: &[Vec<Vec<Pt>>],
 ) {
-    // The plane as (rings, owner, net) pieces: even-odd rings that do not overlap pieces of
-    // another net.
+    // The plane as (rings, owner, net) pieces: one simple shape each, which do not overlap
+    // pieces of another net.
     type Piece = (Vec<Vec<Pt>>, Option<Owner>, Option<usize>);
     let mut pieces: Vec<Piece> = Vec::new();
     if plane.zones.is_empty() {
@@ -713,28 +829,9 @@ fn draw_negative_plane(
         }
         pieces.extend(area.into_iter().map(|rings| (rings, None, None)));
     }
-    for &i in &plane.zones {
-        let z = &board.zones[i];
-        let mut rings: Vec<Vec<Pt>> = zone_area(z).map(contour_pts).collect();
-        // D4-10: an island of another net inside the zone is not this zone's copper.
-        for &j in &plane.zones {
-            if board.zones[j].net != z.net && plane_zone_beats(board, j, i) {
-                let winner: Vec<Vec<Pt>> = zone_area(&board.zones[j]).map(contour_pts).collect();
-                rings = rings
-                    .overlay(&winner, OverlayRule::Difference, FillRule::EvenOdd)
-                    .into_iter()
-                    .flatten()
-                    .collect();
-            }
-        }
-        // As in the 3D foil, the zone ends at routed edges and cut-outs.
-        if !board.outlines.is_empty() {
-            for clipped in rings.overlay(&board_area, OverlayRule::Intersect, FillRule::EvenOdd) {
-                pieces.push((clipped, Some(Owner::Zone(i)), z.net));
-            }
-        } else if !rings.is_empty() {
-            pieces.push((rings, Some(Owner::Zone(i)), z.net));
-        }
+    for (i, shapes) in plane_zone_shapes(board, plane, board_area) {
+        let (owner, net) = (Some(Owner::Zone(i)), board.zones[i].net);
+        pieces.extend(shapes.into_iter().map(|rings| (rings, owner, net)));
     }
     for (rings, owner, net) in &pieces {
         dl.items.push(
@@ -745,6 +842,7 @@ fn draw_negative_plane(
             .net(*net),
         );
     }
+    let bounds: Vec<Bounds> = pieces.iter().map(|(r, ..)| rings_bounds(r)).collect();
     let clear = |dl: &mut DrawLayer, item: Item| {
         let mut item = item;
         item.clear = true;
@@ -762,7 +860,12 @@ fn draw_negative_plane(
             if area.is_empty() {
                 continue;
             }
-            for (rings, zone, net) in &pieces {
+            let reach = rings_bounds(&area);
+            for ((rings, zone, net), _) in pieces
+                .iter()
+                .zip(&bounds)
+                .filter(|(_, b)| b.intersects(&reach))
+            {
                 for rings in area.overlay(rings, OverlayRule::Intersect, FillRule::EvenOdd) {
                     dl.items
                         .push(Item::new(Prim::Fill { rings }).owner(*zone).net(*net));
@@ -875,14 +978,9 @@ fn fill_layer(
             keepout_style(dl, rings, Some(Owner::Zone(i)), z.net);
             continue;
         }
-        for p in &z.fill {
-            dl.items.push(
-                Item::new(Prim::Fill {
-                    rings: polygon_rings(p),
-                })
-                .owner(Some(Owner::Zone(i)))
-                .net(z.net),
-            );
+        for prim in z.fill.iter().flat_map(|p| fill_prims(polygon_rings(p))) {
+            dl.items
+                .push(Item::new(prim).owner(Some(Owner::Zone(i))).net(z.net));
         }
     }
     for (i, t) in on(&by_layer.tracks, &board.tracks, layer) {
@@ -968,9 +1066,7 @@ fn fill_layer(
             for prim in finite_pad(p)
                 .paste_polygons(side)
                 .iter()
-                .map(|poly| Prim::Fill {
-                    rings: polygon_rings(poly),
-                })
+                .flat_map(|poly| fill_prims(polygon_rings(poly)))
             {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }
@@ -1138,9 +1234,7 @@ pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
     finite_pad(p)
         .placed_polygons(c, margin)
         .iter()
-        .map(|poly| Prim::Fill {
-            rings: polygon_rings(poly),
-        })
+        .flat_map(|poly| fill_prims(polygon_rings(poly)))
         .collect()
 }
 

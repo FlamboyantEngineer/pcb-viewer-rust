@@ -2,8 +2,11 @@
 
 use crate::{Prim, Pt, Rgba};
 
+mod area;
 mod layer;
 
+pub(crate) use area::{Ring, fill_rings, narrow};
+pub use area::{fill_prims, resolve_fill};
 pub(crate) use layer::area_outline;
 
 /// Coloured triangles in millimetres.
@@ -88,8 +91,17 @@ impl Mesh2 {
         });
     }
 
-    /// Adds an even-odd filled polygon: the first ring is the outline, the rest holes.
+    /// Adds a filled polygon: the first ring is the outline, the rest holes, by the rule of
+    /// [`resolve_fill`] when they cross or overlap.
     pub fn fill(&mut self, rings: &[Vec<Pt>], color: Rgba) {
+        match resolve_fill(rings) {
+            None => self.fill_simple(rings, color),
+            Some(shapes) => shapes.iter().for_each(|s| self.fill_simple(s, color)),
+        }
+    }
+
+    /// [`Mesh2::fill`] for rings known not to cross or overlap.
+    fn fill_simple(&mut self, rings: &[Vec<Pt>], color: Rgba) {
         let rings: Vec<&Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).collect();
         if rings.is_empty()
             || !rings
@@ -141,11 +153,7 @@ impl Mesh2 {
             .map(|r| r.iter().map(|p| p.map(f64::from)).collect())
             .collect();
         for shape in rings.simplify_shape(FillRule::EvenOdd) {
-            let shape: Vec<Vec<Pt>> = shape
-                .into_iter()
-                .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
-                .collect();
-            self.fill(&shape, color);
+            self.fill_simple(&narrow(shape), color);
         }
     }
 

@@ -12,8 +12,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 - **1.1** Coordinates are `f32` millimetres with Y up, in board or sheet coordinates.
 - **1.2** `Drawing::layers` runs from back to front. Within a layer, items are in drawing order.
-- **1.3** A primitive is a fill (even-odd rings), a stroke (round caps and joins), a circle, a text or an
-  image.
+- **1.3** A primitive is a fill (an outline and holes, 1.9), a stroke (round caps and joins), a
+  circle, a text or an image.
 - **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, symbol, pin, wire,
   label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
 - **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn, an ellipse 48 to
@@ -24,6 +24,12 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   of one 0.1 mm wide.
 - **1.8** `Drawing::mirrored` says that the view is from below. Coordinates stay in board coordinates;
   the renderer flips the picture.
+- **1.9** A fill covers the points its outline (the first ring) winds around a non-zero number of
+  times, less every point that a hole (any further ring) winds around. So both lobes of an outline
+  that crosses itself are filled, holes that overlap or repeat remove their area once, and a hole
+  outside the outline removes and adds nothing. The drawings of boards and shapes hold such polygons
+  as separate simple fills, for which every fill rule gives the same picture;
+  `tess::resolve_fill` does the same for other rings.
 
 ## PV-DRAW-2 Boards
 
@@ -108,7 +114,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 ## PV-DRAW-5 Triangles
 
-- **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the even-odd rule.
+- **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the rule of 1.9.
 - **5.2** `needs_coverage_mesh` tells when overlapping translucent items must be drawn as one coat.
 
 ## PV-DRAW-6 Line endings
