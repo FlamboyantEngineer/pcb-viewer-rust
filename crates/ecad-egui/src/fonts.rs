@@ -8,6 +8,10 @@
 //!
 //! The fonts (0.8 MB) are bundled only with the `liberation-fonts` feature; without it
 //! [`install`] does nothing and the views use egui's proportional font.
+//!
+//! That font is the application's: this crate does not turn on egui's `default_fonts` (eframe
+//! has a feature of that name). A context without any font panics on the first text, as with
+//! every egui widget.
 
 use ecad_draw::TextFont;
 #[cfg(feature = "liberation-fonts")]
