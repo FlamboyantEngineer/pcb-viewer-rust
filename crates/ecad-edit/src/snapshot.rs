@@ -1,0 +1,259 @@
+//! A board as it was read, with the source's own ids and rules.
+
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use ecad_model::board::{Board, ModelSource, NetId};
+use ecad_model::geometry::Coord;
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+/// The name of an item in its source, such as KiCad's `uuid`.
+pub type ItemId = String;
+
+/// The ids of a board's items: each list goes with the list of the same name in
+/// [`Board`]. An item past the end of its list has no id.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct BoardIds {
+    /// Ids of [`Board::components`]. These always stay with their part. A part without one, such as a locked
+    /// part, cannot be moved.
+    pub components: Vec<Option<ItemId>>,
+    /// Ids of [`Board::tracks`].
+    pub tracks: Vec<Option<ItemId>>,
+    /// Ids of [`Board::vias`].
+    pub vias: Vec<Option<ItemId>>,
+    /// The parts that [`Board::vias`] belong to, as indices into [`Board::components`]. Such a via moves with
+    /// its part.
+    pub via_parts: Vec<Option<usize>>,
+    /// Whether ids of tracks and vias stay with their item when the source is saved again. When not,
+    /// such as for a place in a file, items are found again by what they are.
+    pub stable: bool,
+}
+
+/// Sizes of the copper of a net, in nanometres.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct NetRule {
+    /// Least distance to other nets.
+    pub clearance: Coord,
+    /// Preferred track width.
+    pub track_width: Coord,
+    /// Preferred copper diameter of vias.
+    pub via_diameter: Coord,
+    /// Preferred hole diameter of vias.
+    pub via_drill: Coord,
+}
+
+impl Default for NetRule {
+    /// 0.2 mm tracks and clearance, 0.6 mm vias with a 0.3 mm hole.
+    fn default() -> Self {
+        Self {
+            clearance: 200_000,
+            track_width: 200_000,
+            via_diameter: 600_000,
+            via_drill: 300_000,
+        }
+    }
+}
+
+/// The rules of a board that new copper has to keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct Rules {
+    /// For nets whose class is not in `classes`.
+    pub default: NetRule,
+    /// By [`Net::class`](ecad_model::board::Net::class).
+    pub classes: BTreeMap<String, NetRule>,
+    /// Least distance of copper to the board edge.
+    pub edge_clearance: Coord,
+    /// Least distance between the walls of two holes.
+    pub hole_to_hole: Coord,
+}
+
+impl Default for Rules {
+    /// [`NetRule::default`], 0.3 mm to the edge and 0.25 mm between holes.
+    fn default() -> Self {
+        Self {
+            default: NetRule::default(),
+            classes: BTreeMap::new(),
+            edge_clearance: 300_000,
+            hole_to_hole: 250_000,
+        }
+    }
+}
+
+impl Rules {
+    /// The sizes for a net.
+    pub fn of(&self, board: &Board, net: Option<NetId>) -> &NetRule {
+        net.and_then(|n| board.nets.get(n)?.class.as_ref())
+            .and_then(|class| self.classes.get(class))
+            .unwrap_or(&self.default)
+    }
+}
+
+/// A board as it was read at one moment.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Snapshot {
+    /// The board.
+    pub board: Board,
+    /// The source's ids of its items.
+    pub ids: BoardIds,
+    /// Its rules.
+    pub rules: Rules,
+}
+
+/// What a board is, without what does not matter to the design: the order of items, names of
+/// layers, zone fills and routed lengths, which follow from the rest.
+///
+/// Two of the same program can be compared; do not store one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Content(BTreeMap<&'static str, Vec<u64>>);
+
+impl Content {
+    /// What differs, such as `tracks`.
+    pub fn differences(&self, other: &Self) -> Vec<&'static str> {
+        let mut out: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(area, items)| other.0.get(*area) != Some(items))
+            .map(|(area, _)| *area)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+}
+
+pub(crate) fn hashed(value: &impl std::fmt::Debug) -> u64 {
+    struct Into<'a>(&'a mut DefaultHasher);
+    impl std::fmt::Write for Into<'_> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut hasher = DefaultHasher::new();
+    let _ = std::fmt::Write::write_fmt(&mut Into(&mut hasher), format_args!("{value:?}"));
+    hasher.finish()
+}
+
+fn sorted(items: impl Iterator<Item = u64>) -> Vec<u64> {
+    let mut out: Vec<_> = items.collect();
+    out.sort_unstable();
+    out
+}
+
+impl Snapshot {
+    /// A snapshot of its parts.
+    pub fn new(board: Board, ids: BoardIds, rules: Rules) -> Self {
+        Self { board, ids, rules }
+    }
+
+    /// The part a via belongs to.
+    pub(crate) fn via_part(&self, via: usize) -> Option<usize> {
+        self.ids.via_parts.get(via).copied().flatten()
+    }
+
+    /// The name of a net.
+    pub(crate) fn net(&self, net: Option<NetId>) -> Option<&str> {
+        Some(self.board.nets.get(net?)?.name.as_str())
+    }
+
+    pub(crate) fn track_key(&self, index: usize) -> u64 {
+        let t = &self.board.tracks[index];
+        hashed(&(t.layer, t.width, &t.shape, self.net(t.net)))
+    }
+
+    pub(crate) fn via_key(&self, index: usize) -> u64 {
+        let v = &self.board.vias[index];
+        let sizes = (v.diameter, v.drill, v.span, v.mask, &v.layer_diameters);
+        hashed(&(v.position, sizes, self.net(v.net)))
+    }
+
+    pub(crate) fn pad_key(&self, index: usize) -> u64 {
+        let p = &self.board.pads[index];
+        let owner = self.owner(p.component);
+        let shape = (&p.shape, p.size, &p.layer_overrides, p.copper, p.drill);
+        let place = (p.position, p.rotation, p.kind);
+        let mask = (
+            p.mask,
+            p.paste,
+            p.mask_margin,
+            p.paste_margin,
+            p.paste_margin_ratio,
+        );
+        hashed(&(owner, &p.number, place, shape, mask, self.net(p.net)))
+    }
+
+    fn owner(&self, component: Option<usize>) -> Option<(&str, ecad_model::geometry::Point)> {
+        let c = self.board.components.get(component?)?;
+        Some((c.designator.as_str(), c.position))
+    }
+
+    /// What the board is, for telling whether someone changed the design.
+    pub fn content(&self) -> Content {
+        let b = &self.board;
+        let mut out = BTreeMap::new();
+        let mut add = |area, items| {
+            out.insert(area, items);
+        };
+        let shape = (&b.outlines, &b.cutouts, &b.stack_regions, b.thickness);
+        let look = (&b.mask_color, &b.silkscreen_color, &b.finish);
+        let stack = (&b.stackup, b.copper_layer_count, &b.negative_planes);
+        add("board", vec![hashed(&(shape, look, stack))]);
+        add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
+        let nets = b.nets.iter().map(|n| hashed(&(&n.name, &n.class)));
+        add("nets", sorted(nets));
+        let components = b.components.iter().map(|c| {
+            let models = c.models.iter().map(|m| {
+                let source = match &m.source {
+                    ModelSource::Embedded { name, data } => {
+                        let mut hasher = DefaultHasher::new();
+                        data.hash(&mut hasher);
+                        hashed(&(name, hasher.finish()))
+                    }
+                    other => hashed(other),
+                };
+                hashed(&(
+                    source, m.format, m.offset, m.rotation, m.scale, m.opacity, m.visible,
+                ))
+            });
+            let models: Vec<_> = models.collect();
+            let name = (&c.designator, &c.value, &c.footprint, &c.library, &c.uid);
+            let place = (c.position, c.rotation, c.side, c.height);
+            let flags = (c.exclude_from_bom, c.do_not_populate, c.board_only);
+            hashed(&(name, place, &c.properties, models, flags))
+        });
+        add("components", sorted(components));
+        add(
+            "pads",
+            sorted((0..b.pads.len()).map(|i| hashed(&(self.pad_key(i), &b.pads[i].die)))),
+        );
+        add(
+            "tracks",
+            sorted((0..b.tracks.len()).map(|i| self.track_key(i))),
+        );
+        add("vias", sorted((0..b.vias.len()).map(|i| self.via_key(i))));
+        let zones = b.zones.iter().map(|z| {
+            let area = (z.layer, &z.outline, &z.holes, z.priority, z.keepout);
+            hashed(&(area, &z.name, self.net(z.net), self.owner(z.component)))
+        });
+        add("zones", sorted(zones));
+        let graphics = b.graphics.iter().map(|g| {
+            let look = (g.layer, &g.shape, &g.stroke, g.filled, g.clear, g.keepout);
+            hashed(&(look, self.net(g.net), self.owner(g.component)))
+        });
+        add("graphics", sorted(graphics));
+        let texts = b.texts.iter().map(|t| {
+            let look = (t.layer, &t.text, t.role, t.knockout, t.frame);
+            hashed(&(look, self.owner(t.component)))
+        });
+        add("texts", sorted(texts));
+        add("holes", sorted(b.holes.iter().map(hashed)));
+        Content(out)
+    }
+}

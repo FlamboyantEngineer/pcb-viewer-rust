@@ -290,6 +290,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecad-edit"
+version = "0.1.0"
+dependencies = [
+ "ecad-model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ecad-egui"
 version = "0.1.0"
 dependencies = [

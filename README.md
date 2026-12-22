@@ -23,6 +23,7 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | Crate | What it does |
 | --- | --- |
 | [`ecad-model`](crates/ecad-model/README.md) | The model of boards, schematics, variants and diagnostics |
+| [`ecad-edit`](crates/ecad-edit/README.md) | Many changes of a board at once, merged with what changed in the design tool meanwhile |
 | [`ecad-project`](crates/ecad-project/README.md) | Nets, parts, bill of materials, variants, checks between schematic and board |
 | [`ecad-draw`](crates/ecad-draw/README.md) | Display lists shared by all renderers, picking |
 | [`ecad-svg`](crates/ecad-svg/README.md) | Boards and sheets as SVG |
@@ -64,7 +65,7 @@ Rust 1.95 or newer is needed.
 
 | Feature | Crates | Default | Cost |
 | --- | --- | --- | --- |
-| `serde` | `ecad-model`, `ecad-project` | on | `serde` |
+| `serde` | `ecad-model`, `ecad-project`, `ecad-edit` | on | `serde` |
 | `serde` | `ecad-raster` | off | `serde` |
 | `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off | 0.8 MB of fonts; always on in `ecad-raster` |
 | `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |

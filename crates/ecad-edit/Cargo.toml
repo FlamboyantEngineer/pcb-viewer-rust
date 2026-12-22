@@ -1,0 +1,26 @@
+[package]
+name = "ecad-edit"
+description = "Bulk edits of a board as a list of changes: merge with a board that changed meanwhile, check, and apply through a file or an API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme = "README.md"
+keywords = ["pcb", "eda", "merge", "kicad", "altium"]
+categories = ["algorithms"]
+
+[features]
+default = ["serde"]
+serde = ["dep:serde", "ecad-model/serde"]
+
+[dependencies]
+ecad-model = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
