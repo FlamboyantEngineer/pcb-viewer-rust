@@ -115,7 +115,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 ## PV-DRAW-5 Triangles
 
-- **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the rule of 1.9.
+- **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the rule of 1.9. In the one
+  coat of a layer, ink lies over all that was drawn before it, whatever its colour.
 - **5.2** `needs_coverage_mesh` tells when overlapping translucent items must be drawn as one coat.
 
 ## PV-DRAW-6 Line endings
