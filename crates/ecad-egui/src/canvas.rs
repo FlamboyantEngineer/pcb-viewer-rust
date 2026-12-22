@@ -1697,23 +1697,9 @@ fn image_placeholder(
     }
 }
 
-/// Draws a "drawing" placeholder on an empty area; used while a document loads.
-pub fn loading(ui: &mut Ui, text: &str) {
-    let rect = ui.available_rect_before_wrap();
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        FontId::proportional(14.0),
-        ui.visuals().weak_text_color(),
-    );
-    ui.allocate_rect(rect, Sense::hover());
-    let _ = pos2(0.0, 0.0);
-}
-
 #[cfg(test)]
-#[path = "../tests/fixture.rs"]
-mod fixture;
+#[path = "../tests/fixture/mod.rs"]
+pub(crate) mod fixture;
 
 #[cfg(test)]
 mod tests {
