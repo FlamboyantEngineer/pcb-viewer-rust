@@ -1,5 +1,7 @@
 //! Schematic sheets as display lists.
 
+use std::borrow::Cow;
+
 use ecad_model::geometry::{
     Color, Coord, Dash, Fill, HAlign, Point, Shape, Stroke, Text, TextMetrics, VAlign, mm,
     normalize_degrees,
@@ -176,6 +178,24 @@ struct B<'a> {
 
 fn col(c: Option<Color>, d: Rgba) -> Rgba {
     c.map_or(d, Rgba::from)
+}
+
+/// The angle in `[0, 360)`; one that is not finite counts as 0 (PV-LIMIT-1.1).
+fn finite_degrees(degrees: f64) -> f64 {
+    if degrees.is_finite() {
+        normalize_degrees(degrees)
+    } else {
+        0.0
+    }
+}
+
+/// The pin, level when its direction is not finite.
+fn with_finite_direction(p: &Pin) -> Cow<'_, Pin> {
+    let mut p = Cow::Borrowed(p);
+    if !p.direction.is_finite() {
+        p.to_mut().direction = 0.0;
+    }
+    p
 }
 
 /// The stroke's width, or the theme's for a zero ("default") width. Callers skip strokes
@@ -573,6 +593,7 @@ impl B<'_> {
         if p.hidden {
             return;
         }
+        let p = &*with_finite_direction(p);
         let th = self.theme;
         let color = col(p.color, th.pin);
         let end = p.body_end();
@@ -640,9 +661,10 @@ impl B<'_> {
         };
         // Altium shows the electrical direction on an otherwise undecorated pin.
         // Keep the stem outside the hollow arrows, including on short/rotated pins.
-        let altium_line =
-            th.style == SheetStyle::Altium && decoration == PinDecoration::Line && p.length > 0;
-        let arrows = altium_line
+        let altium = th.style == SheetStyle::Altium;
+        let arrows = altium
+            && decoration == PinDecoration::Line
+            && p.length > 0
             && matches!(
                 p.electrical,
                 PinElectrical::Input | PinElectrical::Output | PinElectrical::Bidirectional
@@ -771,7 +793,7 @@ impl B<'_> {
         };
         // KiCad keeps pin text 4 mil clear of the pin's pen.
         let gap = mm(0.1016) + mm(f64::from(line) / 2.0);
-        let show_name = p.show_name && !p.name.is_empty() && p.name != "~";
+        let show_name = p.show_name && !p.name.is_empty();
         let side_offset = |q: Point, d: Coord| {
             if vertical {
                 Point::new(q.x - d, q.y)
@@ -793,9 +815,10 @@ impl B<'_> {
         };
         // Altium measures its name margin from the body end along the pin for any sign
         // (zero or negative moves the name toward the pin) and keeps the number above the
-        // pin; KiCad's "name outside" layout (name above, number below) is for KiCad pins.
+        // pin, whatever mark the pin carries; KiCad's "name outside" layout (name above, number
+        // below) is for KiCad pins.
         if show_name {
-            let t = if p.name_offset > 0 || altium_line {
+            let t = if p.name_offset > 0 || altium {
                 let h = if toward_body_is_forward {
                     HAlign::Left
                 } else {
@@ -821,7 +844,7 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, h, v) = if altium_line {
+            let (pos, h, v) = if altium {
                 // Altium aligns the body-facing edge of the number even when the pin
                 // has no direction symbol. The font descent gives the stem clearance.
                 let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
@@ -1301,7 +1324,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         b.graphic(g, theme.note, None);
     }
     for t in &sheet.texts {
-        let mut t = std::borrow::Cow::Borrowed(t);
+        let mut t = Cow::Borrowed(t);
         let mut color = col(t.style.color, theme.note);
         if t.style.metrics == TextMetrics::Altium && is_special_string(&t.text) {
             match altium_special_string(&t.text, sheet) {
@@ -1404,7 +1427,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         let mut outline = body;
         for pin in pins.iter().filter(|p| !p.hidden) {
             outline.include(pt(pin.position));
-            outline.include(pt(pin.body_end()));
+            outline.include(pt(with_finite_direction(pin).body_end()));
         }
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);
@@ -1431,7 +1454,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             // that merely share a designator (`R?`, duplicates) get no letter (D4-4).
             let multi = sym.unit_count > 1 || unit > 1;
             let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
-            let mut t = std::borrow::Cow::Borrowed(&f.text);
+            let mut t = Cow::Borrowed(&f.text);
             let annotated = reference && designator != sym.designator;
             let secondary = annotated && theme.style == SheetStyle::Altium;
             if annotated && !secondary {

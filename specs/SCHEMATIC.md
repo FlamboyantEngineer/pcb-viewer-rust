@@ -59,10 +59,13 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
   mapping when there is one, otherwise the number itself.
 - **4.3** `hidden_net` names the net of a hidden pin. Without it a hidden power input joins the net
   of its own name (PV-NET-2.6).
-- **4.4** `name_offset` 0 draws the name outside, along the pin; other values are its distance inside
-  the body.
+- **4.4** `name_offset` is the distance of the name inside the body. In the KiCad style 0 draws the
+  name outside, above the pin, and the number below it. In the Altium style the distance counts from
+  the body end for any sign and the number stays above the pin, whatever mark the pin carries.
 - **4.5** Decorations are line, inverted, clock, inverted clock, input low, output low, falling edge
   clock, clock low and non-logic.
+- **4.6** Every name that is not empty is drawn, `~` too: a reader empties the placeholder of older
+  files.
 
 ## PV-SCH-5 Wires, buses and labels
 
