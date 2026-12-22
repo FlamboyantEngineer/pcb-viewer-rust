@@ -1498,7 +1498,7 @@ impl MemoryModels {
                     candidates.push(base.clone());
                     if let Some((_, ext)) = name.rsplit_once('.') {
                         let stem = &base[..base.len() - ext.len() - 1];
-                        for alternate in ["step", "stp", "wrl", "vrml", "stl", "stpz", "wrz"] {
+                        for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
                             if !ext.eq_ignore_ascii_case(alternate) {
                                 candidates.push(format!("{stem}.{alternate}"));
                             }

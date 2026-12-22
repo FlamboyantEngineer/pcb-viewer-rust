@@ -105,6 +105,10 @@ impl ModelLoader for NoModels {
     }
 }
 
+/// File extensions of the model formats, best first: the same part is often shipped in several
+/// of them, so a loader that misses the named file tries its siblings in this order.
+pub const MODEL_EXTENSIONS: [&str; 7] = ["step", "stp", "wrl", "vrml", "stl", "stpz", "wrz"];
+
 /// Loads models from disk and from embedded data: STEP, VRML (`.wrl`) and STL.
 #[derive(Debug, Clone, Default)]
 pub struct FileLoader {
@@ -125,29 +129,39 @@ impl FileLoader {
     }
 
     /// Expands variables and lists the existing files that could hold the model: the named
-    /// file first, then the same name with the other model extensions.
+    /// file first, then the same name with the other [`MODEL_EXTENSIONS`], in lower and in
+    /// upper case.
     pub fn candidates(&self, path: &str) -> Vec<PathBuf> {
         let expanded = expand(path, |name| self.variable(name));
         let p = Path::new(&expanded);
         let mut names = vec![p.to_path_buf()];
-        for ext in ["step", "stp", "STEP", "wrl", "stl", "stpz", "wrz"] {
-            let alt = p.with_extension(ext);
-            if !names.contains(&alt) {
-                names.push(alt);
+        for ext in MODEL_EXTENSIONS {
+            for alt in [ext.to_owned(), ext.to_ascii_uppercase()] {
+                let alt = p.with_extension(alt);
+                if !names.contains(&alt) {
+                    names.push(alt);
+                }
             }
         }
-        let mut out = Vec::new();
+        let mut out: Vec<PathBuf> = Vec::new();
+        // Where the file system ignores case, both spellings are the same file.
+        let mut add = |file: PathBuf| {
+            let name = file.as_os_str();
+            if !out.iter().any(|o| o.as_os_str().eq_ignore_ascii_case(name)) {
+                out.push(file);
+            }
+        };
         for c in names {
             if c.is_absolute() {
                 if c.is_file() {
-                    out.push(c);
+                    add(c);
                 }
                 continue;
             }
             for root in &self.roots {
                 let full = root.join(&c);
                 if full.is_file() {
-                    out.push(full);
+                    add(full);
                     break;
                 }
             }
@@ -480,6 +494,27 @@ mod tests {
         assert_eq!(sniff(b"\n ISO-10303-21;"), ModelFormat::Step);
         // Damaged compressed data loads nothing.
         assert!(load_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_none());
+    }
+
+    /// A model that ships only as `.vrml`, or with an upper-case extension, is found from disk
+    /// as it is among dropped files.
+    #[test]
+    fn every_sibling_format_is_a_candidate_in_either_case() {
+        let dir = std::env::temp_dir().join(format!("scene3d-siblings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let loader = FileLoader::new(&dir);
+        for (named, present) in [
+            ("a.step", "a.vrml"),
+            ("b.step", "b.WRL"),
+            ("c.wrl", "c.STEP"),
+        ] {
+            std::fs::write(dir.join(present), b"x").unwrap();
+            let found = loader.candidates(named);
+            assert_eq!(found.len(), 1, "{named}: {found:?}");
+            let same = found[0].as_os_str();
+            assert!(same.eq_ignore_ascii_case(dir.join(present)), "{found:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
