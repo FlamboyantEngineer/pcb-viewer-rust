@@ -68,7 +68,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
     `2 / 5` when the number of sheets is known;
   - a value too long for its cell is written smaller, and rows that do not fit the page are left out.
 - **3.5** Altium special strings (`=Title`, `=SheetNumber` and others) are resolved from the title block
-  and the sheet's file name. One that names nothing is drawn as it is, in grey.
+  and the sheet's file name. One that names nothing is drawn as it is, in grey. They and Altium's
+  title block take the canonical key (`title`) before the source's own parameter (`Title`), and the
+  page number of the sheet instance.
 - **3.6** In the KiCad style a part that is not populated is greyed and crossed out in red.
 - **3.7** Compile masks are drawn as a translucent area over their content.
 - **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too.

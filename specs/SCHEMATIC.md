@@ -13,7 +13,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **1.2** `Sheet::paper` is the paper size, `None` when unknown. `paper_origin` is its lower left
   corner.
 - **1.3** `title_block` uses the keys `title`, `revision`, `date`, `company`, `comment1` to
-  `comment9`, `sheet_number` and `sheet_count`. Other keys are the source's own.
+  `comment9`, `sheet_number` and `sheet_count`, and for Altium's title block `document_number` and
+  `drawn_by`. They hold resolved values. Other keys are the source's own.
 - **1.4** A page number per sheet instance is stored under `sheet_number:<path>`, a displayed path
   under `sheet_path:<path>`. Use `set_instance_page`, `page_number_in` and `display_path_in`.
 - **1.5** `frame` describes the page border: border, title block, zones, margin, colour, text size.

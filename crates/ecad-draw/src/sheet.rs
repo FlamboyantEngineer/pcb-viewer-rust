@@ -1310,7 +1310,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     if sheet.paper.is_some() {
         match theme.style {
             SheetStyle::KiCad => default_frame(&mut b, page, sheet, path),
-            SheetStyle::Altium => altium_frame(&mut b, page, sheet),
+            SheetStyle::Altium => altium_frame(&mut b, page, sheet, path),
         }
     }
     let mut pictures = Pictures::default();
@@ -1327,7 +1327,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         let mut t = Cow::Borrowed(t);
         let mut color = col(t.style.color, theme.note);
         if t.style.metrics == TextMetrics::Altium && is_special_string(&t.text) {
-            match altium_special_string(&t.text, sheet) {
+            match altium_special_string(&t.text, sheet, path) {
                 Some(v) => t.to_mut().text = v,
                 // Altium greys out a special string that names no parameter.
                 None => color = UNRESOLVED_SPECIAL_STRING,
@@ -1775,20 +1775,42 @@ fn is_special_string(text: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace))
 }
 
+/// The value of the Altium sheet parameter `name` in sheet instance `path`, `None` when it is
+/// missing or empty. The canonical key comes first: a reader stores the resolved value there and
+/// keeps the source parameter, which may be an expression (`Title` = `=ProjectTitle`), beside it.
+fn altium_parameter<'a>(sheet: &'a Sheet, path: &str, name: &str) -> Option<&'a str> {
+    let entries = &sheet.title_block;
+    let get = |key: &str| entries.get(key).map(String::as_str);
+    let resolved = match name.to_ascii_lowercase().as_str() {
+        "sheetnumber" => sheet.page_number_in(path),
+        "sheettotal" => get("sheet_count"),
+        "companyname" => get("company"),
+        "documentnumber" => get("document_number"),
+        "drawnby" => get("drawn_by"),
+        same => get(same),
+    };
+    let set = |v: &&str| !v.is_empty();
+    resolved
+        .filter(set)
+        .or_else(|| get(name).filter(set))
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .find(set)
+        })
+}
+
 /// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
 /// parameter of that name, or one the sheet itself knows.
-fn altium_special_string(text: &str, sheet: &Sheet) -> Option<String> {
+fn altium_special_string(text: &str, sheet: &Sheet, path: &str) -> Option<String> {
     if !is_special_string(text) {
         return None;
     }
     let name = text[1..].trim();
-    let param = sheet
-        .title_block
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.clone())
-        // `*` (not set) is shown as it is.
-        .filter(|v| !v.is_empty());
+    // `*` (not set) is shown as it is.
+    let param = altium_parameter(sheet, path, name).map(str::to_owned);
     param.or_else(|| match name.to_ascii_lowercase().as_str() {
         "documentname" | "documentfullpathandname" => Some(sheet.file_name.clone()),
         // Built-ins of managed items, which a plain document is not.
@@ -2087,7 +2109,7 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
 
 /// Altium's sheet border with its reference zone strip, and the standard title block when
 /// the sheet turns it on.
-fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
+fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
     let frame = sheet.frame.unwrap_or(PageFrame {
         border: true,
         title_block: false,
@@ -2169,7 +2191,7 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
         }
     }
     if frame.title_block {
-        altium_title_block(b, ihi[0], ilo[1], sheet, text_height, serif);
+        altium_title_block(b, [ihi[0], ilo[1]], sheet, path, text_height, serif);
     }
     b.theme_frame = None;
 }
@@ -2183,9 +2205,9 @@ const MAX_FRAME_ZONES: u32 = 512;
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
 fn altium_title_block(
     b: &mut B<'_>,
-    right: f32,
-    bottom: f32,
+    [right, bottom]: [f32; 2],
     sheet: &Sheet,
+    path: &str,
     height: f32,
     font: TextFont,
 ) {
@@ -2199,17 +2221,7 @@ fn altium_title_block(
     frame_line(b, vec![at(50.0, 20.0), at(50.0, 50.0)], false, lw);
     frame_line(b, vec![at(250.0, 20.0), at(250.0, 50.0)], false, lw);
     frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
-    // Canonical keys first (CONTRACT D9), then Altium's own parameter names.
-    let tb = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|key| {
-                sheet
-                    .title_block
-                    .iter()
-                    .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.is_empty())
-            })
-            .map_or("", |(_, v)| v.as_str())
-    };
+    let tb = |name: &str| altium_parameter(sheet, path, name).unwrap_or_default();
     let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
         frame_text(
             b,
@@ -2225,20 +2237,20 @@ fn altium_title_block(
         );
     };
     label(b, "Title", 5.0, 70.0);
-    label(b, tb(&["title"]), 25.0, 55.0);
+    label(b, tb("Title"), 25.0, 55.0);
     label(b, "Size", 5.0, 42.0);
     label(b, "Number", 55.0, 42.0);
-    label(b, tb(&["DocumentNumber"]), 60.0, 25.0);
+    label(b, tb("DocumentNumber"), 60.0, 25.0);
     label(b, "Revision", 255.0, 42.0);
-    label(b, tb(&["revision"]), 260.0, 25.0);
+    label(b, tb("Revision"), 260.0, 25.0);
     label(b, "Date:", 5.0, 12.0);
-    label(b, tb(&["date"]), 40.0, 12.0);
+    label(b, tb("Date"), 40.0, 12.0);
     label(b, "Sheet", 205.0, 12.0);
     label(b, "of", 285.0, 12.0);
-    label(b, tb(&["sheet_number", "SheetNumber"]), 245.0, 12.0);
-    label(b, tb(&["sheet_count", "SheetTotal"]), 305.0, 12.0);
+    label(b, tb("SheetNumber"), 245.0, 12.0);
+    label(b, tb("SheetTotal"), 305.0, 12.0);
     label(b, "File:", 5.0, 2.0);
     label(b, &sheet.file_name, 40.0, 2.0);
     label(b, "Drawn By:", 205.0, 2.0);
-    label(b, tb(&["DrawnBy"]), 255.0, 2.0);
+    label(b, tb("DrawnBy"), 255.0, 2.0);
 }
