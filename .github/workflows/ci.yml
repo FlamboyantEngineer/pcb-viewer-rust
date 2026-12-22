@@ -35,8 +35,12 @@ jobs:
           cd rusty-components
           git checkout "$branch" 2>/dev/null || git checkout dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      # A fixed version, bumped on purpose: each new stable adds pedantic lints, which would
+      # turn an unchanged commit red.
+      # clean-build.py knows the output layout of this Cargo; with 1.97.0 its own test fails.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
       - uses: actions/setup-python@v5
@@ -50,6 +54,8 @@ jobs:
         run: |
           python -B scripts/test_clean_build.py
           python -B scripts/test_viewer_cleanup.py
+      # Every --workspace stage builds ecad-draw with the bundled fonts, because ecad-raster
+      # asks for them; the last test runs the drawing without.
       # Check raster serialization separately so other crates cannot enable model serde for it.
       - name: Lint, test and build the viewers for the web
         working-directory: pcb-viewer-rust
@@ -61,4 +67,51 @@ jobs:
           ::: clippy --locked --workspace --all-targets --all-features -- -D warnings
           ::: test --locked --workspace
           ::: test --locked --workspace --all-features
+          ::: test --locked -p ecad-draw -p ecad-svg
           ::: build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown
+      # The oldest Rust the manifests promise (rust-version).
+      - name: Check the declared Rust version
+        working-directory: pcb-viewer-rust
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          python scripts/clean-build.py check --locked --workspace --all-features
+
+  # The file readers build against ecad-model. This tells when a change to it breaks one, and
+  # does not fail the run: the readers' own branches may be broken, or follow the change later.
+  readers:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Check out this repository
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" pcb-viewer-rust
+          cd pcb-viewer-rust
+          git fetch --depth 1 origin "${GITHUB_SHA}" || git fetch origin "${GITHUB_REF}"
+          git checkout --detach "${GITHUB_SHA}"
+      # The branch with the same name when there is one, else dev. Set SIBLING_REPO_TOKEN (read
+      # access to the readers) when they are private.
+      - name: Check out the readers
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          TOKEN: ${{ secrets.SIBLING_REPO_TOKEN || github.token }}
+        run: |
+          for reader in kicad-tools-rust altium-tools-rust gerbers-tools-rust; do
+            url="https://x-access-token:${TOKEN}@github.com/FlamboyantEngineer/$reader.git"
+            git clone --depth 1 --branch "$BRANCH" "$url" "$reader" \
+              || git clone --depth 1 --branch dev "$url" "$reader"
+          done
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      # Every reader is checked, also after one failed.
+      - name: Check the readers against this model
+        run: |
+          failed=0
+          for reader in kicad-tools-rust altium-tools-rust gerbers-tools-rust; do
+            (cd "$reader" && cargo check --locked) || failed=1
+          done
+          exit "$failed"
