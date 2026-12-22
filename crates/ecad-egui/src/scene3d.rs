@@ -1783,6 +1783,24 @@ mod hover_tests {
     }
 }
 
+/// A path with its `.` and `..` segments resolved, as a file system does. A `..` with nothing
+/// before it is dropped.
+fn without_dots(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                if out.last().is_some_and(|s| !s.is_empty()) {
+                    out.pop();
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
+}
+
 /// Loads models from files held in memory, such as files dropped into a web page.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryModels {
@@ -1809,7 +1827,12 @@ impl MemoryModels {
         match &model.source {
             ModelSource::Path { path } => {
                 let path = path.replace('\\', "/");
-                let mut candidates = Vec::new();
+                let mut candidates: Vec<String> = Vec::new();
+                let mut add = |c: String| {
+                    if !candidates.contains(&c) {
+                        candidates.push(c);
+                    }
+                };
                 // A path that starts with a variable (`${KICAD9_3DMODEL_DIR}/R.3dshapes/…`,
                 // `${KIPRJMOD}/…`, any KiCad version) is also looked up by the part after
                 // it, as files dropped from a library or project folder are keyed.
@@ -1818,14 +1841,17 @@ impl MemoryModels {
                     .any(|p| path.starts_with(p))
                     .then(|| path.split_once('/').map(|(_, t)| t.to_owned()))
                     .flatten();
-                for base in std::iter::once(path.clone()).chain(tail) {
-                    let name = base.rsplit('/').next()?;
-                    candidates.push(base.clone());
-                    if let Some((_, ext)) = name.rsplit_once('.') {
-                        let stem = &base[..base.len() - ext.len() - 1];
-                        for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
-                            if !ext.eq_ignore_ascii_case(alternate) {
-                                candidates.push(format!("{stem}.{alternate}"));
+                for given in std::iter::once(path.clone()).chain(tail) {
+                    let plain = without_dots(&given);
+                    for base in [given, plain] {
+                        let name = base.rsplit('/').next()?;
+                        add(base.clone());
+                        // The other formats, and the asked one in the other case.
+                        if let Some((_, ext)) = name.rsplit_once('.') {
+                            let stem = &base[..base.len() - ext.len() - 1];
+                            for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
+                                add(format!("{stem}.{alternate}"));
+                                add(format!("{stem}.{}", alternate.to_ascii_uppercase()));
                             }
                         }
                     }

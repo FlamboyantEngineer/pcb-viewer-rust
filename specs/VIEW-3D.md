@@ -21,7 +21,8 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   between frames, and `load_components_parallel` decodes on threads.
 - **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer_id`).
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
-  with a variable is also looked up by the part after it, then by file name alone.
+  with a variable is also looked up by the part after it, then by file name alone. As with files on
+  disk, `.` and `..` are resolved and the extension matches in lower and in upper case.
 
 ## PV-V3D-3 Camera and input
 
