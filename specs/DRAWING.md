@@ -84,5 +84,3 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 ## Known gaps
 
 - Solder mask is drawn as openings, not as a film.
-- Mirrored outline-font text is mirrored in SVG and captures, not in the egui view
-  ([VIEW-2D.md](VIEW-2D.md)).

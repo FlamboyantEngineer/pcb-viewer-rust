@@ -264,10 +264,11 @@ impl W<'_> {
             return;
         };
         let em = layout.em;
-        let h = match layout.h {
-            HAlign::Left => "start",
-            HAlign::Center => "middle",
-            HAlign::Right => "end",
+        // Reflected text is laid out from its anchor the other way, then turned over.
+        let h = match (layout.h, layout.reflected) {
+            (HAlign::Left, false) | (HAlign::Right, true) => "start",
+            (HAlign::Center, _) => "middle",
+            (HAlign::Right, false) | (HAlign::Left, true) => "end",
         };
         // KiCad text is placed by its first baseline; other text by the em box of its lines.
         let baseline = match layout.v {
@@ -286,6 +287,9 @@ impl W<'_> {
         let mut transform = format!("translate({} {})", n(self.x(position[0])), n(-position[1]));
         if angle.abs() > 1e-6 {
             let _ = write!(transform, " rotate({})", n(angle));
+        }
+        if layout.reflected {
+            transform.push_str(" scale(-1 1)");
         }
         let weight = if *bold { r#" font-weight="bold""# } else { "" };
         let style = if *italic {

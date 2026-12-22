@@ -42,3 +42,5 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   fonts of the host's own text. The 2D view calls it on its first frame.
 - **3.2** On Windows it also uses the installed Courier New for tables with fixed columns.
 - **3.3** KiCad board text with an outline font is drawn with the stroke font in 3D.
+- **3.4** Mirrored outline text, and outline text in a view from below, is reflected about its anchor
+  in every output, as stroke text is.

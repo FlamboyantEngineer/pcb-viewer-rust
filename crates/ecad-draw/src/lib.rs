@@ -592,10 +592,9 @@ impl Prim {
                 VAlign::Bottom => height - block,
             }
         });
-        // Glyphs stay upright on screen; text mirrored onto the far side runs the other way
-        // from its anchor, so the horizontal alignment flips when exactly one of text and
-        // view is mirrored.
-        let h = match (anchor.h, *mirrored != view_mirrored) {
+        // Reflected text runs the other way from its anchor.
+        let reflected = *mirrored != view_mirrored;
+        let h = match (anchor.h, reflected) {
             (HAlign::Left, true) => HAlign::Right,
             (HAlign::Right, true) => HAlign::Left,
             (h, _) => h,
@@ -603,6 +602,7 @@ impl Prim {
         Some(OutlineLayout {
             em,
             h,
+            reflected,
             v: anchor.v,
             angle: if view_mirrored { *rotation } else { -*rotation },
             line_pitch,
@@ -798,6 +798,9 @@ pub struct OutlineLayout {
     pub em: f32,
     /// Horizontal alignment on screen, after mirroring.
     pub h: HAlign,
+    /// The glyphs are reflected left to right on screen, in the text's own frame: exactly one
+    /// of text and view is mirrored.
+    pub reflected: bool,
     /// Vertical alignment.
     pub v: VAlign,
     /// Screen angle in degrees, clockwise on a Y-down screen (SVG, egui).

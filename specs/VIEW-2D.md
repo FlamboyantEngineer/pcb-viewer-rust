@@ -51,5 +51,4 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
 
 ## Known gaps
 
-- Mirrored outline-font text is drawn unmirrored. Stroke text and filled Altium text are right.
 - The view does not edit.
