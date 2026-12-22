@@ -378,10 +378,14 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    fn polygon_rings(&self, p: &Polygon) -> Vec<Vec<Xy>> {
-        let mut rings = vec![self.ring(&p.outline)];
-        rings.extend(p.holes.iter().map(|h| self.ring(h)));
-        rings
+    /// The area of a polygon (PV-SCN-3.8), see [`surface::filled_area`].
+    fn polygon_region(&self, p: &Polygon) -> surface::Region {
+        surface::filled_area(
+            std::iter::once(&p.outline)
+                .chain(&p.holes)
+                .map(|c| self.ring(c))
+                .collect(),
+        )
     }
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
@@ -412,7 +416,7 @@ impl<'a> Builder<'a> {
         let (paths, closed) = self.shape_paths(shape);
         if filled && closed {
             match shape {
-                Shape::Polygon(p) => out.push(self.polygon_rings(p)),
+                Shape::Polygon(p) => out.extend(self.polygon_region(p)),
                 _ => {
                     if let Some(first) = paths.first() {
                         out.push(vec![first.clone()]);
@@ -434,8 +438,8 @@ impl<'a> Builder<'a> {
                     out.push(vec![stadium(a, b, w, half)]);
                 }
             }
-        } else if !(filled && closed) {
-            // A hairline: give it a visible width of 0.05 mm.
+        } else if width == 0 && !(filled && closed) {
+            // A hairline: give it a visible width of 0.05 mm. Below 0 there is no stroke.
             for path in &paths {
                 let n = path.len();
                 let segs = if closed { n } else { n.saturating_sub(1) };

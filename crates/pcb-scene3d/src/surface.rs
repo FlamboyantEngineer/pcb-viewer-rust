@@ -12,7 +12,7 @@ use crate::drills::Bore;
 use crate::mesh::{Mesh, Xy, ring_area};
 use crate::{Builder, Material, SceneOptions, mat};
 
-type Region = Vec<Vec<Vec<Xy>>>;
+pub(super) type Region = Vec<Vec<Vec<Xy>>>;
 
 pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> {
     let color = |layer: Layer| {
@@ -109,6 +109,50 @@ fn wind(region: &mut Region) {
     }
 }
 
+/// The area of a polygon given as its outline followed by its holes: what the outline
+/// encloses by the non-zero rule, less every hole. Holes that overlap, repeat, cross
+/// themselves or leave the outline only ever remove copper of this polygon.
+pub(super) fn filled_area(mut rings: Vec<Vec<Xy>>) -> Region {
+    if rings.is_empty() {
+        return Region::new();
+    }
+    let holes: Region = rings.split_off(1).into_iter().flat_map(enclosed).collect();
+    let outline = enclosed(rings.swap_remove(0));
+    if holes.is_empty() {
+        return outline;
+    }
+    combine(&outline, &holes, OverlayRule::Difference)
+}
+
+/// What one ring encloses, wound positive. A ring that crosses itself has lobes that wind the
+/// other way and would cancel positive copper drawn over them, so it is split into its lobes.
+/// One that turns to one side only has none.
+fn enclosed(mut ring: Vec<Xy>) -> Region {
+    let n = ring.len();
+    if n < 3 {
+        return Region::new();
+    }
+    let (mut left, mut right) = (false, false);
+    for i in 0..n {
+        let [a, b, c] = [ring[i], ring[(i + 1) % n], ring[(i + 2) % n]];
+        let turn = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+        left |= turn > 0.0;
+        right |= turn < 0.0;
+    }
+    if left && right {
+        return vec![vec![ring]].overlay(&Region::new(), OverlayRule::Subject, FillRule::NonZero);
+    }
+    if ring_area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    vec![vec![ring]]
+}
+
+/// The square of half-width `r` around `c`, as a box.
+pub(super) fn around([x, y]: Xy, r: f64) -> [f64; 4] {
+    [x - r, y - r, x + r, y + r]
+}
+
 fn combine(a: &Region, b: &Region, op: OverlayRule) -> Region {
     a.overlay(b, op, FillRule::NonZero)
 }
@@ -193,7 +237,7 @@ impl Builder<'_> {
                 .filter(|z| z.layer == layer && z.keepout.is_none())
                 .filter(|z| !layer.is_copper() || on_net(z.net))
             {
-                merged.extend(zone.fill.iter().map(|p| self.polygon_rings(p)));
+                merged.extend(zone.fill.iter().flat_map(|p| self.polygon_region(p)));
             }
             tracks(&mut merged);
             wind(&mut merged);
@@ -397,13 +441,11 @@ impl Builder<'_> {
         };
         let area_of = |i: usize| -> Region {
             // A zone's area is its outline minus its holes (KP18, R5), as in 2D.
-            let mut rings: Region = vec![
+            filled_area(
                 ecad_draw::board::zone_area(&self.board.zones[i])
                     .map(|c| self.ring(c))
                     .collect(),
-            ];
-            wind(&mut rings);
-            rings
+            )
         };
         let mut plane = if shared.zones.is_empty() {
             // A plane with no zones has no net to match.
@@ -578,7 +620,7 @@ impl Builder<'_> {
             let placed = |geometry: &ecad_model::board::PadCopper, margin| {
                 pad.placed_polygons(geometry, margin)
                     .iter()
-                    .map(|p| self.polygon_rings(p))
+                    .flat_map(|p| self.polygon_region(p))
                     .collect::<Region>()
             };
             // Negative planes have no lands. Skip a barrel-only pad before tessellating
@@ -596,7 +638,11 @@ impl Builder<'_> {
                 }
                 // Each pad axis grows by its own paste margin (KP18, R5), as in 2D.
                 if self.net.is_none() {
-                    paste.extend(pad.paste_polygons(s).iter().map(|p| self.polygon_rings(p)));
+                    paste.extend(
+                        pad.paste_polygons(s)
+                            .iter()
+                            .flat_map(|p| self.polygon_region(p)),
+                    );
                 }
             }
         }

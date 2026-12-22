@@ -187,6 +187,129 @@ fn drawn_2d(board: &Board, layer: Layer, at: [f32; 2]) -> bool {
         .any(|t| hit(t.map(|i| m.positions[i as usize]), at))
 }
 
+/// S38-4: a hole only ever removes copper of its own polygon.
+#[test]
+fn polygon_holes_that_overlap_repeat_or_leave_the_outline_stay_holes() {
+    let bow_tie = |x: f64| {
+        Contour::from_points(&[
+            Point::from_mm(x - 1.0, -1.0),
+            Point::from_mm(x + 1.0, 1.0),
+            Point::from_mm(x + 1.0, -1.0),
+            Point::from_mm(x - 1.0, 1.0),
+        ])
+    };
+    let outline = || rect(-5.0, -5.0, 5.0, 5.0);
+    for (what, holes, empty) in [
+        (
+            "repeated",
+            vec![rect(-2.0, -2.0, 2.0, 2.0), rect(-2.0, -2.0, 2.0, 2.0)],
+            vec![[0.3, 0.2]],
+        ),
+        (
+            "overlapping",
+            vec![rect(-2.0, -2.0, 1.0, 1.0), rect(-1.0, -1.0, 2.0, 2.0)],
+            vec![[0.3, 0.2], [-1.5, -1.5], [1.5, 1.5]],
+        ),
+        (
+            "nested",
+            vec![rect(-3.0, -3.0, 3.0, 3.0), rect(-1.0, -1.0, 1.0, 1.0)],
+            vec![[0.3, 0.2], [2.0, 0.2]],
+        ),
+        (
+            "past the outline",
+            vec![rect(4.0, -2.0, 8.0, 2.0)],
+            vec![[7.0, 0.2], [4.5, 0.2]],
+        ),
+        (
+            "crossing itself",
+            vec![bow_tie(0.0)],
+            vec![[-0.7, 0.1], [0.7, 0.1]],
+        ),
+    ] {
+        let mut filled = board();
+        filled.zones.push(zone(
+            outline(),
+            Vec::new(),
+            vec![Polygon {
+                outline: outline(),
+                holes: holes.clone(),
+            }],
+        ));
+        let mut drawn = board();
+        let polygon = Shape::Polygon(Polygon {
+            outline: outline(),
+            holes: holes.clone(),
+        });
+        drawn.graphics.push(graphic(polygon, true, -1));
+        let mut plane = board();
+        plane.negative_planes.push(TOP);
+        plane.zones.push(zone(outline(), holes, Vec::new()));
+        for (kind, b) in [("fill", filled), ("graphic", drawn), ("plane", plane)] {
+            let s = scene(&b);
+            for &at in &empty {
+                assert!(!covers(&s, "copper_top", at), "{kind}, {what}: {at:?}");
+            }
+            assert!(covers(&s, "copper_top", [-4.0, 0.2]), "{kind}, {what}");
+        }
+    }
+
+    // Both lobes of an outline that crosses itself are copper, also under other copper, and
+    // a hole in one polygon leaves another polygon alone.
+    let mut b = board();
+    b.zones.push(zone(
+        Contour::default(),
+        Vec::new(),
+        vec![
+            Polygon::simple(bow_tie(0.0)),
+            Polygon::simple(rect(-1.0, -0.2, 1.0, 0.2)),
+            Polygon {
+                outline: rect(3.0, -2.0, 7.0, 2.0),
+                holes: vec![rect(4.0, -1.0, 6.0, 1.0)],
+            },
+            Polygon::simple(rect(4.5, -0.5, 5.5, 0.5)),
+        ],
+    ));
+    let s = scene(&b);
+    for at in [[-0.7, 0.1], [0.7, 0.1], [-0.8, 0.5], [0.8, 0.5], [5.0, 0.1]] {
+        assert!(covers(&s, "copper_top", at), "{at:?}");
+    }
+    assert!(!covers(&s, "copper_top", [4.2, 0.1]));
+}
+
+/// S38-5, CX8-9: a width below zero is no stroke; zero is a hairline.
+#[test]
+fn a_negative_width_draws_nothing() {
+    let points =
+        [(4.0, 0.0), (5.0, 1.0), (6.0, 1.0), (7.0, 0.0)].map(|(x, y)| Point::from_mm(x, y));
+    let shapes = [
+        line(4.0, 0.0, 7.0, 0.0),
+        Shape::Polyline {
+            points: points.to_vec(),
+        },
+        Shape::Bezier { points },
+        Shape::Arc {
+            center: Point::from_mm(5.0, 0.0),
+            radius: mm(1.0),
+            start_angle: 0.0,
+            sweep: 90.0,
+        },
+    ];
+    for shape in shapes {
+        for (width, drawn) in [(-1, false), (0, true), (mm(0.1), true)] {
+            for filled in [false, true] {
+                let mut b = board();
+                b.graphics.push(graphic(shape.clone(), filled, width));
+                let there = mesh(&scene(&b), "copper_top").is_some();
+                assert_eq!(there, drawn, "{shape:?} filled {filled} width {width}");
+            }
+            let mut b = board();
+            b.tracks.push(track(shape.clone(), width));
+            let there = mesh(&scene(&b), "copper_top").is_some();
+            assert_eq!(there, drawn, "track {shape:?} width {width}");
+        }
+    }
+}
+
 /// S38-8: a region that is not built does not change where parts sit.
 #[test]
 fn a_skipped_region_does_not_move_parts() {

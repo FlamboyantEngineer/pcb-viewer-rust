@@ -22,12 +22,7 @@ impl Builder<'_> {
             if !is_built(region) {
                 continue;
             }
-            let mut rings = self.polygon_rings(&region.polygon);
-            for (index, ring) in rings.iter_mut().enumerate() {
-                if (ring_area(ring) > 0.0) != (index == 0) {
-                    ring.reverse();
-                }
-            }
+            let rings = self.polygon_region(&region.polygon);
             let area = remaining.overlay(&rings, OverlayRule::Intersect, FillRule::NonZero);
             if area.is_empty() {
                 continue;
