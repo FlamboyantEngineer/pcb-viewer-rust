@@ -123,10 +123,12 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   the shape has no stroke.
 - **8.2** Tracks and strokes have round ends and round joins.
 - **8.3** `PathSegment::Arc::sweep` and `Shape::Arc::sweep` are signed: positive turns
-  counter-clockwise. A contour is closed; its last point joins its first. An arc through three
-  points whose ends are equal is the full circle on the diameter from there to the middle point.
+  counter-clockwise. A contour is closed; its last point joins its first. A sweep beyond 360° counts
+  as a full turn. An arc through three points whose ends are equal is the full circle on the diameter
+  from there to the middle point.
 - **8.4** Curves become chords only when drawn. `flatten(tolerance)` keeps the chords within
-  `tolerance` nanometres of the curve, with 1 to 720 steps per arc.
+  `tolerance` nanometres of the curve, with 1 to 720 steps per arc. A tolerance that is not positive
+  counts as 1 nm. Bounding boxes are those of the true curves; a contour without segments has none.
 - **8.5** An outline's direction carries no meaning. Holes are given as holes.
 
 ## PV-CONV-9 Missing values
@@ -135,6 +137,7 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
 - **9.2** Optional values are `None` when the source does not say; the field's documentation gives
   the value a consumer then uses. A missing mask or paste margin counts as 0.
 - **9.3** Readers do not store numbers that are not finite. Consumers still tolerate them: a
-  non-finite angle draws as 0 and a non-finite scale as 1 in the 3D scene.
+  non-finite angle draws as 0 and a non-finite scale as 1 in the 3D scene. The helpers of
+  `ecad_model::geometry` and `outline` count such an angle as 0 too, but an arc with one has no extent.
 - **9.4** What a reader cannot represent it reports as a `Diagnostic`, with a code of the form
   `format.document.name` (`kicad.pcb.unsupported-item`), a severity and a message.

@@ -2,7 +2,46 @@
 
 use std::time::Instant;
 
-use ecad_model::geometry::{Point, Shape, inset_points, mm, signed_area};
+use ecad_model::geometry::{
+    BBox, Contour, PathSegment, Point, Polygon, Shape, arc_steps, circle_through, flatten_arc_into,
+    inset_points, mm, signed_area,
+};
+
+fn bbox(x0: f64, y0: f64, x1: f64, y1: f64) -> BBox {
+    BBox {
+        min: Point::from_mm(x0, y0),
+        max: Point::from_mm(x1, y1),
+    }
+}
+
+fn close(a: BBox, b: BBox) -> bool {
+    [
+        (a.min.x, b.min.x),
+        (a.min.y, b.min.y),
+        (a.max.x, b.max.x),
+        (a.max.y, b.max.y),
+    ]
+    .iter()
+    .all(|(a, b)| (a - b).abs() <= 1)
+}
+
+fn arc(center: Point, start_angle: f64, sweep: f64) -> Shape {
+    Shape::Arc {
+        center,
+        radius: mm(1.0),
+        start_angle,
+        sweep,
+    }
+}
+
+fn ellipse(center: Point, rotation: f64) -> Shape {
+    Shape::Ellipse {
+        center,
+        radius_x: mm(10.0),
+        radius_y: mm(1.0),
+        rotation,
+    }
+}
 
 /// MG8-5: equal ends with another middle are the circle on that diameter.
 #[test]
@@ -20,6 +59,152 @@ fn equal_ends_make_a_full_circle() {
     // Without a middle point there is nothing to go round.
     let dot = Shape::Line { start, end: start };
     assert_eq!(Shape::arc_through(start, start, start), dot);
+}
+
+/// MG8-8: a contour without segments has no box.
+#[test]
+fn an_empty_contour_has_an_empty_box() {
+    assert_eq!(Contour::default().bbox(), BBox::EMPTY);
+    assert_eq!(Shape::Polygon(Polygon::default()).bbox(), BBox::EMPTY);
+    let point = Contour::from_points(&[Point::new(5, 5)]);
+    assert_eq!(point.bbox(), BBox::EMPTY);
+}
+
+/// MG8-9: boxes are those of the true curves.
+#[test]
+fn boxes_are_tight() {
+    let o = Point::ZERO;
+    assert_eq!(ellipse(o, 0.0).bbox(), bbox(-10.0, -1.0, 10.0, 1.0));
+    assert_eq!(ellipse(o, 90.0).bbox(), bbox(-1.0, -10.0, 1.0, 10.0));
+    let half = 50.5f64.sqrt();
+    let b = ellipse(o, 45.0).bbox();
+    assert!(close(b, bbox(-half, -half, half, half)), "{b:?}");
+    let circle = Contour::circle(o, mm(50.0));
+    assert_eq!(circle.bbox(), bbox(-50.0, -50.0, 50.0, 50.0));
+    for (start_angle, sweep, want) in [
+        (30.0, 120.0, bbox(-0.866_025, 0.5, 0.866_025, 1.0)),
+        (150.0, -120.0, bbox(-0.866_025, 0.5, 0.866_025, 1.0)),
+        (10.0, 20.0, bbox(0.866_025, 0.173_648, 0.984_808, 0.5)),
+        (200.0, 350.0, bbox(-1.0, -1.0, 1.0, 1.0)),
+        (13.0, -720.0, bbox(-1.0, -1.0, 1.0, 1.0)),
+    ] {
+        let b = arc(o, start_angle, sweep).bbox();
+        assert!(close(b, want), "{start_angle} {sweep}: {b:?}");
+    }
+    let bezier = |p: [(f64, f64); 4]| {
+        Shape::Bezier {
+            points: p.map(|p| Point::from_mm(p.0, p.1)),
+        }
+        .bbox()
+    };
+    let hump = bezier([(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]);
+    assert_eq!(hump, bbox(0.0, 0.0, 10.0, 7.5));
+    // An S turns twice in y; a straight one not at all.
+    let s = bezier([(0.0, 0.0), (1.0, 6.0), (2.0, -6.0), (3.0, 0.0)]);
+    assert!(close(s, bbox(0.0, -1.732_051, 3.0, 1.732_051)), "{s:?}");
+    let straight = bezier([(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]);
+    assert_eq!(straight, bbox(0.0, 0.0, 3.0, 3.0));
+}
+
+/// MG8-12: an angle that is not finite counts as 0.
+#[test]
+fn non_finite_angles_count_as_zero() {
+    let at = Point::from_mm(50.0, 40.0);
+    let rect = Shape::Rect {
+        min: at,
+        max: Point::from_mm(51.0, 42.0),
+        corner_radius: 0,
+    };
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(at.rotated(Point::ZERO, bad), at);
+        assert_eq!(rect.mapped(|p| p, bad, false), rect);
+        assert_eq!(ellipse(at, bad).bbox(), ellipse(at, 0.0).bbox());
+        for (got, want) in [
+            (arc(at, bad, 90.0), arc(at, 0.0, 90.0)),
+            (ellipse(at, bad), ellipse(at, 0.0)),
+        ] {
+            for mirrored in [false, true] {
+                assert_eq!(
+                    got.mapped(|p| p, 0.0, mirrored),
+                    want.mapped(|p| p, 0.0, mirrored)
+                );
+            }
+            for (sx, sy) in [(1.0, 1.0), (-2.0, 2.0), (2.0, 1.0)] {
+                assert_eq!(got.scaled(sx, sy, 1000.0), want.scaled(sx, sy, 1000.0));
+            }
+        }
+    }
+}
+
+/// MG8-13: a quarter turn with a rounding error on either side keeps a rectangle.
+#[test]
+fn a_rectangle_stays_one_near_a_quarter_turn() {
+    let rect = Shape::Rect {
+        min: Point::ZERO,
+        max: Point::from_mm(2.0, 1.0),
+        corner_radius: 0,
+    };
+    let turned = |a: f64| rect.mapped(|p| p.rotated(Point::ZERO, a), a, false);
+    let quarter = 90.0f64;
+    for a in [
+        quarter.next_up(),
+        quarter.next_down(),
+        -1e-15,
+        360.0f64.next_down(),
+    ] {
+        assert!(matches!(turned(a), Shape::Rect { .. }), "{a}");
+    }
+    assert!(matches!(turned(89.99), Shape::Polygon(_)));
+}
+
+/// MG8-14: the finer the tolerance, the more chords.
+#[test]
+fn arc_steps_do_not_fall_with_the_tolerance() {
+    let mut last = 0;
+    for tolerance in [
+        1e6,
+        1e5,
+        1e4,
+        1e3,
+        100.0,
+        1.0,
+        1e-2,
+        1e-9,
+        1e-300,
+        0.0,
+        -1.0,
+        f64::NAN,
+    ] {
+        let steps = arc_steps(50e6, 360.0, tolerance);
+        assert!(steps >= last, "{tolerance}: {steps} after {last}");
+        last = steps;
+    }
+    assert_eq!(last, 720);
+}
+
+/// MG8-16: the closing vertex is never repeated.
+#[test]
+fn a_contour_closed_twice_flattens_once() {
+    let p = [(0, 0), (10, 0), (10, 10), (0, 0), (0, 0)].map(|p| Point::new(p.0, p.1));
+    let c = Contour {
+        start: p[0],
+        segments: p[1..].iter().map(|&to| PathSegment::Line { to }).collect(),
+    };
+    assert_eq!(c.flatten(1000.0), p[..3]);
+}
+
+/// FZ8-15: more than a full turn is one full turn, not chords across the circle.
+#[test]
+fn a_huge_sweep_is_one_turn() {
+    let from = Point::from_mm(5.0, 0.0);
+    for sweep in [3.5e38, -3.5e38, 400.0] {
+        let mut out = vec![from];
+        flatten_arc_into(&mut out, Point::ZERO, from, sweep, 1000.0);
+        let area = signed_area(&out) / 1e12 * f64::signum(sweep);
+        assert!((area - 78.54).abs() < 0.05, "{sweep}: {area}");
+        let length: f64 = out.windows(2).map(|w| w[0].distance(w[1])).sum();
+        assert!((length / 1e6 - 31.416).abs() < 0.01, "{sweep}: {length}");
+    }
 }
 
 /// MG8-7: neither a long straight run nor many vanishing edges take quadratic time.
@@ -183,4 +368,65 @@ fn plain_inset(points: &[Point], distance: i64) -> Option<Vec<Point>> {
         let a = signed_area(&out);
         return (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out);
     }
+}
+
+/// FZ8-14: no coordinate, size or angle makes a helper panic.
+#[test]
+fn extreme_numbers_do_not_panic() {
+    let ends = [i64::MIN, -1, 0, 1_000_000, i64::MAX];
+    let angles = [0.0, 33.0, -720.0, 1e300, f64::NAN, f64::INFINITY];
+    for (a, b) in ends.iter().flat_map(|&a| ends.map(|b| (a, b))) {
+        let (p, q) = (Point::new(a, b), Point::new(b, a));
+        let _ = (p + q, p - q, -p, p.angle_from(q), p.distance(q));
+        let _ = circle_through(p, q, Point::ZERO);
+        let _ = inset_points(&[p, q, Point::ZERO], a);
+        let mut shapes = vec![
+            Shape::arc_through(p, q, p),
+            Shape::arc_through(p, q, Point::ZERO),
+            Shape::arc_from_points(p, q, Point::ZERO, true),
+            Shape::Circle {
+                center: p,
+                radius: a,
+            },
+            Shape::Polygon(Polygon::simple(Contour::circle(p, b))),
+            Shape::Polygon(Polygon::simple(Contour::rounded_rect(p, q, b))),
+            Shape::Bezier {
+                points: [p, q, Point::ZERO, q],
+            },
+        ];
+        for angle in angles {
+            shapes.push(Shape::Arc {
+                center: p,
+                radius: b,
+                start_angle: angle,
+                sweep: angle,
+            });
+            shapes.push(Shape::Ellipse {
+                center: p,
+                radius_x: a,
+                radius_y: b,
+                rotation: angle,
+            });
+        }
+        for s in &shapes {
+            let _ = (s.bbox(), s.translated(q));
+            let _ = s.scaled(2.0, -1.0, 1000.0).bbox();
+            for angle in angles {
+                let _ = s.mapped(|v| v.rotated(q, angle), angle, true).bbox();
+            }
+        }
+    }
+}
+
+/// MG8-15: an embedded model whose base64 text is cut off is an error, not a shorter model.
+#[cfg(feature = "serde")]
+#[test]
+fn cut_off_base64_is_an_error() {
+    let read = |data: &str| {
+        let json = format!(r#"{{"kind":"embedded","name":"a","format":"step","data":"{data}"}}"#);
+        serde_json::from_str::<ecad_model::board::ModelSource>(&json)
+    };
+    assert!(read("TWFu").is_ok(), "{:?}", read("TWFu"));
+    assert!(read("TWE").is_ok(), "{:?}", read("TWE"));
+    assert!(read("TWFuT").is_err(), "{:?}", read("TWFuT"));
 }
