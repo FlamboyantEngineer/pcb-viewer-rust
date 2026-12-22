@@ -146,9 +146,9 @@ fn is_quarter_turn(degrees: f64) -> bool {
     quarter < 1e-9 || 90.0 - quarter < 1e-9
 }
 
-/// Wraps an angle into `[0, 360)`.
+/// Wraps an angle into `[0, 360)`. An angle that is not finite counts as 0.
 pub fn normalize_degrees(degrees: f64) -> f64 {
-    let a = degrees.rem_euclid(360.0);
+    let a = finite_angle(degrees).rem_euclid(360.0);
     if a >= 360.0 { 0.0 } else { a }
 }
 

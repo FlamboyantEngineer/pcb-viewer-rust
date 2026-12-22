@@ -9,6 +9,7 @@ use ecad_model::geometry::{
 use ecad_model::schematic::{
     FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
     SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchTextBox, Sheet, SheetSymbol, Wire,
+    unit_letters,
 };
 
 use crate::board::readable;
@@ -178,15 +179,6 @@ struct B<'a> {
 
 fn col(c: Option<Color>, d: Rgba) -> Rgba {
     c.map_or(d, Rgba::from)
-}
-
-/// The angle in `[0, 360)`; one that is not finite counts as 0 (PV-LIMIT-1.1).
-fn finite_degrees(degrees: f64) -> f64 {
-    if degrees.is_finite() {
-        normalize_degrees(degrees)
-    } else {
-        0.0
-    }
 }
 
 /// The pin, level when its direction is not finite.
@@ -410,13 +402,9 @@ impl B<'_> {
                 return;
             }
             SchAreaKind::CompileMask | SchAreaKind::Blanket => {
-                self.push(
-                    Prim::Fill {
-                        rings: crate::polygon_rings(&a.region),
-                    },
-                    tint(fill),
-                    None,
-                );
+                for prim in crate::tess::fill_prims(crate::polygon_rings(&a.region)) {
+                    self.push(prim, tint(fill), None);
+                }
             }
             SchAreaKind::RuleArea => {}
         }
@@ -643,16 +631,8 @@ impl B<'_> {
         if no_connect {
             let r = mm(0.381);
             let q = p.position;
-            for (a, b) in [((-r, -r), (r, r)), ((r, -r), (-r, r))] {
-                self.polyline(
-                    &[
-                        Point::new(q.x + a.0, q.y + a.1),
-                        Point::new(q.x + b.0, q.y + b.1),
-                    ],
-                    color,
-                    line,
-                    Some(owner),
-                );
+            for corner in [Point::new(r, r), Point::new(-r, r)] {
+                self.polyline(&[q - corner, q + corner], color, line, Some(owner));
             }
         }
         let inverted = matches!(
@@ -760,12 +740,12 @@ impl B<'_> {
         let out = |d: Coord| along(end, -d);
         let up = |q: Point, d: Coord| {
             if horizontal {
-                Point::new(q.x, q.y + d)
+                q + Point::new(0, d)
             } else {
-                Point::new(q.x - d, q.y)
+                q - Point::new(d, 0)
             }
         };
-        let diam = 2 * bubble;
+        let diam = bubble.saturating_mul(2);
         match decoration {
             PinDecoration::InputLow | PinDecoration::ClockLow => {
                 self.polyline(
@@ -779,16 +759,8 @@ impl B<'_> {
                 self.polyline(&[up(end, diam), out(diam)], color, mark, Some(owner));
             }
             PinDecoration::NonLogic => {
-                for (dx, dy) in [(1, 1), (1, -1)] {
-                    self.polyline(
-                        &[
-                            Point::new(end.x - dx * bubble, end.y - dy * bubble),
-                            Point::new(end.x + dx * bubble, end.y + dy * bubble),
-                        ],
-                        color,
-                        mark,
-                        Some(owner),
-                    );
+                for corner in [Point::new(bubble, bubble), Point::new(bubble, -bubble)] {
+                    self.polyline(&[end - corner, end + corner], color, mark, Some(owner));
                 }
             }
             _ => {}
@@ -806,9 +778,9 @@ impl B<'_> {
         let show_name = p.show_name && !p.name.is_empty();
         let side_offset = |q: Point, d: Coord| {
             if vertical {
-                Point::new(q.x - d, q.y)
+                q - Point::new(d, 0)
             } else {
-                Point::new(q.x, q.y + d)
+                q + Point::new(0, d)
             }
         };
         let mk = |s: &str, position: Point, height: Coord, h: HAlign, v: VAlign| Text {
@@ -857,7 +829,7 @@ impl B<'_> {
             let (pos, h, v) = if altium {
                 // Altium aligns the body-facing edge of the number even when the pin
                 // has no direction symbol. The font descent gives the stem clearance.
-                let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
+                let half_digit = (p.number_size.saturating_mul(2) / 5).min(p.length / 2);
                 let h = if toward_body_is_forward {
                     HAlign::Right
                 } else {
@@ -973,7 +945,7 @@ impl B<'_> {
         };
         let t = Text {
             text: shown.join("\n"),
-            position: Point::new(l.text.position.x, l.text.position.y - height * 3 / 2),
+            position: l.text.position - Point::new(0, height.saturating_mul(3) / 2),
             rotation: 0.0,
             style: ecad_model::geometry::TextStyle {
                 height,
@@ -1005,7 +977,7 @@ fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
             let mut flat = flatten_shape(&g.shape);
             let ring = flat.rings.swap_remove(0);
             if ring.len() >= 3 {
-                vec![Prim::Fill { rings: vec![ring] }]
+                crate::tess::fill_prims(vec![ring])
             } else {
                 Vec::new()
             }
@@ -1017,7 +989,7 @@ fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
             let mut flat = flatten_shape(&g.shape);
             let mut ring = vec![pt(*center)];
             ring.append(&mut flat.rings[0]);
-            vec![Prim::Fill { rings: vec![ring] }]
+            crate::tess::fill_prims(vec![ring])
         }
         _ => shape_prims(&g.shape, 0.0, true)
             .into_iter()
@@ -1236,12 +1208,12 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     let chars = l.text.text.chars().count() as f64;
     let len = l
         .length
-        .unwrap_or_else(|| (chars * h as f64 * 0.95).round() as Coord + h);
+        .unwrap_or_else(|| ((chars * h as f64 * 0.95).round() as Coord).saturating_add(h));
     let half = (h as f64 * 0.75).round() as Coord;
     let nose = half;
     let base = l.text.position;
-    let dir = finite_degrees(l.text.rotation);
-    let local = |x: Coord, y: Coord| Point::new(base.x + x, base.y + y).rotated(base, dir);
+    let dir = normalize_degrees(l.text.rotation);
+    let local = |x: Coord, y: Coord| (base + Point::new(x, y)).rotated(base, dir);
     let (start_nose, end_nose) = match l.shape {
         LabelShape::Input => (true, false),
         LabelShape::Output => (false, true),
@@ -1249,9 +1221,9 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
         _ => (false, false),
     };
     let x1 = if l.length.is_some() {
-        len - if end_nose { nose } else { 0 }
+        len.saturating_sub(if end_nose { nose } else { 0 })
     } else {
-        len + if start_nose { nose } else { 0 }
+        len.saturating_add(if start_nose { nose } else { 0 })
     };
     let mut pts = Vec::new();
     if start_nose {
@@ -1261,7 +1233,11 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
         pts.push(local(0, half));
     }
     if end_nose {
-        pts.extend([local(x1, half), local(x1 + nose, 0), local(x1, -half)]);
+        pts.extend([
+            local(x1, half),
+            local(x1.saturating_add(nose), 0),
+            local(x1, -half),
+        ]);
     } else {
         pts.extend([local(x1, half), local(x1, -half)]);
     }
@@ -1270,7 +1246,11 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     } else {
         local(0, -half)
     });
-    let text_start = if start_nose { nose + h / 3 } else { h / 2 };
+    let text_start = if start_nose {
+        nose.saturating_add(h / 3)
+    } else {
+        h / 2
+    };
     let mut t = l.text.clone();
     t.position = local(text_start, 0);
     t.rotation = dir;
@@ -1387,8 +1367,8 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     }
     let mut targets = crate::SelectionTargets::default();
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
-        let min = Point::new(s.position.x, s.position.y - s.size.height);
-        let max = Point::new(s.position.x + s.size.width, s.position.y);
+        let min = s.position - Point::new(0, s.size.height);
+        let max = s.position + Point::new(s.size.width, 0);
         targets.bodies.insert(
             Owner::SheetSymbol(si),
             Bounds {
@@ -1628,13 +1608,13 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     for p in &sheet.no_connects {
         let s = mm(0.635);
         b.polyline(
-            &[Point::new(p.x - s, p.y - s), Point::new(p.x + s, p.y + s)],
+            &[*p - Point::new(s, s), *p + Point::new(s, s)],
             theme.no_connect,
             theme.line,
             None,
         );
         b.polyline(
-            &[Point::new(p.x - s, p.y + s), Point::new(p.x + s, p.y - s)],
+            &[*p - Point::new(s, -s), *p + Point::new(s, -s)],
             theme.no_connect,
             theme.line,
             None,
@@ -1692,18 +1672,6 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         mirrored: false,
         images: pictures.images,
     }
-}
-
-/// The letters of a unit: A to Z, then AA, AB and so on; none for unit 0.
-fn unit_letters(unit: u32) -> String {
-    let mut letters = Vec::new();
-    let mut rest = unit;
-    while rest > 0 {
-        rest -= 1;
-        letters.push(char::from(b'A' + (rest % 26) as u8));
-        rest /= 26;
-    }
-    letters.iter().rev().collect()
 }
 
 /// A KiCad symbol text with `${REFERENCE}`, in any case, replaced by the designator. A reader
@@ -1798,15 +1766,15 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         visible: true,
     };
     let top = s.position.y;
-    let bottom = s.position.y - s.size.height;
+    let bottom = top.saturating_sub(s.size.height);
     let x = s.position.x;
     let kicad = th.style == SheetStyle::KiCad;
     // Placed texts from the source win; otherwise each tool's default spot.
     let mut name = s.name_text.clone().unwrap_or_else(|| {
         let y = if kicad {
-            top + mm(0.2)
+            top.saturating_add(mm(0.2))
         } else {
-            top + mm(0.25) + if s.file_name.is_empty() { 0 } else { mm(3.81) }
+            top.saturating_add(mm(0.25) + if s.file_name.is_empty() { 0 } else { mm(3.81) })
         };
         let mut text = mk(s.name.clone(), Point::new(x, y), VAlign::Bottom);
         text.style.bold = !kicad;
@@ -1816,13 +1784,13 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         if kicad {
             mk(
                 s.file_name.clone(),
-                Point::new(x, bottom - mm(0.2)),
+                Point::new(x, bottom.saturating_sub(mm(0.2))),
                 VAlign::Top,
             )
         } else {
             mk(
                 s.file_name.clone(),
-                Point::new(x, top + mm(0.25)),
+                Point::new(x, top.saturating_add(mm(0.25))),
                 VAlign::Bottom,
             )
         }
@@ -1833,9 +1801,9 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         && file.position.y == top
         && file.style.v_align == VAlign::Bottom
     {
-        file.position.y += mm(0.42);
-        if name.position.y == top + mm(2.54) {
-            name.position.y += mm(0.42);
+        file.position.y = file.position.y.saturating_add(mm(0.42));
+        if name.position.y == top.saturating_add(mm(2.54)) {
+            name.position.y = name.position.y.saturating_add(mm(0.42));
         }
     }
     let name_color = col(name.style.color, th.sheet_name);

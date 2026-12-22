@@ -10,7 +10,7 @@ mod harness;
 mod segments;
 use ecad_model::schematic::{
     LabelKind, LabelShape, NetLabel, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
-    SheetInstance,
+    SheetInstance, unit_letters,
 };
 use segments::Segments;
 
@@ -106,7 +106,13 @@ fn display_paths(instances: &[SheetInstance]) -> (Vec<String>, bool) {
             None => "/",
         };
         let top = inst.parent.is_none() && inst.path == "/";
-        let len = parent.len() + inst.name.len() + 1;
+        // `?` as in the instance paths.
+        let name = if inst.name.is_empty() {
+            "?"
+        } else {
+            &inst.name
+        };
+        let len = parent.len() + name.len() + 1;
         let path = if !top && (len > MAX_DISPLAY_PATH || bytes + len > MAX_DISPLAY_BYTES) {
             cut = true;
             short_path(ii)
@@ -114,7 +120,7 @@ fn display_paths(instances: &[SheetInstance]) -> (Vec<String>, bool) {
             used.claim("/".to_owned());
             "/".to_owned()
         } else {
-            let mut path = used.name(format!("{parent}{}", inst.name));
+            let mut path = used.name(format!("{parent}{name}"));
             path.push('/');
             path
         };
@@ -814,17 +820,6 @@ fn is_virtual(schematic: &Schematic, instances: &[SheetInstance], p: &PinRef) ->
     let inst = &instances[p.instance];
     let sym = &schematic.sheets[inst.sheet].symbols[p.symbol];
     sym.power || sym.designator_in(&inst.path).starts_with('#')
-}
-
-/// The letters of a unit: `A` to `Z`, then `AA`, `AB` and so on; none for unit 0.
-fn unit_letters(mut unit: u32) -> String {
-    let mut letters = Vec::new();
-    while unit > 0 {
-        unit -= 1;
-        letters.push(char::from(b'A' + (unit % 26) as u8));
-        unit /= 26;
-    }
-    letters.iter().rev().collect()
 }
 
 /// Name priority of a port when ports name nets after net labels and power ports

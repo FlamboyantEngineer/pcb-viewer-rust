@@ -48,7 +48,7 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 - **3.3** With `ports_name_nets` `None` a port counts as a global label; with `Some(false)` it names
   nothing.
 - **3.4** Local and hierarchical names carry the readable path of their sheet instance: `/SDA` on the
-  root, `/child/SDA` below. In an Altium design the path is left out while the name is unique.
+  root, `/child/SDA` below; a sheet without a name is `?`. In an Altium design the path is left out while the name is unique.
 - **3.5** A net without a name is named after its first pin in alphabetical order. Pins of supply
   symbols and flags (`#FLG1`) are passed over while there is another pin:
   - KiCad: `Net-(R1-Pad2)`, or `Net-(U1A-NAME)` when the pin has a name; the units

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
     BBox, Color, Contour, Coord, FontFamily, HAlign, PathSegment, Point, Point3, Polygon, Shape,
-    Size, Stroke, Text, VAlign, inset_points, signed_area,
+    Size, Stroke, Text, VAlign, inset_points, signed_area, span,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -107,8 +107,8 @@ impl FlatRegion {
                 .zip(points.iter().cycle().skip(1))
                 .fold(false, |hit, (a, b)| {
                     hit ^ ((a.y > point.y) != (b.y > point.y)
-                        && ((point.x - a.x) as f64)
-                            < (point.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64)
+                        && span(a.x, point.x)
+                            < span(a.y, point.y) * span(a.x, b.x) / span(a.y, b.y))
                 })
         };
         inside(&self.outline) && !self.holes.iter().any(inside)
@@ -562,7 +562,7 @@ impl Component {
     pub fn local_to_board(&self, local: Point) -> Point {
         let p = match self.side {
             Side::Top => local,
-            Side::Bottom => Point::new(local.x, -local.y),
+            Side::Bottom => Point::new(local.x, local.y.saturating_neg()),
         };
         self.position + p.rotated(Point::ZERO, finite(self.rotation))
     }
@@ -572,7 +572,7 @@ impl Component {
         let p = (board - self.position).rotated(Point::ZERO, -finite(self.rotation));
         match self.side {
             Side::Top => p,
-            Side::Bottom => Point::new(p.x, -p.y),
+            Side::Bottom => Point::new(p.x, p.y.saturating_neg()),
         }
     }
 }
@@ -827,19 +827,24 @@ fn finite(degrees: f64) -> f64 {
     if degrees.is_finite() { degrees } else { 0.0 }
 }
 
+/// The corners of a `w` by `h` box centred on `o`. They stop at the ends of the [`Coord`] range.
+fn box_around(o: Point, w: Coord, h: Coord) -> (Point, Point) {
+    let half = Point::new(w / 2, h / 2);
+    (o - half, o + half)
+}
+
 /// The corners of a trapezoid pad ([`PadShape::Trapezoid`]) of size `w` by `h` centred on `o`,
 /// counter-clockwise from the lower left. The short sides end at length zero.
 fn trapezoid_points(o: Point, w: Coord, h: Coord, delta: Size) -> [Point; 4] {
-    let min = Point::new(-w / 2 + o.x, -h / 2 + o.y);
-    let max = Point::new(w / 2 + o.x, h / 2 + o.y);
+    let (min, max) = box_around(o, w, h);
     // Positive `dx` lengthens the -X side, positive `dy` the -Y side.
     let dx = (delta.width / 2).clamp(-(h / 2), h / 2);
     let dy = (delta.height / 2).clamp(-(w / 2), w / 2);
     [
-        Point::new(min.x - dy, min.y - dx),
-        Point::new(max.x + dy, min.y + dx),
-        Point::new(max.x - dy, max.y - dx),
-        Point::new(min.x + dy, max.y + dx),
+        min - Point::new(dy, dx),
+        Point::new(max.x, min.y) + Point::new(dy, dx),
+        max - Point::new(dy, dx),
+        Point::new(min.x, max.y) + Point::new(dy, dx),
     ]
 }
 
@@ -853,8 +858,8 @@ fn split_slits(outline: &[Point]) -> Option<Vec<Polygon>> {
     let ring: Vec<Point> = (0..n)
         .filter(|&i| {
             let (a, b, c) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n]);
-            let (px, py) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-            let (qx, qy) = ((c.x - b.x) as f64, (c.y - b.y) as f64);
+            let (px, py) = (span(a.x, b.x), span(a.y, b.y));
+            let (qx, qy) = (span(b.x, c.x), span(b.y, c.y));
             px * qy - py * qx != 0.0 || px * qx + py * qy < 0.0
         })
         .map(|i| outline[i])
@@ -994,8 +999,7 @@ impl PadCopper {
         if (w <= 0 || h <= 0) && !matches!(self.shape, PadShape::Custom { .. }) {
             return Vec::new();
         }
-        let min = Point::new(-w / 2 + o.x, -h / 2 + o.y);
-        let max = Point::new(w / 2 + o.x, h / 2 + o.y);
+        let (min, max) = box_around(o, w, h);
         let contour = match &self.shape {
             PadShape::Circle => Contour::circle(o, w.max(h) / 2),
             PadShape::Rect => Contour::rect(min, max),
@@ -1020,9 +1024,10 @@ impl PadCopper {
                     // outline, as below for a pad without a radius.
                     let (w0, h0) = (self.size.width, self.size.height);
                     let side0 = w0.min(h0) / 2;
+                    let (min, max) = box_around(o, w0, h0);
                     let drawn = round_chamfered_rect(
-                        Point::new(-w0 / 2 + o.x, -h0 / 2 + o.y),
-                        Point::new(w0 / 2 + o.x, h0 / 2 + o.y),
+                        min,
+                        max,
                         (*corner_radius).clamp(0, side0),
                         (*chamfer).clamp(0, side0),
                         *corners,
@@ -1079,12 +1084,8 @@ impl PadCopper {
                     // sides between them are gone and the cuts alone bound the aperture.
                     let (w0, h0) = (self.size.width, self.size.height);
                     let k0 = (*chamfer).clamp(0, w0.min(h0) / 2);
-                    let pts = outline(
-                        Point::new(-w0 / 2 + o.x, -h0 / 2 + o.y),
-                        Point::new(w0 / 2 + o.x, h0 / 2 + o.y),
-                        k0,
-                    );
-                    return inset_points(&pts, -margin)
+                    let (min, max) = box_around(o, w0, h0);
+                    return inset_points(&outline(min, max, k0), margin.saturating_neg())
                         .map(|p| vec![Polygon::simple(Contour::from_points(&p))])
                         .unwrap_or_default();
                 }
@@ -1197,8 +1198,8 @@ impl Drill {
         let len = self.slot_length.filter(|&l| l > self.diameter)?;
         let half = len.saturating_sub(self.diameter) / 2;
         let angle = finite(finite(rotation) + finite(self.slot_rotation));
-        let a = Point::new(center.x - half, center.y).rotated(center, angle);
-        let b = Point::new(center.x + half, center.y).rotated(center, angle);
+        let a = (center - Point::new(half, 0)).rotated(center, angle);
+        let b = (center + Point::new(half, 0)).rotated(center, angle);
         Some((a, b, angle))
     }
 
@@ -1569,7 +1570,11 @@ impl BoardText {
         };
         let (w, h) = (frame.size.width, frame.size.height);
         let place = |x: Coord, y: Coord| {
-            let x = if self.text.style.mirrored { -x } else { x };
+            let x = if self.text.style.mirrored {
+                x.saturating_neg()
+            } else {
+                x
+            };
             self.text.position + Point::new(x, y).rotated(Point::ZERO, finite(self.text.rotation))
         };
         let mut text = self.text.clone();
@@ -1600,8 +1605,8 @@ impl BoardText {
 /// `b` grown by `d` on every side (unchanged when empty or `d <= 0`).
 fn grown(mut b: BBox, d: Coord) -> BBox {
     if !b.is_empty() && d > 0 {
-        b.include(Point::new(b.min.x - d, b.min.y - d));
-        b.include(Point::new(b.max.x + d, b.max.y + d));
+        b.include(b.min - Point::new(d, d));
+        b.include(b.max + Point::new(d, d));
     }
     b
 }

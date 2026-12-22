@@ -100,6 +100,18 @@ fn segment<'a>(uid: Option<&'a str>, name: &'a str) -> &'a str {
         .unwrap_or(UNNAMED_SHEET)
 }
 
+/// The letters KiCad and Altium name a unit with: `A` to `Z`, then `AA`, `AB` and so on; none
+/// for unit 0.
+pub fn unit_letters(mut unit: u32) -> String {
+    let mut letters = Vec::new();
+    while unit > 0 {
+        unit -= 1;
+        letters.push(char::from(b'A' + (unit % 26) as u8));
+        unit /= 26;
+    }
+    letters.iter().rev().collect()
+}
+
 /// `degrees`, or 0 when it is not finite.
 fn finite(degrees: f64) -> f64 {
     if degrees.is_finite() { degrees } else { 0.0 }
@@ -476,9 +488,17 @@ impl SchTextBox {
         let m = &self.margins;
         let vertical = (self.text.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0;
         let w = if vertical {
-            (self.max.y - self.min.y) - m.bottom - m.top
+            self.max
+                .y
+                .saturating_sub(self.min.y)
+                .saturating_sub(m.bottom)
+                .saturating_sub(m.top)
         } else {
-            (self.max.x - self.min.x) - m.left - m.right
+            self.max
+                .x
+                .saturating_sub(self.min.x)
+                .saturating_sub(m.left)
+                .saturating_sub(m.right)
         };
         w.max(0)
     }
@@ -702,8 +722,8 @@ impl Sheet {
         for s in &self.sheet_symbols {
             b.include(s.position);
             b.include(Point::new(
-                s.position.x + s.size.width,
-                s.position.y - s.size.height,
+                s.position.x.saturating_add(s.size.width),
+                s.position.y.saturating_sub(s.size.height),
             ));
             s.pins.iter().for_each(|l| include_label(&mut b, l));
             for t in s.name_text.iter().chain(&s.file_text) {
@@ -720,10 +740,7 @@ impl Sheet {
         match self.paper {
             Some(size) => BBox {
                 min: self.paper_origin,
-                max: Point::new(
-                    self.paper_origin.x + size.width,
-                    self.paper_origin.y + size.height,
-                ),
+                max: self.paper_origin + Point::new(size.width, size.height),
             },
             None => self.content_bbox(),
         }
@@ -1339,7 +1356,7 @@ impl NetLabel {
             LabelKind::SheetPin => {
                 text.style.h_align = HAlign::Left;
                 text.style.v_align = VAlign::Middle;
-                length + mil(25.0)
+                length.saturating_add(mil(25.0))
             }
             // Resolving a port against the parent sheet changes its electrical scope,
             // while its authored flag and the caption inside it stay the same.
@@ -1362,7 +1379,7 @@ impl NetLabel {
                 length
             }
         };
-        text.position = Point::new(anchor.x + offset, anchor.y).rotated(anchor, angle);
+        text.position = (anchor + Point::new(offset, 0)).rotated(anchor, angle);
         if text.rotation != 0.0 && angle > 90.0 && angle <= 270.0 {
             text.rotation = angle - 180.0;
             if text.style.h_align == HAlign::Left {
@@ -1466,8 +1483,8 @@ impl SchImage {
     /// unrotated lower-left corner.
     pub fn corners(&self) -> [Point; 4] {
         let c = Point::new(
-            self.min.x + (self.max.x - self.min.x) / 2,
-            self.min.y + (self.max.y - self.min.y) / 2,
+            self.min.x.midpoint(self.max.x),
+            self.min.y.midpoint(self.max.y),
         );
         let pts = [
             self.min,
