@@ -7,7 +7,9 @@ use std::collections::HashMap;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, scale, sub, translate};
+use crate::math::{
+    IDENTITY, Mat4, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
+};
 use crate::mesh::Mesh;
 
 /// Millimetres per VRML unit in KiCad models.
@@ -467,7 +469,8 @@ fn shape(
             })
         };
     let colors = Colors::of(nodes, geom);
-    let given = Normals::of(nodes, geom, m);
+    let (turn, mirrored) = normal_transform(m);
+    let given = Normals::of(nodes, geom, turn);
     let world: Vec<[f64; 3]> = points
         .as_chunks::<3>()
         .0
@@ -476,7 +479,6 @@ fn shape(
         .collect();
     // `ccw FALSE` lists vertices clockwise seen from the front. A mirroring transform
     // reverses the winding again.
-    let mirrored = det3(m) < 0.0;
     let reverse = (geom.flag("ccw") == Some(false)) != mirrored;
     let faces = faces(index, world.len(), reverse);
     // Area-weighted face normals (Newell), for flat faces and for smoothing.
@@ -626,25 +628,21 @@ struct Normals<'a> {
     vectors: &'a [[f64; 3]],
     index: &'a [f64],
     per_vertex: bool,
-    /// Turns a normal of the file into one of the model.
-    turn: [[f64; 3]; 3],
+    /// Turns a normal of the file into one of the model, column-major.
+    turn: [f64; 9],
 }
 
 impl<'a> Normals<'a> {
-    fn of(nodes: &'a [Node], geom: &'a Node, m: &Mat4) -> Self {
+    fn of(nodes: &'a [Node], geom: &'a Node, turn: [f64; 9]) -> Self {
         let vectors = geom
             .child(nodes, "normal")
             .and_then(|c| c.nums("vector"))
             .map_or(&[][..], |v| v.as_chunks::<3>().0);
-        // Normals go by the inverse transpose: the cofactors, turned over by a mirroring.
-        let column = |k: usize| [m[4 * k], m[4 * k + 1], m[4 * k + 2]];
-        let (a, b, c) = (column(0), column(1), column(2));
-        let sign = det3(m).signum();
         Self {
             vectors,
             index: geom.nums("normalIndex").unwrap_or_default(),
             per_vertex: geom.flag("normalPerVertex") != Some(false),
-            turn: [cross(b, c), cross(c, a), cross(a, b)].map(|v| v.map(|x| x * sign)),
+            turn,
         }
     }
 
@@ -665,17 +663,12 @@ impl<'a> Normals<'a> {
             self.index.get(through).copied().filter(|i| *i >= 0.0)? as usize
         };
         let n = self.vectors.get(i)?;
-        let [a, b, c] = self.turn;
-        let turned = [0, 1, 2].map(|k| a[k] * n[0] + b[k] * n[1] + c[k] * n[2]);
+        let m = &self.turn;
+        let turned = [0, 1, 2].map(|k| m[k] * n[0] + m[3 + k] * n[1] + m[6 + k] * n[2]);
         // A vector too long to measure has no direction either.
         let length2 = dot(turned, turned);
         (length2 > 0.0 && length2.is_finite()).then_some(turned)
     }
-}
-
-fn det3(m: &Mat4) -> f64 {
-    m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
-        + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
 /// The Newell normal of a polygon: its area times two along its unit normal.
