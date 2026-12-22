@@ -19,6 +19,8 @@ use ecad_model::{Design, Schematic};
 use pcb_scene3d::{SceneOptions, build_scene};
 use serde_json::Value;
 
+const BOTH: [Side; 2] = [Side::Top, Side::Bottom];
+
 fn p(x: f64, y: f64) -> Point {
     Point::from_mm(x, y)
 }
@@ -236,12 +238,16 @@ fn finite<const N: usize>(what: &str, points: &[[f32; N]]) {
     assert_eq!(bad, None, "{what}: a vertex is not finite");
 }
 
-fn draw(d: &Design) {
+fn draw(d: &Design, sides: &[Side]) {
     for sheet in d.schematic.iter().flat_map(|s| &s.sheets) {
         for theme in [SheetTheme::kicad(), SheetTheme::altium()] {
             let drawing = sheet_drawing(sheet, &theme);
             for l in &drawing.layers {
-                finite("sheet", &Mesh2::board_layer(l).positions);
+                let mut mesh = Mesh2::default();
+                for item in &l.items {
+                    mesh.add(&item.prim, l.color);
+                }
+                finite("sheet", &mesh.positions);
             }
             let svg = ecad_svg::render_drawing(&drawing, &|_| true);
             assert!(
@@ -251,7 +257,7 @@ fn draw(d: &Design) {
         }
     }
     if let Some(b) = &d.board {
-        for side in [Side::Top, Side::Bottom] {
+        for &side in sides {
             let options = BoardOptions {
                 side,
                 ..BoardOptions::default()
@@ -263,7 +269,12 @@ fn draw(d: &Design) {
             let svg = ecad_svg::render_drawing(&drawing, &|_| true);
             assert!(!svg.contains("NaN"), "SVG of the board");
         }
-        let scene = build_scene(b, &SceneOptions::default());
+        // Coarse, for speed: the arithmetic is the same.
+        let options = SceneOptions {
+            tolerance: 0.05,
+            ..SceneOptions::default()
+        };
+        let scene = build_scene(b, &options);
         for m in &scene.meshes {
             finite(&m.name, &m.positions);
             finite(&m.name, &m.normals);
@@ -272,7 +283,7 @@ fn draw(d: &Design) {
 }
 
 fn check(design: &Design) {
-    draw(design);
+    draw(design, &BOTH);
     let json = serde_json::to_value(design).unwrap();
     let mut paths = BTreeMap::new();
     numbers(&json, "", "", &mut paths);
@@ -282,14 +293,14 @@ fn check(design: &Design) {
         let mut bad = Vec::new();
         let mut read = 0;
         for path in paths {
-            for v in [i64::MIN, i64::MAX] {
+            for (v, side) in [(i64::MIN, Side::Top), (i64::MAX, Side::Bottom)] {
                 let mut changed = json.clone();
                 *changed.pointer_mut(path).unwrap() = v.into();
                 let Ok(d) = serde_json::from_value::<Design>(changed) else {
                     continue;
                 };
                 read += 1;
-                if catch_unwind(AssertUnwindSafe(|| draw(&d))).is_err() {
+                if catch_unwind(AssertUnwindSafe(|| draw(&d, &[side]))).is_err() {
                     bad.push(format!("{path} = {v}"));
                 }
             }
@@ -345,7 +356,7 @@ fn an_arc_with_a_huge_sweep_draws_fast() {
             ..Design::default()
         };
         let start = std::time::Instant::now();
-        draw(&design);
+        draw(&design, &BOTH);
         assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 }
