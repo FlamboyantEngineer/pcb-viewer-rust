@@ -103,10 +103,11 @@ impl Mask {
             && self.bits[y as usize * self.width as usize + x as usize]
     }
 
-    /// Whether the pixel holding board point `p` is set.
+    /// Whether the pixel holding board point `p` is set; `false` outside `frame`.
     pub fn at(&self, frame: &Frame, p: Pt) -> bool {
-        let [x, y] = frame.to_px(p);
-        self.get(x.floor() as i64, y.floor() as i64)
+        frame
+            .pixel_of(p)
+            .is_some_and(|(x, y)| self.get(i64::from(x), i64::from(y)))
     }
 
     /// Number of set pixels.
@@ -302,6 +303,8 @@ pub(crate) fn not_copper(it: &Item) -> bool {
 pub(crate) enum Shape {
     Fill(Path),
     Stroke(Path, f32),
+    /// A circle's outline: centre, radius and width.
+    Ring([f32; 2], f32, f32),
 }
 
 /// The pixel path of `prim` on `frame`, if it has any ink there. All strokes of a text share
@@ -322,13 +325,12 @@ pub(crate) fn shape(prim: &Prim, frame: &Frame) -> Option<Shape> {
             radius,
             width,
         } => {
-            let [x, y] = frame.to_px(*center);
-            let p = PathBuilder::from_circle(x, y, (radius * s).max(1e-3))?;
-            Some(if *width > 0.0 {
-                Shape::Stroke(p, width * s)
+            let at = frame.to_px(*center);
+            if *width > 0.0 {
+                Some(Shape::Ring(at, radius * s, width * s))
             } else {
-                Shape::Fill(p)
-            })
+                circle(at, radius * s).map(Shape::Fill)
+            }
         }
         Prim::Text { .. } => {
             let t = prim.stroke_text()?;
@@ -336,6 +338,11 @@ pub(crate) fn shape(prim: &Prim, frame: &Frame) -> Option<Shape> {
         }
         Prim::Image { .. } => None,
     }
+}
+
+/// A circle, at least a speck.
+fn circle([x, y]: [f32; 2], radius: f32) -> Option<Path> {
+    PathBuilder::from_circle(x, y, radius.max(1e-3))
 }
 
 /// One path of every ring (or polyline) with at least one point, in pixels. A ring with a
@@ -395,6 +402,20 @@ pub(crate) fn paint_with(
 ) {
     match shape {
         Shape::Fill(p) => pixmap.fill_path(p, brush, FillRule::EvenOdd, to, None),
+        Shape::Ring(at, radius, w) => {
+            // A pen as wide as the circle leaves no hole, where stroking the path would.
+            let width = w.max(min_width);
+            let dot = width >= 2.0 * radius;
+            let radius = if dot { radius + width / 2.0 } else { *radius };
+            if let Some(p) = circle(*at, radius) {
+                let ring = if dot {
+                    Shape::Fill(p)
+                } else {
+                    Shape::Stroke(p, width)
+                };
+                paint_with(pixmap, &ring, brush, min_width, to);
+            }
+        }
         Shape::Stroke(p, w) => {
             let width = w.max(min_width);
             if !(width.is_finite() && width > 0.0) {
