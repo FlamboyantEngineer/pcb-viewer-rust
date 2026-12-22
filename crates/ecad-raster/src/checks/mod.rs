@@ -74,6 +74,7 @@ pub(crate) struct Canvas<'a> {
 }
 
 impl<'a> Canvas<'a> {
+    /// A canvas on `frame`, which must be valid ([`Frame::is_valid`]).
     pub fn new(frame: &'a Frame, background: [u8; 3]) -> Canvas<'a> {
         let mut pixmap = Pixmap::new(frame.width, frame.height).expect("frame has pixels");
         pixmap.fill(rgb(background));

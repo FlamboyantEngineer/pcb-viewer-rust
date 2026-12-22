@@ -29,16 +29,26 @@ pub struct CompareReport {
     pub image: Image,
 }
 
-/// Compares masks `a` and `b` of `frame` pixel for pixel.
+/// Compares masks `a` and `b` of `frame` pixel for pixel. The picture has no pixels when the
+/// frame is not valid ([`Frame::is_valid`]).
+///
+/// # Panics
+///
+/// Panics when the masks have different sizes.
 pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
     let both = a.and(b);
     let a_only = a.and_not(b);
     let b_only = b.and_not(a);
     let union = a.or(b).count();
-    let mut c = Canvas::new(frame, [0, 0, 0]);
-    c.mask(&a_only, palette::A);
-    c.mask(&b_only, palette::B);
-    c.mask(&both, palette::BOTH);
+    let image = if frame.is_valid() {
+        let mut c = Canvas::new(frame, [0, 0, 0]);
+        c.mask(&a_only, palette::A);
+        c.mask(&b_only, palette::B);
+        c.mask(&both, palette::BOTH);
+        c.finish()
+    } else {
+        Mask::new(frame).to_image()
+    };
     CompareReport {
         a_mm2: a.area_mm2(frame),
         b_mm2: b.area_mm2(frame),
@@ -51,7 +61,7 @@ pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
             both.count() as f32 / union as f32
         },
         both_bounds: both.bounds_mm(frame),
-        image: c.finish(),
+        image,
     }
 }
 

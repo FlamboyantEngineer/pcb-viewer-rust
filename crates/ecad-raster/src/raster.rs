@@ -73,8 +73,12 @@ pub struct Mask {
 }
 
 impl Mask {
-    /// An empty mask the size of `frame`.
+    /// An empty mask the size of `frame`; one without pixels when the frame is not
+    /// [valid](Frame::is_valid).
     pub fn new(frame: &Frame) -> Mask {
+        if !frame.is_valid() {
+            return Mask::empty();
+        }
         Mask {
             width: frame.width,
             height: frame.height,
@@ -116,18 +120,30 @@ impl Mask {
     }
 
     /// Pixels set in both.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the masks have different sizes.
     #[must_use]
     pub fn and(&self, other: &Mask) -> Mask {
         self.zip(other, |a, b| a && b)
     }
 
     /// Pixels set in either.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the masks have different sizes.
     #[must_use]
     pub fn or(&self, other: &Mask) -> Mask {
         self.zip(other, |a, b| a || b)
     }
 
     /// Pixels set here and not in `other`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the masks have different sizes.
     #[must_use]
     pub fn and_not(&self, other: &Mask) -> Mask {
         self.zip(other, |a, b| a && !b)
@@ -395,9 +411,12 @@ pub(crate) fn paint_with(
     }
 }
 
-/// A transparent pixmap of `frame`'s size; `None` for a frame without pixels.
+/// A transparent pixmap of `frame`'s size; `None` for a frame that is not valid.
 fn new_pixmap(frame: &Frame) -> Option<Pixmap> {
-    Pixmap::new(frame.width, frame.height)
+    frame
+        .is_valid()
+        .then(|| Pixmap::new(frame.width, frame.height))
+        .flatten()
 }
 
 /// The pixels of `pm` with any ink; `None` stands for a frame without pixels.
@@ -489,7 +508,8 @@ pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
 /// Coverage of `layer` on `frame`. With `nets`, only copper of those nets counts (plus,
 /// with `kinds`, only those kinds of objects); removed copper, antipads and drill holes are
 /// always cut out of copper. Works on every layer: copper, silkscreen, mask, paste, courtyard, fabrication,
-/// outline and the drill holes (`Layer::Drill` draws every hole).
+/// outline and the drill holes (`Layer::Drill` draws every hole). The mask has no pixels when
+/// the frame is not valid ([`Frame::is_valid`]).
 pub fn layer_mask(
     board: &Board,
     frame: &Frame,
@@ -574,7 +594,8 @@ fn layer_pixels(
 }
 
 /// The net on each pixel of copper `layer`, with only `kinds` of objects (all by default).
-/// Drilled pixels have no copper.
+/// Drilled pixels have no copper. Without pixels when the frame is not valid
+/// ([`Frame::is_valid`]).
 pub fn net_map(board: &Board, frame: &Frame, layer: Layer, kinds: Option<&[ItemKind]>) -> NetMap {
     net_map_in(&drawing(board, Side::Top), frame, layer, kinds)
 }
@@ -621,7 +642,8 @@ pub(crate) fn net_map_in(
     }
 }
 
-/// The board itself: inside the outline, less cut-outs. Empty without an outline.
+/// The board itself: inside the outline, less cut-outs. Empty without an outline, and without
+/// pixels when the frame is not valid ([`Frame::is_valid`]).
 pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
     let Some(mut pm) = new_pixmap(frame) else {
         return Mask::empty();
@@ -918,5 +940,43 @@ pub(crate) mod tests {
         });
         let plate = count(&b);
         assert!((plate - (42.0 - k)).abs() < 1.5, "{plate} {k}");
+    }
+
+    /// V7-10: a frame a caller wrote or deserialised gives masks without pixels, not a panic.
+    #[test]
+    fn a_zero_sized_frame_does_not_panic() {
+        use crate::{ImageSpec, checks::compare, render_mask, render_styled};
+        let b = slot_board();
+        let good = frame_10();
+        assert!(good.is_valid());
+        for f in [
+            Frame { width: 0, ..good },
+            Frame { height: 0, ..good },
+            Frame {
+                width: u32::MAX,
+                height: u32::MAX,
+                ..good
+            },
+            Frame {
+                px_per_mm: 0.0,
+                ..good
+            },
+            Frame {
+                px_per_mm: f32::NAN,
+                ..good
+            },
+        ] {
+            assert!(!f.is_valid());
+            let mask = layer_mask(&b, &f, Layer::TOP_COPPER, None, None);
+            assert!(mask.bits.is_empty() && mask == Mask::new(&f), "{f:?}");
+            assert_eq!(render_mask(&b, &f, &ImageSpec::default()), mask);
+            assert_eq!(board_mask(&b, &f), mask);
+            let map = net_map(&b, &f, Layer::TOP_COPPER, None);
+            assert_eq!(map.copper(), mask);
+            let error = render_styled(&b, &f, &ImageSpec::default()).unwrap_err();
+            assert_eq!(error.code, "invalid_frame");
+            let image = compare(&f, &mask, &mask).image;
+            assert_eq!((image.width, image.height), (0, 0));
+        }
     }
 }

@@ -232,6 +232,17 @@ impl Frame {
         }
     }
 
+    /// Whether the frame can be drawn on: 1 to [`MAX_SIDE`] pixels each way and a positive,
+    /// finite scale. Every frame made by this crate is valid; one written or deserialised by
+    /// a caller may not be, and masks and net maps on it have no pixels.
+    pub fn is_valid(&self) -> bool {
+        let side = 1..=MAX_SIDE;
+        side.contains(&self.width)
+            && side.contains(&self.height)
+            && self.px_per_mm.is_finite()
+            && self.px_per_mm > 0.0
+    }
+
     /// Number of pixels.
     pub fn len(&self) -> usize {
         self.width as usize * self.height as usize

@@ -140,14 +140,21 @@ pub(crate) fn check_nets(board: &Board, nets: &BTreeSet<usize>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, or when the drawing cannot be rasterised.
+/// Fails on an unknown net, or a frame that is not valid ([`Frame::is_valid`]).
 pub fn render_styled(board: &Board, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
     check_nets(board, &spec.nets)?;
+    if !frame.is_valid() {
+        return Err(Error::new(
+            "invalid_frame",
+            "The frame has no pixels, too many, or no scale",
+        ));
+    }
     styled_in(&drawing(board, spec.side), frame, spec)
 }
 
 /// The mask `spec` asks for on `frame`: the union of its layers, only its nets when it
-/// names any, with drill holes cut out of copper.
+/// names any, with drill holes cut out of copper. It has no pixels when the frame is not
+/// valid ([`Frame::is_valid`]).
 pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
     mask_in(board, &drawing(board, Side::Top), frame, spec)
 }
