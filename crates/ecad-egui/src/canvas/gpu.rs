@@ -258,11 +258,18 @@ pub(super) struct NetMask {
     table: Vec<u8>,
 }
 
+/// Net ids from here on are not told apart by the `f32` a vertex carries ([`net_of`]), so the
+/// table never grows past it.
+const MAX_NET_ID: usize = 1 << 24;
+
 impl NetMask {
-    pub(super) fn new(nets: &BTreeSet<usize>) -> Self {
-        let len = nets.last().map_or(1, |n| n + 1);
-        let mut table = vec![0; len];
-        for &n in nets {
+    /// The table of `nets` for a drawing whose largest net id is `max_net`: no artwork has a
+    /// larger id, so a larger one takes no room.
+    pub(super) fn new(nets: &BTreeSet<usize>, max_net: Option<usize>) -> Self {
+        let mut table = vec![0; 1];
+        let end = max_net.map_or(0, |n| n.min(MAX_NET_ID - 1) + 1);
+        for &n in nets.range(..end) {
+            table.resize(n + 1, 0);
             table[n] = 255;
         }
         Self {
@@ -287,7 +294,7 @@ pub(super) struct Draw {
     pub tint: Tint,
     /// Draw only the items on these nets (and the clear items that erase them).
     pub only: Option<Arc<NetMask>>,
-    /// Set when the layer shaders cannot be built on the context: the view then draws its
+    /// Set when the context refuses the shaders or another object the layers need: the view then draws its
     /// layers on the CPU.
     pub failed: Arc<AtomicBool>,
 }
@@ -431,7 +438,7 @@ void main() {
 
     pub(super) struct Gpu2d {
         /// The context the resources below belong to.
-        context: usize,
+        context: crate::glsl::ContextOf<glow::Context>,
         programs: Option<Programs>,
         failed: bool,
         buffers: Option<HashMap<u64, Uploaded>>,
@@ -470,6 +477,21 @@ void main() {
         }
     }
 
+    unsafe fn delete_target(gl: &glow::Context, t: Target) {
+        unsafe {
+            if t.draw != t.resolve {
+                gl.delete_framebuffer(t.draw);
+            }
+            for rb in t.renderbuffers {
+                gl.delete_renderbuffer(rb);
+            }
+            gl.delete_framebuffer(t.resolve);
+            gl.delete_texture(t.texture);
+        }
+    }
+
+    /// Makes the target of a coat. `None`, with nothing left behind and the screen's
+    /// framebuffer bound again, when the driver refuses it.
     unsafe fn make_target(gl: &glow::Context, size: (i32, i32)) -> Option<Target> {
         unsafe {
             let texture = gl.create_texture().ok()?;
@@ -494,7 +516,10 @@ void main() {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
-            let resolve = gl.create_framebuffer().ok()?;
+            let Ok(resolve) = gl.create_framebuffer() else {
+                gl.delete_texture(texture);
+                return None;
+            };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(resolve));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -541,27 +566,38 @@ void main() {
                     gl.delete_renderbuffer(rb);
                 }
             }
-            let stencil = renderbuffer(gl, 0, glow::DEPTH24_STENCIL8, size)?;
+            let stencil = renderbuffer(gl, 0, glow::DEPTH24_STENCIL8, size);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(resolve));
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::DEPTH_STENCIL_ATTACHMENT,
-                glow::RENDERBUFFER,
-                Some(stencil),
-            );
-            Some(Target {
+            if let Some(st) = stencil {
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    glow::DEPTH_STENCIL_ATTACHMENT,
+                    glow::RENDERBUFFER,
+                    Some(st),
+                );
+            }
+            let complete = stencil.is_some()
+                && gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            let target = Target {
                 size,
                 draw: resolve,
-                renderbuffers: vec![stencil],
+                renderbuffers: stencil.into_iter().collect(),
                 resolve,
                 texture,
-            })
+            };
+            if !complete {
+                log::warn!("2D: no offscreen target of {} x {} pixels", size.0, size.1);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                delete_target(gl, target);
+                return None;
+            }
+            Some(target)
         }
     }
 
     impl Gpu2d {
         pub(super) const EMPTY: Self = Self {
-            context: 0,
+            context: crate::glsl::ContextOf::NONE,
             programs: None,
             failed: false,
             buffers: None,
@@ -613,10 +649,9 @@ void main() {
 
         /// Forgets resources of another context (they cannot be freed from this one).
         fn adopt(&mut self, gl: &Arc<glow::Context>) {
-            let id = Arc::as_ptr(gl) as usize;
-            if self.context != id {
+            if !self.context.is(gl) {
                 *self = Self::EMPTY;
-                self.context = id;
+                self.context = crate::glsl::ContextOf::of(gl);
             }
         }
 
@@ -647,8 +682,14 @@ void main() {
             }
             unsafe {
                 let vao = gl.create_vertex_array().ok()?;
-                let vbo = gl.create_buffer().ok()?;
-                let ebo = gl.create_buffer().ok()?;
+                let (vbo, ebo) = match (gl.create_buffer(), gl.create_buffer()) {
+                    (Ok(vbo), Ok(ebo)) => (vbo, ebo),
+                    (vbo, ebo) => {
+                        vbo.into_iter().chain(ebo).for_each(|b| gl.delete_buffer(b));
+                        gl.delete_vertex_array(vao);
+                        return None;
+                    }
+                };
                 gl.bind_vertex_array(Some(vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
                 gl.buffer_data_u8_slice(
@@ -733,16 +774,7 @@ void main() {
         fn target(&mut self, gl: &glow::Context, size: (i32, i32)) -> Option<&Target> {
             if self.target.as_ref().is_some_and(|t| t.size != size) {
                 let t = self.target.take()?;
-                unsafe {
-                    if t.draw != t.resolve {
-                        gl.delete_framebuffer(t.draw);
-                    }
-                    for rb in t.renderbuffers {
-                        gl.delete_renderbuffer(rb);
-                    }
-                    gl.delete_framebuffer(t.resolve);
-                    gl.delete_texture(t.texture);
-                }
+                unsafe { delete_target(gl, t) };
             }
             if self.target.is_none() {
                 self.target = unsafe { make_target(gl, size) };
@@ -750,8 +782,8 @@ void main() {
             self.target.as_ref()
         }
 
-        /// Draws `draw`; `false` when the layer shaders cannot be built on this context
-        /// (nothing is drawn then).
+        /// Draws `draw`; `false` when this context refuses the layer shaders or another
+        /// object the drawing needs (nothing is drawn then).
         pub(super) fn paint(
             &mut self,
             gl: &Arc<glow::Context>,
@@ -769,12 +801,12 @@ void main() {
             };
             let (ink, composite, empty) = (programs.ink, programs.composite, programs.empty);
             let Some((vao, count)) = self.upload(gl, &draw.mesh) else {
-                return true;
+                return false;
             };
             let nets = match &draw.only {
                 Some(mask) => match self.nets(gl, mask) {
                     Some(n) => Some(n),
-                    None => return true,
+                    None => return false,
                 },
                 None => None,
             };
@@ -812,7 +844,7 @@ void main() {
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
                 let Some(t) = self.target(gl, size) else {
-                    return true;
+                    return false;
                 };
                 let (draw_fb, resolve, texture) = (t.draw, t.resolve, t.texture);
                 // Draw the coat: last ink wins, clear items write transparency.
@@ -978,9 +1010,16 @@ mod tests {
     #[test]
     fn net_masks_mark_the_highlighted_nets() {
         let nets = BTreeSet::from([2, 5]);
-        let mask = NetMask::new(&nets);
+        let mask = NetMask::new(&nets, Some(7));
         assert_eq!(mask.table, vec![0, 0, 255, 0, 0, 255]);
         assert!(mask.is_for(&nets));
         assert!(!mask.is_for(&BTreeSet::from([2])));
+        // Ids that no artwork has take no room.
+        let far = BTreeSet::from([2, 5, 1_000_000_000, usize::MAX]);
+        let mask = NetMask::new(&far, Some(7));
+        assert_eq!(mask.table, vec![0, 0, 255, 0, 0, 255]);
+        assert!(mask.is_for(&far));
+        assert_eq!(NetMask::new(&far, None).table, vec![0]);
+        assert_eq!(NetMask::new(&far, Some(usize::MAX)).table.len(), 6);
     }
 }

@@ -42,7 +42,7 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
 ## PV-V2D-4 Drawing
 
 - **4.1** With `set_gpu` layers are drawn by OpenGL, with GLSL 1.30 or ES 3.00. When that fails the view
-  goes back to egui triangles by itself.
+  goes back to egui triangles by itself, also when the driver refuses a buffer or the offscreen target.
 - **4.2** Text needs a font (PV-FONT-2). The host supplies egui's fonts.
 - **4.3** Pictures on a sheet are shown with the feature `images`: PNG, JPEG and BMP. Without it, or for
   other formats, a frame names the type.

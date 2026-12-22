@@ -380,6 +380,8 @@ pub struct DrawingView {
     selection_tessellations: u64,
     hover_cache: Option<(u64, Owner, Option<Shape>)>,
     drag_box: Option<Pos2>,
+    /// The largest net id of the drawing.
+    max_net: Option<usize>,
     last_rect: Rect,
     fonts_ready: bool,
     /// Bounds of every item, computed once per drawing for picking.
@@ -475,6 +477,7 @@ impl DrawingView {
             selection_tessellations: 0,
             hover_cache: None,
             drag_box: None,
+            max_net: None,
             last_rect: Rect::NOTHING,
             fonts_ready: false,
             item_bounds: ItemBounds::default(),
@@ -522,6 +525,10 @@ impl DrawingView {
         self.screen = None;
         self.highlight_cache = None;
         self.selection_tess = None;
+        self.net_mask = None;
+        self.max_net = (self.drawing.layers.iter())
+            .flat_map(|l| l.items.iter().filter_map(|it| it.net))
+            .max();
         self.hover_cache = None;
         self.item_bounds = self.drawing.item_bounds();
         self.pick_owners = None;
@@ -1139,7 +1146,7 @@ impl DrawingView {
         if let Some(n) = net {
             if self.gpu {
                 if self.net_mask.as_ref().is_none_or(|m| !m.is_for(n)) {
-                    self.net_mask = Some(Arc::new(gpu::NetMask::new(n)));
+                    self.net_mask = Some(Arc::new(gpu::NetMask::new(n, self.max_net)));
                 }
             } else {
                 self.prepare_nets(n);
@@ -2607,7 +2614,7 @@ mod tests {
             .filter(|m| {
                 m.gpu
                     .as_ref()
-                    .is_some_and(|g| g.has_any(&super::gpu::NetMask::new(&[net].into())))
+                    .is_some_and(|g| g.has_any(&super::gpu::NetMask::new(&[net].into(), Some(net))))
             })
             .count();
         let lit = Highlight {
