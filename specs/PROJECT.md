@@ -36,7 +36,9 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/project.r
 ## PV-PRJ-4 Pins and nets
 
 - **4.1** Each pin has its schematic net and the net of its pads on the board, by pad number
-  (`Pin::pad_numbers`).
+  (`Pin::pad_numbers`). When the pins or pads of one number are on different nets, there is a row for
+  each net: equal names side by side, the others with the first net of the other side. Pins without a
+  number have a row each.
 - **4.2** `net_rows` lists the nets with their pins, `net_mismatches` runs the net check of PV-PRJ-5 alone,
   `nets_of` gives the nets of one part, and `component` finds a row by designator.
 - **4.3** In a KiCad design a pin marked "no connect" is expected on the board net
@@ -51,14 +53,15 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/project.r
 | `INVALID_SHEET_INSTANCE` | error | The saved sheet hierarchy has invalid indices. It is rebuilt from the sheets. |
 | `SHEET_INSTANCE_LIMIT` | error | The hierarchy was cut at a limit ([LIMITS.md](LIMITS.md)). |
 | `AMBIGUOUS_REFERENCE` | warning | Symbols with one designator differ in library id or value, or several footprints use it. |
-| `DUPLICATE_REFERENCE` | warning | One unit of a part is placed twice in the same sheet instance. |
+| `DUPLICATE_REFERENCE` | warning | One unit of a part is placed by two symbols, on any sheets, or by one symbol of a reused sheet that names it in both uses. |
 | `BUS_MEMBER_LIMIT` | warning | A bus has too many members or an alias that contains itself; some members are not connected. |
 | `SHEET_PATH_LIMIT` | warning | Sheet paths are too long for the net names ([NETS.md](NETS.md), 3.8). |
 | `VALUE_MISMATCH` | warning | Schematic and board give different values. |
 | `NET_MISMATCH` | warning | A schematic net is split over several board nets, or a board net joins several schematic nets. |
 | `UNMATCHED_REFERENCE` | info | A part is only in the schematic or only on the board. |
 
-- **5.1** `UNMATCHED_REFERENCE` and `NET_MISMATCH` need both a schematic and a board. Parts excluded
+- **5.1** `UNMATCHED_REFERENCE` and `NET_MISMATCH` need both a schematic and a board. A schematic
+  with sheets but no parts counts. Parts excluded
   from the board are not reported as missing there.
 - **5.2** Checks run after the variant is applied, except `VALUE_MISMATCH`, which compares the saved
   values.

@@ -32,6 +32,7 @@
 pub mod connectivity;
 
 use std::borrow::Cow;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use ecad_model::schematic::{FieldRole, Schematic};
@@ -73,8 +74,7 @@ pub struct SymbolRef {
 
 /// A component, matched across schematic and board by designator. Every placement with an
 /// unannotated designator (such as `R?` or `REF**`) is a row of its own. An annotated
-/// one that places the same unit twice in one sheet instance stays one row and raises
-/// `DUPLICATE_REFERENCE`.
+/// one that places the same unit twice stays one row and raises `DUPLICATE_REFERENCE`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct ComponentRow {
@@ -103,6 +103,9 @@ pub struct ComponentRow {
 }
 
 /// A pin of a component, with its schematic and board nets.
+///
+/// A number is listed once unless its pins or pads are on different nets: then there is a row for
+/// each of these nets. Pins without a number have a row each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct PinRow {
@@ -230,9 +233,9 @@ impl Project {
         });
         let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
         let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
-        // Units placed per annotated designator, as (instance, unit), and the designators
-        // that place one unit twice in one instance.
-        let mut placed: BTreeMap<String, BTreeSet<(usize, u32)>> = BTreeMap::new();
+        // The first symbol that places each unit of an annotated designator, and the
+        // designators that place one unit more than once.
+        let mut placed: BTreeMap<(String, u32), Placed> = BTreeMap::new();
         let mut duplicated: BTreeSet<String> = BTreeSet::new();
 
         // The schematic with its instance list, borrowed when the reader built it.
@@ -281,12 +284,27 @@ impl Project {
                             .entry(des.clone())
                             .or_default()
                             .insert((sym.lib_id.clone(), sym.value.clone()));
-                        if !placed
-                            .entry(des.clone())
-                            .or_default()
-                            .insert((ii, sym.unit_in(&inst.path)))
-                        {
-                            duplicated.insert(des.clone());
+                        // A sheet used again places its symbols again. That is a duplicate
+                        // only when the source names the part in both uses.
+                        let named = sym
+                            .instance_designators
+                            .contains_key(&inst.path)
+                            .then_some(inst.path.as_str());
+                        let symbol = (inst.sheet, si);
+                        match placed.entry((des.clone(), sym.unit_in(&inst.path))) {
+                            Entry::Vacant(e) => {
+                                e.insert(Placed { symbol, named });
+                            }
+                            Entry::Occupied(mut e) => {
+                                let first = e.get_mut();
+                                let twice = named.is_some_and(|path| {
+                                    first.named.is_some_and(|other| other != path)
+                                });
+                                if first.symbol != symbol || twice {
+                                    duplicated.insert(des.clone());
+                                }
+                                first.named = first.named.or(named);
+                            }
                         }
                         des.clone()
                     } else {
@@ -369,7 +387,7 @@ impl Project {
             }
         }
 
-        let has_schematic = !rows.is_empty();
+        let has_schematic = schematic.as_ref().is_some_and(|s| !s.sheets.is_empty());
         let mut board_seen: BTreeMap<String, usize> = BTreeMap::new();
         if let Some(board) = &design.board {
             for (bi, c) in board.components.iter().enumerate() {
@@ -558,6 +576,7 @@ impl Project {
             let sch = board_to_sch.get(board).filter(|s| s.len() == 1)?.first()?;
             (shown(sch) == board).then(|| sch.clone())
         };
+        let mut last = None;
         for p in &self.pins {
             let Some(key) = p.schematic_net.clone().or_else(|| {
                 let board = p.board_net.as_deref()?;
@@ -579,6 +598,17 @@ impl Project {
             }
             if acc.designators.insert(p.designator.clone()) {
                 acc.row.designators.push(p.designator.clone());
+            }
+            // A pin whose pads are on several nets has a row for each of them.
+            let again = last.is_some_and(|l: &PinRow| {
+                !p.number.is_empty()
+                    && (&l.designator, &l.number) == (&p.designator, &p.number)
+                    && l.schematic_net == p.schematic_net
+                    && l.board_net != p.board_net
+            });
+            last = Some(p);
+            if again && p.schematic_net.is_some() {
+                continue;
             }
             acc.row.pins.push((p.designator.clone(), p.number.clone()));
         }
@@ -766,12 +796,18 @@ fn pins(
     }
     let mut out = Vec::new();
     for c in components {
-        let mut rows: BTreeMap<String, PinRow> = BTreeMap::new();
-        let mut no_connects = Vec::new();
+        // By number; a pin without one is a contact of its own, told apart by the count.
+        let mut contacts: BTreeMap<(String, usize), Contact> = BTreeMap::new();
+        let mut unnumbered = 0_usize;
+        let mut symbols = HashSet::new();
         if let Some(sch) = sch {
             for r in &c.symbols {
                 let inst = &sch.instances[r.instance];
                 let sym = &sch.sheets[inst.sheet].symbols[r.symbol];
+                // The same symbol again, on a sheet used twice whose source does not name its
+                // parts per use: the nets of the first use stand for the part.
+                let again = !symbols.insert((inst.sheet, r.symbol))
+                    && !sym.instance_designators.contains_key(&inst.path);
                 for (pi, pin) in sym.pins_in(&inst.path).iter().enumerate() {
                     let id = PinRef {
                         instance: r.instance,
@@ -780,18 +816,23 @@ fn pins(
                     };
                     let net = net_of.get(&id);
                     for number in pin.pad_numbers() {
-                        let row = rows.entry(number.clone()).or_insert_with(|| PinRow {
-                            designator: c.designator.clone(),
-                            number: number.clone(),
-                            name: pin.name.clone(),
-                            schematic_net: None,
-                            board_net: None,
-                        });
-                        if row.schematic_net.is_none() {
-                            row.schematic_net = net.map(|n| (*n).to_owned());
-                            if net.is_none() && isolated.contains(&id) {
-                                no_connects.push(number.clone());
+                        if number.is_empty() {
+                            unnumbered += 1;
+                        }
+                        let own = if number.is_empty() { unnumbered } else { 0 };
+                        let contact =
+                            contacts
+                                .entry((number.clone(), own))
+                                .or_insert_with(|| Contact {
+                                    name: pin.name.clone(),
+                                    ..Contact::default()
+                                });
+                        match net {
+                            Some(net) if !again || contact.schematic.is_empty() => {
+                                contact.schematic.insert((*net).to_owned());
                             }
+                            None if isolated.contains(&id) => contact.no_connect = true,
+                            _ => {}
                         }
                     }
                 }
@@ -799,42 +840,89 @@ fn pins(
         }
         if let (Some(board), Some(bi)) = (&design.board, c.board) {
             for pad in pads_of.get(&bi).into_iter().flatten() {
-                let net = pad
-                    .net
-                    .and_then(|n| board.nets.get(n))
-                    .map(|n| n.name.clone());
-                let row = rows.entry(pad.number.clone()).or_insert_with(|| PinRow {
-                    designator: c.designator.clone(),
-                    number: pad.number.clone(),
-                    name: String::new(),
-                    schematic_net: None,
-                    board_net: None,
-                });
-                if row.board_net.is_none() {
-                    row.board_net = net.filter(|n| !n.is_empty());
+                let contact = contacts.entry((pad.number.clone(), 0)).or_default();
+                if let Some(net) = pad.net.and_then(|n| board.nets.get(n))
+                    && !net.name.is_empty()
+                {
+                    contact.board.insert(net.name.clone());
                 }
             }
         }
-        // Match KiCad XML for explicit no-connect markers, without making
-        // them wired nets. A connected unit of a shared pin takes priority.
-        for number in no_connects {
-            if let Some(row) = rows.get_mut(&number)
-                && row.schematic_net.is_none()
-            {
-                let name = if row.name.is_empty() || row.name == number || row.name == "~" {
+        let mut list: Vec<PinRow> = Vec::new();
+        for ((number, _), mut contact) in contacts {
+            // Match KiCad XML for explicit no-connect markers, without making
+            // them wired nets. A connected unit of a shared pin takes priority.
+            if contact.no_connect && contact.schematic.is_empty() {
+                let name = &contact.name;
+                let name = if name.is_empty() || *name == number || name == "~" {
                     String::new()
                 } else {
-                    format!("-{}", row.name)
+                    format!("-{name}")
                 };
-                row.schematic_net =
-                    Some(format!("unconnected-({}{name}-Pad{number})", c.designator));
+                contact
+                    .schematic
+                    .insert(format!("unconnected-({}{name}-Pad{number})", c.designator));
+            }
+            let name = contact.name.clone();
+            for (schematic_net, board_net) in contact.net_pairs() {
+                list.push(PinRow {
+                    designator: c.designator.clone(),
+                    number: number.clone(),
+                    name: name.clone(),
+                    schematic_net,
+                    board_net,
+                });
             }
         }
-        let mut list: Vec<PinRow> = rows.into_values().collect();
         list.sort_by(|a, b| natural_cmp(&a.number, &b.number));
         out.extend(list);
     }
     out
+}
+
+/// Where a unit of a part is placed first.
+struct Placed<'a> {
+    /// Sheet and symbol index.
+    symbol: (usize, usize),
+    /// Path of an instance for which the source names the part.
+    named: Option<&'a str>,
+}
+
+/// The pins and pads of one number of a part.
+#[derive(Default)]
+struct Contact {
+    name: String,
+    /// Different nets of its pins, and of its pads.
+    schematic: BTreeSet<String>,
+    board: BTreeSet<String>,
+    no_connect: bool,
+}
+
+impl Contact {
+    /// The nets of its pins and pads side by side, one pair in the usual case. Nets of one name
+    /// go together, then the others in order; what is left over goes with the first net of the
+    /// other side. Every net is in a pair.
+    fn net_pairs(self) -> Vec<(Option<String>, Option<String>)> {
+        let equal: Vec<String> = self.schematic.intersection(&self.board).cloned().collect();
+        let schematic: Vec<String> = self.schematic.difference(&self.board).cloned().collect();
+        let board: Vec<String> = self.board.difference(&self.schematic).cloned().collect();
+        let first = |rest: &[String]| equal.first().or_else(|| rest.first()).cloned();
+        let (any_schematic, any_board) = (first(&schematic), first(&board));
+        let mut out: Vec<_> = equal
+            .iter()
+            .map(|n| (Some(n.clone()), Some(n.clone())))
+            .collect();
+        for i in 0..schematic.len().max(board.len()) {
+            out.push((
+                schematic.get(i).cloned().or_else(|| any_schematic.clone()),
+                board.get(i).cloned().or_else(|| any_board.clone()),
+            ));
+        }
+        if out.is_empty() {
+            out.push((None, None));
+        }
+        out
+    }
 }
 
 /// The footprint name without its library (`Resistor_SMD:R_0603` → `R_0603`): the board
