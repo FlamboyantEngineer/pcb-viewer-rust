@@ -683,80 +683,58 @@ pub fn line_width(prim: &Prim, line: &str) -> Option<f32> {
     Some(plain.chars().count() as f32 * layout.em * font.advance_ratio())
 }
 
-/// Breaks `text` into lines no longer than `column` the way KiCad wraps text boxes: explicit
-/// `\n` stay; within a line, words are separated by spaces (a space inside KiCad markup such
-/// as `~{A B}` does not separate); a line breaks at the spaces before a word that would make
-/// it longer than `column - pen`, and those spaces are dropped; a word longer than the column
-/// is not broken. `width` measures a string as drawn.
+/// Breaks `text` into lines that fit a text box `column` wide, written with `pen`, filling each
+/// line before the next is begun. Lines break only at gaps between words, and the gap at a
+/// break is dropped; the line breaks of `text` stay. Spaces inside text markup (`~{A B}`) hold
+/// a word together. A word wider than the box is left whole. `width` measures a string as
+/// drawn.
 pub fn wrap_words(text: &str, column: f32, pen: f32, width: impl Fn(&str) -> f32) -> String {
+    let room = column - pen;
     let space = width(" ");
-    let limit = column - pen;
-    let mut out = String::new();
-    for (i, line) in text.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let (mut line_width, mut pending, mut buried) = (0.0_f32, 0usize, false);
-        let mut after_word = false;
-        for word in words(line) {
-            if word.is_empty() && after_word {
-                // The space that ends a word waits for the next word.
-                pending += 1;
-                after_word = false;
-                continue;
-            }
-            let w = if word.is_empty() { space } else { width(word) };
-            if line_width + pending as f32 * space + w > limit && pending > 0 {
-                out.push('\n');
-                line_width = 0.0;
-                pending = 0;
-                buried = true;
-            }
-            if word.is_empty() {
-                // Further spaces wait too, and may themselves start a new line.
-                pending += 1;
-                continue;
-            }
-            after_word = true;
-            if buried {
-                buried = false;
-            } else {
-                out.extend(std::iter::repeat_n(' ', pending));
-                line_width += pending as f32 * space;
-            }
-            out.push_str(word);
-            line_width += w;
-            pending = 0;
-        }
-    }
-    out
+    let wrap = |paragraph: &str| -> String {
+        let mut used = 0.0;
+        gaps_and_words(paragraph)
+            .map(|(gap, word)| {
+                let own = width(word);
+                let joined = used + gap.len() as f32 * space + own;
+                if gap.is_empty() || joined <= room {
+                    used = joined;
+                    format!("{gap}{word}")
+                } else {
+                    used = own;
+                    format!("\n{word}")
+                }
+            })
+            .collect()
+    };
+    text.split('\n').map(wrap).collect::<Vec<_>>().join("\n")
 }
 
-/// The words of a line, one empty entry per space between them (a word's single trailing
-/// space and every further space each count once), keeping KiCad markup groups whole.
-fn words(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0;
-    let bytes = line.as_bytes();
-    for (i, c) in line.char_indices() {
-        match c {
-            '{' if i > 0 && matches!(bytes[i - 1], b'~' | b'_' | b'^') => depth += 1,
-            '}' if depth > 0 => depth -= 1,
-            ' ' if depth == 0 => {
-                if start < i {
-                    out.push(&line[start..i]);
-                }
-                out.push("");
-                start = i + 1;
-            }
+/// A line of text as pairs of a word and the spaces before it. Spaces that end the line belong
+/// to no word and are left out.
+fn gaps_and_words(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let word_and_rest = rest.trim_start_matches(' ');
+        let gap = &rest[..rest.len() - word_and_rest.len()];
+        let (word, after) = word_and_rest.split_at(word_length(word_and_rest));
+        rest = after;
+        (!word.is_empty()).then_some((gap, word))
+    })
+}
+
+/// Length in bytes of the word `text` starts with: up to the first space outside markup.
+fn word_length(text: &str) -> usize {
+    let mut open_groups = 0_usize;
+    for (at, mark) in text.match_indices([' ', '{', '}']) {
+        match mark {
+            " " if open_groups == 0 => return at,
+            "{" if text[..at].ends_with(['~', '_', '^']) => open_groups += 1,
+            "}" => open_groups = open_groups.saturating_sub(1),
             _ => {}
         }
     }
-    if start < line.len() {
-        out.push(&line[start..]);
-    }
-    out
+    text.len()
 }
 
 /// Line pitch of outline-font text, in ems, at a line spacing of 1.

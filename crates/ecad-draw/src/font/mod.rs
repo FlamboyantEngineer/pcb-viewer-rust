@@ -246,19 +246,20 @@ fn script_scale(s: Script) -> f32 {
     if s == Script::Normal { 1.0 } else { 0.8 }
 }
 
-/// Where a tab moves the pen, as KiCad's stroke font does: to the next column that is a
-/// multiple of four glyph widths (counted in characters of the line, less one, plus a
-/// space), never backwards. `count` is the number of characters before the tab and becomes
-/// the column the tab ends on.
-fn tab_stop(font: &StrokeFont, x: f32, count: &mut usize, glyph_w: f32) -> f32 {
-    const TAB: usize = 4;
-    *count = (*count / TAB + 1) * TAB - 1;
-    let mut to = glyph_w * (*count as f32 + font.advance(' '));
-    while glyph_w > 0.0 && to <= x {
-        *count += TAB;
-        to += glyph_w * TAB as f32;
-    }
-    to
+/// Characters between two tab stops.
+const TAB_COLUMNS: usize = 4;
+/// More stops than any line reaches; keeps a line of extreme width finite.
+const MAX_TAB_STOP: f32 = 1e6;
+
+/// The stop a tab moves to, as `(position, column)`, from `x` with `typed` characters before
+/// the tab on the line. Stops are at every fourth column, and the stop of column `c` lies
+/// `c - 1` glyph widths and a space from the start of the line. The tab takes the first one
+/// whose column is past the characters and which lies past `x`.
+fn tab_stop(font: &StrokeFont, x: f32, typed: usize, glyph_w: f32) -> (f32, usize) {
+    let offset = font.advance(' ') - 1.0;
+    let columns_drawn = (x / glyph_w - offset).clamp(0.0, MAX_TAB_STOP);
+    let column = (typed.max(columns_drawn as usize) / TAB_COLUMNS + 1) * TAB_COLUMNS;
+    (glyph_w * (column as f32 + offset), column)
 }
 
 /// Width of one line's advances, in millimetres.
@@ -268,11 +269,13 @@ fn line_advance(font: &StrokeFont, line: &str, glyph_w: f32) -> f32 {
         let k = glyph_w * script_scale(r.script);
         for c in r.text.chars() {
             if c == '\t' {
-                x = tab_stop(font, x, &mut count, glyph_w);
-            } else if !c.is_control() {
-                x += font.advance(c) * k;
+                (x, count) = tab_stop(font, x, count, glyph_w);
+                continue;
             }
             count += 1;
+            if !c.is_control() {
+                x += font.advance(c) * k;
+            }
         }
     }
     x
@@ -330,13 +333,11 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             };
             let start = x;
             for c in r.text.chars() {
-                count += 1;
                 if c == '\t' {
-                    count -= 1;
-                    x = tab_stop(font, x, &mut count, gw);
-                    count += 1;
+                    (x, count) = tab_stop(font, x, count, gw);
                     continue;
                 }
+                count += 1;
                 if c.is_control() {
                     continue;
                 }

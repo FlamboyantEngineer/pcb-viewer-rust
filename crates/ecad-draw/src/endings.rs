@@ -1,10 +1,10 @@
-//! Line endings (arrows, circles, squares) on open drawn shapes, as KiCad 11 draws them
-//! (`common/line_ending.cpp`, `common/eda_shape.cpp`): the figure sits on the original end
+//! Line endings (arrows, circles, squares) on open drawn shapes, as KiCad 11 draws them: the
+//! figure sits on the original end
 //! point, turned to the outward tangent there, and the line body is shortened under it.
 
-use ecad_model::geometry::{Coord, LineEnding, LineEndingStyle, Shape, Stroke};
+use ecad_model::geometry::{Coord, LineEnding, LineEndingStyle, Shape, Stroke, arc_steps};
 
-use crate::{HAIRLINE, Prim, Pt, flatten_shape, len, pt, shape_prims};
+use crate::{HAIRLINE, Prim, Pt, TOLERANCE, flatten_shape, len, pt, shape_prims};
 
 /// Primitives for a drawn graphic: [`shape_prims`] for its body, shortened for the stroke's
 /// line endings, then the ending figures ([`ending_prims`]). `width` is the drawn stroke width
@@ -230,7 +230,7 @@ fn trim(points: &[Pt], d0: f32, d1: f32) -> Option<Vec<Pt>> {
 }
 
 /// A polyline with its first point moved `d0` towards the second and its last point `d1`
-/// towards the one before, never past them (KiCad's `ShortenPolyForEndings`); `None` when a
+/// towards the one before, never past them; `None` when a
 /// two-point polyline is no longer than both depths.
 fn shorten_ends(points: &[Pt], d0: f32, d1: f32) -> Option<Vec<Pt>> {
     let n = points.len();
@@ -254,47 +254,63 @@ fn shorten_ends(points: &[Pt], d0: f32, d1: f32) -> Option<Vec<Pt>> {
     (out.len() >= 2).then_some(out)
 }
 
-/// Pushes the figure of `e` with its tip or centre on `at`, +X along `dir`.
+/// Pushes the figure of `e` for its end point `at`, turned to face `dir`.
 fn figure(out: &mut Vec<Prim>, e: &LineEnding, line_nm: Coord, line: f32, at: Pt, dir: Pt) {
-    let (l, w) = e.effective_size(line_nm);
-    let (l, w) = (len(l), len(w));
-    if !(l > 0.0 && w > 0.0) {
+    let (length, width) = e.effective_size(line_nm);
+    let size = [len(length), len(width)];
+    if !(size[0] > 0.0 && size[1] > 0.0) {
         return;
     }
-    let pen = len(e.stroke_width);
-    let n = [-dir[1], dir[0]];
-    let map = |x: f32, y: f32| [at[0] + dir[0] * x + n[0] * y, at[1] + dir[1] * x + n[1] * y];
-    let ring: Vec<Pt> = match e.style {
-        LineEndingStyle::OpenArrow => {
-            out.push(Prim::Stroke {
-                points: vec![map(-l, -w / 2.0), map(0.0, 0.0), map(-l, w / 2.0)],
-                width: if pen > 0.0 { pen } else { line },
-                closed: false,
-            });
-            return;
-        }
-        LineEndingStyle::Arrow => vec![map(0.0, 0.0), map(-l, w / 2.0), map(-l, -w / 2.0)],
-        LineEndingStyle::Circle => (0..32)
-            .map(|i| {
-                let a = i as f32 / 32.0 * std::f32::consts::TAU;
-                map(l / 2.0 * a.cos(), w / 2.0 * a.sin())
-            })
-            .collect(),
-        LineEndingStyle::Square => vec![
-            map(l / 2.0, w / 2.0),
-            map(l / 2.0, -w / 2.0),
-            map(-l / 2.0, -w / 2.0),
-            map(-l / 2.0, w / 2.0),
-        ],
+    let points: Vec<Pt> = unit_figure(e.style, size)
+        .into_iter()
+        .map(|[along, across]| {
+            let (x, y) = (along * size[0], across * size[1]);
+            [
+                at[0] + dir[0] * x - dir[1] * y,
+                at[1] + dir[1] * x + dir[0] * y,
+            ]
+        })
+        .collect();
+    let closed = e.style != LineEndingStyle::OpenArrow;
+    let own_pen = Some(len(e.stroke_width)).filter(|pen| *pen > 0.0);
+    // A filled figure needs no outline; the open one is nothing but its outline.
+    let pen = if closed {
+        own_pen
+    } else {
+        own_pen.or(Some(line))
     };
-    if pen > 0.0 {
-        out.push(Prim::Stroke {
-            points: ring.clone(),
-            width: pen,
-            closed: true,
-        });
+    let fill = closed.then(|| Prim::Fill {
+        rings: vec![points.clone()],
+    });
+    out.extend(pen.map(|width| Prim::Stroke {
+        points,
+        width,
+        closed,
+    }));
+    out.extend(fill);
+}
+
+/// The corners of a figure one unit long and one wide: X along the line, away from it, with
+/// the end point at the origin. `size` is what it will be scaled to, in millimetres.
+fn unit_figure(style: LineEndingStyle, size: [f32; 2]) -> Vec<Pt> {
+    match style {
+        // Both arrows are the same two sides from the tip.
+        LineEndingStyle::Arrow | LineEndingStyle::OpenArrow => {
+            vec![[-1.0, -0.5], [0.0, 0.0], [-1.0, 0.5]]
+        }
+        LineEndingStyle::Square => vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]],
+        LineEndingStyle::Circle => {
+            // Whole quarters, so that the figure reaches its full length and width.
+            let radius = f64::from(size[0].max(size[1])) / 2.0 * 1e6;
+            let steps = 4 * arc_steps(radius, 90.0, TOLERANCE).max(3);
+            (0..steps)
+                .map(|i| {
+                    let (sin, cos) = (i as f32 / steps as f32 * std::f32::consts::TAU).sin_cos();
+                    [cos / 2.0, sin / 2.0]
+                })
+                .collect()
+        }
     }
-    out.push(Prim::Fill { rings: vec![ring] });
 }
 
 #[cfg(test)]

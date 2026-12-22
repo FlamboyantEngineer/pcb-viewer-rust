@@ -138,6 +138,8 @@ fn text_boxes_wrap_greedily_at_gaps() {
         // A gap at the start of a line stays, one at its end does not.
         ("  ab cd", 7.0, "  ab cd"),
         ("ab ", 9.0, "ab"),
+        // A gap wider than the box is still one gap.
+        ("ab        cd", 3.0, "ab\ncd"),
         // An overlong word stands alone; what follows starts anew.
         ("a toolongword b c", 5.0, "a\ntoolongword\nb c"),
         // Each paragraph starts at the full width, empty ones stay.
