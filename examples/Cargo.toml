@@ -20,10 +20,12 @@ i_overlay = { workspace = true }
 # Loads the system's EGL at run time: `pictures` draws the egui views without a window.
 khronos-egl = { version = "6", features = ["dynamic"] }
 
-# Used by the examples of the README only.
+# Used by the examples of the README and by the tests, which compare the renderers.
 [dev-dependencies]
 ecad-project = { path = "../crates/ecad-project", default-features = false }
 ecad-svg = { workspace = true }
+ecad-model = { workspace = true, features = ["serde"] }
+serde_json = { workspace = true }
 
 # Loading EGL and calling OpenGL is unsafe; only the `pictures` program does it.
 [lints.rust]

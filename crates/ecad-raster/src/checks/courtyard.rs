@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ecad_draw::board::zone_area;
+use ecad_draw::tess::fill_prims;
 use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
 use ecad_model::board::KeepOut;
 use ecad_model::{Board, Layer, Side};
@@ -440,7 +441,7 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
     for (i, z) in board.zones.iter().enumerate() {
         if let Some(k) = z.keepout {
             let rings: Vec<Vec<Pt>> = zone_area(z).map(contour_pts).collect();
-            rules.push((Some(i), None, z.layer, k, vec![Prim::Fill { rings }]));
+            rules.push((Some(i), None, z.layer, k, fill_prims(rings)));
         }
     }
     for (i, g) in board.graphics.iter().enumerate() {

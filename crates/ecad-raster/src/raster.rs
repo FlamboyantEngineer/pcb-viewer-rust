@@ -401,6 +401,8 @@ pub(crate) fn paint_with(
     to: Transform,
 ) {
     match shape {
+        // The rings of a fill never cross (`ecad_draw::Prim::Fill`), so this is the inside of
+        // the outline less the holes.
         Shape::Fill(p) => pixmap.fill_path(p, brush, FillRule::EvenOdd, to, None),
         Shape::Ring(at, radius, w) => {
             // A pen as wide as the circle leaves no hole, where stroking the path would.

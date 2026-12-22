@@ -10,9 +10,8 @@ panics. Constants named here are in the code of the crate given.
 | Bus ranges (`ecad-project`) | 1024 steps, bounds of 32 digits, 1 MiB of members | a plain net name |
 | Sheet paths in net names (`ecad-project`) | 4096 bytes each, 64 MiB together | number of the sheet, `SHEET_PATH_LIMIT` |
 | Track lengths (`ecad-model`) | 64 pads per net, 32 for stubs | net skipped, or stubs left out |
-| Arcs and Bézier board edges (`ecad-model`) | 720 chords each | coarser curve |
+| Arcs and Bézier curves (`ecad-model`, used by all) | 720 chords each | coarser curve |
 | Track lengths (`ecad-model`) | 32 tracks and 32 vias of one size joined at one point, 64 stretches of a track tried in a pad | the nearest are used, `joints_limited` |
-| Arcs (`ecad-model`) | 720 chords each | coarser curve |
 | Dashes (`ecad-draw`) | 20 000 marks per line | drawn solid |
 | Sheet frame (`ecad-draw`) | 512 zones per side | the rest is not drawn |
 | Label text gap (`ecad-draw`) | 0 to 10 text heights | the nearest of them, 0.15 when not finite |
@@ -32,11 +31,11 @@ panics. Constants named here are in the code of the crate given.
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
-| STEP (`pcb-scene3d`) | nesting 64, knot multiplicity 64, 200 000 placement steps | model, surface or placement left out |
 | Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |
 | Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
 
-- **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles count as 0, scales as 1,
-  and a 3D model with such coordinates is not drawn.
+- **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles and sizes count as 0,
+  scales as 1, and a 3D model with such coordinates is not drawn. Coordinates stop at the ends of the
+  64-bit range instead of wrapping.
 - **PV-LIMIT-1.2** There is no limit on the number of items on a board. Time and memory grow with it.
