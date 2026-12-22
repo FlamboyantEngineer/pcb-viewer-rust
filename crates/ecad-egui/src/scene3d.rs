@@ -1082,12 +1082,49 @@ mod gl {
         count: i32,
     }
 
+    /// Where the program keeps its uniforms, looked up once: each lookup is a string
+    /// comparison in the driver, or a call out of WebAssembly.
+    #[derive(Default)]
+    struct Uniforms {
+        vp: Option<glow::UniformLocation>,
+        view: Option<glow::UniformLocation>,
+        eye: Option<glow::UniformLocation>,
+        surface: Option<glow::UniformLocation>,
+        finish: Option<glow::UniformLocation>,
+        model: Option<glow::UniformLocation>,
+        normal: Option<glow::UniformLocation>,
+        color: Option<glow::UniformLocation>,
+        emissive: Option<glow::UniformLocation>,
+        tint: Option<glow::UniformLocation>,
+        fade: Option<glow::UniformLocation>,
+    }
+
+    impl Uniforms {
+        fn of(gl: &glow::Context, program: glow::Program) -> Self {
+            let at = |name: &str| unsafe { gl.get_uniform_location(program, name) };
+            Self {
+                vp: at("u_vp"),
+                view: at("u_view"),
+                eye: at("u_eye"),
+                surface: at("u_surface"),
+                finish: at("u_finish"),
+                model: at("u_model"),
+                normal: at("u_normal"),
+                color: at("u_color"),
+                emissive: at("u_emissive"),
+                tint: at("u_tint"),
+                fade: at("u_fade"),
+            }
+        }
+    }
+
     #[derive(Default)]
     pub(super) struct Gpu {
         /// The context the objects below were made in (its address), 0 before the first
         /// paint.
         context: usize,
         program: Option<glow::Program>,
+        uniforms: Uniforms,
         /// The shaders do not build here, so the view stays empty.
         pub(super) failed: bool,
         /// Generations of the scene and of the net overlay last uploaded.
@@ -1182,6 +1219,9 @@ mod gl {
             }
             self.program = crate::glsl::compile(gl, "3D", VS, FS, &["a_pos", "a_normal"]);
             self.failed = self.program.is_none();
+            if let Some(p) = self.program {
+                self.uniforms = Uniforms::of(gl, p);
+            }
             self.program
         }
 
@@ -1286,23 +1326,10 @@ mod gl {
                 gl.disable(glow::BLEND);
                 gl.disable(glow::CULL_FACE);
                 gl.use_program(Some(program));
-                let loc = |n: &str| gl.get_uniform_location(program, n);
-                gl.uniform_matrix_4_f32_slice(loc("u_vp").as_ref(), false, vp);
-                gl.uniform_3_f32(
-                    loc("u_view").as_ref(),
-                    view_dir[0],
-                    view_dir[1],
-                    view_dir[2],
-                );
-                gl.uniform_3_f32(loc("u_eye").as_ref(), eye[0], eye[1], eye[2]);
-                let u_surface = loc("u_surface");
-                let u_finish = loc("u_finish");
-                let u_model = loc("u_model");
-                let u_normal = loc("u_normal");
-                let u_color = loc("u_color");
-                let u_emissive = loc("u_emissive");
-                let u_tint = loc("u_tint");
-                let u_fade = loc("u_fade");
+                let u = &self.uniforms;
+                gl.uniform_matrix_4_f32_slice(u.vp.as_ref(), false, vp);
+                gl.uniform_3_f32(u.view.as_ref(), view_dir[0], view_dir[1], view_dir[2]);
+                gl.uniform_3_f32(u.eye.as_ref(), eye[0], eye[1], eye[2]);
                 let board = data.meshes.len();
                 let mut offset = false;
                 // Resolve all opaque copper first. A thin laminate is one optical
@@ -1345,8 +1372,8 @@ mod gl {
                             offset = on_net;
                         }
                         let (tint, fade) = look.of(on_net);
-                        gl.uniform_4_f32_slice(u_tint.as_ref(), &tint);
-                        gl.uniform_4_f32_slice(u_fade.as_ref(), &fade);
+                        gl.uniform_4_f32_slice(u.tint.as_ref(), &tint);
+                        gl.uniform_4_f32_slice(u.fade.as_ref(), &fade);
                         let Some(up) = self.buffers.get(key) else {
                             continue;
                         };
@@ -1356,19 +1383,19 @@ mod gl {
                         } else {
                             (m.surface, [m.metallic, m.roughness], color)
                         };
-                        gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                        gl.uniform_matrix_4_f32_slice(u.model.as_ref(), false, &m.transform);
                         gl.uniform_matrix_3_f32_slice(
-                            u_normal.as_ref(),
+                            u.normal.as_ref(),
                             false,
                             &super::normal_matrix(&m.transform),
                         );
-                        gl.uniform_1_i32(u_surface.as_ref(), surface as i32);
+                        gl.uniform_1_i32(u.surface.as_ref(), surface as i32);
                         if surface != super::Surface::Model {
-                            gl.uniform_2_f32(u_finish.as_ref(), finish[0], finish[1]);
+                            gl.uniform_2_f32(u.finish.as_ref(), finish[0], finish[1]);
                         }
-                        gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
+                        gl.uniform_4_f32(u.color.as_ref(), color[0], color[1], color[2], color[3]);
                         gl.uniform_3_f32(
-                            u_emissive.as_ref(),
+                            u.emissive.as_ref(),
                             emission[0],
                             emission[1],
                             emission[2],
