@@ -1,6 +1,8 @@
 //! Exact Euclidean distance transforms and connected regions on masks.
 
-use crate::Mask;
+use std::collections::BTreeSet;
+
+use crate::{Mask, NetMap};
 
 /// For every pixel, the distance in pixels from its centre to the centre of the nearest
 /// pixel where `target` is set (0 on set pixels, infinite when none is set).
@@ -87,17 +89,30 @@ fn dt1(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
     }
 }
 
-/// Labels the 8-connected regions of `m`: 0 off the mask, 1.. per region.
-pub(crate) fn regions(m: &Mask) -> (Vec<u32>, u32) {
+/// The regions of one net each on a [`NetMap`].
+pub(crate) struct Regions {
+    /// Per pixel: 0 without copper, else the region, from 1.
+    pub labels: Vec<u32>,
+    /// The id in the map of each region, region 1 first.
+    pub ids: Vec<u32>,
+    /// Pairs of regions of different nets that touch, each once.
+    pub touching: BTreeSet<(u32, u32)>,
+}
+
+/// Labels the 8-connected regions of equal ids on `m`.
+pub(crate) fn regions(m: &NetMap) -> Regions {
     let (w, h) = (m.width as usize, m.height as usize);
     let mut label = vec![0u32; w * h];
-    let mut next = 0u32;
+    let mut ids = Vec::new();
+    let mut touching = BTreeSet::new();
     let mut stack = Vec::new();
     for start in 0..w * h {
-        if !m.bits[start] || label[start] != 0 {
+        let id = m.ids[start];
+        if id == 0 || label[start] != 0 {
             continue;
         }
-        next += 1;
+        ids.push(id);
+        let next = ids.len() as u32;
         label[start] = next;
         stack.push(start);
         while let Some(i) = stack.pop() {
@@ -109,15 +124,24 @@ pub(crate) fn regions(m: &Mask) -> (Vec<u32>, u32) {
                         continue;
                     }
                     let j = ny as usize * w + nx as usize;
-                    if m.bits[j] && label[j] == 0 {
-                        label[j] = next;
-                        stack.push(j);
+                    if m.ids[j] == id {
+                        if label[j] == 0 {
+                            label[j] = next;
+                            stack.push(j);
+                        }
+                    } else if label[j] != 0 {
+                        // The other region was labelled first: each contact is seen here.
+                        touching.insert((label[j], next));
                     }
                 }
             }
         }
     }
-    (label, next)
+    Regions {
+        labels: label,
+        ids,
+        touching,
+    }
 }
 
 #[cfg(test)]
@@ -153,9 +177,14 @@ mod tests {
 
     #[test]
     fn regions_split() {
-        let m = mask(5, 1, &[(0, 0), (1, 0), (3, 0)]);
-        let (l, n) = regions(&m);
-        assert_eq!(n, 2);
-        assert_eq!(l, vec![1, 1, 0, 2, 0]);
+        let m = NetMap {
+            width: 7,
+            height: 1,
+            ids: vec![4, 4, 0, 4, 9, 4, 0],
+        };
+        let r = regions(&m);
+        assert_eq!(r.labels, [1, 1, 0, 2, 3, 4, 0]);
+        assert_eq!(r.ids, [4, 4, 9, 4]);
+        assert_eq!(r.touching, BTreeSet::from([(2, 3), (3, 4)]));
     }
 }

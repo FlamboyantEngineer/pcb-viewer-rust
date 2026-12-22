@@ -548,10 +548,11 @@ pub(crate) fn layer_mask_in(
     nets: Option<&BTreeSet<usize>>,
     kinds: Option<&[ItemKind]>,
 ) -> Mask {
-    let pm = layer_pixels(d, frame, layer, kinds, |it| {
+    let ink = |it: &Item| {
         nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
             .then_some(Color::WHITE)
-    });
+    };
+    let pm = layer_pixels(d, frame, layer, kinds, ink, |_| true);
     inked(pm.as_ref())
 }
 
@@ -574,13 +575,14 @@ pub(crate) fn lands_in(
 }
 
 /// Apply clear polarity in paint order, then drill only the foils crossed by each
-/// bore. Masks and net ids share this pass so they describe the same copper.
+/// bore that `cuts`. Masks and net ids share this pass so they describe the same copper.
 fn layer_pixels(
     d: &BoardDrawing,
     frame: &Frame,
     layer: Layer,
     kinds: Option<&[ItemKind]>,
     ink: impl Fn(&Item) -> Option<Color>,
+    cuts: impl Fn(&Item) -> bool,
 ) -> Option<Pixmap> {
     let mut pm = new_pixmap(frame)?;
     let mut draw = |it: &Item, color| {
@@ -606,7 +608,7 @@ fn layer_pixels(
         for (it, span) in holes.items.iter().zip(&d.spans) {
             if layer == Layer::Drill {
                 draw(it, Color::WHITE);
-            } else if span.contains(layer) {
+            } else if span.contains(layer) && cuts(it) {
                 draw(it, Color::TRANSPARENT);
             }
         }
@@ -627,19 +629,26 @@ pub(crate) fn net_map_in(
     layer: Layer,
     kinds: Option<&[ItemKind]>,
 ) -> NetMap {
-    let pixels = layer_pixels(d, frame, layer, kinds, |it| {
+    net_map_of(d, frame, layer, kinds, |_| true, |_| true)
+}
+
+/// [`net_map_in`] of the copper that `keep`s, with only the bores that `cuts` cut out.
+pub(crate) fn net_map_of(
+    d: &BoardDrawing,
+    frame: &Frame,
+    layer: Layer,
+    kinds: Option<&[ItemKind]>,
+    keep: impl Fn(&Item) -> bool,
+    cuts: impl Fn(&Item) -> bool,
+) -> NetMap {
+    let ink = |it: &Item| {
         let id = it
             .net
             .filter(|&n| n < NetMap::NO_NET as usize - 1)
             .map_or(NetMap::NO_NET, |n| n as u32 + 1);
-        Some(Color::from_rgba8(
-            (id >> 16) as u8,
-            (id >> 8) as u8,
-            id as u8,
-            255,
-        ))
-    });
-    let Some(pm) = pixels else {
+        keep(it).then(|| Color::from_rgba8((id >> 16) as u8, (id >> 8) as u8, id as u8, 255))
+    };
+    let Some(pm) = layer_pixels(d, frame, layer, kinds, ink, cuts) else {
         return NetMap {
             width: 0,
             height: 0,

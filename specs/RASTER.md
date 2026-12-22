@@ -52,7 +52,10 @@ Lists stop at `limit` entries, 50 when it is 0.
   otherwise. A route runs between ends, branch points, and pads and vias of its net; tracks join
   where their ends are within 5 µm. In a margin of a side or of a net, a measured plane edge counts
   before a lower bound (`capped`, `left_capped`, `right_capped`). The net KiCad gives an unconnected
-  pin (`unconnected-(…)`) is never ground or a power plane. The work follows the number of tracks,
+  pin (`unconnected-(…)`) is never ground or a power plane. A net is not its own
+  reference unless `reference_nets` names it: without its own pour, ground or the other pours are.
+  Plated vias and pads of the reference nets are part of the plane; every other bore cuts it. The kind
+  of a gap is that on the whole board, also in a window that does not show it all. The work follows the number of tracks,
   not nets times tracks.
 - **3.3** `crosstalk` compares tracks only, by default. Its search radius is at most 32 pixels.
 - **3.4** `edge` needs a board outline that encloses an area. A distance is a lower bound (`capped`)
