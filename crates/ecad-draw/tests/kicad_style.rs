@@ -3,7 +3,7 @@
 //! where an outline starts or which way it runs.
 
 use ecad_draw::font::{StrokeFont, StrokeStyle, layout, line_width};
-use ecad_draw::sheet::{SheetTheme, kicad_global_label, sheet_drawing};
+use ecad_draw::sheet::{SheetTheme, kicad_global_label, sheet_drawing, sheet_drawing_in};
 use ecad_draw::{Anchor, Prim, wrap_words};
 use ecad_model::geometry::{HAlign, Point, Size, Text, TextMetrics, TextStyle, VAlign, mm};
 use ecad_model::schematic::{LabelKind, LabelShape, NetLabel, Sheet};
@@ -228,6 +228,100 @@ fn the_default_frame_has_a_border_and_zones() {
     };
     same_corners(&labels("2"), &[[85.0, 11.0], [85.0, 199.0]]);
     same_corners(&labels("B"), &[[11.0, 125.0], [286.0, 125.0]]);
+    // The last column and row are shorter; their labels stand in the middle of what is there.
+    same_corners(&labels("6"), &[[273.5, 11.0], [273.5, 199.0]]);
+    same_corners(&labels("D"), &[[11.0, 30.0], [286.0, 30.0]]);
     assert_eq!((labels("6").len(), labels("7").len()), (2, 0));
     assert_eq!((labels("D").len(), labels("E").len()), (2, 0));
+}
+
+/// PV-DRAW-3.4: the title block of a sheet with everything set stays in its corner, and every
+/// value inside its cell, however long.
+#[test]
+fn the_title_block_is_a_table_in_the_corner() {
+    let long = "a very long name of a sheet file that does not fit its cell.kicad_sch";
+    let mut sheet = Sheet {
+        paper: Some(Size::new(mm(297.0), mm(210.0))),
+        file_name: long.into(),
+        ..Sheet::default()
+    };
+    for (key, value) in [
+        ("title", "Two\nlines"),
+        ("date", "2026-03-04"),
+        ("revision", "C"),
+        ("sheet_number", "2"),
+        ("company", "Company name"),
+        ("comment9", "The ninth"),
+    ] {
+        sheet.title_block.insert(key.into(), value.into());
+    }
+    let block = |sheet: &Sheet| {
+        let d = sheet_drawing_in(sheet, "/", &SheetTheme::kicad());
+        let mut cells = Vec::new();
+        let mut texts = Vec::new();
+        for item in &d.layers[0].items {
+            let b = item.bounds();
+            match &item.prim {
+                Prim::Stroke { closed: true, .. } if b.min[0] > 100.0 => cells.push(b),
+                Prim::Text { text, .. }
+                    if b.min[0] > 184.0
+                        && b.min[1] > 11.8
+                        && b.max[1] < 100.0
+                        && b.max[0] < 285.2 =>
+                {
+                    texts.push((text.clone(), b));
+                }
+                _ => {}
+            }
+        }
+        (cells, texts)
+    };
+    let (cells, texts) = block(&sheet);
+    // Note, company, title, sheet and date, and the row of four.
+    assert_eq!(cells.len(), 1 + 1 + 1 + 2 + 4);
+    let said: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+    for want in [
+        "Title",
+        "Two lines",
+        "Date",
+        "2026-03-04",
+        "Revision",
+        "C",
+        "Size",
+        "A4",
+        "Sheet",
+        "/",
+        "File",
+        long,
+        "Page",
+        "2",
+        "Company",
+        "Company name",
+        "Note",
+        "The ninth",
+    ] {
+        assert!(said.contains(&want), "missing {want}: {said:?}");
+    }
+    for (text, b) in &texts {
+        let holds = |c: &&ecad_draw::Bounds| c.contains(b.min) && c.contains(b.max);
+        assert_eq!(cells.iter().filter(holds).count(), 1, "{text}: {b:?}");
+    }
+    for c in &cells {
+        assert!(c.min[0] > 184.8 && c.max[0] < 285.2, "{c:?}");
+        assert!(c.min[1] > 11.8 && c.max[1] < 60.0, "{c:?}");
+    }
+    // A bare sheet has the three standing rows.
+    let bare = Sheet {
+        paper: sheet.paper,
+        ..Sheet::default()
+    };
+    assert_eq!(block(&bare).0.len(), 7);
+    // A page with no room for a block has none, and draws without trouble.
+    let slip = Sheet {
+        paper: Some(Size::new(mm(30.0), mm(26.0))),
+        ..bare
+    };
+    let d = sheet_drawing(&slip, &SheetTheme::kicad());
+    let title = |i: &ecad_draw::Item| matches!(&i.prim, Prim::Text { text, .. } if text == "Title");
+    assert!(!d.layers[0].items.iter().any(title));
 }
