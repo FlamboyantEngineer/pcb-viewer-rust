@@ -124,6 +124,20 @@ fn finite_or(v: f64, fallback: f64) -> f64 {
     if v.is_finite() { v } else { fallback }
 }
 
+/// Farthest a point is placed from the scene's origin, millimetres: one kilometre, well past
+/// the 100 m that file readers keep coordinates within. A damaged coordinate beyond it would
+/// leave the polygon operations no precision for the board itself.
+const FARTHEST: f64 = 1e6;
+
+/// A board point in scene millimetres, at most [`FARTHEST`] from the origin on each axis.
+fn scene_xy(p: Point, origin: Point) -> Xy {
+    [
+        p.x.saturating_sub(origin.x) as f64 / 1e6,
+        p.y.saturating_sub(origin.y) as f64 / 1e6,
+    ]
+    .map(|v| v.clamp(-FARTHEST, FARTHEST))
+}
+
 /// Indices of the fixed board materials in [`Scene::materials`].
 pub mod mat {
     /// Bare laminate on faces, edges and hole walls.
@@ -365,10 +379,22 @@ impl<'a> Builder<'a> {
     }
 
     fn xy(&self, p: Point) -> Xy {
-        [
-            (p.x - self.scene.origin.x) as f64 / 1e6,
-            (p.y - self.scene.origin.y) as f64 / 1e6,
-        ]
+        scene_xy(p, self.scene.origin)
+    }
+
+    /// The outlines' bounds as `[min x, min y, max x, max y]` in scene millimetres.
+    fn limit_box(&self) -> Option<[f64; 4]> {
+        let limit = self.limit?;
+        let ([x0, y0], [x1, y1]) = (self.xy(limit.min), self.xy(limit.max));
+        Some([x0, y0, x1, y1])
+    }
+
+    /// Whether a box in scene millimetres lies wholly outside the board's outlines. Such
+    /// items cannot show, and one very far away would cost the others their precision: the
+    /// polygon operations fit one integer grid to everything they are given.
+    fn off_board(&self, b: &[f64; 4]) -> bool {
+        self.limit_box()
+            .is_some_and(|limit| !surface::overlaps(b, &limit))
     }
 
     fn ring(&self, c: &Contour) -> Vec<Xy> {
@@ -462,7 +488,9 @@ impl<'a> Builder<'a> {
                 start_angle,
                 sweep,
             } => {
-                let steps = arc_steps(*radius as f64, *sweep, tol);
+                // More than a full turn covers nothing new.
+                let sweep = sweep.clamp(-360.0, 360.0);
+                let steps = arc_steps(*radius as f64, sweep, tol);
                 if steps == 0 || !start_angle.is_finite() {
                     // A non-finite arc has no points.
                     return (Vec::new(), false);

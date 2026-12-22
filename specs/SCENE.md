@@ -29,7 +29,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 
 - **3.1** `build_scene(board, &SceneOptions)` makes the board with its cut-outs and holes, copper on
   every layer, plated barrels, mask with openings, paste, silkscreen and component nodes.
-- **3.2** Curves are within `tolerance`, 0.01 mm by default. A round hole has 8 to 96 sides.
+- **3.2** Curves are within `tolerance`, 0.01 mm by default, also when it is not a number. A round hole
+  has 8 to 96 sides; all discs of one via have the same number, at least 16.
 - **3.3** `Mesh::layer_id()` groups meshes for switching: `board`, `vias`, `top_copper`,
   `inner_copper_1`, `bottom_copper`, `top_soldermask`, `top_paste`, `top_silkscreen` and so on. These
   are not the names of `Layer::key()`.
@@ -43,6 +44,12 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   barrels. Knockout text cuts it as it cuts the board's copper.
 - **3.8** A polygon covers what its outline encloses by the non-zero rule, less its holes. Holes that
   overlap, repeat or leave the outline remove copper only inside that outline and never add any.
+- **3.9** Plated walls follow the outline of the united opening: a hole has no wall where another
+  hole, plated or not, opens it at that depth. No foil edge stands inside a hole.
+- **3.10** A via has its lands (PV-BOARD-7.2) and mask openings on every layer of its span, also when
+  its drill is 0 or its span gives no depth to drill.
+- **3.11** Pads, vias, holes and artwork wholly outside the outlines are left out. Points farther than
+  1 km from the origin are moved to that distance.
 
 ## PV-SCN-4 Components
 

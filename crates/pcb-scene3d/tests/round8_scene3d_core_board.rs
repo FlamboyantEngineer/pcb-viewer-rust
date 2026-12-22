@@ -187,6 +187,191 @@ fn drawn_2d(board: &Board, layer: Layer, at: [f32; 2]) -> bool {
         .any(|t| hit(t.map(|i| m.positions[i as usize]), at))
 }
 
+/// How many wall panels of a mesh have their middle within `radius` of a point, between two
+/// heights. Panels that only touch a corner of the opening do not count.
+fn panels_in(mesh: Option<&Mesh>, at: [f32; 2], radius: f32, z: [f32; 2]) -> usize {
+    let Some(mesh) = mesh else { return 0 };
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|t| {
+            let p = t.map(|i| mesh.positions[i as usize]);
+            let mid = |k: usize| {
+                let v = p.map(|q| q[k]);
+                let lo = v.into_iter().fold(f32::MAX, f32::min);
+                let hi = v.into_iter().fold(f32::MIN, f32::max);
+                f32::midpoint(lo, hi)
+            };
+            (mid(0) - at[0]).hypot(mid(1) - at[1]) < radius && mid(2) > z[0] && mid(2) < z[1]
+        })
+        .count()
+}
+
+const ALL_Z: [f32; 2] = [-10.0, 10.0];
+
+/// The length seen from above of all wall panels, millimetres.
+fn wall_length(mesh: &Mesh) -> f32 {
+    mesh.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|t| {
+            let p = t.map(|i| mesh.positions[i as usize]);
+            let len = |a: usize, b: usize| (p[a][0] - p[b][0]).hypot(p[a][1] - p[b][1]);
+            // Two triangles make one panel.
+            len(0, 1).max(len(1, 2)).max(len(2, 0)) / 2.0
+        })
+        .sum()
+}
+
+/// S38-1: two plated slots of one routed path that meet at a right angle.
+#[test]
+fn a_plated_routed_corner_has_no_wall_across_the_channel() {
+    let mut b = board();
+    b.holes.extend([slot(2.0, 0.0, 0.0), slot(0.0, 2.0, 90.0)]);
+    let s = scene(&b);
+    let plating = mesh(&s, "hole_plating");
+    for at in [[0.0, 0.0], [0.45, 0.0], [0.0, 0.45]] {
+        assert_eq!(panels_in(plating, at, 0.44, ALL_Z), 0, "at {at:?}");
+    }
+    // The channel is still lined: at its far end, outside and at the inner corner.
+    for at in [[4.5, 0.0], [2.0, -0.5], [2.0, 0.5], [-0.5, 2.0]] {
+        assert!(panels_in(plating, at, 2.0, ALL_Z) > 0, "at {at:?}");
+    }
+    // Every wall faces the opening: its normal points at the axis of one of the slots.
+    let m = plating.expect("plating");
+    for (p, n) in m.positions.iter().zip(&m.normals) {
+        let axis = |at: [f32; 2], along: usize| {
+            let mut q = at;
+            q[along] = p[along].clamp(0.0, 4.0);
+            (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1]
+        };
+        let inward = axis([0.0, 0.0], 0).max(axis([0.0, 0.0], 1));
+        assert!(inward > 0.4, "{p:?} {n:?}");
+    }
+}
+
+/// S38-1: nibbled holes, repeated holes and an unplated hole over a plated one.
+#[test]
+fn overlapping_holes_have_one_wall() {
+    let mut b = board();
+    for i in 0..4 {
+        b.holes.push(hole(f64::from(i) * 0.5, 0.0, 1.0, true));
+    }
+    let s = scene(&b);
+    let plating = mesh(&s, "hole_plating");
+    for i in 0..4_u8 {
+        let at = [f32::from(i) * 0.5, 0.0];
+        assert_eq!(panels_in(plating, at, 0.42, ALL_Z), 0, "hole {i}");
+    }
+
+    let single = |holes: Vec<Hole>| {
+        let s = scene(&Board { holes, ..board() });
+        mesh(&s, "hole_plating").map_or(0.0, wall_length)
+    };
+    let one = single(vec![hole(0.0, 0.0, 1.0, true)]);
+    let two = single(vec![hole(0.0, 0.0, 1.0, true), hole(0.0, 0.0, 1.0, true)]);
+    assert!((one - std::f32::consts::PI).abs() < 0.05, "{one}");
+    assert!((one - two).abs() < 1e-3, "{one} {two}");
+    let gone = single(vec![hole(0.0, 0.0, 1.0, true), hole(0.0, 0.0, 2.0, false)]);
+    assert!(gone < 1e-3, "{gone}");
+}
+
+/// S38-1: a blind via opens the wall of a hole beside it only as deep as it goes.
+#[test]
+fn a_blind_via_opens_a_neighbouring_shaft_over_its_own_depth() {
+    let mut b = board();
+    b.copper_layer_count = 4;
+    b.holes.push(hole(0.0, 0.0, 1.0, true));
+    b.vias.push(Via {
+        span: LayerSpan {
+            from: TOP,
+            to: Layer::Copper(1),
+        },
+        ..via(0.5, 1.4, 1.0)
+    });
+    let s = scene(&b);
+    let plating = mesh(&s, "hole_plating");
+    // The first inner layer lies about a quarter of a millimetre above the middle.
+    assert_eq!(panels_in(plating, [0.5, 0.0], 0.3, [0.35, 10.0]), 0);
+    assert!(panels_in(plating, [0.5, 0.0], 0.3, [-10.0, 0.2]) > 0);
+    let barrel = mesh(&s, "via_barrels");
+    assert_eq!(panels_in(barrel, [0.0, 0.0], 0.42, ALL_Z), 0);
+    assert!(panels_in(barrel, [1.0, 0.0], 0.42, ALL_Z) > 0);
+}
+
+/// S38-2: a land under a larger drill, a track that ends in a hole, a slot past its pad.
+#[test]
+fn copper_inside_a_drill_leaves_no_foil_edge() {
+    let mut b = board();
+    b.graphics.push(disc(0.0, 0.0, 0.5));
+    b.holes.push(hole(0.0, 0.0, 3.0, false));
+    b.tracks.push(track(line(5.0, 0.0, 8.0, 0.0), mm(0.2)));
+    b.holes.push(hole(5.0, 0.0, 2.0, false));
+    b.pads.push(Pad {
+        kind: PadKind::ThroughHole,
+        size: Size::new(mm(1.6), mm(1.6)),
+        drill: Some(Drill {
+            diameter: mm(0.8),
+            slot_length: Some(mm(3.0)),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..pad(-5.0, 0.0)
+    });
+    let s = scene(&b);
+    let edges = mesh(&s, "copper_edges_top");
+    for (at, radius) in [([0.0, 0.0], 1.4), ([5.0, 0.0], 0.9), ([-4.2, 0.0], 0.3)] {
+        assert_eq!(panels_in(edges, at, radius, ALL_Z), 0, "at {at:?}");
+        assert!(!covers(&s, "copper_top", at), "at {at:?}");
+    }
+    // The copper that is left keeps its edges, facing outwards.
+    assert!(panels_in(edges, [8.0, 0.0], 0.2, ALL_Z) > 0);
+    let m = edges.expect("edges");
+    let sides: Vec<_> = m
+        .positions
+        .iter()
+        .zip(&m.normals)
+        .filter(|(p, _)| p[0] > 6.05 && p[0] < 7.95)
+        .collect();
+    assert!(sides.iter().all(|(p, n)| p[1] * n[1] > 0.0), "{sides:?}");
+}
+
+/// S38-3: a via keeps its lands and mask opening when its drill is not known.
+#[test]
+fn a_via_without_a_drill_keeps_its_land() {
+    let mut b = board();
+    let net = b.intern_net("A");
+    b.vias.push(Via {
+        net: Some(net),
+        mask: [ViaMask::Open { diameter: mm(0.8) }, ViaMask::Covered],
+        ..via(0.0, 0.6, 0.0)
+    });
+    // A span that names one layer twice drills nothing either.
+    b.vias.push(Via {
+        span: LayerSpan { from: TOP, to: TOP },
+        ..via(3.0, 0.6, 0.3)
+    });
+    let s = scene(&b);
+    for (name, layer, x, wanted) in [
+        ("copper_top", TOP, 0.05, true),
+        ("copper_bottom", BOTTOM, 0.05, true),
+        ("copper_top", TOP, 3.2, true),
+        ("copper_bottom", BOTTOM, 3.2, false),
+    ] {
+        assert_eq!(covers(&s, name, [x, 0.02]), wanted, "{name} at {x}");
+        assert_eq!(drawn_2d(&b, layer, [x, 0.02]), wanted, "2D {name} at {x}");
+    }
+    assert!(!covers(&s, "mask_top", [0.35, 0.02]));
+    assert!(covers(&s, "mask_bottom", [0.35, 0.02]));
+    assert!(covers(&s, "finish_top", [0.05, 0.02]));
+    assert!(mesh(&s, "via_barrels").is_none());
+    let overlay = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(net));
+    assert!(covers(&overlay, "copper_top", [0.05, 0.02]));
+    assert!(!covers(&overlay, "copper_top", [3.2, 0.02]));
+}
+
 /// S38-4: a hole only ever removes copper of its own polygon.
 #[test]
 fn polygon_holes_that_overlap_repeat_or_leave_the_outline_stay_holes() {
@@ -365,6 +550,42 @@ fn knockout_text_erases_the_net_overlay() {
     assert!(above.1[1] < 0.001, "{above:?}");
 }
 
+/// S38-7: all discs of a via are round within the tolerance.
+#[test]
+fn large_vias_are_round_within_the_tolerance() {
+    let mut b = board();
+    b.vias.push(Via {
+        mask: [ViaMask::Open { diameter: mm(7.0) }, ViaMask::Covered],
+        ..via(0.0, 6.0, 3.2)
+    });
+    let s = scene(&b);
+    let nearest = |name: &str, lo: f32, hi: f32| {
+        let m = mesh(&s, name).expect("mesh");
+        // The middle of a chord is where a polygon strays most from its circle.
+        m.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|t| {
+                let p = t.map(|i| m.positions[i as usize]);
+                [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])]
+            })
+            .filter(|(p, q)| [p, q].iter().all(|v| (v[0].hypot(v[1]) - hi).abs() < 1e-3))
+            .map(|(p, q)| f32::midpoint(p[0], q[0]).hypot(f32::midpoint(p[1], q[1])))
+            .filter(|r| *r > lo)
+            .fold(f32::MAX, f32::min)
+    };
+    for (name, radius) in [("copper_edges_top", 3.0), ("via_barrels", 1.6)] {
+        let r = nearest(name, radius * 0.9, radius);
+        assert!(r > radius - 0.0101 && r <= radius, "{name}: {r}");
+    }
+    // Small vias stay cheap.
+    let mut b = board();
+    b.vias.push(via(0.0, 0.6, 0.3));
+    let s = scene(&b);
+    assert_eq!(mesh(&s, "via_barrels").map(Mesh::triangle_count), Some(32));
+}
+
 /// S38-8: a region that is not built does not change where parts sit.
 #[test]
 fn a_skipped_region_does_not_move_parts() {
@@ -451,5 +672,56 @@ fn finish_names_are_matched_by_word() {
             ..board()
         };
         assert_eq!(scene(&b).materials[mat::FINISH].name, material, "{finish}");
+    }
+}
+
+/// S38-13: what lies far off the board does not cost the board its copper.
+#[test]
+fn far_items_keep_the_near_ones() {
+    let far = Point::from_mm(1e9, 0.0);
+    let mut b = board();
+    b.pads.push(pad(0.0, 0.0));
+    b.vias.push(via(3.0, 0.6, 0.3));
+    b.holes.push(hole(-3.0, 0.0, 1.0, true));
+    let mut cases = vec![b.clone(); 6];
+    cases[0].pads.push(Pad {
+        position: far,
+        ..pad(0.0, 0.0)
+    });
+    cases[1].pads.push(Pad {
+        position: far,
+        kind: PadKind::ThroughHole,
+        drill: Some(Drill {
+            diameter: mm(0.5),
+            plated: true,
+            ..Drill::default()
+        }),
+        ..pad(0.0, 0.0)
+    });
+    cases[2].vias.push(Via {
+        position: far,
+        ..via(0.0, 0.6, 0.3)
+    });
+    cases[3].holes.push(Hole {
+        position: far,
+        ..hole(0.0, 0.0, 1.0, false)
+    });
+    // One end on the board, one far away.
+    cases[4].tracks.push(track(
+        Shape::Line {
+            start: Point::from_mm(0.0, 5.0),
+            end: Point::from_mm(1e9, 5.0),
+        },
+        mm(0.2),
+    ));
+    cases[5].cutouts.push(Contour::circle(far, mm(1.0)));
+    for (i, b) in cases.iter().enumerate() {
+        let s = scene(b);
+        assert!(covers(&s, "copper_top", [0.1, 0.05]), "pad, case {i}");
+        assert!(covers(&s, "copper_top", [3.2, 0.03]), "via, case {i}");
+        assert!(!covers(&s, "copper_top", [3.0, 0.0]), "drill, case {i}");
+        assert!(covers(&s, "board_faces", [6.0, 0.0]), "body, case {i}");
+        assert!(!covers(&s, "board_faces", [-3.0, 0.0]), "hole, case {i}");
+        assert!(mesh(&s, "hole_plating").is_some(), "plating, case {i}");
     }
 }

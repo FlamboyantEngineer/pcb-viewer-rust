@@ -5,10 +5,11 @@ use ecad_model::board::{Board, PadShape};
 use ecad_model::geometry::{Color, Dash, Point, Shape};
 use ecad_model::layer::{Layer, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
+use i_overlay::string::clip::ClipRule;
 
 use crate::copper::Foil;
-use crate::drills::Bore;
+use crate::drills::{Bore, widest_disc};
 use crate::mesh::{Mesh, Xy, ring_area};
 use crate::{Builder, Material, SceneOptions, mat};
 
@@ -170,20 +171,20 @@ fn clipped(mut shapes: Region, area: &Region, holes: &Region) -> Region {
 }
 
 /// `[min x, min y, max x, max y]` of every ring, `None` when there are none.
-fn bounds(shapes: &[Vec<Vec<Xy>>]) -> Option<[f64; 4]> {
+pub(super) fn bounds(rings: &[Vec<Xy>]) -> Option<[f64; 4]> {
     let mut b = [
         f64::INFINITY,
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     ];
-    for &[x, y] in shapes.iter().flatten().flatten() {
+    for &[x, y] in rings.iter().flatten() {
         b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
     }
     (b[0] <= b[2]).then_some(b)
 }
 
-fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
+pub(super) fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
@@ -197,6 +198,38 @@ fn walls(mesh: &mut Mesh, shapes: &Region, a: f64, b: f64) {
     for shape in shapes {
         for (i, ring) in shape.iter().enumerate() {
             mesh.wall(ring, a.min(b), a.max(b), i == 0);
+        }
+    }
+}
+
+/// The edges of a foil from `a` to `b`: the outline of its artwork, except where that runs
+/// inside or along a drill, which left no copper there.
+fn foil_edges(mesh: &mut Mesh, artwork: &Region, holes: &Region, a: f64, b: f64) {
+    if holes.is_empty() {
+        walls(mesh, artwork, a, b);
+        return;
+    }
+    let paths: Vec<Vec<Xy>> = artwork
+        .iter()
+        .flat_map(|shape| shape.iter().enumerate())
+        .map(|(i, ring)| {
+            // The copper is on the left of every path.
+            let mut path = ring.clone();
+            if (ring_area(ring) > 0.0) != (i == 0) {
+                path.reverse();
+            }
+            path.extend(path.first().copied());
+            path
+        })
+        .collect();
+    // In `i_overlay`, an inverted rule drops the boundary when `boundary_included` is on.
+    let rule = ClipRule {
+        invert: true,
+        boundary_included: true,
+    };
+    for path in paths.clip_by(holes, FillRule::NonZero, rule) {
+        for &[p, q] in path.array_windows::<2>() {
+            mesh.wall_panel(p, q, a.min(b), a.max(b));
         }
     }
 }
@@ -381,7 +414,9 @@ impl Builder<'_> {
         for prim in prims {
             match prim {
                 ecad_draw::Prim::Fill { rings } => {
-                    out.push(rings.iter().map(|r| r.iter().map(xy).collect()).collect());
+                    out.extend(filled_area(
+                        rings.iter().map(|r| r.iter().map(xy).collect()).collect(),
+                    ));
                 }
                 ecad_draw::Prim::Stroke {
                     points,
@@ -432,6 +467,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+        out.retain(|shape| bounds(shape).is_some_and(|b| !self.off_board(&b)));
         out
     }
 
@@ -512,7 +548,7 @@ impl Builder<'_> {
                     .iter()
                     .map(|p| p.outline.bbox())
                     .flat_map(|b| [b.min, b.max])
-                    .map(|p| (p.x.abs() as f64).hypot(p.y.abs() as f64))
+                    .map(|p| (p.x as f64).hypot(p.y as f64))
                     .fold(0.0, f64::max),
                 _ => 0.0,
             };
@@ -534,59 +570,32 @@ impl Builder<'_> {
             r = r.max(hole + (d.offset.x as f64).hypot(d.offset.y as f64));
         }
         let r = (r + pad.mask_margin.unwrap_or(0).max(0) as f64) / 1e6;
-        let [x, y] = self.xy(pad.position);
-        [x - r, y - r, x + r, y + r]
+        around(self.xy(pad.position), r)
     }
 
-    /// A box around a drill and, for a via, its largest land and mask opening.
-    fn bore_bounds(&self, bore: &Bore<'_>) -> [f64; 4] {
-        let mut b = bounds(&[vec![bore.ring.clone()]]).unwrap_or([0.0; 4]);
-        if let Some(v) = bore.via {
-            let widest = v
-                .layer_diameters
-                .iter()
-                .map(|(_, d)| *d)
-                .chain([v.diameter])
-                .chain(
-                    [Side::Top, Side::Bottom]
-                        .into_iter()
-                        .filter_map(|s| v.mask_opening(s)),
-                )
-                .max()
-                .unwrap_or(0) as f64
-                / 2e6;
-            let [x, y] = self.xy(v.position);
-            b = [
-                b[0].min(x - widest),
-                b[1].min(y - widest),
-                b[2].max(x + widest),
-                b[3].max(y + widest),
-            ];
-        }
-        b
+    /// A box around a via's hole, lands and mask openings.
+    fn via_bounds(&self, via: &ecad_model::board::Via) -> [f64; 4] {
+        around(self.xy(via.position), widest_disc(via) as f64 / 2e6)
     }
 
     /// Boxes around one net's copper on `layer`: each shape of the artwork already in
     /// `metal`, each of its pads and each of its via lands. Empty when the net has none there.
-    fn net_boxes(&self, layer: Layer, metal: &Region, bores: &[Bore<'_>]) -> Vec<[f64; 4]> {
-        let mut boxes: Vec<[f64; 4]> = metal
-            .iter()
-            .filter_map(|shape| bounds(std::slice::from_ref(shape)))
-            .collect();
+    fn net_boxes(&self, layer: Layer, metal: &Region) -> Vec<[f64; 4]> {
+        let mut boxes: Vec<[f64; 4]> = metal.iter().filter_map(|shape| bounds(shape)).collect();
         for pad in &self.board.pads {
             if self.on_net(pad.net) && pad.copper_on(layer).is_some() {
                 boxes.push(self.pad_bounds(pad));
             }
         }
-        for bore in bores {
-            if bore.via.is_some() && self.on_net(bore.net) && bore.span.contains(layer) {
-                boxes.push(self.bore_bounds(bore));
+        for via in &self.board.vias {
+            if self.on_net(via.net) && via.span.contains(layer) {
+                boxes.push(self.via_bounds(via));
             }
         }
         boxes
     }
 
-    pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore<'_>], area: &Region) {
+    pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore], area: &Region) {
         let layer = foil.layer;
         let Layer::Copper(index) = layer else { return };
         // A continuous internal foil can become either outer surface when the
@@ -603,7 +612,7 @@ impl Builder<'_> {
         // take in the whole board.
         let near = match self.net {
             Some(_) => {
-                let boxes = self.net_boxes(layer, &metal, bores);
+                let boxes = self.net_boxes(layer, &metal);
                 if boxes.is_empty() {
                     return;
                 }
@@ -619,7 +628,11 @@ impl Builder<'_> {
         let mut windows = Region::new();
         let mut paste = Region::new();
         for pad in &self.board.pads {
-            if near.is_some() && far(self.pad_bounds(pad)) {
+            // Nearly every pad's centre is on the board: only the others need their box.
+            if (near.is_some() || self.off_board(&around(self.xy(pad.position), 0.0))) && {
+                let b = self.pad_bounds(pad);
+                far(b) || self.off_board(&b)
+            } {
                 continue;
             }
             let placed = |geometry: &ecad_model::board::PadCopper, margin| {
@@ -652,28 +665,38 @@ impl Builder<'_> {
             }
         }
         for bore in bores.iter().filter(|b| b.span.contains(layer)) {
-            if near.is_some() && far(self.bore_bounds(bore)) {
+            if near.is_some() && bounds(std::slice::from_ref(&bore.ring)).is_none_or(far) {
                 continue;
             }
             holes.push(vec![bore.ring.clone()]);
-            if bore.via.is_some() {
-                if let Some(outer) = bore.via_land(layer)
-                    && !foil.negative_plane
-                    && self.on_net(bore.net)
-                {
-                    metal.push(vec![outer]);
-                }
-                // The mask opens by the via's own opening diameter (AP8, R2).
-                if let Some(window) = side.and_then(|s| bore.via_window(s)) {
-                    windows.push(vec![window]);
-                }
-            } else if side.is_some() {
+            if side.is_some() && !bore.via {
                 // Drills still open through a pad with a zero or reduced mask aperture.
                 windows.push(vec![bore.ring.clone()]);
             }
         }
+        // A via has its lands and mask openings whether or not its hole is known, as in 2D.
+        for via in &self.board.vias {
+            if !via.span.contains(layer) {
+                continue;
+            }
+            let b = self.via_bounds(via);
+            if far(b) || self.off_board(&b) {
+                continue;
+            }
+            if let Some(land) = via.land_on(layer)
+                && land > 0
+                && !foil.negative_plane
+                && self.on_net(via.net)
+            {
+                metal.push(vec![self.via_disc(via, land)]);
+            }
+            // The mask opens by the via's own opening diameter (AP8, R2).
+            if let Some(window) = side.and_then(|s| via.mask_opening(s)).filter(|d| *d > 0) {
+                windows.push(vec![self.via_disc(via, window)]);
+            }
+        }
         // The barrel mesh already lines the drill. Extrude the undrilled
-        // artwork boundary so it cannot duplicate a shaft wall.
+        // artwork boundary so it cannot duplicate a shaft wall, outside the drills only.
         let solid = clipped(metal, area, &Region::new());
         let metal = combine(&solid, &holes, OverlayRule::Difference);
         let Some(s) = side else {
@@ -705,7 +728,7 @@ impl Builder<'_> {
         let mut foil_mesh = Mesh::new(foil_name("copper"), mat::COPPER);
         face(&mut foil_mesh, &metal, foil.z, up);
         let mut edges = Mesh::new(foil_name("copper_edges"), mat::COPPER);
-        walls(&mut edges, &solid, base, foil.z);
+        foil_edges(&mut edges, &solid, &holes, base, foil.z);
 
         // Mask artwork opens the mask like a pad's opening.
         let present = |layer| self.region.is_none_or(|r| r.contains_layer(layer));
@@ -714,8 +737,7 @@ impl Builder<'_> {
         }
         if near.is_some() {
             // Mask artwork comes from the whole board; a net overlay keeps what meets its net.
-            let meets =
-                |shape: &Vec<Vec<Xy>>| bounds(std::slice::from_ref(shape)).is_some_and(|b| !far(b));
+            let meets = |shape: &Vec<Vec<Xy>>| bounds(shape).is_some_and(|b| !far(b));
             windows.retain(meets);
         }
         wind(&mut windows);

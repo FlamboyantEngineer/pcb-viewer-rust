@@ -113,7 +113,13 @@ fn via_barrels_meet_lands_on_only_the_crossed_foils() {
         }
     }
     assert_eq!(depths(barrels, -6.0), Vec::<f32>::new());
-    assert!(foils.iter().all(|foil| depths(foil, -6.0).is_empty()));
+    // Without a known depth the via keeps the lands of its span, undrilled, as in 2D.
+    for (i, (foil, layer)) in foils.iter().zip([TOP, IN1, IN2, BOT]).enumerate() {
+        assert_eq!(
+            covers(foil, -6.0, 0.0, z[i]),
+            b.vias[4].land_on(layer).is_some()
+        );
+    }
     assert!(
         scene
             .meshes
@@ -357,8 +363,9 @@ fn dense_drills_leave_the_expected_copper_area_and_winding() {
         });
     }
     let scene = build_scene(&b, &SceneOptions::default());
-    // Each bore is a regular 16-gon of radius 0.3 mm.
-    let remaining = 180.0 - 96.0 * 8.0 * 0.3 * 0.3 * (std::f64::consts::PI / 8.0).sin();
+    // Each bore is a regular 18-gon of radius 0.3 mm: the 1.2 mm land around it needs 18
+    // sides to be round within 0.01 mm.
+    let remaining = 180.0 - 96.0 * 9.0 * 0.3 * 0.3 * (std::f64::consts::PI / 9.0).sin();
     for (name, expected) in [
         ("copper_top", 180.0),
         ("inner_copper_1", remaining),

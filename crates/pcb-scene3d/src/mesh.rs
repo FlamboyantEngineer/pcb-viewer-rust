@@ -190,19 +190,25 @@ impl Mesh {
             } else {
                 (ring[(i + 1) % n], ring[i])
             };
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let len = dx.hypot(dy);
-            if len < 1e-9 {
-                continue;
-            }
-            let normal = [dy / len, -dx / len, 0.0];
-            let i0 = self.vertex([a[0], a[1], z0], normal);
-            self.vertex([b[0], b[1], z0], normal);
-            self.vertex([b[0], b[1], z1], normal);
-            self.vertex([a[0], a[1], z1], normal);
-            self.indices
-                .extend([i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
+            self.wall_panel(a, b, z0, z1);
         }
+    }
+
+    /// One vertical wall from `a` to `b` with the material on its left; the normal points
+    /// right. Nothing for a panel without length.
+    pub(crate) fn wall_panel(&mut self, a: Xy, b: Xy, z0: f64, z1: f64) {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        if len < 1e-9 {
+            return;
+        }
+        let normal = [dy / len, -dx / len, 0.0];
+        let i0 = self.vertex([a[0], a[1], z0], normal);
+        self.vertex([b[0], b[1], z0], normal);
+        self.vertex([b[0], b[1], z1], normal);
+        self.vertex([a[0], a[1], z1], normal);
+        self.indices
+            .extend([i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
     }
 
     /// Adds a closed prism: `rings[0]` is the outline, the rest are holes, from `z0` up to `z1`.

@@ -10,41 +10,23 @@ use i_overlay::string::clip::ClipRule;
 use crate::copper::Foil;
 use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
+use crate::surface::{around, bounds};
 use crate::{Builder, mat};
 
-pub(super) struct Bore<'a> {
+pub(super) struct Bore {
     /// Finished aperture shared by the copper foils and shaft wall.
     pub ring: Vec<Xy>,
     pub span: LayerSpan,
     pub plated: bool,
-    pub(super) via: Option<&'a Via>,
+    /// Whether the hole belongs to a via.
+    pub(super) via: bool,
     /// Net of the pad or via that owns the hole.
     pub(super) net: Option<NetId>,
-    /// Via centre in scene millimetres (unused for other bores).
-    center: Xy,
     /// A plated hole needs a slightly wider opening in the laminate.
     clearance: Option<Vec<Xy>>,
 }
 
-impl Bore<'_> {
-    /// Outer edge of a via's land on `layer`, around the via's own centre: its per-layer
-    /// diameter, none where that is no larger than the drill ([`Via::land_on`], as in 2D).
-    pub(super) fn via_land(&self, layer: Layer) -> Option<Vec<Xy>> {
-        let via = self.via?;
-        let diameter = via.land_on(layer)?;
-        Some(self.via_disc(diameter))
-    }
-
-    /// The solder mask opening over a via on `side`, `None` when the mask covers it.
-    pub(super) fn via_window(&self, side: Side) -> Option<Vec<Xy>> {
-        let diameter = self.via?.mask_opening(side).filter(|d| *d > 0)?;
-        Some(self.via_disc(diameter))
-    }
-
-    fn via_disc(&self, diameter: i64) -> Vec<Xy> {
-        circle(self.center, diameter as f64 / 2e6, self.ring.len())
-    }
-
+impl Bore {
     /// The plated depth: between the outermost foils the span crosses. A section with a
     /// single foil (a one-sided flexible tail) is drilled from that foil through its
     /// laminate.
@@ -84,6 +66,62 @@ fn clearance(diameter_nm: i64) -> i64 {
     (diameter_nm / 8).min(12_000)
 }
 
+/// Fewest sides of a via's discs, however small it is.
+const MIN_VIA_SIDES: usize = 16;
+
+/// The diameter of the largest disc a via draws: its hole, its lands and its mask openings.
+pub(super) fn widest_disc(via: &Via) -> i64 {
+    let openings = [Side::Top, Side::Bottom]
+        .into_iter()
+        .filter_map(|s| via.mask_opening(s));
+    via.layer_diameters
+        .iter()
+        .map(|(_, d)| *d)
+        .chain([via.drill, via.diameter])
+        .chain(openings)
+        .max()
+        .unwrap_or(0)
+}
+
+/// For each ring, whether its box overlaps the box of another ring. A sweep along the axis
+/// on which the rings are spread wider.
+fn crowded(rings: &[&Vec<Xy>]) -> Vec<bool> {
+    let boxes: Vec<_> = rings
+        .iter()
+        .map(|r| bounds(std::slice::from_ref(*r)).unwrap_or([0.0; 4]))
+        .collect();
+    let spread = |k: usize| {
+        let (lo, hi) = boxes
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| {
+                (lo.min(b[k]), hi.max(b[k]))
+            });
+        hi - lo
+    };
+    let (along, across) = if spread(1) > spread(0) {
+        (1, 0)
+    } else {
+        (0, 1)
+    };
+    let mut order: Vec<usize> = (0..boxes.len()).collect();
+    order.sort_unstable_by(|&a, &b| boxes[a][along].total_cmp(&boxes[b][along]));
+    let mut out = vec![false; boxes.len()];
+    for (at, &i) in order.iter().enumerate() {
+        let a = &boxes[i];
+        for &j in &order[at + 1..] {
+            let b = &boxes[j];
+            if b[along] >= a[along + 2] {
+                break;
+            }
+            if a[across] < b[across + 2] && b[across] < a[across + 2] {
+                out[i] = true;
+                out[j] = true;
+            }
+        }
+    }
+    out
+}
+
 fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
     if ring_area(&ring) < 0.0 {
         ring.reverse();
@@ -91,8 +129,8 @@ fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
     ring
 }
 
-impl<'a> Builder<'a> {
-    pub(super) fn drills(&self, stack: &[Foil]) -> Vec<Bore<'a>> {
+impl Builder<'_> {
+    pub(super) fn drills(&self, stack: &[Foil]) -> Vec<Bore> {
         let mut bores = Vec::new();
         // A span is drilled only between copper layers of the stack; anything else (a
         // drill file naming layers the board does not have) is drilled through.
@@ -105,6 +143,11 @@ impl<'a> Builder<'a> {
         let mut add =
             |drill: Drill, position: Point, rotation: f64, plated: bool, net, span: LayerSpan| {
                 if drill.diameter <= 0 {
+                    return;
+                }
+                let reach = drill.slot_length.unwrap_or(0).max(drill.diameter) as f64 / 2.0
+                    + (drill.offset.x as f64).hypot(drill.offset.y as f64);
+                if self.off_board(&around(self.xy(position), reach / 1e6)) {
                     return;
                 }
                 let ring = ccw(self.ring(&drill.contour(position, rotation)));
@@ -133,9 +176,8 @@ impl<'a> Builder<'a> {
                     ring,
                     span,
                     plated,
-                    via: None,
+                    via: false,
                     net,
-                    center: [0.0; 2],
                     clearance,
                 });
             };
@@ -190,21 +232,32 @@ impl<'a> Builder<'a> {
                 in_stack(v.span)
             };
             if v.drill > 0 && drilled {
-                let center = self.xy(v.position);
-                let radius = v.drill as f64 / 2e6;
-                let gap = clearance(v.drill) as f64 / 1e6;
+                let ring = self.via_disc(v, v.drill);
+                if bounds(std::slice::from_ref(&ring)).is_none_or(|b| self.off_board(&b)) {
+                    continue;
+                }
+                let cut = v.drill.saturating_add(2 * clearance(v.drill));
                 bores.push(Bore {
-                    ring: circle(center, radius, 16),
+                    ring,
                     span: v.span,
                     plated: true,
-                    via: Some(v),
+                    via: true,
                     net: v.net,
-                    center,
-                    clearance: Some(circle(center, radius + gap, 16)),
+                    clearance: Some(self.via_disc(v, cut)),
                 });
             }
         }
         bores
+    }
+
+    /// A disc around a via: its land on a layer ([`Via::land_on`], as in 2D), its mask
+    /// opening or its hole. All discs of one via have the corners of its widest one, so that
+    /// lands and shaft meet and the widest is still round within the tolerance.
+    pub(super) fn via_disc(&self, via: &Via, diameter: i64) -> Vec<Xy> {
+        let sides = self
+            .circle_segments(widest_disc(via) as f64 / 2e6)
+            .max(MIN_VIA_SIDES);
+        circle(self.xy(via.position), diameter as f64 / 2e6, sides)
     }
 
     /// Board material before drilling, with CCW outlines and CW holes. Each outline loses
@@ -225,7 +278,7 @@ impl<'a> Builder<'a> {
         ecad_draw::board::board_area_with(board, |c| self.ring(c))
     }
 
-    pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
+    pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
         let top_face = self.levels.laminate(ecad_model::layer::Side::Top);
         let bottom_face = self.levels.laminate(ecad_model::layer::Side::Bottom);
         let substrate = if self.region.is_some_and(|r| r.is_flex) {
@@ -289,58 +342,97 @@ impl<'a> Builder<'a> {
         self.scene.meshes.extend([faces, edges]);
     }
 
-    pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore<'_>], area: &[Vec<Vec<Xy>>]) {
+    pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
         let mut plated = Mesh::new("hole_plating", mat::COPPER);
         let mut barrels = Mesh::new("via_barrels", mat::COPPER);
 
-        // Clip the wall paths, not filled discs. At a routed edge or cutout
-        // each castellation must remain open, without a chord across its mouth.
+        // A hole that runs into another one (the chords of a routed arc, nibbled slots) has
+        // no wall inside it. Only those holes go through the extra clip.
+        let rings: Vec<_> = bores.iter().map(|b| &b.ring).collect();
+        let meets_other = crowded(&rings);
+        let cuts: Vec<_> = bores
+            .iter()
+            .zip(&meets_other)
+            .filter(|(_, meets)| **meets)
+            .filter_map(|(b, _)| Some((b.cut_depths(stack, &self.levels)?, &b.ring)))
+            .collect();
+
         // Batch bores by span so a dense board needs only one clip per depth.
-        let group = |b: &Bore| (b.via.is_some(), b.span.from, b.span.to);
+        let group = |b: &Bore| (b.via, b.span.from, b.span.to);
         let mut sorted: Vec<_> = bores
             .iter()
-            .filter(|b| b.plated && self.on_net(b.net))
+            .zip(&meets_other)
+            .filter(|(b, _)| b.plated && self.on_net(b.net))
             .collect();
-        sorted.sort_by_key(|b| group(b));
-        for batch in sorted.chunk_by(|a, b| group(a) == group(b)) {
-            let first = batch[0];
+        sorted.sort_by_key(|(b, _)| group(b));
+        for batch in sorted.chunk_by(|a, b| group(a.0) == group(b.0)) {
+            let first = batch[0].0;
             let Some((bottom, top)) = first.depths(stack, &self.levels) else {
                 continue;
             };
-            let shaft = if first.via.is_some() {
-                &mut barrels
-            } else {
-                &mut plated
+            let shaft = if first.via { &mut barrels } else { &mut plated };
+            let paths = |crowded: bool| -> Vec<Vec<Xy>> {
+                batch
+                    .iter()
+                    .filter(|(_, meets)| **meets == crowded)
+                    .map(|(b, _)| closed(&b.ring))
+                    .collect()
             };
-            let paths: Vec<_> = batch
-                .iter()
-                .map(|b| {
-                    let mut path = b.ring.clone();
-                    path.push(path[0]);
-                    path
-                })
-                .collect();
-            let rule = ClipRule {
-                invert: false,
-                boundary_included: false,
-            };
-            for path in paths.clip_by(&area, FillRule::NonZero, rule) {
-                if path.first() == path.last() {
-                    shaft.wall(&path, bottom, top, false);
-                    continue;
-                }
-                // Clipping preserves CCW paths. Reverse each remaining segment
-                // to point its wall normal into the finished hole.
-                for &[[ax, ay], [bx, by]] in path.array_windows::<2>() {
-                    let a = [ax, ay, bottom];
-                    let b = [bx, by, bottom];
-                    let c = [ax, ay, top];
-                    let d = [bx, by, top];
-                    shaft.triangle(b, a, c);
-                    shaft.triangle(b, c, d);
-                }
+            shaft_walls(shaft, &paths(false), area, bottom, top);
+            let crowded = paths(true);
+            if crowded.is_empty() {
+                continue;
+            }
+            // A blind hole opens the wall only over its own depth.
+            let mut depths = vec![bottom, top];
+            depths.extend(
+                cuts.iter()
+                    .flat_map(|((lo, hi), _)| [*lo, *hi])
+                    .filter(|z| *z > bottom && *z < top),
+            );
+            depths.sort_unstable_by(f64::total_cmp);
+            depths.dedup();
+            for &[lo, hi] in depths.array_windows::<2>() {
+                let open: Vec<_> = cuts
+                    .iter()
+                    .filter(|((a, b), _)| *a < hi && *b > lo)
+                    .map(|(_, ring)| (*ring).clone())
+                    .collect();
+                // Each ring runs along the edge of its own hole, so what stays is the part
+                // on the outline of the united opening. In `i_overlay`, an inverted rule
+                // keeps the boundary when `boundary_included` is off.
+                let rule = ClipRule {
+                    invert: true,
+                    boundary_included: false,
+                };
+                let outline = crowded.clip_by(&open, FillRule::NonZero, rule);
+                shaft_walls(shaft, &outline, area, lo, hi);
             }
         }
         self.scene.meshes.extend([plated, barrels]);
+    }
+}
+
+/// The ring as a path that ends where it starts.
+fn closed(ring: &[Xy]) -> Vec<Xy> {
+    ring.iter().chain(ring.first()).copied().collect()
+}
+
+/// Walls along the parts of `paths` inside `area`, with the hole on the left of each path.
+/// The paths are clipped, not filled discs: at a routed edge or cut-out each castellation
+/// stays open, without a chord across its mouth.
+fn shaft_walls(shaft: &mut Mesh, paths: &[Vec<Xy>], area: &[Vec<Vec<Xy>>], lo: f64, hi: f64) {
+    if paths.is_empty() {
+        return;
+    }
+    let rule = ClipRule {
+        invert: false,
+        boundary_included: false,
+    };
+    for path in paths.clip_by(&area, FillRule::NonZero, rule) {
+        // Clipping keeps the direction of a path; the material is on its right.
+        for &[a, b] in path.array_windows::<2>() {
+            shaft.wall_panel(b, a, lo, hi);
+        }
     }
 }
