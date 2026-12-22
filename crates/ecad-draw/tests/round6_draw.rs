@@ -109,8 +109,7 @@ fn kicad_frame_zones_are_bounded_on_a_huge_page() {
     assert!(items > 40, "{items} items on A4");
 }
 
-/// PV-DRAW-3.4: the label of a last, partial zone is left out when its place is outside the
-/// frame, and a size without a name fits its cell of the title block.
+/// PV-DRAW-3.4: a last, partial zone has a label only when it is 5 mm long, and a size without a name fits its cell of the title block.
 #[test]
 fn kicad_frame_of_a_custom_size_keeps_its_labels_inside() {
     let labels = |w: f64, h: f64| -> Vec<String> {
@@ -129,20 +128,19 @@ fn kicad_frame_of_a_custom_size_keeps_its_labels_inside() {
             .collect()
     };
     let has = |l: &[String], s: &str| l.iter().any(|t| t == s);
-    // The fifth column would be labelled at 235 mm, the frame ends at 234 mm; the third row
-    // at 135 mm, the frame ends at 134 mm.
-    let odd = labels(244.0, 144.0);
+    // The fifth column starts at 210 mm, the third row at 110 mm: 4 mm are left of each.
+    let odd = labels(224.0, 124.0);
     assert!(has(&odd, "4") && !has(&odd, "5"), "{odd:?}");
     assert!(has(&odd, "B") && !has(&odd, "C"), "{odd:?}");
-    assert!(has(&odd, "Size: User"), "{odd:?}");
-    // One millimetre more and both stand inside.
-    let wider = labels(245.0, 145.0);
+    assert!(has(&odd, "Size") && has(&odd, "User"), "{odd:?}");
+    // Two millimetres more and both have one.
+    let wider = labels(226.0, 126.0);
     assert!(has(&wider, "5") && has(&wider, "C"), "{wider:?}");
 }
 
 /// D6-2: KiCad places the first baseline of TrueType text as it does for its stroke font:
 /// one size below the top of a block 1.17 sizes tall for the first line plus one line pitch
-/// per further line (`FONT::getLinePositions`), so top-justified capitals hang from the
+/// per further line, so top-justified capitals hang from the
 /// anchor.
 #[test]
 fn kicad_outline_text_puts_its_first_baseline_where_kicad_does() {

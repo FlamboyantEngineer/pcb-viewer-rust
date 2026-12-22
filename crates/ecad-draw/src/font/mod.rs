@@ -6,8 +6,8 @@
 //! the same pen width as the source tool.
 //!
 //! The glyphs are those of the Newstroke font by Vladimir Uryvaev, released under CC0 1.0
-//! (public domain dedication); see `NOTICE.md` next to this file. Only the glyph table is
-//! used: the layout code here is written for this crate.
+//! (public domain dedication); see `NOTICE.md` next to this file. The layout code is written for
+//! this crate.
 //!
 //! Glyph format: each glyph is a string of character pairs. Every character is a coordinate
 //! offset from `'R'`. The first pair holds the left and right side bearings; the rest are
@@ -246,19 +246,20 @@ fn script_scale(s: Script) -> f32 {
     if s == Script::Normal { 1.0 } else { 0.8 }
 }
 
-/// Where a tab moves the pen, as KiCad's stroke font does: to the next column that is a
-/// multiple of four glyph widths (counted in characters of the line, less one, plus a
-/// space), never backwards. `count` is the number of characters before the tab and becomes
-/// the column the tab ends on.
-fn tab_stop(font: &StrokeFont, x: f32, count: &mut usize, glyph_w: f32) -> f32 {
-    const TAB: usize = 4;
-    *count = (*count / TAB + 1) * TAB - 1;
-    let mut to = glyph_w * (*count as f32 + font.advance(' '));
-    while glyph_w > 0.0 && to <= x {
-        *count += TAB;
-        to += glyph_w * TAB as f32;
-    }
-    to
+/// Characters between two tab stops.
+const TAB_COLUMNS: usize = 4;
+/// More stops than any line reaches; keeps a line of extreme width finite.
+const MAX_TAB_STOP: f32 = 1e6;
+
+/// The stop a tab moves to, as `(position, column)`, from `x` with `typed` characters before
+/// the tab on the line. Stops are at every fourth column, and the stop of column `c` lies
+/// `c - 1` glyph widths and a space from the start of the line. The tab takes the first one
+/// whose column is past the characters and which lies past `x`.
+fn tab_stop(font: &StrokeFont, x: f32, typed: usize, glyph_w: f32) -> (f32, usize) {
+    let offset = font.advance(' ') - 1.0;
+    let columns_drawn = (x / glyph_w - offset).clamp(0.0, MAX_TAB_STOP);
+    let column = (typed.max(columns_drawn as usize) / TAB_COLUMNS + 1) * TAB_COLUMNS;
+    (glyph_w * (column as f32 + offset), column)
 }
 
 /// Width of one line's advances, in millimetres.
@@ -268,11 +269,13 @@ fn line_advance(font: &StrokeFont, line: &str, glyph_w: f32) -> f32 {
         let k = glyph_w * script_scale(r.script);
         for c in r.text.chars() {
             if c == '\t' {
-                x = tab_stop(font, x, &mut count, glyph_w);
-            } else if !c.is_control() {
-                x += font.advance(c) * k;
+                (x, count) = tab_stop(font, x, count, glyph_w);
+                continue;
             }
             count += 1;
+            if !c.is_control() {
+                x += font.advance(c) * k;
+            }
         }
     }
     x
@@ -322,7 +325,7 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             let k = script_scale(r.script);
             let (sx, sy) = (gw * k / UNITS, h * k / UNITS);
             // KiCad moves a script run's baseline by 0.15 (down) or 0.35 (up) of its 0.8×
-            // size (`STROKE_FONT::GetTextAsGlyphs`, D5-5).
+            // size (D5-5).
             let shift = match r.script {
                 Script::Normal => 0.0,
                 Script::Sub => -0.12 * h,
@@ -330,13 +333,11 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             };
             let start = x;
             for c in r.text.chars() {
-                count += 1;
                 if c == '\t' {
-                    count -= 1;
-                    x = tab_stop(font, x, &mut count, gw);
-                    count += 1;
+                    (x, count) = tab_stop(font, x, count, gw);
                     continue;
                 }
+                count += 1;
                 if c.is_control() {
                     continue;
                 }
@@ -355,7 +356,7 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             }
             if r.overbar {
                 // The bar sits at the line's full-size height whatever script the run is in
-                // (KiCad passes the unscaled size and baseline to the overbar, D5-5).
+                // (D5-5).
                 let y = h * 1.2 + pen / 2.0;
                 let tl = h * 1.2 * tilt;
                 local.push(vec![[start + pen / 2.0 + tl, y], [x - pen / 2.0 + tl, y]]);
@@ -450,11 +451,10 @@ pub fn bounds(text: &str, position: Pt, style: &StrokeStyle) -> Bounds {
 fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
     let h = style.height;
     let pen = style.pen();
-    // KiCad: interline = GetInterline(size) × line spacing (common/font/font.cpp).
     let pitch = 1.61 * h * style.line_spacing;
     let first = match style.metrics {
         Metrics::KiCad => {
-            // Measured against KiCad's plotter.
+            // Measured on KiCad's plotted output.
             let top = -(1.046 * h - 0.04 * pen);
             let bottom = 0.125 * h + 0.04 * pen;
             match style.anchor.v {
@@ -524,7 +524,7 @@ mod tests {
         }
     }
 
-    /// D5-7: KiCad's interline is the font pitch times the line spacing; a bottom anchor
+    /// D5-7: the line pitch is the font pitch times the line spacing; a bottom anchor
     /// keeps the last line in place and pushes the first one up.
     #[test]
     fn line_spacing_multiplies_the_pitch() {

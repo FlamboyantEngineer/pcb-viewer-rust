@@ -1231,7 +1231,7 @@ impl Stroke {
     }
 }
 
-/// The figure of a [`LineEnding`] (KiCad 11 `common/line_ending.cpp`).
+/// The figure of a [`LineEnding`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
@@ -1251,8 +1251,19 @@ pub enum LineEndingStyle {
     Square,
 }
 
+impl LineEndingStyle {
+    /// How much of the line a figure of this `length` hides behind the end point.
+    fn covered_length(self, length: Coord) -> Coord {
+        match self {
+            Self::Arrow => length,
+            Self::Circle | Self::Square => length / 2,
+            Self::OpenArrow => 0,
+        }
+    }
+}
+
 /// A decoration at one end of an open drawn shape (line, arc, polyline, Bézier), as KiCad 11
-/// draws it (`LINE_ENDING`): sizes follow [`LineEnding::effective_size`], the body of the line
+/// draws it: sizes follow [`LineEnding::effective_size`], the body of the line
 /// is shortened by [`LineEnding::shorten_depth`], and the figure is placed in a frame whose +X
 /// is the outward tangent at that end (pointing away from the line body) with its origin on
 /// the original, unshortened end point. Tangents are those of the unshortened shape: a line's
@@ -1277,8 +1288,7 @@ pub struct LineEnding {
 }
 
 impl LineEnding {
-    /// The automatic size of an ending, as a multiple of the line width (KiCad
-    /// `DEFAULT_RATIO_LENGTH` / `DEFAULT_RATIO_WIDTH`).
+    /// The automatic size of an ending, as a multiple of the line width.
     pub const DEFAULT_RATIO: f64 = 5.0;
 
     /// An ending of `style` with automatic size and no outline.
@@ -1295,48 +1305,28 @@ impl LineEnding {
     /// used as is; when only one is positive the other takes the same value; when neither is,
     /// both are `5 × line_width`.
     pub fn effective_size(&self, line_width: Coord) -> (Coord, Coord) {
-        let auto = (line_width.max(0) as f64 * Self::DEFAULT_RATIO).round() as Coord;
-        let len = if self.length > 0 {
-            self.length
-        } else if self.width > 0 {
-            self.width
-        } else {
-            auto
-        };
-        let wid = if self.width > 0 {
-            self.width
-        } else if self.length > 0 {
-            self.length
-        } else {
-            auto
-        };
-        (len, wid)
+        let given = [self.length, self.width].map(|size| Some(size).filter(|s| *s > 0));
+        let other = given[0]
+            .or(given[1])
+            .unwrap_or_else(|| (line_width.max(0) as f64 * Self::DEFAULT_RATIO).round() as Coord);
+        let [length, width] = given.map(|size| size.unwrap_or(other));
+        (length, width)
     }
 
     /// How far the line body is shortened at this end on a line of `line_width`: the full
     /// length for an arrow, half the length for a circle or square, nothing for an open
     /// arrow; less half of a positive `stroke_width`, never below zero.
     pub fn shorten_depth(&self, line_width: Coord) -> Coord {
-        let (len, _) = self.effective_size(line_width);
-        let raw = match self.style {
-            LineEndingStyle::Arrow => len,
-            LineEndingStyle::OpenArrow => 0,
-            LineEndingStyle::Circle | LineEndingStyle::Square => len / 2,
-        };
-        if self.stroke_width > 0 {
-            (raw - self.stroke_width / 2).max(0)
-        } else {
-            raw
-        }
+        let covered = self.style.covered_length(self.effective_size(line_width).0);
+        (covered - self.stroke_width.max(0) / 2).max(0)
     }
 
     /// How far back along a curved body the ending looks to orient itself: the length for
     /// an open arrow, otherwise [`LineEnding::shorten_depth`].
     pub fn orientation_depth(&self, line_width: Coord) -> Coord {
-        if self.style == LineEndingStyle::OpenArrow {
-            self.effective_size(line_width).0
-        } else {
-            self.shorten_depth(line_width)
+        match self.style {
+            LineEndingStyle::OpenArrow => self.effective_size(line_width).0,
+            _ => self.shorten_depth(line_width),
         }
     }
 }
@@ -1604,7 +1594,7 @@ mod tests {
         assert_eq!(b.center(), Point::new(0, 5));
     }
 
-    /// D5-9: KiCad's ending sizes and body shortening (`common/line_ending.cpp`).
+    /// D5-9: KiCad's ending sizes and body shortening.
     #[test]
     fn line_endings_size_and_shorten_like_kicad() {
         let w = mm(0.2);
@@ -1627,6 +1617,32 @@ mod tests {
         };
         assert_eq!(square.effective_size(w), (mm(0.6), mm(0.6)));
         assert_eq!(square.shorten_depth(w), mm(0.2));
+        // A wide open arrow looks back its length, its pen does not count; the others look
+        // back as far as they shorten the line.
+        let open = LineEnding {
+            length: mm(3.0),
+            width: mm(1.5),
+            stroke_width: mm(0.4),
+            ..open
+        };
+        assert_eq!(open.effective_size(w), (mm(3.0), mm(1.5)));
+        assert_eq!(open.orientation_depth(w), mm(3.0));
+        assert_eq!(square.orientation_depth(w), mm(0.2));
+        // A pen wider than the figure leaves the line whole; without a width there is no
+        // automatic size.
+        let heavy = LineEnding {
+            stroke_width: mm(9.0),
+            ..arrow
+        };
+        assert_eq!(heavy.shorten_depth(w), 0);
+        assert_eq!(arrow.effective_size(-1), (0, 0));
+        // Negative sizes count as not given.
+        let negative = LineEnding {
+            length: -5,
+            stroke_width: -7,
+            ..arrow
+        };
+        assert_eq!(negative.shorten_depth(w), mm(1.0));
     }
 
     /// D5-7 / D5-9: the new fields read back from older JSON as their defaults and are left

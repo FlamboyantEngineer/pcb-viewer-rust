@@ -1165,139 +1165,90 @@ fn bus_member_names(
     out
 }
 
-/// Whether `c`, written before `{`, makes the brace KiCad text markup (subscript `_{…}`,
-/// superscript `^{…}`, overbar `~{…}`) rather than a bus group.
-fn is_markup(c: Option<char>) -> bool {
-    matches!(c, Some('_' | '^' | '~'))
+/// The signs that make a brace text markup (subscript `_{…}`, superscript `^{…}`, overbar
+/// `~{…}`) rather than a bus group.
+const MARKUP: [char; 3] = ['_', '^', '~'];
+
+/// The characters of `text` outside its markup groups, with their byte offsets; the braces of
+/// the groups count as inside.
+fn outside_markup(text: &str) -> impl Iterator<Item = (usize, char)> {
+    let mut open = 0_usize;
+    text.char_indices().filter(move |&(at, c)| {
+        let outside = open == 0;
+        if c == '{' && (open > 0 || text[..at].ends_with(MARKUP)) {
+            open += 1;
+            return false;
+        }
+        if c == '}' {
+            open = open.saturating_sub(1);
+        }
+        outside
+    })
 }
 
-/// Expands a vector bus name such as `ADR[0..15]` into its members, as KiCad parses it: text
-/// markup braces may wrap the name (`~{BE[0..3]}` → `~{BE0}`…) or the range (`D_{[1..2]}` →
-/// `D1`, `D2`), a suffix of `+ - P N` follows the range, zero padding of the bounds is kept,
-/// and a range with equal bounds is no vector.
+/// How many markup groups `text` leaves open. `None` when it holds a brace that is not markup.
+fn open_markup(text: &str) -> Option<usize> {
+    text.match_indices(['{', '}'])
+        .try_fold(0_usize, |open, (at, brace)| match brace {
+            "}" => open.checked_sub(1),
+            _ => text[..at].ends_with(MARKUP).then_some(open + 1),
+        })
+}
+
+/// Widest range of a vector bus, in steps.
+const MAX_BUS_RANGE: u64 = 1024;
+
+/// The members of a vector bus such as `ADR[0..15]`, counting up; `None` for any other name.
+/// The grammar is in PV-NET-4.1.
 fn bus_vector(name: &str) -> Option<Vec<String>> {
-    let chars: Vec<char> = name.chars().collect();
-    let mut prefix = String::new();
-    let mut nesting = 0i32;
-    let mut wraps_name = false;
-    let mut i = 0;
-    loop {
-        let c = *chars.get(i)?;
-        match c {
-            '{' if is_markup(i.checked_sub(1).map(|j| chars[j])) => {
-                nesting += 1;
-                prefix.push('{');
-            }
-            '{' | ' ' | ']' => return None,
-            '}' => {
-                nesting -= 1;
-                prefix.push('}');
-            }
-            '[' => {
-                if nesting > 0
-                    && let Some(open) = prefix.rfind('{')
-                    && open > 0
-                    && is_markup(prefix[..open].chars().last())
-                {
-                    if open + 1 == prefix.len() {
-                        // `D_{[1..2]}`: the markup decorates the indices only.
-                        prefix.truncate(open - 1);
-                    } else {
-                        wraps_name = true;
-                    }
-                }
-                break;
-            }
-            _ => prefix.push(c),
-        }
-        i += 1;
-    }
-    let rest: String = chars[i + 1..].iter().collect();
+    let (head, rest) = name.split_once('[')?;
     let (range, tail) = rest.split_once(']')?;
-    let (a, b) = range.split_once("..")?;
-    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    if !digits(a) || !digits(b) {
+    let (from, to) = range.split_once("..")?;
+    let all_digits = |bound: &str| bound.bytes().all(|b| b.is_ascii_digit());
+    if head.contains([' ', ']']) || !all_digits(from) || !all_digits(to) {
         return None;
     }
-    let padded = (a.len() > 1 && a.starts_with('0')) || (b.len() > 1 && b.starts_with('0'));
-    let width = a.len().max(b.len());
-    let (a, b): (u64, u64) = (a.parse().ok()?, b.parse().ok()?);
-    let mut suffix = String::new();
-    for c in tail.chars() {
-        match c {
-            '}' => {
-                nesting -= 1;
-                if wraps_name {
-                    suffix.push('}');
-                }
-            }
-            '+' | '-' | 'P' | 'N' => suffix.push(c),
-            _ => return None,
-        }
-    }
-    let (lo, hi) = (a.min(b), a.max(b));
-    if nesting != 0 || lo == hi || hi - lo > 1024 {
+    if !tail
+        .chars()
+        .all(|c| matches!(c, '+' | '-' | 'P' | 'N' | '}'))
+        || open_markup(head)? != tail.matches('}').count()
+    {
         return None;
     }
-    Some(
-        (lo..=hi)
-            .map(|i| {
-                if padded {
-                    format!("{prefix}{i:0width$}{suffix}")
-                } else {
-                    format!("{prefix}{i}{suffix}")
-                }
-            })
-            .collect(),
-    )
+    // Markup around nothing but the range decorates the index, which is no part of a net name.
+    let bare = head
+        .strip_suffix('{')
+        .and_then(|h| h.strip_suffix(MARKUP))
+        .map(|h| (h, tail.replacen('}', "", 1)));
+    let (head, tail) = bare.unwrap_or_else(|| (head, tail.to_owned()));
+    let (a, b): (u64, u64) = (from.parse().ok()?, to.parse().ok()?);
+    if a == b || a.abs_diff(b) > MAX_BUS_RANGE {
+        return None;
+    }
+    let zero_padded = [from, to].iter().any(|n| n.len() > 1 && n.starts_with('0'));
+    let digits = if zero_padded {
+        from.len().max(to.len())
+    } else {
+        1
+    };
+    let member = |i: u64| format!("{head}{i:0digits$}{tail}");
+    Some((a.min(b)..=a.max(b)).map(member).collect())
 }
 
-/// Splits a group bus name `PREFIX{A B[0..3] C}` into its prefix and member texts. Text
-/// markup braces (`I2C_{CAM}{SCL SDA}`, `{~{CS} CLK}`) belong to the prefix or the member;
-/// the first other `{` opens the member list, and its closing `}` ends the group.
+/// Splits a group bus name `PREFIX{A B[0..3] C}` into its prefix and member texts; `None` for
+/// any other name. The grammar is in PV-NET-4.2.
 fn bus_group(name: &str) -> Option<(&str, Vec<&str>)> {
-    let mut nesting = 0i32;
-    let mut prev = None;
-    let mut open = None;
-    for (i, c) in name.char_indices() {
-        match c {
-            '{' if is_markup(prev) => nesting += 1,
-            '{' => {
-                open = Some(i);
-                break;
-            }
-            '}' => nesting -= 1,
-            ' ' | '[' | ']' => return None,
-            _ => {}
-        }
-        prev = Some(c);
-    }
-    let open = open?;
-    if nesting != 0 {
-        return None;
-    }
-    let mut members = Vec::new();
-    let mut start = open + 1;
-    let mut prev = None;
-    for (i, c) in name[open + 1..].char_indices() {
-        let i = i + open + 1;
-        match c {
-            '{' if is_markup(prev) => nesting += 1,
-            '{' => return None,
-            '}' if nesting > 0 => nesting -= 1,
-            '}' => {
-                members.extend(Some(&name[start..i]).filter(|m| !m.is_empty()));
-                return (!members.is_empty()).then_some((&name[..open], members));
-            }
-            ' ' | ',' => {
-                members.extend(Some(&name[start..i]).filter(|m| !m.is_empty()));
-                start = i + 1;
-            }
-            _ => {}
-        }
-        prev = Some(c);
-    }
-    None
+    let brace = |text| outside_markup(text).find(|(_, c)| matches!(c, '{' | '}'));
+    let (open, _) = brace(name).filter(|(_, c)| *c == '{')?;
+    let (prefix, body) = (&name[..open], &name[open + 1..]);
+    let (close, _) = brace(body).filter(|(_, c)| *c == '}')?;
+    let members: Vec<&str> = body[..close]
+        .split([' ', ','])
+        .filter(|m| !m.is_empty())
+        .collect();
+    let balanced = [prefix, &body[..close]].map(open_markup) == [Some(0); 2];
+    let named = !prefix.contains([' ', '[', ']']);
+    (balanced && named && !members.is_empty()).then_some((prefix, members))
 }
 
 /// The member nets a bus name carries, as KiCad expands them: a vector `D[0..7]` gives
@@ -1586,6 +1537,81 @@ mod tests {
         assert!(bus_members("~{RST}", &none).is_none());
         assert!(bus_members("D[3..3]", &none).is_none());
         assert!(bus_members("X{A B", &none).is_none());
+    }
+
+    /// PV-NET-4: the grammar of bus names, one line per rule.
+    #[test]
+    fn bus_name_grammar() {
+        let none = |_: &str| None;
+        for (name, want) in [
+            // A vector counts up whichever way its range is written.
+            ("PA[6..4]", "PA4 PA5 PA6"),
+            ("PA[4..6]", "PA4 PA5 PA6"),
+            // A leading zero in either bound pads every index to the longer bound.
+            ("Q[9..011]", "Q009 Q010 Q011"),
+            ("Q[0..1]", "Q0 Q1"),
+            // Signs after the range belong to every member.
+            ("CLK[1..2]N", "CLK1N CLK2N"),
+            ("CLK[1..2]-", "CLK1- CLK2-"),
+            // Markup around the name and range, around the range alone, and before it.
+            ("^{X[1..2]}", "^{X1} ^{X2}"),
+            ("~{WE[1..2]N}", "~{WE1N} ~{WE2N}"),
+            ("~{WE[1..2]}P", "~{WE1}P ~{WE2}P"),
+            ("Y^{[3..4]}", "Y3 Y4"),
+            ("~{Z}[3..4]", "~{Z}3 ~{Z}4"),
+            ("~{D_{[3..4]}}", "~{D3} ~{D4}"),
+            // Groups: spaces or commas between members, empty members are dropped.
+            ("I{SCK  WS,SD}", "I.SCK I.WS I.SD"),
+            ("{SCK WS}", "SCK WS"),
+            // Markup in a group's name and in its members.
+            ("P^{1}{A B}", "P^{1}.A P^{1}.B"),
+            ("G{~{A} B_{1}}", "G.~{A} G.B_{1}"),
+            // A vector inside a group.
+            ("M{D[0..1] CK}", "M.D0 M.D1 M.CK"),
+        ] {
+            let got = bus_members(name, &none).unwrap_or_default();
+            let want: Vec<&str> = want.split(' ').collect();
+            assert_eq!(got, want, "{name}");
+        }
+        for name in [
+            // No range, or none that counts.
+            "",
+            "D[]",
+            "D[1]",
+            "D[1..]",
+            "D[..2]",
+            "D[a..b]",
+            "D[1..2",
+            "D1..2]",
+            "D[-1..2]",
+            "D[5..5]",
+            "D[0..1025]",
+            "D[0..99999999999999999999]",
+            // Something else after the range.
+            "D[0..1]x",
+            "D[0..1] N",
+            "D[0..1][0..1]",
+            // A space or a plain brace in the name.
+            "D A[0..1]",
+            "D{A[0..1]",
+            // Markup that does not close, or closes without opening.
+            "~{D[0..1]",
+            "D[0..1]}",
+            "}_{D[0..1]",
+            "X_{1}}{A B}",
+            // Groups without members, without an end, or with a bad name.
+            "X{}",
+            "X{ , }",
+            "X{A",
+            "X Y{A}",
+            "X_{1{A B}",
+            "X}{A B}",
+            "X{A {B}}",
+        ] {
+            let got = bus_members(name, &none);
+            assert!(got.is_none(), "{name}: {got:?}");
+        }
+        assert_eq!(bus_members("D[0..1024]", &none).unwrap().len(), 1025);
     }
 
     #[test]

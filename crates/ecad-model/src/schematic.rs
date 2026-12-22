@@ -19,9 +19,9 @@ pub struct Schematic {
     /// Where each sheet is used in the hierarchy. A sheet placed twice has two instances.
     /// Empty until [`Schematic::build_instances`] runs.
     pub instances: Vec<SheetInstance>,
-    /// Net naming rule: when `true`, a local or hierarchical net label (and a sheet entry or
-    /// port) names its net ahead of a power port on the same net; when `false` (the default,
-    /// KiCad's rule), a power port's name wins over local and hierarchical labels. Global
+    /// Which name a net takes when it has both a power port and a label of its own sheet (a
+    /// local or hierarchical label, a sheet entry or a port): the label's when `true`, the
+    /// power port's when `false` (the default, KiCad's rule). Global
     /// labels outrank power names either way. Altium: `!PowerPortNamesTakePriority` of the
     /// project's `[Design]` section, which is off by default, so the reader sets `true` for a
     /// project without the key and for a lone SchDoc. KiCad readers leave `false`.
@@ -381,8 +381,7 @@ pub struct Sheet {
 ///
 /// The box is the axis-aligned rectangle `min`..`max` in sheet coordinates (Y-up, `min` the
 /// lower-left corner, normalised by the reader so `min <= max`). `text.position` is the anchor
-/// the reader already placed inside the box from the justification and the margins (KiCad
-/// `SCH_TEXTBOX::GetDrawPos`): left/centre/right and top/middle/bottom of the inner rectangle,
+/// the reader already placed inside the box from the justification and the margins: left/centre/right and top/middle/bottom of the inner rectangle,
 /// with `text.style.h_align` / `v_align` telling which. `text.rotation` is 0 (lines run along
 /// +X) or 90 (lines run along +Y). Consumers break lines (at spaces, keeping explicit `\n`) so
 /// that no line is longer than [`SchTextBox::wrap_width`], then draw the lines from the anchor.

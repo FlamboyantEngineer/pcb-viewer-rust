@@ -10,6 +10,7 @@ use ecad_model::schematic::{
 };
 
 use crate::board::readable;
+use crate::font::StrokeFont;
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
     TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
@@ -84,7 +85,8 @@ pub struct SheetTheme {
 }
 
 impl SheetTheme {
-    /// KiCad's default ("KiCad Default") schematic colours, as KiCad 7 plots them.
+    /// KiCad's default ("KiCad Default") schematic colours, so that a sheet
+    /// looks as it does there (recorded in `THIRD-PARTY.md`).
     pub fn kicad() -> Self {
         Self {
             style: SheetStyle::KiCad,
@@ -591,8 +593,8 @@ impl B<'_> {
             )
         };
         let kicad = th.style == SheetStyle::KiCad;
-        // KiCad sizes the marks from the pin's text (`externalPinDecoSize`: half the number
-        // size; `internalPinDecoSize`: half the name size, else half the number size, D5-10).
+        // KiCad sizes the marks from the pin's text : outside the body half
+        // the number size, inside it half the name size, else half the number size (D5-10).
         let half_or = |size: Coord| if size > 0 { size / 2 } else { mm(0.635) };
         let bubble = if kicad {
             half_or(p.number_size)
@@ -601,7 +603,7 @@ impl B<'_> {
         };
         let no_connect = kicad && p.electrical == PinElectrical::NoConnect;
         // A no-connect pin is its plain line and an X on the connection point, whatever its
-        // decoration (`SCH_PAINTER::draw` for `PT_NC`, `TARGET_PIN_RADIUS` 15 mil, D5-3).
+        // decoration. The X reaches 15 mil to every side (D5-3).
         let decoration = if no_connect {
             PinDecoration::Line
         } else {
@@ -627,7 +629,7 @@ impl B<'_> {
             PinDecoration::Inverted | PinDecoration::InvertedClock
         );
         // A falling-edge clock's wedge sits outside the body on the pin, with its tip where
-        // the pin line starts (KiCad `edge_clock_high`, as its plotter draws it).
+        // the pin line starts (KiCad `edge_clock_high`).
         let falling = decoration == PinDecoration::FallingEdgeClock;
         let k = if !kicad {
             mm(0.635)
@@ -996,13 +998,61 @@ const KICAD_TEXT_OFFSET_RATIO: f64 = 0.15;
 /// KiCad's default schematic pen, which it also draws label text with.
 const KICAD_PEN_MM: f64 = 0.1524;
 
-/// How KiCad draws local labels, hierarchical labels and sheet pins: the file's angle is the
-/// label's spin (the way the text runs from the anchor) and the text is drawn upright. A local
-/// label sits just above its wire; a hierarchical label or sheet pin has a small flag one text
-/// height long at the anchor (KiCad's label templates in half-heights) and its text after it.
-/// Sheet pins use the opposite flag to the label (an input pin points out of the sheet).
-/// A global label is a flag around its measured text ([`kicad_global_label`]).
-/// `None` for the other kinds, which keep [`label_outline`].
+/// The direction a KiCad label runs in. The file's angle, to the nearest quarter turn, is the
+/// way the label leaves its anchor; its text is drawn upright all the same.
+struct LabelAxis {
+    anchor: Point,
+    /// Unit vector along the label.
+    run: (f64, f64),
+    /// Unit vector towards the top of the text.
+    up: (f64, f64),
+}
+
+impl LabelAxis {
+    fn of(l: &NetLabel) -> Self {
+        let quarter = (normalize_degrees(l.text.rotation) / 90.0).round() as i64;
+        let (run, up) = match quarter.rem_euclid(4) {
+            0 => ((1.0, 0.0), (0.0, 1.0)),
+            1 => ((0.0, 1.0), (-1.0, 0.0)),
+            2 => ((-1.0, 0.0), (0.0, 1.0)),
+            _ => ((0.0, -1.0), (-1.0, 0.0)),
+        };
+        Self {
+            anchor: l.text.position,
+            run,
+            up,
+        }
+    }
+
+    /// The sheet point `along` the label and `across` it, towards the top of its text.
+    fn point(&self, along: f64, across: f64) -> Point {
+        let step = |run: f64, up: f64| (run * along + up * across).round() as Coord;
+        Point::new(
+            self.anchor.x + step(self.run.0, self.up.0),
+            self.anchor.y + step(self.run.1, self.up.1),
+        )
+    }
+
+    /// The label's text beginning at `position`, upright, running away from the anchor.
+    fn text(&self, l: &NetLabel, position: Point, v_align: VAlign) -> Text {
+        let mut text = l.text.clone();
+        text.position = position;
+        text.rotation = if self.up.1 > 0.0 { 0.0 } else { 90.0 };
+        text.style.v_align = v_align;
+        text.style.h_align = if self.run.0 + self.run.1 > 0.0 {
+            HAlign::Left
+        } else {
+            HAlign::Right
+        };
+        text
+    }
+}
+
+/// How KiCad draws local labels, hierarchical labels and sheet pins. A local label sits just
+/// above its wire; a hierarchical label or sheet pin has a small flag one text height long at
+/// the anchor and its text after it. Sheet pins use the opposite flag to the label (an input
+/// pin points out of the sheet). A global label is a flag around its measured text
+/// ([`kicad_global_label`]). `None` for the other kinds, which keep [`label_outline`].
 pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)> {
     let hier = matches!(l.kind, LabelKind::Hierarchical | LabelKind::SheetPin);
     if l.kind == LabelKind::Global {
@@ -1012,41 +1062,18 @@ pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)
         return None;
     }
     let h = l.text.style.height as f64;
-    let spin = normalize_degrees(l.text.rotation);
-    let quarter = ((spin / 90.0).round() as i64).rem_euclid(4);
-    // Unit vectors along the spin and "up" for the upright text, Y-up.
-    let (dx, dy) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][quarter as usize];
-    let (ux, uy) = if quarter % 2 == 0 {
-        (0.0, 1.0)
-    } else {
-        (-1.0, 0.0)
-    };
-    let base = l.text.position;
-    let at = |along: f64, up: f64| {
-        Point::new(
-            base.x + (dx * along + ux * up).round() as Coord,
-            base.y + (dy * along + uy * up).round() as Coord,
-        )
-    };
+    let axis = LabelAxis::of(l);
     let offset = offset_ratio * h;
-    let mut t = l.text.clone();
-    t.rotation = if quarter % 2 == 0 { 0.0 } else { 90.0 };
-    t.style.h_align = if quarter < 2 {
-        HAlign::Left
-    } else {
-        HAlign::Right
-    };
     if !hier {
-        t.position = at(0.0, offset + mm(KICAD_PEN_MM) as f64);
-        t.style.v_align = VAlign::Bottom;
-        return Some((Vec::new(), t));
+        let above = axis.point(0.0, offset + mm(KICAD_PEN_MM) as f64);
+        return Some((Vec::new(), axis.text(l, above, VAlign::Bottom)));
     }
     let shape = match (l.kind, l.shape) {
         (LabelKind::SheetPin, LabelShape::Input) => LabelShape::Output,
         (LabelKind::SheetPin, LabelShape::Output) => LabelShape::Input,
         (_, s) => s,
     };
-    // KiCad's templates in half text heights, along the spin and across it.
+    // In half text heights, along the label and across it.
     let template: &[(f64, f64)] = match shape {
         LabelShape::Input => &[(0.0, 0.0), (1.0, -1.0), (2.0, -1.0), (2.0, 1.0), (1.0, 1.0)],
         LabelShape::Output => &[(2.0, 0.0), (1.0, -1.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0)],
@@ -1056,110 +1083,80 @@ pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)
         _ => &[(0.0, -1.0), (2.0, -1.0), (2.0, 1.0), (0.0, 1.0)],
     };
     let half = h / 2.0;
-    let pts = template
+    let flag = template
         .iter()
-        .map(|&(a, c)| at(a * half, c * half))
+        .map(|&(along, across)| axis.point(along * half, across * half))
         .collect();
-    t.position = at(h + offset, 0.0);
-    t.style.v_align = VAlign::Middle;
-    Some((pts, t))
+    let after = axis.point(h + offset, 0.0);
+    Some((flag, axis.text(l, after, VAlign::Middle)))
 }
 
-/// KiCad's label box expansion (`DEFAULT_LABEL_SIZE_RATIO`), as a fraction of the text height.
-const KICAD_LABEL_SIZE_RATIO: f64 = 0.375;
+/// The space KiCad leaves around a label's text, in text heights.
+const KICAD_LABEL_MARGIN: f64 = 0.375;
+/// How much further the text of a global label begins behind a nose, in text heights.
+const KICAD_NOSE_CLEARANCE: f64 = 0.75;
+/// How far below the axis of its flag the text of a global label is centred, in text heights.
+const KICAD_LABEL_DROP: f64 = 0.0715;
 
-/// A KiCad global label (`SCH_GLOBALLABEL::CreateGraphicShape`, `GetSchematicTextOffset`):
-/// a flag `margin = 0.375 h` larger than the text box on every side, half as tall as
-/// `h / 2 + margin + pen`, with a nose of `h / 2 + margin` at the anchor (input, bidirectional,
-/// tri-state) and/or at the far end (output, bidirectional, tri-state). The text box is the
-/// measured line (stroke text: advances less KiCad's 0.2 glyph-width inter-character gap,
-/// plus 1.5 pens each side). The text starts `margin` (plus `0.75 h` after an anchor nose)
-/// from the anchor, centred `0.0715 h` below the flag's middle line. Spun like the other
-/// labels: the file's angle is the way the flag runs from the anchor, the text upright.
+/// A KiCad global label: the corners of its flag, and its text placed inside. The flag is a box
+/// around the text, with a nose at the end where the signal enters (input), leaves (output) or
+/// both (bidirectional, tri-state). It starts at the anchor and runs the way the label's angle
+/// says. PV-DRAW-3.9 gives the measures.
 pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
     let h = l.text.style.height as f64;
-    let spin = normalize_degrees(l.text.rotation);
-    let quarter = ((spin / 90.0).round() as i64).rem_euclid(4);
-    let (dx, dy) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][quarter as usize];
-    let (ux, uy) = if quarter % 2 == 0 {
-        (0.0, 1.0)
-    } else {
-        (-1.0, 0.0)
-    };
-    let base = l.text.position;
-    let at = |along: f64, up: f64| {
-        Point::new(
-            base.x + (dx * along + ux * up).round() as Coord,
-            base.y + (dy * along + uy * up).round() as Coord,
-        )
-    };
-    let mut t = l.text.clone();
-    t.rotation = if quarter % 2 == 0 { 0.0 } else { 90.0 };
-    t.style.h_align = if quarter < 2 {
-        HAlign::Left
-    } else {
-        HAlign::Right
-    };
-    t.style.v_align = VAlign::Middle;
-    let prim = text_prim(
-        &t,
-        0.0,
-        Anchor {
-            h: HAlign::Left,
-            v: VAlign::Middle,
-        },
-        false,
-    );
-    let pen_mm = f64::from(prim.pen());
-    // KiCad's label pen is the text's own pen (`GetEffectiveTextPenWidth`).
-    let pen = if pen_mm > 0.0 {
-        pen_mm * 1e6
-    } else if l.text.style.thickness > 0 {
-        l.text.style.thickness as f64
-    } else {
-        h / 8.0
-    };
-    let text_w = t
-        .text
-        .split('\n')
-        .filter_map(|line| line_width(&prim, line))
-        .fold(0.0_f32, f32::max);
-    let text_w = f64::from(text_w) * 1e6;
-    let text_box = if pen_mm > 0.0 {
-        // Stroke font: KiCad's box ends 0.2 glyph widths before the last advance and is
-        // inflated by 1.5 pens on each side.
-        let gw = if l.text.style.width > 0 {
-            l.text.style.width as f64
-        } else {
-            h
-        };
-        (text_w - 0.2 * gw).max(0.0) + 3.0 * pen
-    } else {
-        text_w
-    };
-    let margin = KICAD_LABEL_SIZE_RATIO * h;
-    let half = h / 2.0 + margin;
-    let x = text_box + 2.0 * margin + pen;
-    let y = half + pen;
-    let (start_nose, end_nose) = match l.shape {
+    let margin = KICAD_LABEL_MARGIN * h;
+    let nose = h / 2.0 + margin;
+    let (enters, leaves) = match l.shape {
         LabelShape::Input => (true, false),
         LabelShape::Output => (false, true),
         LabelShape::Bidirectional | LabelShape::TriState => (true, true),
         _ => (false, false),
     };
-    let shift = if start_nose { half } else { 0.0 };
-    let mut pts = vec![
-        at(if start_nose { 0.0 } else { shift }, 0.0),
-        at(shift, y),
-        at(shift + x, y),
-        at(shift + x + if end_nose { half } else { 0.0 }, 0.0),
-        at(shift + x, -y),
-        at(shift, -y),
-    ];
-    pts.dedup();
-    let along = margin + if start_nose { 0.75 * h } else { 0.0 };
-    t.position = at(along, -0.0715 * h);
-    (pts, t)
+    let (text_length, pen) = kicad_label_text_size(&l.text);
+    let axis = LabelAxis::of(l);
+    let box_start = if enters { nose } else { 0.0 };
+    let box_end = box_start + text_length + 2.0 * margin + pen;
+    let side = |across: f64| [box_start, box_end].map(|along| axis.point(along, across));
+    let ([top_start, top_end], [low_start, low_end]) = (side(nose + pen), side(-nose - pen));
+    let mut flag = vec![low_start, top_start, top_end, low_end];
+    if leaves {
+        flag.insert(3, axis.point(box_end + nose, 0.0));
+    }
+    if enters {
+        flag.insert(1, axis.point(0.0, 0.0));
+    }
+    let clearance = if enters { KICAD_NOSE_CLEARANCE } else { 0.0 };
+    let text_at = axis.point(margin + clearance * h, -KICAD_LABEL_DROP * h);
+    (flag, axis.text(l, text_at, VAlign::Middle))
+}
+
+/// The length KiCad reserves for a label's text and the pen it writes it with, in nanometres.
+/// Stroke text counts without the space after its last letter, a fifth of a glyph, and with
+/// one and a half pens of air at either end.
+fn kicad_label_text_size(text: &Text) -> (f64, f64) {
+    let anchor = Anchor {
+        h: HAlign::Left,
+        v: VAlign::Middle,
+    };
+    let prim = text_prim(text, 0.0, anchor, false);
+    let widest = text
+        .text
+        .split('\n')
+        .filter_map(|line| line_width(&prim, line))
+        .fold(0.0_f32, f32::max);
+    let widest = f64::from(widest) * 1e6;
+    let style = &text.style;
+    let or_height = |size: Coord, share: f64| match size {
+        1.. => size as f64,
+        _ => style.height as f64 * share,
+    };
+    let stroke_pen = f64::from(prim.pen()) * 1e6;
+    if stroke_pen > 0.0 {
+        let gap = or_height(style.width, 1.0) / 5.0;
+        ((widest - gap).max(0.0) + 3.0 * stroke_pen, stroke_pen)
+    } else {
+        (widest, or_height(style.thickness, 1.0 / 8.0))
+    }
 }
 
 /// The outline of a port-style label (global, hierarchical, sheet pin or port) and its text
@@ -1289,7 +1286,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     }
     if sheet.paper.is_some() {
         match theme.style {
-            SheetStyle::KiCad => kicad_frame(&mut b, page, sheet, path),
+            SheetStyle::KiCad => default_frame(&mut b, page, sheet, path),
             SheetStyle::Altium => altium_frame(&mut b, page, sheet),
         }
     }
@@ -1842,7 +1839,7 @@ fn frame_line(b: &mut B<'_>, points: Vec<[f32; 2]>, closed: bool, width: f32) {
     );
 }
 
-/// ISO and ANSI paper names by size, for the title block; any other size is KiCad's `User`.
+/// ISO and ANSI paper names by size, for the title block; any other size is `User`.
 fn paper_name(page: Bounds) -> &'static str {
     let [w, h] = page.size();
     let (w, h) = (w.max(h), w.min(h));
@@ -1866,172 +1863,202 @@ fn paper_name(page: Bounds) -> &'static str {
         .map_or("User", |(n, _, _)| n)
 }
 
-/// KiCad's default drawing sheet: a double border with reference zones every 50 mm and the
-/// title block in the lower right corner, laid out as KiCad 7 plots it.
-fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
-    let (w, h) = (page.size()[0], page.size()[1]);
-    // KiCad lays the sheet out from the top-left corner, Y down.
-    let k = |x: f32, y: f32| [page.min[0] + x, page.max[1] - y];
-    let lw = 0.1524;
-    for m in [10.0, 12.0] {
-        frame_line(b, rect_pts(k(m, m), k(w - m, h - m)), true, lw);
-    }
-    let stroke = TextFont::Stroke;
-    let zone = |b: &mut B<'_>, s: &str, at: [f32; 2], ha: HAlign| {
-        frame_text(
-            b,
-            s,
-            at,
-            1.3,
-            ha,
-            VAlign::Middle,
-            0.1524,
-            false,
-            false,
-            stroke,
-        );
+/// The page margin of the default frame, the strip that holds its zone marks, and the length
+/// of a zone, in millimetres.
+const FRAME_MARGIN: f32 = 10.0;
+const FRAME_STRIP: f32 = 2.0;
+const FRAME_ZONE: f32 = 50.0;
+/// The shortest zone with room for its name, millimetres.
+const FRAME_SHORTEST_NAMED: f32 = 5.0;
+/// Line width of the default frame and its title block, millimetres.
+const FRAME_PEN: f32 = 0.1524;
+
+/// The frame of a sheet that brings none of its own: a double border with a strip of zone marks
+/// between its lines, columns numbered from the left and rows lettered from the top, and a title
+/// block in the lower right corner.
+fn default_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
+    let inset = |d: f32| {
+        rect_pts(
+            [page.min[0] + d, page.min[1] + d],
+            [page.max[0] - d, page.max[1] - d],
+        )
     };
-    // Labels stand 25 mm into their zone, also in a last, partial one. One that would stand
-    // outside the frame is left out.
-    // Like Altium's, bounded: a caller may give any paper size.
-    let cols = (((w - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
-    for i in 0..cols {
-        let x = 10.0 + 50.0 * i as f32;
-        if i > 0 {
-            frame_line(b, vec![k(x, 10.0), k(x, 12.0)], false, lw);
-            frame_line(b, vec![k(x, h - 12.0), k(x, h - 10.0)], false, lw);
-        }
-        if x + 25.0 <= w - 10.0 {
-            let n = (i + 1).to_string();
-            zone(b, &n, k(x + 25.0, 11.0), HAlign::Left);
-            zone(b, &n, k(x + 25.0, h - 11.0), HAlign::Left);
-        }
+    let inner = FRAME_MARGIN + FRAME_STRIP;
+    for d in [FRAME_MARGIN, inner] {
+        frame_line(b, inset(d), true, FRAME_PEN);
     }
-    let rows = (((h - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
-    for i in 0..rows {
-        let y = 10.0 + 50.0 * i as f32;
-        if i > 0 {
-            frame_line(b, vec![k(10.0, y), k(12.0, y)], false, lw);
-            frame_line(b, vec![k(w - 12.0, y), k(w - 10.0, y)], false, lw);
-        }
-        if y + 25.0 <= h - 10.0 {
-            let l = char::from(b'A' + (i % 26) as u8).to_string();
-            zone(b, &l, k(11.0, y + 25.0), HAlign::Center);
-            zone(b, &l, k(w - 11.0, y + 25.0), HAlign::Center);
-        }
-    }
-    // Title block: 108 x 32 mm against the inner border's lower right corner.
-    let (rx, by) = (w - 12.0, h - 12.0);
-    frame_line(b, rect_pts(k(rx - 108.0, by - 32.0), k(rx, by)), true, lw);
-    for dy in [3.5, 6.5, 10.5, 16.5] {
-        frame_line(b, vec![k(rx - 108.0, by - dy), k(rx, by - dy)], false, lw);
-    }
-    frame_line(
-        b,
-        vec![k(rx - 88.0, by - 6.5), k(rx - 88.0, by - 3.5)],
-        false,
-        lw,
-    );
-    frame_line(b, vec![k(rx - 24.0, by - 6.5), k(rx - 24.0, by)], false, lw);
-    let tb = |key: &str| sheet.title_block.get(key).map_or("", String::as_str);
-    // Text sits on baselines measured from the block's bottom edge.
-    let text = |b: &mut B<'_>, s: &str, x: f32, base: f32, size: f32, pen: f32, bold: bool| {
-        let lift = 0.125 * size + 0.04 * pen;
-        let [px, py] = k(rx - x, by - base);
-        frame_text(
-            b,
-            s,
-            [px, py - lift],
-            size,
-            HAlign::Left,
-            VAlign::Bottom,
-            pen,
-            bold,
-            false,
-            stroke,
-        );
-    };
-    text(b, "KiCad E.D.A.", 107.0, 1.42, 1.5, 0.1524, false);
-    if let (Some(n), Some(c)) = (
-        sheet.page_number_in(path),
-        sheet.title_block.get("sheet_count"),
-    ) {
-        text(b, &format!("Id: {n}/{c}"), 22.0, 1.42, 1.5, 0.1524, false);
-    }
-    text(
-        b,
-        &format!("Size: {}", paper_name(page)),
-        107.0,
-        4.22,
-        1.5,
-        0.1524,
-        false,
-    );
-    text(
-        b,
-        &format!("Date: {}", tb("date")),
-        85.0,
-        4.22,
-        1.5,
-        0.1524,
-        false,
-    );
-    text(
-        b,
-        &format!("Rev: {}", tb("revision")),
-        22.0,
-        4.22,
-        1.5,
-        0.3,
-        true,
-    );
-    {
-        let size = 2.0;
-        let pen = 0.4;
-        let lift = 0.125 * size + 0.04 * pen;
-        let [px, py] = k(rx - 107.0, by - 7.77);
-        frame_text(
-            b,
-            &format!("Title: {}", tb("title")),
-            [px, py - lift],
-            size,
-            HAlign::Left,
-            VAlign::Bottom,
-            pen,
-            true,
-            true,
-            stroke,
-        );
-    }
-    text(
-        b,
-        &format!("File: {}", sheet.file_name),
-        107.0,
-        11.62,
-        1.5,
-        0.1524,
-        false,
-    );
-    text(
-        b,
-        &format!(
-            "Sheet: {}",
-            if path == "/" {
-                "/"
-            } else {
-                sheet.display_path_in(path)
+    let [w, h] = page.size();
+    // A point `s` along a side of the page and `d` inwards from it.
+    let (lo, hi) = (page.min, page.max);
+    let top = |s: f32, d: f32| [lo[0] + s, hi[1] - d];
+    let bottom = |s: f32, d: f32| [lo[0] + s, lo[1] + d];
+    let left = |s: f32, d: f32| [lo[0] + d, hi[1] - s];
+    let right = |s: f32, d: f32| [hi[0] - d, hi[1] - s];
+    frame_zones(b, w, [&top, &bottom], |i| (i + 1).to_string());
+    frame_zones(b, h, [&left, &right], |i| {
+        char::from(b'A' + (i % 26) as u8).to_string()
+    });
+    let corner = [page.max[0] - inner, page.min[1] + inner];
+    let room = [w - 2.0 * inner, h - 2.0 * inner];
+    title_block(b, corner, room, &title_rows(page, sheet, path));
+}
+
+/// Marks the zones along two opposite sides of a page, `length` long: a tick between two zones
+/// and a name in the middle of each. The last zone may be shorter; a very short one has no name.
+fn frame_zones(
+    b: &mut B<'_>,
+    length: f32,
+    sides: [&dyn Fn(f32, f32) -> [f32; 2]; 2],
+    name: impl Fn(usize) -> String,
+) {
+    let end = length - FRAME_MARGIN;
+    // Bounded, since a caller may give any paper size.
+    let zones = ((end - FRAME_MARGIN) / FRAME_ZONE).ceil() as usize;
+    for i in 0..zones.min(MAX_FRAME_ZONES as usize) {
+        let start = FRAME_MARGIN + FRAME_ZONE * i as f32;
+        let zone = FRAME_ZONE.min(end - start);
+        let middle = start + zone / 2.0;
+        for side in sides {
+            if i > 0 {
+                let tick = [0.0, FRAME_STRIP].map(|d| side(start, FRAME_MARGIN + d));
+                frame_line(b, tick.to_vec(), false, FRAME_PEN);
             }
-        ),
-        107.0,
-        14.32,
-        1.5,
-        0.1524,
-        false,
-    );
-    text(b, tb("company"), 107.0, 17.32, 1.5, 0.3, true);
-    for i in 1..=4 {
-        let c = tb(&format!("comment{i}"));
-        text(b, c, 107.0, 17.32 + 3.0 * i as f32, 1.5, 0.1524, false);
+            if zone >= FRAME_SHORTEST_NAMED {
+                frame_text(
+                    b,
+                    &name(i),
+                    side(middle, FRAME_MARGIN + FRAME_STRIP / 2.0),
+                    1.3,
+                    HAlign::Center,
+                    VAlign::Middle,
+                    FRAME_PEN,
+                    false,
+                    false,
+                    TextFont::Stroke,
+                );
+            }
+        }
+    }
+}
+
+/// A row of the default title block, from its left edge to its right.
+struct TitleRow {
+    height: f32,
+    /// Letter height of its values, millimetres.
+    letters: f32,
+    bold: bool,
+    cells: Vec<TitleCell>,
+}
+
+struct TitleCell {
+    /// Part of the block's width.
+    share: f32,
+    caption: &'static str,
+    value: String,
+}
+
+/// What the default title block says, from top to bottom. The company and the comments have a
+/// row only when there is something to put in it.
+fn title_rows(page: Bounds, sheet: &Sheet, path: &str) -> Vec<TitleRow> {
+    let entry = |key: &str| sheet.title_block.get(key).cloned().unwrap_or_default();
+    let cell = |share: f32, caption: &'static str, value: String| TitleCell {
+        share,
+        caption,
+        value,
+    };
+    let row = |cells: Vec<TitleCell>| TitleRow {
+        height: 7.0,
+        letters: 1.8,
+        bold: false,
+        cells,
+    };
+    let sheet_path = if path == "/" {
+        "/"
+    } else {
+        sheet.display_path_in(path)
+    };
+    let page_number = match (sheet.page_number_in(path), entry("sheet_count")) {
+        (Some(number), count) if !count.is_empty() => format!("{number} / {count}"),
+        (number, _) => number.unwrap_or_default().to_owned(),
+    };
+    let optional = (1..=9)
+        .map(|i| ("Note", entry(&format!("comment{i}"))))
+        .chain([("Company", entry("company"))]);
+    let mut rows: Vec<TitleRow> = optional
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(caption, value)| row(vec![cell(1.0, caption, value)]))
+        .collect();
+    rows.push(TitleRow {
+        height: 10.0,
+        letters: 3.0,
+        bold: true,
+        cells: vec![cell(1.0, "Title", entry("title"))],
+    });
+    rows.push(row(vec![
+        cell(0.7, "Sheet", sheet_path.to_owned()),
+        cell(0.3, "Date", entry("date")),
+    ]));
+    rows.push(row(vec![
+        cell(0.5, "File", sheet.file_name.clone()),
+        cell(0.2, "Revision", entry("revision")),
+        cell(0.15, "Size", paper_name(page).to_owned()),
+        cell(0.15, "Page", page_number),
+    ]));
+    rows
+}
+
+/// Draws a title block as a ruled table with its lower right corner at `corner`, no larger than
+/// `room`: rows at the top that do not fit are left out. In each cell a small caption stands
+/// over the value, whose letters shrink when it is too long.
+fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow]) {
+    const WIDTH: f32 = 100.0;
+    const PADDING: f32 = 1.0;
+    let width = WIDTH.min(room[0]);
+    let left = corner[0] - width;
+    let mut bottom = corner[1];
+    for row in rows.iter().rev() {
+        let top = bottom + row.height;
+        if top > corner[1] + room[1] {
+            break;
+        }
+        let mut x = left;
+        for cell in &row.cells {
+            let right = x + width * cell.share;
+            frame_line(b, rect_pts([x, bottom], [right, top]), true, FRAME_PEN);
+            frame_text(
+                b,
+                cell.caption,
+                [x + PADDING, top - 0.6],
+                1.1,
+                HAlign::Left,
+                VAlign::Top,
+                0.1,
+                false,
+                false,
+                TextFont::Stroke,
+            );
+            let value = cell.value.replace('\n', " ");
+            // The width of the value in letter heights.
+            let font = StrokeFont::get();
+            let long: f32 = value.chars().map(|c| font.advance(c)).sum();
+            let letters = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
+            if letters > 0.0 {
+                frame_text(
+                    b,
+                    &value,
+                    [x + PADDING, bottom + 0.8],
+                    letters,
+                    HAlign::Left,
+                    VAlign::Bottom,
+                    letters / if row.bold { 7.0 } else { 10.0 },
+                    row.bold,
+                    false,
+                    TextFont::Stroke,
+                );
+            }
+            x = right;
+        }
+        bottom = top;
     }
 }
 

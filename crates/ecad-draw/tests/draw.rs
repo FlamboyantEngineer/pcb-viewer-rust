@@ -159,7 +159,7 @@ fn texts(d: &ecad_draw::Drawing) -> Vec<(String, ecad_draw::TextFont)> {
 }
 
 #[test]
-fn kicad_sheet_has_kicads_drawing_sheet_and_stroke_text() {
+fn kicad_sheet_has_a_default_frame_and_stroke_text() {
     let mut s = Sheet {
         name: "root".into(),
         file_name: "demo.kicad_sch".into(),
@@ -170,15 +170,7 @@ fn kicad_sheet_has_kicads_drawing_sheet_and_stroke_text() {
     let d = sheet_drawing(&s, &SheetTheme::kicad());
     assert_eq!(d.background, ecad_draw::Rgba::hex(0xf5_f4ef));
     let t = texts(&d);
-    for want in [
-        "Title: Demo",
-        "Size: A4",
-        "File: demo.kicad_sch",
-        "1",
-        "6",
-        "A",
-        "D",
-    ] {
+    for want in ["Title", "Demo", "A4", "demo.kicad_sch", "1", "6", "A", "D"] {
         assert!(t.iter().any(|(s, _)| s == want), "missing {want}");
     }
     assert!(t.iter().all(|(_, f)| *f == ecad_draw::TextFont::Stroke));
@@ -311,14 +303,7 @@ fn title_blocks_read_the_canonical_keys() {
         s.title_block.insert(k.into(), v.into());
     }
     let t = texts(&sheet_drawing(&s, &SheetTheme::kicad()));
-    for want in [
-        "Title: T",
-        "Rev: B",
-        "Date: 2026-01-02",
-        "Co",
-        "c1",
-        "Id: 2/5",
-    ] {
+    for want in ["T", "B", "2026-01-02", "Co", "c1", "2 / 5"] {
         assert!(
             t.iter().any(|(s, _)| s == want),
             "kicad missing {want}: {t:?}"
@@ -543,8 +528,8 @@ fn kicad_reused_sheet_shows_its_instance_path_and_page() {
     sheet.set_instance_page("/a", "/Port/PHY/".into(), Some("3".into()));
     sheet.set_instance_page("/b", "/Port1/PHY/".into(), Some("9".into()));
     for (path, name, id) in [
-        ("/a", "Sheet: /Port/PHY/", "Id: 3/10"),
-        ("/b", "Sheet: /Port1/PHY/", "Id: 9/10"),
+        ("/a", "/Port/PHY/", "3 / 10"),
+        ("/b", "/Port1/PHY/", "9 / 10"),
     ] {
         let drawing = ecad_draw::sheet::sheet_drawing_in(&sheet, path, &SheetTheme::kicad());
         let t = texts(&drawing);
