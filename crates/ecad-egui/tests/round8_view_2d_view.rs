@@ -532,6 +532,168 @@ fn a_selection_box_does_not_outlive_hiding_the_view() {
     }
 }
 
+/// PV-DRAW-1.2: a fill hides the text and the thin lines that come before it, at any zoom.
+#[test]
+fn later_fills_hide_earlier_text_and_hairlines() {
+    let ink = |item: Item, c: u32| item.color(Some(Rgba::hex(c)));
+    let label = |y: f64, font| text_item(&text("HHHH", p(5.0, y), 5.0, font, VAlign::Middle));
+    let line = |y: f32| {
+        Item::new(Prim::Stroke {
+            points: vec![[2.0, y], [58.0, y]],
+            width: 0.15,
+            closed: false,
+        })
+    };
+    let d = drawing(
+        LayerKind::Schematic,
+        vec![
+            ink(line(5.0), 0x00_00ff),
+            ink(label(15.0, None), 0x00_ff00),
+            ink(label(30.0, Some("Arial")), 0xff_0000),
+            ink(Item::new(area(0.0, 0.0, 60.0, 40.0)), 0xff_ff00),
+            // What comes after the fill stays on it.
+            ink(line(35.0), 0x00_ffff),
+        ],
+    );
+    for scale in [4.0, 12.0] {
+        let mut h = Host::default();
+        let mut v = view(d.clone());
+        h.settle(&mut v);
+        v.camera.scale = scale;
+        let t = h.show(&mut v, &Highlight::default());
+        let of =
+            |rgb: [u8; 3]| uncovered(&t, |t| t.color.a() > 0 && t.color.to_array()[..3] == rgb);
+        for (what, rgb) in [
+            ("line", [0, 0, 255]),
+            ("stroke text", [0, 255, 0]),
+            ("outline text", [255, 0, 0]),
+        ] {
+            let (seen, all) = of(rgb);
+            assert!(all > 0, "{what} at {scale} is not drawn at all");
+            assert_eq!(seen, 0, "{what} at {scale}: {seen} of {all} on top");
+        }
+        let (seen, all) = of([0, 255, 255]);
+        assert!(seen > 0, "line on the fill: {seen} of {all}");
+    }
+}
+
+#[test]
+fn a_filled_symbol_hides_the_note_under_it() {
+    let mut sheet = Sheet {
+        symbols: vec![symbol(p(0.0, 0.0), p(40.0, 40.0), Fill::Background)],
+        ..Sheet::default()
+    };
+    let note = text("NOTE", p(5.0, 30.0), 3.0, Some("Arial"), VAlign::Middle);
+    sheet.texts.push(note);
+    let t = Host::default().settle(&mut kicad_view(&sheet, SelectionLook::KiCad));
+    let (seen, all) = uncovered(&t, |t| t.glyph);
+    assert!(all > 0 && seen == 0, "{seen} of {all}");
+}
+
+/// PV-V2D-3.2: selecting never hides what lies on or in the selected body.
+#[test]
+fn kicad_selection_keeps_text_in_the_body() {
+    let sheet = Sheet {
+        symbols: vec![valued_symbol(Some("Arial"), p(5.0, 20.0))],
+        ..Sheet::default()
+    };
+    let mut h = Host::default();
+    let mut v = kicad_view(&sheet, SelectionLook::KiCad);
+    let plain = uncovered(&h.settle(&mut v), |t| t.glyph);
+    let selected = h.show(&mut v, &select(Owner::Symbol(0)));
+    assert!(plain.0 > 0);
+    assert_eq!(uncovered(&selected, |t| t.glyph), plain);
+    // The body itself is lit.
+    let at = v.camera.to_screen(window(), [35.0, 5.0]);
+    let body = stack(&selected, at);
+    let before = stack(&h.show(&mut v, &Highlight::default()), at);
+    assert_ne!(body.last(), before.last(), "lit body");
+}
+
+#[test]
+fn kicad_selection_keeps_what_an_outer_symbol_encloses() {
+    let inner = symbol(p(10.0, 10.0), p(20.0, 20.0), Fill::Background);
+    for (fill, first) in [
+        (Fill::None, true),
+        (Fill::None, false),
+        (Fill::Background, false),
+    ] {
+        // The outer symbol before or after the inner one.
+        let outer = symbol(p(0.0, 0.0), p(40.0, 40.0), fill);
+        let (symbols, index) = if first {
+            (vec![inner.clone(), outer], 1)
+        } else {
+            (vec![outer, inner.clone()], 0)
+        };
+        let mut sheet = Sheet {
+            symbols,
+            ..Sheet::default()
+        };
+        sheet.wires.push(Wire {
+            points: vec![p(20.0, 15.0), p(35.0, 15.0)],
+            ..Wire::default()
+        });
+        let mut h = Host::default();
+        let mut v = kicad_view(&sheet, SelectionLook::KiCad);
+        let plain = h.settle(&mut v);
+        let selected = h.show(&mut v, &select(Owner::Symbol(index)));
+        let top = |t: &[Tri], at: Pt| stack(t, v.camera.to_screen(window(), at)).pop();
+        for (what, at) in [("inner body", [12.0, 14.0]), ("wire", [30.0, 15.0])] {
+            assert_eq!(top(&selected, at), top(&plain, at), "{what}, {fill:?}");
+        }
+        let empty = [35.0, 30.0];
+        assert_ne!(top(&selected, empty), top(&plain, empty), "body lit");
+    }
+}
+
+/// PV-V2D-3.1: `dim_others` leaves the selection at full strength on a sheet.
+#[test]
+fn dimming_a_sheet_spares_the_selection() {
+    for look in LOOKS {
+        for font in [None, Some("Arial")] {
+            let mut other = valued_symbol(None, p(5.0, 60.0));
+            other.graphics[0].shape = Shape::Rect {
+                min: p(50.0, 0.0),
+                max: p(60.0, 10.0),
+                corner_radius: 0,
+            };
+            other.fields.clear();
+            let sheet = Sheet {
+                symbols: vec![valued_symbol(font, p(5.0, 60.0)), other],
+                ..Sheet::default()
+            };
+            let mut h = Host::default();
+            let mut v = kicad_view(&sheet, look);
+            let plain = h.settle(&mut v);
+            let mut dimmed = select(Owner::Symbol(0));
+            dimmed.dim_others = true;
+            let t = h.show(&mut v, &dimmed);
+            let has = |t: &[Tri], c: Color32| t.iter().any(|t| t.color == c);
+            // The value's ink (its first uncovered glyph, or the field colour).
+            let ink = Color32::from_rgb(0x00, 0x64, 0x64);
+            assert!(has(&plain, ink), "{look:?} {font:?}: no value drawn");
+            assert!(has(&t, ink), "{look:?} {font:?}: the value is dimmed");
+            let top = |t: &[Tri], at: Pt| stack(t, v.camera.to_screen(window(), at)).pop();
+            if look != SelectionLook::KiCad {
+                let bodies: Vec<_> = stack(&t, v.camera.to_screen(window(), [20.0, 10.0]));
+                let full = top(&plain, [20.0, 10.0]).expect("a body");
+                assert!(bodies.contains(&full), "{look:?}: {bodies:?}");
+            }
+            let there = top(&t, [54.0, 7.0]).expect("the other body");
+            assert!(!there.is_opaque(), "{look:?}: the rest is dimmed");
+            // Net ids mean nothing on a sheet.
+            let nets = Highlight {
+                nets: BTreeSet::from([1]),
+                dim_others: true,
+                ..Highlight::default()
+            };
+            let t = h.show(&mut v, &nets);
+            assert_eq!(t.len(), plain.len());
+            assert!(t.iter().zip(&plain).all(|(a, b)| a.color == b.color));
+        }
+    }
+}
+
 #[test]
 fn a_net_id_far_above_the_board_is_harmless_on_the_gpu_path() {
     let mut h = Host::default();

@@ -1,8 +1,8 @@
 //! Screen-space feedback kept separate from cached document artwork.
 
 use super::{
-    Bounds, Color32, DrawingView, Highlight, Mesh2, Owner, Pos2, Prim, Rect, Rgba, Shape, Stroke,
-    StrokeKind, c32, net, vec2,
+    Bounds, BoxList, Color32, DrawingView, Highlight, Mesh2, Owner, Pos2, Prim, Rect, Rgba,
+    SHEET_DIM, Shape, Stroke, StrokeKind, Tess, c32, is_area, is_stroke_text, net, vec2,
 };
 use ecad_draw::{LayerKind, Pt};
 use std::collections::HashMap;
@@ -71,6 +71,39 @@ fn light(c: Rgba) -> bool {
 /// A background fill: filled, and pale (a symbol body), not ink-coloured (a pin arrow).
 fn background(prim: &Prim, color: Rgba) -> bool {
     matches!(prim, Prim::Fill { .. }) && light(color)
+}
+
+/// The glow width in millimetres at `scale` points per millimetre.
+fn glow_width(scale: f32) -> f32 {
+    (GLOW_MM * scale).clamp(GLOW_PX.0, GLOW_PX.1) / scale
+}
+
+/// What a selection changes inside a sheet's own artwork: KiCad's look lights the filled
+/// bodies of the selection, and `dim_others` keeps the selection bright. Both are painted in
+/// the selection's place in the drawing order, so what lies on a body stays visible.
+pub(super) struct SheetRepaint {
+    key: u64,
+    /// By layer: the lit paper inside selected bodies without a fill, under everything.
+    paper: HashMap<usize, Tess>,
+    /// By layer and batch.
+    batches: HashMap<(usize, usize), BatchRepaint>,
+}
+
+pub(super) struct BatchRepaint {
+    /// Painted over the batch's fills and strokes, under its text.
+    pub(super) art: Tess,
+    /// Painted over the batch's stroke text.
+    pub(super) text: Tess,
+}
+
+impl SheetRepaint {
+    pub(super) fn paper(&self, layer: usize) -> Option<&Tess> {
+        self.paper.get(&layer)
+    }
+
+    pub(super) fn batch(&self, layer: usize, batch: usize) -> Option<&BatchRepaint> {
+        self.batches.get(&(layer, batch))
+    }
 }
 
 /// A wire as drawn, put together again from the marks of its dash style: ecad-draw cuts a
@@ -398,6 +431,23 @@ fn append(mesh: &mut Mesh2, part: &Mesh2) {
     mesh.indices.extend(part.indices.iter().map(|i| first + i));
 }
 
+/// The selected stroke text of a dimmed batch in its own colours.
+fn repaint_text(
+    layer: &ecad_draw::DrawLayer,
+    texts: &[super::TextLines],
+    lit: &[bool],
+    dim: bool,
+) -> Mesh2 {
+    let mut mesh = Mesh2::default();
+    for t in texts.iter().filter(|t| dim && lit[t.item]) {
+        let color = layer.items[t.item].color.unwrap_or(layer.color);
+        for s in &t.strokes {
+            mesh.polyline(s, t.pen, false, color);
+        }
+    }
+    mesh
+}
+
 /// Altium's marks on one selected wire: a dashed line along it and a grip on each vertex.
 fn wire_marks(shapes: &mut Vec<Shape>, line: &[Pos2], clip: Rect) {
     dashed(shapes, line, 1.0, clip);
@@ -485,11 +535,7 @@ impl DrawingView {
         rect: Rect,
         h: &Highlight,
     ) -> Vec<Shape> {
-        let sheet = self
-            .drawing
-            .layers
-            .iter()
-            .any(|l| l.kind == LayerKind::Schematic);
+        let sheet = self.is_sheet();
         let mut shapes: Vec<Shape> = self
             .selection_mesh_shape(rect, h, sheet)
             .into_iter()
@@ -513,7 +559,7 @@ impl DrawingView {
         // The widths held in screen pixels, as world lengths: they change with the zoom.
         let width = match (self.selection_look, sheet) {
             (SelectionLook::Markers, _) => scale,
-            (SelectionLook::KiCad, true) => (GLOW_MM * scale).clamp(GLOW_PX.0, GLOW_PX.1) / scale,
+            (SelectionLook::KiCad, true) => glow_width(scale),
             _ => 0.0,
         };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -548,7 +594,7 @@ impl DrawingView {
     /// Whether an item of `owner` is drawn as selected. With `parts`, the pins and fields of
     /// a selected symbol, the pins of a selected sheet link and the pads of a selected
     /// component count too.
-    fn covers(&self, h: &Highlight, owner: Owner, parts: bool) -> bool {
+    pub(super) fn covers(&self, h: &Highlight, owner: Owner, parts: bool) -> bool {
         if self.drawing.targets.opposite.contains(&owner) {
             return false;
         }
@@ -597,26 +643,74 @@ impl DrawingView {
         out
     }
 
-    /// KiCad sheets: a glow `g` millimetres wide behind every selected stroke, fill and
-    /// text, the artwork painted again over it and the symbol background lightened.
-    fn glow_mesh(&self, h: &Highlight, g: f32) -> Mesh2 {
-        let items = self.selected_items(h, true);
-        let item = |&(l, i): &(usize, usize)| {
-            let layer = &self.drawing.layers[l];
-            let it = &layer.items[i];
-            (it, it.color.unwrap_or(layer.color))
+    /// Makes [`SheetRepaint`] for the selection, or drops it when the look and `dim` change
+    /// nothing in the artwork. The visible layers are prepared.
+    pub(super) fn prepare_repaint(&mut self, h: &Highlight, dim: bool) {
+        let kicad = self.selection_look == SelectionLook::KiCad;
+        if h.selected.is_empty() || !self.is_sheet() || !(kicad || dim) {
+            self.repaint = None;
+            return;
+        }
+        let glow = kicad.then(|| glow_width(self.camera.scale.max(f32::EPSILON)));
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (dim, glow.map(f32::to_bits)).hash(&mut hasher);
+        h.selected.hash(&mut hasher);
+        self.visible.hash(&mut hasher);
+        let key = hasher.finish();
+        if self.repaint.as_ref().is_some_and(|r| r.key == key) {
+            return;
+        }
+        let mut out = SheetRepaint {
+            key,
+            paper: HashMap::new(),
+            batches: HashMap::new(),
         };
-        let mut mesh = Mesh2::default();
-        // A symbol or sheet link drawn without a background fill gets one: its closed body outlines
-        // filled with lightened paper.
-        let filled: std::collections::HashSet<Owner> = items
-            .iter()
-            .map(item)
-            .filter(|(it, color)| background(&it.prim, *color))
-            .filter_map(|(it, _)| it.owner)
+        for (li, layer) in self.drawing.layers.iter().enumerate() {
+            let Some(prepared) = self.meshes.get(li).and_then(Option::as_ref) else {
+                continue;
+            };
+            if layer.kind != LayerKind::Schematic || !self.is_visible(&layer.key) {
+                continue;
+            }
+            let lit: Vec<bool> = layer
+                .items
+                .iter()
+                .map(|it| !it.clear && it.owner.is_some_and(|o| self.covers(h, o, true)))
+                .collect();
+            if !lit.contains(&true) {
+                continue;
+            }
+            if kicad {
+                out.paper.insert(li, self.lit_paper(layer, &lit).into());
+            }
+            for (bi, batch) in prepared.batches.iter().enumerate() {
+                let made = BatchRepaint {
+                    art: self
+                        .repaint_art(li, batch.items.clone(), &lit, glow, dim)
+                        .into(),
+                    text: repaint_text(layer, &batch.texts, &lit, dim).into(),
+                };
+                out.batches.insert((li, bi), made);
+            }
+        }
+        self.repaint = Some(out);
+    }
+
+    /// The closed outlines of selected symbols and sheet links that have no pale fill of
+    /// their own, filled with lightened paper.
+    fn lit_paper(&self, layer: &ecad_draw::DrawLayer, lit: &[bool]) -> Mesh2 {
+        let items = || {
+            (layer.items.iter().zip(lit))
+                .filter(|(_, lit)| **lit)
+                .map(|(it, _)| it)
+        };
+        let filled: std::collections::HashSet<Owner> = items()
+            .filter(|it| background(&it.prim, it.color.unwrap_or(layer.color)))
+            .filter_map(|it| it.owner)
             .collect();
         let paper = lit_background(self.drawing.background);
-        for (it, _) in items.iter().map(item) {
+        let mut mesh = Mesh2::default();
+        for it in items() {
             if let (
                 Some(owner @ (Owner::Symbol(_) | Owner::SheetSymbol(_))),
                 Prim::Stroke { points, closed, .. },
@@ -628,22 +722,74 @@ impl DrawingView {
                 mesh.fill(std::slice::from_ref(points), paper);
             }
         }
-        // Backgrounds first, so the glow and ink of what lies on them stay on top.
-        for (it, color) in items.iter().map(item) {
-            if background(&it.prim, color) {
-                add_glow(&mut mesh, &it.prim, it.bounds(), g);
-                mesh.add(&it.prim, lit_background(color));
+        mesh
+    }
+
+    /// The fills and strokes of one batch that a selection changes, and those after them
+    /// that lie on a repainted area, in drawing order.
+    fn repaint_art(
+        &self,
+        li: usize,
+        range: std::ops::Range<usize>,
+        lit: &[bool],
+        glow: Option<f32>,
+        dim: bool,
+    ) -> Mesh2 {
+        let layer = &self.drawing.layers[li];
+        let mut mesh = Mesh2::default();
+        let mut areas = BoxList::new();
+        for i in range {
+            let it = &layer.items[i];
+            if it.clear || is_stroke_text(it) {
+                continue;
+            }
+            let color = it.color.unwrap_or(layer.color);
+            let bounds = self.item_bounds.0[li][i];
+            let area = is_area(&it.prim);
+            if lit[i] && (dim || area && glow.is_some()) {
+                let mut ink = color;
+                if let Some(g) = glow.filter(|_| area) {
+                    add_glow(&mut mesh, &it.prim, bounds, g);
+                    if background(&it.prim, color) {
+                        ink = lit_background(color);
+                    }
+                }
+                mesh.add(&it.prim, ink);
+                if area {
+                    areas.push(bounds.expand(glow.unwrap_or(0.0)));
+                }
+            } else if areas.meets(&bounds) {
+                let ink = if dim {
+                    color.with_alpha((f32::from(color.0[3]) * SHEET_DIM).round() as u8)
+                } else {
+                    color
+                };
+                mesh.add(&it.prim, ink);
             }
         }
-        for (it, color) in items.iter().map(item) {
-            if !background(&it.prim, color) {
-                add_glow(&mut mesh, &it.prim, it.bounds(), g);
-            }
+        mesh
+    }
+
+    /// KiCad sheets: a glow `g` millimetres wide behind every selected stroke and text, and
+    /// the artwork painted again over it. Selected fills glow in their own place in the
+    /// drawing ([`SheetRepaint`]): painted here they would hide what lies on them.
+    fn glow_mesh(&self, h: &Highlight, g: f32) -> Mesh2 {
+        let items = self.selected_items(h, true);
+        let item = |&(l, i): &(usize, usize)| {
+            let layer = &self.drawing.layers[l];
+            let it = &layer.items[i];
+            (it, it.color.unwrap_or(layer.color))
+        };
+        let in_place = |&&(l, i): &&(usize, usize)| {
+            let layer = &self.drawing.layers[l];
+            layer.kind == LayerKind::Schematic && is_area(&layer.items[i].prim)
+        };
+        let mut mesh = Mesh2::default();
+        for (it, _) in items.iter().filter(|i| !in_place(i)).map(item) {
+            add_glow(&mut mesh, &it.prim, it.bounds(), g);
         }
-        for (it, color) in items.iter().map(item) {
-            if !background(&it.prim, color) {
-                mesh.add(&it.prim, color);
-            }
+        for (it, color) in items.iter().filter(|i| !in_place(i)).map(item) {
+            mesh.add(&it.prim, color);
         }
         mesh
     }
@@ -980,10 +1126,10 @@ mod tests {
             assert_eq!(key, view.view_key(ui, rect, &h));
             h.selected.insert(Owner::SheetSymbol(0));
             assert_ne!(key, view.view_key(ui, rect, &h));
-            // A highlighted net is drawn into the artwork itself.
+            // Net ids are board nets: they change nothing on a sheet.
             h.selected.clear();
             h.nets.insert(5);
-            assert_ne!(key, view.view_key(ui, rect, &h));
+            assert_eq!(key, view.view_key(ui, rect, &h));
         });
     }
 
@@ -1265,11 +1411,15 @@ mod tests {
             let c = colours(shape);
             assert!(c.contains(&c32(GLOW)), "glow");
             assert!(c.contains(&c32(Rgba::hex(0x84_0000))), "outline redrawn");
-            assert!(
-                c.contains(&c32(lit_background(view.drawing.background))),
-                "body lit"
-            );
-            shape.visual_bounding_rect()
+            // The body is lit in the artwork, under everything drawn on it.
+            let bounds = shape.visual_bounding_rect();
+            view.prepare_visible();
+            view.prepare_repaint(&h, false);
+            let repaint = view.repaint.as_ref().expect("lit body");
+            let paper = repaint.paper(0).expect("lit paper");
+            let lit = c32(lit_background(view.drawing.background));
+            assert!(paper.colors.contains(&lit), "body lit");
+            bounds
         };
         // The glow keeps at least two pixels around the outline when zoomed out, and at
         // most five when zoomed in.

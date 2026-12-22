@@ -95,6 +95,11 @@ const PIN_FOOT_RADIUS: f32 = 2.5;
 /// The scale range of zooming, in points per millimetre. A fitted view may lie outside it.
 const MIN_SCALE: f32 = 0.05;
 const MAX_SCALE: f32 = 50_000.0;
+/// Opacity of a sheet's artwork that is not selected under [`Highlight::dim_others`].
+const SHEET_DIM: f32 = 0.35;
+/// Boxes a [`BoxList`] tests one by one; past this many it answers by their common box, so
+/// that a sheet with many items is not compared pair by pair.
+const MAX_BOXES: usize = 1024;
 /// Device-pixel em of the middle rung of the text layout ladder ([`DrawingView::text_shape`]).
 const TEXT_RUNG_BASE: f32 = 10.0;
 
@@ -120,6 +125,53 @@ enum Pending {
     Focus(Bounds),
     /// Fit, then [`DrawingView::set_zoom_factor`].
     Factor(f32),
+}
+
+/// Boxes to test others against (see [`MAX_BOXES`]).
+struct BoxList {
+    union: Bounds,
+    boxes: Vec<Bounds>,
+}
+
+impl BoxList {
+    fn new() -> Self {
+        Self {
+            union: Bounds::EMPTY,
+            boxes: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, b: Bounds) {
+        self.union.union(&b);
+        if self.boxes.len() <= MAX_BOXES {
+            self.boxes.push(b);
+        }
+    }
+
+    /// Whether `b` meets one of the boxes; may also say so when there are very many.
+    fn meets(&self, b: &Bounds) -> bool {
+        self.union.intersects(b)
+            && (self.boxes.len() > MAX_BOXES || self.boxes.iter().any(|o| o.intersects(b)))
+    }
+}
+
+/// Whether `prim` is filled ink that hides what lies under it.
+fn is_area(prim: &Prim) -> bool {
+    match prim {
+        Prim::Fill { .. } => true,
+        Prim::Circle { width, .. } => *width <= 0.0,
+        _ => false,
+    }
+}
+
+fn is_stroke_text(it: &Item) -> bool {
+    matches!(
+        it.prim,
+        Prim::Text {
+            font: TextFont::Stroke,
+            ..
+        }
+    )
 }
 
 impl Overlay {
@@ -186,6 +238,8 @@ struct LayerMesh {
 /// A stretch of vector artwork followed by any pictures at this point in the
 /// paint order. Keeps indexing the original layer for picking and highlighting.
 struct Batch {
+    /// The layer's items in this batch.
+    items: std::ops::Range<usize>,
     mesh: Tess,
     /// Stroke-font text of the layer, tessellated with its true pen width.
     text_mesh: Tess,
@@ -220,19 +274,27 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
+/// Prepares layer `l`, whose items have the bounds `bounds`.
+fn layer_mesh(l: &DrawLayer, bounds: &[Bounds], on_gpu: bool) -> LayerMesh {
     // A sheet picture can be behind wires or between symbol graphics and pins.
-    // End a batch only after the last picture in a run. Never split a PCB film:
-    // clear polarity and net coats apply to the whole layer.
+    // End a batch only after the last picture in a run. Text and lines thinner than a pixel
+    // are drawn over the fills of their batch, so end one too before a fill that lies over
+    // them (PV-DRAW-1.2). Never split a PCB film: clear polarity and net coats apply to the
+    // whole layer.
     let mut batches = Vec::with_capacity(1);
     let mut start = 0;
     if l.kind == ecad_draw::LayerKind::Schematic {
-        for (i, pair) in l.items.windows(2).enumerate() {
-            if matches!(pair[0].prim, Prim::Image { .. })
-                && !matches!(pair[1].prim, Prim::Image { .. })
-            {
-                batches.push(batch(l, start..i + 1, on_gpu));
-                start = i + 1;
+        let image = |i: usize| matches!(l.items[i].prim, Prim::Image { .. });
+        let mut over_fills = BoxList::new();
+        for (i, (it, b)) in l.items.iter().zip(bounds).enumerate() {
+            let area = is_area(&it.prim);
+            if i > start && (image(i - 1) && !image(i) || area && over_fills.meets(b)) {
+                batches.push(batch(l, start..i, on_gpu));
+                start = i;
+                over_fills = BoxList::new();
+            }
+            if !area && !image(i) {
+                over_fills.push(*b);
             }
         }
     }
@@ -246,15 +308,6 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
 fn batch(l: &DrawLayer, range: std::ops::Range<usize>, on_gpu: bool) -> Batch {
     let items = &l.items[range.clone()];
     let indexed = || range.clone().zip(items);
-    let is_stroke_text = |it: &Item| {
-        matches!(
-            it.prim,
-            Prim::Text {
-                font: TextFont::Stroke,
-                ..
-            }
-        )
-    };
     // A PCB layer is a single physical film. Merge its coverage once while the
     // drawing is prepared. Keep the display list unchanged for selection and hits.
     // Schematic items retain their individual paint and z-order.
@@ -341,6 +394,7 @@ fn batch(l: &DrawLayer, range: std::ops::Range<usize>, on_gpu: bool) -> Batch {
         }
     }
     Batch {
+        items: range,
         lines,
         min_line,
         outline_texts,
@@ -398,6 +452,8 @@ pub struct DrawingView {
     /// egui's number of the last pass that showed the view: a selection box does not
     /// outlive a pass without the view, which may have missed the release.
     last_pass: u64,
+    /// What a selection repaints in the artwork of a sheet.
+    repaint: Option<selection::SheetRepaint>,
     /// The largest net id of the drawing.
     max_net: Option<usize>,
     last_rect: Rect,
@@ -496,6 +552,7 @@ impl DrawingView {
             hover_cache: None,
             drag_box: None,
             last_pass: 0,
+            repaint: None,
             max_net: None,
             last_rect: Rect::NOTHING,
             fonts_ready: false,
@@ -544,6 +601,7 @@ impl DrawingView {
         self.screen = None;
         self.highlight_cache = None;
         self.selection_tess = None;
+        self.repaint = None;
         self.net_mask = None;
         self.max_net = (self.drawing.layers.iter())
             .flat_map(|l| l.items.iter().filter_map(|it| it.net))
@@ -577,6 +635,7 @@ impl DrawingView {
         self.meshes = self.drawing.layers.iter().map(|_| None).collect();
         self.gpu_substrate = self.gpu_substrate_mesh();
         self.net_mask = None;
+        self.repaint = None;
         self.screen = None;
     }
 
@@ -1022,9 +1081,15 @@ impl DrawingView {
         // Changing selection alone does not change the document artwork; a highlighted
         // net does.
         let nets = self.board_nets(h);
-        (h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && nets.is_none())
-            .hash(&mut s);
+        let dim = h.dim_others && !h.selected.is_empty() && nets.is_none();
+        dim.hash(&mut s);
         nets.hash(&mut s);
+        // On a sheet the selection stays bright among dimmed artwork, and KiCad's look lights
+        // the bodies of the selection in their place.
+        if self.is_sheet() && (dim || self.selection_look == SelectionLook::KiCad) {
+            self.selection_look.hash(&mut s);
+            h.selected.hash(&mut s);
+        }
         // Laid-out text belongs to the fonts of the current style and scale.
         ui.visuals().dark_mode.hash(&mut s);
         ui.ctx().pixels_per_point().to_bits().hash(&mut s);
@@ -1040,6 +1105,13 @@ impl DrawingView {
                 .iter()
                 .any(|l| l.kind != ecad_draw::LayerKind::Schematic)
         })
+    }
+
+    fn is_sheet(&self) -> bool {
+        self.drawing
+            .layers
+            .iter()
+            .any(|l| l.kind == ecad_draw::LayerKind::Schematic)
     }
 
     /// Screen rectangle of a world box.
@@ -1143,7 +1215,8 @@ impl DrawingView {
         let drawing = Arc::clone(&self.drawing);
         let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
         let on_gpu = self.gpu;
-        let made = prepare::layers(&layers, |l| layer_mesh(l, on_gpu));
+        let bounds = &self.item_bounds.0;
+        let made = prepare::indexed(&layers, |j, l| layer_mesh(l, &bounds[missing[j]], on_gpu));
         for (i, m) in missing.into_iter().zip(made) {
             self.meshes[i] = Some(m);
         }
@@ -1250,18 +1323,21 @@ impl DrawingView {
                 self.prepare_nets(n);
             }
         }
-        let mask = net.and(self.net_mask.as_ref());
         let net_dim = Tint {
             alpha: 1.0,
             dim: net.map(|_| (c32(self.drawing.fade_color()), self.style.others_brightness)),
         };
-        let dim = h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && net.is_none();
+        // Net ids are board nets: they light nothing on a sheet, so they dim nothing there.
+        let dim = h.dim_others && !h.selected.is_empty() && net.is_none();
         let dim_board = dim
             && self
                 .drawing
                 .layers
                 .iter()
                 .any(|l| l.kind != ecad_draw::LayerKind::Schematic);
+        let dim_sheet = dim && !dim_board;
+        self.prepare_repaint(h, dim_sheet);
+        let mask = net.and(self.net_mask.as_ref());
         let order = self.layer_order();
         let view = cam.visible(rect);
         let min_text_px = 3.5;
@@ -1285,8 +1361,8 @@ impl DrawingView {
                 .is_some_and(|a| a != &layer.key && layer.kind == ecad_draw::LayerKind::Copper)
             {
                 0.6
-            } else if dim && !dim_board {
-                0.35
+            } else if dim_sheet {
+                SHEET_DIM
             } else {
                 1.0
             };
@@ -1313,6 +1389,8 @@ impl DrawingView {
             let ink = |it: &Item| {
                 if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
                     Tint::from(alpha)
+                } else if dim_sheet && it.owner.is_some_and(|o| self.covers(h, o, true)) {
+                    Tint::from(1.0)
                 } else {
                     rest
                 }
@@ -1321,7 +1399,12 @@ impl DrawingView {
             let Some(prepared) = self.meshes.get(li).and_then(Option::as_ref) else {
                 continue;
             };
-            for m in &prepared.batches {
+            let repaint = self.repaint.as_ref();
+            if let Some(paper) = repaint.and_then(|r| r.paper(li)) {
+                shapes.extend(self.mesh_shape(rect, paper, 1.0));
+            }
+            for (bi, m) in prepared.batches.iter().enumerate() {
+                let repaint = repaint.and_then(|r| r.batch(li, bi));
                 // The whole layer dimmed, then each highlighted net's coat over it.
                 let mut coats = Vec::new();
                 if let Some(g) = &m.gpu {
@@ -1346,11 +1429,17 @@ impl DrawingView {
                 } else {
                     shapes.extend(coats);
                 }
+                if let Some(r) = repaint {
+                    shapes.extend(self.mesh_shape(rect, &r.art, 1.0));
+                }
                 if m.min_pen * cam.scale >= 1.5 {
                     if let Some(t) = &m.gpu_text {
                         shapes.extend(self.gpu_shape(rect, t, rest, None));
                     } else {
                         shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
+                    }
+                    if let Some(r) = repaint {
+                        shapes.extend(self.mesh_shape(rect, &r.text, 1.0));
                     }
                 } else if hairlines {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
