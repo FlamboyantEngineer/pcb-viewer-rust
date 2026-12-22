@@ -69,6 +69,11 @@ jobs:
           ::: test --locked --workspace --all-features
           ::: test --locked -p ecad-draw -p ecad-svg
           ::: build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown
+      - name: Build the API documentation
+        working-directory: pcb-viewer-rust
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: python scripts/clean-build.py doc --locked --workspace --no-deps --all-features
       # The oldest Rust the manifests promise (rust-version).
       - name: Check the declared Rust version
         working-directory: pcb-viewer-rust

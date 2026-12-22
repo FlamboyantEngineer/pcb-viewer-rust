@@ -9,7 +9,7 @@ keeps the same lease and the files produced by its earlier stages.
 
 | Task | Command |
 | --- | --- |
-| Check the seven workspace crates | `python scripts/clean-build.py check --locked --workspace` |
+| Check all workspace crates | `python scripts/clean-build.py check --locked --workspace` |
 | Lint both feature sets | `python scripts/clean-build.py clippy --locked --workspace --all-targets -- -D warnings ::: clippy --locked --workspace --all-targets --all-features -- -D warnings` |
 | Test both feature sets | `python scripts/clean-build.py test --locked --workspace ::: test --locked --workspace --all-features` |
 | Test the drawing without the bundled fonts | `python scripts/clean-build.py test --locked -p ecad-draw -p ecad-svg` |
@@ -20,7 +20,7 @@ keeps the same lease and the files produced by its earlier stages.
 | Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- "part.step" "part.glb"` |
 | Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
-| Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps` |
+| Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps --all-features` |
 
 The native interactive viewer and the WebGL 2 viewer are libraries. The application
 embedding the viewer owns launch and packaging. Install the web target with
@@ -37,7 +37,7 @@ editing the expected values. The table is evidence, never a cleanup input.
 ## Workspace ownership
 
 The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-draw`,
-`ecad-svg`, `ecad-raster`, `ecad-egui` and `pcb-scene3d`. Both Cargo target and build
+`ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d` and the examples package. Both Cargo target and build
 directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
 The GitHub Actions workflow runs lint, tests and the web build as one invocation.
@@ -53,8 +53,8 @@ Sibling checkouts and their independent
 outputs, the registry, installed toolchains, tracked source and test fixtures,
 font files and licences, reference geometry, baselines, user CAD files and exported
 artifacts stay outside cleanup. Building this library as a path dependency does
-not launch its cleaner. The optional `--suite` controller runs only from PCB
-Copilot. This library's own commands always work independently of that controller.
+not launch its cleaner. The optional `--suite` controller does not run
+from this repository. This library's own commands always work independently of that controller.
 
 ### Earlier local probes
 
