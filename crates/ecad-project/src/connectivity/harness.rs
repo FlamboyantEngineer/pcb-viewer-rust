@@ -76,10 +76,10 @@ impl<'a> Harnesses<'a> {
         }
         let mut tap = |trunks: &mut UnionFind, p| {
             let n = at(trunks, p);
-            for (a, _) in segments.through(p) {
+            segments.join_through(p, |a| {
                 let other = at(trunks, a);
                 trunks.join(n, other);
-            }
+            });
             n
         };
         for w in wires() {

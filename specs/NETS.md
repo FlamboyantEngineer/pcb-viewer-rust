@@ -10,10 +10,10 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 
 - **1.1** Points must be equal to the nanometre. There is no snapping.
 - **1.2** The end of a wire joins a wire it lies on. Two wires that only cross join where a junction
-  lies on the crossing.
+  lies on the crossing. The same holds for buses.
 - **1.3** A pin, label, supply or sheet entry joins a wire when its connection point lies anywhere on
   the wire. Items at one point join each other.
-- **1.4** Compile masks leave out: a symbol whose origin and pins all lie inside, a wire whose corners all
+- **1.4** Compile masks leave out: a symbol whose origin and pins all lie inside, a wire or bus whose corners all
   lie inside, and labels, junctions and sheet entries by their connection point.
 - **1.5** Pins stacked under a "no connect" mark, with no wire or label there, stay separate.
 
@@ -21,9 +21,10 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 
 - **2.1** Local and hierarchical labels of one name join within one sheet instance.
 - **2.2** Global labels and supplies of one name join across the design. On one sheet a local or
-  hierarchical label also joins a global name written the same.
+  hierarchical label also joins a global name written the same. The members of a global bus label
+  or port are global names too.
 - **2.3** A hierarchical label joins the sheet entry of the same name on the sheet symbol that places
-  the instance.
+  the instance. The members of a bus entry join only through such a label.
 - **2.4** Names match exactly. In an Altium design a sheet entry also matches a port in another
   letter case when that match is unique.
 - **2.5** In an Altium design a supply wired to a port of a child sheet is local to that sheet.
@@ -32,25 +33,36 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 - **2.7** Harness members join by harness type and member name, without regard to case, along the
   trunk and through ports and sheet entries.
 - **2.8** A net without any pin, and a single pin without a name on its net, are not listed. A pin on a
-  port that names no net is.
+  port that names no net is. Pins of supply symbols and of symbols whose designator starts with `#`
+  do not count here.
 
 ## PV-NET-3 Names
 
 - **3.1** The strongest name on a net wins, in this order: global label; local label when
   `labels_name_nets_before_power` is set; supply and hidden supply pin; KiCad supply that is local to
   its sheet; local label; hierarchical label; port when `ports_name_nets` is `Some(true)`.
-- **3.2** Among equals the name on the sheet nearest the root wins, or the farthest when
-  `higher_level_names_win` is `Some(false)`; then the first in alphabetical order.
+- **3.2** Among equal local and hierarchical names the name on the sheet nearest the root wins, or the farthest when
+  `higher_level_names_win` is `Some(false)`; then the first in alphabetical order. Global labels and
+  supplies have a level only when `higher_level_names_win` is set; otherwise the alphabet decides
+  between them.
 - **3.3** With `ports_name_nets` `None` a port counts as a global label; with `Some(false)` it names
   nothing.
 - **3.4** Local and hierarchical names carry the readable path of their sheet instance: `/SDA` on the
   root, `/child/SDA` below. In an Altium design the path is left out while the name is unique.
-- **3.5** A net without a name is named after its first pin in alphabetical order:
-  - KiCad: `Net-(R1-Pad2)`, or `Net-(U1A-NAME)` when the pin has a name;
+- **3.5** A net without a name is named after its first pin in alphabetical order. Pins of supply
+  symbols and flags (`#FLG1`) are passed over while there is another pin:
+  - KiCad: `Net-(R1-Pad2)`, or `Net-(U1A-NAME)` when the pin has a name; the units
+    after `Z` are `AA`, `AB` and so on;
   - Altium: `NetR1_2`;
   - other sources: `Net-(R1-Pad2)`.
-- **3.6** A generated name that repeats gets the instance path in front, then ` #2`, ` #3` and so on.
-- **3.7** A net that carries a bus member is named after that member of the bus's strongest name.
+- **3.6** All nets have different names. A generated name that repeats gets the instance path in front,
+  then ` #2`, ` #3` and so on. A label keeps its name before an equal generated one. Sheets whose
+  readable paths are equal are told apart in the path, `/io/SDA` and `/io #2/SDA`; other equal names
+  are numbered in the order of their first pin.
+- **3.7** A net that carries a bus member is named after that member of the bus's strongest name. A
+  member that this name does not have is named by the next one that has it.
+- **3.8** A sheet path longer than 4096 bytes, or beyond 64 MiB of paths, is written as the number of the
+  sheet instance, `/#12/`, and reported (`SHEET_PATH_LIMIT`).
 
 ## PV-NET-4 Buses
 
@@ -79,11 +91,20 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
     pair inside that is not markup makes the text a plain name.
 - **4.3** `Sheet::bus_aliases` expands inside groups: first those of the sheet, then those of the other
   sheets.
-- **4.4** Vectors join by position, groups by name. Nesting stops at depth 8 and a bus at 4096 members.
+- **4.4** Vectors join by position, groups by name, whichever name the bus takes; a vector meets a group
+  by name. Nesting stops at depth 8 and a bus at 4096 members. An alias inside itself adds nothing.
+  Members left out are reported (`BUS_MEMBER_LIMIT`).
+- **4.5** Sheet entries are no labels: two buses whose entries read the same stay apart. The members of
+  a bus that has only entries join the plain labels of their name on the sheet. When another bus of the
+  sheet has a member of that name too, a label joins only the bus that its wire leaves, by a bus entry
+  or by an end on the bus.
+- **4.6** Of several names of one kind on a bus, those whose members a larger one holds are passed over;
+  the first of the others in alphabetical order names the bus. The order in the file does not count.
 
 ## PV-NET-5 Navigation
 
 - **5.1** `label_targets_for_format` lists where a label, port or sheet entry leads on other sheets.
+  A global label also leads to the supplies of its name, and back.
   It uses the matching of the named source format, as project analysis does. `label_targets` matches
   exactly.
 - **5.2** `child_instance` gives the sheet instance behind a sheet symbol.

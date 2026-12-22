@@ -219,7 +219,7 @@ impl Project {
     /// nets.
     pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
         let mut out = Self::default();
-        let mut isolated = HashSet::new();
+        let mut notes = connectivity::Notes::default();
         let variant = variant.and_then(|v| {
             design.variants.iter().find(|x| x.name == v).or_else(|| {
                 design
@@ -327,7 +327,23 @@ impl Project {
                     row.exclude_from_board |= states.exclude_from_board;
                 }
             }
-            out.nets = connectivity::nets_for_format(sch, design.source.format, &mut isolated);
+            out.nets = connectivity::nets_for_format(sch, design.source.format, &mut notes);
+            if notes.bus_cut {
+                out.checks.push(check(
+                    Severity::Warning,
+                    "BUS_MEMBER_LIMIT",
+                    "A bus name has too many members or an alias that contains itself. Some of its members are not connected.".into(),
+                    None,
+                ));
+            }
+            if notes.path_cut {
+                out.checks.push(check(
+                    Severity::Warning,
+                    "SHEET_PATH_LIMIT",
+                    "Sheet paths are too long for the net names. The number of the sheet stands in their place.".into(),
+                    None,
+                ));
+            }
             if design.source.format == ecad_model::SourceFormat::Altium
                 && let Some(board) = &design.board
             {
@@ -472,7 +488,7 @@ impl Project {
             schematic.as_deref(),
             &out.components,
             &out.nets,
-            &isolated,
+            &notes.isolated,
         );
         out.bom = bom(&out.components);
         if has_schematic && design.board.is_some() {
@@ -602,13 +618,22 @@ impl Project {
     /// to several schematic nets.
     pub fn net_mismatches(&self) -> Vec<Check> {
         let mut out = Vec::new();
-        let first_designator = |pred: &dyn Fn(&PinRow) -> bool| {
-            self.pins
-                .iter()
-                .filter(|p| pred(p))
-                .map(|p| p.designator.clone())
-                .min_by(|a, b| natural_cmp(a, b))
-        };
+        // The first designator on each net, found in one pass.
+        let mut on_schematic: HashMap<&str, &str> = HashMap::new();
+        let mut on_board: HashMap<&str, &str> = HashMap::new();
+        for p in &self.pins {
+            for (first, net) in [
+                (&mut on_schematic, &p.schematic_net),
+                (&mut on_board, &p.board_net),
+            ] {
+                if let Some(net) = net {
+                    let first = first.entry(net).or_insert(&p.designator);
+                    if natural_cmp(&p.designator, first).is_lt() {
+                        *first = &p.designator;
+                    }
+                }
+            }
+        }
         let (sch_to_board, board_to_sch) = self.net_maps();
         for (sch, boards) in &sch_to_board {
             if boards.len() > 1 {
@@ -619,7 +644,7 @@ impl Project {
                         "Schematic net {sch} is split on the board between {}.",
                         boards.join(", ")
                     ),
-                    designator: first_designator(&|p| p.schematic_net.as_deref() == Some(sch)),
+                    designator: on_schematic.get(sch).map(|d| (*d).to_owned()),
                 });
             }
         }
@@ -632,7 +657,7 @@ impl Project {
                         "Board net {board} joins schematic nets {}.",
                         schs.join(", ")
                     ),
-                    designator: first_designator(&|p| p.board_net.as_deref() == Some(board)),
+                    designator: on_board.get(board).map(|d| (*d).to_owned()),
                 });
             }
         }

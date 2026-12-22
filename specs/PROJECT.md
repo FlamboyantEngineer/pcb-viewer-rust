@@ -52,6 +52,8 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/project.r
 | `SHEET_INSTANCE_LIMIT` | error | The hierarchy was cut at a limit ([LIMITS.md](LIMITS.md)). |
 | `AMBIGUOUS_REFERENCE` | warning | Symbols with one designator differ in library id or value, or several footprints use it. |
 | `DUPLICATE_REFERENCE` | warning | One unit of a part is placed twice in the same sheet instance. |
+| `BUS_MEMBER_LIMIT` | warning | A bus has too many members or an alias that contains itself; some members are not connected. |
+| `SHEET_PATH_LIMIT` | warning | Sheet paths are too long for the net names ([NETS.md](NETS.md), 3.8). |
 | `VALUE_MISMATCH` | warning | Schematic and board give different values. |
 | `NET_MISMATCH` | warning | A schematic net is split over several board nets, or a board net joins several schematic nets. |
 | `UNMATCHED_REFERENCE` | info | A part is only in the schematic or only on the board. |
