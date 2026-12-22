@@ -54,6 +54,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 ## PV-MOD-5 STL
 
 - **5.1** The file has no colour; the model is grey.
+- **5.2** ASCII files read in upper and lower case and with any white space between the words. A file that
+  starts with `solid` but holds no triangle in its text is read as a binary one.
 
 ## PV-MOD-6 Damaged files
 

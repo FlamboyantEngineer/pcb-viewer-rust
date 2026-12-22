@@ -254,10 +254,16 @@ pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
 
 /// The format a model file's text announces: a VRML header or a STEP exchange header.
 fn sniff(bytes: &[u8]) -> ModelFormat {
-    let start = bytes
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .map_or(&[][..], |i| &bytes[i..]);
+    let mut start = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    // A STEP file may begin with comments.
+    loop {
+        start = start.trim_ascii_start();
+        let end = start
+            .strip_prefix(b"/*")
+            .and_then(|c| Some(&c[c.windows(2).position(|w| w == b"*/")? + 2..]));
+        let Some(rest) = end else { break };
+        start = rest;
+    }
     if start.starts_with(b"#VRML") {
         ModelFormat::Wrl
     } else if start.starts_with(b"ISO-10303-21") {
@@ -339,9 +345,9 @@ fn expand(path: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     out.replace('\\', "/")
 }
 
-/// Reads binary or ASCII STL, assumed to be in millimetres.
+/// Reads binary or ASCII STL, assumed to be in millimetres. ASCII keywords read in any case and
+/// with any white space between them.
 pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
-    let mut mesh = Mesh::new("stl", 0);
     // Binary STL headers may also start with "solid". Compare the count
     // against the available records without multiplying it on wasm32.
     let binary = bytes.split_at_checked(84).map(|(header, data)| {
@@ -354,46 +360,16 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
         .strip_prefix(b"\xef\xbb\xbf")
         .unwrap_or(bytes)
         .trim_ascii_start();
-    if !exact_binary && start.starts_with(b"solid") {
-        let text = String::from_utf8_lossy(start);
-        let mut tri = [[0.0; 3]; 3];
-        let mut used = 0;
-        for line in text.lines() {
-            let mut it = line.split_whitespace();
-            match it.next() {
-                Some("vertex") => {
-                    for axis in &mut tri[used] {
-                        *axis = it.next()?.parse().ok()?;
-                    }
-                    used += 1;
-                    if used == 3 {
-                        mesh.triangle(tri[0], tri[1], tri[2]);
-                        used = 0;
-                    }
-                }
-                // A malformed facet must never borrow the next one's vertices.
-                Some("facet" | "endfacet" | "endloop") if used != 0 => return None,
-                _ => {}
-            }
-        }
-        if used != 0 {
-            return None;
-        }
-    } else {
-        let (n, data) = binary?;
-        if n > data.len() / 50 {
-            return None;
-        }
-        for record in data.as_chunks::<50>().0.iter().take(n) {
-            let words = record[12..48].as_chunks::<4>().0;
-            let f = |i: usize| f64::from(f32::from_le_bytes(words[i]));
-            let v = |k: usize| [f(k * 3), f(k * 3 + 1), f(k * 3 + 2)];
-            mesh.triangle(v(0), v(1), v(2));
-        }
-    }
-    if mesh.is_empty() {
-        return None;
-    }
+    let ascii = !exact_binary
+        && start
+            .get(..5)
+            .is_some_and(|word| word.eq_ignore_ascii_case(b"solid"));
+    // The first word alone does not make a file ASCII: without a triangle in its text it can
+    // still be a binary one with bytes after the last record.
+    let mesh = ascii
+        .then(|| ascii_stl(&String::from_utf8_lossy(start)))
+        .flatten()
+        .or_else(|| binary.and_then(|(n, data)| binary_stl(n, data)))?;
     Some(LoadedModel {
         materials: vec![Material::from_srgb_f32(
             "stl",
@@ -403,6 +379,78 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
         )],
         meshes: vec![mesh],
     })
+}
+
+/// The triangles of an ASCII STL; `None` when it has none or a broken one.
+fn ascii_stl(text: &str) -> Option<Mesh> {
+    let mut mesh = Mesh::new("stl", 0);
+    let mut tri = [[0.0; 3]; 3];
+    let mut used = 0;
+    let mut rest = text;
+    while let Some(word) = next_word(&mut rest) {
+        let is = |keyword: &str| word.eq_ignore_ascii_case(keyword);
+        if is("vertex") {
+            for axis in &mut tri[used] {
+                *axis = next_word(&mut rest)?.parse().ok()?;
+            }
+            used += 1;
+            if used == 3 {
+                mesh.triangle(tri[0], tri[1], tri[2]);
+                used = 0;
+            }
+        } else if used != 0 && (is("facet") || is("endfacet") || is("endloop")) {
+            // A malformed facet must never borrow the next one's vertices.
+            return None;
+        } else if is("solid") || is("endsolid") {
+            skip_name(&mut rest);
+        }
+    }
+    (used == 0 && !mesh.is_empty()).then_some(mesh)
+}
+
+/// Takes the next word off `rest`.
+fn next_word<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    let text = rest.trim_start();
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    let (word, after) = text.split_at(end);
+    *rest = after;
+    (!word.is_empty()).then_some(word)
+}
+
+/// Skips the name after `solid` or `endsolid`, which can hold any word: the rest of the line,
+/// or in a file on one line what comes before the next `facet normal`.
+fn skip_name(rest: &mut &str) {
+    let (line, after) = rest.split_at(rest.find(['\n', '\r']).unwrap_or(rest.len()));
+    let mut at = line;
+    loop {
+        let here = at;
+        let Some(word) = next_word(&mut at) else {
+            *rest = after;
+            return;
+        };
+        let mut next = at;
+        if word.eq_ignore_ascii_case("facet")
+            && next_word(&mut next).is_some_and(|w| w.eq_ignore_ascii_case("normal"))
+        {
+            *rest = &rest[line.len() - here.len()..];
+            return;
+        }
+    }
+}
+
+/// The first `n` triangles of binary STL records.
+fn binary_stl(n: usize, data: &[u8]) -> Option<Mesh> {
+    if n > data.len() / 50 {
+        return None;
+    }
+    let mut mesh = Mesh::new("stl", 0);
+    for record in data.as_chunks::<50>().0.iter().take(n) {
+        let words = record[12..48].as_chunks::<4>().0;
+        let f = |i: usize| f64::from(f32::from_le_bytes(words[i]));
+        let v = |k: usize| [f(k * 3), f(k * 3 + 1), f(k * 3 + 2)];
+        mesh.triangle(v(0), v(1), v(2));
+    }
+    (!mesh.is_empty()).then_some(mesh)
 }
 
 #[cfg(test)]
@@ -492,6 +540,9 @@ mod tests {
         assert_eq!(model_format("box.wrz"), ModelFormat::Wrl);
         assert_eq!(model_format("part.STPZ"), ModelFormat::Step);
         assert_eq!(sniff(b"\n ISO-10303-21;"), ModelFormat::Step);
+        let commented = b"\xef\xbb\xbf/* the maker's */ /**/\nISO-10303-21;";
+        assert_eq!(sniff(commented), ModelFormat::Step);
+        assert_eq!(sniff(b"/* ISO-10303-21;"), ModelFormat::Unknown);
         // Damaged compressed data loads nothing.
         assert!(load_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_none());
     }
