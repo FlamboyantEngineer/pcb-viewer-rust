@@ -43,6 +43,7 @@ use ecad_model::geometry::{
     Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
     arc_steps, flatten_arc_into,
 };
+use ecad_model::outline::bezier_steps;
 
 /// A 2D point in millimetres, Y up.
 pub type Pt = [f32; 2];
@@ -1360,21 +1361,6 @@ pub struct Flat {
     pub closed: bool,
 }
 
-/// Fewest and most chords of a Bézier curve; the most is that of a full circle.
-const BEZIER_STEPS: std::ops::RangeInclusive<usize> = 24..=720;
-
-/// How many chords of equal parameter steps follow a cubic Bézier within [`TOLERANCE`]. A
-/// chord over a step `h` strays at most `h² / 8` times the largest second derivative, which
-/// is six times the larger second difference of the control points.
-fn bezier_steps(points: [Point; 4]) -> usize {
-    let [a, b, c, d] = points.map(|p| [p.x as f64, p.y as f64]);
-    let bend = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
-        (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1])
-    };
-    let steps = (0.75 * bend(a, b, c).max(bend(b, c, d)) / TOLERANCE).sqrt();
-    (steps.ceil() as usize).clamp(*BEZIER_STEPS.start(), *BEZIER_STEPS.end())
-}
-
 /// Flattens any model shape.
 pub fn flatten_shape(s: &Shape) -> Flat {
     match s {
@@ -1466,7 +1452,8 @@ pub fn flatten_shape(s: &Shape) -> Flat {
         },
         Shape::Bezier { points } => {
             let [p0, p1, p2, p3] = points.map(|p| [p.x as f64 / 1e6, p.y as f64 / 1e6]);
-            let n = bezier_steps(*points);
+            // Never fewer than 24, so that small curves look smooth when enlarged.
+            let n = bezier_steps(points, TOLERANCE).max(24);
             let v = (0..=n)
                 .map(|i| {
                     let t = i as f64 / n as f64;

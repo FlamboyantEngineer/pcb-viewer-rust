@@ -50,6 +50,7 @@ pub mod vrml;
 use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
+use ecad_model::outline::{bezier_steps, flatten_bezier};
 
 use crate::math::{Mat4, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate};
 use crate::mesh::{Mesh, Xy, circle, stadium};
@@ -490,12 +491,9 @@ impl<'a> Builder<'a> {
                 sweep,
             } => {
                 // More than a full turn covers nothing new.
-                let sweep = sweep.clamp(-360.0, 360.0);
-                let steps = arc_steps(*radius as f64, sweep, tol);
-                if steps == 0 || !start_angle.is_finite() {
-                    // A non-finite arc has no points.
-                    return (Vec::new(), false);
-                }
+                let sweep = finite_or(*sweep, 0.0).clamp(-360.0, 360.0);
+                let start_angle = finite_or(*start_angle, 0.0);
+                let steps = arc_steps(*radius as f64, sweep, tol).max(1);
                 let r = *radius as f64 / 1e6;
                 let c = self.xy(*center);
                 let pts = (0..=steps)
@@ -519,14 +517,10 @@ impl<'a> Builder<'a> {
                 radius_y,
                 rotation,
             } => {
-                if !rotation.is_finite() {
-                    // A non-finite rotation has no points, as for an arc (S4-6).
-                    return (Vec::new(), false);
-                }
                 let (rx, ry) = (*radius_x as f64 / 1e6, *radius_y as f64 / 1e6);
                 let n = self.circle_segments(rx.max(ry));
                 let c = self.xy(*center);
-                let (sr, cr) = rotation.to_radians().sin_cos();
+                let (sr, cr) = finite_or(*rotation, 0.0).to_radians().sin_cos();
                 let pts = (0..n)
                     .map(|i| {
                         let a = std::f64::consts::TAU * i as f64 / n as f64;
@@ -558,7 +552,7 @@ impl<'a> Builder<'a> {
             }
             Shape::Bezier { points } => (
                 vec![
-                    ecad_model::outline::flatten_bezier(points, 24)
+                    flatten_bezier(points, bezier_steps(points, tol))
                         .into_iter()
                         .map(|p| self.xy(p))
                         .collect(),
