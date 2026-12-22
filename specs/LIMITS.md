@@ -32,6 +32,9 @@ panics. Constants named here are in the code of the crate given.
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
+| STEP (`pcb-scene3d`) | nesting 64, knot multiplicity 64, 200 000 placement steps | model, surface or placement left out |
+| Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |
+| Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
 
 - **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles count as 0, scales as 1,
