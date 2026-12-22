@@ -24,10 +24,13 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 ## PV-SCH-2 Hierarchy
 
 - **2.1** `Schematic::instances` lists every use of every sheet. The first is the root with path `/`.
-  A child's path adds the sheet symbol's `uid`, or its name, and `/`.
+  A child's path adds `/` and the sheet symbol's `uid`, or its name, or `?` when both are empty.
+  Paths are unique: one that is taken gets the suffix ` #2`, ` #3`, … in instance order. Read
+  paths from `instances`; do not build them from names.
 - **2.2** Sheets that no sheet symbol uses become further roots with the path `/<name>`.
-- **2.3** `build_instances` finds a child by file name, without regard to case, and by the file's
-  base name when that is unique. `try_build_instances_by_path` does not use base names.
+- **2.3** `build_instances` finds a child by file name: the exact one first, then without regard to
+  case when just one file fits, and by the file's base name when that is unique.
+  `try_build_instances_by_path` does not use base names. Slashes match either way.
 - **2.4** A sheet that would contain itself is skipped.
 - **2.5** Limits: 65 536 instances, 64 MiB of names and paths and 8 million ancestor checks. Past one
   of them `try_build_instances` returns an error message and every sheet is listed once as a root.

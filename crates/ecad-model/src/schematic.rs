@@ -3,7 +3,7 @@
 //! Like the board, everything is in sheet coordinates (Y-up, nanometres). Symbol graphics are
 //! already transformed by the symbol's placement, rotation and mirroring.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,48 @@ pub struct Schematic {
     pub higher_level_names_win: Option<bool>,
 }
 
+/// The path segment of a sheet that has neither an identifier nor a name.
+const UNNAMED_SHEET: &str = "?";
+
+/// Paths given out so far, each with the number to try next when it comes up again.
+#[derive(Default)]
+struct UniquePaths(HashMap<String, usize>);
+
+impl UniquePaths {
+    /// `path`, or, when it is taken, the first free one of `path #2`, `path #3` and so on.
+    fn claim(&mut self, path: String) -> String {
+        let Some(&next) = self.0.get(&path) else {
+            self.0.insert(path.clone(), 2);
+            return path;
+        };
+        let mut n = next;
+        let free = loop {
+            let candidate = format!("{path} #{n}");
+            n += 1;
+            if !self.0.contains_key(&candidate) {
+                break candidate;
+            }
+        };
+        self.0.insert(path, n);
+        self.0.insert(free.clone(), 2);
+        free
+    }
+
+    /// The path of a further top-level sheet called `name`.
+    fn root(&mut self, name: &str) -> String {
+        self.claim(format!("/{}", segment(None, name)))
+    }
+}
+
+/// The path segment of a sheet: its uid, otherwise its name. An empty one does not count, since
+/// the path would then be the parent's.
+fn segment<'a>(uid: Option<&'a str>, name: &'a str) -> &'a str {
+    uid.into_iter()
+        .chain([name])
+        .find(|s| !s.is_empty())
+        .unwrap_or(UNNAMED_SHEET)
+}
+
 /// `degrees`, or 0 when it is not finite.
 fn finite(degrees: f64) -> f64 {
     if degrees.is_finite() { degrees } else { 0.0 }
@@ -68,8 +110,12 @@ fn finite(degrees: f64) -> f64 {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SheetInstance {
     /// Hierarchical path, `/` for the root, then one segment per sheet symbol. The segment is
-    /// the sheet symbol's uid when it has one, otherwise its name. Further top-level sheets of a
-    /// flat design are roots named `/<sheet name>`.
+    /// the sheet symbol's uid when it has one, otherwise its name (`?` when both are empty).
+    /// Further top-level sheets of a flat design are roots named `/<sheet name>`.
+    ///
+    /// No two instances share a path: one that is taken already gets the suffix ` #2`, ` #3`, …
+    /// in instance order. Read the path of a further root here rather than building it from the
+    /// sheet's name.
     pub path: String,
     /// Display name: the sheet symbol's name, or the root sheet's name.
     pub name: String,
@@ -84,7 +130,9 @@ pub struct SheetInstance {
 impl Schematic {
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
     /// symbol's file name against [`Sheet::file_name`]. A unique basename is accepted
-    /// when the full path is absent. Cycles and missing files are skipped.
+    /// when the full path is absent. Cycles and missing files are skipped. File names that
+    /// differ only in case are different sheets when both exist; a name that matches none
+    /// exactly is compared without regard to ASCII case and skipped when it fits several.
     ///
     /// Roots are sheet 0 and every sheet that no sheet symbol of any sheet places, in sheet
     /// order. A sheet that is still unreached after all roots were walked (it is only placed
@@ -110,9 +158,9 @@ impl Schematic {
     }
 
     /// Builds instances for a reader that has already resolved all sheet links
-    /// relative to the project root. Compares complete paths, ignoring ASCII
-    /// case and slash direction. A missing file cannot place a sheet from a
-    /// different directory with the same basename.
+    /// relative to the project root. Compares complete paths, ignoring slash
+    /// direction, and ASCII case where that leaves one sheet. A missing file cannot
+    /// place a sheet from a different directory with the same basename.
     ///
     /// # Errors
     ///
@@ -125,6 +173,7 @@ impl Schematic {
         if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000, allow_basename) {
             return Ok(());
         }
+        let mut paths = UniquePaths::default();
         self.instances = self
             .sheets
             .iter()
@@ -133,7 +182,7 @@ impl Schematic {
                 path: if sheet == 0 {
                     "/".into()
                 } else {
-                    format!("/{}", s.name)
+                    paths.root(&s.name)
                 },
                 name: s.name.clone(),
                 sheet,
@@ -166,7 +215,7 @@ impl Schematic {
         if !fits(0, 1, self.sheets[0].name.len()) {
             return false;
         }
-        let norm = |f: &str| f.replace('\\', "/").to_ascii_lowercase();
+        let norm = |f: &str| f.replace('\\', "/");
         let by_file: BTreeMap<String, usize> = self
             .sheets
             .iter()
@@ -174,17 +223,25 @@ impl Schematic {
             .filter(|(_, sheet)| !sheet.file_name.is_empty())
             .map(|(i, s)| (norm(&s.file_name), i))
             .collect();
-        // Resolve each source symbol just once, even when its sheet is reused.
-        let mut by_base = BTreeMap::new();
-        if allow_basename {
-            for (file, &i) in &by_file {
-                let base = file.rsplit('/').next().unwrap_or(file);
+        // Names without regard to case, for symbols that match no file exactly. `None` marks a
+        // name that several files share.
+        let mut by_folded: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        let mut by_base: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        for (file, &i) in &by_file {
+            let file = file.to_ascii_lowercase();
+            if allow_basename {
+                let base = file.rsplit('/').next().unwrap_or(&file).to_owned();
                 by_base
                     .entry(base)
                     .and_modify(|v| *v = None)
                     .or_insert(Some(i));
             }
+            by_folded
+                .entry(file)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
         }
+        // Resolve each source symbol just once, even when its sheet is reused.
         let mut placed = vec![false; self.sheets.len()];
         let children: Vec<Vec<_>> = self
             .sheets
@@ -196,8 +253,10 @@ impl Schematic {
                     .filter_map(|(si, sym)| {
                         let file = norm(&sym.file_name);
                         let child = by_file.get(&file).copied().or_else(|| {
+                            let file = file.to_ascii_lowercase();
                             let base = file.rsplit('/').next()?;
-                            by_base.get(base).copied().flatten()
+                            let folded = by_folded.get(&file).copied().flatten();
+                            folded.or_else(|| by_base.get(base).copied().flatten())
                         })?;
                         placed[child] = true;
                         Some((si, child))
@@ -208,6 +267,7 @@ impl Schematic {
         let mut reached = vec![false; self.sheets.len()];
         reached[0] = true;
         let mut pending = 1..self.sheets.len();
+        let mut paths = UniquePaths::default();
         self.instances.push(SheetInstance {
             path: "/".to_owned(),
             name: self.sheets[0].name.clone(),
@@ -239,14 +299,14 @@ impl Schematic {
                 if cyclic {
                     continue;
                 }
-                let seg = sym.uid.as_deref().unwrap_or(&sym.name);
+                let seg = segment(sym.uid.as_deref(), &sym.name);
                 let parent = &self.instances[next].path;
                 let prefix = if parent == "/" { "" } else { parent };
                 let len = prefix.len().saturating_add(1).saturating_add(seg.len());
                 if !fits(self.instances.len(), len, sym.name.len()) {
                     return false;
                 }
-                let path = format!("{prefix}/{seg}");
+                let path = paths.claim(format!("{prefix}/{seg}"));
                 reached[child] = true;
                 self.instances.push(SheetInstance {
                     path,
@@ -270,7 +330,7 @@ impl Schematic {
                 }
                 reached[orphan] = true;
                 self.instances.push(SheetInstance {
-                    path: format!("/{}", self.sheets[orphan].name),
+                    path: paths.root(&self.sheets[orphan].name),
                     name: self.sheets[orphan].name.clone(),
                     sheet: orphan,
                     parent: None,
