@@ -1979,7 +1979,7 @@ fn title_rows(page: Bounds, sheet: &Sheet, path: &str) -> Vec<TitleRow> {
     };
     let page_number = match (sheet.page_number_in(path), entry("sheet_count")) {
         (Some(number), count) if !count.is_empty() => format!("{number} / {count}"),
-        (number, _) => number.map(|n| n.to_string()).unwrap_or_default(),
+        (number, _) => number.unwrap_or_default().to_owned(),
     };
     let optional = (1..=9)
         .map(|i| ("Note", entry(&format!("comment{i}"))))

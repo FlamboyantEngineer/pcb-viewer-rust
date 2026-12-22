@@ -554,7 +554,7 @@ mod tests {
             panic!("{prims:?}");
         };
         assert_eq!(points.len(), 3);
-        assert!(close(points[1], [7.0, 10.0]) && *width == 0.25);
+        assert!(close(points[1], [7.0, 10.0]) && (width - 0.25).abs() < 1e-6);
         same_corners(
             points,
             &[
