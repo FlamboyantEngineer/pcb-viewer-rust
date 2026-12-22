@@ -45,7 +45,7 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   fades the rest by `dim` (0.5), also when the net has no copper to show. Only `None` ends it.
 - **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
   `update` every frame while it answers `Building`.
-- **4.4** Selected components are tinted.
+- **4.4** Selected components are tinted and keep their transparency.
 
 ## Known gaps
 
