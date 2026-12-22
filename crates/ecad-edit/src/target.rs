@@ -3,7 +3,8 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::{Change, Conflict, ItemId, Merge, Snapshot, Violation, merge};
+use crate::merge::{Allowed, detached, merge_with};
+use crate::{Change, Conflict, Detached, ItemId, Reason, Snapshot, Violation};
 
 /// What a [`Target`] can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -95,6 +96,8 @@ pub struct Options {
     pub rounds: usize,
     /// Take everything back when the tool's own check finds errors that were not there before.
     pub undo_on_errors: bool,
+    /// Nets, by name, whose new copper goes together or not at all, such as the two of a differential pair.
+    pub bonded: Vec<Vec<String>>,
 }
 
 impl Default for Options {
@@ -104,6 +107,7 @@ impl Default for Options {
             title: "Bulk edit".to_owned(),
             rounds: 3,
             undo_on_errors: true,
+            bonded: Vec::new(),
         }
     }
 }
@@ -116,9 +120,13 @@ pub struct Report {
     pub applied: Vec<Change>,
     /// The ids of the new tracks and vias in `applied`.
     pub added: Vec<ItemId>,
-    /// What did not fit in the end. Places in lists count in the changes of the last round.
+    /// What did not fit in the end. The changes are those in `left_out`, by their places there.
     pub conflicts: Vec<Conflict>,
-    /// See [`Merge::warnings`].
+    /// The changes of `conflicts`.
+    pub left_out: Vec<Change>,
+    /// See [`Merge::detached`](crate::Merge::detached).
+    pub detached: Vec<Detached>,
+    /// See [`Merge::warnings`](crate::Merge::warnings). The changes are those in `applied`, by their places there.
     pub warnings: Vec<Violation>,
     /// The areas that someone else changed between planning and applying, such as `tracks`.
     pub changed_meanwhile: Vec<String>,
@@ -165,11 +173,64 @@ impl<E: std::error::Error + 'static> std::error::Error for RunError<E> {
 /// How many times the board may change between reading and applying.
 const TRIES: usize = 5;
 
+/// What does not fit so far, with its changes.
+#[derive(Default)]
+struct Open(Vec<(Conflict, Vec<Change>)>);
+
+impl Open {
+    /// Takes the conflicts of a merge of `all`.
+    fn add(&mut self, conflicts: Vec<Conflict>, all: &[Change]) {
+        for conflict in conflicts {
+            let changes = conflict.changes.iter().map(|&i| all[i].clone()).collect();
+            self.0.push((conflict, changes));
+        }
+    }
+
+    /// The conflicts, and the list that their places count in.
+    fn list(&self) -> (Vec<Conflict>, Vec<Change>) {
+        let mut list = Vec::new();
+        let conflicts = self.0.iter().map(|(conflict, changes)| {
+            let mut conflict = conflict.clone();
+            let place = |old: usize| {
+                let own = conflict.changes.iter().position(|i| *i == old);
+                list.len() + own.unwrap_or(0)
+            };
+            if let Reason::Blocked { violation, .. } = &mut conflict.reason {
+                violation.change = place(violation.change);
+            }
+            conflict.changes = (list.len()..list.len() + changes.len()).collect();
+            list.extend_from_slice(changes);
+            conflict
+        });
+        (conflicts.collect(), list)
+    }
+
+    /// Drops the conflicts that `again` has new changes for.
+    fn answered(&mut self, again: &[Change], on: &Snapshot) {
+        let owners = crate::merge::owners(again, on);
+        let mut nameless = owners.iter().filter(|o| o.is_none()).count();
+        self.0.retain(|(conflict, _)| {
+            let named = |kind: &'static str, name: &Option<String>| {
+                let name = name.as_ref().map(|name| (kind, name.clone()));
+                name.is_some() && owners.contains(&name)
+            };
+            if conflict.net.is_some() || conflict.component.is_some() {
+                return !named("net", &conflict.net) && !named("part", &conflict.component);
+            }
+            // One change for each: nothing tells which one it is for.
+            let answered = nameless > 0;
+            nameless -= usize::from(answered);
+            !answered
+        });
+    }
+}
+
 /// Puts `changes`, planned on `base`, on the target's board as it is by now.
 ///
 /// `plan_again` gets the board with everything that fits, and what does not. It gives new changes for
 /// that board, such as other routes for the nets in conflict, or none to leave them out. Its board has no
-/// ids for what is not on the target yet.
+/// ids for what is not on the target yet. A conflict that it has no changes for stays one, and comes again in
+/// the next round.
 ///
 /// # Errors
 /// See [`RunError`].
@@ -182,44 +243,48 @@ pub fn run<T: Target + ?Sized>(
 ) -> Result<Report, RunError<T::Error>> {
     let mut report = Report::default();
     let mut changed = std::collections::BTreeSet::new();
+    // What the first plan had on its own board stays allowed, and nothing else: a planner that gives the
+    // same changes again does not make them fit.
+    let allowed = Allowed::of(base, &changes);
     let mut base = base.clone();
     let mut changes = changes;
-    let errors_before = target.errors().map_err(RunError::Target)?;
-    let mut given_up: Vec<Conflict> = Vec::new();
+    let mut open = Open::default();
     for _ in 0..TRIES {
         let now = target.read().map_err(RunError::Target)?;
         changed.extend(now.content().differences(&base.content()));
-        let mut merged = merge(&base, &now, &changes);
-        while !merged.conflicts.is_empty() && report.rounds < options.rounds {
-            let Ok(so_far) = now.with(&merged.changes) else {
+        let (merged, mut kept) = merge_with(&base, &now, &changes, &allowed, &options.bonded);
+        let (mut fitting, mut warnings) = (merged.changes, merged.warnings);
+        open.add(merged.conflicts, &changes);
+        while !open.0.is_empty() && report.rounds < options.rounds {
+            let Ok(so_far) = now.with(&fitting) else {
                 break;
             };
-            let again = plan_again(&so_far, &merged.conflicts);
+            let again = plan_again(&so_far, &open.list().0);
             if again.is_empty() {
                 break;
             }
             report.rounds += 1;
-            let mut all = std::mem::take(&mut merged.changes);
-            all.extend(again);
+            open.answered(&again, &now);
+            fitting.extend(again);
             // Planned on this very board: only its own mistakes can be conflicts now.
-            merged = merge(&now, &now, &all);
+            let (merged, places) = merge_with(&now, &now, &fitting, &allowed, &options.bonded);
+            open.add(merged.conflicts, &fitting);
+            (fitting, warnings, kept) = (merged.changes, merged.warnings, places);
         }
-        let Merge {
-            changes: fitting,
-            conflicts,
-            warnings,
-            ..
-        } = merged;
-        given_up.extend(conflicts);
+        for warning in &mut warnings {
+            warning.change = kept.binary_search(&warning.change).unwrap_or_default();
+        }
         report.warnings = warnings;
         report.changed_meanwhile = changed.iter().map(|s| (*s).to_owned()).collect();
+        (report.conflicts, report.left_out) = open.list();
+        report.detached = detached(&now, &fitting, &report.conflicts);
         if fitting.is_empty() {
-            report.conflicts = given_up;
             return Ok(report);
         }
+        // Errors that someone else made while this was at work are not from the burst.
+        let errors_before = target.errors().map_err(RunError::Target)?;
         match target.apply(&options.title, &now, &fitting) {
             Ok(applied) => {
-                report.conflicts = given_up;
                 report.applied = fitting;
                 report.added = applied.added;
                 report.notes = applied.notes;
@@ -268,7 +333,16 @@ fn finish<T: Target + ?Sized>(
         Ok(_) => {
             report.applied.clear();
             report.added.clear();
+            report.warnings.clear();
+            report.detached.clear();
             report.taken_back = true;
+            let left = target.read()?.content().differences(&before.content());
+            if !left.is_empty() {
+                report.notes.push(format!(
+                    "taken back, but not all is as before: {}",
+                    left.join(", ")
+                ));
+            }
         }
         Err(ApplyError::Changed) => {
             let note = "not taken back: the board was changed again in the meantime";
