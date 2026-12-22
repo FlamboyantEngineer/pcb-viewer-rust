@@ -35,7 +35,7 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 - **3.1** Delays are estimates in picoseconds. Outer layers are treated as microstrip (Hammerstad and
   Jensen), inner layers as stripline, via barrels by the permittivity of the dielectric.
 - **3.2** A missing permittivity counts as `DEFAULT_DIELECTRIC_CONSTANT` (4.5) and the result is
-  marked `assumed`.
+  marked `assumed`. A single copper layer takes the dielectric on its thicker side.
 - **3.3** A package delay is used when given, otherwise estimated from its length.
 - **3.4** There is no field solver: neighbouring copper, losses and solder mask do not count.
 

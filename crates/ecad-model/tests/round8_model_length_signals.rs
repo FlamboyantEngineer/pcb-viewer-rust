@@ -5,7 +5,7 @@ use ecad_model::board::{
     XSignal,
 };
 use ecad_model::geometry::{Coord, Point, Shape, Size, mm};
-use ecad_model::layer::{Layer, LayerSpan};
+use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::length::compute;
 
 const TOP: Layer = Layer::TOP_COPPER;
@@ -192,4 +192,35 @@ fn a_pairs_skew_saturates() {
     let segment = compute(&b).diff_pairs[0].segments[0].clone();
     assert_eq!(segment.negative, -mm(20.0));
     assert_eq!(segment.skew, Coord::MAX);
+}
+
+#[test]
+fn one_copper_layer_uses_the_permittivity_it_lies_on() {
+    let row = |er, thickness| StackEntry {
+        thickness: mm(thickness),
+        dielectric_constant: er,
+        ..Default::default()
+    };
+    let foil = StackEntry {
+        layer: Some(TOP),
+        material: StackMaterial::Copper,
+        thickness: mm(0.035),
+        ..Default::default()
+    };
+    let mut b = trunk();
+    b.copper_layer_count = 1;
+    let mut check = |stack: Vec<StackEntry>, er: f64, assumed: bool| {
+        b.stackup = stack;
+        let delay = compute(&b).delay.unwrap();
+        assert_eq!(delay.assumed, assumed);
+        assert!((delay.layers[0].dielectric_constant - er).abs() < 1e-9);
+        delay.layers[0].height
+    };
+    let base = row(Some(2.2), 1.5);
+    assert_eq!(check(vec![foil.clone(), base.clone()], 2.2, false), mm(1.5));
+    // The thicker side counts, whatever covers the other one.
+    let stack = vec![row(None, 0.05), foil.clone(), base];
+    assert_eq!(check(stack, 2.2, false), mm(1.5));
+    check(vec![foil.clone(), row(None, 1.5)], 4.5, true);
+    assert_eq!(check(vec![foil], 4.5, true), mm(1.6));
 }
