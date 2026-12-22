@@ -270,6 +270,268 @@ const TARGET: Bounds = Bounds {
     max: [51.0, 31.0],
 };
 
+/// PV-V2D-2: Shift turns the wheel sideways, up and down in the KiCad scheme.
+#[test]
+fn shift_and_wheel_pan_in_the_direction_of_the_scheme() {
+    for navigation in NavigationScheme::ALL {
+        let mut h = Host::default();
+        let mut v = view(fixture::kicad_sheet());
+        v.navigation = navigation;
+        h.pointer(400.0, 300.0);
+        h.settle(&mut v);
+        let before = v.camera;
+        h.modifiers = Modifiers::SHIFT;
+        h.events.push(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 5.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::SHIFT,
+        });
+        h.show(&mut v, &Highlight::default());
+        let moved = [
+            v.camera.center[0].to_bits() != before.center[0].to_bits(),
+            v.camera.center[1].to_bits() != before.center[1].to_bits(),
+        ];
+        let want = [
+            navigation != NavigationScheme::KiCad,
+            navigation == NavigationScheme::KiCad,
+        ];
+        assert_eq!(moved, want, "{navigation:?}");
+        assert_eq!(v.camera.scale.to_bits(), before.scale.to_bits());
+    }
+}
+
+/// PV-V2D-2.2: keys typed in a text field are not for the view under the pointer.
+#[test]
+fn typing_in_a_text_field_leaves_the_view_alone() {
+    let mut h = Host::default();
+    let mut v = view(fixture::kicad_sheet());
+    let mut typed = String::new();
+    let mut frame = |h: &mut Host, v: &mut DrawingView, focus: bool| {
+        h.run(|ui| {
+            egui::Panel::left("side").exact_size(200.0).show(ui, |ui| {
+                let field = ui.text_edit_singleline(&mut typed);
+                if focus {
+                    field.request_focus();
+                }
+            });
+            v.show(ui, &Highlight::default(), &[]);
+        });
+    };
+    h.pointer(500.0, 300.0);
+    for i in 0..4 {
+        frame(&mut h, &mut v, i == 2);
+    }
+    v.camera.center[0] += 5.0;
+    let before = v.camera;
+    h.events.push(Event::Text("-".into()));
+    for key in [
+        Key::Minus,
+        Key::Plus,
+        Key::Equals,
+        Key::Home,
+        Key::ArrowLeft,
+    ] {
+        h.key(key);
+        frame(&mut h, &mut v, false);
+        assert_eq!(v.camera, before, "{key:?}");
+    }
+    assert_eq!(typed, "-");
+}
+
+/// PV-V2D-2.2: only the view under the pointer takes a key, and Ctrl and plus is not its.
+#[test]
+fn keys_go_to_the_view_under_the_pointer_and_not_with_ctrl() {
+    let mut h = Host::default();
+    let mut a = view(fixture::kicad_sheet());
+    let mut b = view(fixture::kicad_sheet());
+    let mut frame = |h: &mut Host| {
+        h.run(|ui| {
+            egui::Panel::left("a").exact_size(400.0).show(ui, |ui| {
+                a.show(ui, &Highlight::default(), &[]);
+            });
+            b.show(ui, &Highlight::default(), &[]);
+        });
+        [a.camera.scale, b.camera.scale]
+    };
+    for _ in 0..3 {
+        frame(&mut h);
+    }
+    h.pointer(200.0, 300.0);
+    frame(&mut h);
+    for pressed in [true, false] {
+        h.button(200.0, 300.0, pressed);
+        frame(&mut h);
+    }
+    h.pointer(600.0, 300.0);
+    let before = frame(&mut h);
+    h.key(Key::Plus);
+    let after = frame(&mut h);
+    let ratio = [after[0] / before[0], after[1] / before[1]];
+    assert!(
+        (ratio[0] - 1.0).abs() < 1e-6,
+        "clicked, not under: {ratio:?}"
+    );
+    assert!(
+        (ratio[1] - 1.25).abs() < 1e-3,
+        "under the pointer: {ratio:?}"
+    );
+    h.modifiers = Modifiers::COMMAND | Modifiers::CTRL;
+    h.key(Key::Minus);
+    let shortcut = frame(&mut h);
+    assert!((shortcut[1] / after[1] - 1.0).abs() < 1e-6, "{shortcut:?}");
+}
+
+/// PV-V2D-2.2: the arrow keys do not move the keyboard focus out of a focused view.
+#[test]
+fn arrow_keys_pan_and_keep_the_focus_in_the_view() {
+    let mut h = Host::default();
+    let mut v = view(fixture::kicad_sheet());
+    let mut deleted = 0;
+    let mut frame = |h: &mut Host| {
+        h.run(|ui| {
+            egui::Panel::left("side").exact_size(200.0).show(ui, |ui| {
+                ui.add_space(250.0);
+                deleted += usize::from(ui.button("Delete").clicked());
+            });
+            v.show(ui, &Highlight::default(), &[]);
+        });
+        v.camera.center[0]
+    };
+    h.pointer(500.0, 300.0);
+    for _ in 0..3 {
+        frame(&mut h);
+    }
+    for pressed in [true, false] {
+        h.button(500.0, 300.0, pressed);
+        frame(&mut h);
+    }
+    let mut x = vec![frame(&mut h)];
+    for _ in 0..3 {
+        h.key(Key::ArrowLeft);
+        x.push(frame(&mut h));
+    }
+    assert!(x.windows(2).all(|w| w[1] < w[0]), "{x:?}");
+    // Away from the view the keys do nothing, and the focus still stays.
+    h.pointer(100.0, 590.0);
+    frame(&mut h);
+    let still = frame(&mut h);
+    h.key(Key::ArrowLeft);
+    assert_eq!(frame(&mut h).to_bits(), still.to_bits());
+    h.key(Key::Enter);
+    frame(&mut h);
+    frame(&mut h);
+    drop(frame);
+    assert_eq!(deleted, 0, "Enter pressed the button beside the view");
+}
+
+/// PV-V2D-1.2: camera requests made before a frame are carried out in it, the last one last.
+#[test]
+fn camera_requests_hold_before_the_first_frame_and_after_fit() {
+    let d = Arc::new(fixture::board_view_drawing(Side::Top));
+    let none = Highlight::default();
+    let mut h = Host::default();
+    let mut v = DrawingView::new(Arc::clone(&d));
+    assert!((v.zoom_factor() - 1.0).abs() < 1e-6);
+    v.focus(&TARGET);
+    h.show(&mut v, &none);
+    assert_eq!(v.camera.center, TARGET.center(), "before the first frame");
+    let first = v.camera;
+    v.fit();
+    v.focus(&TARGET);
+    h.show(&mut v, &none);
+    assert_eq!(v.camera, first, "after fit");
+    v.fit();
+    v.set_zoom_factor(4.0);
+    h.show(&mut v, &none);
+    assert!((v.zoom_factor() - 4.0).abs() < 1e-3, "{}", v.zoom_factor());
+    assert_eq!(v.camera.center, d.frame.center());
+    v.focus(&TARGET);
+    v.fit();
+    h.show(&mut v, &none);
+    assert!((v.zoom_factor() - 1.0).abs() < 1e-3, "fit came last");
+
+    let mut v = DrawingView::new(d);
+    v.set_zoom_factor(4.0);
+    h.show(&mut v, &none);
+    assert!((v.zoom_factor() - 4.0).abs() < 1e-3, "{}", v.zoom_factor());
+}
+
+/// PV-V2D-1.1: a placeholder without a frame does not use up the first fit.
+#[test]
+fn a_view_that_starts_empty_fits_the_first_real_drawing() {
+    let mut h = Host::default();
+    let mut v = view(drawing(LayerKind::Copper, Vec::new()));
+    h.show(&mut v, &Highlight::default());
+    let real = Item::new(area(1000.0, -900.0, 1100.0, -800.0));
+    v.set_drawing(Arc::new(drawing(LayerKind::Copper, vec![real])));
+    h.show(&mut v, &Highlight::default());
+    assert_eq!(v.camera.center, [1050.0, -850.0]);
+}
+
+/// PV-V2D-2.3: a fit may leave the zoom range; the next zoom step still goes its own way.
+#[test]
+fn zooming_from_a_fit_outside_the_range_never_jumps_back() {
+    for size in [0.005, 20_000.0] {
+        let mut h = Host::default();
+        let body = Item::new(area(0.0, 0.0, size, size));
+        let mut v = view(drawing(LayerKind::Schematic, vec![body]));
+        h.pointer(400.0, 300.0);
+        h.show(&mut v, &Highlight::default());
+        let mut zoom = |v: &mut DrawingView, by: f32| {
+            let before = v.camera.scale;
+            h.events.push(Event::Zoom(by));
+            h.show(v, &Highlight::default());
+            v.camera.scale / before
+        };
+        let inwards = zoom(&mut v, 1.1);
+        assert!((1.0..1.11).contains(&inwards), "{size}: in {inwards}");
+        let out = zoom(&mut v, 0.9);
+        assert!((0.89..=1.0).contains(&out), "{size}: out {out}");
+    }
+}
+
+#[test]
+fn a_zoom_factor_that_is_no_number_is_ignored() {
+    let mut h = Host::default();
+    let mut v = view(fixture::board_view_drawing(Side::Top));
+    h.show(&mut v, &Highlight::default());
+    let before = v.camera;
+    for factor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        v.set_zoom_factor(factor);
+        assert_eq!(v.camera, before);
+    }
+    v.set_zoom_factor(0.0);
+    assert!(v.camera.scale > 0.0);
+}
+
+/// PV-V2D-1.6: a selection box ends with the view it was started in.
+#[test]
+fn a_selection_box_does_not_outlive_hiding_the_view() {
+    for hidden in [true, false] {
+        let mut h = Host::default();
+        let mut v = view(fixture::board_view_drawing(Side::Top));
+        v.navigation = NavigationScheme::KiCad;
+        let none = Highlight::default();
+        h.pointer(300.0, 200.0);
+        h.settle(&mut v);
+        h.button(300.0, 200.0, true);
+        h.show(&mut v, &none);
+        h.pointer(340.0, 240.0);
+        h.show(&mut v, &none);
+        if hidden {
+            h.run(|_| {});
+        }
+        h.button(340.0, 240.0, false);
+        if hidden {
+            h.run(|_| {});
+        }
+        let (events, _) = h.show_with(&mut v, &none, &[]);
+        assert_eq!(events.boxed.is_none(), hidden, "{:?}", events.boxed);
+    }
+}
+
 #[test]
 fn a_net_id_far_above_the_board_is_harmless_on_the_gpu_path() {
     let mut h = Host::default();

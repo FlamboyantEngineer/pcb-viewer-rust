@@ -9,8 +9,8 @@ use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, R
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
-    Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
-    pos2, vec2,
+    Align2, Color32, EventFilter, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::camera::Camera2d;
@@ -92,6 +92,9 @@ pub enum OverlayKind {
 }
 
 const PIN_FOOT_RADIUS: f32 = 2.5;
+/// The scale range of zooming, in points per millimetre. A fitted view may lie outside it.
+const MIN_SCALE: f32 = 0.05;
+const MAX_SCALE: f32 = 50_000.0;
 /// Device-pixel em of the middle rung of the text layout ladder ([`DrawingView::text_shape`]).
 const TEXT_RUNG_BASE: f32 = 10.0;
 
@@ -105,6 +108,18 @@ enum ProjectedOverlay {
         body: Rect,
         tag: Option<Rect>,
     },
+}
+
+/// What the camera does once the view has a rectangle; the last request wins.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pending {
+    Nothing,
+    /// Fit the drawing.
+    Fit,
+    /// Fit, then [`DrawingView::focus`].
+    Focus(Bounds),
+    /// Fit, then [`DrawingView::set_zoom_factor`].
+    Factor(f32),
 }
 
 impl Overlay {
@@ -366,7 +381,7 @@ pub struct DrawingView {
     pub style: LayerStyle,
     /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
     pub selection_look: SelectionLook,
-    fitted: bool,
+    pending: Pending,
     screen: Option<(u64, Vec<Shape>)>,
     /// The font atlas fill ratio at the end of the last [`DrawingView::show`]. egui clears
     /// the atlas when it passes 80 %, which leaves the glyphs of cached text pointing at
@@ -380,6 +395,9 @@ pub struct DrawingView {
     selection_tessellations: u64,
     hover_cache: Option<(u64, Owner, Option<Shape>)>,
     drag_box: Option<Pos2>,
+    /// egui's number of the last pass that showed the view: a selection box does not
+    /// outlive a pass without the view, which may have missed the release.
+    last_pass: u64,
     /// The largest net id of the drawing.
     max_net: Option<usize>,
     last_rect: Rect,
@@ -468,7 +486,7 @@ impl DrawingView {
             active_layer: None,
             navigation: NavigationScheme::default(),
             style: LayerStyle::default(),
-            fitted: false,
+            pending: Pending::Fit,
             screen: None,
             atlas_fill: 0.0,
             selection_look: SelectionLook::default(),
@@ -477,6 +495,7 @@ impl DrawingView {
             selection_tessellations: 0,
             hover_cache: None,
             drag_box: None,
+            last_pass: 0,
             max_net: None,
             last_rect: Rect::NOTHING,
             fonts_ready: false,
@@ -604,26 +623,57 @@ impl DrawingView {
 
     /// Fits the whole drawing on the next frame.
     pub fn fit(&mut self) {
-        self.fitted = false;
+        self.pending = Pending::Fit;
     }
 
     /// Restore an existing camera without refitting on the next frame.
     pub fn restore_camera(&mut self, camera: Camera2d) {
         self.camera = camera;
-        self.fitted = true;
+        self.pending = Pending::Nothing;
         self.screen = None;
     }
 
-    /// Centres on `b` and zooms so it fills about a third of the view.
-    pub fn focus(&mut self, b: &Bounds) {
-        if b.is_empty() || self.last_rect == Rect::NOTHING {
+    /// Carries out the pending camera request in `rect`. A drawing without a frame cannot be
+    /// fitted: the request then waits for one that has a frame.
+    fn settle(&mut self, rect: Rect) {
+        let request = self.pending;
+        if request == Pending::Nothing {
             return;
         }
+        if !self.drawing.frame.is_empty() {
+            self.camera.fit(rect, &self.drawing.frame);
+            self.pending = Pending::Nothing;
+        }
+        match request {
+            Pending::Nothing | Pending::Fit => {}
+            Pending::Focus(b) => {
+                self.focus_in(rect, &b);
+                self.pending = Pending::Nothing;
+            }
+            Pending::Factor(z) => self.scale_to(rect, z),
+        }
+        self.screen = None;
+    }
+
+    /// Centres on `b` and zooms so it fills about a third of the view. Before the first frame
+    /// the view does so when it is shown.
+    pub fn focus(&mut self, b: &Bounds) {
+        if b.is_empty() {
+            return;
+        }
+        if self.last_rect == Rect::NOTHING {
+            self.pending = Pending::Focus(*b);
+            return;
+        }
+        self.settle(self.last_rect);
+        self.pending = Pending::Nothing;
+        self.focus_in(self.last_rect, b);
+        self.screen = None;
+    }
+
+    fn focus_in(&mut self, rect: Rect, b: &Bounds) {
         let mut cam = self.camera;
-        cam.fit(
-            self.last_rect,
-            &b.expand(b.size()[0].max(b.size()[1]).max(2.0)),
-        );
+        cam.fit(rect, &b.expand(b.size()[0].max(b.size()[1]).max(2.0)));
         self.camera.center = cam.center;
         self.camera.scale = cam.scale.min(self.camera.scale.max(cam.scale * 0.5));
         self.screen = None;
@@ -635,18 +685,50 @@ impl DrawingView {
         self.pick_owners()
     }
 
-    /// Zoom as a factor of the fitted zoom.
+    /// Zoom as a factor of the fitted zoom; 1 before the first frame.
     pub fn zoom_factor(&self) -> f32 {
+        if self.last_rect == Rect::NOTHING {
+            return 1.0;
+        }
         let mut fit = Camera2d::default();
         fit.fit(self.last_rect, &self.drawing.frame);
         self.camera.scale / fit.scale.max(1e-6)
     }
 
-    /// Sets the zoom as a factor of the fitted zoom, around the view centre.
+    /// Sets the zoom as a factor of the fitted zoom, around the view centre. Before the first
+    /// frame the view does so when it is shown. A factor that is not finite is ignored.
     pub fn set_zoom_factor(&mut self, z: f32) {
+        if !z.is_finite() {
+            return;
+        }
+        if self.last_rect == Rect::NOTHING {
+            self.pending = Pending::Factor(z);
+            return;
+        }
+        self.settle(self.last_rect);
+        self.scale_to(self.last_rect, z);
+        self.screen = None;
+    }
+
+    fn scale_to(&mut self, rect: Rect, z: f32) {
         let mut fit = Camera2d::default();
-        fit.fit(self.last_rect, &self.drawing.frame);
-        self.camera.scale = (fit.scale * z).clamp(0.05, 50_000.0);
+        fit.fit(rect, &self.drawing.frame);
+        self.camera.scale =
+            (fit.scale * z).clamp(MIN_SCALE.min(fit.scale), MAX_SCALE.max(fit.scale));
+    }
+
+    /// Zooms by `factor` keeping the world point under `anchor`. A fitted scale outside the
+    /// zoom range is not pulled back into it, so zooming in never zooms out.
+    fn zoom_by(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
+        if !factor.is_finite() {
+            return;
+        }
+        let before = self.camera.to_world(rect, anchor);
+        let scale = self.camera.scale;
+        self.camera.scale = (scale * factor).clamp(MIN_SCALE.min(scale), MAX_SCALE.max(scale));
+        let after = self.camera.to_world(rect, anchor);
+        self.camera.center[0] += before[0] - after[0];
+        self.camera.center[1] += before[1] - after[1];
         self.screen = None;
     }
 
@@ -669,13 +751,16 @@ impl DrawingView {
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let mut ev = ViewEvents::default();
-        if rect.width() < 2.0 || rect.height() < 2.0 {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let tiny = rect.width() < 2.0 || rect.height() < 2.0;
+        if tiny || pass.abs_diff(self.last_pass) > 1 {
+            self.drag_box = None;
+        }
+        self.last_pass = pass;
+        if tiny {
             return ev;
         }
-        if !self.fitted {
-            self.camera.fit(rect, &self.drawing.frame);
-            self.fitted = true;
-        }
+        self.settle(rect);
         if self.last_rect != rect && self.last_rect != Rect::NOTHING {
             // Keep the centre when the panel resizes.
             self.screen = None;
@@ -701,22 +786,34 @@ impl DrawingView {
                 _ => true,
             };
             if (zoom_delta - 1.0).abs() > 1e-6 {
-                self.camera.zoom_at(rect, anchor, zoom_delta);
-                self.screen = None;
+                self.zoom_by(rect, anchor, zoom_delta);
             } else if scroll != egui::Vec2::ZERO {
                 if wheel_zooms && !modifiers.shift {
-                    self.camera.zoom_at(rect, anchor, (scroll.y / 200.0).exp());
+                    self.zoom_by(rect, anchor, (scroll.y / 200.0).exp());
+                } else if modifiers.shift && self.navigation == NavigationScheme::KiCad {
+                    // KiCad scrolls up and down with Shift.
+                    self.camera.pan(vec2(0.0, scroll.x + scroll.y));
                 } else {
-                    self.camera.pan(if modifiers.shift {
-                        vec2(scroll.y, scroll.x)
-                    } else {
-                        scroll
-                    });
+                    // egui has already turned the wheel sideways while Shift is held.
+                    self.camera.pan(scroll);
                 }
                 self.screen = None;
             }
         }
-        if response.hovered() || response.has_focus() {
+        if response.has_focus() {
+            // The arrow keys belong to the view: egui would move the focus with them, and the
+            // next Enter would press another widget. Tab still leaves the view.
+            let arrows = EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..EventFilter::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+        }
+        // Only for the view under the pointer, and never what is typed in a text field or
+        // meant as a shortcut of the application.
+        let shortcut = modifiers.ctrl || modifiers.command || modifiers.alt;
+        if response.hovered() && !shortcut && !ui.ctx().text_edit_focused() {
             if ui.input(|i| i.key_pressed(Key::Home)) {
                 self.camera.fit(rect, &self.drawing.frame);
                 self.screen = None;
@@ -737,12 +834,10 @@ impl DrawingView {
                 }
             }
             if ui.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
-                self.camera.zoom_at(rect, rect.center(), 1.25);
-                self.screen = None;
+                self.zoom_by(rect, rect.center(), 1.25);
             }
             if ui.input(|i| i.key_pressed(Key::Minus)) {
-                self.camera.zoom_at(rect, rect.center(), 0.8);
-                self.screen = None;
+                self.zoom_by(rect, rect.center(), 0.8);
             }
         }
         let box_drag = match self.navigation {
