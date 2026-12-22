@@ -56,7 +56,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **3.3** Lines are 0.1524 mm (KiCad) or 0.254 mm (Altium) unless the item says otherwise; buses are twice
   as wide.
 - **3.4** A frame is drawn only when the paper size is known. The KiCad frame has zones of 50 mm and a
-  108 × 32 mm title block; the Altium frame has 4 × 4 zones by default.
+  108 × 32 mm title block; the Altium frame has 4 × 4 zones by default. A KiCad zone's label stands
+  25 mm into the zone, also in a last, partial one, and is left out when that is outside the frame.
+  The title block names ISO and ANSI sizes and calls any other `User`, as KiCad does.
 - **3.5** Altium special strings (`=Title`, `=SheetNumber` and others) are resolved from the title block
   and the sheet's file name. One that names nothing is drawn as it is, in grey.
 - **3.6** In the KiCad style a part that is not populated is greyed and crossed out in red.
@@ -82,5 +84,3 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 ## Known gaps
 
 - Solder mask is drawn as openings, not as a film.
-- Mirrored outline-font text is mirrored in SVG and captures, not in the egui view
-  ([VIEW-2D.md](VIEW-2D.md)).

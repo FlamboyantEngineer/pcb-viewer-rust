@@ -761,3 +761,42 @@ fn line_endings_sit_at_the_end_of_their_line() {
     }
     assert!(gaps > 10 && dashes > 10, "{gaps} gaps, {dashes} dashes");
 }
+
+/// PV-FONT-3.3: KiCad board text in an outline font has the same ink in 3D as in the 2D
+/// drawing and captures, mirrored or not.
+#[cfg(feature = "liberation-fonts")]
+#[test]
+fn kicad_outline_font_text_has_the_ink_of_the_2d_drawing() {
+    use ecad_model::geometry::VAlign;
+    for mirrored in [false, true] {
+        let mut t = silk_text("LEO", 0.0, mirrored, false);
+        t.text.style.font = Some("Arial".into());
+        t.text.style.v_align = VAlign::Middle;
+        let ink = ecad_draw::lettering::text_ink(&ecad_draw::board::board_text_prim(&t)).unwrap();
+        // Even-odd along the probe line of `covers`.
+        let inked = |x: f32| {
+            let crossings = ink.iter().flatten().flat_map(|ring| {
+                let next = ring.iter().cycle().skip(1);
+                ring.iter().zip(next).filter(move |(a, b)| {
+                    (a[1] > 0.07) != (b[1] > 0.07)
+                        && x < a[0] + (0.07 - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+                })
+            });
+            crossings.count() % 2 == 1
+        };
+        let mut b = board();
+        b.texts = vec![t];
+        let scene = build_scene(&b, &SceneOptions::default());
+        let mut hits = 0;
+        for i in -80..80 {
+            let x = i as f32 * 0.1 + 0.013;
+            hits += usize::from(inked(x));
+            assert_eq!(
+                covers(&scene, "silkscreen_top", x),
+                inked(x),
+                "at {x}, {mirrored}"
+            );
+        }
+        assert!(hits > 5, "{hits} probes on ink");
+    }
+}

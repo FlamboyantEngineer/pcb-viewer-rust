@@ -578,3 +578,52 @@ fn svg_outline_text_is_drawn_from_its_baseline() {
         }
     }
 }
+
+/// PV-CONV-5.3: mirrored outline text is written turned over about its anchor, as is outline
+/// text in a mirrored view; mirrored text in a mirrored view reads normally.
+#[test]
+fn reflected_outline_text_is_turned_over_about_its_anchor() {
+    let mut t = text("Label", p(5.0, 4.0));
+    t.style.font = Some("Arial".into());
+    t.style.h_align = HAlign::Left;
+    t.rotation = 30.0;
+    for (text_mirrored, view, transform) in [
+        (false, View::Top, "translate(5 -4) rotate(-30)"),
+        (true, View::Top, "translate(5 -4) rotate(-30) scale(-1 1)"),
+        (
+            false,
+            View::Bottom,
+            "translate(-5 -4) rotate(30) scale(-1 1)",
+        ),
+        (true, View::Bottom, "translate(-5 -4) rotate(30)"),
+    ] {
+        t.style.mirrored = text_mirrored;
+        let mut b = board();
+        b.texts = vec![BoardText {
+            layer: Layer::Silkscreen(if matches!(view, View::Top) {
+                Side::Top
+            } else {
+                Side::Bottom
+            }),
+            text: t.clone(),
+            role: TextRole::Plain,
+            component: None,
+            knockout: false,
+            frame: None,
+        }];
+        let svg = render_board(
+            &b,
+            &PcbOptions {
+                view,
+                ..PcbOptions::default()
+            },
+        );
+        let start = svg.split_once("<text ").unwrap().1;
+        let tag = start.split_once('>').unwrap().0;
+        assert!(
+            tag.contains(&format!(r#"transform="{transform}""#)),
+            "{tag}"
+        );
+        assert!(tag.contains(r#"text-anchor="start""#), "{tag}");
+    }
+}

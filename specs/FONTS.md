@@ -36,9 +36,11 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 | `ecad-svg` | paths | filled paths for Altium board text, `<text>` for the rest | `<text>` |
 | `ecad-raster` | strokes | filled outlines (always bundled) | does not apply |
 | `ecad-egui` 2D | strokes | filled shapes for Altium board text, bundled fonts for the rest | egui's own font |
-| `pcb-scene3d` | ribbons | outlines for Altium board text | stroke font |
+| `pcb-scene3d` | ribbons | outlines | stroke font |
 
 - **3.1** `ecad_egui::fonts::install` adds the bundled fonts to an egui context without changing the
   fonts of the host's own text. The 2D view calls it on its first frame.
 - **3.2** On Windows it also uses the installed Courier New for tables with fixed columns.
-- **3.3** KiCad board text with an outline font is drawn with the stroke font in 3D.
+- **3.3** In 3D, KiCad knockout text with an outline font is drawn with the stroke font.
+- **3.4** Mirrored outline text, and outline text in a view from below, is reflected about its anchor
+  in every output, as stroke text is.

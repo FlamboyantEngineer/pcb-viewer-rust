@@ -6,6 +6,7 @@ import hashlib
 import os
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,23 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("clean-build.py").resolve()
 api = runpy.run_path(str(SCRIPT))
+
+# scripts/clean-build.py of the file readers, byte for byte.
+LAUNCHER = '''\
+#!/usr/bin/env python3
+"""Run the clean build of the pcb-viewer-rust checkout beside this one, for this checkout."""
+
+import runpy
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT.parent / "pcb-viewer-rust" / "scripts" / "clean-build.py"
+if not SCRIPT.is_file():
+    sys.exit(f"Build stopped: {SCRIPT} is missing. Clone pcb-viewer-rust next to {ROOT.name}.")
+# In this process, so that arguments, signals and the exit code need no forwarding.
+runpy.run_path(str(SCRIPT), init_globals={"WORKSPACE": ROOT}, run_name="__main__")
+'''
 
 
 def put(path, data="old"):
@@ -59,7 +77,7 @@ class Cold(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="clean builds ")
         self.addCleanup(temp.cleanup)
         self.parent = Path(temp.name).resolve()
-        self.root = project(self.parent, "pcb-copilot")
+        self.root = project(self.parent, "demo-app")
         self.target = self.root / "target"
 
     def invoke(self, *args, ok=True, env=None):
@@ -86,7 +104,7 @@ class Cold(unittest.TestCase):
         )
         originals = [
             shared,
-            put(self.root / "dist/PCB Copilot V5.4.exe"),
+            put(self.root / "dist/Demo Setup.exe"),
             put(self.target / "release/old.zip"),
             put(self.target / "reference/.git/config"),
             put(self.target / "port-suites/source.ts"),
@@ -142,7 +160,7 @@ class Cold(unittest.TestCase):
             self.assertFalse(any(p.exists() for p in stale))
             for profile in ["debug", "release"]:
                 self.assertTrue(
-                    (self.target / profile / "libpcb_copilot.rlib").exists()
+                    (self.target / profile / "libdemo_app.rlib").exists()
                 )
             self.assertTrue(all(p.read_text() == "old" for p in originals))
             self.assertFalse((self.parent / "separate").exists())
@@ -255,7 +273,7 @@ fn main() {
             "verify",
             "--offline",
         )
-        self.assertTrue((self.target / "doc/pcb_copilot/index.html").exists())
+        self.assertTrue((self.target / "doc/demo_app/index.html").exists())
         self.invoke("check", "--offline")
         self.assertFalse((self.target / "doc").exists())
         self.assertEqual(sibling.read_text(), "old")
@@ -300,67 +318,120 @@ fn main() {
         self.invoke("check", "--offline")
         self.assertFalse((self.target / ".pcb-clean").exists())
 
-    @unittest.skipUnless(
-        (SCRIPT.parent.parent / "libraries.dev.json").exists(), "suite controller only"
-    )
-    def test_suite_preflight_last_failure_overlap_and_shared_results(self):
-        roots = api["SUITE"][:-1]
-        siblings = [
-            project(self.parent, n, () if i == 0 else roots[:1])
-            for i, n in enumerate(roots)
+    def test_cargo_1_97_build_script_output(self):
+        path = "debug/build/demo-0123456789abcdef/output"
+        printed = put(self.target / path)
+        nested = put(self.target / "wasm32-unknown-unknown" / path)
+        self.invoke("check", "--offline")
+        self.assertFalse(printed.parent.exists() or nested.parent.exists())
+        # The name alone proves nothing.
+        for unknown in ("debug/output", "debug/build/demo/output", "debug/deps/output"):
+            stray = put(self.target / unknown)
+            self.assertIn("unrecognized", self.invoke("check", "--offline", ok=False))
+            self.assertEqual(stray.read_text(), "old")
+            stray.unlink()
+
+    def reader_beside_library(self):
+        library = project(self.parent, "pcb-viewer-rust")
+        reader = project(self.parent, "reader", ["pcb-viewer-rust"])
+        put(reader / "scripts/clean-build.py", LAUNCHER)
+        return reader, library
+
+    def launch(self, *args, **options):
+        return subprocess.Popen(
+            [sys.executable, "scripts/clean-build.py", *args],
+            cwd=self.parent / "reader",
+            text=True,
+            encoding="utf8",
+            errors="replace",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            **options,
+        )
+
+    def launched(self, *args):
+        with self.launch(*args) as child:
+            return child.communicate(timeout=180)[0], child.returncode
+
+    def test_launcher_builds_its_own_workspace_only(self):
+        reader, library = self.reader_beside_library()
+        kept = [
+            put(library / "target/debug/deps/library.o"),
+            put(library / "target/debug/unknown.input"),
+            put(library / ".pcb-build.active", "held elsewhere"),
         ]
-        put(self.root / "libraries.dev.json", "{}")
-        with (self.root / "Cargo.toml").open("a") as f:
-            for name in roots:
-                f.write(f'{name}={{path="../{name}"}}\n')
-        subprocess.run(
-            ["cargo", "generate-lockfile", "--offline"], cwd=self.root, check=True
-        )
-        all_roots = siblings + [self.root]
-        stale = [put(r / "target/debug/stale.o") for r in all_roots]
-        with api["exclusive"](siblings[-1] / ".pcb-build.lock", create=True):
-            self.invoke("--suite", "check", "--offline", ok=False)
-        bad = put(self.target / "debug/keep.txt")
-        self.invoke("--suite", "check", "--offline", ok=False)
-        self.assertTrue(all(p.exists() for p in stale))
-        bad.rename(self.root / "keep.txt")
-        original = subprocess.run
 
-        def fail_last(args, *a, **kw):
-            if args[:2] == ["cargo", "clean"] and kw["cwd"] == self.root:
-                raise subprocess.CalledProcessError(89, args)
-            return original(args, *a, **kw)
+        def state():
+            return {
+                p.relative_to(library): (p.stat().st_mtime_ns, p.read_bytes())
+                for top in ("target", ".pcb-build.active", ".pcb-build.lock")
+                for p in [library / top, *(library / top).rglob("*")]
+                if p.is_file()
+            }
 
-        module = runpy.run_path(str(self.root / "scripts/clean-build.py"))
-        with (
-            contextlib.chdir(self.root),
-            patch.object(sys, "argv", ["script", "--suite", "build", "--offline"]),
-            patch.object(subprocess, "run", fail_last),
-        ):
-            with self.assertRaises(subprocess.CalledProcessError) as raised:
-                module["main"]()
-            self.assertEqual(raised.exception.returncode, 89)
-        self.assertFalse(any((r / "compiler-entered").exists() for r in all_roots))
-        self.assertTrue((self.target / ".pcb-clean/debug/stale.o").exists())
-        for path in stale:
-            put(path)
-        paths = put(self.root / "paths", "\n".join(map(str, stale)))
-        out = self.invoke(
-            "--suite", "build", "--offline", env={"TEST_STALE_LIST": str(paths)}
+        stale = put(reader / "target/debug/deps/stale.o")
+        before = state()
+        # The library's own lease is held throughout, and is not asked for.
+        with api["exclusive"](library / ".pcb-build.lock", create=True):
+            out, code = self.launched("--preview", "check", "--offline")
+            self.assertEqual(code, 0, out)
+            self.assertTrue(stale.exists())
+            self.assertFalse((reader / ".pcb-build.lock").exists())
+            out, code = self.launched("build", "--offline")
+            self.assertEqual(code, 0, out)
+        self.assertFalse(stale.exists())
+        self.assertTrue((reader / ".pcb-build.lock").exists())
+        self.assertFalse((reader / ".pcb-build.active").exists())
+        self.assertTrue((reader / "target/debug/libreader.rlib").exists())
+        after = state()
+        after.pop(Path(".pcb-build.lock"))  # made by this test
+        self.assertEqual(after, before)
+        self.assertTrue(all(p.exists() for p in kept))
+
+        with api["exclusive"](reader / ".pcb-build.lock", create=True):
+            out, code = self.launched("check", "--offline")
+        self.assertEqual(code, 1)
+        self.assertIn("busy", out)
+        out, code = self.launched("check", "--offline", "--bin", "missing")
+        self.assertEqual(code, 101, out)
+
+    def test_launcher_names_a_missing_library(self):
+        reader, library = self.reader_beside_library()
+        library.rename(self.parent / "elsewhere")
+        stale = put(reader / "target/debug/stale.o")
+        out, code = self.launched("check", "--offline")
+        self.assertEqual(code, 1)
+        self.assertIn("Clone pcb-viewer-rust next to reader", out)
+        self.assertNotIn("Traceback", out)
+        self.assertTrue(stale.exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX signals")
+    def test_launcher_interrupt_releases_the_workspace(self):
+        reader, _ = self.reader_beside_library()
+        put(
+            reader / "examples/wait.rs",
+            """
+fn main() {
+    std::fs::write("ready", "yes").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+""",
         )
-        self.assertTrue(all((r / "compiler-entered").exists() for r in all_roots))
-        self.assertTrue(
-            all(
-                (
-                    self.target / "debug" / ("lib" + r.name.replace("-", "_") + ".rlib")
-                ).exists()
-                for r in all_roots
-            )
-        )
-        self.assertEqual(
-            out.count("] cargo clean"), 6
-        )  # 5 roots plus the interrupted stage
-        self.assertLess(out.index("Verified 5"), out.index("] cargo build"))
+        with self.launch(
+            "run", "--offline", "--example", "wait", start_new_session=True
+        ) as child:
+            deadline = time.monotonic() + 120
+            while not (reader / "ready").exists():
+                self.assertTrue(child.poll() is None and time.monotonic() < deadline)
+                time.sleep(0.1)
+            self.assertTrue((reader / ".pcb-build.active").exists())
+            # Ctrl+C in a terminal reaches every process of the command.
+            os.killpg(child.pid, signal.SIGINT)
+            child.communicate(timeout=30)
+        self.assertEqual(child.returncode, -signal.SIGINT)
+        self.assertFalse((reader / ".pcb-build.active").exists())
+        out, code = self.launched("check", "--offline")
+        self.assertEqual(code, 0, out)
 
 
 if __name__ == "__main__":

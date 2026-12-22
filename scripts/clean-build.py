@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Single cold build entry point. Python 3.11+, no third-party packages."""
+"""Single cold build entry point. Python 3.11+, no third-party packages.
+
+It builds the checkout it lives in. The file readers have a scripts/clean-build.py of a few
+lines that runs this file with their own checkout as WORKSPACE.
+"""
 
 import contextlib
 import json
@@ -12,14 +16,7 @@ import time
 import tomllib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-SUITE = (
-    "pcb-viewer-rust",
-    "altium-tools-rust",
-    "kicad-tools-rust",
-    "gerbers-tools-rust",
-    "pcb-copilot",
-)
+ROOT = globals().get("WORKSPACE") or Path(__file__).resolve().parents[1]
 STAGE = ".pcb-clean"
 LOCK = ".pcb-build.lock"
 ACTIVE = ".pcb-build.active"
@@ -254,48 +251,6 @@ def metadata(root, output):
     return data
 
 
-def workspace_paths(suite):
-    if not suite:
-        return [ROOT]
-    check((ROOT / "libraries.dev.json").is_file(), "run --suite from pcb-copilot")
-    roots = [ROOT.parent / name for name in SUITE[:-1]] + [ROOT]
-    check(
-        len({os.path.normcase(str(p.resolve())) for p in roots}) == len(SUITE),
-        "duplicate suite root",
-    )
-    return roots
-
-
-def dependency_order(workspaces):
-    # Cargo expands workspace-inherited and target-specific dependencies here.
-    packages = {
-        Path(p["manifest_path"]).parent.resolve(): root
-        for root, data in workspaces.items()
-        for p in data["packages"]
-    }
-    edges = {root: set() for root in workspaces}
-    for root, data in workspaces.items():
-        for pkg in data["packages"]:
-            for dep in pkg["dependencies"]:
-                if dep.get("path"):
-                    other = packages.get(Path(dep["path"]).resolve())
-                    if other and other != root:
-                        edges[root].add(other)
-    if len(edges) > 1:
-        check(
-            edges[ROOT] == set(workspaces) - {ROOT},
-            "PCB suite manifests do not match sibling checkouts",
-        )
-    done = []
-    while edges:
-        ready = [r for r, deps in edges.items() if deps.issubset(done)]
-        check(ready, "cycle in workspace dependencies")
-        for r in ready:
-            done.append(r)
-            del edges[r]
-    return done
-
-
 def generated(rel, path):
     name, suffix = rel.name, rel.suffix.lower()
     paths = rel.parts
@@ -332,6 +287,9 @@ def generated(rel, path):
             ".ico",
             ".ttf",
         } or name in {".lock", "COPYRIGHT.txt", "LICENSE-APACHE.txt", "LICENSE-MIT.txt"}
+    # What a build script printed, up to Cargo 1.97: build/<package>-<hash>/output.
+    if re.search(r"(?:^|/)build/[^/]+-[0-9a-f]{16}/output$", rel.as_posix()):
+        return True
     if "build" in paths or ".fingerprint" in paths:
         if suffix in {".json", ".expr", ".rs", ".h"}:
             return (suffix == ".json" or "out" in paths) and any(
@@ -603,11 +561,10 @@ class Plan:
 
 
 def parse(args):
-    preview = suite = False
-    while args and args[0] in ("--preview", "--suite"):
-        option = args.pop(0)
-        preview |= option == "--preview"
-        suite |= option == "--suite"
+    preview = False
+    while args and args[0] == "--preview":
+        args.pop(0)
+        preview = True
     if not args:
         args = ["build"]
     stages = [[]]
@@ -618,21 +575,6 @@ def parse(args):
             stages[-1].append(token)
     for stage in stages:
         check(stage, "empty stage")
-        if stage[0] in ("windows", "web"):
-            check(
-                not suite and (ROOT / "scripts" / "package_build.py").is_file(),
-                "packaging is app-only",
-            )
-            check(
-                set(stage[1:])
-                <= (
-                    {"--offline", "--mcp", "--verify"}
-                    if stage[0] == "windows"
-                    else {"--offline", "--verify"}
-                ),
-                "invalid package options",
-            )
-            continue
         check(
             stage[0] in COMMANDS,
             "expected a Cargo build, check, test, clippy, run, doc or bench command",
@@ -663,78 +605,54 @@ def parse(args):
                 ),
                 f"output or workspace override is not allowed: {flag}",
             )
-    return preview, suite, stages
+    return preview, stages
 
 
 def main():
     start = time.monotonic()
-    preview, suite, stages = parse(sys.argv[1:])
-    roots = workspace_paths(suite)
-    for root in roots:
-        check(directory(root) and info(root / "Cargo.toml"), f"missing checkout {root}")
-        check(
-            Path(git(root, "rev-parse", "--show-toplevel").strip()).resolve() == root,
-            f"not a workspace checkout: {root}",
-        )
-        check(
-            "{" not in str(root) and "}" not in str(root),
-            f"Cargo template in root: {root}",
-        )
-        check(
-            not git(root, "ls-files", "--", "target", LOCK, ACTIVE),
-            f"tracked build files in {root}",
-        )
-        if info(root / "target"):
-            directory(root / "target")
-            directory(root / "target" / STAGE)
+    preview, stages = parse(sys.argv[1:])
+    check(directory(ROOT) and info(ROOT / "Cargo.toml"), f"missing checkout {ROOT}")
+    check(
+        Path(git(ROOT, "rev-parse", "--show-toplevel").strip()).resolve() == ROOT,
+        f"not a workspace checkout: {ROOT}",
+    )
+    check(
+        "{" not in str(ROOT) and "}" not in str(ROOT),
+        f"Cargo template in root: {ROOT}",
+    )
+    check(
+        not git(ROOT, "ls-files", "--", "target", LOCK, ACTIVE),
+        f"tracked build files in {ROOT}",
+    )
+    output = ROOT / "target"
+    if info(output):
+        directory(output)
+        directory(output / STAGE)
     cwd = Path.cwd().resolve()
-    if suite:
-        check(cwd == ROOT, "invoke suite at the PCB Copilot root")
-    else:
-        check(
-            cwd.is_relative_to(ROOT) and not cwd.is_relative_to(ROOT / "target"),
-            "run inside this workspace, outside target",
-        )
-    with contextlib.ExitStack() as locks:
-        for root in sorted(roots, key=lambda r: os.path.normcase(str(r))):
-            locks.enter_context(workspace_lease(root, preview))
-        order = dependency_order(
-            {root: metadata(root, root / "target") for root in roots}
-        )
-        plans = [Plan(root) for root in order]
-        for plan in plans:
-            print("Preflight", plan.root, flush=True)
-            plan.preflight()
+    check(
+        cwd.is_relative_to(ROOT) and not cwd.is_relative_to(output),
+        "run inside this workspace, outside target",
+    )
+    with workspace_lease(ROOT, preview):
+        metadata(ROOT, output)
+        plan = Plan(ROOT)
+        print("Preflight", ROOT, flush=True)
+        plan.preflight()
         if preview:
             print(
                 f"Preview only, {time.monotonic() - start:.2f}s. No build or clean performed."
             )
             return
-        for plan in plans:
-            plan.clean()
-        for plan in plans:
-            plan.verify()
+        plan.clean()
+        plan.verify()
         print(
-            f"Verified {len(plans)} workspace(s), reclaimed {sum(p.size for p in plans):,} bytes "
+            f"Verified {ROOT.name}, reclaimed {plan.size:,} bytes "
             f"in {time.monotonic() - start:.2f}s",
             flush=True,
         )
-        # One private Cargo output per suite. All participants are under lease.
-        # Standalone dependency builds never run sibling cleanup.
-        output = ROOT / "target"
-        for root in order:
-            for stage in stages:
-                if stage[0] in ("windows", "web"):
-                    sys.dont_write_bytecode = True
-                    from package_build import package
-
-                    package(
-                        root,
-                        stage,
-                        lambda args, workspace=root: command(workspace, output, args),
-                    )
-                else:
-                    command(root, output, stage, cwd=root if suite else cwd)
+        # Sibling checkouts used as dependencies are never cleaned.
+        for stage in stages:
+            command(ROOT, output, stage, cwd=cwd)
         print(f"Completed in {time.monotonic() - start:.2f}s", flush=True)
 
 

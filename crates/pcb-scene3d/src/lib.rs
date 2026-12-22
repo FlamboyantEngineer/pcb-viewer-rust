@@ -9,7 +9,8 @@
 //! as placements; `glb::write_glb` loads them through a [`loaders::ModelLoader`] and turns the
 //! scene to the Y-up frame glTF expects.
 //!
-//! Board text is drawn with the stroke font from `ecad-draw`, placed as the 2D views place it.
+//! Board text is placed as the 2D views place it. With the `liberation-fonts` feature, text in
+//! an outline font is drawn with the bundled faces; the rest uses `ecad-draw`'s stroke font.
 //!
 //! The substrate, each copper foil and each mask are independent. The raised coating
 //! above covered metal is visible only when both its mask and its foil are shown.

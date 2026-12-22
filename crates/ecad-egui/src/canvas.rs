@@ -1525,6 +1525,25 @@ impl DrawingView {
                 g.font_face_height *= zoom;
             }
         }
+        // Mirrored text: turn the galley over inside its own box, which already lies on the
+        // side of the anchor it is drawn on.
+        let left_right = |r: Rect| r.min.x + r.max.x;
+        if layout.reflected {
+            let sum = left_right(scaled.rect);
+            scaled.mesh_bounds = reflect_x(scaled.mesh_bounds, sum);
+            for row in &mut scaled.rows {
+                let width = row.row.size.x;
+                row.pos.x = sum - row.pos.x - width;
+                let ink = Arc::make_mut(&mut row.row);
+                for g in &mut ink.glyphs {
+                    g.pos.x = width - g.pos.x - g.advance_width;
+                }
+                ink.visuals.mesh_bounds = reflect_x(ink.visuals.mesh_bounds, width);
+                for v in &mut ink.visuals.mesh.vertices {
+                    v.pos.x = width - v.pos.x;
+                }
+            }
+        }
         // Overlapping impressions of translucent ink would blend twice where they overlap.
         let bold = *bold && color.is_opaque();
         if !bold && !bars.contains(&true) {
@@ -1535,17 +1554,21 @@ impl DrawingView {
             // Thicken the regular face along its local baseline, keeping its advances.
             // Multiple impressions prevent visible gaps even at high magnification.
             let offset = (size * zoom * 0.038).max(0.45);
+            let along = if layout.reflected { -offset } else { offset };
             let steps = offset.ceil().clamp(1.0, 4.0) as usize;
             for n in 1..=steps {
                 let mut ink = shape.clone();
-                ink.pos += rotation * vec2(offset * n as f32 / steps as f32, 0.0);
+                ink.pos += rotation * vec2(along * n as f32 / steps as f32, 0.0);
                 out.push(Shape::Text(ink));
             }
         }
         // Overbars over the barred characters, in the galley's frame.
         let (sin, cos) = angle.to_radians().sin_cos();
         let origin = pos;
-        let rot = |p: Pos2| {
+        let rot = |mut p: Pos2| {
+            if layout.reflected {
+                p.x = left_right(galley.rect) - p.x;
+            }
             let p = p * zoom;
             pos2(
                 origin.x + p.x * cos - p.y * sin,
@@ -1695,6 +1718,11 @@ fn image_placeholder(
             TextShape::new(at, galley, color).with_angle(right.angle()),
         ));
     }
+}
+
+/// `r` with every x replaced by `sum - x`.
+fn reflect_x(r: Rect, sum: f32) -> Rect {
+    Rect::from_min_max(pos2(sum - r.max.x, r.min.y), pos2(sum - r.min.x, r.max.y))
 }
 
 #[cfg(test)]
@@ -2207,6 +2235,102 @@ mod tests {
             let row = &text.galley.rows[0];
             let baseline = text.pos.y + row.pos.y + row.glyphs[0].pos.y;
             assert!((baseline - rect.center().y).abs() < 0.01);
+        });
+    }
+
+    /// PV-CONV-5.3: mirrored outline text, and outline text in a mirrored view, is the picture
+    /// of the plain text turned over about its anchor: glyphs, bold ink and overbars alike.
+    #[test]
+    fn reflected_outline_text_is_the_mirror_image_of_the_plain_text() {
+        use ecad_draw::{Anchor, Item, text_prim};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign};
+        use egui::{Pos2, Rect, Shape, vec2};
+        // Drawn points: glyph corners with their place in the font texture, and bar ends.
+        fn points(shape: &Shape, out: &mut Vec<(Pos2, Pos2)>) {
+            match shape {
+                Shape::Vec(v) => v.iter().for_each(|s| points(s, out)),
+                Shape::Text(t) => {
+                    let turn = egui::emath::Rot2::from_angle(t.angle);
+                    for row in &t.galley.rows {
+                        for v in &row.visuals.mesh.vertices {
+                            let at = t.pos + turn * (row.pos + v.pos.to_vec2()).to_vec2();
+                            assert!(row.visuals.mesh_bounds.expand(0.01).contains(v.pos));
+                            out.push((at, v.uv));
+                        }
+                    }
+                }
+                Shape::LineSegment { points, .. } => {
+                    out.extend(points.map(|p| (p, Pos2::ZERO)));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let mut h = Harness::new();
+        let mut v = DrawingView::new(arc(board_view_drawing(Side::Top)));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+        v.camera.center = [0.0, 0.0];
+        v.camera.scale = 24.0;
+        let label = Text {
+            text: "Left~{R}".into(),
+            position: Point::new(0, 0),
+            rotation: 0.0,
+            style: TextStyle {
+                font: Some("Arial".into()),
+                bold: true,
+                ..Default::default()
+            },
+            visible: true,
+        };
+        h.frame_only(|ui| {
+            for align in [HAlign::Left, HAlign::Center, HAlign::Right] {
+                let mut draw = |angle: f32, text_mirrored: bool, view_mirrored: bool| {
+                    v.camera.mirrored = view_mirrored;
+                    let anchor = Anchor {
+                        h: align,
+                        v: VAlign::Middle,
+                    };
+                    let item = Item::new(text_prim(&label, angle, anchor, text_mirrored));
+                    let bounds = item.bounds();
+                    let layer = v.drawing.layer("extra").unwrap();
+                    let shape = v
+                        .text_shape(
+                            ui.painter(),
+                            rect,
+                            &item,
+                            bounds,
+                            layer,
+                            bounds,
+                            0.0,
+                            1.0.into(),
+                        )
+                        .expect("text");
+                    let mut out = Vec::new();
+                    points(&shape, &mut out);
+                    out
+                };
+                for angle in [0.0, 30.0, 90.0] {
+                    let plain = draw(angle, false, false);
+                    assert!(plain.len() > 40, "{}", plain.len());
+                    for (what, turned) in [
+                        ("text", draw(-angle, true, false)),
+                        ("view", draw(angle, false, true)),
+                    ] {
+                        assert_eq!(plain.len(), turned.len());
+                        for ((a, uv), (b, uv_b)) in plain.iter().zip(&turned) {
+                            let want = Pos2::new(2.0 * rect.center().x - a.x, a.y);
+                            assert!(
+                                uv == uv_b && b.distance(want) < 0.02,
+                                "{what} {align:?} {angle}: {b:?}, not {want:?}"
+                            );
+                        }
+                    }
+                    // Mirrored text in a mirrored view reads normally again.
+                    let twice = draw(-angle, true, true);
+                    for ((a, _), (b, _)) in plain.iter().zip(&twice) {
+                        assert!(a.distance(*b) < 0.02, "{align:?} {angle}: {b:?}, not {a:?}");
+                    }
+                }
+            }
         });
     }
 
