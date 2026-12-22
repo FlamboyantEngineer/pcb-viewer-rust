@@ -639,8 +639,20 @@ impl Sheet {
             .any(|a| inside(&a.region.outline) && !a.region.holes.iter().any(inside))
     }
 
-    /// Bounding box of the drawing content, ignoring the paper.
+    /// Bounding box of the drawing content, ignoring the paper. A text counts with its anchor.
     pub fn content_bbox(&self) -> BBox {
+        let include_image =
+            |b: &mut BBox, i: &SchImage| i.corners().into_iter().for_each(|p| b.include(p));
+        let include_box = |b: &mut BBox, t: &SchTextBox| {
+            b.include(t.min);
+            b.include(t.max);
+        };
+        let include_label = |b: &mut BBox, l: &NetLabel| {
+            b.include(l.text.position);
+            for g in &l.graphics {
+                b.union(&g.shape.bbox());
+            }
+        };
         let mut b = BBox::EMPTY;
         for s in &self.symbols {
             for g in &s.graphics {
@@ -650,6 +662,19 @@ impl Sheet {
                 b.include(p.position);
                 b.include(p.body_end());
             }
+            s.images.iter().for_each(|i| include_image(&mut b, i));
+            s.text_boxes.iter().for_each(|t| include_box(&mut b, t));
+        }
+        self.images.iter().for_each(|i| include_image(&mut b, i));
+        for j in &self.junctions {
+            b.include(j.position);
+        }
+        for p in &self.no_connects {
+            b.include(*p);
+        }
+        for h in &self.harness_connectors {
+            b.include(h.position);
+            h.entries.iter().for_each(|e| b.include(e.position));
         }
         for w in self
             .wires
@@ -660,19 +685,14 @@ impl Sheet {
         {
             w.points.iter().for_each(|p| b.include(*p));
         }
-        for l in &self.labels {
-            b.include(l.text.position);
-        }
+        self.labels.iter().for_each(|l| include_label(&mut b, l));
         for g in &self.graphics {
             b.union(&g.shape.bbox());
         }
         for t in &self.texts {
             b.include(t.position);
         }
-        for t in &self.text_boxes {
-            b.include(t.min);
-            b.include(t.max);
-        }
+        self.text_boxes.iter().for_each(|t| include_box(&mut b, t));
         for h in &self.hyperlinks {
             b.include(h.text.position);
         }
@@ -685,6 +705,12 @@ impl Sheet {
                 s.position.x + s.size.width,
                 s.position.y - s.size.height,
             ));
+            s.pins.iter().for_each(|l| include_label(&mut b, l));
+            for t in s.name_text.iter().chain(&s.file_text) {
+                if t.visible {
+                    b.include(t.position);
+                }
+            }
         }
         b
     }

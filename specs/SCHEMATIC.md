@@ -19,7 +19,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **1.5** `frame` describes the page border: border, title block, zones, margin, colour, text size.
   `None` leaves the choice to the drawing style.
 - **1.6** `content_bbox()` is the box of the drawn items, `page_bbox()` that of the paper, or of the items
-  when the paper is unknown.
+  when the paper is unknown. Drawn items include pictures, text boxes, junctions, no-connects,
+  harness connectors, label artwork and sheet entries; a text counts with its anchor.
 
 ## PV-SCH-2 Hierarchy
 

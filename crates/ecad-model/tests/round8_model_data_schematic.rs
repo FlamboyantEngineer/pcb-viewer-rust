@@ -244,3 +244,131 @@ fn an_angle_that_is_not_finite_counts_as_zero() {
         assert_eq!(pin(bad).body_end(), pin(0.0).body_end());
     }
 }
+
+/// The content box of `sheet` holds `points` and does not reach the origin.
+fn check_box(what: &str, sheet: &Sheet, points: &[Point]) {
+    let b = sheet.content_bbox();
+    assert!(!b.is_empty(), "{what}");
+    for p in points {
+        assert!(
+            b.min.x <= p.x && p.x <= b.max.x && b.min.y <= p.y && p.y <= b.max.y,
+            "{what}: {p:?} outside {b:?}"
+        );
+    }
+    assert!(b.min.x > 0 && b.min.y > 0, "{what}: {b:?}");
+    assert_eq!(sheet.page_bbox(), b, "{what}");
+}
+
+#[test]
+fn the_content_box_holds_pictures_and_connection_marks() {
+    let (a, b) = (Point::from_mm(10.0, 10.0), Point::from_mm(50.0, 40.0));
+    let image = SchImage {
+        min: a,
+        max: b,
+        ..SchImage::default()
+    };
+    let mut s = Sheet {
+        images: vec![image.clone()],
+        ..Sheet::default()
+    };
+    check_box("image", &s, &[a, b]);
+    s.images[0].rotation = 90.0;
+    let turned = [Point::from_mm(15.0, 5.0), Point::from_mm(45.0, 45.0)];
+    check_box("turned image", &s, &turned);
+
+    let s = Sheet {
+        junctions: vec![Junction {
+            position: a,
+            diameter: 0,
+            color: None,
+        }],
+        ..Sheet::default()
+    };
+    check_box("junction", &s, &[a]);
+    let s = Sheet {
+        no_connects: vec![b],
+        ..Sheet::default()
+    };
+    check_box("no-connect", &s, &[b]);
+    let entry = HarnessEntry {
+        name: "S".into(),
+        position: b,
+    };
+    let s = Sheet {
+        harness_connectors: vec![HarnessConnector {
+            position: a,
+            harness_type: "H".into(),
+            entries: vec![entry],
+        }],
+        ..Sheet::default()
+    };
+    check_box("harness connector", &s, &[a, b]);
+
+    let symbol = SchSymbol {
+        images: vec![image],
+        ..SchSymbol::default()
+    };
+    let s = Sheet {
+        symbols: vec![symbol],
+        ..Sheet::default()
+    };
+    check_box("symbol image", &s, &[a, b]);
+    let text_box = SchTextBox {
+        min: a,
+        max: b,
+        margins: BoxMargins::default(),
+        text: text("note", 11.0, 11.0, 0.0),
+        stroke: Stroke::default(),
+        fill: Fill::None,
+    };
+    let symbol = SchSymbol {
+        text_boxes: vec![text_box],
+        ..SchSymbol::default()
+    };
+    let s = Sheet {
+        symbols: vec![symbol],
+        ..Sheet::default()
+    };
+    check_box("symbol text box", &s, &[a, b]);
+}
+
+#[test]
+fn the_content_box_holds_label_artwork_and_sheet_symbol_texts() {
+    let (a, b) = (Point::from_mm(10.0, 10.0), Point::from_mm(50.0, 40.0));
+    let label = NetLabel {
+        graphics: vec![line(a, b)],
+        ..port(LabelKind::SheetPin, LabelShape::Input, 0.0)
+    };
+    let s = Sheet {
+        labels: vec![label.clone()],
+        ..Sheet::default()
+    };
+    check_box("label artwork", &s, &[a, b]);
+    let block = SheetSymbol {
+        position: Point::from_mm(20.0, 30.0),
+        size: Size::new(mm(5.0), mm(5.0)),
+        ..SheetSymbol::default()
+    };
+    let s = Sheet {
+        sheet_symbols: vec![SheetSymbol {
+            pins: vec![label],
+            ..block.clone()
+        }],
+        ..Sheet::default()
+    };
+    check_box("sheet entry", &s, &[a, b]);
+    let mut s = Sheet {
+        sheet_symbols: vec![SheetSymbol {
+            name_text: Some(text("name", 10.0, 10.0, 0.0)),
+            file_text: Some(text("file", 50.0, 40.0, 0.0)),
+            ..block
+        }],
+        ..Sheet::default()
+    };
+    check_box("sheet symbol texts", &s, &[a, b]);
+    // A hidden text is not drawn.
+    if let Some(t) = &mut s.sheet_symbols[0].file_text {
+        t.visible = false;
+    }
+    assert!(s.content_bbox().max.x < mm(30.0), "{:?}", s.content_bbox());
+}
