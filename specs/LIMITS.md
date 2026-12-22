@@ -8,7 +8,7 @@ panics. Constants named here are in the code of the crate given.
 | Sheet hierarchy (`ecad-model`) | 65 536 instances, 64 MiB of paths, 8 million checks | each sheet once, `SHEET_INSTANCE_LIMIT` |
 | Bus names (`ecad-project`) | range of 1024, 4096 members, depth 8 | the rest of the bus is not expanded |
 | Track lengths (`ecad-model`) | 64 pads per net, 32 for stubs | net skipped, or stubs left out |
-| Arcs (`ecad-model`) | 720 chords each | coarser curve |
+| Arcs and Bézier board edges (`ecad-model`) | 720 chords each | coarser curve |
 | Dashes (`ecad-draw`) | 20 000 marks per line | drawn solid |
 | Sheet frame (`ecad-draw`) | 512 zones per side | the rest is not drawn |
 | Clear items (`ecad-svg`) | 256 held for one mask | the next ones get a new mask |

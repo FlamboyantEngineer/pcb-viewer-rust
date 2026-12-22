@@ -28,11 +28,18 @@ files.
 - **2.1** `Board::outlines` holds closed outlines, `Board::cutouts` the holes in them. Several
   outlines are a panel or several boards. An outline inside a cut-out is solid again.
 - **2.2** `outline::assemble` builds closed contours from loose lines and arcs. Ends within
-  `outline::DEFAULT_TOLERANCE` (10 µm) meet. A segment given twice is used once. Pieces that do not
-  close are returned as open chains, not dropped silently.
-- **2.3** Contours nest by even and odd depth: depth 0, 2, … are outlines, 1, 3, … cut-outs.
-- **2.4** `outline::board_regions` pairs each outline with the cut-outs directly inside it;
-  `outline::board_polygons` gives the same as polygons.
+  `outline::DEFAULT_TOLERANCE` (10 µm) meet. Where loops meet at a point, or a line joins them, each
+  closes on its own, whatever the drawing order. A segment given twice serves the loop on either side
+  of it (boards that share an edge) and is otherwise used once. Bézier edges become chords within
+  1 µm. Pieces that do not close are returned as open chains, not dropped silently, and
+  `outline::assemble_counted` tells how many closed shapes were left out for having no area.
+- **2.3** Contours nest by even and odd depth: depth 0, 2, … are outlines, 1, 3, … cut-outs. A contour
+  is inside a larger one when any of its vertices is, more than 10 µm from the edge, so a notch flush
+  with an edge or over it is a cut-out, and boards that only touch are separate outlines. Of two boards
+  that overlap by more, the smaller reads as a cut-out.
+- **2.4** `outline::board_regions` pairs each outline with the cut-outs directly inside it; a cut-out
+  across the edge between two outlines belongs to both. `outline::board_polygons` gives the same as
+  polygons, and adds a cut-out that lies in no contour to every outline whose box it meets.
 - **2.5** `Board::bbox()` is the box of the outlines. A board without an outline takes the box of all
   its geometry, with an estimate for visible text; hidden text does not count. A board without
   geometry has an empty box.
