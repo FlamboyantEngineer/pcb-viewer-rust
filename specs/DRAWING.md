@@ -64,6 +64,18 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **3.6** In the KiCad style a part that is not populated is greyed and crossed out in red.
 - **3.7** Compile masks are drawn as a translucent area over their content.
 - **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too.
+- **3.9** In the KiCad style a global label is a flag around its text, starting at the anchor and
+  running the way the label's angle says. With letters of height `h`:
+  - the margin around the text is `0.375 h`;
+  - the box is as long as the text, two margins and a pen, and reaches `h / 2`, a margin and a pen to
+    either side of its axis;
+  - the length of stroke text is its advance width less a fifth of a glyph width, plus three pens;
+    outline text counts with its advance width;
+  - a nose, `h / 2` and a margin long, is put on the end at the anchor (input), on the far end
+    (output) or on both (bidirectional, tri-state); other shapes have none;
+  - the text begins one margin after the anchor, `0.75 h` further when there is a nose there, and is
+    centred `0.0715 h` below the axis. It is upright: horizontal, or reading upwards on a vertical
+    flag.
 
 ## PV-DRAW-4 Picking
 
@@ -80,6 +92,24 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 - **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the even-odd rule.
 - **5.2** `needs_coverage_mesh` tells when overlapping translucent items must be drawn as one coat.
+
+## PV-DRAW-6 Line endings
+
+- **6.1** An open graphic (line, arc, polyline, Bézier) can carry a figure at either end. Closed
+  shapes and outlines that are not stroked have none. The size along and across the line is given;
+  when only one is, the other equals it; when none is, both are five line widths.
+- **6.2** The figure sits on the original end point and is turned to the direction in which the shape
+  leaves there: the exact tangent of an arc, the end segment of a line or polyline, and for a Bézier
+  the direction from the point one covered length (6.5) back on the curve. An open arrow looks its
+  whole length back.
+- **6.3** Figures: an arrow is a filled triangle with its tip on the end point; an open arrow is the
+  two sides of that triangle that meet at the tip; a circle is a filled ellipse and a square a filled
+  rectangle, both centred on the end point.
+- **6.4** With a pen of its own a closed figure is outlined with that pen as well as filled. An open
+  arrow is stroked with its own pen, or else with the line's. Figures are never dashed.
+- **6.5** The line stops where the figure covers it: the whole length of an arrow, half that of a
+  circle or square, nothing for an open arrow, less half the figure's own pen. A line shorter than
+  what its two figures cover is not drawn. A polyline gives up at most its first and last segment.
 
 ## Known gaps
 

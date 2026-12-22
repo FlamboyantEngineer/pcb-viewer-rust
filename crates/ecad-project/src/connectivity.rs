@@ -1588,6 +1588,78 @@ mod tests {
         assert!(bus_members("X{A B", &none).is_none());
     }
 
+    /// PV-NET-4: the grammar of bus names, one line per rule.
+    #[test]
+    fn bus_name_grammar() {
+        let none = |_: &str| None;
+        for (name, want) in [
+            // A vector counts up whichever way its range is written.
+            ("PA[6..4]", "PA4 PA5 PA6"),
+            ("PA[4..6]", "PA4 PA5 PA6"),
+            // A leading zero in either bound pads every index to the longer bound.
+            ("Q[9..011]", "Q009 Q010 Q011"),
+            ("Q[0..1]", "Q0 Q1"),
+            // Signs after the range belong to every member.
+            ("CLK[1..2]N", "CLK1N CLK2N"),
+            ("CLK[1..2]-", "CLK1- CLK2-"),
+            // Markup around the name and range, around the range alone, and before it.
+            ("^{X[1..2]}", "^{X1} ^{X2}"),
+            ("~{WE[1..2]N}", "~{WE1N} ~{WE2N}"),
+            ("~{WE[1..2]}P", "~{WE1}P ~{WE2}P"),
+            ("Y^{[3..4]}", "Y3 Y4"),
+            ("~{Z}[3..4]", "~{Z}3 ~{Z}4"),
+            // Groups: spaces or commas between members, empty members are dropped.
+            ("I{SCK  WS,SD}", "I.SCK I.WS I.SD"),
+            ("{SCK WS}", "SCK WS"),
+            // Markup in a group's name and in its members.
+            ("P^{1}{A B}", "P^{1}.A P^{1}.B"),
+            ("G{~{A} B_{1}}", "G.~{A} G.B_{1}"),
+            // A vector inside a group.
+            ("M{D[0..1] CK}", "M.D0 M.D1 M.CK"),
+        ] {
+            let got = bus_members(name, &none).unwrap_or_default();
+            let want: Vec<&str> = want.split(' ').collect();
+            assert_eq!(got, want, "{name}");
+        }
+        for name in [
+            // No range, or none that counts.
+            "",
+            "D[]",
+            "D[1]",
+            "D[1..]",
+            "D[..2]",
+            "D[a..b]",
+            "D[1..2",
+            "D1..2]",
+            "D[-1..2]",
+            "D[5..5]",
+            "D[0..1025]",
+            "D[0..99999999999999999999]",
+            // Something else after the range.
+            "D[0..1]x",
+            "D[0..1] N",
+            "D[0..1][0..1]",
+            // A space or a plain brace in the name.
+            "D A[0..1]",
+            "D{A[0..1]",
+            // Markup that does not close, or closes without opening.
+            "~{D[0..1]",
+            "D[0..1]}",
+            // Groups without members, without an end, or with a bad name.
+            "X{}",
+            "X{ , }",
+            "X{A",
+            "X Y{A}",
+            "X_{1{A B}",
+            "X}{A B}",
+            "X{A {B}}",
+        ] {
+            let got = bus_members(name, &none);
+            assert!(got.is_none(), "{name}: {got:?}");
+        }
+        assert_eq!(bus_members("D[0..1024]", &none).unwrap().len(), 1025);
+    }
+
     #[test]
     fn natural_order() {
         let mut v = vec!["R10", "R2", "C1", "R1"];

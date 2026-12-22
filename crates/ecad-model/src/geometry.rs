@@ -1627,6 +1627,32 @@ mod tests {
         };
         assert_eq!(square.effective_size(w), (mm(0.6), mm(0.6)));
         assert_eq!(square.shorten_depth(w), mm(0.2));
+        // A wide open arrow looks back its length, its pen does not count; the others look
+        // back as far as they shorten the line.
+        let open = LineEnding {
+            length: mm(3.0),
+            width: mm(1.5),
+            stroke_width: mm(0.4),
+            ..open
+        };
+        assert_eq!(open.effective_size(w), (mm(3.0), mm(1.5)));
+        assert_eq!(open.orientation_depth(w), mm(3.0));
+        assert_eq!(square.orientation_depth(w), mm(0.2));
+        // A pen wider than the figure leaves the line whole; without a width there is no
+        // automatic size.
+        let heavy = LineEnding {
+            stroke_width: mm(9.0),
+            ..arrow
+        };
+        assert_eq!(heavy.shorten_depth(w), 0);
+        assert_eq!(arrow.effective_size(-1), (0, 0));
+        // Negative sizes count as not given.
+        let negative = LineEnding {
+            length: -5,
+            stroke_width: -7,
+            ..arrow
+        };
+        assert_eq!(negative.shorten_depth(w), mm(1.0));
     }
 
     /// D5-7 / D5-9: the new fields read back from older JSON as their defaults and are left

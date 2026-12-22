@@ -54,9 +54,29 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 
 ## PV-NET-4 Buses
 
-- **4.1** `D[0..7]` is a vector: `D0` to `D7`, in the order written. A range may span up to 1024
-  steps. A range with equal ends is no vector.
-- **4.2** `USB{DP DN}` is a group with the members `USB.DP` and `USB.DN`, matched by member name.
+- **4.1** `D[0..7]` is a vector: `D0` to `D7`, counted upwards also when written `D[7..0]`. Its form is
+
+  ```text
+  vector = name "[" digits ".." digits "]" { "+" | "-" | "P" | "N" }
+  ```
+
+  - The signs after the range are added to every member: `TX[0..1]P` is `TX0P` and `TX1P`.
+  - The name holds no space, no `]` and no braces but those of text markup, `~{…}`, `_{…}` or `^{…}`.
+  - Markup may close after the range; then it wraps each member: `~{BE[0..1]}` is `~{BE0}` and
+    `~{BE1}`. Markup that holds nothing but the range is left out: `D_{[0..1]}` is `D0` and `D1`.
+  - When a bound has a leading zero, the indices are padded to the longer bound: `A[08..10]`.
+  - A range may span up to 1024 steps. A range with equal ends is no vector.
+- **4.2** `USB{DP DN}` is a group with the members `USB.DP` and `USB.DN`, matched by member name. Its
+  form is
+
+  ```text
+  group = [ name ] "{" member { ( " " | "," ) member } "}"
+  ```
+
+  - The name holds no space, no brackets and no braces but those of markup. Without a name the
+    members have no prefix.
+  - The first brace that is not markup opens the group and the one that matches it ends it. A brace
+    pair inside that is not markup makes the text a plain name.
 - **4.3** `Sheet::bus_aliases` expands inside groups: first those of the sheet, then those of the other
   sheets.
 - **4.4** Vectors join by position, groups by name. Nesting stops at depth 8 and a bus at 4096 members.

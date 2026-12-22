@@ -15,8 +15,14 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   Italic text leans by an eighth.
 - **1.3** Lines are 1.61 heights apart, times `line_spacing`.
 - **1.4** `~{text}` draws a bar above, `_{text}` a subscript and `^{text}` a superscript. In Altium net
-  names a backslash after a letter draws a bar over it. A tab advances to a multiple of 4 characters.
+  names a backslash after a letter draws a bar over it.
 - **1.5** `width` sets the glyph width when it differs from the height.
+- **1.6** A tab draws nothing and moves on to a stop. The stops are at the columns 4, 8, 12 and so
+  on; the stop of column `c` lies `c - 1` glyph widths and one space from the start of the line. The
+  tab takes the first stop whose column is greater than the number of characters before the tab and
+  which lies to the right of the text so far. The characters after it count on from that column.
+- **1.7** The glyphs are made from the font's own sources by `crates/ecad-draw/tools/newstroke.py`;
+  the [notice](../crates/ecad-draw/src/font/NOTICE.md) says which.
 
 ## PV-FONT-2 Outline fonts
 
@@ -44,3 +50,14 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 - **3.3** In 3D, KiCad knockout text with an outline font is drawn with the stroke font.
 - **3.4** Mirrored outline text, and outline text in a view from below, is reflected about its anchor
   in every output, as stroke text is.
+
+## PV-FONT-4 Wrapped text boxes
+
+- **4.1** `wrap_words` fills each line of the source text greedily: a word goes on the current line
+  when the line, the gap before the word and the word are together no wider than the column less one
+  pen. Otherwise it starts a new line and its gap is dropped.
+- **4.2** A gap is a run of spaces, of any length. Inside a line it is kept as written; at the end of
+  the text it is dropped. A gap before the first word counts like any other.
+- **4.3** A space inside text markup (`~{…}`, `_{…}`, `^{…}`, also nested) does not separate words.
+- **4.4** A word wider than the column is not broken.
+- **4.5** Line breaks of the source stay, empty lines too.
