@@ -148,7 +148,7 @@ fn a_move_takes_the_pads_along() {
         position: at(2.0, 2.0),
         ..via.clone()
     };
-    s.board.vias = vec![free.clone(), via];
+    s.board.vias = vec![free, via];
     s.ids.vias = vec![Some("free".into()), None];
     s.ids.via_parts = vec![None, Some(0)];
     let changes = [

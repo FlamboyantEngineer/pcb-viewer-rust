@@ -242,7 +242,7 @@ fn substrate_covers_every_outline_and_islands_in_cutouts() {
     board.cutouts.push(r(2.0, 2.0, 6.0));
     board.outlines.push(r(4.0, 4.0, 2.0));
     let d = board_drawing(&board, &BoardOptions::default());
-    let (rings, color) = d.substrate.clone().unwrap();
+    let (rings, color) = d.substrate.unwrap();
     let mut mesh = Mesh2::default();
     mesh.fill_even_odd(&rings, color);
     assert!(

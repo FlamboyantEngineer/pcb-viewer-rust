@@ -46,6 +46,11 @@
 //! assert_eq!(board.components.len(), 1);
 //! ```
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+)]
+
 pub mod board;
 pub mod geometry;
 pub mod layer;
@@ -315,7 +320,7 @@ mod tests {
             v.part("C2").unwrap().fields["Manufacturer Part Number"],
             "PN-ALT"
         );
-        let mut v2 = v.clone();
+        let mut v2 = v;
         v2.part_mut("C2").alternate = Some(AlternatePart {
             lib_id: "CAP_ALT".into(),
             footprint: Some("C0805".into()),

@@ -111,7 +111,10 @@ impl Gltf {
         Some(primitive)
     }
 
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the values move into the JSON document"
+    )]
     fn mesh(&mut self, name: &str, primitives: Vec<Value>) -> Option<usize> {
         if primitives.is_empty() {
             return None;

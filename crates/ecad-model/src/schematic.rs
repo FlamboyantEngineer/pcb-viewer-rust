@@ -153,6 +153,7 @@ impl Schematic {
     /// If expansion exceeds the limits in [`Self::try_build_instances`], each source
     /// sheet is kept once as a root. Readers should use the checked method to report this.
     pub fn build_instances(&mut self) {
+        // The sheets are kept as roots then, as documented.
         let _ = self.try_build_instances();
     }
 

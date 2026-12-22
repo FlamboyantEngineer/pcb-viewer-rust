@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
-use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
+use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
 use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
 use pcb_scene3d::mesh::Mesh;
@@ -115,7 +115,6 @@ fn m32(m: &Mat4) -> [f32; 16] {
     m.map(|v| v as f32)
 }
 
-#[allow(clippy::needless_range_loop)]
 fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
     for i in 0..3 {
         b.0[i] = b.0[i].min(p[i]);
@@ -502,7 +501,10 @@ struct PickKey {
 }
 
 /// An interactive 3D view of a board. Keep it between frames.
-#[allow(clippy::struct_excessive_bools)] // independent switches a host binds to checkboxes
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches a host binds to checkboxes"
+)]
 pub struct Scene3dView {
     data: Arc<Scene3dData>,
     gpu: Arc<Mutex<gl::Gpu>>,
@@ -530,7 +532,10 @@ pub struct Scene3dView {
     picks: u64,
 }
 
-#[allow(clippy::missing_fields_in_debug)]
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the scene and the GPU state would drown the rest"
+)]
 impl std::fmt::Debug for Scene3dView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Scene3dView")
@@ -706,7 +711,7 @@ impl Scene3dView {
             || (response.dragged_by(egui::PointerButton::Primary)
                 && ui.input(|i| i.modifiers.shift))
         {
-            let d: Vec2 = response.drag_delta();
+            let d = response.drag_delta();
             let (_, _, r, u) = self.camera.basis();
             let k = self.camera.distance * (self.camera.fov.to_radians() / 2.0).tan() * 2.0
                 / rect.height();
@@ -1066,7 +1071,7 @@ mod selection_tests {
         let order = upload_plan(scene.meshes.iter().chain(&net.meshes), |_| false).order;
         assert!(same_buffers(&order, &scene, Some(&net)));
         assert!(!same_buffers(&order, &scene, None));
-        let mut edited = scene.clone();
+        let mut edited = scene;
         edited.meshes.remove(0);
         assert!(!same_buffers(&order, &edited, Some(&net)));
     }
@@ -1147,7 +1152,11 @@ fn same_buffers(order: &[BufferKey], data: &Scene3dData, net: Option<&Scene3dDat
 
 pub(crate) use gl::free_orphans;
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    reason = "each block only makes glow calls, with the context egui made current and handles of that context"
+)]
 mod gl {
     //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
 
@@ -1243,9 +1252,8 @@ mod gl {
         order: Vec<BufferKey>,
     }
 
-    // Raw GL handles are plain integers or JS objects owned by the one GL context; they are
+    // SAFETY: raw GL handles are plain integers or JS objects owned by the one GL context; they are
     // only touched from the paint callback, on the thread that owns the context.
-    #[allow(clippy::non_send_fields_in_send_ty)]
     unsafe impl Send for Gpu {}
 
     /// A GL object of a dropped view, freed by the next paint on its context.
@@ -1413,7 +1421,10 @@ mod gl {
             self.generation = (data.generation, net.map_or(0, |n| n.generation));
         }
 
-        #[allow(clippy::too_many_arguments)]
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "the scene, the camera and what is shown"
+        )]
         pub(super) fn paint(
             &mut self,
             gl: &Arc<glow::Context>,
@@ -2034,7 +2045,7 @@ mod tests {
     #[test]
     fn normals_follow_the_inverse_transpose_under_non_uniform_scale() {
         // S3-14: scale (2, 1, 1) turns the normal (1, 1, 0)/√2 into (1, 2, 0)/√5.
-        let model = m32(&pcb_scene3d::math::mul(
+        let model = m32(&mul(
             &pcb_scene3d::math::rotate_z(30.0),
             &pcb_scene3d::math::scale(2.0, 1.0, 1.0),
         ));

@@ -255,6 +255,7 @@ pub(super) fn nets_for_format(
         if schematic.instances.is_empty() || !valid_instances(schematic) {
             let mut copy = Schematic::default();
             copy.sheets.clone_from(&schematic.sheets);
+            // Past the limit each sheet stands once, which still gives its nets.
             let _ = rebuild_instances(&mut copy, format);
             built = copy.instances;
             &built

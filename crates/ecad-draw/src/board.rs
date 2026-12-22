@@ -148,14 +148,14 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
                 .pads
                 .iter()
                 .filter_map(|p| p.copper)
-                .filter(|s| *s != ecad_model::layer::LayerSpan::THROUGH)
+                .filter(|s| *s != LayerSpan::THROUGH)
                 .flat_map(|s| [s.from, s.to]),
         )
         .chain(
             board
                 .vias
                 .iter()
-                .filter(|v| v.span != ecad_model::layer::LayerSpan::THROUGH)
+                .filter(|v| v.span != LayerSpan::THROUGH)
                 .flat_map(|v| [v.span.from, v.span.to]),
         )
         .chain(

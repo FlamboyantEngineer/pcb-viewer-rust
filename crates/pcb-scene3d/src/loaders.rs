@@ -533,7 +533,6 @@ fn binary_stl(n: usize, data: &[u8]) -> Option<Mesh> {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
 

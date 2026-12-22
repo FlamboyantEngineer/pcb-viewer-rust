@@ -1,6 +1,6 @@
 //! A design read from JSON can hold any 64-bit number. Whatever one of them is, the drawings,
 //! the SVG and the 3D scene come out without a panic and with finite vertices (PV-LIMIT-1.1).
-#![allow(missing_docs)]
+#![allow(missing_docs, reason = "a test file has no public items to document")]
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};

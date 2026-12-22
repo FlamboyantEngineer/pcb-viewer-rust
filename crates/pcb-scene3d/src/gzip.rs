@@ -136,6 +136,7 @@ fn inflate_raw(
     }
 }
 
+// slop-ok: ecad-raster has this table too; neither crate depends on the other
 const fn crc_table() -> [u32; 256] {
     let mut table = [0u32; 256];
     let mut n = 0;
@@ -200,7 +201,7 @@ pub(crate) mod tests {
         fancy.extend([0xaa, 0xbb]);
         fancy.extend_from_slice(&gzip(b"second", None)[10..]);
         file.extend(&fancy);
-        let mut joined = text.clone();
+        let mut joined = text;
         joined.extend(b"second");
         assert_eq!(gunzip(&file, MAX_INFLATED), Some(joined));
     }
@@ -221,7 +222,7 @@ pub(crate) mod tests {
         let mut bad = file.clone();
         bad[n - 1] ^= 1;
         assert_eq!(gunzip(&bad, MAX_INFLATED), None);
-        let mut bad = file.clone();
+        let mut bad = file;
         bad[3] = 0x80;
         assert_eq!(gunzip(&bad, MAX_INFLATED), None);
         assert_eq!(gunzip(b"ISO-10303-21;", MAX_INFLATED), None);

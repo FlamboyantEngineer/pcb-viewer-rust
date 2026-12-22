@@ -158,7 +158,7 @@ fn kicad_knockout_text_is_a_plate_with_the_glyphs_removed() {
         }
         // The margin before the first glyph is solid, in the text's own frame.
         let (s, c) = (rotation as f32).to_radians().sin_cos();
-        let mut upright = t.clone();
+        let mut upright = t;
         upright.text.rotation = 0.0;
         let ub = board_text_prim(&upright).stroke_text().unwrap().bounds;
         let local = [

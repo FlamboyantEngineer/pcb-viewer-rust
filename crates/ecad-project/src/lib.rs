@@ -29,6 +29,11 @@
 //!
 //! Specifications: [nets](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/NETS.md), [project analysis](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/PROJECT.md).
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+)]
+
 pub mod connectivity;
 
 use std::borrow::Cow;

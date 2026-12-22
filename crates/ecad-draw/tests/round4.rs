@@ -1,4 +1,4 @@
-//! Review round 4 (D4-): negative planes, pick bodies, unit letters, layers that were left
+//! Negative planes, pick bodies, unit letters, layers that were left
 //! out, clear runs, text frames and frame zone limits.
 
 use ecad_draw::board::{BoardOptions, board_drawing, board_text_prim, negative_plane};

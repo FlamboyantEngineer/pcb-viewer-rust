@@ -681,7 +681,7 @@ fn an_arc_of_a_very_large_radius_keeps_the_part() {
         let mut w = cube();
         let line = w.lines[1];
         // From (0, 1, 0) to (1, 1, 0) with the centre far away, on +Y.
-        let h: f64 = f64::sqrt(r * r - 0.25);
+        let h = f64::sqrt(r * r - 0.25);
         let frame = w.frame([0.5, 1.0 + h, 0.0], Z, Some(X));
         let text = with_record(&w.single(""), line, &format!("CIRCLE('',#{frame},{r:?})"));
         let got = look("arc", &text);

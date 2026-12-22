@@ -350,6 +350,7 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
 }
 
 /// Whether `p` lies inside `ring` (even-odd rule).
+// slop-ok: in f64 for cutting meshes; ecad-draw has it in f32 for picking
 fn contains(ring: &[Xy], p: Xy) -> bool {
     let mut inside = false;
     let n = ring.len();
@@ -408,7 +409,6 @@ pub fn circle(center: Xy, radius: f64, segments: usize) -> Vec<Xy> {
 }
 
 #[cfg(test)]
-#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
 

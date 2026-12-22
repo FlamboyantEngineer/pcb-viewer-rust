@@ -5,7 +5,7 @@
 //! views are drawn without a window: they need a system EGL with OpenGL ES 3, such as Mesa's
 //! software renderer on Linux. Where that is missing the first three are written and the
 //! program says what is left out.
-#![allow(unsafe_code)] // Loading EGL and reading the frame back.
+#![expect(unsafe_code, reason = "Loading EGL and reading the frame back")]
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

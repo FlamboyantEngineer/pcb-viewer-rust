@@ -421,7 +421,7 @@ fn sheet_instances_are_written_with_their_own_unit_and_shown_field_names() {
 #[test]
 fn control_characters_are_left_out_of_the_document() {
     let mut s = Sheet::default();
-    for font in [None, Some("Times New Roman".to_string())] {
+    for font in [None, Some("Times New Roman".to_owned())] {
         let mut t = text("A\u{1}B\u{0}\u{FFFF}", p(10.0, 10.0));
         t.style.font = font;
         s.texts.push(t);

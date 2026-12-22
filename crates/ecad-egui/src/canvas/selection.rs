@@ -620,7 +620,7 @@ impl DrawingView {
     /// keeps only its foremost visible copy, with the drill over it.
     fn selected_items(&self, h: &Highlight, parts: bool) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
-        let mut pads = std::collections::HashMap::new();
+        let mut pads = HashMap::new();
         for index in self.layer_order().into_iter().rev() {
             let layer = &self.drawing.layers[index];
             if !self.is_visible(&layer.key) {
@@ -897,7 +897,7 @@ impl DrawingView {
             .filter(|(_, grips)| !grips)
             .map(|(o, _)| *o)
             .collect();
-        let mut drawn: std::collections::HashMap<Owner, Rect> = std::collections::HashMap::new();
+        let mut drawn: HashMap<Owner, Rect> = HashMap::new();
         let marks = |shapes: &mut Vec<Shape>, run: Option<WireRun>| {
             if let Some(run) = run {
                 let line: Vec<Pos2> = (run.points.iter())

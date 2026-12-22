@@ -1,5 +1,5 @@
 //! Small made-up boards for the round 8 tests.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test file uses its own part")]
 
 use std::collections::BTreeSet;
 

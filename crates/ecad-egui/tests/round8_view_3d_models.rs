@@ -1,5 +1,5 @@
 //! Model files held in memory for the 3D view.
-#![allow(missing_docs)]
+#![allow(missing_docs, reason = "a test file has no public items to document")]
 
 use std::collections::HashMap;
 use std::sync::Arc;

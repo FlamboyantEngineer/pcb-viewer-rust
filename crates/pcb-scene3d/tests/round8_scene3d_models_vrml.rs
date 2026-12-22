@@ -17,7 +17,7 @@ fn vrml_within(seconds: u64, what: &str, text: String) -> Option<LoadedModel> {
     std::thread::spawn(move || {
         let start = Instant::now();
         let model = vrml::parse(&text);
-        send.send((model, start.elapsed())).ok();
+        let _ = send.send((model, start.elapsed()));
     });
     let (model, time) = receive
         .recv_timeout(Duration::from_secs(seconds))

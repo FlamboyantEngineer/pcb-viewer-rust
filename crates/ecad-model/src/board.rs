@@ -1986,9 +1986,9 @@ pub struct TextFrame {
     /// Inset from the rectangle when aligned to an edge.
     pub border: Coord,
     /// Alignment of the inscription inside its rectangle.
-    pub horizontal: crate::geometry::HAlign,
+    pub horizontal: HAlign,
     /// Vertical alignment inside the rectangle.
-    pub vertical: crate::geometry::VAlign,
+    pub vertical: VAlign,
 }
 
 /// Text on a board layer.
@@ -2542,7 +2542,7 @@ mod model_tests {
                 corners: [true, false, false, false],
                 corner_radius: 0,
             },
-            ..pad.clone()
+            ..pad
         };
         let c = small.surface_geometry(Side::Top);
         let a = area(&small.placed_polygons(&c, -mm(0.1)));
@@ -2596,7 +2596,7 @@ mod model_tests {
                 corners: [true, false, false, false],
                 corner_radius: 0,
             },
-            ..pad.clone()
+            ..pad
         };
         let c = square.surface_geometry(Side::Top);
         let a = area(&square.placed_polygons(&c, 0));

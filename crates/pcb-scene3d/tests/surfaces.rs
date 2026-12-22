@@ -530,7 +530,7 @@ fn board_text_is_placed_at_its_stored_angle_and_mirror_state() {
         let mut upright = t.clone();
         upright.text.rotation = rotation - 180.0;
         upright.text.style.h_align = HAlign::Right;
-        let mut unmirrored = t.clone();
+        let mut unmirrored = t;
         unmirrored.text.style.mirrored = !mirrored;
         for other in [upright, unmirrored] {
             assert!(
