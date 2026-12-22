@@ -312,3 +312,107 @@ fn an_angle_that_is_not_finite_counts_as_zero() {
         assert_eq!(part(bad).board_to_local(p), part(0.0).board_to_local(p));
     }
 }
+
+#[test]
+fn an_empty_contour_does_not_count_in_the_board_box() {
+    let (min, max) = (Point::from_mm(100.0, 100.0), Point::from_mm(110.0, 110.0));
+    let far = Contour::rect(min, max);
+    let want = BBox { min, max };
+    let zone = Zone {
+        layer: Layer::TOP_COPPER,
+        net: None,
+        outline: Contour::default(),
+        holes: Vec::new(),
+        fill: vec![Polygon::simple(far.clone())],
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    };
+    let filled = Board {
+        zones: vec![zone],
+        ..Board::default()
+    };
+    assert_eq!(filled.bbox(), want);
+    let empty_outline = Board {
+        outlines: vec![Contour::default()],
+        cutouts: vec![Contour::default(), far.clone()],
+        ..Board::default()
+    };
+    assert_eq!(empty_outline.bbox(), want);
+    let both = Board {
+        outlines: vec![Contour::default(), far],
+        ..Board::default()
+    };
+    assert_eq!(both.bbox(), want);
+}
+
+fn board_text(text: &str, style: TextStyle, frame: Option<TextFrame>) -> BoardText {
+    BoardText {
+        layer: Layer::Silkscreen(Side::Top),
+        text: Text {
+            text: text.into(),
+            position: Point::ZERO,
+            rotation: 0.0,
+            style,
+            visible: true,
+        },
+        role: TextRole::Plain,
+        component: None,
+        knockout: frame.is_some(),
+        frame,
+    }
+}
+
+fn text_box(text: BoardText) -> BBox {
+    Board {
+        texts: vec![text],
+        ..Board::default()
+    }
+    .bbox()
+}
+
+#[test]
+fn wide_glyphs_and_line_spacing_count_in_the_text_box() {
+    let style = |width: f64, line_spacing: f64| TextStyle {
+        height: mm(1.0),
+        width: mm(width),
+        line_spacing,
+        ..TextStyle::default()
+    };
+    // The drawn text reaches 8.8 mm with glyphs as wide as high, 25.9 mm at 3 mm.
+    for (width, ink) in [(0.0, 8.8), (1.0, 8.8), (3.0, 25.9)] {
+        let b = text_box(board_text("AAAAAAAAAA", style(width, 1.0), None));
+        assert!(b.max.x >= mm(ink) && b.max.x < mm(ink * 1.2), "{b:?}");
+    }
+    // Three pitches of 1.61 mm times the spacing, and the height.
+    for (spacing, ink) in [(1.0, 5.83), (3.0, 15.49), (f64::NAN, 5.83)] {
+        let b = text_box(board_text("A\nA\nA\nA", style(1.0, spacing), None));
+        assert!(b.max.y >= mm(ink) && b.max.y < mm(ink * 1.2), "{b:?}");
+    }
+}
+
+#[test]
+fn the_plate_of_a_framed_knockout_counts_in_the_text_box() {
+    let frame = TextFrame {
+        size: Size::new(mm(50.0), mm(20.0)),
+        border: mm(1.0),
+        horizontal: HAlign::Right,
+        vertical: VAlign::Top,
+    };
+    let mut t = board_text("A", TextStyle::default(), Some(frame));
+    let plate = |x0, y0, x1, y1| BBox {
+        min: Point::from_mm(x0, y0),
+        max: Point::from_mm(x1, y1),
+    };
+    assert_eq!(text_box(t.clone()), plate(0.0, 0.0, 50.0, 20.0));
+    t.text.rotation = 90.0;
+    assert_eq!(text_box(t.clone()), plate(-20.0, 0.0, 0.0, 50.0));
+    t.text.rotation = f64::NAN;
+    t.text.style.mirrored = true;
+    assert_eq!(text_box(t.clone()), plate(-50.0, 0.0, 0.0, 20.0));
+    // Without a plate only the inscription is drawn, at its place in the frame.
+    t.knockout = false;
+    let b = text_box(t);
+    assert!(b.max.x < -mm(45.0) && b.min.y > mm(15.0), "{b:?}");
+}

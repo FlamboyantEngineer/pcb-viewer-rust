@@ -42,7 +42,8 @@ files.
   polygons, and adds a cut-out that lies in no contour to every outline whose box it meets.
 - **2.5** `Board::bbox()` is the box of the outlines. A board without an outline takes the box of all
   its geometry, with an estimate for visible text; hidden text does not count. A board without
-  geometry has an empty box.
+  geometry has an empty box. A contour without segments never counts, and a zone counts with its
+  outline and its fill.
 
 ## PV-BOARD-3 Nets
 
@@ -128,8 +129,8 @@ files.
 - **9.2** `BoardText::role` marks designators and values.
 - **9.3** `knockout` text is the gap in a filled plate. `frame` gives a text box its size; the text
   position is then the corner of the frame.
-- **9.4** `text_bbox` estimates a box from the text height. It is for framing a view, not for
-  measuring.
+- **9.4** `text_bbox` estimates a box from the text height, the glyph width and the line spacing. It
+  is for framing a view, not for measuring. `Board::bbox()` adds the plate of a framed knockout.
 
 ## PV-BOARD-10 Rules and signals
 

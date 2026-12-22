@@ -342,23 +342,24 @@ impl Board {
 
     /// Bounding box of the board outlines, or, when there is no outline, of every primitive
     /// (pads, tracks, vias, graphics, zones, texts, holes and cut-outs). Empty only for a board
-    /// without any geometry. Pads count with their placed copper on every layer (custom
-    /// outlines, layer overrides and offsets included), strokes with half their width, and
-    /// visible texts with an estimated box ([`text_bbox`]); hidden texts are not drawn and do
-    /// not count.
+    /// without any geometry. An outline without segments does not count. Pads count with their
+    /// placed copper on every layer (custom outlines, layer overrides and offsets included),
+    /// zones with their outline and fill, strokes with half their width, and visible texts with
+    /// an estimated box ([`text_bbox`]) and the plate of a framed knockout; hidden texts are not
+    /// drawn and do not count.
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
-        for o in &self.outlines {
+        for o in self.outlines.iter().filter(|o| !o.is_empty()) {
             b.union(&o.bbox());
         }
         if !b.is_empty() {
             return b;
         }
-        for c in &self.cutouts {
+        for c in self.cutouts.iter().filter(|c| !c.is_empty()) {
             b.union(&c.bbox());
         }
         for t in self.texts.iter().filter(|t| t.text.visible) {
-            b.union(&text_bbox(&t.text));
+            b.union(&t.estimated_bbox());
         }
         for h in &self.holes {
             h.drill.include_bounds(&mut b, h.position, 0.0);
@@ -395,7 +396,12 @@ impl Board {
             b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
         }
         for z in &self.zones {
-            b.union(&z.outline.bbox());
+            let fills = z.fill.iter().map(|poly| &poly.outline);
+            for c in std::iter::once(&z.outline).chain(fills) {
+                if !c.is_empty() {
+                    b.union(&c.bbox());
+                }
+            }
         }
         b
     }
@@ -1541,6 +1547,43 @@ impl Pad {
     }
 }
 
+impl BoardText {
+    /// The estimated board-frame box of the text as drawn: [`text_bbox`], for a text with a
+    /// frame at its place inside that frame, together with the plate of a framed knockout.
+    fn estimated_bbox(&self) -> BBox {
+        let Some(frame) = self.frame else {
+            return text_bbox(&self.text);
+        };
+        let (w, h) = (frame.size.width, frame.size.height);
+        let place = |x: Coord, y: Coord| {
+            let x = if self.text.style.mirrored { -x } else { x };
+            self.text.position + Point::new(x, y).rotated(Point::ZERO, finite(self.text.rotation))
+        };
+        let mut text = self.text.clone();
+        text.style.h_align = frame.horizontal;
+        text.style.v_align = frame.vertical;
+        text.position = place(
+            match frame.horizontal {
+                HAlign::Left => frame.border,
+                HAlign::Center => w / 2,
+                HAlign::Right => w.saturating_sub(frame.border),
+            },
+            match frame.vertical {
+                VAlign::Bottom => frame.border,
+                VAlign::Middle => h / 2,
+                VAlign::Top => h.saturating_sub(frame.border),
+            },
+        );
+        let mut b = text_bbox(&text);
+        if self.knockout {
+            for (x, y) in [(0, 0), (w, 0), (w, h), (0, h)] {
+                b.include(place(x, y));
+            }
+        }
+        b
+    }
+}
+
 /// `b` grown by `d` on every side (unchanged when empty or `d <= 0`).
 fn grown(mut b: BBox, d: Coord) -> BBox {
     if !b.is_empty() && d > 0 {
@@ -1550,9 +1593,14 @@ fn grown(mut b: BBox, d: Coord) -> BBox {
     b
 }
 
+/// Advance of a stroke font character as a fraction of the glyph width, for a box that holds
+/// capitals and digits (0.86 to 0.97), not only the narrower average letter.
+const STROKE_ADVANCE: f64 = 0.95;
+
 /// An estimated board-frame box of a text, for framing views: each line `height` tall plus
-/// line spacing (1.6 × `height` from line to line), each character
-/// [`FontFamily::advance_ratio`] of the em wide (or `fit_width` when the source fixes it),
+/// line spacing (1.6 × `height` × `style.line_spacing` from line to line), each character
+/// [`FontFamily::advance_ratio`] of the em wide, or for the stroke font 0.95 of the glyph width
+/// (`style.width`, or `height` when that is zero); `fit_width` when the source fixes the width,
 /// placed by the alignment and rotated about the anchor, with a quarter `height` of slack on
 /// every side. Font metrics differ between tools, so the box is an approximation; an empty
 /// text or a zero height gives the anchor alone.
@@ -1572,9 +1620,14 @@ pub fn text_bbox(text: &Text) -> BBox {
     let w = if style.fit_width > 0 {
         style.fit_width as f64
     } else {
-        chars * family.advance_ratio() * em
+        let advance = match family {
+            FontFamily::Stroke if style.width > 0 => STROKE_ADVANCE * style.width as f64,
+            FontFamily::Stroke => STROKE_ADVANCE * em,
+            _ => family.advance_ratio() * em,
+        };
+        chars * advance
     };
-    let tall = h + (n - 1.0) * 1.6 * h;
+    let tall = h + (n - 1.0) * 1.6 * h * style.effective_line_spacing();
     let (x0, x1) = match style.h_align {
         HAlign::Left => (0.0, w),
         HAlign::Center => (-w / 2.0, w / 2.0),
