@@ -3,6 +3,25 @@
 //! The SVG output is meant for previews, thumbnails and visual checks of the readers. It draws
 //! the same [`ecad_draw`] display lists as the interactive viewers, so a preview shows what the
 //! viewer shows: the same layers, colours, stroke font and sheet styles.
+//!
+//! [`render_board`] draws a board, [`render_sheet`] a schematic sheet and [`render_drawing`] any
+//! display list.
+//!
+//! ```
+//! use ecad_model::board::Board;
+//! use ecad_model::geometry::{Contour, Point};
+//!
+//! use ecad_svg::{PcbOptions, render_board};
+//!
+//! let board = Board {
+//!     outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
+//!     ..Board::default()
+//! };
+//! let svg = render_board(&board, &PcbOptions::default());
+//! assert!(svg.starts_with("<svg"));
+//! ```
+//!
+//! Specification: [SVG](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/SVG.md).
 
 mod drawing;
 

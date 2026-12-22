@@ -452,7 +452,7 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
     w.out
 }
 
-/// Most clear items held back for one shared mask (D4-11).
+/// Most clear items held back for one shared mask.
 const MAX_HELD: usize = 256;
 
 fn base64_encode(data: &[u8], out: &mut String) {

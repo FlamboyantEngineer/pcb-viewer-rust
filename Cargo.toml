@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ecad-model", "crates/ecad-project", "crates/ecad-svg", "crates/ecad-draw", "crates/ecad-raster", "crates/ecad-egui", "crates/pcb-scene3d"]
+members = ["crates/ecad-model", "crates/ecad-project", "crates/ecad-svg", "crates/ecad-draw", "crates/ecad-raster", "crates/ecad-egui", "crates/pcb-scene3d", "examples"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/FlamboyantEngineer/pcb-viewer-rust"
+documentation = "https://github.com/FlamboyantEngineer/pcb-viewer-rust/tree/main/specs"
 
 [workspace.dependencies]
 # Crates that serialize model types enable ecad-model/serde in their own serde feature.

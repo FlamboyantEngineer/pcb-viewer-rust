@@ -4,6 +4,30 @@
 //! A reader fills one [`Design`] with a board, a
 //! schematic, or both (from a project), and [`Project::analyze`] answers the questions a design
 //! review asks.
+//!
+//! ```
+//! use ecad_model::Design;
+//! use ecad_model::board::{Board, Component};
+//! use ecad_project::Project;
+//!
+//! let part = |designator: &str| Component {
+//!     designator: designator.into(),
+//!     value: "10k".into(),
+//!     footprint: "R_0603".into(),
+//!     ..Component::default()
+//! };
+//! let design = Design {
+//!     board: Some(Board {
+//!         components: vec![part("R10"), part("R2")],
+//!         ..Board::default()
+//!     }),
+//!     ..Design::default()
+//! };
+//! let project = Project::analyze(&design, None);
+//! assert_eq!(project.bom[0].designators, ["R2", "R10"]);
+//! ```
+//!
+//! Specifications: [nets](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/NETS.md), [project analysis](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/PROJECT.md).
 
 pub mod connectivity;
 

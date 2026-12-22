@@ -209,7 +209,7 @@ fn plain_quotes(text: &str) -> Cow<'_, str> {
 
 /// Deepest parenthesis nesting read. Entity records nest three or four deep (a complex
 /// entity, a list of lists of points); the exchange parser recurses once per level and
-/// overflows the stack a few thousand levels down (S6-4).
+/// overflows the stack a few thousand levels down.
 const MAX_NESTING: usize = 64;
 
 /// Whether no parenthesis of the exchange text nests deeper than `limit`, outside strings
@@ -245,13 +245,13 @@ fn nesting_within(text: &str, limit: usize) -> bool {
 
 /// Largest knot multiplicity read. A multiplicity is at most the degree plus one, and real
 /// degrees are far below this; the geometry kernel pushes one knot per unit of multiplicity
-/// and reads a negative one as `usize::MAX` (S6-3).
+/// and reads a negative one as `usize::MAX`.
 const MAX_MULTIPLICITY: i64 = 64;
 
 /// Whether every B-spline knot list (`B_SPLINE_CURVE_WITH_KNOTS`,
 /// `B_SPLINE_SURFACE_WITH_KNOTS`, simple or part of a complex rational spline) can be handed
 /// to the geometry kernel, which unwraps or indexes what it reads: as many multiplicities as
-/// knots, each in `1..=MAX_MULTIPLICITY`, the knots finite and non-decreasing (S6-3).
+/// knots, each in `1..=MAX_MULTIPLICITY`, the knots finite and non-decreasing.
 fn knots_are_sound(entities: &[EntityInstance]) -> bool {
     let records = entities.iter().flat_map(|e| match e {
         EntityInstance::Simple { record, .. } => vec![(record, true)],
@@ -441,7 +441,7 @@ fn usable_reference(axis: [f64; 3], reference: [f64; 3]) -> bool {
 
 /// An `AXIS2_PLACEMENT_3D` whose axis is not finite, or whose reference direction is zero,
 /// not finite or parallel to the axis, gives its surface a NaN frame, and the mesher then
-/// allocates without end (S4-2). Such a direction is dropped (`$`), so that the geometry
+/// allocates without end. Such a direction is dropped (`$`), so that the geometry
 /// kernel uses its default, as the standard allows for both optional directions.
 fn drop_degenerate_directions(entities: &mut [EntityInstance]) {
     let fixes: HashMap<u64, (bool, bool)> = {
@@ -955,7 +955,7 @@ impl Instance {
 type Links = HashMap<u64, Vec<(u64, Option<Mat4>)>>;
 
 /// Steps of [`walk_up`] one file may take: each step is one placement link, so this is far
-/// beyond any real assembly, and it bounds a link graph built to multiply paths (S6-5).
+/// beyond any real assembly, and it bounds a link graph built to multiply paths.
 const WALK_BUDGET: usize = 200_000;
 
 /// The state of the placement walk of one file.

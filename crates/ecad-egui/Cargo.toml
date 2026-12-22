@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation.workspace = true
+readme = "README.md"
+keywords = ["pcb", "schematic", "eda", "egui", "viewer"]
+categories = ["gui", "visualization"]
 
 [dependencies]
 ecad-model = { workspace = true }

@@ -76,7 +76,7 @@ impl Mesh2 {
 
     /// Adds a polyline of `width` with round joins and caps: one quad per segment, a wedge
     /// spanning just the turn at each joint and a half disc at each open end
-    /// ([`stroke_pieces`], shared with the coverage meshes of board layers).
+    /// (shared with the coverage meshes of board layers).
     pub fn polyline(&mut self, points: &[Pt], width: f32, closed: bool, color: Rgba) {
         stroke_pieces(points, width, closed, |piece| {
             // Every piece is convex: a fan from its first vertex covers it.

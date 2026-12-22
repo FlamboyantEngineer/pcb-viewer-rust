@@ -176,7 +176,7 @@ impl NetRuns {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, a distance over [`MAX_DISTANCE_PX`] pixels, or a frame that
+/// Fails on an unknown net, a distance over 32 pixels, or a frame that
 /// cannot be made.
 pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkReport> {
     if let Some(n) = &request.nets {

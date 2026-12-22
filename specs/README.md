@@ -1,0 +1,32 @@
+# Specifications
+
+What the crates of this repository promise, one file per area. Every numbered line is one behaviour
+that can be checked. The code and its tests are the evidence; when they and a specification differ,
+one of them has a bug.
+
+Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a renderer.
+
+| File | Area | Crate |
+| --- | --- | --- |
+| [CONVENTIONS.md](CONVENTIONS.md) | Units, axes, component frames, text, layers, polarity | `ecad-model` |
+| [BOARD.md](BOARD.md) | The board model | `ecad-model` |
+| [SCHEMATIC.md](SCHEMATIC.md) | The schematic model and sheet hierarchy | `ecad-model` |
+| [LENGTHS.md](LENGTHS.md) | Track lengths and delays | `ecad-model` |
+| [JSON.md](JSON.md) | Saved designs | `ecad-model` |
+| [NETS.md](NETS.md) | Schematic nets, buses and navigation | `ecad-project` |
+| [PROJECT.md](PROJECT.md) | Components, variants, bill of materials, checks | `ecad-project` |
+| [DRAWING.md](DRAWING.md) | Display lists and picking | `ecad-draw` |
+| [FONTS.md](FONTS.md) | Text layout and fonts | `ecad-draw` |
+| [SVG.md](SVG.md) | SVG output | `ecad-svg` |
+| [RASTER.md](RASTER.md) | Captures and pixel checks | `ecad-raster` |
+| [VIEW-2D.md](VIEW-2D.md) | 2D view, selection looks | `ecad-egui` |
+| [VIEW-3D.md](VIEW-3D.md) | 3D view | `ecad-egui` |
+| [SCENE.md](SCENE.md) | 3D scene and GLB | `pcb-scene3d` |
+| [MODELS.md](MODELS.md) | STEP, VRML and STL loaders | `pcb-scene3d` |
+| [LIMITS.md](LIMITS.md) | Limits and what happens at them | all |
+
+## Numbers
+
+`PV-<AREA>-<n>` is a section and `PV-<AREA>-<n>.<m>` one requirement in it. A behaviour change updates its
+requirement in the same pull request. New requirements go at the end of their section; numbers
+are not reused.

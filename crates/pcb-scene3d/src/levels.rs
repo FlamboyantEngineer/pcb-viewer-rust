@@ -1,4 +1,4 @@
-//! Heights of the board's physical layers (S3-13).
+//! Heights of the board's physical layers.
 //!
 //! The laminate body includes the structural films and inner copper. Each outer copper foil sits on a
 //! laminate face with its authored thickness; finish, solder mask, silkscreen and paste sit on

@@ -1,0 +1,41 @@
+# Saved designs
+
+The JSON form of the model with the `serde` feature. It is meant for storing a design between runs
+and for passing it to other programs.
+
+Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: the test modules of
+`ecad-model`.
+
+## PV-JSON-1 Form
+
+- **1.1** Structs are objects with the Rust field names. Most enumerations use snake case names; one
+  with data is an object with its name in `kind`. A layer is `{"kind":"copper","index":0}`, `{"kind":"silkscreen","side":"top"}` or `{"kind":"drill"}`.
+- **1.2** Lengths are integers in nanometres.
+- **1.3** Angles that are not finite are written as `"NaN"`, `"inf"` or `"-inf"`. `null` reads as 0.
+- **1.4** Bytes (embedded models and pictures) are base64 text.
+- **1.5** Many optional fields are left out when empty, and read back as their default.
+
+## PV-JSON-2 Repeated 3D models
+
+- **2.1** `Board::components` is an array while no embedded model repeats.
+- **2.2** Otherwise it is an object with `version` 1. `placements` holds the components with empty model
+  bytes, `payloads` the base64 texts, and `references` one index into `payloads` for each embedded
+  model, in component order and then model order. Path and extruded models have no index.
+- **2.3** An unknown version, an invalid index, and missing or extra references are errors.
+
+## PV-JSON-3 Older files
+
+- **3.1** These older forms still read: a layer with `index` for its side, a variant with `not_fitted` and
+  `overrides`, `Hole.rotation`, `Via.tented`, a keep-out as `true`, and the span that meant "no copper".
+- **3.2** Fields that newer versions added read as their default when missing.
+- **3.3** There is no version number for the whole design. Newer files may not read in older versions.
+
+## PV-JSON-4 Features
+
+| Crate | `serde` | What it adds |
+| --- | --- | --- |
+| `ecad-model` | on by default | the model |
+| `ecad-project` | on by default | project analysis results |
+| `ecad-raster` | off by default | capture requests and reports, in camelCase, without pixels |
+
+- **4.1** The readers and renderers use `ecad-model` with `default-features = false`.

@@ -78,7 +78,7 @@ fn header(bytes: &[u8]) -> Option<&[u8]> {
 /// Inflates one raw DEFLATE stream from `input` into `out` from `written` on, and returns the
 /// number of input bytes it used; `None` when the stream is damaged or the data would exceed
 /// `limit`. `out` only grows (by doubling, the first time from an estimate of the input), so
-/// the bytes after `written` are room for the next stream (S3-5, round 3).
+/// the bytes after `written` are room for the next stream.
 fn inflate_raw(
     input: &[u8],
     out: &mut Vec<u8>,

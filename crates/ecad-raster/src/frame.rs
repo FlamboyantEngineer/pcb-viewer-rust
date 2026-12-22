@@ -89,7 +89,7 @@ impl Frame {
     ///
     /// # Errors
     ///
-    /// Fails on an empty area, a scale that is not positive, or an image over [`MAX_SIDE`]
+    /// Fails on an empty area, a scale that is not positive, or an image over 16 384
     /// pixels.
     pub fn with_scale(area: Bounds, px_per_mm: f32) -> Result<Frame> {
         let [w, h] = area.size();
@@ -232,7 +232,7 @@ impl Frame {
         }
     }
 
-    /// Whether the frame can be drawn on: 1 to [`MAX_SIDE`] pixels each way and a positive,
+    /// Whether the frame can be drawn on: 1 to 16 384 pixels each way and a positive,
     /// finite scale. Every frame made by this crate is valid; one written or deserialised by
     /// a caller may not be, and masks and net maps on it have no pixels.
     pub fn is_valid(&self) -> bool {

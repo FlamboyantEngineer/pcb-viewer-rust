@@ -622,7 +622,7 @@ pub enum ModelFormat {
 impl ModelFormat {
     /// Guesses the format from a file name's extension (case-insensitive): `step`/`stp`,
     /// `wrl`/`vrml`, `gltf`/`glb`, `stl`, `obj`, and the gzip-compressed `stpz` (STEP) and
-    /// `wrz` (VRML) that KiCad also reads and `pcb-scene3d` inflates (S3-15). Anything else
+    /// `wrz` (VRML) that KiCad also reads and `pcb-scene3d` inflates. Anything else
     /// is `Unknown`.
     pub fn from_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();

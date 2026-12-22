@@ -9,6 +9,26 @@
 //!   natively and WebGL 2 on the web.
 //!
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
+//!
+//! A host keeps a view and shows it every frame:
+//!
+//! ```
+//! use std::sync::Arc;
+//! use ecad_egui::{DrawingView, Highlight};
+//!
+//! let board = ecad_model::Board::default();
+//! let drawing = ecad_draw::board::board_drawing(&board, &Default::default());
+//! let mut view = DrawingView::new(Arc::new(drawing));
+//!
+//! let ctx = egui::Context::default();
+//! let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+//!     let events = view.show(ui, &Highlight::default(), &[]);
+//!     assert!(events.clicked.is_none());
+//! });
+//! # output.textures_delta.clear();
+//! ```
+//!
+//! Specifications: [2D view](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/VIEW-2D.md), [3D view](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/VIEW-3D.md).
 
 pub mod camera;
 pub mod canvas;

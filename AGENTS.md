@@ -26,3 +26,4 @@ cargo clean against shared outputs. No automatic retries after a safety error.
 - For build tooling changes run `python -B scripts/test_clean_build.py` and
   `python -B scripts/test_viewer_cleanup.py` first. Follow
   [the viewer workflows](docs/clean-build.md) for rendering and web checks.
+- A behaviour change updates its specification in [specs/](specs/README.md) in the same pull request.

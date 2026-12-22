@@ -47,7 +47,7 @@ impl Bore<'_> {
 
     /// The plated depth: between the outermost foils the span crosses. A section with a
     /// single foil (a one-sided flexible tail) is drilled from that foil through its
-    /// laminate (S4-4).
+    /// laminate.
     fn depths(&self, stack: &[Foil], levels: &Levels) -> Option<(f64, f64)> {
         self.span_depths(stack, levels, false)
     }

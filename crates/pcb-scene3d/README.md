@@ -1,0 +1,12 @@
+# pcb-scene3d
+
+A 3D scene from a board: body, copper, coatings and component models from STEP, VRML and STL files.
+Writes GLB.
+
+Features, all off by default: `step` (STEP models, pulls in the `truck` crates), `glb` (GLB export),
+`liberation-fonts` (outline board text, 0.8 MB).
+
+- Specification: [SCENE](../../specs/SCENE.md), [MODELS](../../specs/MODELS.md)
+- Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
+
+Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.

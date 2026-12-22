@@ -913,7 +913,7 @@ impl B<'_> {
     /// Altium stores shown children as separately positioned sheet texts. Listing its
     /// metadata here duplicates those texts and exposes hidden fields like `ClassName`.
     /// A KiCad directive label's fields are sheet texts placed by the file, so they are
-    /// never listed again (D5-1).
+    /// never listed again.
     fn label_parameters(&mut self, l: &NetLabel, owner: Owner) {
         if l.kind != LabelKind::Directive
             || l.text.style.metrics == TextMetrics::KiCad
@@ -1250,6 +1250,9 @@ impl<'a> Pictures<'a> {
 ///
 /// Symbols show their own unit and designator ([`SchSymbol::unit`], [`SchSymbol::designator`]);
 /// [`sheet_drawing_in`] draws one sheet instance of a sheet placed more than once.
+///
+/// [`SchSymbol::unit`]: ecad_model::schematic::SchSymbol::unit
+/// [`SchSymbol::designator`]: ecad_model::schematic::SchSymbol::designator
 pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
     sheet_drawing_in(sheet, "", theme)
 }
@@ -1260,6 +1263,11 @@ pub fn sheet_drawing(sheet: &Sheet, theme: &SheetTheme) -> Drawing {
 /// [`SchSymbol::unit_in`]) and its designator there ([`SchSymbol::designator_in`]). A path
 /// no symbol lists (such as `""`) draws the symbols as stored, like [`sheet_drawing`].
 /// `Owner::Pin { pin, .. }` indexes `pins_in(path)`, as `ecad_project::PinRef::pin` does.
+///
+/// [`SchSymbol::graphics_in`]: ecad_model::schematic::SchSymbol::graphics_in
+/// [`SchSymbol::pins_in`]: ecad_model::schematic::SchSymbol::pins_in
+/// [`SchSymbol::unit_in`]: ecad_model::schematic::SchSymbol::unit_in
+/// [`SchSymbol::designator_in`]: ecad_model::schematic::SchSymbol::designator_in
 pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawing {
     let mut b = B {
         theme,
@@ -1737,8 +1745,6 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
     }
 }
 
-/// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
-/// parameter of that name, or one the sheet itself knows.
 /// Altium's colour for a special string it cannot interpret.
 const UNRESOLVED_SPECIAL_STRING: Rgba = Rgba::hex(0x80_80_80);
 
@@ -1749,6 +1755,8 @@ fn is_special_string(text: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace))
 }
 
+/// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
+/// parameter of that name, or one the sheet itself knows.
 fn altium_special_string(text: &str, sheet: &Sheet) -> Option<String> {
     if !is_special_string(text) {
         return None;

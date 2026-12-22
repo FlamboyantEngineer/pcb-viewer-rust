@@ -17,6 +17,34 @@
 //! - readers reject non-finite numbers; the serde form still round-trips one (a non-finite
 //!   angle is written as the string `"NaN"`, `"inf"` or `"-inf"`), and binary payloads (embedded
 //!   models, images) are written as base64 text, so a serialised model always reads back whole.
+//!
+//! The full rules are in the [conventions](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/CONVENTIONS.md).
+//!
+//! A [`Design`] holds a [`Board`], a [`Schematic`] or both. [`geometry`] has points, shapes and text,
+//! [`layer`] the layers and the stack-up, [`outline`] builds closed outlines, and [`length`] measures
+//! routed nets.
+//!
+//! ```
+//! use ecad_model::board::{Board, Component};
+//! use ecad_model::{Point, Side};
+//!
+//! // The same footprint point on both sides of the board.
+//! let mut part = Component {
+//!     position: Point::from_mm(10.0, 0.0),
+//!     rotation: 90.0,
+//!     ..Component::default()
+//! };
+//! let pin = Point::from_mm(1.0, 2.0);
+//! assert_eq!(part.local_to_board(pin), Point::from_mm(8.0, 1.0));
+//! part.side = Side::Bottom;
+//! assert_eq!(part.local_to_board(pin), Point::from_mm(12.0, 1.0));
+//!
+//! let board = Board {
+//!     components: vec![part],
+//!     ..Board::default()
+//! };
+//! assert_eq!(board.components.len(), 1);
+//! ```
 
 pub mod board;
 pub mod geometry;

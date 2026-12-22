@@ -1,0 +1,55 @@
+# 2D views
+
+`ecad_egui::DrawingView` shows a `Drawing` ([DRAWING.md](DRAWING.md)), a board or a sheet, in an egui
+application.
+
+Sources: `crates/ecad-egui/src/{canvas,camera,fonts,legend}.rs` and `crates/ecad-egui/src/canvas/`.
+Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
+
+## PV-V2D-1 The view
+
+- **1.1** `DrawingView::new(drawing)`, then `show(ui, &highlight, &overlays)` every frame. It fills the
+  space of the `ui` and fits the drawing on its first frame.
+- **1.2** `set_drawing` replaces the drawing and keeps the camera. `fit` and `focus` move the camera.
+- **1.3** `visible` holds the visible layers; `active_layer` is drawn on top.
+- **1.4** An idle view asks for no repaint.
+- **1.5** `ViewEvents` reports what was clicked, double-clicked, boxed, hovered or right-clicked, the
+  pointer in millimetres, and whether the selection should grow (`additive`). The host decides what is selected.
+
+## PV-V2D-2 Navigation
+
+| Scheme | Zoom | Pan | Select |
+| --- | --- | --- | --- |
+| `Default` | wheel | drag with any button, Shift and wheel | click, Shift and drag for a box |
+| `KiCad` | wheel | middle drag, Shift and wheel | click, drag for a box |
+| `Altium` | Ctrl and wheel | wheel, middle or right drag | click, drag for a box |
+
+- **2.1** Pinch zooms in every scheme. Zooming keeps the point under the pointer.
+- **2.2** Home fits, the arrow keys pan by 40 points, plus and minus zoom by a quarter.
+- **2.3** The scale is kept between 0.05 and 50 000 points per millimetre.
+- **2.4** The wheel does nothing while another window covers the view.
+- **2.5** Picking (PV-DRAW-4) allows 3 screen points of distance.
+
+## PV-V2D-3 Selection and nets
+
+- **3.1** `Highlight` names the selected owners and the highlighted nets. `dim_others` dims the rest.
+- **3.2** `SelectionLook` is `Markers` (default), `KiCad` or `Altium`. The last two draw a selection the way
+  the named tool does; `for_format` picks by source.
+- **3.3** `LayerStyle` sets the opacity of copper (0.8), and for a highlighted net the brightness (0.5)
+  and opacity (0.5) of everything else and whether the net is drawn on top (yes).
+- **3.4** `Overlay` marks a point or a zone on top of the drawing, for findings.
+
+## PV-V2D-4 Drawing
+
+- **4.1** With `set_gpu` layers are drawn by OpenGL, with GLSL 1.30 or ES 3.00. When that fails the view
+  goes back to egui triangles by itself.
+- **4.2** Text needs a font (PV-FONT-2). The host supplies egui's fonts.
+- **4.3** Pictures on a sheet are shown with the feature `images`: PNG, JPEG and BMP. Without it, or for
+  other formats, a frame names the type.
+- **4.4** `legend::layer_legend` (feature `legend`) is a list of layers with colours and switches, made
+  of `rusty-components` widgets. It returns whether something changed.
+
+## Known gaps
+
+- Mirrored outline-font text is drawn unmirrored. Stroke text and filled Altium text are right.
+- The view does not edit.
