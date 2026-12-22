@@ -225,7 +225,27 @@ fn opacity_is_applied_to_the_layer_group_only() {
         .0;
     assert!(group.starts_with(" opacity=\"0.6667\""));
     assert!(!group.contains("stroke-opacity") && !group.contains("fill-opacity"));
-    assert!(group.matches("stroke-linecap").count() >= 2);
+    assert!(group.matches("stroke-width").count() >= 2);
+}
+
+/// V7-8: what every stroke of a layer shares is written once, on its group, and everything
+/// filled still names its fill.
+#[test]
+fn strokes_inherit_their_style_from_the_layer_group() {
+    let svg = render_board(&board(), &PcbOptions::default());
+    let groups = svg.matches("<g data-layer=").count();
+    assert_eq!(svg.matches("stroke-linecap=\"round\"").count(), groups);
+    assert_eq!(svg.matches("fill=\"none\"").count(), groups);
+    for tag in svg.split('<').filter(|t| {
+        ["path ", "circle ", "rect ", "text "]
+            .iter()
+            .any(|name| t.starts_with(name))
+    }) {
+        assert!(
+            tag.contains(" stroke=\"#") != tag.contains(" fill=\"#"),
+            "{tag}"
+        );
+    }
 }
 
 /// DR13, CONTRACT D7: a clear item masks only the earlier items of its own layer and is

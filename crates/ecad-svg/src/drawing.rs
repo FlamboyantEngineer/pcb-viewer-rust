@@ -8,15 +8,37 @@ use std::fmt::Write as _;
 use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
 use ecad_model::geometry::{HAlign, VAlign};
 
-/// Formats a number compactly.
-fn n(v: f32) -> String {
-    let s = format!("{v:.4}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" {
-        "0".to_owned()
-    } else {
-        s.to_owned()
+/// Writes a number compactly at the end of `out`: at most four decimals, no trailing zeros
+/// and no minus on zero.
+fn num(out: &mut String, v: f32) {
+    // In ten-thousandths, which is exact in f64 for every f32; much faster than formatting
+    // the float, and the same digits.
+    let scaled = (f64::from(v) * 1e4).round_ties_even();
+    if scaled.is_nan() || scaled.abs() >= 1e15 {
+        // Not a number, or so large that it has no decimals.
+        let _ = write!(out, "{v:.0}");
+        return;
     }
+    if scaled < 0.0 {
+        out.push('-');
+    }
+    let scaled = scaled.abs() as u64;
+    let _ = write!(out, "{}", scaled / 10_000);
+    let mut decimals = scaled % 10_000;
+    if decimals > 0 {
+        out.push('.');
+        while decimals > 0 {
+            out.push(char::from(b'0' + (decimals / 1000) as u8));
+            decimals = decimals % 1000 * 10;
+        }
+    }
+}
+
+/// [`num`] as a string of its own, for the places that write few numbers.
+fn n(v: f32) -> String {
+    let mut s = String::new();
+    num(&mut s, v);
+    s
 }
 
 /// Escapes text for XML, dropping the characters XML 1.0 does not allow (control
@@ -39,14 +61,16 @@ fn esc(s: &str) -> String {
 }
 
 /// The `fill="…"` (or `stroke`) attribute pair of a colour, with its opacity when not opaque.
-fn paint(attr: &str, c: Rgba) -> String {
+fn paint(out: &mut String, attr: &str, c: Rgba) {
     let [r, g, b, a] = c.0;
-    let mut s = format!(r##"{attr}="#{r:02x}{g:02x}{b:02x}""##);
+    let _ = write!(out, r##"{attr}="#{r:02x}{g:02x}{b:02x}""##);
     if a < 255 {
-        let _ = write!(s, r#" {attr}-opacity="{}""#, n(f32::from(a) / 255.0));
+        let _ = write!(out, r#" {attr}-opacity="{}""#, n(f32::from(a) / 255.0));
     }
-    s
 }
+
+/// What the strokes of a layer inherit from its group; everything filled names its fill.
+const STROKES: &str = r#"fill="none" stroke-linecap="round" stroke-linejoin="round""#;
 
 /// Stands for the document's id in mask ids until the document is complete. [`esc`] keeps
 /// it out of any text.
@@ -63,25 +87,45 @@ impl W<'_> {
         if self.mirrored { -x } else { x }
     }
 
-    fn pt(&self, p: Pt) -> String {
-        format!("{} {}", n(self.x(p[0])), n(-p[1]))
+    fn pt(&mut self, p: Pt) {
+        let x = self.x(p[0]);
+        num(&mut self.out, x);
+        self.out.push(' ');
+        num(&mut self.out, -p[1]);
     }
 
-    fn path(&self, rings: &[Vec<Pt>], close: bool) -> String {
-        let mut d = String::new();
-        for r in rings {
-            if r.is_empty() {
-                continue;
-            }
+    /// The `d="…"` attribute of every ring (or polyline) with a point.
+    fn path(&mut self, rings: &[Vec<Pt>], close: bool) {
+        self.out.push_str("d=\"");
+        for r in rings.iter().filter(|r| !r.is_empty()) {
             for (i, p) in r.iter().enumerate() {
-                d.push(if i == 0 { 'M' } else { 'L' });
-                d.push_str(&self.pt(*p));
+                self.out.push(if i == 0 { 'M' } else { 'L' });
+                self.pt(*p);
             }
             if close {
-                d.push('Z');
+                self.out.push('Z');
             }
         }
-        d
+        self.out.push('"');
+    }
+
+    /// The colour and width of a stroke, closing its element. That it has no fill and round
+    /// caps and joins is written once, on the layer's group ([`STROKES`]).
+    fn stroke(&mut self, color: Rgba, width: f32) {
+        self.out.push(' ');
+        paint(&mut self.out, "stroke", color);
+        self.out.push_str(" stroke-width=\"");
+        num(&mut self.out, width);
+        self.out.push_str("\"/>");
+    }
+
+    /// An area filled by the even-odd rule.
+    fn area(&mut self, rings: &[Vec<Pt>], color: Rgba) {
+        self.out.push_str("<path ");
+        self.path(rings, true);
+        self.out.push(' ');
+        paint(&mut self.out, "fill", color);
+        self.out.push_str(r#" fill-rule="evenodd"/>"#);
     }
 
     fn item(&mut self, it: &Item, layer_color: Rgba) {
@@ -113,48 +157,37 @@ impl W<'_> {
 
     fn prim(&mut self, prim: &Prim, color: Rgba) {
         match prim {
-            Prim::Fill { rings } => {
-                let d = self.path(rings, true);
-                let _ = write!(
-                    self.out,
-                    r#"<path d="{d}" {} fill-rule="evenodd"/>"#,
-                    paint("fill", color)
-                );
-            }
+            Prim::Fill { rings } => self.area(rings, color),
             Prim::Stroke {
                 points,
                 width,
                 closed,
             } => {
-                let d = self.path(std::slice::from_ref(points), *closed);
-                let _ = write!(
-                    self.out,
-                    r#"<path d="{d}" fill="none" {} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-                    paint("stroke", color),
-                    n(*width)
-                );
+                self.out.push_str("<path ");
+                self.path(std::slice::from_ref(points), *closed);
+                self.stroke(color, *width);
             }
             Prim::Circle {
                 center,
                 radius,
                 width,
             } => {
-                let (cx, cy) = (n(self.x(center[0])), n(-center[1]));
+                let x = self.x(center[0]);
+                for (name, v) in [
+                    ("<circle cx=\"", x),
+                    ("\" cy=\"", -center[1]),
+                    ("\" r=\"", *radius),
+                ] {
+                    self.out.push_str(name);
+                    num(&mut self.out, v);
+                }
+                self.out.push('"');
                 if *width > 0.0 {
-                    let _ = write!(
-                        self.out,
-                        r#"<circle cx="{cx}" cy="{cy}" r="{}" fill="none" {} stroke-width="{}"/>"#,
-                        n(*radius),
-                        paint("stroke", color),
-                        n(*width)
-                    );
+                    self.stroke(color, *width);
                 } else {
-                    let _ = write!(
-                        self.out,
-                        r#"<circle cx="{cx}" cy="{cy}" r="{}" {}/>"#,
-                        n(*radius),
-                        paint("fill", color)
-                    );
+                    self.out.push(' ');
+                    paint(&mut self.out, "fill", color);
+                    self.out.push_str("/>");
                 }
             }
             Prim::Text { .. } => self.text(prim, color),
@@ -219,15 +252,10 @@ impl W<'_> {
         };
         if let Some(t) = prim.stroke_text() {
             // Stroke-font text is ink: draw its strokes, and keep the string findable.
-            let d = self.path(&t.strokes, false);
-            if !d.is_empty() {
-                let _ = write!(
-                    self.out,
-                    r#"<path aria-label="{}" d="{d}" fill="none" {} stroke-width="{}" stroke-linecap="round" stroke-linejoin="round"/>"#,
-                    esc(text),
-                    paint("stroke", color),
-                    n(t.pen)
-                );
+            if t.strokes.iter().any(|s| !s.is_empty()) {
+                let _ = write!(self.out, r#"<path aria-label="{}" "#, esc(text));
+                self.path(&t.strokes, false);
+                self.stroke(color, t.pen);
             }
             return;
         }
@@ -255,7 +283,7 @@ impl W<'_> {
             _ => "Liberation Sans, Arial, sans-serif",
         };
         let angle = layout.angle;
-        let mut transform = format!("translate({})", self.pt(*position));
+        let mut transform = format!("translate({} {})", n(self.x(position[0])), n(-position[1]));
         if angle.abs() > 1e-6 {
             let _ = write!(transform, " rotate({})", n(angle));
         }
@@ -267,10 +295,11 @@ impl W<'_> {
         };
         let _ = write!(
             self.out,
-            r#"<text xml:space="preserve" transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" {}{weight}{style}>"#,
-            n(em),
-            paint("fill", color)
+            r#"<text xml:space="preserve" transform="{transform}" font-family="{family}" font-size="{}" text-anchor="{h}" dominant-baseline="{baseline}" "#,
+            n(em)
         );
+        paint(&mut self.out, "fill", color);
+        let _ = write!(self.out, "{weight}{style}>");
         let lines: Vec<&str> = text.split('\n').collect();
         let line_h = layout.line_pitch;
         let first = layout.first_baseline.unwrap_or(match layout.v {
@@ -333,7 +362,7 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
     let (width, height) = (f.max[0] - f.min[0], f.max[1] - f.min[1]);
     let _ = write!(
         w.out,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm"><rect x="{}" y="{}" width="{}" height="{}" {}/>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm"><rect x="{}" y="{}" width="{}" height="{}" "#,
         n(x),
         n(y),
         n(width),
@@ -343,16 +372,12 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         n(x),
         n(y),
         n(width),
-        n(height),
-        paint("fill", drawing.background)
+        n(height)
     );
+    paint(&mut w.out, "fill", drawing.background);
+    w.out.push_str("/>");
     for (rings, color) in drawing.substrate.iter().chain(&drawing.substrate_regions) {
-        let d = w.path(rings, true);
-        let _ = write!(
-            w.out,
-            r#"<path d="{d}" {} fill-rule="evenodd"/>"#,
-            paint("fill", *color)
-        );
+        w.area(rings, *color);
     }
     let mut masks = 0;
     for l in drawing.layers.iter().filter(|l| visible(l)) {
@@ -399,7 +424,11 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         let closed = std::mem::replace(&mut w.out, before);
         // Append directly, so a large copper layer needs no second copy
         // of the complete group while its masks are being assembled.
-        let _ = write!(w.out, r#"<g data-layer="{}"{opacity}>"#, esc(&l.key));
+        let _ = write!(
+            w.out,
+            r#"<g data-layer="{}"{opacity} {STROKES}>"#,
+            esc(&l.key)
+        );
         w.out
             .reserve(closed.len() + openers.iter().map(String::len).sum::<usize>() + 4);
         for opener in openers.iter().rev() {
@@ -441,6 +470,41 @@ fn base64_encode(data: &[u8], out: &mut String) {
             } else {
                 out.push('=');
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_written_compactly() {
+        for (v, want) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (-0.000_01, "0"),
+            (1.5, "1.5"),
+            (-20.0, "-20"),
+            (100.0, "100"),
+            (0.000_1, "0.0001"),
+            (12_345.679, "12345.6787"),
+        ] {
+            let mut out = "x0.".to_owned();
+            num(&mut out, v);
+            assert_eq!(out, format!("x0.{want}"));
+        }
+        // The digits are those of the standard formatting, ties and huge values included.
+        let mut bits = 1u32;
+        let ties = (1..200u16).map(|i| f32::from(i) / 32.0);
+        let any = std::iter::repeat_with(|| {
+            bits = bits.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f32::from_bits(bits)
+        });
+        for v in ties.chain(any.take(20_000)) {
+            let full = format!("{v:.4}");
+            let want = full.trim_end_matches('0').trim_end_matches('.');
+            assert_eq!(n(v), if want == "-0" { "0" } else { want }, "{v:e}");
         }
     }
 }
