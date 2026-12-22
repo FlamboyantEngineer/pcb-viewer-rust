@@ -23,7 +23,7 @@ use std::collections::HashMap;
 
 use crate::board::{Board, Pad};
 use crate::geometry::Coord;
-use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer};
+use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer, StackEntry};
 
 /// Permittivity assumed for a dielectric the source gives none for (FR-4 core, as KiCad).
 pub const DEFAULT_DIELECTRIC_CONSTANT: f64 = 4.5;
@@ -79,31 +79,44 @@ impl DelayModel {
     /// Builds the model from the board's stack-up.
     pub fn from_board(board: &Board) -> Self {
         let copper = board.copper_layers();
-        let mut assumed = false;
+        let mut assumed;
+        // Thickness of a run of stack rows, the same times its permittivity, and whether a
+        // permittivity was missing.
+        let run = |rows: &[StackEntry]| {
+            rows.iter()
+                .filter(|row| row.material.structural() && row.thickness > 0)
+                .fold((0.0, 0.0, false), |(t, te, missing), row| {
+                    let h = row.thickness as f64;
+                    let er = row
+                        .dielectric_constant
+                        .filter(|v| *v >= 1.0 && (h * *v).is_finite());
+                    (
+                        t + h,
+                        te + h * er.unwrap_or(DEFAULT_DIELECTRIC_CONSTANT),
+                        missing || er.is_none(),
+                    )
+                })
+        };
         // Only dielectric runs between actual foils affect delay. A cover
         // film or reinforcement outside the stack needs no assumed Er.
-        let gaps: Vec<(f64, f64)> = if let Some(positions) = super::stackup_foils(board, &copper)
-            && copper.len() >= 2
-        {
-            positions
-                .windows(2)
-                .map(|w| {
-                    board.stackup[w[0] + 1..w[1]]
-                        .iter()
-                        .filter(|row| row.material.structural() && row.thickness > 0)
-                        .fold((0.0, 0.0), |(t, te), row| {
-                            let h = row.thickness as f64;
-                            let er = row
-                                .dielectric_constant
-                                .filter(|v| *v >= 1.0 && (h * *v).is_finite())
-                                .unwrap_or_else(|| {
-                                    assumed = true;
-                                    DEFAULT_DIELECTRIC_CONSTANT
-                                });
-                            (t + h, te + h * er)
-                        })
-                })
-                .collect()
+        // A single foil lies on the thicker of the two sides.
+        let runs: Option<Vec<(f64, f64, bool)>> = match super::stackup_foils(board, &copper) {
+            Some(foils) if foils.len() >= 2 => Some(
+                foils
+                    .windows(2)
+                    .map(|w| run(&board.stackup[w[0] + 1..w[1]]))
+                    .collect(),
+            ),
+            Some(foils) => foils.first().and_then(|&foil| {
+                let (above, below) = (run(&board.stackup[..foil]), run(&board.stackup[foil + 1..]));
+                let side = if above.0 > below.0 { above } else { below };
+                (side.0 > 0.0).then(|| vec![side])
+            }),
+            None => None,
+        };
+        let gaps: Vec<(f64, f64)> = if let Some(runs) = runs {
+            assumed = runs.iter().any(|run| run.2);
+            runs.into_iter().map(|(t, te, _)| (t, te)).collect()
         } else {
             assumed = true;
             let thickness = if board.thickness > 0 {

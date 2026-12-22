@@ -41,8 +41,9 @@ use std::collections::HashMap;
 
 use ecad_model::geometry::{
     Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
-    flatten_arc_into,
+    arc_steps, flatten_arc_into,
 };
+use ecad_model::outline::bezier_steps;
 
 /// A 2D point in millimetres, Y up.
 pub type Pt = [f32; 2];
@@ -407,7 +408,10 @@ pub fn image_corners(min: Pt, max: Pt, rotation: f32) -> [Pt; 4] {
 /// A drawable primitive, in millimetres.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Prim {
-    /// A filled area: the first ring is the outline, the rest are holes (even-odd).
+    /// A filled area: the first ring is the outline, the rest are holes. The area is where
+    /// the outline winds a non-zero number of times, less the inside of every hole; in the
+    /// drawings of this crate's board functions the rings never cross or overlap, so that
+    /// the even-odd rule gives the same picture. [`tess::resolve_fill`] does this for others.
     Fill {
         /// Rings.
         rings: Vec<Vec<Pt>>,
@@ -1194,12 +1198,9 @@ fn rank(o: Owner) -> u8 {
 fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
     match &i.prim {
         Prim::Fill { rings } => {
-            let mut inside = false;
-            for r in rings {
-                if point_in_ring(r, p) {
-                    inside = !inside;
-                }
-            }
+            let inside = rings.split_first().is_some_and(|(outline, holes)| {
+                winds(outline, p) && !holes.iter().any(|h| winds(h, p))
+            });
             inside || rings.iter().any(|r| dist_to_polyline(r, true, p) <= tol)
         }
         Prim::Stroke {
@@ -1242,6 +1243,19 @@ fn item_hit(i: &Item, p: Pt, tol: f32) -> bool {
             *opacity > 0.0 && (point_in_ring(&ring, p) || dist_to_polyline(&ring, true, p) <= tol)
         }
     }
+}
+
+/// Whether the closed ring winds around `p` a non-zero number of times.
+fn winds(ring: &[Pt], p: Pt) -> bool {
+    let mut turns = 0i64;
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+        {
+            turns += if b[1] > a[1] { 1 } else { -1 };
+        }
+    }
+    turns != 0
 }
 
 /// Whether `p` is inside the closed ring (even-odd).
@@ -1385,11 +1399,18 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             radius_y,
             rotation,
         } => {
-            let n = 48;
+            // A non-finite angle counts as 0 (CONTRACT D9).
+            let rotation = if rotation.is_finite() { *rotation } else { 0.0 };
+            // The chords of a circle around the ellipse. Never fewer than 48, so that small
+            // ellipses look round when enlarged.
+            let radius = radius_x.unsigned_abs().max(radius_y.unsigned_abs()) as f64;
+            let n = arc_steps(radius, 360.0, TOLERANCE)
+                .max(48)
+                .next_multiple_of(4);
             let (s, c) = rotation.to_radians().sin_cos();
             let ring = (0..n)
                 .map(|i| {
-                    let t = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+                    let t = i as f64 / n as f64 * std::f64::consts::TAU;
                     let (x, y) = (*radius_x as f64 * t.cos(), *radius_y as f64 * t.sin());
                     pt(Point::from_f64(
                         center.x as f64 + x * c - y * s,
@@ -1430,16 +1451,16 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             closed: true,
         },
         Shape::Bezier { points } => {
-            let [p0, p1, p2, p3] = points.map(pt);
-            let v = (0..=24)
+            let [p0, p1, p2, p3] = points.map(|p| [p.x as f64 / 1e6, p.y as f64 / 1e6]);
+            // Never fewer than 24, so that small curves look smooth when enlarged.
+            let n = bezier_steps(points, TOLERANCE).max(24);
+            let v = (0..=n)
                 .map(|i| {
-                    let t = i as f32 / 24.0;
+                    let t = i as f64 / n as f64;
                     let u = 1.0 - t;
                     let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                    [
-                        w[0] * p0[0] + w[1] * p1[0] + w[2] * p2[0] + w[3] * p3[0],
-                        w[0] * p0[1] + w[1] * p1[1] + w[2] * p2[1] + w[3] * p3[1],
-                    ]
+                    [0, 1]
+                        .map(|k| (w[0] * p0[k] + w[1] * p1[k] + w[2] * p2[k] + w[3] * p3[k]) as f32)
                 })
                 .collect();
             Flat {
@@ -1466,8 +1487,8 @@ pub fn dash_pattern(dash: ecad_model::geometry::Dash, width: f32) -> Option<Vec<
 }
 
 /// A stroked primitive split into the marks of `dash` ([`dash_pattern`], [`dashed`]): an
-/// outlined circle becomes a 72-gon first. Fills, filled circles, text and solid strokes come
-/// back unchanged.
+/// outlined circle becomes chords within [`TOLERANCE`] first. Fills, filled circles, text and
+/// solid strokes come back unchanged.
 pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
     let pattern = match &p {
         Prim::Stroke { width, .. } => dash_pattern(dash, *width),
@@ -1487,16 +1508,7 @@ pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
             center,
             radius,
             width,
-        } => (
-            (0..72)
-                .map(|i| {
-                    let a = i as f32 / 72.0 * std::f32::consts::TAU;
-                    [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
-                })
-                .collect(),
-            width,
-            true,
-        ),
+        } => (tess::circle_points(center, radius), width, true),
         other => return vec![other],
     };
     dashed(&points, closed, &pattern)
@@ -1609,9 +1621,7 @@ pub fn shape_prims(s: &Shape, width: f32, filled: bool) -> Vec<Prim> {
     let f = flatten_shape(s);
     let mut out = Vec::new();
     if filled && f.closed {
-        out.push(Prim::Fill {
-            rings: f.rings.clone(),
-        });
+        out.extend(tess::fill_prims(f.rings.clone()));
     }
     if stroked && (width > 0.0 || !filled || !f.closed) {
         for r in f.rings {

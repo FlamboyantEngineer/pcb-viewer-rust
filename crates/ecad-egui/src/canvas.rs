@@ -9,13 +9,13 @@ use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, R
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
-    Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
-    pos2, vec2,
+    Align2, Color32, EventFilter, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::camera::Camera2d;
 
-mod gpu;
+pub(crate) mod gpu;
 mod net;
 #[cfg(feature = "images")]
 mod picture;
@@ -92,6 +92,11 @@ pub enum OverlayKind {
 }
 
 const PIN_FOOT_RADIUS: f32 = 2.5;
+/// Opacity of a sheet's artwork that is not selected under [`Highlight::dim_others`].
+const SHEET_DIM: f32 = 0.35;
+/// Boxes a [`BoxList`] tests one by one; past this many it answers by their common box, so
+/// that a sheet with many items is not compared pair by pair.
+const MAX_BOXES: usize = 1024;
 /// Device-pixel em of the middle rung of the text layout ladder ([`DrawingView::text_shape`]).
 const TEXT_RUNG_BASE: f32 = 10.0;
 
@@ -105,6 +110,65 @@ enum ProjectedOverlay {
         body: Rect,
         tag: Option<Rect>,
     },
+}
+
+/// What the camera does once the view has a rectangle; the last request wins.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pending {
+    Nothing,
+    /// Fit the drawing.
+    Fit,
+    /// Fit, then [`DrawingView::focus`].
+    Focus(Bounds),
+    /// Fit, then [`DrawingView::set_zoom_factor`].
+    Factor(f32),
+}
+
+/// Boxes to test others against (see [`MAX_BOXES`]).
+struct BoxList {
+    union: Bounds,
+    boxes: Vec<Bounds>,
+}
+
+impl BoxList {
+    fn new() -> Self {
+        Self {
+            union: Bounds::EMPTY,
+            boxes: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, b: Bounds) {
+        self.union.union(&b);
+        if self.boxes.len() <= MAX_BOXES {
+            self.boxes.push(b);
+        }
+    }
+
+    /// Whether `b` meets one of the boxes; may also say so when there are very many.
+    fn meets(&self, b: &Bounds) -> bool {
+        self.union.intersects(b)
+            && (self.boxes.len() > MAX_BOXES || self.boxes.iter().any(|o| o.intersects(b)))
+    }
+}
+
+/// Whether `prim` is filled ink that hides what lies under it.
+fn is_area(prim: &Prim) -> bool {
+    match prim {
+        Prim::Fill { .. } => true,
+        Prim::Circle { width, .. } => *width <= 0.0,
+        _ => false,
+    }
+}
+
+fn is_stroke_text(it: &Item) -> bool {
+    matches!(
+        it.prim,
+        Prim::Text {
+            font: TextFont::Stroke,
+            ..
+        }
+    )
 }
 
 impl Overlay {
@@ -171,6 +235,8 @@ struct LayerMesh {
 /// A stretch of vector artwork followed by any pictures at this point in the
 /// paint order. Keeps indexing the original layer for picking and highlighting.
 struct Batch {
+    /// The layer's items in this batch.
+    items: std::ops::Range<usize>,
     mesh: Tess,
     /// Stroke-font text of the layer, tessellated with its true pen width.
     text_mesh: Tess,
@@ -205,19 +271,27 @@ struct TextLines {
     strokes: Vec<Vec<Pt>>,
 }
 
-fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
+/// Prepares layer `l`, whose items have the bounds `bounds`.
+fn layer_mesh(l: &DrawLayer, bounds: &[Bounds], on_gpu: bool) -> LayerMesh {
     // A sheet picture can be behind wires or between symbol graphics and pins.
-    // End a batch only after the last picture in a run. Never split a PCB film:
-    // clear polarity and net coats apply to the whole layer.
+    // End a batch only after the last picture in a run. Text and lines thinner than a pixel
+    // are drawn over the fills of their batch, so end one too before a fill that lies over
+    // them (PV-DRAW-1.2). Never split a PCB film: clear polarity and net coats apply to the
+    // whole layer.
     let mut batches = Vec::with_capacity(1);
     let mut start = 0;
     if l.kind == ecad_draw::LayerKind::Schematic {
-        for (i, pair) in l.items.windows(2).enumerate() {
-            if matches!(pair[0].prim, Prim::Image { .. })
-                && !matches!(pair[1].prim, Prim::Image { .. })
-            {
-                batches.push(batch(l, start..i + 1, on_gpu));
-                start = i + 1;
+        let image = |i: usize| matches!(l.items[i].prim, Prim::Image { .. });
+        let mut over_fills = BoxList::new();
+        for (i, (it, b)) in l.items.iter().zip(bounds).enumerate() {
+            let area = is_area(&it.prim);
+            if i > start && (image(i - 1) && !image(i) || area && over_fills.meets(b)) {
+                batches.push(batch(l, start..i, on_gpu));
+                start = i;
+                over_fills = BoxList::new();
+            }
+            if !area && !image(i) {
+                over_fills.push(*b);
             }
         }
     }
@@ -231,15 +305,6 @@ fn layer_mesh(l: &DrawLayer, on_gpu: bool) -> LayerMesh {
 fn batch(l: &DrawLayer, range: std::ops::Range<usize>, on_gpu: bool) -> Batch {
     let items = &l.items[range.clone()];
     let indexed = || range.clone().zip(items);
-    let is_stroke_text = |it: &Item| {
-        matches!(
-            it.prim,
-            Prim::Text {
-                font: TextFont::Stroke,
-                ..
-            }
-        )
-    };
     // A PCB layer is a single physical film. Merge its coverage once while the
     // drawing is prepared. Keep the display list unchanged for selection and hits.
     // Schematic items retain their individual paint and z-order.
@@ -326,6 +391,7 @@ fn batch(l: &DrawLayer, range: std::ops::Range<usize>, on_gpu: bool) -> Batch {
         }
     }
     Batch {
+        items: range,
         lines,
         min_line,
         outline_texts,
@@ -366,7 +432,7 @@ pub struct DrawingView {
     pub style: LayerStyle,
     /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
     pub selection_look: SelectionLook,
-    fitted: bool,
+    pending: Pending,
     screen: Option<(u64, Vec<Shape>)>,
     /// The font atlas fill ratio at the end of the last [`DrawingView::show`]. egui clears
     /// the atlas when it passes 80 %, which leaves the glyphs of cached text pointing at
@@ -380,6 +446,13 @@ pub struct DrawingView {
     selection_tessellations: u64,
     hover_cache: Option<(u64, Owner, Option<Shape>)>,
     drag_box: Option<Pos2>,
+    /// egui's number of the last pass that showed the view: a selection box does not
+    /// outlive a pass without the view, which may have missed the release.
+    last_pass: u64,
+    /// What a selection repaints in the artwork of a sheet.
+    repaint: Option<selection::SheetRepaint>,
+    /// The largest net id of the drawing.
+    max_net: Option<usize>,
     last_rect: Rect,
     fonts_ready: bool,
     /// Bounds of every item, computed once per drawing for picking.
@@ -466,7 +539,7 @@ impl DrawingView {
             active_layer: None,
             navigation: NavigationScheme::default(),
             style: LayerStyle::default(),
-            fitted: false,
+            pending: Pending::Fit,
             screen: None,
             atlas_fill: 0.0,
             selection_look: SelectionLook::default(),
@@ -475,6 +548,9 @@ impl DrawingView {
             selection_tessellations: 0,
             hover_cache: None,
             drag_box: None,
+            last_pass: 0,
+            repaint: None,
+            max_net: None,
             last_rect: Rect::NOTHING,
             fonts_ready: false,
             item_bounds: ItemBounds::default(),
@@ -522,6 +598,11 @@ impl DrawingView {
         self.screen = None;
         self.highlight_cache = None;
         self.selection_tess = None;
+        self.repaint = None;
+        self.net_mask = None;
+        self.max_net = (self.drawing.layers.iter())
+            .flat_map(|l| l.items.iter().filter_map(|it| it.net))
+            .max();
         self.hover_cache = None;
         self.item_bounds = self.drawing.item_bounds();
         self.pick_owners = None;
@@ -551,6 +632,7 @@ impl DrawingView {
         self.meshes = self.drawing.layers.iter().map(|_| None).collect();
         self.gpu_substrate = self.gpu_substrate_mesh();
         self.net_mask = None;
+        self.repaint = None;
         self.screen = None;
     }
 
@@ -597,26 +679,57 @@ impl DrawingView {
 
     /// Fits the whole drawing on the next frame.
     pub fn fit(&mut self) {
-        self.fitted = false;
+        self.pending = Pending::Fit;
     }
 
     /// Restore an existing camera without refitting on the next frame.
     pub fn restore_camera(&mut self, camera: Camera2d) {
         self.camera = camera;
-        self.fitted = true;
+        self.pending = Pending::Nothing;
         self.screen = None;
     }
 
-    /// Centres on `b` and zooms so it fills about a third of the view.
-    pub fn focus(&mut self, b: &Bounds) {
-        if b.is_empty() || self.last_rect == Rect::NOTHING {
+    /// Carries out the pending camera request in `rect`. A drawing without a frame cannot be
+    /// fitted: the request then waits for one that has a frame.
+    fn settle(&mut self, rect: Rect) {
+        let request = self.pending;
+        if request == Pending::Nothing {
             return;
         }
+        if !self.drawing.frame.is_empty() {
+            self.camera.fit(rect, &self.drawing.frame);
+            self.pending = Pending::Nothing;
+        }
+        match request {
+            Pending::Nothing | Pending::Fit => {}
+            Pending::Focus(b) => {
+                self.focus_in(rect, &b);
+                self.pending = Pending::Nothing;
+            }
+            Pending::Factor(z) => self.scale_to(rect, z),
+        }
+        self.screen = None;
+    }
+
+    /// Centres on `b` and zooms so it fills about a third of the view. Before the first frame
+    /// the view does so when it is shown.
+    pub fn focus(&mut self, b: &Bounds) {
+        if b.is_empty() {
+            return;
+        }
+        if self.last_rect == Rect::NOTHING {
+            self.pending = Pending::Focus(*b);
+            return;
+        }
+        self.settle(self.last_rect);
+        self.pending = Pending::Nothing;
+        self.focus_in(self.last_rect, b);
+        self.screen = None;
+    }
+
+    fn focus_in(&mut self, rect: Rect, b: &Bounds) {
         let mut cam = self.camera;
-        cam.fit(
-            self.last_rect,
-            &b.expand(b.size()[0].max(b.size()[1]).max(2.0)),
-        );
+        cam.fit(rect, &b.expand(b.size()[0].max(b.size()[1]).max(2.0)));
         self.camera.center = cam.center;
         self.camera.scale = cam.scale.min(self.camera.scale.max(cam.scale * 0.5));
         self.screen = None;
@@ -628,18 +741,40 @@ impl DrawingView {
         self.pick_owners()
     }
 
-    /// Zoom as a factor of the fitted zoom.
+    /// Zoom as a factor of the fitted zoom; 1 before the first frame.
     pub fn zoom_factor(&self) -> f32 {
+        if self.last_rect == Rect::NOTHING {
+            return 1.0;
+        }
         let mut fit = Camera2d::default();
         fit.fit(self.last_rect, &self.drawing.frame);
         self.camera.scale / fit.scale.max(1e-6)
     }
 
-    /// Sets the zoom as a factor of the fitted zoom, around the view centre.
+    /// Sets the zoom as a factor of the fitted zoom, around the view centre. Before the first
+    /// frame the view does so when it is shown. A factor that is not finite is ignored.
     pub fn set_zoom_factor(&mut self, z: f32) {
+        if !z.is_finite() {
+            return;
+        }
+        if self.last_rect == Rect::NOTHING {
+            self.pending = Pending::Factor(z);
+            return;
+        }
+        self.settle(self.last_rect);
+        self.scale_to(self.last_rect, z);
+        self.screen = None;
+    }
+
+    fn scale_to(&mut self, rect: Rect, z: f32) {
         let mut fit = Camera2d::default();
-        fit.fit(self.last_rect, &self.drawing.frame);
-        self.camera.scale = (fit.scale * z).clamp(0.05, 50_000.0);
+        fit.fit(rect, &self.drawing.frame);
+        self.camera.scale = (fit.scale * z).clamp(Camera2d::MIN_SCALE, Camera2d::MAX_SCALE);
+    }
+
+    /// Zooms by `factor` keeping the world point under `anchor`.
+    fn zoom_by(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
+        self.camera.zoom_at(rect, anchor, factor);
         self.screen = None;
     }
 
@@ -654,6 +789,9 @@ impl DrawingView {
         if self.fonts_ready != fonts_ready {
             self.fonts_ready = fonts_ready;
             self.screen = None;
+            // Boxes around text were measured in the other font.
+            self.highlight_cache = None;
+            self.hover_cache = None;
         }
         // The GPU path could not build its shaders: draw the layers as egui triangles.
         if self.gpu && self.gpu_failed.load(std::sync::atomic::Ordering::Relaxed) {
@@ -662,13 +800,16 @@ impl DrawingView {
         }
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let mut ev = ViewEvents::default();
-        if rect.width() < 2.0 || rect.height() < 2.0 {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let tiny = rect.width() < 2.0 || rect.height() < 2.0;
+        if tiny || pass.abs_diff(self.last_pass) > 1 {
+            self.drag_box = None;
+        }
+        self.last_pass = pass;
+        if tiny {
             return ev;
         }
-        if !self.fitted {
-            self.camera.fit(rect, &self.drawing.frame);
-            self.fitted = true;
-        }
+        self.settle(rect);
         if self.last_rect != rect && self.last_rect != Rect::NOTHING {
             // Keep the centre when the panel resizes.
             self.screen = None;
@@ -694,22 +835,31 @@ impl DrawingView {
                 _ => true,
             };
             if (zoom_delta - 1.0).abs() > 1e-6 {
-                self.camera.zoom_at(rect, anchor, zoom_delta);
-                self.screen = None;
+                self.zoom_by(rect, anchor, zoom_delta);
             } else if scroll != egui::Vec2::ZERO {
                 if wheel_zooms && !modifiers.shift {
-                    self.camera.zoom_at(rect, anchor, (scroll.y / 200.0).exp());
+                    self.zoom_by(rect, anchor, (scroll.y / 200.0).exp());
+                } else if modifiers.shift && self.navigation == NavigationScheme::KiCad {
+                    // KiCad scrolls up and down with Shift.
+                    self.camera.pan(vec2(0.0, scroll.x + scroll.y));
                 } else {
-                    self.camera.pan(if modifiers.shift {
-                        vec2(scroll.y, scroll.x)
-                    } else {
-                        scroll
-                    });
+                    // egui has already turned the wheel sideways while Shift is held.
+                    self.camera.pan(scroll);
                 }
                 self.screen = None;
             }
         }
-        if response.hovered() || response.has_focus() {
+        if response.has_focus() {
+            // The arrow keys belong to the view: egui would move the focus with them, and the
+            // next Enter would press another widget. Tab still leaves the view.
+            let arrows = EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..EventFilter::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+        }
+        if crate::takes_keys(&response) {
             if ui.input(|i| i.key_pressed(Key::Home)) {
                 self.camera.fit(rect, &self.drawing.frame);
                 self.screen = None;
@@ -730,12 +880,10 @@ impl DrawingView {
                 }
             }
             if ui.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
-                self.camera.zoom_at(rect, rect.center(), 1.25);
-                self.screen = None;
+                self.zoom_by(rect, rect.center(), 1.25);
             }
             if ui.input(|i| i.key_pressed(Key::Minus)) {
-                self.camera.zoom_at(rect, rect.center(), 0.8);
-                self.screen = None;
+                self.zoom_by(rect, rect.center(), 0.8);
             }
         }
         let box_drag = match self.navigation {
@@ -917,9 +1065,15 @@ impl DrawingView {
         // Changing selection alone does not change the document artwork; a highlighted
         // net does.
         let nets = self.board_nets(h);
-        (h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && nets.is_none())
-            .hash(&mut s);
+        let dim = h.dim_others && !h.selected.is_empty() && nets.is_none();
+        dim.hash(&mut s);
         nets.hash(&mut s);
+        // On a sheet the selection stays bright among dimmed artwork, and KiCad's look lights
+        // the bodies of the selection in their place.
+        if self.is_sheet() && (dim || self.selection_look == SelectionLook::KiCad) {
+            self.selection_look.hash(&mut s);
+            h.selected.hash(&mut s);
+        }
         // Laid-out text belongs to the fonts of the current style and scale.
         ui.visuals().dark_mode.hash(&mut s);
         ui.ctx().pixels_per_point().to_bits().hash(&mut s);
@@ -935,6 +1089,13 @@ impl DrawingView {
                 .iter()
                 .any(|l| l.kind != ecad_draw::LayerKind::Schematic)
         })
+    }
+
+    fn is_sheet(&self) -> bool {
+        self.drawing
+            .layers
+            .iter()
+            .any(|l| l.kind == ecad_draw::LayerKind::Schematic)
     }
 
     /// Screen rectangle of a world box.
@@ -1038,7 +1199,8 @@ impl DrawingView {
         let drawing = Arc::clone(&self.drawing);
         let layers: Vec<&DrawLayer> = missing.iter().map(|&i| &drawing.layers[i]).collect();
         let on_gpu = self.gpu;
-        let made = prepare::layers(&layers, |l| layer_mesh(l, on_gpu));
+        let bounds = &self.item_bounds.0;
+        let made = prepare::indexed(&layers, |j, l| layer_mesh(l, &bounds[missing[j]], on_gpu));
         for (i, m) in missing.into_iter().zip(made) {
             self.meshes[i] = Some(m);
         }
@@ -1139,24 +1301,27 @@ impl DrawingView {
         if let Some(n) = net {
             if self.gpu {
                 if self.net_mask.as_ref().is_none_or(|m| !m.is_for(n)) {
-                    self.net_mask = Some(Arc::new(gpu::NetMask::new(n)));
+                    self.net_mask = Some(Arc::new(gpu::NetMask::new(n, self.max_net)));
                 }
             } else {
                 self.prepare_nets(n);
             }
         }
-        let mask = net.and(self.net_mask.as_ref());
         let net_dim = Tint {
             alpha: 1.0,
             dim: net.map(|_| (c32(self.drawing.fade_color()), self.style.others_brightness)),
         };
-        let dim = h.dim_others && (!h.selected.is_empty() || !h.nets.is_empty()) && net.is_none();
+        // Net ids are board nets: they light nothing on a sheet, so they dim nothing there.
+        let dim = h.dim_others && !h.selected.is_empty() && net.is_none();
         let dim_board = dim
             && self
                 .drawing
                 .layers
                 .iter()
                 .any(|l| l.kind != ecad_draw::LayerKind::Schematic);
+        let dim_sheet = dim && !dim_board;
+        self.prepare_repaint(h, dim_sheet);
+        let mask = net.and(self.net_mask.as_ref());
         let order = self.layer_order();
         let view = cam.visible(rect);
         let min_text_px = 3.5;
@@ -1180,8 +1345,8 @@ impl DrawingView {
                 .is_some_and(|a| a != &layer.key && layer.kind == ecad_draw::LayerKind::Copper)
             {
                 0.6
-            } else if dim && !dim_board {
-                0.35
+            } else if dim_sheet {
+                SHEET_DIM
             } else {
                 1.0
             };
@@ -1208,6 +1373,8 @@ impl DrawingView {
             let ink = |it: &Item| {
                 if net.is_some_and(|n| it.net.is_some_and(|i| n.contains(&i))) {
                     Tint::from(alpha)
+                } else if dim_sheet && it.owner.is_some_and(|o| self.covers(h, o, true)) {
+                    Tint::from(1.0)
                 } else {
                     rest
                 }
@@ -1216,7 +1383,12 @@ impl DrawingView {
             let Some(prepared) = self.meshes.get(li).and_then(Option::as_ref) else {
                 continue;
             };
-            for m in &prepared.batches {
+            let repaint = self.repaint.as_ref();
+            if let Some(paper) = repaint.and_then(|r| r.paper(li)) {
+                shapes.extend(self.mesh_shape(rect, paper, 1.0));
+            }
+            for (bi, m) in prepared.batches.iter().enumerate() {
+                let repaint = repaint.and_then(|r| r.batch(li, bi));
                 // The whole layer dimmed, then each highlighted net's coat over it.
                 let mut coats = Vec::new();
                 if let Some(g) = &m.gpu {
@@ -1241,11 +1413,17 @@ impl DrawingView {
                 } else {
                     shapes.extend(coats);
                 }
+                if let Some(r) = repaint {
+                    shapes.extend(self.mesh_shape(rect, &r.art, 1.0));
+                }
                 if m.min_pen * cam.scale >= 1.5 {
                     if let Some(t) = &m.gpu_text {
                         shapes.extend(self.gpu_shape(rect, t, rest, None));
                     } else {
                         shapes.extend(self.mesh_shape(rect, &m.text_mesh, rest));
+                    }
+                    if let Some(r) = repaint {
+                        shapes.extend(self.mesh_shape(rect, &r.text, 1.0));
                     }
                 } else if hairlines {
                     // Pens thinner than a pixel and a half would break up in an unsmoothed
@@ -1423,7 +1601,8 @@ impl DrawingView {
         let layout = it.prim.outline_layout(self.camera.mirrored)?;
         // egui sizes fonts by their em; the model gives the cap height.
         let px = layout.em * self.camera.scale;
-        if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
+        // The layout stops growing at the top of the ladder, so large text costs no more.
+        if !px.is_finite() || px < min_px || !bounds.expand(*height).intersects(&view) {
             return None;
         }
         let color = tint.apply(c32(it.color.unwrap_or(layer.color)));
@@ -1481,17 +1660,14 @@ impl DrawingView {
         // The galley's origin is its top-left corner. Offset the requested anchor
         // before rotating, including an Altium baseline measured from the first line.
         let mut pivot = Align2([h_align, v_align]).pos_in_rect(&galley.rect);
-        if let Some(first) = layout.first_baseline
-            && let Some(row) = galley.rows.first()
-            && let Some(g) = row.glyphs.first()
-        {
+        // Every row has the same height and baseline, so any glyph tells where the first
+        // baseline is, also when the first line is empty. Without a glyph nothing is drawn.
+        let glyph = galley.rows.iter().find_map(|r| r.glyphs.first())?;
+        let baseline = galley.rows.first()?.pos.y + glyph.pos.y;
+        if let Some(first) = layout.first_baseline {
             // KiCad: the first baseline lies `first` below the anchor, at the galley's em.
-            pivot.y = row.pos.y + g.pos.y - first / layout.em * size;
-        } else if layout.baseline_on_anchor
-            && let Some(row) = galley.rows.first()
-            && let Some(g) = row.glyphs.first()
-        {
-            let baseline = row.pos.y + g.pos.y;
+            pivot.y = baseline - first / layout.em * size;
+        } else if layout.baseline_on_anchor {
             match layout.v {
                 VAlign::Bottom => pivot.y = baseline,
                 VAlign::Middle if galley.rows.len() == 1 => {
@@ -1599,8 +1775,14 @@ impl DrawingView {
         Some(Shape::Vec(out))
     }
 
-    fn project_overlay(&self, rect: Rect, o: &Overlay) -> ProjectedOverlay {
-        match o.kind {
+    /// `None` for a marker without a place: an empty zone or a point that is not finite.
+    fn project_overlay(&self, rect: Rect, o: &Overlay) -> Option<ProjectedOverlay> {
+        let finite = |p: Pt| p.iter().all(|v| v.is_finite());
+        let placed = match o.kind {
+            OverlayKind::Point(p) => finite(p),
+            OverlayKind::Zone(b) => !b.is_empty() && finite(b.min) && finite(b.max),
+        };
+        placed.then(|| match o.kind {
             OverlayKind::Point(point) => {
                 let anchor = self.camera.to_screen(rect, point);
                 ProjectedOverlay::Pin {
@@ -1614,12 +1796,12 @@ impl DrawingView {
                 let tag = o.label.as_ref().map(|label| {
                     Rect::from_min_size(
                         body.left_top() - vec2(0.0, 18.0),
-                        vec2(8.0 + 7.0 * label.len() as f32, 16.0),
+                        vec2(8.0 + 7.0 * label.chars().count() as f32, 16.0),
                     )
                 });
                 ProjectedOverlay::Zone { body, tag }
             }
-        }
+        })
     }
 
     /// Test a world-space pointer against a marker in the most recent viewport.
@@ -1635,7 +1817,10 @@ impl DrawingView {
             return false;
         }
         let edge = TOLERANCE + overlay.stroke().width / 2.0;
-        match self.project_overlay(rect, overlay) {
+        let Some(projected) = self.project_overlay(rect, overlay) else {
+            return false;
+        };
+        match projected {
             ProjectedOverlay::Pin {
                 anchor,
                 head,
@@ -1653,7 +1838,10 @@ impl DrawingView {
     }
 
     fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
-        match self.project_overlay(rect, o) {
+        let Some(projected) = self.project_overlay(rect, o) else {
+            return;
+        };
+        match projected {
             ProjectedOverlay::Pin {
                 anchor,
                 head,
@@ -2607,7 +2795,7 @@ mod tests {
             .filter(|m| {
                 m.gpu
                     .as_ref()
-                    .is_some_and(|g| g.has_any(&super::gpu::NetMask::new(&[net].into())))
+                    .is_some_and(|g| g.has_any(&super::gpu::NetMask::new(&[net].into(), Some(net))))
             })
             .count();
         let lit = Highlight {

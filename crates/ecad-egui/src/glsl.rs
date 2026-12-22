@@ -1,7 +1,39 @@
 //! Building the shader programs of the 2D and 3D views.
 #![allow(unsafe_code)] // glow's calls talk to the driver directly
 
+use std::any::Any;
+use std::sync::{Arc, Weak};
+
 use egui_glow::glow::{self, HasContext as _};
+
+/// Which GL context an object belongs to. It keeps the context's allocation, not the
+/// context, so no later context can have the same identity, as it could with a bare address.
+#[derive(Clone)]
+pub(crate) struct ContextId(Weak<dyn Any>);
+
+// Only the identity and the reference counts are used, never the context, which is dropped
+// by its last `Arc` and not here.
+#[allow(clippy::non_send_fields_in_send_ty)]
+unsafe impl Send for ContextId {}
+
+impl ContextId {
+    /// The identity of `context`.
+    pub(crate) fn of<T: 'static>(context: &Arc<T>) -> Self {
+        let weak: Weak<T> = Arc::downgrade(context);
+        Self(weak)
+    }
+
+    /// Whether the context still exists.
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for ContextId {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+}
 
 /// Compiles and links a program for the GLSL version of `gl`, with `attributes` bound to
 /// locations 0, 1, 2… Logs what the driver says and frees everything when a step fails.
@@ -61,5 +93,22 @@ pub(crate) fn compile(
             gl.delete_shader(s);
         }
         Some(program)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ContextId;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_new_context_is_never_taken_for_a_dead_one() {
+        let first = Arc::new(1_u64);
+        let key = ContextId::of(&first);
+        assert!(ContextId::of(&Arc::clone(&first)) == key && key.is_alive());
+        drop(first);
+        // The allocator would like to give the freed address to one of these.
+        let next: Vec<Arc<u64>> = (0..64).map(Arc::new).collect();
+        assert!(next.iter().all(|gl| ContextId::of(gl) != key));
     }
 }

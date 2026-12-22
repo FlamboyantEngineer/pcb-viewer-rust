@@ -3,14 +3,7 @@
 
 use ecad_draw::DrawLayer;
 
-pub(super) fn layers<T: Send>(
-    layers: &[&DrawLayer],
-    make: impl Fn(&DrawLayer) -> T + Sync,
-) -> Vec<T> {
-    indexed(layers, |_, l| make(l))
-}
-
-/// [`layers`], telling `make` each layer's position in `layers` too.
+/// `make` of each layer and its position in `layers`, in the order of `layers`.
 pub(super) fn indexed<T: Send>(
     layers: &[&DrawLayer],
     make: impl Fn(usize, &DrawLayer) -> T + Sync,

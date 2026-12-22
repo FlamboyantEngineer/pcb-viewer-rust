@@ -31,6 +31,39 @@ impl LoadedModel {
     }
 }
 
+/// Why a model was not loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModelError {
+    /// No file was found where the model points to.
+    NotFound,
+    /// A format, or a version of one, that is not read.
+    Unsupported,
+    /// The file does not follow its format, or has a coordinate that is not finite.
+    Damaged,
+    /// The file has no surface to draw.
+    Empty,
+    /// The file needs more than a limit allows; names what there is too much of.
+    TooLarge(&'static str),
+    /// The loader gives no reason.
+    Unknown,
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("the model file was not found"),
+            Self::Unsupported => f.write_str("the model format is not supported"),
+            Self::Damaged => f.write_str("the model file is damaged"),
+            Self::Empty => f.write_str("the model has no surface"),
+            Self::TooLarge(what) => write!(f, "the model is too large: {what}"),
+            Self::Unknown => f.write_str("the model was not loaded"),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
 /// Cache identity of a loadable asset. Placements belong to individual components,
 /// while embedded files with matching names and sizes can still have different meshes.
 ///
@@ -93,6 +126,16 @@ impl<'a> ModelKey<'a> {
 pub trait ModelLoader {
     /// Loads a model, or `None` when it cannot be found or read.
     fn load(&mut self, model: &Model3d) -> Option<LoadedModel>;
+
+    /// [`Self::load`], with the reason when there is no model. A loader that does not
+    /// implement this gives [`ModelError::Unknown`].
+    ///
+    /// # Errors
+    ///
+    /// Why the model cannot be found or read.
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        self.load(model).ok_or(ModelError::Unknown)
+    }
 }
 
 /// A loader that loads nothing, so every component gets its placeholder.
@@ -195,19 +238,33 @@ impl FileLoader {
 
 impl ModelLoader for FileLoader {
     fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+        self.try_load(model).ok()
+    }
+
+    /// Of several files that could hold the model, the reason is the first one's.
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         match &model.source {
-            ModelSource::Path { path } => self.candidates(path).into_iter().find_map(|file| {
-                let bytes = std::fs::read(&file).ok()?;
-                load_bytes(&bytes, model_format(&file.to_string_lossy()))
-            }),
+            ModelSource::Path { path } => {
+                let mut reason = None;
+                for file in self.candidates(path) {
+                    let read = std::fs::read(&file)
+                        .map_err(|_| ModelError::NotFound)
+                        .and_then(|b| read_bytes(&b, model_format(&file.to_string_lossy())));
+                    match read {
+                        Ok(model) => return Ok(model),
+                        Err(e) => reason = reason.or(Some(e)),
+                    }
+                }
+                Err(reason.unwrap_or(ModelError::NotFound))
+            }
             ModelSource::Embedded { name, data } => {
                 let format = match model.format {
                     ModelFormat::Unknown => model_format(name),
                     f => f,
                 };
-                load_bytes(data, format)
+                read_bytes(data, format)
             }
-            ModelSource::Extruded { .. } => None,
+            ModelSource::Extruded { .. } => Err(ModelError::Unsupported),
         }
     }
 }
@@ -231,39 +288,61 @@ pub fn model_format(name: &str) -> ModelFormat {
 /// first, to at most [`crate::gzip::MAX_INFLATED`] bytes; their format is then taken from
 /// the contents when `format` is unknown.
 pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
+    read_bytes(bytes, format).ok()
+}
+
+/// [`load_bytes`], with the reason when the file is refused.
+///
+/// # Errors
+///
+/// Why the bytes give no model.
+pub fn read_bytes(bytes: &[u8], format: ModelFormat) -> Result<LoadedModel, ModelError> {
     if crate::gzip::is_gzip(bytes) {
-        let inflated = crate::gzip::gunzip(bytes, crate::gzip::MAX_INFLATED)?;
+        let inflated = crate::gzip::inflate_file(bytes, crate::gzip::MAX_INFLATED)?;
         let format = match format {
             ModelFormat::Unknown => sniff(&inflated),
             f => f,
         };
         // A gzip file inside a gzip file is not a model.
-        return (!crate::gzip::is_gzip(&inflated))
-            .then(|| load_bytes(&inflated, format))
-            .flatten();
+        return if crate::gzip::is_gzip(&inflated) {
+            Err(ModelError::Unsupported)
+        } else {
+            read_bytes(&inflated, format)
+        };
     }
     let model = match format {
-        ModelFormat::Wrl => crate::vrml::parse(&String::from_utf8_lossy(bytes)),
-        ModelFormat::Stl => parse_stl(bytes),
+        ModelFormat::Wrl => crate::vrml::read(&String::from_utf8_lossy(bytes)),
+        ModelFormat::Stl => parse_stl(bytes).ok_or(ModelError::Damaged),
         #[cfg(feature = "step")]
-        ModelFormat::Step => crate::step::parse(&String::from_utf8_lossy(bytes)),
-        _ => return None,
+        ModelFormat::Step => {
+            crate::step::read(&String::from_utf8_lossy(bytes), crate::step::TOLERANCE_MM)
+        }
+        _ => Err(ModelError::Unsupported),
     }?;
+    if model.is_empty() {
+        return Err(ModelError::Empty);
+    }
     // A coordinate beyond `f32` (a crafted `1.0E300`) becomes infinite and would break
     // camera fitting and the GLB bounds (S4-6); such a model is not drawn.
     let finite = model
         .meshes
         .iter()
         .all(|m| m.positions.iter().flatten().all(|v| v.is_finite()));
-    (!model.is_empty() && finite).then_some(model)
+    finite.then_some(model).ok_or(ModelError::Damaged)
 }
 
 /// The format a model file's text announces: a VRML header or a STEP exchange header.
 fn sniff(bytes: &[u8]) -> ModelFormat {
-    let start = bytes
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .map_or(&[][..], |i| &bytes[i..]);
+    let mut start = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    // A STEP file may begin with comments.
+    loop {
+        start = start.trim_ascii_start();
+        let end = start
+            .strip_prefix(b"/*")
+            .and_then(|c| Some(&c[c.windows(2).position(|w| w == b"*/")? + 2..]));
+        let Some(rest) = end else { break };
+        start = rest;
+    }
     if start.starts_with(b"#VRML") {
         ModelFormat::Wrl
     } else if start.starts_with(b"ISO-10303-21") {
@@ -345,9 +424,9 @@ fn expand(path: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
     out.replace('\\', "/")
 }
 
-/// Reads binary or ASCII STL, assumed to be in millimetres.
+/// Reads binary or ASCII STL, assumed to be in millimetres. ASCII keywords read in any case and
+/// with any white space between them.
 pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
-    let mut mesh = Mesh::new("stl", 0);
     // Binary STL headers may also start with "solid". Compare the count
     // against the available records without multiplying it on wasm32.
     let binary = bytes.split_at_checked(84).map(|(header, data)| {
@@ -360,46 +439,16 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
         .strip_prefix(b"\xef\xbb\xbf")
         .unwrap_or(bytes)
         .trim_ascii_start();
-    if !exact_binary && start.starts_with(b"solid") {
-        let text = String::from_utf8_lossy(start);
-        let mut tri = [[0.0; 3]; 3];
-        let mut used = 0;
-        for line in text.lines() {
-            let mut it = line.split_whitespace();
-            match it.next() {
-                Some("vertex") => {
-                    for axis in &mut tri[used] {
-                        *axis = it.next()?.parse().ok()?;
-                    }
-                    used += 1;
-                    if used == 3 {
-                        mesh.triangle(tri[0], tri[1], tri[2]);
-                        used = 0;
-                    }
-                }
-                // A malformed facet must never borrow the next one's vertices.
-                Some("facet" | "endfacet" | "endloop") if used != 0 => return None,
-                _ => {}
-            }
-        }
-        if used != 0 {
-            return None;
-        }
-    } else {
-        let (n, data) = binary?;
-        if n > data.len() / 50 {
-            return None;
-        }
-        for record in data.as_chunks::<50>().0.iter().take(n) {
-            let words = record[12..48].as_chunks::<4>().0;
-            let f = |i: usize| f64::from(f32::from_le_bytes(words[i]));
-            let v = |k: usize| [f(k * 3), f(k * 3 + 1), f(k * 3 + 2)];
-            mesh.triangle(v(0), v(1), v(2));
-        }
-    }
-    if mesh.is_empty() {
-        return None;
-    }
+    let ascii = !exact_binary
+        && start
+            .get(..5)
+            .is_some_and(|word| word.eq_ignore_ascii_case(b"solid"));
+    // The first word alone does not make a file ASCII: without a triangle in its text it can
+    // still be a binary one with bytes after the last record.
+    let mesh = ascii
+        .then(|| ascii_stl(&String::from_utf8_lossy(start)))
+        .flatten()
+        .or_else(|| binary.and_then(|(n, data)| binary_stl(n, data)))?;
     Some(LoadedModel {
         materials: vec![Material::from_srgb_f32(
             "stl",
@@ -409,6 +458,78 @@ pub fn parse_stl(bytes: &[u8]) -> Option<LoadedModel> {
         )],
         meshes: vec![mesh],
     })
+}
+
+/// The triangles of an ASCII STL; `None` when it has none or a broken one.
+fn ascii_stl(text: &str) -> Option<Mesh> {
+    let mut mesh = Mesh::new("stl", 0);
+    let mut tri = [[0.0; 3]; 3];
+    let mut used = 0;
+    let mut rest = text;
+    while let Some(word) = next_word(&mut rest) {
+        let is = |keyword: &str| word.eq_ignore_ascii_case(keyword);
+        if is("vertex") {
+            for axis in &mut tri[used] {
+                *axis = next_word(&mut rest)?.parse().ok()?;
+            }
+            used += 1;
+            if used == 3 {
+                mesh.triangle(tri[0], tri[1], tri[2]);
+                used = 0;
+            }
+        } else if used != 0 && (is("facet") || is("endfacet") || is("endloop")) {
+            // A malformed facet must never borrow the next one's vertices.
+            return None;
+        } else if is("solid") || is("endsolid") {
+            skip_name(&mut rest);
+        }
+    }
+    (used == 0 && !mesh.is_empty()).then_some(mesh)
+}
+
+/// Takes the next word off `rest`.
+fn next_word<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    let text = rest.trim_start();
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    let (word, after) = text.split_at(end);
+    *rest = after;
+    (!word.is_empty()).then_some(word)
+}
+
+/// Skips the name after `solid` or `endsolid`, which can hold any word: the rest of the line,
+/// or in a file on one line what comes before the next `facet normal`.
+fn skip_name(rest: &mut &str) {
+    let (line, after) = rest.split_at(rest.find(['\n', '\r']).unwrap_or(rest.len()));
+    let mut at = line;
+    loop {
+        let here = at;
+        let Some(word) = next_word(&mut at) else {
+            *rest = after;
+            return;
+        };
+        let mut next = at;
+        if word.eq_ignore_ascii_case("facet")
+            && next_word(&mut next).is_some_and(|w| w.eq_ignore_ascii_case("normal"))
+        {
+            *rest = &rest[line.len() - here.len()..];
+            return;
+        }
+    }
+}
+
+/// The first `n` triangles of binary STL records.
+fn binary_stl(n: usize, data: &[u8]) -> Option<Mesh> {
+    if n > data.len() / 50 {
+        return None;
+    }
+    let mut mesh = Mesh::new("stl", 0);
+    for record in data.as_chunks::<50>().0.iter().take(n) {
+        let words = record[12..48].as_chunks::<4>().0;
+        let f = |i: usize| f64::from(f32::from_le_bytes(words[i]));
+        let v = |k: usize| [f(k * 3), f(k * 3 + 1), f(k * 3 + 2)];
+        mesh.triangle(v(0), v(1), v(2));
+    }
+    (!mesh.is_empty()).then_some(mesh)
 }
 
 #[cfg(test)]
@@ -498,8 +619,41 @@ mod tests {
         assert_eq!(model_format("box.wrz"), ModelFormat::Wrl);
         assert_eq!(model_format("part.STPZ"), ModelFormat::Step);
         assert_eq!(sniff(b"\n ISO-10303-21;"), ModelFormat::Step);
+        let commented = b"\xef\xbb\xbf/* the maker's */ /**/\nISO-10303-21;";
+        assert_eq!(sniff(commented), ModelFormat::Step);
+        assert_eq!(sniff(b"/* ISO-10303-21;"), ModelFormat::Unknown);
         // Damaged compressed data loads nothing.
         assert!(load_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_none());
+    }
+
+    #[test]
+    fn a_refused_file_has_a_reason() {
+        let wrl = |text: &str| read_bytes(text.as_bytes(), ModelFormat::Wrl);
+        assert_eq!(wrl("#VRML V1.0 ascii"), Err(ModelError::Unsupported));
+        assert_eq!(wrl("#VRML V2.0 utf8"), Err(ModelError::Empty));
+        let nested = "Group { children [ ".repeat(300);
+        assert_eq!(wrl(&nested), Err(ModelError::TooLarge("nesting")));
+        let obj = read_bytes(b"v 0 0 0", ModelFormat::Unknown);
+        assert_eq!(obj, Err(ModelError::Unsupported));
+        let packed = crate::gzip::tests::gzip(b"#VRML V2.0 utf8", None);
+        let cut = read_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl);
+        assert_eq!(cut, Err(ModelError::Damaged));
+        assert_eq!(
+            crate::gzip::inflate_file(&packed, 4),
+            Err(ModelError::TooLarge("uncompressed size"))
+        );
+        let far = "solid\nfacet\nouter loop\nvertex 0 0 0\nvertex 1e300 0 0\nvertex 0 1 0\n\
+            endloop\nendfacet\nendsolid";
+        let far = read_bytes(far.as_bytes(), ModelFormat::Stl);
+        assert_eq!(far, Err(ModelError::Damaged));
+        let missing = Model3d::from_path("no/such/part.wrl");
+        assert_eq!(
+            FileLoader::default().try_load(&missing),
+            Err(ModelError::NotFound)
+        );
+        assert_eq!(NoModels.try_load(&missing), Err(ModelError::Unknown));
+        let shown = ModelError::TooLarge("triangles").to_string();
+        assert_eq!(shown, "the model is too large: triangles");
     }
 
     /// A model that ships only as `.vrml`, or with an upper-case extension, is found from disk

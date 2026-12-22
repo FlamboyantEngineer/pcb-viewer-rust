@@ -47,9 +47,10 @@ pub mod step;
 mod surface;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId, NetId, Pad, StackRegion};
+use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
+use ecad_model::outline::{bezier_steps, flatten_bezier};
 
 use crate::math::{Mat4, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate};
 use crate::mesh::{Mesh, Xy, circle, stadium};
@@ -122,6 +123,20 @@ pub fn srgb_to_linear(v: f32) -> f32 {
 /// `v`, or `fallback` when `v` is NaN or infinite.
 fn finite_or(v: f64, fallback: f64) -> f64 {
     if v.is_finite() { v } else { fallback }
+}
+
+/// Farthest a point is placed from the scene's origin, millimetres: one kilometre, well past
+/// the 100 m that file readers keep coordinates within. A damaged coordinate beyond it would
+/// leave the polygon operations no precision for the board itself.
+const FARTHEST: f64 = 1e6;
+
+/// A board point in scene millimetres, at most [`FARTHEST`] from the origin on each axis.
+fn scene_xy(p: Point, origin: Point) -> Xy {
+    [
+        p.x.saturating_sub(origin.x) as f64 / 1e6,
+        p.y.saturating_sub(origin.y) as f64 / 1e6,
+    ]
+    .map(|v| v.clamp(-FARTHEST, FARTHEST))
 }
 
 /// Indices of the fixed board materials in [`Scene::materials`].
@@ -206,7 +221,8 @@ pub struct ComponentNode {
     pub transform: Mat4,
     /// Model placements, in the component frame.
     pub models: Vec<ModelNode>,
-    /// A box over the pads, for when no model can be shown.
+    /// A box over the pads, for when no model can be shown. `None` when the component's models
+    /// are all hidden.
     pub placeholder: Option<Mesh>,
 }
 
@@ -331,7 +347,7 @@ impl<'a> Builder<'a> {
                 meshes: Vec::new(),
                 components: Vec::new(),
             },
-            tol_nm: options.tolerance * 1e6,
+            tol_nm: finite_or(options.tolerance, SceneOptions::default().tolerance) * 1e6,
             limit: {
                 let mut b = BBox::EMPTY;
                 for o in &board.outlines {
@@ -365,10 +381,22 @@ impl<'a> Builder<'a> {
     }
 
     fn xy(&self, p: Point) -> Xy {
-        [
-            (p.x - self.scene.origin.x) as f64 / 1e6,
-            (p.y - self.scene.origin.y) as f64 / 1e6,
-        ]
+        scene_xy(p, self.scene.origin)
+    }
+
+    /// The outlines' bounds as `[min x, min y, max x, max y]` in scene millimetres.
+    fn limit_box(&self) -> Option<[f64; 4]> {
+        let limit = self.limit?;
+        let ([x0, y0], [x1, y1]) = (self.xy(limit.min), self.xy(limit.max));
+        Some([x0, y0, x1, y1])
+    }
+
+    /// Whether a box in scene millimetres lies wholly outside the board's outlines. Such
+    /// items cannot show, and one very far away would cost the others their precision: the
+    /// polygon operations fit one integer grid to everything they are given.
+    fn off_board(&self, b: &[f64; 4]) -> bool {
+        self.limit_box()
+            .is_some_and(|limit| !surface::overlaps(b, &limit))
     }
 
     fn ring(&self, c: &Contour) -> Vec<Xy> {
@@ -378,10 +406,14 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    fn polygon_rings(&self, p: &Polygon) -> Vec<Vec<Xy>> {
-        let mut rings = vec![self.ring(&p.outline)];
-        rings.extend(p.holes.iter().map(|h| self.ring(h)));
-        rings
+    /// The area of a polygon (PV-SCN-3.8), see [`surface::filled_area`].
+    fn polygon_region(&self, p: &Polygon) -> surface::Region {
+        surface::filled_area(
+            std::iter::once(&p.outline)
+                .chain(&p.holes)
+                .map(|c| self.ring(c))
+                .collect(),
+        )
     }
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
@@ -412,7 +444,7 @@ impl<'a> Builder<'a> {
         let (paths, closed) = self.shape_paths(shape);
         if filled && closed {
             match shape {
-                Shape::Polygon(p) => out.push(self.polygon_rings(p)),
+                Shape::Polygon(p) => out.extend(self.polygon_region(p)),
                 _ => {
                     if let Some(first) = paths.first() {
                         out.push(vec![first.clone()]);
@@ -434,8 +466,8 @@ impl<'a> Builder<'a> {
                     out.push(vec![stadium(a, b, w, half)]);
                 }
             }
-        } else if !(filled && closed) {
-            // A hairline: give it a visible width of 0.05 mm.
+        } else if width == 0 && !(filled && closed) {
+            // A hairline: give it a visible width of 0.05 mm. Below 0 there is no stroke.
             for path in &paths {
                 let n = path.len();
                 let segs = if closed { n } else { n.saturating_sub(1) };
@@ -458,11 +490,10 @@ impl<'a> Builder<'a> {
                 start_angle,
                 sweep,
             } => {
-                let steps = arc_steps(*radius as f64, *sweep, tol);
-                if steps == 0 || !start_angle.is_finite() {
-                    // A non-finite arc has no points.
-                    return (Vec::new(), false);
-                }
+                // More than a full turn covers nothing new.
+                let sweep = finite_or(*sweep, 0.0).clamp(-360.0, 360.0);
+                let start_angle = finite_or(*start_angle, 0.0);
+                let steps = arc_steps(*radius as f64, sweep, tol).max(1);
                 let r = *radius as f64 / 1e6;
                 let c = self.xy(*center);
                 let pts = (0..=steps)
@@ -486,14 +517,10 @@ impl<'a> Builder<'a> {
                 radius_y,
                 rotation,
             } => {
-                if !rotation.is_finite() {
-                    // A non-finite rotation has no points, as for an arc (S4-6).
-                    return (Vec::new(), false);
-                }
                 let (rx, ry) = (*radius_x as f64 / 1e6, *radius_y as f64 / 1e6);
                 let n = self.circle_segments(rx.max(ry));
                 let c = self.xy(*center);
-                let (sr, cr) = rotation.to_radians().sin_cos();
+                let (sr, cr) = finite_or(*rotation, 0.0).to_radians().sin_cos();
                 let pts = (0..n)
                     .map(|i| {
                         let a = std::f64::consts::TAU * i as f64 / n as f64;
@@ -525,7 +552,7 @@ impl<'a> Builder<'a> {
             }
             Shape::Bezier { points } => (
                 vec![
-                    ecad_model::outline::flatten_bezier(points, 24)
+                    flatten_bezier(points, bezier_steps(points, tol))
                         .into_iter()
                         .map(|p| self.xy(p))
                         .collect(),
@@ -541,6 +568,7 @@ impl<'a> Builder<'a> {
         let regions: Vec<_> = board
             .stack_regions
             .iter()
+            .filter(|r| regions::is_built(r))
             .map(|r| (r, r.flattened()))
             .collect();
         let mut body_materials = std::collections::HashMap::new();
@@ -580,8 +608,7 @@ impl<'a> Builder<'a> {
             }
             let inverse = rigid_inverse(&frame);
             let origin = self.scene.origin;
-            let local = move |p: Point| {
-                let q = [(p.x - origin.x) as f64 / 1e6, (p.y - origin.y) as f64 / 1e6];
+            let local = move |q: Xy| {
                 let l = math::apply(&inverse, [q[0], q[1], face]);
                 [l[0], l[1]]
             };
@@ -601,7 +628,7 @@ impl<'a> Builder<'a> {
                         let ring: Vec<Xy> = outline
                             .flatten(self.tol_nm)
                             .into_iter()
-                            .map(local)
+                            .map(|p| local(scene_xy(p, origin)))
                             .collect();
                         // Keep opacity even without an explicit colour, and
                         // multiply the source alpha as for loaded meshes.
@@ -640,9 +667,15 @@ impl<'a> Builder<'a> {
                     opacity,
                 });
             }
-            let placeholder = pads
-                .as_ref()
-                .and_then(|groups| Self::placeholder(&groups[id], comp.height, &local));
+            // A part whose models are all hidden is meant to show nothing.
+            let hidden = !comp.models.is_empty() && models.is_empty();
+            let placeholder = pads.as_ref().filter(|_| !hidden).and_then(|groups| {
+                let pads = groups[id].iter().map(|p| {
+                    let r = p.size.width.max(p.size.height) as f64 / 2e6;
+                    (scene_xy(p.position, origin), r)
+                });
+                Self::placeholder(pads, comp.height, &local)
+            });
             self.scene.components.push(ComponentNode {
                 component: id,
                 designator: comp.designator.clone(),
@@ -654,20 +687,20 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The box over `pads`, given by their centre in the scene and half their longer side.
     fn placeholder(
-        pads: &[&Pad],
+        pads: impl ExactSizeIterator<Item = (Xy, f64)>,
         height: Option<i64>,
-        local: &impl Fn(Point) -> Xy,
+        local: &impl Fn(Xy) -> Xy,
     ) -> Option<Mesh> {
         let mut lo = [f64::MAX; 2];
         let mut hi = [f64::MIN; 2];
-        if pads.is_empty() {
+        if pads.len() == 0 {
             return None;
         }
-        for p in pads {
-            let r = p.size.width.max(p.size.height) / 2;
+        for ([x, y], r) in pads {
             for (dx, dy) in [(-r, -r), (r, -r), (r, r), (-r, r)] {
-                let q = local(Point::new(p.position.x + dx, p.position.y + dy));
+                let q = local([x + dx, y + dy]);
                 for k in 0..2 {
                     lo[k] = lo[k].min(q[k]);
                     hi[k] = hi[k].max(q[k]);
@@ -678,7 +711,10 @@ impl<'a> Builder<'a> {
         let size = [(hi[0] - lo[0]).max(0.4), (hi[1] - lo[1]).max(0.4)];
         let c = [f64::midpoint(lo[0], hi[0]), f64::midpoint(lo[1], hi[1])];
         let (w, d) = (size[0] * 0.8, size[1] * 0.8);
-        let h = height.map_or_else(|| (w.min(d) * 0.5).clamp(0.3, 3.0), |h| h as f64 / 1e6);
+        // Files write 0 for "not set".
+        let h = height
+            .filter(|h| *h > 0)
+            .map_or_else(|| (w.min(d) * 0.5).clamp(0.3, 3.0), |h| h as f64 / 1e6);
         let ring = vec![
             [c[0] - w / 2.0, c[1] - d / 2.0],
             [c[0] + w / 2.0, c[1] - d / 2.0],

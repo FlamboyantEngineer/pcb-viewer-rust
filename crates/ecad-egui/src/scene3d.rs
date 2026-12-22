@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
@@ -77,7 +77,8 @@ impl CpuMesh {
 /// A 3D scene snapshot. Clones share immutable vertex and index buffers.
 #[derive(Debug, Clone, Default)]
 pub struct Scene3dData {
-    /// Meshes.
+    /// Meshes. To leave some out use [`Self::filtered`]: a list edited by hand is drawn as it
+    /// is, but which part of the board hides a component from a pick follows only `filtered`.
     pub meshes: Vec<CpuMesh>,
     /// Scene bounds.
     pub bounds: ([f32; 3], [f32; 3]),
@@ -180,7 +181,8 @@ impl Scene3dData {
         let mesh = CpuMesh::prepare(m, materials, component.is_some());
         if component.is_none()
             && (matches!(m.name.as_str(), "board_faces" | "board_edges")
-                || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper))
+                || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper)
+                || mesh.surface.is_copper())
         {
             self.occluders
                 .push(occluder::Occluder::new(self.meshes.len()));
@@ -292,7 +294,10 @@ impl OrbitCamera {
         ];
         let fwd = normalize([-dir[0], -dir[1], -dir[2]]);
         let world_up = if p.cos().abs() < 1e-3 {
-            [-y.cos(), -y.sin(), 0.0]
+            // Where the up direction tends to as the pitch nears the pole: opposite ways above
+            // and below the board.
+            let s = p.sin().signum();
+            [-s * y.cos(), -s * y.sin(), 0.0]
         } else {
             [0.0, 0.0, 1.0]
         };
@@ -608,9 +613,30 @@ impl Scene3dView {
                 f32::midpoint(b.0[1], b.1[1]),
                 f32::midpoint(b.0[2], b.1[2]),
             ];
-            let size = (b.1[0] - b.0[0]).max(b.1[1] - b.0[1]).max(2.0);
+            let size = (b.1[0] - b.0[0])
+                .max(b.1[1] - b.0[1])
+                .max(b.1[2] - b.0[2])
+                .max(2.0);
             self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
         }
+    }
+
+    /// Frames the scene for a viewport's aspect ratio. Without meshes there is nothing to
+    /// frame yet, so the scene that follows is.
+    fn frame(&mut self, aspect: f32) {
+        self.fitted = !self.data.meshes.is_empty();
+        if self.fitted {
+            self.camera.fit_aspect(self.data.bounds, aspect);
+        }
+    }
+
+    /// Colours of this frame. A highlighted net without copper to draw fades the rest too.
+    fn look(&self) -> Look {
+        Look::new(
+            self.net_color,
+            self.background,
+            self.net.is_some().then_some(self.dim),
+        )
     }
 
     /// Screen position of a scene point in the last frame, when in front of the camera.
@@ -668,8 +694,7 @@ impl Scene3dView {
         }
         let aspect = rect.width() / rect.height();
         if !self.fitted {
-            self.camera.fit_aspect(self.data.bounds, aspect);
-            self.fitted = true;
+            self.frame(aspect);
         }
         if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             let d = response.drag_delta();
@@ -695,9 +720,12 @@ impl Scene3dView {
             if (f - 1.0).abs() > 1e-4 {
                 self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Home)) {
-                self.camera.fit_aspect(self.data.bounds, aspect);
-            }
+        }
+        if response.clicked() {
+            response.request_focus();
+        }
+        if crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home)) {
+            self.frame(aspect);
         }
         let shown = Shown {
             components: self.show_components,
@@ -731,11 +759,7 @@ impl Scene3dView {
         ui.painter().rect_filled(rect, 0.0, self.background);
         let data = self.data.clone();
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
-        let look = Look::new(
-            self.net_color,
-            self.background,
-            net.is_some().then_some(self.dim),
-        );
+        let look = self.look();
         let gpu = self.gpu.clone();
         let selected = selected.clone();
         let (_, fwd, _, _) = self.camera.basis();
@@ -832,11 +856,12 @@ const COPPER_COLOR: [f32; 4] = [
 const COPPER_FINISH: [f32; 2] = [0.84, 0.36];
 
 // Each selected placement gets its own diffuse and emissive colours in sRGB.
-// The source material can be shared by many placements.
+// The source material can be shared by many placements. The alpha stays the material's own,
+// which also decides the pass it is drawn in: a lens stays a lens, an invisible model invisible.
 fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4], [f32; 3]) {
     if mesh.component.is_some_and(|i| selected.contains(&i)) {
         (
-            [166.0 / 255.0, 77.0 / 255.0, 1.0, 1.0],
+            [166.0 / 255.0, 77.0 / 255.0, 1.0, mesh.color[3]],
             [48.0 / 255.0, 9.0 / 255.0, 76.0 / 255.0],
         )
     } else {
@@ -867,6 +892,17 @@ mod selection_tests {
             bits(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3]),
             bits(1.0)
         );
+    }
+
+    #[test]
+    fn a_highlighted_net_without_copper_fades_the_rest() {
+        let mut view = Scene3dView::new(Arc::default());
+        let fade = |v: &Scene3dView| v.look().fade[3].to_bits();
+        assert_eq!(fade(&view), 0.0_f32.to_bits());
+        view.set_net_overlay(Some(Arc::default()));
+        assert_eq!(fade(&view), NET_FADE.to_bits());
+        view.set_net_overlay(None);
+        assert_eq!(fade(&view), 0.0_f32.to_bits());
     }
 
     #[test]
@@ -1012,6 +1048,30 @@ mod selection_tests {
     }
 
     #[test]
+    fn meshes_edited_by_hand_are_uploaded_again() {
+        let own = |x: f32| CpuMesh {
+            vertices: Arc::from(vec![x; 6]),
+            indices: Arc::from(vec![0, 0, 0]),
+            ..mesh(None, x)
+        };
+        let scene = Scene3dData {
+            meshes: vec![own(0.0), own(1.0)],
+            ..Default::default()
+        };
+        let net = Scene3dData {
+            meshes: vec![own(2.0)],
+            ..Default::default()
+        };
+        assert!(!same_buffers(&[], &scene, None), "a scene made by hand");
+        let order = upload_plan(scene.meshes.iter().chain(&net.meshes), |_| false).order;
+        assert!(same_buffers(&order, &scene, Some(&net)));
+        assert!(!same_buffers(&order, &scene, None));
+        let mut edited = scene.clone();
+        edited.meshes.remove(0);
+        assert!(!same_buffers(&order, &edited, Some(&net)));
+    }
+
+    #[test]
     fn each_filter_refreshes_gpu_identity_and_component_hit_boxes() {
         let scene = Scene3dData {
             generation: next_generation(),
@@ -1077,6 +1137,14 @@ fn upload_plan<'a>(
     plan
 }
 
+/// Whether `order` still is the buffers of the scene's meshes and then the overlay's. Meshes
+/// can be edited in place, so the scene's generation alone does not tell.
+fn same_buffers(order: &[BufferKey], data: &Scene3dData, net: Option<&Scene3dData>) -> bool {
+    let overlay = net.into_iter().flat_map(|n| &n.meshes);
+    let meshes = data.meshes.iter().chain(overlay);
+    meshes.map(BufferKey::of).eq(order.iter().copied())
+}
+
 pub(crate) use gl::free_orphans;
 
 #[allow(unsafe_code)]
@@ -1089,8 +1157,9 @@ mod gl {
     use egui_glow::glow::{self, HasContext as _};
 
     use super::{BufferKey, Scene3dData, upload_plan};
+    use crate::glsl::ContextId;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Pass {
         Opaque,
         Film,
@@ -1158,9 +1227,8 @@ mod gl {
 
     #[derive(Default)]
     pub(super) struct Gpu {
-        /// The context the objects below were made in (its address), 0 before the first
-        /// paint.
-        context: usize,
+        /// The context the objects below were made in, none before the first paint.
+        context: Option<ContextId>,
         program: Option<glow::Program>,
         uniforms: Uniforms,
         /// The shaders do not build here, so the view stays empty.
@@ -1192,26 +1260,28 @@ mod gl {
     /// GL objects of dropped 3D views with the context they belong to. glow handles are
     /// plain ids, so a view cannot free them when it drops (it has no context then); the
     /// next 3D paint, or 2D GPU paint, on that context does.
-    static ORPHANS: std::sync::Mutex<Vec<(usize, Orphan)>> = std::sync::Mutex::new(Vec::new());
+    static ORPHANS: std::sync::Mutex<Vec<(ContextId, Orphan)>> = std::sync::Mutex::new(Vec::new());
 
-    /// Removes and returns the orphans of `context`.
-    pub(super) fn take_orphans(context: usize) -> Vec<Orphan> {
+    /// Removes and returns the orphans of `context`, and forgets those whose context is gone:
+    /// they went with it.
+    pub(super) fn take_orphans(context: &ContextId) -> Vec<Orphan> {
         let Ok(mut all) = ORPHANS.lock() else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        all.retain(|&(c, o)| {
-            if c == context {
-                out.push(o);
+        all.retain(|(c, o)| {
+            let here = c == context;
+            if here {
+                out.push(*o);
             }
-            c != context
+            !here && c.is_alive()
         });
         out
     }
 
     /// Frees the objects that dropped 3D views left in `gl`.
     pub(crate) fn free_orphans(gl: &Arc<glow::Context>) {
-        for o in take_orphans(Arc::as_ptr(gl) as usize) {
+        for o in take_orphans(&ContextId::of(gl)) {
             unsafe {
                 match o {
                     Orphan::Mesh(vao, vbo, ebo) => {
@@ -1235,11 +1305,11 @@ mod gl {
                 .map(|(_, up)| Orphan::Mesh(up.vao, up.vbo, up.ebo))
                 .chain(self.program.take().map(Orphan::Program))
                 .collect();
-            if self.context == 0 || objects.is_empty() {
+            let Some(context) = self.context.take() else {
                 return;
-            }
+            };
             if let Ok(mut all) = ORPHANS.lock() {
-                all.extend(objects.into_iter().map(|o| (self.context, o)));
+                all.extend(objects.into_iter().map(|o| (context.clone(), o)));
             }
         }
     }
@@ -1248,6 +1318,15 @@ mod gl {
     const FS: &str = include_str!("scene3d/scene.frag");
 
     impl Gpu {
+        /// Starts afresh on another context: the objects made so far mean nothing there. They
+        /// are left to their own context.
+        fn adopt(&mut self, context: ContextId) {
+            if self.context.as_ref() != Some(&context) {
+                *self = Self::default();
+                self.context = Some(context);
+            }
+        }
+
         fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
             if self.failed {
                 return None;
@@ -1348,11 +1427,14 @@ mod gl {
             view_dir: [f32; 3],
         ) {
             free_orphans(gl);
-            self.context = Arc::as_ptr(gl) as usize;
+            crate::canvas::gpu::sweep(gl);
+            self.adopt(ContextId::of(gl));
             let Some(program) = self.program(gl) else {
                 return;
             };
-            if self.generation != (data.generation, net.map_or(0, |n| n.generation)) {
+            if self.generation != (data.generation, net.map_or(0, |n| n.generation))
+                || !super::same_buffers(&self.order, data, net)
+            {
                 self.upload(gl, data, net);
             }
             unsafe {
@@ -1455,7 +1537,9 @@ mod gl {
     /// hands every object it made to the sweep of its context, and only of its context.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     mod tests {
-        use super::{Gpu, Orphan, Uploaded, glow, take_orphans};
+        use super::super::{CpuMesh, Surface, material};
+        use super::{ContextId, Gpu, Orphan, Pass, Uploaded, glow, take_orphans};
+        use std::collections::BTreeSet;
         use std::num::NonZeroU32;
         use std::sync::Arc;
 
@@ -1464,13 +1548,83 @@ mod gl {
         }
 
         #[test]
+        fn a_selected_mesh_is_drawn_in_the_pass_of_its_alpha() {
+            let selected = BTreeSet::from([1]);
+            for (alpha, pass) in [
+                (1.0, Pass::Opaque),
+                (0.5, Pass::Translucent),
+                (0.0, Pass::Translucent),
+            ] {
+                let mesh = CpuMesh {
+                    vertices: Arc::default(),
+                    indices: Arc::default(),
+                    color: [0.2, 0.8, 0.1, alpha],
+                    surface: Surface::Model,
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    transform: [0.0; 16],
+                    component: Some(1),
+                    bounds: ([0.0; 3], [1.0; 3]),
+                };
+                let (color, _) = material(&mesh, &selected);
+                assert_eq!(color[3].to_bits(), alpha.to_bits());
+                assert_eq!(Pass::of(&mesh), pass, "alpha {alpha}");
+            }
+        }
+
+        #[test]
+        fn a_view_on_a_new_context_starts_afresh_and_frees_nothing_there() {
+            // Stand-ins for two GL contexts.
+            let (first, second) = (Arc::new(1_u8), Arc::new(2_u8));
+            let painted = |context: &Arc<u8>| {
+                let mut gpu = Gpu::default();
+                gpu.adopt(ContextId::of(context));
+                gpu.program = Some(glow::NativeProgram(id(7)));
+                gpu.generation = (3, 0);
+                gpu
+            };
+            let mut gpu = painted(&first);
+            gpu.adopt(ContextId::of(&first));
+            assert!(gpu.program.is_some(), "the same context keeps its objects");
+            gpu.failed = true;
+            gpu.adopt(ContextId::of(&second));
+            assert!(gpu.program.is_none() && !gpu.failed);
+            assert_eq!(gpu.generation, (0, 0));
+            drop(gpu);
+            let program = Orphan::Program(glow::NativeProgram(id(7)));
+            assert!(
+                take_orphans(&ContextId::of(&second)).is_empty(),
+                "another context"
+            );
+            assert_eq!(take_orphans(&ContextId::of(&first)), [program]);
+
+            // A context that ended, whose address the next one would be given.
+            drop(painted(&first));
+            let gone = ContextId::of(&first);
+            drop(first);
+            let next: Vec<Arc<u8>> = (0..64).map(Arc::new).collect();
+            for context in &next {
+                assert!(ContextId::of(context) != gone);
+                assert!(
+                    take_orphans(&ContextId::of(context)).is_empty(),
+                    "not theirs"
+                );
+            }
+            assert!(
+                take_orphans(&gone).is_empty(),
+                "forgotten with their context"
+            );
+        }
+
+        #[test]
         fn dropped_view_hands_its_buffers_to_the_sweep() {
-            // A context address no real context has in these tests.
-            let context = 0x5eed_0001;
+            // Stand-ins for two GL contexts.
+            let (here, other) = (Arc::new(1_u8), Arc::new(2_u8));
+            let context = ContextId::of(&here);
             let vertices: Arc<[f32]> = Arc::from(vec![0.0_f32; 6]);
             let indices: Arc<[u32]> = Arc::from(vec![0_u32; 3]);
             let mut gpu = Gpu::default();
-            gpu.context = context;
+            gpu.context = Some(context.clone());
             gpu.program = Some(glow::NativeProgram(id(9)));
             for k in 1..=2_u32 {
                 gpu.buffers.insert(
@@ -1488,8 +1642,11 @@ mod gl {
             // A view that was never painted made nothing and hands nothing over.
             drop(Gpu::default());
             drop(gpu);
-            assert!(take_orphans(context + 1).is_empty(), "another context");
-            let mut freed = take_orphans(context);
+            assert!(
+                take_orphans(&ContextId::of(&other)).is_empty(),
+                "another context"
+            );
+            let mut freed = take_orphans(&context);
             freed.sort_by_key(|o| format!("{o:?}"));
             let mesh = |k: u32| {
                 Orphan::Mesh(
@@ -1506,7 +1663,7 @@ mod gl {
             want.sort_by_key(|o| format!("{o:?}"));
             assert_eq!(freed, want);
             assert!(
-                take_orphans(context).is_empty(),
+                take_orphans(&context).is_empty(),
                 "the sweep empties the list"
             );
         }
@@ -1602,6 +1759,24 @@ mod hover_tests {
     }
 }
 
+/// A path with its `.` and `..` segments resolved, as a file system does. A `..` with nothing
+/// before it is dropped.
+fn without_dots(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                if out.last().is_some_and(|s| !s.is_empty()) {
+                    out.pop();
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
+}
+
 /// Loads models from files held in memory, such as files dropped into a web page.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryModels {
@@ -1613,6 +1788,20 @@ pub struct MemoryModels {
 impl ModelLoader for MemoryModels {
     fn load(&mut self, model: &ecad_model::board::Model3d) -> Option<LoadedModel> {
         self.load_with(model, pcb_scene3d::loaders::load_bytes)
+    }
+
+    /// Of several files that could hold the model, the reason is the first one's.
+    fn try_load(&mut self, model: &ecad_model::board::Model3d) -> Result<LoadedModel, ModelError> {
+        let reason = std::cell::Cell::new(None);
+        let decode = |bytes: &[u8], format| match pcb_scene3d::loaders::read_bytes(bytes, format) {
+            Ok(model) => Some(model),
+            Err(e) => {
+                reason.set(reason.get().or(Some(e)));
+                None
+            }
+        };
+        self.load_with(model, decode)
+            .ok_or_else(|| reason.get().unwrap_or(ModelError::NotFound))
     }
 }
 
@@ -1628,7 +1817,12 @@ impl MemoryModels {
         match &model.source {
             ModelSource::Path { path } => {
                 let path = path.replace('\\', "/");
-                let mut candidates = Vec::new();
+                let mut candidates: Vec<String> = Vec::new();
+                let mut add = |c: String| {
+                    if !candidates.contains(&c) {
+                        candidates.push(c);
+                    }
+                };
                 // A path that starts with a variable (`${KICAD9_3DMODEL_DIR}/R.3dshapes/…`,
                 // `${KIPRJMOD}/…`, any KiCad version) is also looked up by the part after
                 // it, as files dropped from a library or project folder are keyed.
@@ -1637,14 +1831,17 @@ impl MemoryModels {
                     .any(|p| path.starts_with(p))
                     .then(|| path.split_once('/').map(|(_, t)| t.to_owned()))
                     .flatten();
-                for base in std::iter::once(path.clone()).chain(tail) {
-                    let name = base.rsplit('/').next()?;
-                    candidates.push(base.clone());
-                    if let Some((_, ext)) = name.rsplit_once('.') {
-                        let stem = &base[..base.len() - ext.len() - 1];
-                        for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
-                            if !ext.eq_ignore_ascii_case(alternate) {
-                                candidates.push(format!("{stem}.{alternate}"));
+                for given in std::iter::once(path.clone()).chain(tail) {
+                    let plain = without_dots(&given);
+                    for base in [given, plain] {
+                        let name = base.rsplit('/').next()?;
+                        add(base.clone());
+                        // The other formats, and the asked one in the other case.
+                        if let Some((_, ext)) = name.rsplit_once('.') {
+                            let stem = &base[..base.len() - ext.len() - 1];
+                            for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
+                                add(format!("{stem}.{alternate}"));
+                                add(format!("{stem}.{}", alternate.to_ascii_uppercase()));
                             }
                         }
                     }

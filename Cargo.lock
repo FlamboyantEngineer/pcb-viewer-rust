@@ -995,6 +995,7 @@ dependencies = [
  "i_overlay",
  "khronos-egl",
  "pcb-scene3d",
+ "serde_json",
 ]
 
 [[package]]

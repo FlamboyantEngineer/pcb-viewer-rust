@@ -12,8 +12,11 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
   with data is an object with its name in `kind`. A layer is `{"kind":"copper","index":0}`, `{"kind":"silkscreen","side":"top"}` or `{"kind":"drill"}`.
 - **1.2** Lengths are integers in nanometres.
 - **1.3** Angles that are not finite are written as `"NaN"`, `"inf"` or `"-inf"`. `null` reads as 0.
-- **1.4** Bytes (embedded models and pictures) are base64 text.
+- **1.4** Bytes (embedded models and pictures) are base64 text. A text with a single character
+  left over after the groups of four was cut off and is an error.
 - **1.5** Many optional fields are left out when empty, and read back as their default.
+- **1.6** Numbers are written in full. A program that compares designs after loading must enable
+  `float_roundtrip` of `serde_json`; without it some numbers read back off by one in the last place.
 
 ## PV-JSON-2 Repeated 3D models
 

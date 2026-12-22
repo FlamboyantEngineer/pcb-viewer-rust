@@ -28,20 +28,32 @@ files.
 - **2.1** `Board::outlines` holds closed outlines, `Board::cutouts` the holes in them. Several
   outlines are a panel or several boards. An outline inside a cut-out is solid again.
 - **2.2** `outline::assemble` builds closed contours from loose lines and arcs. Ends within
-  `outline::DEFAULT_TOLERANCE` (10 µm) meet. A segment given twice is used once. Pieces that do not
-  close are returned as open chains, not dropped silently.
-- **2.3** Contours nest by even and odd depth: depth 0, 2, … are outlines, 1, 3, … cut-outs.
-- **2.4** `outline::board_regions` pairs each outline with the cut-outs directly inside it;
-  `outline::board_polygons` gives the same as polygons.
+  `outline::DEFAULT_TOLERANCE` (10 µm) meet. Where loops meet at a point, or a line joins them, each
+  closes on its own, whatever the drawing order. A segment given twice serves the loop on either side
+  of it (boards that share an edge) and is otherwise used once. Bézier edges become chords within
+  1 µm. Pieces that do not close are returned as open chains, not dropped silently, and
+  `outline::assemble_counted` tells how many closed shapes were left out for having no area.
+- **2.3** Contours nest by even and odd depth: depth 0, 2, … are outlines, 1, 3, … cut-outs. A contour
+  is inside a larger one when any of its vertices is, more than 10 µm from the edge, so a notch flush
+  with an edge or over it is a cut-out, and boards that only touch are separate outlines. Of two boards
+  that overlap by more, the smaller reads as a cut-out.
+- **2.4** `outline::board_regions` pairs each outline with the cut-outs directly inside it; a cut-out
+  across the edge between two outlines belongs to both. A cut-out in no outline is a notch of every
+  outline whose box it meets, except one that it surrounds: that board stays whole. A notch removes only
+  what lies in the outline. `outline::board_polygons` gives the same as polygons, and every picture
+  and the 3D scene draw this area.
 - **2.5** `Board::bbox()` is the box of the outlines. A board without an outline takes the box of all
   its geometry, with an estimate for visible text; hidden text does not count. A board without
-  geometry has an empty box.
+  geometry has an empty box. A contour without segments never counts, and a zone counts with its
+  outline and its fill.
 
 ## PV-BOARD-3 Nets
 
 - **3.1** `Board::nets` is the only net list. `NetId` is an index into it.
 - **3.2** `Board::net_by_name` and `Board::intern_net` scan the list. `NetInterner` does the same in
   constant time for readers. The first of two nets with one name wins, and an empty name gives `None`.
+  `intern_net` has no `None` to give: for an empty name it stores nothing and returns `NetId::MAX`,
+  which is no index into `nets`.
 - **3.3** `Net::class` is the net class name, when the source has one.
 - **3.4** `Board::diff_pairs` are pairs the source defines (`ValueSource::File`) or pairs found from
   net names (`ValueSource::Inferred`, see [LENGTHS.md](LENGTHS.md)).
@@ -89,9 +101,12 @@ files.
 - **6.3** `mask_geometry(side)` is the shape of the mask opening before the margin. A plated hole
   keeps the opening of its full pad where the outer land was removed.
 - **6.4** A margin moves every edge by the same distance. Corner radii grow with it; chamfers and
-  octagon cuts grow by `margin · (2 − √2)`. A shape that shrinks to nothing has no polygon.
+  octagon cuts grow by `margin · (2 − √2)`. A shape that shrinks to nothing has no polygon. A
+  corner that turns by more than 120° is clipped at twice the margin as it grows. With
+  different margins along X and Y a trapezoid keeps its slant, and its short side ends at 0.
 - **6.5** Custom pads grow piece by piece with mitred corners. A shrinking margin on overlapping
-  pieces is an approximation.
+  pieces is an approximation. A piece that reaches a hole through a slit without width counts as
+  an outline with that hole, so the slit stays closed.
 
 ## PV-BOARD-7 Tracks, vias and holes
 
@@ -118,8 +133,8 @@ files.
 - **9.2** `BoardText::role` marks designators and values.
 - **9.3** `knockout` text is the gap in a filled plate. `frame` gives a text box its size; the text
   position is then the corner of the frame.
-- **9.4** `text_bbox` estimates a box from the text height. It is for framing a view, not for
-  measuring.
+- **9.4** `text_bbox` estimates a box from the text height, the glyph width and the line spacing. It
+  is for framing a view, not for measuring. `Board::bbox()` adds the plate of a framed knockout.
 
 ## PV-BOARD-10 Rules and signals
 

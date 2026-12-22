@@ -49,11 +49,20 @@ Lists stop at `limit` entries, 50 when it is 0.
   board pass its rules".
 - **3.2** `return_path` looks for plane copper on the nearest copper layer, or on both when their distances
   are within 10 %. It searches 5 times the widest trace and at least 1 mm, unless `search_mm` says
-  otherwise.
+  otherwise. A route runs between ends, branch points, and pads and vias of its net; tracks join
+  where their ends are within 5 µm. In a margin of a side or of a net, a measured plane edge counts
+  before a lower bound (`capped`, `left_capped`, `right_capped`). The net KiCad gives an unconnected
+  pin (`unconnected-(…)`) is never ground or a power plane. A net is not its own
+  reference unless `reference_nets` names it: without its own pour, ground or the other pours are.
+  Plated vias and pads of the reference nets are part of the plane; every other bore cuts it. The kind
+  of a gap is that on the whole board, also in a window that does not show it all. The work follows the number of tracks,
+  not nets times tracks.
 - **3.3** `crosstalk` compares tracks only, by default. Its search radius is at most 32 pixels.
-- **3.4** `edge` needs a board outline. Its picture ends at 1 mm by default.
+- **3.4** `edge` needs a board outline that encloses an area. A distance is a lower bound (`capped`)
+  only where the board goes on past the frame. Its picture ends at 1 mm by default.
 - **3.5** `courtyards` skips parts without a courtyard and counts them. A part's own nets do not
-  count.
+  count. An outline of any size is checked, one larger than 8192 pixels on a coarser picture. A layer
+  named twice counts once.
 - **3.6** `keepouts` checks tracks, vias, pads and pours. The restriction on footprints is not checked.
 - **3.7** Distance pictures run from red (close) to blue (far); `HEAT_LEGEND` has the colours.
 

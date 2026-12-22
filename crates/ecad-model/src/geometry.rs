@@ -6,6 +6,9 @@
 //! The frame is Y-up: positive `y` points north on the board or sheet, as in Gerber and Altium.
 //! Readers of Y-down formats (KiCad) negate `y` on import. Angles are degrees, counter-clockwise.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -71,15 +74,16 @@ impl Point {
         (self.x.abs_diff(other.x) as f64).hypot(self.y.abs_diff(other.y) as f64)
     }
 
-    /// Rotates the point counter-clockwise by `degrees` around `center`.
+    /// Rotates the point counter-clockwise by `degrees` around `center`. An angle that is not
+    /// finite counts as 0.
     #[must_use]
     pub fn rotated(self, center: Point, degrees: f64) -> Point {
-        if degrees == 0.0 {
+        if degrees == 0.0 || !degrees.is_finite() {
             return self;
         }
         let (sin, cos) = degrees.to_radians().sin_cos();
-        let dx = (self.x - center.x) as f64;
-        let dy = (self.y - center.y) as f64;
+        let dx = span(center.x, self.x);
+        let dy = span(center.y, self.y);
         Point::from_f64(
             center.x as f64 + dx * cos - dy * sin,
             center.y as f64 + dx * sin + dy * cos,
@@ -88,37 +92,63 @@ impl Point {
 
     /// The angle of the vector from `center` to this point, in degrees in `[0, 360)`.
     pub fn angle_from(self, center: Point) -> f64 {
-        let a = ((self.y - center.y) as f64)
-            .atan2((self.x - center.x) as f64)
+        let a = span(center.y, self.y)
+            .atan2(span(center.x, self.x))
             .to_degrees();
         normalize_degrees(a)
     }
 }
 
+// Point arithmetic stops at the ends of the `Coord` range instead of overflowing: a saved
+// design can hold any number.
 impl std::ops::Add for Point {
     type Output = Point;
     fn add(self, other: Point) -> Point {
-        Point::new(self.x + other.x, self.y + other.y)
+        Point::new(
+            self.x.saturating_add(other.x),
+            self.y.saturating_add(other.y),
+        )
     }
 }
 
 impl std::ops::Sub for Point {
     type Output = Point;
     fn sub(self, other: Point) -> Point {
-        Point::new(self.x - other.x, self.y - other.y)
+        Point::new(
+            self.x.saturating_sub(other.x),
+            self.y.saturating_sub(other.y),
+        )
     }
 }
 
 impl std::ops::Neg for Point {
     type Output = Point;
     fn neg(self) -> Point {
-        Point::new(-self.x, -self.y)
+        Point::new(self.x.saturating_neg(), self.y.saturating_neg())
     }
 }
 
-/// Wraps an angle into `[0, 360)`.
+/// The signed distance `to - from`, exact for every distance an `i64` can hold and close to it
+/// for longer ones, so extreme coordinates cannot overflow.
+pub(crate) fn span(from: Coord, to: Coord) -> f64 {
+    to.checked_sub(from)
+        .map_or_else(|| to as f64 - from as f64, |d| d as f64)
+}
+
+/// An angle as the model's helpers use it: one that is not finite counts as 0.
+pub(crate) fn finite_angle(degrees: f64) -> f64 {
+    if degrees.is_finite() { degrees } else { 0.0 }
+}
+
+/// Whether an angle is a multiple of 90°, within 1e-9° on either side.
+fn is_quarter_turn(degrees: f64) -> bool {
+    let quarter = degrees.rem_euclid(90.0);
+    quarter < 1e-9 || 90.0 - quarter < 1e-9
+}
+
+/// Wraps an angle into `[0, 360)`. An angle that is not finite counts as 0.
 pub fn normalize_degrees(degrees: f64) -> f64 {
-    let a = degrees.rem_euclid(360.0);
+    let a = finite_angle(degrees).rem_euclid(360.0);
     if a >= 360.0 { 0.0 } else { a }
 }
 
@@ -361,8 +391,8 @@ impl Contour {
 
     /// Makes a circle as two half arcs.
     pub fn circle(center: Point, radius: Coord) -> Self {
-        let start = Point::new(center.x + radius, center.y);
-        let mid = Point::new(center.x - radius, center.y);
+        let start = Point::new(center.x.saturating_add(radius), center.y);
+        let mid = Point::new(center.x.saturating_sub(radius), center.y);
         Self {
             start,
             segments: vec![
@@ -384,8 +414,8 @@ impl Contour {
     /// shorter side.
     pub fn rounded_rect(min: Point, max: Point, radius: Coord) -> Self {
         let r = radius
-            .min((max.x - min.x) / 2)
-            .min((max.y - min.y) / 2)
+            .min(max.x.saturating_sub(min.x) / 2)
+            .min(max.y.saturating_sub(min.y) / 2)
             .max(0);
         if r == 0 {
             return Self::rect(min, max);
@@ -447,18 +477,28 @@ impl Contour {
             }
             cursor = seg.end();
         }
-        if out.len() > 1 && out.last() == Some(&self.start) {
+        out.dedup();
+        while out.len() > 1 && out.last() == Some(&self.start) {
             out.pop();
         }
-        out.dedup();
         out
     }
 
-    /// Bounding box of the flattened contour.
+    /// Bounding box of the contour, with the true extent of its arcs.
+    /// [`BBox::EMPTY`] for a contour without segments.
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
-        for p in self.flatten(1000.0) {
-            b.include(p);
+        if self.is_empty() {
+            return b;
+        }
+        b.include(self.start);
+        let mut cursor = self.start;
+        for seg in &self.segments {
+            if let PathSegment::Arc { center, sweep, .. } = *seg {
+                include_arc(&mut b, center, cursor, sweep);
+            }
+            cursor = seg.end();
+            b.include(cursor);
         }
         b
     }
@@ -551,22 +591,27 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
     while pts.len() > 1 && pts.first() == pts.last() {
         pts.pop();
     }
-    // Drop collinear vertices (a straight run is one edge).
-    let mut changed = true;
-    while changed && pts.len() >= 3 {
-        changed = false;
-        let n = pts.len();
-        for i in 0..n {
-            let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
-            let ab = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-            let bc = ((c.x - b.x) as f64, (c.y - b.y) as f64);
-            if cross(ab, bc) == 0.0 {
-                pts.remove(i);
-                changed = true;
-                break;
-            }
+    // Drop collinear vertices (a straight run is one edge), always the first one in the loop.
+    // A vertex needs another look only when a neighbour goes, so the queue holds just those.
+    let mut ring = Ring::new(pts.len());
+    let mut todo: BinaryHeap<Reverse<usize>> = (0..pts.len()).map(Reverse).collect();
+    while let Some(Reverse(i)) = todo.pop() {
+        if ring.len < 3 {
+            return None;
+        }
+        if !ring.alive[i] {
+            continue;
+        }
+        let (a, b, c) = (pts[ring.prev[i]], pts[i], pts[ring.next[i]]);
+        let ab = (span(a.x, b.x), span(a.y, b.y));
+        let bc = (span(b.x, c.x), span(b.y, c.y));
+        if cross(ab, bc) == 0.0 {
+            let (p, n) = ring.remove(i);
+            todo.push(Reverse(p));
+            todo.push(Reverse(n));
         }
     }
+    let pts: Vec<Point> = ring.alive().map(|i| pts[i]).collect();
     if pts.len() < 3 {
         return None;
     }
@@ -581,80 +626,153 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
     let ccw = area > 0.0;
     // Offset lines: a point and a unit direction per edge.
     let n = pts.len();
-    let mut lines: Vec<(V, V)> = (0..n)
+    let lines: Vec<(V, V)> = (0..n)
         .map(|i| {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
-            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let (dx, dy) = (span(a.x, b.x), span(a.y, b.y));
             let len = dx.hypot(dy);
             let u = (dx / len, dy / len);
             let inward = if ccw { (-u.1, u.0) } else { (u.1, -u.0) };
             ((a.x as f64 + inward.0 * d, a.y as f64 + inward.1 * d), u)
         })
         .collect();
-    'offset: loop {
-        let n = lines.len();
-        if n < 3 {
+    // Vertex `k` is where line `k` meets the line before it; `None` for two opposite walls.
+    let vertex = |before: usize, k: usize| -> Option<V> {
+        let (pa, ua) = lines[before];
+        let (pb, ub) = lines[k];
+        let den = cross(ua, ub);
+        if den.abs() < 1e-12 {
+            return (dot(ua, ub) >= 0.0).then_some(pb);
+        }
+        let t = cross((pb.0 - pa.0, pb.1 - pa.1), ub) / den;
+        Some((pa.0 + ua.0 * t, pa.1 + ua.1 * t))
+    };
+    // Lines leave the ring one at a time: opposite walls first, then the shortest new edge
+    // (the first of equals). Dropping a line moves one vertex and changes two edge lengths, so
+    // only those are computed again; `version` marks the older lengths in the heap as stale.
+    let mut ring = Ring::new(n);
+    let mut verts: Vec<V> = vec![(0.0, 0.0); n];
+    let mut version = vec![0u32; n];
+    let mut todo: BinaryHeap<Reverse<usize>> = (0..n).map(Reverse).collect();
+    let mut lengths: BinaryHeap<Reverse<(i64, usize, u32)>> = BinaryHeap::with_capacity(n);
+    let mut moved: Vec<usize> = Vec::new();
+    loop {
+        while let Some(Reverse(k)) = todo.pop() {
+            if !ring.alive[k] {
+                continue;
+            }
+            let before = ring.prev[k];
+            if let Some(v) = vertex(before, k) {
+                verts[k] = v;
+                moved.push(k);
+                continue;
+            }
+            // Two opposite walls met: the tab or slot between them is gone (and the whole
+            // shape, when it was a strip: fewer than three lines remain).
+            ring.remove(before);
+            let (_, next) = ring.remove(k);
+            if ring.len < 3 {
+                return None;
+            }
+            todo.push(Reverse(next));
+        }
+        for k in moved.drain(..) {
+            if !ring.alive[k] {
+                continue;
+            }
+            for edge in [ring.prev[k], k] {
+                // Signed length of the new edge along its original direction.
+                let (a, b) = (verts[edge], verts[ring.next[edge]]);
+                let len = dot((b.0 - a.0, b.1 - a.1), lines[edge].1);
+                version[edge] += 1;
+                lengths.push(Reverse((total_order(len), edge, version[edge])));
+            }
+        }
+        let worst = loop {
+            let Reverse((len, k, v)) = lengths.pop()?;
+            if ring.alive[k] && version[k] == v {
+                break (len, k);
+            }
+        };
+        if worst.0 > total_order(1e-6) {
+            break;
+        }
+        let (_, next) = ring.remove(worst.1);
+        if ring.len < 3 {
             return None;
         }
-        let mut verts: Vec<V> = Vec::with_capacity(n);
-        for k in 0..n {
-            let (pa, ua) = lines[(k + n - 1) % n];
-            let (pb, ub) = lines[k];
-            let den = cross(ua, ub);
-            if den.abs() < 1e-12 {
-                if dot(ua, ub) < 0.0 {
-                    // Two opposite walls met: the tab or slot between them is gone (and the
-                    // whole shape, when it was a strip: fewer than three lines remain).
-                    let prev = (k + n - 1) % n;
-                    lines.remove(prev.max(k));
-                    lines.remove(prev.min(k));
-                    continue 'offset;
-                }
-                verts.push(pb);
-            } else {
-                let t = cross((pb.0 - pa.0, pb.1 - pa.1), ub) / den;
-                verts.push((pa.0 + ua.0 * t, pa.1 + ua.1 * t));
-            }
-        }
-        // Signed length of every new edge along its original direction.
-        let (worst, len) = (0..n)
-            .map(|k| {
-                let (a, b) = (verts[k], verts[(k + 1) % n]);
-                (k, dot((b.0 - a.0, b.1 - a.1), lines[k].1))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        if len > 1e-6 {
-            let mut out: Vec<Point> = Vec::with_capacity(n);
-            for k in 0..n {
-                let v = verts[k];
-                let (ua, ub) = (lines[(k + n - 1) % n].1, lines[k].1);
-                let turn = cross(ua, ub);
-                // cos and sin of half the turn angle.
-                let cos_half = f64::midpoint(1.0, dot(ua, ub)).max(0.0).sqrt();
-                let sin_half = f64::midpoint(1.0, -dot(ua, ub)).max(0.0).sqrt();
-                let limit = 2.0 * d.abs();
-                if d < 0.0 && turn != 0.0 && (turn > 0.0) == ccw && d.abs() > limit * cos_half {
-                    // Clip the mitre square to its bisector at `limit` from the corner.
-                    let mitre = d.abs() / cos_half;
-                    let near = |j: usize| {
-                        let (a, b) = (verts[j], verts[(j + 1) % n]);
-                        (b.0 - a.0).hypot(b.1 - a.1) / 2.0
-                    };
-                    let back = ((mitre - limit) / sin_half)
-                        .min(near((k + n - 1) % n))
-                        .min(near(k));
-                    out.push(Point::from_f64(v.0 - ua.0 * back, v.1 - ua.1 * back));
-                    out.push(Point::from_f64(v.0 + ub.0 * back, v.1 + ub.1 * back));
-                } else {
-                    out.push(Point::from_f64(v.0, v.1));
-                }
-            }
-            out.dedup();
-            let a = signed_area(&out);
-            return (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out);
-        }
-        lines.remove(worst);
+        todo.push(Reverse(next));
     }
+    let (lines, verts): (Vec<(V, V)>, Vec<V>) = ring.alive().map(|k| (lines[k], verts[k])).unzip();
+    let n = lines.len();
+    let mut out: Vec<Point> = Vec::with_capacity(n);
+    for k in 0..n {
+        let v = verts[k];
+        let (ua, ub) = (lines[(k + n - 1) % n].1, lines[k].1);
+        let turn = cross(ua, ub);
+        // cos and sin of half the turn angle.
+        let cos_half = f64::midpoint(1.0, dot(ua, ub)).max(0.0).sqrt();
+        let sin_half = f64::midpoint(1.0, -dot(ua, ub)).max(0.0).sqrt();
+        let limit = 2.0 * d.abs();
+        if d < 0.0 && turn != 0.0 && (turn > 0.0) == ccw && d.abs() > limit * cos_half {
+            // Clip the mitre square to its bisector at `limit` from the corner.
+            let mitre = d.abs() / cos_half;
+            let near = |j: usize| {
+                let (a, b) = (verts[j], verts[(j + 1) % n]);
+                (b.0 - a.0).hypot(b.1 - a.1) / 2.0
+            };
+            let back = ((mitre - limit) / sin_half)
+                .min(near((k + n - 1) % n))
+                .min(near(k));
+            out.push(Point::from_f64(v.0 - ua.0 * back, v.1 - ua.1 * back));
+            out.push(Point::from_f64(v.0 + ub.0 * back, v.1 + ub.1 * back));
+        } else {
+            out.push(Point::from_f64(v.0, v.1));
+        }
+    }
+    out.dedup();
+    let a = signed_area(&out);
+    (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out)
+}
+
+/// A loop of numbered items that can leave it in constant time.
+struct Ring {
+    prev: Vec<usize>,
+    next: Vec<usize>,
+    alive: Vec<bool>,
+    len: usize,
+}
+
+impl Ring {
+    fn new(n: usize) -> Self {
+        Ring {
+            prev: (0..n).map(|i| (i + n - 1) % n).collect(),
+            next: (0..n).map(|i| (i + 1) % n).collect(),
+            alive: vec![true; n],
+            len: n,
+        }
+    }
+
+    /// Takes `i` out and returns its former neighbours.
+    fn remove(&mut self, i: usize) -> (usize, usize) {
+        let (p, n) = (self.prev[i], self.next[i]);
+        self.next[p] = n;
+        self.prev[n] = p;
+        self.alive[i] = false;
+        self.len -= 1;
+        (p, n)
+    }
+
+    /// The items left, in their original order.
+    fn alive(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.alive.len()).filter(|&i| self.alive[i])
+    }
+}
+
+/// An integer that sorts as [`f64::total_cmp`] does.
+fn total_order(v: f64) -> i64 {
+    let bits = v.to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
 }
 
 /// Signed area of a vertex loop, positive when counter-clockwise.
@@ -673,7 +791,8 @@ pub fn signed_area(points: &[Point]) -> f64 {
 }
 
 /// Appends the vertices of an arc that starts at `from` (already in `out`) and sweeps `sweep`
-/// degrees counter-clockwise around `center`. Appends nothing for a non-finite sweep.
+/// degrees counter-clockwise around `center`. Appends nothing for a non-finite sweep. A sweep
+/// beyond a full turn counts as one full turn: more covers nothing new.
 pub fn flatten_arc_into(
     out: &mut Vec<Point>,
     center: Point,
@@ -681,9 +800,13 @@ pub fn flatten_arc_into(
     sweep: f64,
     tolerance: f64,
 ) {
+    if !sweep.is_finite() {
+        return;
+    }
+    let sweep = sweep.clamp(-360.0, 360.0);
     let radius = from.distance(center);
     let steps = arc_steps(radius, sweep, tolerance);
-    let start = ((from.y - center.y) as f64).atan2((from.x - center.x) as f64);
+    let start = span(center.y, from.y).atan2(span(center.x, from.x));
     let step = sweep.to_radians() / steps as f64;
     for i in 1..=steps {
         let a = start + step * i as f64;
@@ -694,20 +817,49 @@ pub fn flatten_arc_into(
     }
 }
 
-/// Upper bound of [`arc_steps`].
-const MAX_ARC_STEPS: usize = 720;
+/// Grows `b` by the points of an arc from `from` around `center` where it runs furthest east,
+/// north, west and south. The ends are the caller's; an arc with a non-finite sweep adds nothing.
+fn include_arc(b: &mut BBox, center: Point, from: Point, sweep: f64) {
+    if !sweep.is_finite() {
+        return;
+    }
+    let radius = from.distance(center);
+    let start = from.angle_from(center);
+    let (cx, cy) = (center.x as f64, center.y as f64);
+    for (angle, x, y) in [
+        (0.0, radius, 0.0),
+        (90.0, 0.0, radius),
+        (180.0, -radius, 0.0),
+        (270.0, 0.0, -radius),
+    ] {
+        let turn: f64 = if sweep > 0.0 {
+            angle - start
+        } else {
+            start - angle
+        };
+        if turn.rem_euclid(360.0) <= sweep.abs() {
+            b.include(Point::from_f64(cx + x, cy + y));
+        }
+    }
+}
+
+/// Upper bound of [`arc_steps`] and of the chords of a Bézier: bounds the work per curve.
+pub(crate) const MAX_ARC_STEPS: usize = 720;
 
 /// How many chords approximate an arc within `tolerance`: at least 1 and at most 720, or 0
-/// when the radius or the sweep is not finite (such an arc has no defined points).
+/// when the radius or the sweep is not finite (such an arc has no defined points). A tolerance
+/// that is zero, negative or not a number asks for the finest result and counts as 1 nm.
 pub fn arc_steps(radius: f64, sweep_degrees: f64, tolerance: f64) -> usize {
     if !radius.is_finite() || !sweep_degrees.is_finite() {
         return 0;
     }
+    let tolerance = if tolerance > 0.0 { tolerance } else { 1.0 };
     if radius <= tolerance || radius <= 0.0 {
         return ((sweep_degrees.abs() / 90.0).ceil().max(1.0) as usize).min(MAX_ARC_STEPS);
     }
     let max_step = 2.0 * (1.0 - tolerance / radius).clamp(-1.0, 1.0).acos();
-    let max_step = if max_step <= 1e-6 { 0.1 } else { max_step };
+    // A step too small for the arithmetic; the bound of 720 chords decides then.
+    let max_step = max_step.max(1e-6);
     ((sweep_degrees.abs().to_radians() / max_step).ceil() as usize).clamp(1, MAX_ARC_STEPS)
 }
 
@@ -804,7 +956,7 @@ impl Shape {
     /// `f` flips handedness, which reverses arc sweeps. Arc start angles are measured from the
     /// mapped start point, so any mix of rotation and mirroring stays exact. A rectangle turned
     /// off the axes becomes a polygon; with a corner radius, that polygon keeps the four corner
-    /// arcs.
+    /// arcs. Angles that are not finite count as 0.
     #[must_use]
     pub fn mapped(&self, f: impl Fn(Point) -> Point, rotation: f64, mirrored: bool) -> Shape {
         // A thin generic shell: the body is compiled once, not once per caller's closure.
@@ -812,6 +964,7 @@ impl Shape {
     }
 
     fn mapped_dyn(&self, f: &dyn Fn(Point) -> Point, rotation: f64, mirrored: bool) -> Shape {
+        let rotation = finite_angle(rotation);
         match self {
             Shape::Line { start, end } => Shape::Line {
                 start: f(*start),
@@ -823,7 +976,7 @@ impl Shape {
                 start_angle,
                 sweep,
             } => {
-                let (s, c) = start_angle.to_radians().sin_cos();
+                let (s, c) = finite_angle(*start_angle).to_radians().sin_cos();
                 let start = Point::from_f64(
                     center.x as f64 + *radius as f64 * c,
                     center.y as f64 + *radius as f64 * s,
@@ -845,12 +998,15 @@ impl Shape {
                 radius_x,
                 radius_y,
                 rotation: r,
-            } => Shape::Ellipse {
-                center: f(*center),
-                radius_x: *radius_x,
-                radius_y: *radius_y,
-                rotation: if mirrored { rotation - r } else { r + rotation },
-            },
+            } => {
+                let r = finite_angle(*r);
+                Shape::Ellipse {
+                    center: f(*center),
+                    radius_x: *radius_x,
+                    radius_y: *radius_y,
+                    rotation: if mirrored { rotation - r } else { r + rotation },
+                }
+            }
             Shape::Rect {
                 min,
                 max,
@@ -858,7 +1014,7 @@ impl Shape {
             } => {
                 let a = f(*min);
                 let b = f(*max);
-                if rotation.rem_euclid(90.0).abs() < 1e-9 {
+                if is_quarter_turn(rotation) {
                     Shape::Rect {
                         min: Point::new(a.x.min(b.x), a.y.min(b.y)),
                         max: Point::new(a.x.max(b.x), a.y.max(b.y)),
@@ -953,7 +1109,7 @@ impl Shape {
                 start_angle,
                 sweep,
             } => {
-                let from = Point::new(center.x + radius, center.y).rotated(*center, *start_angle);
+                let from = arc_start(*center, *radius, *start_angle);
                 if same {
                     let c = sp(*center);
                     Shape::Arc {
@@ -991,8 +1147,8 @@ impl Shape {
                 radius_y,
                 rotation,
             } => {
-                let r = if mirrored { -rotation } else { *rotation };
-                let quarter = rotation.rem_euclid(90.0);
+                let rotation = finite_angle(*rotation);
+                let r = if mirrored { -rotation } else { rotation };
                 if same {
                     Shape::Ellipse {
                         center: sp(*center),
@@ -1000,7 +1156,7 @@ impl Shape {
                         radius_y: scale(*radius_y, k),
                         rotation: r,
                     }
-                } else if quarter < 1e-9 || 90.0 - quarter < 1e-9 {
+                } else if is_quarter_turn(rotation) {
                     // The ellipse's own X lies along the board X (0°, 180°) or Y (90°, 270°).
                     let along_x =
                         rotation.rem_euclid(180.0) < 45.0 || rotation.rem_euclid(180.0) > 135.0;
@@ -1085,8 +1241,19 @@ impl Shape {
         }
     }
 
-    /// Makes an arc that passes through `start`, `mid` and `end`.
+    /// Makes an arc that passes through `start`, `mid` and `end`. With `start == end` and
+    /// another `mid` it is the full circle whose diameter runs from `start` to `mid` (a sweep of
+    /// 360°). Collinear points give a line.
     pub fn arc_through(start: Point, mid: Point, end: Point) -> Shape {
+        if start == end && mid != start {
+            let center = Point::new(start.x.midpoint(mid.x), start.y.midpoint(mid.y));
+            return Shape::Arc {
+                center,
+                radius: (start.distance(mid) / 2.0).round() as Coord,
+                start_angle: start.angle_from(center),
+                sweep: 360.0,
+            };
+        }
         match circle_through(start, mid, end) {
             Some(center) => {
                 let ccw = cross(start, mid, end) > 0.0;
@@ -1096,7 +1263,9 @@ impl Shape {
         }
     }
 
-    /// The bounding box of the shape's geometry, ignoring stroke width.
+    /// The bounding box of the shape's geometry, ignoring stroke width: the extent of the true
+    /// curve, not of its chords or control points. An arc with an angle that is not finite is
+    /// the point at its centre.
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
         match self {
@@ -1115,21 +1284,23 @@ impl Shape {
                     b.include(*center);
                     return b;
                 }
-                let from = Point::new(center.x + radius, center.y).rotated(*center, *start_angle);
-                let mut pts = vec![from];
-                flatten_arc_into(&mut pts, *center, from, *sweep, 1000.0);
-                for p in pts {
-                    b.include(p);
-                }
+                let from = arc_start(*center, *radius, *start_angle);
+                b.include(from);
+                b.include(arc_start(*center, *radius, start_angle + sweep));
+                include_arc(&mut b, *center, from, *sweep);
             }
             Shape::Circle { center, radius } => b.include_circle(*center, *radius),
             Shape::Ellipse {
                 center,
                 radius_x,
                 radius_y,
-                ..
+                rotation,
             } => {
-                b.include_circle(*center, (*radius_x).max(*radius_y));
+                let (sin, cos) = finite_angle(*rotation).to_radians().sin_cos();
+                let (rx, ry) = (*radius_x as f64, *radius_y as f64);
+                let half = Point::from_f64((rx * cos).hypot(ry * sin), (rx * sin).hypot(ry * cos));
+                b.include(*center - half);
+                b.include(*center + half);
             }
             Shape::Rect { min, max, .. } => {
                 b.include(*min);
@@ -1137,14 +1308,50 @@ impl Shape {
             }
             Shape::Polyline { points } => points.iter().for_each(|p| b.include(*p)),
             Shape::Polygon(p) => b.union(&p.outline.bbox()),
-            Shape::Bezier { points } => points.iter().for_each(|p| b.include(*p)),
+            Shape::Bezier { points } => {
+                b.include(points[0]);
+                b.include(points[3]);
+                for t in bezier_extremes(points.map(|p| p.x as f64))
+                    .into_iter()
+                    .chain(bezier_extremes(points.map(|p| p.y as f64)))
+                    .flatten()
+                {
+                    b.include(bezier_point(points, t));
+                }
+            }
         }
         b
     }
 }
 
+/// The point at `start_angle` on a circle, where an arc starts.
+fn arc_start(center: Point, radius: Coord, start_angle: f64) -> Point {
+    Point::new(center.x.saturating_add(radius), center.y).rotated(center, start_angle)
+}
+
+/// The point of a cubic Bézier at `t` in `[0, 1]`.
+pub(crate) fn bezier_point(points: &[Point; 4], t: f64) -> Point {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    let x: f64 = points.iter().zip(w).map(|(p, w)| p.x as f64 * w).sum();
+    let y: f64 = points.iter().zip(w).map(|(p, w)| p.y as f64 * w).sum();
+    Point::from_f64(x, y)
+}
+
+/// Where one coordinate of a cubic Bézier turns around, strictly between its ends: the roots of
+/// its derivative.
+fn bezier_extremes(p: [f64; 4]) -> [Option<f64>; 2] {
+    let d = [p[1] - p[0], p[2] - p[1], p[3] - p[2]];
+    // d0·u² + 2·d1·u·t + d2·t² = a·t² + 2·b·t + c
+    let (a, b, c) = (d[0] - 2.0 * d[1] + d[2], d[1] - d[0], d[0]);
+    let root = (b * b - a * c).sqrt();
+    // The form that stays exact when `a` is small or zero.
+    let q = -(b + root.copysign(b));
+    [q / a, c / q].map(|t| Some(t).filter(|t| *t > 0.0 && *t < 1.0))
+}
+
 fn cross(a: Point, b: Point, c: Point) -> f64 {
-    ((b.x - a.x) as f64) * ((c.y - a.y) as f64) - ((b.y - a.y) as f64) * ((c.x - a.x) as f64)
+    span(a.x, b.x) * span(a.y, c.y) - span(a.y, b.y) * span(a.x, c.x)
 }
 
 /// The center of the circle through three points, or `None` when they are collinear.

@@ -12,16 +12,24 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 - **1.1** Coordinates are `f32` millimetres with Y up, in board or sheet coordinates.
 - **1.2** `Drawing::layers` runs from back to front. Within a layer, items are in drawing order.
-- **1.3** A primitive is a fill (even-odd rings), a stroke (round caps and joins), a circle, a text or an
-  image.
+- **1.3** A primitive is a fill (an outline and holes, 1.9), a stroke (round caps and joins), a
+  circle, a text or an image.
 - **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, symbol, pin, wire,
   label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
-- **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn.
+- **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn, an ellipse 48 to
+  720, a Bézier 24 to 720.
 - **1.6** A hairline (width 0) has a nominal width of 0.05 mm.
 - **1.7** Dashed lines are cut into strokes: a dash of 11 line widths, a dot of 0.2, a gap of 4. A line
-  that would need more than 20 000 marks is drawn solid.
+  that would need more than 20 000 marks is drawn solid. A line thinner than 0.1 mm has the dashes
+  of one 0.1 mm wide.
 - **1.8** `Drawing::mirrored` says that the view is from below. Coordinates stay in board coordinates;
   the renderer flips the picture.
+- **1.9** A fill covers the points its outline (the first ring) winds around a non-zero number of
+  times, less every point that a hole (any further ring) winds around. So both lobes of an outline
+  that crosses itself are filled, holes that overlap or repeat remove their area once, and a hole
+  outside the outline removes and adds nothing. The drawings of boards and shapes hold such polygons
+  as separate simple fills, for which every fill rule gives the same picture;
+  `tess::resolve_fill` does the same for other rings.
 
 ## PV-DRAW-2 Boards
 
@@ -40,7 +48,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.9** On a negative plane the antipad is 0.508 mm (20 mil) wide, since the model has no value for
   it. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
   the later one.
-- **2.10** Items are clipped to the stack regions that contain their layer. Flexible regions have
+- **2.10** Items are clipped to the stack regions that contain their layer. Via lands, texts and
+  dots (strokes without length) are kept or left out whole, by their centre. Flexible regions have
   their own substrate colour.
 - **2.11** `board_drawing_with_drill_spans` also returns the copper span of each item in the `holes`
   layer.
@@ -50,7 +59,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 ## PV-DRAW-3 Sheets
 
 - **3.1** `sheet_drawing(sheet, &theme)` draws one sheet, `sheet_drawing_in` the same for one sheet
-  instance, with its designators, units and page number.
+  instance, with its designators, units and page number. The designator of a part with several units
+  ends in the unit's letters: A to Z, then AA, AB and so on. `${REFERENCE}` in a KiCad symbol's
+  fields and text boxes is the designator in that instance.
 - **3.2** `SheetTheme::kicad()` and `SheetTheme::altium()` set colours, line widths, frame, power
   symbols and label shapes after the two tools. `SheetTheme::for_format` picks one.
 - **3.3** Lines are 0.1524 mm (KiCad) or 0.254 mm (Altium) unless the item says otherwise; buses are twice
@@ -66,17 +77,23 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
     then the company and up to nine comments (`Note`), each only when it is set;
   - the size is the ISO or ANSI name of the paper, `User` for any other. The page is the number, or
     `2 / 5` when the number of sheets is known;
-  - a value too long for its cell is written smaller, and rows that do not fit the page are left out.
+  - a value too long for its cell is written smaller (line breaks and tabs count as spaces), and rows
+    that do not fit the page are left out;
+  - a line of the border is left out when the paper has no room for it, and with the inner one the
+    zones and the title block.
 - **3.5** Altium special strings (`=Title`, `=SheetNumber` and others) are resolved from the title block
-  and the sheet's file name. One that names nothing is drawn as it is, in grey.
+  and the sheet's file name. One that names nothing is drawn as it is, in grey. They and Altium's
+  title block take the canonical key (`title`) before the source's own parameter (`Title`), and the
+  page number of the sheet instance.
 - **3.6** In the KiCad style a part that is not populated is greyed and crossed out in red.
 - **3.7** Compile masks are drawn as a translucent area over their content.
-- **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too.
+- **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too. A
+  hyperlink is underlined over the width of its text, at any angle.
 - **3.9** In the KiCad style a global label is a flag around its text, starting at the anchor and
   running the way the label's angle says. With letters of height `h`:
   - the margin around the text is `0.375 h`;
   - the box is as long as the text, two margins and a pen, and reaches `h / 2`, a margin and a pen to
-    either side of its axis;
+    either side of its axis. The pen is the one PV-FONT-1.2 gives for the text;
   - the length of stroke text is its advance width less a fifth of a glyph width, plus three pens;
     outline text counts with its advance width;
   - a nose, `h / 2` and a margin long, is put on the end at the anchor (input), on the far end
@@ -100,7 +117,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 
 ## PV-DRAW-5 Triangles
 
-- **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the even-odd rule.
+- **5.1** `tess::Mesh2` holds the triangles of a layer for a GPU, with fills by the rule of 1.9. In the one
+  coat of a layer, ink lies over all that was drawn before it, whatever its colour.
 - **5.2** `needs_coverage_mesh` tells when overlapping translucent items must be drawn as one coat.
 
 ## PV-DRAW-6 Line endings

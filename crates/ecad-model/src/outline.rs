@@ -9,10 +9,24 @@
 //! is an outline again: solid board inside the hole. [`board_regions`] pairs each outline with
 //! the cut-outs directly inside it and names the cut-out an island sits in, so a consumer can
 //! build the board area as the union over outlines of `outline − its own cut-outs`.
+//!
+//! A contour is inside a larger one when any of its vertices is, further than
+//! [`DEFAULT_TOLERANCE`] from the larger one's edge. So a notch drawn flush with an edge or
+//! over it is a cut-out whichever vertex it starts at, and boards that only share an edge are
+//! separate outlines. Two boards that overlap by more than the tolerance read as a board and a
+//! cut-out: such a drawing cannot be told from a notch.
+//!
+//! Loops may share edges and corners. A drawing given twice belongs to the loops on both of its
+//! sides (boards of a panel without gaps, each drawn as its own loop); a corner where several
+//! loops meet, or a line that joins two of them, costs none of them.
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 
-use crate::geometry::{BBox, Contour, Coord, PathSegment, Point, Polygon, Shape, flatten_arc_into};
+use crate::geometry::{
+    BBox, Contour, Coord, MAX_ARC_STEPS, PathSegment, Point, Polygon, Shape, bezier_point,
+    finite_angle, flatten_arc_into, span,
+};
 
 /// The chaining tolerance readers use for board-edge drawings: 10 µm, measured as a Euclidean
 /// distance between end points (KiCad's own default epsilon).
@@ -69,11 +83,42 @@ impl Edge {
         }
     }
 
-    /// The same drawing, regardless of direction.
-    fn same_as(&self, other: &Edge) -> bool {
-        *self == *other || *self == other.reversed()
+    /// The same for two edges when they are the same drawing, regardless of direction.
+    fn key(&self) -> EdgeKey {
+        let e = if self.start <= self.end {
+            *self
+        } else {
+            self.reversed()
+        };
+        // Reversing an arc that ends where it starts only turns its sweep around.
+        let turn = |s: f64| if e.start == e.end { s.abs() } else { s };
+        let arc = e.arc.map(|(c, s)| (c, turn(s).to_bits()));
+        (e.start, e.end, arc)
+    }
+
+    /// Whether the edge leaves the neighbourhood of its start: its ends are further apart than
+    /// the tolerance, or it is an arc that goes round and comes back.
+    fn leaves(&self, tolerance: f64) -> bool {
+        self.start.distance(self.end) > tolerance
+            || self.arc.is_some_and(|(center, sweep)| {
+                sweep.abs() >= 180.0 && 2.0 * self.start.distance(center) > tolerance
+            })
+    }
+
+    /// Direction, in radians, from the start of the edge to its point at distance `reach`.
+    fn direction(&self, reach: f64) -> f64 {
+        let Some((center, sweep)) = self.arc else {
+            return span(self.start.y, self.end.y).atan2(span(self.start.x, self.end.x));
+        };
+        let out = span(center.y, self.start.y).atan2(span(center.x, self.start.x));
+        let radius = self.start.distance(center).max(1.0);
+        let bend = std::f64::consts::FRAC_PI_2 + (reach / (2.0 * radius)).min(1.0).asin();
+        out + bend.copysign(sweep)
     }
 }
+
+/// Lower end, upper end, and the centre and sweep bits of an arc.
+type EdgeKey = (Point, Point, Option<(Point, u64)>);
 
 fn arc_end_points(center: Point, radius: Coord, start_angle: f64, sweep: f64) -> (Point, Point) {
     let at = |deg: f64| {
@@ -86,127 +131,465 @@ fn arc_end_points(center: Point, radius: Coord, start_angle: f64, sweep: f64) ->
     (at(start_angle), at(start_angle + sweep))
 }
 
-/// End points of every edge, bucketed on a grid of the tolerance so that a lookup only looks
-/// at the 3 × 3 cells around a point.
+/// The edges that still have to be chained, by end point. Equal end points form one node and the
+/// nodes are bucketed on a grid of the tolerance, so a lookup only visits the 3 × 3 cells around
+/// a point and an edge costs its share of one node, however many edges meet there.
 struct EndIndex {
     cell: Coord,
-    buckets: HashMap<(Coord, Coord), Vec<usize>>,
+    tolerance: f64,
+    cells: HashMap<(Coord, Coord), Vec<usize>>,
+    nodes: Vec<Node>,
+    by_point: HashMap<Point, usize>,
+}
+
+struct Node {
+    at: Point,
+    /// `(edge, whether it ends here)`, last one first: the lowest edge is popped first.
+    ends: Vec<(usize, bool)>,
+    /// How many of `ends` belong to edges that leave the neighbourhood of the node.
+    leaving: usize,
+}
+
+impl Node {
+    /// The lowest edge here that is not used, dropping those that are.
+    fn first_unused(&mut self, used: &[bool]) -> Option<(usize, bool)> {
+        while self.ends.last().is_some_and(|&(i, _)| used[i]) {
+            self.ends.pop();
+        }
+        self.ends.last().copied()
+    }
 }
 
 impl EndIndex {
-    fn new(edges: &[Edge], tolerance: Coord) -> Self {
+    /// Indexes the edges that are not `used`.
+    fn new(edges: &[Edge], used: &[bool], tolerance: Coord) -> Self {
         let mut index = EndIndex {
             cell: tolerance.max(1),
-            buckets: HashMap::with_capacity(edges.len() * 2),
+            tolerance: tolerance as f64,
+            cells: HashMap::new(),
+            nodes: Vec::new(),
+            by_point: HashMap::new(),
         };
-        for (i, e) in edges.iter().enumerate() {
-            let a = index.key(e.start);
-            index.buckets.entry(a).or_default().push(i);
-            let b = index.key(e.end);
-            if b != a {
-                index.buckets.entry(b).or_default().push(i);
+        for (i, e) in edges.iter().enumerate().filter(|(i, _)| !used[*i]).rev() {
+            let leaving = usize::from(e.leaves(index.tolerance));
+            for (at, end) in [(e.end, true), (e.start, false)] {
+                let next = index.nodes.len();
+                let id = *index.by_point.entry(at).or_insert(next);
+                if id == next {
+                    index.nodes.push(Node {
+                        at,
+                        ends: Vec::new(),
+                        leaving: 0,
+                    });
+                    let cell = index.cell_of(at);
+                    index.cells.entry(cell).or_default().push(id);
+                }
+                index.nodes[id].ends.push((i, end));
+                index.nodes[id].leaving += leaving;
             }
         }
         index
     }
 
-    fn key(&self, p: Point) -> (Coord, Coord) {
+    fn cell_of(&self, p: Point) -> (Coord, Coord) {
         (p.x.div_euclid(self.cell), p.y.div_euclid(self.cell))
     }
 
-    /// The unused edge with an end point nearest to `at` within `tolerance`, oriented to start
+    /// The unused edge with an end point nearest to `at` within the tolerance, oriented to start
     /// there. Ties go to the lower index, so the result does not depend on hashing.
-    fn nearest(
-        &self,
-        edges: &[Edge],
-        used: &[bool],
-        at: Point,
-        tolerance: Coord,
-    ) -> Option<(usize, Edge)> {
-        let (kx, ky) = self.key(at);
-        let tol = tolerance as f64;
-        let mut best: Option<(f64, usize, Edge)> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                let Some(list) = self.buckets.get(&(kx + dx, ky + dy)) else {
+    fn nearest(&mut self, edges: &[Edge], used: &[bool], at: Point) -> Option<(usize, Edge)> {
+        let oriented = |i: usize, end: bool| (i, if end { edges[i].reversed() } else { edges[i] });
+        // The usual case: an edge that starts at this very point.
+        if let Some(&id) = self.by_point.get(&at)
+            && let Some((i, end)) = self.nodes[id].first_unused(used)
+        {
+            return Some(oriented(i, end));
+        }
+        let mut best: Option<(f64, usize, bool)> = None;
+        for cell in cells_around(self.cell_of(at)) {
+            let Some(list) = self.cells.get_mut(&cell) else {
+                continue;
+            };
+            let mut k = 0;
+            while k < list.len() {
+                let node = &mut self.nodes[list[k]];
+                let Some((i, end)) = node.first_unused(used) else {
+                    list.swap_remove(k);
                     continue;
                 };
-                for &i in list {
-                    if used[i] {
-                        continue;
-                    }
-                    let e = edges[i];
-                    for (d, oriented) in [
-                        (e.start.distance(at), e),
-                        (e.end.distance(at), e.reversed()),
-                    ] {
-                        let better = best
-                            .is_none_or(|(bd, bi, _)| d.total_cmp(&bd).then(i.cmp(&bi)).is_lt());
-                        if d <= tol && better {
-                            best = Some((d, i, oriented));
-                        }
-                    }
+                k += 1;
+                let d = node.at.distance(at);
+                let better = best.is_none_or(|(bd, bi, be)| {
+                    d.total_cmp(&bd).then(i.cmp(&bi)).then(end.cmp(&be)).is_lt()
+                });
+                if d <= self.tolerance && better {
+                    best = Some((d, i, end));
                 }
             }
         }
-        best.map(|(_, i, e)| (i, e))
+        best.map(|(_, i, end)| oriented(i, end))
     }
 
-    /// Edges with an end point in the 3 × 3 cells around `at`.
-    fn around(&self, at: Point) -> impl Iterator<Item = usize> + '_ {
-        let (kx, ky) = self.key(at);
-        (-1..=1)
-            .flat_map(move |dx| (-1..=1).map(move |dy| (kx + dx, ky + dy)))
-            .filter_map(|k| self.buckets.get(&k))
-            .flatten()
-            .copied()
-    }
-
-    /// Whether an edge other than `skip` and not in `removed` has an end within `tolerance`
-    /// of `at`.
-    fn touched(
-        &self,
-        edges: &[Edge],
-        removed: &[bool],
-        skip: usize,
-        at: Point,
-        tolerance: f64,
-    ) -> bool {
-        self.around(at).any(|j| {
-            j != skip
-                && !removed[j]
-                && (edges[j].start.distance(at) <= tolerance
-                    || edges[j].end.distance(at) <= tolerance)
-        })
-    }
-
-    /// Dead-end edges: repeatedly, an edge with an end that no other remaining edge touches
-    /// (a stray stub leaving the outline). They can never be part of a closed loop. An arc
-    /// that closes on itself is not a dead end.
-    fn dead_ends(&self, edges: &[Edge], tolerance: f64) -> Vec<bool> {
-        let mut dead = vec![false; edges.len()];
-        let mut stack: Vec<usize> = (0..edges.len()).rev().collect();
-        while let Some(i) = stack.pop() {
-            let e = edges[i];
-            if dead[i] || (e.arc.is_some() && e.start.distance(e.end) <= tolerance) {
-                continue;
-            }
-            if [e.start, e.end]
-                .into_iter()
-                .all(|p| self.touched(edges, &dead, i, p, tolerance))
-            {
-                continue;
-            }
-            dead[i] = true;
-            stack.extend(self.around(e.start).chain(self.around(e.end)));
+    /// The end points where loops can meet: three or more edges lead away from there. Among edges
+    /// shorter than the tolerance every point has many neighbours, which means nothing.
+    fn junctions(&self) -> HashSet<Point> {
+        let mut leaving: HashMap<(Coord, Coord), Vec<&Node>> = HashMap::new();
+        for node in self.nodes.iter().filter(|n| n.leaving > 0) {
+            leaving.entry(self.cell_of(node.at)).or_default().push(node);
         }
-        dead
+        let meets = |at: Point| {
+            let mut count = 0;
+            cells_around(self.cell_of(at))
+                .filter_map(|cell| leaving.get(&cell))
+                .flatten()
+                .filter(|node| node.at.distance(at) <= self.tolerance)
+                .any(|node| {
+                    count += node.leaving;
+                    count >= 3
+                })
+        };
+        self.nodes
+            .iter()
+            .map(|n| n.at)
+            .filter(|&at| meets(at))
+            .collect()
     }
 }
 
+/// The 3 × 3 grid cells around one.
+fn cells_around((x, y): (Coord, Coord)) -> impl Iterator<Item = (Coord, Coord)> {
+    // `EndIndex::cell` is at least 1, so cell numbers reach the ends of the range only for
+    // coordinates that do; the repeated cell is harmless there.
+    (-1..=1)
+        .flat_map(move |dx| (-1..=1).map(move |dy| (x.saturating_add(dx), y.saturating_add(dy))))
+}
+
+/// One step of a walk along the edges.
+struct Step {
+    index: usize,
+    edge: Edge,
+    /// How many edges of the walk up to and including this one leave their neighbourhood.
+    leaving: usize,
+    /// Whether the walk has been further than the tolerance from its start.
+    left: bool,
+    /// Whether loops can meet at the end of this edge.
+    junction: bool,
+    /// Area between the walk up to here and the start of the walk, positive to the left.
+    area: f64,
+}
+
+/// The area between the edge and the point `from`, positive when it turns to the left.
+fn area_from(from: Point, edge: &Edge) -> f64 {
+    let (ax, ay) = (span(from.x, edge.start.x), span(from.y, edge.start.y));
+    let (bx, by) = (span(from.x, edge.end.x), span(from.y, edge.end.y));
+    let bulge = edge.arc.map_or(0.0, |(center, sweep)| {
+        let sweep = sweep.to_radians();
+        edge.start.distance(center).powi(2) * (sweep - sweep.sin())
+    });
+    f64::midpoint(ax * by - ay * bx, bulge)
+}
+
+/// Whether the walk from after its first `n` steps back to there may enclose an area. From sums
+/// kept along the walk, so that asking often costs nothing; [`is_degenerate`] decides.
+fn may_enclose(chain: &[Step], n: usize, tolerance: Coord) -> bool {
+    let (Some(first), Some(last), Some(entry)) = (chain.first(), chain.last(), chain.get(n)) else {
+        return false;
+    };
+    let before = n.checked_sub(1).map_or(0.0, |k| chain[k].area);
+    let back = Edge::line(last.edge.end, entry.edge.start);
+    let area = last.area - before + area_from(first.edge.start, &back);
+    area.abs() >= degenerate_area(tolerance) / 2.0
+}
+
+/// The closed contour of a run of steps, with its last vertex snapped onto its first.
+fn loop_contour(steps: &[Step]) -> Contour {
+    let start = steps.first().map_or(Point::ZERO, |s| s.edge.start);
+    let mut segments: Vec<PathSegment> = steps.iter().map(|s| s.edge.segment()).collect();
+    match segments.last_mut() {
+        Some(PathSegment::Line { to } | PathSegment::Arc { to, .. }) => *to = start,
+        None => {}
+    }
+    Contour { start, segments }
+}
+
+/// Walks the edges that are not `used`, starting only from those that are not `repeat`, and
+/// moves every closed loop with an area into `closed`. Returns with `used` cleared again for the
+/// edges that are in no such loop.
+///
+/// A walk that comes back to a junction it has passed cuts out the loop since then and goes on
+/// from there; a walk that cannot go on steps back and sets its last edge aside. So a tail, a
+/// line between two loops and a corner where loops meet cost no loop, and every edge is taken
+/// and given back at most once.
+fn walk_loops(
+    edges: &[Edge],
+    repeat: &[bool],
+    used: &mut [bool],
+    tolerance: Coord,
+    closed: &mut Vec<Contour>,
+) {
+    let mut index = EndIndex::new(edges, used, tolerance);
+    // Which end points are junctions before any edge is taken.
+    let junctions = index.junctions();
+    let tol = tolerance as f64;
+    let mut open: Vec<usize> = Vec::new();
+    // Keeps the loop after the first `n` steps when it encloses an area. If not, the walk came
+    // back over its own tracks (two drawings of one side): it gives up the last edge only and
+    // looks for another way.
+    let mut keep = |chain: &[Step], n: usize| -> bool {
+        if !may_enclose(chain, n, tolerance) {
+            return false;
+        }
+        let contour = loop_contour(&chain[n..]);
+        let kept = !is_degenerate(&contour, tolerance);
+        if kept {
+            closed.push(contour);
+        }
+        kept
+    };
+    for first in 0..edges.len() {
+        if used[first] || repeat[first] {
+            continue;
+        }
+        let start = edges[first].start;
+        let mut chain: Vec<Step> = Vec::new();
+        // Lengths of the chain at the junctions it has passed, by cell.
+        let mut passed: HashMap<(Coord, Coord), Vec<usize>> = HashMap::new();
+        let mut next = Some((first, edges[first]));
+        loop {
+            if let Some((i, edge)) = next.take() {
+                used[i] = true;
+                let (leaving, left) = chain.last().map_or((0, false), |s| (s.leaving, s.left));
+                let leaves = edge.leaves(tol);
+                let junction = junctions.contains(&edge.end);
+                let area = chain.last().map_or(0.0, |s| s.area) + area_from(start, &edge);
+                chain.push(Step {
+                    index: i,
+                    edge,
+                    leaving: leaving + usize::from(leaves),
+                    left: left || start.distance(edge.end) > tol || (chain.is_empty() && leaves),
+                    junction,
+                    area,
+                });
+                if junction {
+                    let cell = index.cell_of(edge.end);
+                    passed.entry(cell).or_default().push(chain.len());
+                }
+            }
+            let Some(last) = chain.last() else {
+                break;
+            };
+            let cursor = last.edge.end;
+            let gap = cursor.distance(start);
+            let found = index.nearest(edges, used, cursor);
+            if gap <= tol && last.left {
+                // Back at the start: only go on while that brings the end closer still.
+                if found.is_some_and(|(_, e)| e.end.distance(start) < gap) {
+                    next = found;
+                    continue;
+                }
+                if keep(&chain, 0) {
+                    // Edges left between here and the start, all within the tolerance, are the
+                    // rest of this corner.
+                    let mut at = cursor;
+                    while let Some((i, e)) = index.nearest(edges, used, at)
+                        && e.start.distance(start) <= tol
+                        && e.end.distance(start) <= tol
+                    {
+                        used[i] = true;
+                        at = e.end;
+                    }
+                    break;
+                }
+                open.push(last.index);
+                step_back(&mut chain, &mut passed, &index);
+                continue;
+            }
+            if last.junction {
+                // The latest pass of this junction that the walk has left since.
+                let leaving = last.leaving;
+                let since = cells_around(index.cell_of(cursor))
+                    .filter_map(|cell| passed.get(&cell))
+                    .flatten()
+                    .copied()
+                    .filter(|&n| {
+                        let s = &chain[n - 1];
+                        s.leaving < leaving && s.edge.end.distance(cursor) <= tol
+                    })
+                    .max();
+                if let Some(n) = since {
+                    let n = if keep(&chain, n) {
+                        n
+                    } else {
+                        open.push(last.index);
+                        chain.len() - 1
+                    };
+                    while chain.len() > n {
+                        step_back(&mut chain, &mut passed, &index);
+                    }
+                    continue;
+                }
+            }
+            if found.is_some() {
+                next = found;
+                continue;
+            }
+            if gap <= tol && chain.len() > 1 && keep(&chain, 0) {
+                break;
+            }
+            open.push(last.index);
+            step_back(&mut chain, &mut passed, &index);
+        }
+    }
+    for i in open {
+        used[i] = false;
+    }
+}
+
+/// Takes the last step off a walk.
+fn step_back(
+    chain: &mut Vec<Step>,
+    passed: &mut HashMap<(Coord, Coord), Vec<usize>>,
+    index: &EndIndex,
+) {
+    let len = chain.len();
+    if let Some(step) = chain.pop()
+        && step.junction
+        && let Some(list) = passed.get_mut(&index.cell_of(step.edge.end))
+    {
+        list.retain(|&n| n != len);
+    }
+}
+
+/// No half edge or face, in [`shared_loops`].
+const NONE: usize = usize::MAX;
+
+/// Loops that share drawings: the faces of the net of edges on both sides of an edge that is
+/// given `twice`. The drawing order does not matter, which it would for a walk: around a panel it
+/// may follow the border of several boards. A group of connected edges is left alone (for
+/// [`walk_loops`]) when its faces need an edge more often than it was drawn. Counts in `uses` how
+/// often each edge is used.
+fn shared_loops(edges: &[Edge], twice: &[bool], uses: &mut [u8], tolerance: Coord) -> Vec<Contour> {
+    if !twice.contains(&true) {
+        return Vec::new();
+    }
+    // Every edge that has two ends goes both ways: `2 * i` forward, `2 * i + 1` backward.
+    let half = |h: usize| {
+        if h.is_multiple_of(2) {
+            edges[h / 2]
+        } else {
+            edges[h / 2].reversed()
+        }
+    };
+    let mut nodes: HashMap<Point, usize> = HashMap::new();
+    let mut leaving: Vec<Vec<usize>> = Vec::new();
+    let mut group: Vec<usize> = Vec::new();
+    for (i, e) in edges.iter().enumerate().filter(|(_, e)| e.start != e.end) {
+        let [a, b] = [(e.start, 2 * i), (e.end, 2 * i + 1)].map(|(at, h)| {
+            let id = *nodes.entry(at).or_insert(leaving.len());
+            if id == leaving.len() {
+                leaving.push(Vec::new());
+                group.push(id);
+            }
+            leaving[id].push(h);
+            id
+        });
+        let (a, b) = (root(&mut group, a), root(&mut group, b));
+        group[a] = b;
+    }
+    // The next edge of a face turns as far left as it can: at a node, the one clockwise of the
+    // edge the face arrives by.
+    let mut follow = vec![NONE; edges.len() * 2];
+    for around in &leaving {
+        // Edges tangent to each other are told apart a little way out, the same for all.
+        let reach = around
+            .iter()
+            .map(|&h| half(h).start.distance(half(h).end))
+            .fold(f64::INFINITY, f64::min)
+            / 2.0;
+        let mut sorted: Vec<(f64, usize)> = around
+            .iter()
+            .map(|&h| {
+                (
+                    half(h).direction(reach).rem_euclid(std::f64::consts::TAU),
+                    h,
+                )
+            })
+            .collect();
+        sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (k, &(_, h)) in sorted.iter().enumerate() {
+            follow[h ^ 1] = sorted[(k + sorted.len() - 1) % sorted.len()].1;
+        }
+    }
+    // Trace the faces. One that uses an edge on both sides or runs clockwise is no board.
+    let mut face_of = vec![NONE; edges.len() * 2];
+    let mut faces: Vec<Option<(Vec<usize>, Contour)>> = Vec::new();
+    for first in 0..follow.len() {
+        if follow[first] == NONE || face_of[first] != NONE {
+            continue;
+        }
+        let mut around = Vec::new();
+        let mut h = first;
+        let mut simple = true;
+        while face_of[h] == NONE {
+            face_of[h] = faces.len();
+            simple &= face_of[h ^ 1] != faces.len();
+            around.push(h);
+            h = follow[h];
+        }
+        let contour = Contour {
+            start: half(first).start,
+            segments: around.iter().map(|&h| half(h).segment()).collect(),
+        };
+        let board = simple && contour.signed_area() > 0.0 && !is_degenerate(&contour, tolerance);
+        faces.push(board.then_some((around, contour)));
+    }
+    let is_board =
+        |h: usize, faces: &[Option<_>]| faces.get(face_of[h]).is_some_and(Option::is_some);
+    let shared = |h: usize| twice[h / 2] && is_board(h, &faces) && is_board(h ^ 1, &faces);
+    let wanted: Vec<bool> = faces
+        .iter()
+        .map(|f| {
+            f.as_ref()
+                .is_some_and(|(around, _)| around.iter().any(|&h| shared(h)))
+        })
+        .collect();
+    let takes = |h: usize| wanted.get(face_of[h]).copied().unwrap_or(false);
+    let mut refused = vec![false; group.len()];
+    for (i, e) in edges.iter().enumerate() {
+        if !twice[i] && takes(2 * i) && takes(2 * i + 1) {
+            refused[root(&mut group, nodes[&e.start])] = true;
+        }
+    }
+    let mut out = Vec::new();
+    for (face, wanted) in faces.into_iter().zip(&wanted) {
+        if let Some((around, contour)) = face
+            && *wanted
+            && !refused[root(&mut group, nodes[&contour.start])]
+        {
+            for h in around {
+                uses[h / 2] += 1;
+            }
+            out.push(contour);
+        }
+    }
+    out
+}
+
+/// The representative of `i` in a union-find forest, shortening the path to it.
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    i
+}
+
+/// How far the chords of a curve on a board edge may be from it: 1 µm, as in the area tests.
+const CURVE_TOLERANCE: f64 = 1000.0;
+
 fn ellipse_contour(center: Point, rx: Coord, ry: Coord, rotation: f64) -> Contour {
     let steps = crate::geometry::arc_steps(rx.max(ry) as f64, 360.0, 1000.0).max(8);
-    let (rs, rc) = rotation.to_radians().sin_cos();
+    let (rs, rc) = finite_angle(rotation).to_radians().sin_cos();
     let points: Vec<Point> = (0..steps)
         .map(|i| {
             let t = std::f64::consts::TAU * i as f64 / steps as f64;
@@ -225,12 +608,23 @@ fn ellipse_contour(center: Point, rx: Coord, ry: Coord, rotation: f64) -> Contou
 /// End points closer than `tolerance` (Euclidean distance; readers pass
 /// [`DEFAULT_TOLERANCE`]) are joined; at a junction the nearest end point wins. A chain closes
 /// once it has left its start by more than `tolerance` and comes back within it, so edges
-/// shorter than the tolerance (finely tessellated curves) chain normally. Exact duplicate
-/// drawings count once. Closed shapes (circles, rectangles, polygons with their holes,
-/// ellipses) are taken as they are. Loops that enclose no area are dropped and their edges
-/// counted in [`Outlines::open_segments`]. Runs in time linear in the number of edges, apart
-/// from the final nesting test, which is quadratic in the number of closed contours only.
+/// shorter than the tolerance (finely tessellated curves) chain normally. Where loops meet at a
+/// point or are joined by a line, each closes on its own, whatever the drawing order. A drawing
+/// given twice serves the loop on either side of it and otherwise counts once. Closed shapes
+/// (circles, rectangles, polygons with their holes, ellipses) are taken as they are; those that
+/// enclose no area are left out ([`assemble_counted`] tells how many). Chained loops that
+/// enclose no area are dropped and their edges counted in [`Outlines::open_segments`]. Bézier
+/// curves become chords within 1 µm. Angles that are not finite count as 0. Runs in time close
+/// to linear in the number of edges, apart from the final nesting test, which is quadratic in
+/// the number of closed contours only.
 pub fn assemble(shapes: &[Shape], tolerance: Coord) -> Outlines {
+    assemble_counted(shapes, tolerance).0
+}
+
+/// [`assemble`], with the number of closed contours left out because they enclose no area: a
+/// flat rectangle, a circle without a radius, a polygon with fewer than three corners. They are
+/// not part of [`Outlines::open_segments`], which counts what could not be chained.
+pub fn assemble_counted(shapes: &[Shape], tolerance: Coord) -> (Outlines, usize) {
     let tolerance = tolerance.max(0);
     let mut closed: Vec<Contour> = Vec::new();
     let mut edges: Vec<Edge> = Vec::new();
@@ -248,14 +642,15 @@ pub fn assemble(shapes: &[Shape], tolerance: Coord) -> Outlines {
                 start_angle,
                 sweep,
             } => {
+                let (start_angle, sweep) = (finite_angle(*start_angle), finite_angle(*sweep));
                 if sweep.abs() >= 359.999 {
                     closed.push(Contour::circle(*center, *radius));
-                } else if *radius > 0 && *sweep != 0.0 {
-                    let (s, e) = arc_end_points(*center, *radius, *start_angle, *sweep);
+                } else if *radius > 0 && sweep != 0.0 {
+                    let (s, e) = arc_end_points(*center, *radius, start_angle, sweep);
                     edges.push(Edge {
                         start: s,
                         end: e,
-                        arc: Some((*center, *sweep)),
+                        arc: Some((*center, sweep)),
                     });
                 }
             }
@@ -279,7 +674,7 @@ pub fn assemble(shapes: &[Shape], tolerance: Coord) -> Outlines {
                 }
             }
             Shape::Bezier { points } => {
-                let pts = flatten_bezier(points, 24);
+                let pts = flatten_bezier(points, bezier_steps(points, CURVE_TOLERANCE));
                 for w in pts.windows(2) {
                     push_line(&mut edges, w[0], w[1]);
                 }
@@ -292,126 +687,125 @@ pub fn assemble(shapes: &[Shape], tolerance: Coord) -> Outlines {
             } => closed.push(ellipse_contour(*center, *radius_x, *radius_y, *rotation)),
         }
     }
-    let mut open_segments = 0;
-    let mut open_chains = 0;
+    let shapes_given = closed.len();
     closed.retain(|c| !is_degenerate(c, tolerance));
+    let flat = shapes_given - closed.len();
 
-    // A drawing repeated exactly (same ends, same arc) counts once.
-    let mut seen: HashMap<(Point, Point), Vec<usize>> = HashMap::new();
-    let mut unique: Vec<Edge> = Vec::with_capacity(edges.len());
-    for e in edges {
-        let key = if e.start <= e.end {
-            (e.start, e.end)
-        } else {
-            (e.end, e.start)
-        };
-        let list = seen.entry(key).or_default();
-        if list.iter().any(|&i| unique[i].same_as(&e)) {
-            continue;
-        }
-        list.push(unique.len());
-        unique.push(e);
-    }
-    let edges = unique;
-
-    let index = EndIndex::new(&edges, tolerance);
-    let tol = tolerance as f64;
-    // Dead-end edges are set aside first, so that a chain never walks into a stray tail at a
-    // corner and loses the loop; they are chained (into open chains) after everything else.
-    let dead = index.dead_ends(&edges, tol);
-    let mut used = dead.clone();
-    let rounds = (0..edges.len()).map(|i| (false, i));
-    for (release, first) in rounds.clone().chain(rounds.map(|(_, i)| (i == 0, i))) {
-        if release {
-            // Second round: the dead ends, now that every loop is taken.
-            for (u, &d) in used.iter_mut().zip(&dead) {
-                *u &= !d;
-            }
-        }
-        if used[first] {
-            continue;
-        }
-        used[first] = true;
-        let mut chain = vec![edges[first]];
-        let start = edges[first].start;
-        let mut cursor = edges[first].end;
-        // Whether the chain has been further than the tolerance from its start.
-        let mut left = start.distance(cursor) > tol;
-        let closed_loop = loop {
-            let gap = cursor.distance(start);
-            let next = index.nearest(&edges, &used, cursor, tolerance);
-            if gap <= tol && left {
-                // Back at the start: only go on while that brings the end closer still.
-                match next {
-                    Some((i, e)) if e.end.distance(start) < gap => {
-                        used[i] = true;
-                        chain.push(e);
-                        cursor = e.end;
-                        continue;
-                    }
-                    _ => break true,
+    // A drawing repeated exactly (same ends, same arc) is kept once more, as a repeat: it may
+    // close a second loop but starts none and is never reported. Further copies are dropped.
+    let mut seen: HashMap<EdgeKey, (usize, bool)> = HashMap::with_capacity(edges.len());
+    let mut repeat = vec![false; edges.len()];
+    let mut second = vec![None; edges.len()];
+    let mut used = vec![false; edges.len()];
+    for (i, e) in edges.iter().enumerate() {
+        match seen.entry(e.key()).or_insert((i, false)) {
+            (first, _) if *first == i => {}
+            (first, again) => {
+                if !*again {
+                    second[*first] = Some(i);
                 }
-            }
-            let Some((i, e)) = next else {
-                break gap <= tol && (chain.len() > 1 || chain[0].arc.is_some());
-            };
-            used[i] = true;
-            chain.push(e);
-            cursor = e.end;
-            left |= start.distance(cursor) > tol;
-        };
-        if closed_loop {
-            let mut segments: Vec<PathSegment> = chain.iter().map(|e| e.segment()).collect();
-            // Snap the last vertex onto the start so the loop closes exactly.
-            match segments.last_mut() {
-                Some(PathSegment::Line { to } | PathSegment::Arc { to, .. }) => *to = start,
-                None => {}
-            }
-            let contour = Contour { start, segments };
-            if !is_degenerate(&contour, tolerance) {
-                closed.push(contour);
-                continue;
+                repeat[i] = !*again;
+                used[i] = *again;
+                *again = true;
             }
         }
-        // Also follow the chain backwards from its start, so one open run counts as one chain
-        // whichever of its edges came first.
-        let mut back = start;
-        while let Some((i, e)) = index.nearest(&edges, &used, back, tolerance) {
-            used[i] = true;
-            chain.push(e);
-            back = e.end;
-        }
-        open_segments += chain.len();
-        open_chains += 1;
     }
-
+    let (open_segments, open_chains) =
+        chain_edges(&edges, &repeat, &second, used, tolerance, &mut closed);
     dedup_closed(&mut closed, tolerance);
     let mut out = classify(closed);
     out.open_segments = open_segments;
     out.open_chains = open_chains;
-    out
+    (out, flat)
+}
+
+/// Chains the edges that are not `used` into `closed`; returns the numbers of edges and of chains
+/// left open. `repeat` marks the second copies of drawings and `second` finds them.
+fn chain_edges(
+    edges: &[Edge],
+    repeat: &[bool],
+    second: &[Option<usize>],
+    mut used: Vec<bool>,
+    tolerance: Coord,
+    closed: &mut Vec<Contour>,
+) -> (usize, usize) {
+    // A repeat is held back until the loops drawn once are found.
+    let mut hidden = used.clone();
+    for (h, r) in hidden.iter_mut().zip(repeat) {
+        *h |= r;
+    }
+    let shown: Vec<usize> = (0..edges.len()).filter(|&i| !hidden[i]).collect();
+    let unique: Vec<Edge> = shown.iter().map(|&i| edges[i]).collect();
+    let twice: Vec<bool> = shown.iter().map(|&i| second[i].is_some()).collect();
+    let mut uses = vec![0u8; unique.len()];
+    closed.extend(shared_loops(&unique, &twice, &mut uses, tolerance));
+    let mut taken: Vec<bool> = uses.iter().map(|&n| n > 0).collect();
+    walk_loops(
+        &unique,
+        &vec![false; unique.len()],
+        &mut taken,
+        tolerance,
+        closed,
+    );
+    for ((&i, &t), &n) in shown.iter().zip(&taken).zip(&uses) {
+        used[i] = t;
+        if let Some(copy) = second[i].filter(|_| n > 1) {
+            used[copy] = true;
+        }
+    }
+    // What is left may close with a drawing that a finished loop shares.
+    if repeat.contains(&true) && taken.contains(&false) {
+        walk_loops(edges, repeat, &mut used, tolerance, closed);
+    }
+    for (u, r) in used.iter_mut().zip(repeat) {
+        *u |= r;
+    }
+    // The rest is open. A chain is followed both ways from the edge that comes first.
+    let mut index = EndIndex::new(edges, &used, tolerance);
+    let (mut segments, mut chains) = (0, 0);
+    for first in 0..edges.len() {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        segments += 1;
+        chains += 1;
+        for mut at in [edges[first].end, edges[first].start] {
+            while let Some((i, e)) = index.nearest(edges, &used, at) {
+                used[i] = true;
+                segments += 1;
+                at = e.end;
+            }
+        }
+    }
+    (segments, chains)
 }
 
 /// Drops a closed contour that repeats an earlier one (a shape pasted in place, or a rectangle
-/// also drawn as four lines): the same bounds within `tolerance` and the same area within the
-/// band `tolerance` wide along its bounds.
+/// also drawn as four lines): the same bounds within `tolerance`, the same area within the band
+/// `tolerance` wide along its bounds, and every vertex of either near the other's edge.
 fn dedup_closed(closed: &mut Vec<Contour>, tolerance: Coord) {
     let tol = tolerance.max(1);
-    let mut kept: Vec<(BBox, f64)> = Vec::with_capacity(closed.len());
+    // Either contour is flattened within 1 µm of its curves.
+    let near_edge = tol as f64 + 2.0 * CURVE_TOLERANCE;
+    let mut kept: Vec<Loop> = Vec::with_capacity(closed.len());
     closed.retain(|c| {
-        let b = c.bbox();
-        let area = c.signed_area().abs();
-        let slack = 2.0 * tol as f64 * (b.width() + b.height()) as f64;
-        let near = |a: Coord, b: Coord| (a - b).abs() <= tol;
-        let repeat = kept.iter().any(|(k, ka)| {
-            near(k.min.x, b.min.x)
-                && near(k.min.y, b.min.y)
-                && near(k.max.x, b.max.x)
-                && near(k.max.y, b.max.y)
-                && (ka - area).abs() <= slack
+        let new = Loop::new(c);
+        let b = new.bbox;
+        let slack = 2.0 * tol as f64 * (b.width() as f64 + b.height() as f64);
+        let near = |a: Coord, b: Coord| a.abs_diff(b) <= tol.unsigned_abs();
+        let along = |a: &Loop, b: &Loop| a.points.iter().all(|&p| b.near_edge(p, near_edge));
+        let repeat = kept.iter().any(|k| {
+            near(k.bbox.min.x, b.min.x)
+                && near(k.bbox.min.y, b.min.y)
+                && near(k.bbox.max.x, b.max.x)
+                && near(k.bbox.max.y, b.max.y)
+                && (k.area - new.area).abs() <= slack
+                && along(&new, k)
+                && along(k, &new)
         });
         if !repeat {
-            kept.push((b, area));
+            kept.push(new);
         }
         !repeat
     });
@@ -419,66 +813,208 @@ fn dedup_closed(closed: &mut Vec<Contour>, tolerance: Coord) {
 
 /// A loop that encloses no area worth a board edge (less than a tolerance square).
 fn is_degenerate(contour: &Contour, tolerance: Coord) -> bool {
-    let limit = (tolerance as f64).powi(2).max(1.0);
-    contour.signed_area().abs() < limit
+    contour.signed_area().abs() < degenerate_area(tolerance)
 }
 
-/// Nesting of a set of contours: for each, the index of the smallest contour that contains it
-/// (its parent) and its depth. Containment is tested at the contour's first vertex, and only
-/// a contour of larger area can contain another, so two coincident contours (a shape drawn
-/// twice) do not count as nested in each other.
-fn nesting(contours: &[&Contour]) -> Vec<(Option<usize>, usize)> {
-    let flat: Vec<(Vec<Point>, BBox, f64)> = contours
-        .iter()
-        .map(|c| {
-            let points = c.flatten(1000.0);
-            let mut b = BBox::EMPTY;
-            for p in &points {
-                b.include(*p);
+/// A tolerance square, in square nanometres.
+fn degenerate_area(tolerance: Coord) -> f64 {
+    (tolerance as f64).powi(2).max(1.0)
+}
+
+/// A flattened contour for the tests between contours.
+struct Loop {
+    points: Vec<Point>,
+    bbox: BBox,
+    area: f64,
+    /// Edges, as the index of their first point, by horizontal band of the box: a test at one
+    /// point then looks at one band. Built at the first test.
+    bands: OnceCell<Vec<Vec<usize>>>,
+}
+
+/// Bands of a [`Loop`] with many points; more would cost more memory than they save time.
+const BANDS: usize = 64;
+
+impl Loop {
+    fn new(contour: &Contour) -> Loop {
+        let points = contour.flatten(CURVE_TOLERANCE);
+        let mut bbox = BBox::EMPTY;
+        for p in &points {
+            bbox.include(*p);
+        }
+        let area = crate::geometry::signed_area(&points).abs();
+        Loop {
+            points,
+            bbox,
+            area,
+            bands: OnceCell::new(),
+        }
+    }
+
+    fn edge(&self, i: usize) -> (Point, Point) {
+        (self.points[i], self.points[(i + 1) % self.points.len()])
+    }
+
+    /// The edges that pass within `margin` of the height `y`, and perhaps others.
+    fn edges_at(&self, y: Coord, margin: f64) -> impl Iterator<Item = (Point, Point)> + '_ {
+        let count = if self.points.len() > BANDS { BANDS } else { 1 };
+        let height = span(self.bbox.min.y, self.bbox.max.y).max(1.0);
+        let band = move |y: f64| {
+            let from_low = (y - self.bbox.min.y as f64) / height * count as f64;
+            (from_low.max(0.0) as usize).min(count - 1)
+        };
+        let bands = self.bands.get_or_init(|| {
+            let mut bands = vec![Vec::new(); count];
+            for i in 0..self.points.len() {
+                let (a, b) = self.edge(i);
+                for list in &mut bands[band(a.y.min(b.y) as f64)..=band(a.y.max(b.y) as f64)] {
+                    list.push(i);
+                }
             }
-            let area = crate::geometry::signed_area(&points).abs();
-            (points, b, area)
-        })
-        .collect();
-    let containers: Vec<Vec<usize>> = flat
-        .iter()
-        .enumerate()
-        .map(|(i, (points, _, area))| {
-            let Some(&probe) = points.first() else {
-                return Vec::new();
+            bands
+        });
+        let y = y as f64;
+        let (low, high) = (band(y - margin), band(y + margin));
+        // An edge in several of the bands comes once for each.
+        bands[low..=high].iter().flatten().map(|&i| self.edge(i))
+    }
+
+    /// Whether `p` is within `distance` of an edge.
+    fn near_edge(&self, p: Point, distance: f64) -> bool {
+        self.edges_at(p.y, distance).any(|(a, b)| {
+            let (dx, dy) = (span(a.x, b.x), span(a.y, b.y));
+            let (px, py) = (span(a.x, p.x), span(a.y, p.y));
+            let len = dx * dx + dy * dy;
+            let t = if len > 0.0 {
+                ((px * dx + py * dy) / len).clamp(0.0, 1.0)
+            } else {
+                0.0
             };
-            flat.iter()
-                .enumerate()
-                .filter(|(j, (other, b, other_area))| {
-                    *j != i
-                        && other_area > area
-                        && probe.x >= b.min.x
-                        && probe.x <= b.max.x
-                        && probe.y >= b.min.y
-                        && probe.y <= b.max.y
-                        && point_in_polygon(probe, other)
-                })
-                .map(|(j, _)| j)
-                .collect()
+            (px - t * dx).hypot(py - t * dy) <= distance
+        })
+    }
+
+    /// Whether `p` is inside, by the even-odd rule.
+    fn encloses(&self, p: Point) -> bool {
+        self.points.len() >= 3
+            && p.x >= self.bbox.min.x
+            && p.x <= self.bbox.max.x
+            && p.y >= self.bbox.min.y
+            && p.y <= self.bbox.max.y
+            && self
+                .edges_at(p.y, 0.0)
+                .filter(|&(a, b)| crosses_right_of(p, a, b))
+                .count()
+                % 2
+                == 1
+    }
+
+    /// Whether this contour contains the smaller `other`: any vertex of `other` is inside, or
+    /// all of them are on the edge and so is a point inside `other`.
+    fn contains(&self, other: &Loop) -> bool {
+        if self.area <= other.area || !boxes_meet(&self.bbox, &other.bbox) {
+            return false;
+        }
+        let margin = DEFAULT_TOLERANCE as f64;
+        let mut on_edge = true;
+        for &p in &other.points {
+            let inside = self.encloses(p);
+            // The distance only matters where it can change the answer.
+            if (inside || on_edge) && !self.near_edge(p, margin) {
+                if inside {
+                    return true;
+                }
+                on_edge = false;
+            }
+        }
+        on_edge && other.inner_point().is_some_and(|p| self.encloses(p))
+    }
+
+    /// Whether all of the smaller `other` lies inside this contour or on its edge.
+    fn surrounds(&self, other: &Loop) -> bool {
+        self.contains(other)
+            && other
+                .points
+                .iter()
+                .all(|&p| self.encloses(p) || self.near_edge(p, DEFAULT_TOLERANCE as f64))
+    }
+
+    /// A point inside the contour, well away from its edge where there is room: the middle of
+    /// the widest stretch at the middle of its tallest gap between vertices.
+    fn inner_point(&self) -> Option<Point> {
+        let mut ys: Vec<Coord> = self.points.iter().map(|p| p.y).collect();
+        ys.sort_unstable();
+        let (low, high) = ys
+            .windows(2)
+            .map(|w| (w[0], w[1]))
+            .max_by(|a, b| span(a.0, a.1).total_cmp(&span(b.0, b.1)))?;
+        let y = low.midpoint(high);
+        let mut xs: Vec<f64> = self
+            .points
+            .iter()
+            .zip(self.points.iter().cycle().skip(1))
+            .filter(|(a, b)| (a.y > y) != (b.y > y))
+            .map(|(a, b)| a.x as f64 + span(a.x, b.x) * span(a.y, y) / span(a.y, b.y))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.as_chunks::<2>()
+            .0
+            .iter()
+            .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+            .map(|w| Point::from_f64(f64::midpoint(w[0], w[1]), y as f64))
+    }
+}
+
+fn boxes_meet(a: &BBox, b: &BBox) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+}
+
+/// Where a contour lies among others.
+struct Nest {
+    /// Depth: 0 for a contour inside no other, else one more than its parents'.
+    depth: usize,
+    /// The deepest contours that contain it. One, except for a cut-out that crosses the edge
+    /// between contours beside each other.
+    parents: Vec<usize>,
+}
+
+/// Nesting of a set of contours. Only a contour of larger area can contain another, so two
+/// coincident contours (a shape drawn twice) do not count as nested in each other.
+fn nesting(loops: &[Loop]) -> Vec<Nest> {
+    let mut order: Vec<usize> = (0..loops.len()).collect();
+    order.sort_by(|&a, &b| loops[b].area.total_cmp(&loops[a].area));
+    let mut nest: Vec<Nest> = (0..loops.len())
+        .map(|_| Nest {
+            depth: 0,
+            parents: Vec::new(),
         })
         .collect();
-    containers
-        .iter()
-        .map(|list| {
-            let depth = list.len();
-            // The parent is the container that is itself the most deeply nested.
-            let parent = list.iter().copied().max_by_key(|&j| containers[j].len());
-            (parent, depth)
-        })
-        .collect()
+    for (k, &i) in order.iter().enumerate() {
+        let mut found = Nest {
+            depth: 0,
+            parents: Vec::new(),
+        };
+        for &j in &order[..k] {
+            if nest[j].depth + 1 < found.depth || !loops[j].contains(&loops[i]) {
+                continue;
+            }
+            if nest[j].depth + 1 > found.depth {
+                found.depth = nest[j].depth + 1;
+                found.parents.clear();
+            }
+            found.parents.push(j);
+        }
+        found.parents.sort_unstable();
+        nest[i] = found;
+    }
+    nest
 }
 
 fn classify(contours: Vec<Contour>) -> Outlines {
-    let refs: Vec<&Contour> = contours.iter().collect();
-    let nest = nesting(&refs);
+    let loops: Vec<Loop> = contours.iter().map(Loop::new).collect();
+    let nest = nesting(&loops);
     let mut out = Outlines::default();
-    for (contour, (_, depth)) in contours.into_iter().zip(nest) {
-        if depth % 2 == 0 {
+    for (contour, n) in contours.into_iter().zip(nest) {
+        if n.depth % 2 == 0 {
             out.outlines.push(contour);
         } else {
             out.cutouts.push(contour);
@@ -493,45 +1029,67 @@ pub struct BoardRegion {
     /// Index into the outlines.
     pub outline: usize,
     /// Indices into the cut-outs that lie directly inside this outline (not inside a deeper
-    /// island).
+    /// island). A cut-out across the edge between two outlines is in the list of both.
     pub cutouts: Vec<usize>,
     /// For an island (an outline inside a cut-out, such as a board in a panel frame), the
     /// index of the cut-out it sits in; `None` for a top-level outline.
     pub inside_cutout: Option<usize>,
+    /// Indices of the cut-outs in no outline's `cutouts` whose box meets this outline's. Each
+    /// may notch the edge, so it is taken out as well; what lies outside removes nothing. A
+    /// cut-out around the whole outline is not one: the outline is an island in it.
+    pub notches: Vec<usize>,
 }
 
 /// Pairs every outline with the cut-outs directly inside it, following the nesting rule of
 /// this module (even depth outline, odd depth cut-out), for outlines and cut-outs as stored in
 /// a [`crate::Board`]. The board area is the union over the returned regions of
-/// `outline − its cut-outs`; islands inside cut-outs are separate regions, so they stay solid.
+/// `outline − its cut-outs − its notches`; islands inside cut-outs are separate regions, so they
+/// stay solid.
 /// One region per outline, in outline order.
 pub fn board_regions(outlines: &[Contour], cutouts: &[Contour]) -> Vec<BoardRegion> {
-    let all: Vec<&Contour> = outlines.iter().chain(cutouts).collect();
-    let nest = nesting(&all);
+    let loops: Vec<Loop> = outlines.iter().chain(cutouts).map(Loop::new).collect();
+    let nest = nesting(&loops);
     let n = outlines.len();
     let mut regions: Vec<BoardRegion> = (0..n)
         .map(|i| BoardRegion {
             outline: i,
             cutouts: Vec::new(),
-            inside_cutout: nest[i].0.filter(|&p| p >= n).map(|p| p - n),
+            inside_cutout: nest[i].parents.iter().find(|&&p| p >= n).map(|p| p - n),
+            notches: Vec::new(),
         })
         .collect();
-    for (k, (parent, _)) in nest.iter().enumerate().skip(n) {
-        if let Some(p) = parent.filter(|&p| p < n) {
+    for (k, nest) in nest.iter().enumerate().skip(n) {
+        let mut assigned = false;
+        for &p in nest.parents.iter().filter(|&&p| p < n) {
             regions[p].cutouts.push(k - n);
+            assigned = true;
+        }
+        if assigned {
+            continue;
+        }
+        for r in &mut regions {
+            let outline = &loops[r.outline];
+            if boxes_meet(&outline.bbox, &loops[k].bbox) && !loops[k].surrounds(outline) {
+                r.notches.push(k - n);
+            }
         }
     }
     regions
 }
 
-/// The board area as polygons: one [`Polygon`] per outline with its direct cut-outs as holes
-/// (see [`board_regions`]). Islands inside cut-outs come out as polygons of their own.
+/// The board area as polygons: one [`Polygon`] per outline with its direct cut-outs and its
+/// notches as holes (see [`board_regions`]). Islands inside cut-outs come out as polygons of
+/// their own. A notch can reach outside its outline and removes only what is inside.
 pub fn board_polygons(outlines: &[Contour], cutouts: &[Contour]) -> Vec<Polygon> {
     board_regions(outlines, cutouts)
         .into_iter()
-        .map(|r| Polygon {
-            outline: outlines[r.outline].clone(),
-            holes: r.cutouts.iter().map(|&c| cutouts[c].clone()).collect(),
+        .map(|mut r| {
+            r.cutouts.append(&mut r.notches);
+            r.cutouts.sort_unstable();
+            Polygon {
+                outline: outlines[r.outline].clone(),
+                holes: r.cutouts.iter().map(|&c| cutouts[c].clone()).collect(),
+            }
         })
         .collect()
 }
@@ -542,33 +1100,45 @@ pub fn point_in_polygon(p: Point, poly: &[Point]) -> bool {
     if n < 3 {
         return false;
     }
-    let (px, py) = (p.x as f64, p.y as f64);
     let mut inside = false;
     let mut j = n - 1;
     for i in 0..n {
-        let (xi, yi) = (poly[i].x as f64, poly[i].y as f64);
-        let (xj, yj) = (poly[j].x as f64, poly[j].y as f64);
-        if (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi {
-            inside = !inside;
-        }
+        inside ^= crosses_right_of(p, poly[i], poly[j]);
         j = i;
     }
     inside
+}
+
+/// Whether the edge from `a` to `b` crosses the ray that runs east from `p`.
+fn crosses_right_of(p: Point, a: Point, b: Point) -> bool {
+    let (px, py) = (p.x as f64, p.y as f64);
+    let (ax, ay) = (a.x as f64, a.y as f64);
+    let (bx, by) = (b.x as f64, b.y as f64);
+    (ay > py) != (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax
 }
 
 /// Samples a cubic Bézier into `steps + 1` points.
 pub fn flatten_bezier(points: &[Point; 4], steps: usize) -> Vec<Point> {
     let steps = steps.max(1);
     (0..=steps)
-        .map(|i| {
-            let t = i as f64 / steps as f64;
-            let u = 1.0 - t;
-            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            let x: f64 = points.iter().zip(w).map(|(p, w)| p.x as f64 * w).sum();
-            let y: f64 = points.iter().zip(w).map(|(p, w)| p.y as f64 * w).sum();
-            Point::from_f64(x, y)
-        })
+        .map(|i| bezier_point(points, i as f64 / steps as f64))
         .collect()
+}
+
+/// How many steps [`flatten_bezier`] needs to stay within `tolerance` nanometres of the curve:
+/// at least 1 and at most 720. A tolerance that is zero, negative or not a number counts as 1 nm.
+pub fn bezier_steps(points: &[Point; 4], tolerance: f64) -> usize {
+    let tolerance = if tolerance > 0.0 { tolerance } else { 1.0 };
+    // A chord over 1/n of the curve is at most |B''| / (8·n²) away from it, and |B''| is at most
+    // 6 times the larger second difference of the control points.
+    let bend = points
+        .windows(3)
+        .map(|w| {
+            let d = |a: Coord, b: Coord, c: Coord| span(b, a) + span(b, c);
+            d(w[0].x, w[1].x, w[2].x).hypot(d(w[0].y, w[1].y, w[2].y))
+        })
+        .fold(0.0, f64::max);
+    ((0.75 * bend / tolerance).sqrt().ceil() as usize).clamp(1, MAX_ARC_STEPS)
 }
 
 /// Flattens a [`Shape::Arc`] into points, start to end. Only the centre for an arc whose

@@ -2,8 +2,11 @@
 
 use crate::{Prim, Pt, Rgba};
 
+mod area;
 mod layer;
 
+pub(crate) use area::{Ring, fill_rings, narrow};
+pub use area::{fill_prims, resolve_fill};
 pub(crate) use layer::area_outline;
 
 /// Coloured triangles in millimetres.
@@ -36,18 +39,15 @@ impl Mesh2 {
 
     /// Adds a filled disc.
     pub fn disc(&mut self, center: Pt, radius: f32, color: Rgba) {
-        if !(radius.is_finite() && center.iter().all(|v| v.is_finite())) {
+        if radius <= 0.0 || !(radius.is_finite() && center.iter().all(|v| v.is_finite())) {
             return;
         }
-        let n = segments(radius);
         let c = self.vertex(center, color);
         let first = self.positions.len() as u32;
-        for i in 0..n {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            self.vertex(
-                [center[0] + radius * a.cos(), center[1] + radius * a.sin()],
-                color,
-            );
+        let rim = circle_points(center, radius);
+        let n = rim.len();
+        for p in rim {
+            self.vertex(p, color);
         }
         for i in 0..n as u32 {
             self.tri(c, first + i, first + (i + 1) % n as u32);
@@ -56,7 +56,8 @@ impl Mesh2 {
 
     /// Adds a ring between `r0` and `r1`.
     pub fn ring(&mut self, center: Pt, r0: f32, r1: f32, color: Rgba) {
-        if !(r0.is_finite() && r1.is_finite() && center.iter().all(|v| v.is_finite())) {
+        if r1 <= 0.0 || !(r0.is_finite() && r1.is_finite() && center.iter().all(|v| v.is_finite()))
+        {
             return;
         }
         let n = segments(r1);
@@ -90,8 +91,17 @@ impl Mesh2 {
         });
     }
 
-    /// Adds an even-odd filled polygon: the first ring is the outline, the rest holes.
+    /// Adds a filled polygon: the first ring is the outline, the rest holes, by the rule of
+    /// [`resolve_fill`] when they cross or overlap.
     pub fn fill(&mut self, rings: &[Vec<Pt>], color: Rgba) {
+        match resolve_fill(rings) {
+            None => self.fill_simple(rings, color),
+            Some(shapes) => shapes.iter().for_each(|s| self.fill_simple(s, color)),
+        }
+    }
+
+    /// [`Mesh2::fill`] for rings known not to cross or overlap.
+    fn fill_simple(&mut self, rings: &[Vec<Pt>], color: Rgba) {
         let rings: Vec<&Vec<Pt>> = rings.iter().filter(|r| r.len() >= 3).collect();
         if rings.is_empty()
             || !rings
@@ -143,11 +153,7 @@ impl Mesh2 {
             .map(|r| r.iter().map(|p| p.map(f64::from)).collect())
             .collect();
         for shape in rings.simplify_shape(FillRule::EvenOdd) {
-            let shape: Vec<Vec<Pt>> = shape
-                .into_iter()
-                .map(|r| r.into_iter().map(|p| p.map(|v| v as f32)).collect())
-                .collect();
-            self.fill(&shape, color);
+            self.fill_simple(&narrow(shape), color);
         }
     }
 
@@ -187,6 +193,17 @@ impl Mesh2 {
             Prim::Image { .. } => {}
         }
     }
+}
+
+/// A circle as the points of its [`segments`] chords, counter-clockwise from the right.
+pub(crate) fn circle_points(center: Pt, radius: f32) -> Vec<Pt> {
+    let n = segments(radius);
+    (0..n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+        })
+        .collect()
 }
 
 /// Chords for a full circle of `radius` millimetres within the arc flattening tolerance

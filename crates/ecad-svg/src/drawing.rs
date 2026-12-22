@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 
+use ecad_draw::tess::resolve_fill;
 use ecad_draw::{Bounds, DrawLayer, Drawing, Item, Prim, Pt, Rgba, TextFont};
 use ecad_model::geometry::{HAlign, VAlign};
 
@@ -69,6 +70,52 @@ fn paint(out: &mut String, attr: &str, c: Rgba) {
     }
 }
 
+/// Whether a primitive has finite coordinates and, for a line, a pen: anything else draws
+/// nothing in the other views and has no valid attributes here.
+fn drawable(prim: &Prim) -> bool {
+    let finite = |p: &Pt| p.iter().all(|v| v.is_finite());
+    match prim {
+        Prim::Fill { rings } => rings.iter().flatten().all(finite),
+        Prim::Stroke { points, width, .. } => {
+            width.is_finite() && *width > 0.0 && points.iter().all(finite)
+        }
+        Prim::Circle {
+            center,
+            radius,
+            width,
+        } => finite(center) && radius.is_finite() && width.is_finite(),
+        Prim::Text {
+            position, height, ..
+        } => finite(position) && height.is_finite(),
+        Prim::Image { min, max, .. } => finite(min) && finite(max),
+    }
+}
+
+/// Smallest side of a picture, millimetres: a `viewBox` needs a positive size.
+const MIN_FRAME: f32 = 0.001;
+
+/// The corners of the drawing's frame, with a size that can be written: a side that is not
+/// positive (a margin that eats the board, a board that is one hairline) becomes
+/// [`MIN_FRAME`] about its middle, one that is not finite 10 mm.
+fn frame(d: &Drawing) -> (Pt, Pt) {
+    let (mut min, mut max) = (d.frame.min, d.frame.max);
+    for (a, b) in min.iter_mut().zip(&mut max) {
+        if !(a.is_finite() && b.is_finite()) {
+            (*a, *b) = (0.0, 10.0);
+        } else if *b - *a < MIN_FRAME {
+            let c = f32::midpoint(*a, *b);
+            (*a, *b) = (c - MIN_FRAME / 2.0, c + MIN_FRAME / 2.0);
+        }
+    }
+    (min, max)
+}
+
+/// Part of a layer: items to draw, then the clear items that follow them, both written.
+struct Run {
+    dark: String,
+    clear: String,
+}
+
 /// What the strokes of a layer inherit from its group; everything filled names its fill.
 const STROKES: &str = r#"fill="none" stroke-linecap="round" stroke-linejoin="round""#;
 
@@ -94,7 +141,8 @@ impl W<'_> {
         num(&mut self.out, -p[1]);
     }
 
-    /// The `d="…"` attribute of every ring (or polyline) with a point.
+    /// The `d="…"` attribute of every ring (or polyline) with a point. A line of one point
+    /// repeats it: a path without a segment is not drawn, one without length is a dot.
     fn path(&mut self, rings: &[Vec<Pt>], close: bool) {
         self.out.push_str("d=\"");
         for r in rings.iter().filter(|r| !r.is_empty()) {
@@ -104,6 +152,9 @@ impl W<'_> {
             }
             if close {
                 self.out.push('Z');
+            } else if let [p] = r[..] {
+                self.out.push('L');
+                self.pt(p);
             }
         }
         self.out.push('"');
@@ -132,32 +183,86 @@ impl W<'_> {
         self.prim(&it.prim, it.color.unwrap_or(layer_color));
     }
 
-    /// The opening of a mask group that removes the clear items of `run` from everything the
-    /// layer drew before it (CONTRACT D7), never painting over the layers beneath: the mask
-    /// and `<g mask>`. The caller closes the group after those items.
-    fn clear_opener(&mut self, run: &[&Item], id: usize) -> String {
+    /// The items of a clear run as they go into a mask.
+    fn clears(&mut self, run: &[&Item]) -> String {
         let body = std::mem::take(&mut self.out);
-        let f = self.drawing.frame;
-        let (w, h) = (f.max[0] - f.min[0], f.max[1] - f.min[1]);
-        let (x0, x1) = (self.x(f.min[0]), self.x(f.max[0]));
+        for it in run {
+            self.prim(&it.prim, Rgba::hex(0));
+        }
+        std::mem::replace(&mut self.out, body)
+    }
+
+    /// Opens a group that loses what the clear items of `runs` cover, never painting over
+    /// the layers beneath: the mask and `<g mask>`. `known` is a mask of the same items
+    /// already in the document. Returns the mask used.
+    fn open_masked(&mut self, runs: &[Run], known: Option<usize>, masks: &mut usize) -> usize {
+        if let Some(id) = known {
+            let _ = write!(self.out, r#"<g mask="url(#clear{DOC}-{id})">"#);
+            return id;
+        }
+        let id = *masks;
+        *masks += 1;
+        let (min, max) = frame(self.drawing);
+        let (w, h) = (max[0] - min[0], max[1] - min[1]);
+        let (x0, x1) = (self.x(min[0]), self.x(max[0]));
         let _ = write!(
             self.out,
             r##"<mask id="clear{DOC}-{id}" maskUnits="userSpaceOnUse" x="{x}" y="{y}" width="{mw}" height="{mh}"><rect x="{x}" y="{y}" width="{mw}" height="{mh}" fill="#ffffff"/>"##,
             x = n(x0.min(x1) - w),
-            y = n(-f.max[1] - h),
+            y = n(-max[1] - h),
             mw = n(3.0 * w),
             mh = n(3.0 * h),
         );
-        for it in run {
-            self.prim(&it.prim, Rgba::hex(0));
+        for run in runs {
+            self.out.push_str(&run.clear);
         }
         let _ = write!(self.out, r#"</mask><g mask="url(#clear{DOC}-{id})">"#);
-        std::mem::replace(&mut self.out, body)
+        id
+    }
+
+    /// Writes the runs of a layer so that every clear item erases what the layer drew before
+    /// it and nothing after it (CONTRACT D7). The first half loses what the second half
+    /// clears, then each half does the same within itself. So the groups nest only as deep
+    /// as the runs can be halved, where one group per run around all before it would nest
+    /// as deep as there are runs, and readers of XML refuse a deep document. `known` is a
+    /// mask in the document with the clear items of all `runs`.
+    fn runs(&mut self, runs: &[Run], known: Option<usize>, masks: &mut usize) {
+        match runs {
+            [] => {}
+            [run] if run.clear.is_empty() => self.out.push_str(&run.dark),
+            [run] => {
+                self.open_masked(runs, known, masks);
+                self.out.push_str(&run.dark);
+                self.out.push_str("</g>");
+            }
+            _ => {
+                let (first, second) = runs.split_at(runs.len() / 2);
+                // The run after the last clear items clears nothing: then the first half has
+                // all of them, else a mask of the second half serves within that half, too.
+                if second.iter().all(|r| r.clear.is_empty()) {
+                    self.runs(first, known, masks);
+                    self.runs(second, None, masks);
+                    return;
+                }
+                let mask = self.open_masked(second, None, masks);
+                self.runs(first, None, masks);
+                self.out.push_str("</g>");
+                self.runs(second, Some(mask), masks);
+            }
+        }
     }
 
     fn prim(&mut self, prim: &Prim, color: Rgba) {
+        if !drawable(prim) {
+            return;
+        }
         match prim {
-            Prim::Fill { rings } => self.area(rings, color),
+            // Rings that cross or overlap as the simple shapes they cover, which do not
+            // overlap: the even-odd rule then gives what every other view draws.
+            Prim::Fill { rings } => match resolve_fill(rings) {
+                None => self.area(rings, color),
+                Some(shapes) => self.area(&shapes.concat(), color),
+            },
             Prim::Stroke {
                 points,
                 width,
@@ -172,18 +277,28 @@ impl W<'_> {
                 radius,
                 width,
             } => {
+                // An outlined circle no larger than its pen's centre is the pen's dot; the
+                // format does not draw a circle of radius 0, nor read a negative one.
+                let (radius, width) = if *width > 0.0 && *radius <= 0.0 {
+                    (radius + width / 2.0, 0.0)
+                } else {
+                    (*radius, *width)
+                };
+                if radius <= 0.0 {
+                    return;
+                }
                 let x = self.x(center[0]);
                 for (name, v) in [
                     ("<circle cx=\"", x),
                     ("\" cy=\"", -center[1]),
-                    ("\" r=\"", *radius),
+                    ("\" r=\"", radius),
                 ] {
                     self.out.push_str(name);
                     num(&mut self.out, v);
                 }
                 self.out.push('"');
-                if *width > 0.0 {
-                    self.stroke(color, *width);
+                if width > 0.0 {
+                    self.stroke(color, width);
                 } else {
                     self.out.push(' ');
                     paint(&mut self.out, "fill", color);
@@ -285,7 +400,7 @@ impl W<'_> {
         };
         let angle = layout.angle;
         let mut transform = format!("translate({} {})", n(self.x(position[0])), n(-position[1]));
-        if angle.abs() > 1e-6 {
+        if angle.is_finite() && angle.abs() > 1e-6 {
             let _ = write!(transform, " rotate({})", n(angle));
         }
         if layout.reflected {
@@ -360,10 +475,10 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
         mirrored: drawing.mirrored,
         drawing,
     };
-    let f = drawing.frame;
-    let (x0, x1) = (w.x(f.min[0]), w.x(f.max[0]));
-    let (x, y) = (x0.min(x1), -f.max[1]);
-    let (width, height) = (f.max[0] - f.min[0], f.max[1] - f.min[1]);
+    let (min, max) = frame(drawing);
+    let (x0, x1) = (w.x(min[0]), w.x(max[0]));
+    let (x, y) = (x0.min(x1), -max[1]);
+    let (width, height) = (max[0] - min[0], max[1] - min[1]);
     let _ = write!(
         w.out,
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="{}mm" height="{}mm"><rect x="{}" y="{}" width="{}" height="{}" "#,
@@ -394,23 +509,20 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
             String::new()
         };
         let before = std::mem::take(&mut w.out);
-        // Each clear run masks everything the layer drew before it: its group opens at the
-        // start of the layer (latest outermost) and closes where the run stands. Built in
-        // linear time (D4-11). Clear items are held back while the dark items after them stay
-        // clear of their bounds, so that the runs of separate knockout texts share one mask and
-        // the nesting stays shallow; holding back is exact because a mask changes nothing
-        // outside its items. At most `MAX_HELD` items wait, which keeps the checks linear.
-        let mut openers: Vec<String> = Vec::new();
+        // Each clear run masks everything the layer drew before it ([`W::runs`]). Clear items
+        // are held back while the dark items after them stay clear of their bounds, so that
+        // separate knockout texts share one mask; holding back is exact because a mask changes
+        // nothing outside its items. At most `MAX_HELD` items wait, which keeps the checks
+        // linear.
+        let mut runs: Vec<Run> = Vec::new();
         let mut run: Vec<&Item> = Vec::new();
         let mut held: Vec<Bounds> = Vec::new();
         let mut flush = |w: &mut W<'_>, run: &mut Vec<&Item>, held: &mut Vec<Bounds>| {
-            if !run.is_empty() {
-                openers.push(w.clear_opener(run, masks));
-                masks += 1;
-                w.out.push_str("</g>");
-                run.clear();
-                held.clear();
-            }
+            let clear = w.clears(run);
+            let dark = std::mem::take(&mut w.out);
+            runs.push(Run { dark, clear });
+            run.clear();
+            held.clear();
         };
         for it in &l.items {
             if it.clear {
@@ -425,20 +537,13 @@ pub fn render_drawing(drawing: &Drawing, visible: &dyn Fn(&DrawLayer) -> bool) -
             w.item(it, l.color.with_alpha(255));
         }
         flush(&mut w, &mut run, &mut held);
-        let closed = std::mem::replace(&mut w.out, before);
-        // Append directly, so a large copper layer needs no second copy
-        // of the complete group while its masks are being assembled.
+        w.out = before;
         let _ = write!(
             w.out,
             r#"<g data-layer="{}"{opacity} {STROKES}>"#,
             esc(&l.key)
         );
-        w.out
-            .reserve(closed.len() + openers.iter().map(String::len).sum::<usize>() + 4);
-        for opener in openers.iter().rev() {
-            w.out.push_str(opener);
-        }
-        w.out.push_str(&closed);
+        w.runs(&runs, None, &mut masks);
         w.out.push_str("</g>");
     }
     w.out.push_str("</svg>");

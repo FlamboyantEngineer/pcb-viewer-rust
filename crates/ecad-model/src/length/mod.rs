@@ -20,7 +20,8 @@
 //!
 //! Connectivity comes from tracks, vias and pads only: copper pours and fills carry no length,
 //! so two pads joined only through a zone are listed in [`NetLengths::unrouted`]. A track end
-//! joins another track, a pad or a via when it lies inside that copper on the same layer.
+//! joins another track, a pad or a via when it lies inside that copper on the same layer, and a
+//! via joins a pad or another via that its land overlaps.
 //!
 //! Delays are estimates from the stack-up ([`delay`]): microstrip on the outer layers (from the
 //! track width, the dielectric height and its permittivity), stripline on inner layers, the
@@ -30,7 +31,8 @@
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use crate::board::{Board, DiffPair, NetId, PinRef, ValueSource};
 use crate::geometry::Coord;
@@ -38,6 +40,7 @@ use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer};
 
 pub mod delay;
 mod graph;
+mod near;
 mod power;
 
 pub use delay::{DelayModel, LayerDelay, TraceStructure};
@@ -168,6 +171,17 @@ pub struct NetLengths {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub floating_tracks: Vec<usize>,
+    /// Some track end or via lies on more than 32 tracks or vias of one size, which only
+    /// happens where copper is drawn in pieces far shorter than they are wide. The nearest ones
+    /// were joined there, so a length can be longer than the shortest route and, where nothing
+    /// else joins the pieces, a pair can be missing.
+    /// Also set when a track passes a pad's centre outside its copper with more than 64 stretches
+    /// to look at.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub joints_limited: bool,
 }
 
 /// The shortest routed path between two pads.
@@ -608,7 +622,7 @@ fn diff_pair_lengths(board: &Board, nets: &[NetLengths]) -> Vec<DiffPairLengths>
                         to: k[1].clone(),
                         positive: a.length,
                         negative: b.length,
-                        skew: a.length - b.length,
+                        skew: a.length.saturating_sub(b.length),
                         skew_ps: a.delay_ps - b.delay_ps,
                     });
                 }
@@ -653,11 +667,11 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
                 .push(i);
         }
     }
-    let mut pairs: HashMap<(usize, usize), &PadToPad> = HashMap::new();
-    for n in nets {
-        for p in &n.pairs {
-            pairs.insert((p.from.pad, p.to.pad), p);
-            pairs.insert((p.to.pad, p.from.pad), p);
+    let mut routed = RoutedPairs::default();
+    for p in nets.iter().flat_map(|n| &n.pairs) {
+        for (a, b) in [(p.from.pad, p.to.pad), (p.to.pad, p.from.pad)] {
+            routed.pairs.insert((a, b), p);
+            routed.from.entry(a).or_default().push((b, p));
         }
     }
     board
@@ -665,24 +679,25 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
         .iter()
         .filter(|x| x.pins.len() >= 2)
         .map(|x| {
-            let pads: Vec<usize> = x
-                .pins
-                .iter()
-                .flat_map(|pin| {
-                    by_pin
-                        .get(&(pin.designator.as_str(), pin.pad.as_str()))
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .collect();
-            let ends = |pin: &PinRef| {
+            let pads_of = |pin: &PinRef| {
                 by_pin
                     .get(&(pin.designator.as_str(), pin.pad.as_str()))
                     .cloned()
                     .unwrap_or_default()
             };
+            // A pin listed twice counts once.
+            let pads: HashSet<usize> = x
+                .pins
+                .iter()
+                .map(|pin| (pin.designator.as_str(), pin.pad.as_str()))
+                .collect::<HashSet<_>>()
+                .iter()
+                .filter_map(|pin| by_pin.get(pin))
+                .flatten()
+                .copied()
+                .collect();
             let (first, last) = (&x.pins[0], &x.pins[x.pins.len() - 1]);
-            let route = xsignal_route(board, &pads, &ends(first), &ends(last), &pairs);
+            let route = xsignal_route(board, &pads, &pads_of(first), &pads_of(last), &routed);
             let mut out = XSignalLength {
                 name: x.name.clone(),
                 from: first.clone(),
@@ -697,7 +712,7 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
             };
             if let Some(hops) = route {
                 for &(a, b) in &hops {
-                    if let Some(p) = pairs.get(&(a, b)) {
+                    if let Some(p) = routed.pairs.get(&(a, b)) {
                         out.track_length = out.track_length.saturating_add(p.track_length);
                         out.via_length = out.via_length.saturating_add(p.via_length);
                         out.delay_ps += p.track_delay_ps + p.via_delay_ps;
@@ -721,24 +736,45 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
         .collect()
 }
 
+/// The routed pairs of every net, by pad.
+#[derive(Default)]
+struct RoutedPairs<'a> {
+    pairs: HashMap<(usize, usize), &'a PadToPad>,
+    from: HashMap<usize, Vec<(usize, &'a PadToPad)>>,
+}
+
 /// The chain of pad hops from one of `starts` to one of `ends` through the listed pads: routed
-/// pairs cost their length, two pads of the same component cost nothing.
+/// pairs cost their length, two pads of the same component cost nothing. A signal that starts
+/// and ends on one component leaves it, so there is no such hop through that component.
 fn xsignal_route(
     board: &Board,
-    pads: &[usize],
+    pads: &HashSet<usize>,
     starts: &[usize],
     ends: &[usize],
-    pairs: &HashMap<(usize, usize), &PadToPad>,
+    routed: &RoutedPairs,
 ) -> Option<Vec<(usize, usize)>> {
-    let mut dist: HashMap<usize, f64> = starts.iter().map(|&s| (s, 0.0)).collect();
+    let part = |pad: usize| board.pads[pad].component;
+    let shared = starts
+        .first()
+        .and_then(|&s| part(s))
+        .filter(|&c| ends.first().and_then(|&e| part(e)) == Some(c));
+    // The pads of each component that no hop inside it has reached yet. The first pad settled
+    // is the nearest one, so once is enough and the search stays linear in the pins.
+    let mut waiting: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &pad in pads {
+        if let Some(c) = part(pad).filter(|c| Some(*c) != shared) {
+            waiting.entry(c).or_default().push(pad);
+        }
+    }
+    let ends: HashSet<usize> = ends.iter().copied().collect();
+    let mut dist: HashMap<usize, Coord> = starts.iter().map(|&s| (s, 0)).collect();
     let mut prev: HashMap<usize, usize> = HashMap::new();
-    let mut done: Vec<usize> = Vec::new();
-    while let Some((&n, &d)) = dist
-        .iter()
-        .filter(|(n, _)| !done.contains(n))
-        .min_by(|a, b| a.1.total_cmp(b.1).then(a.0.cmp(b.0)))
-    {
-        done.push(n);
+    let mut queue: BinaryHeap<Reverse<(Coord, usize)>> =
+        dist.iter().map(|(&n, &d)| Reverse((d, n))).collect();
+    while let Some(Reverse((d, n))) = queue.pop() {
+        if dist.get(&n).is_some_and(|&best| d > best) {
+            continue;
+        }
         if ends.contains(&n) {
             let mut hops = Vec::new();
             let mut cur = n;
@@ -749,23 +785,28 @@ fn xsignal_route(
             hops.reverse();
             return (!hops.is_empty()).then_some(hops);
         }
-        for &m in pads {
-            if m == n || done.contains(&m) {
-                continue;
-            }
-            let same_part = board.pads[m].component.is_some()
-                && board.pads[m].component == board.pads[n].component;
-            let w = if let Some(p) = pairs.get(&(n, m)) {
-                p.track_length as f64 + p.via_length as f64
-            } else if same_part {
-                0.0
-            } else {
-                continue;
-            };
-            if dist.get(&m).is_none_or(|&old| d + w < old) {
-                dist.insert(m, d + w);
+        let mut hop = |m: usize, w: Coord| {
+            let next = d.saturating_add(w.max(0));
+            if dist.get(&m).is_none_or(|&old| next < old) {
+                dist.insert(m, next);
                 prev.insert(m, n);
+                queue.push(Reverse((next, m)));
             }
+        };
+        for &(m, p) in routed.from.get(&n).into_iter().flatten() {
+            if pads.contains(&m) {
+                hop(m, p.track_length.saturating_add(p.via_length));
+            }
+        }
+        if let Some(waiting) = part(n).and_then(|c| waiting.get_mut(&c)) {
+            // Copper between two pads of the component counts, so such a pad waits on.
+            waiting.retain(|&m| {
+                let copper = routed.pairs.contains_key(&(n, m));
+                if m != n && !copper {
+                    hop(m, 0);
+                }
+                copper
+            });
         }
     }
     None

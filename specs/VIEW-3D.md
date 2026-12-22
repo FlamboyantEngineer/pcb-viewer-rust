@@ -21,17 +21,21 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   between frames, and `load_components_parallel` decodes on threads.
 - **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer_id`).
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
-  with a variable is also looked up by the part after it, then by file name alone.
+  with a variable is also looked up by the part after it, then by file name alone. As with files on
+  disk, `.` and `..` are resolved and the extension matches in lower and in upper case.
 
 ## PV-V3D-3 Camera and input
 
 - **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
   perspective. `Projection::Parallel` has no foreshortening.
-- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits. Pitch
-  stays within ±89.9°.
-- **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part.
+- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits. Home
+  acts on the same view as the keys of the 2D view (PV-V2D-2.2). A drag keeps the pitch within ±89.9°.
+- **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
+  and keeps its height in view. The first scene with something to show is framed by itself.
 - **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
   behind a shown part of the board is not picked; a fully transparent model never is.
+  Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
+  which is the one seen, is picked; the order of parts does not depend on how they were loaded.
 - **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and
   `to_board` convert between board and scene.
 
@@ -39,10 +43,10 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 
 - **4.1** `show_board`, `show_copper` and `show_components` switch the parts of the picture.
 - **4.2** `set_net_overlay` shows a net's copper over the board in `net_color`, orange by default, and
-  fades the rest by `dim` (0.5).
+  fades the rest by `dim` (0.5), also when the net has no copper to show. Only `None` ends it.
 - **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
   `update` every frame while it answers `Building`.
-- **4.4** Selected components are tinted.
+- **4.4** Selected components are tinted and keep their transparency.
 
 ## Desktop checks
 

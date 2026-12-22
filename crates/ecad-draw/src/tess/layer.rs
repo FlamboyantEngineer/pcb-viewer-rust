@@ -1,17 +1,13 @@
 //! Planar coverage for a PCB layer. The electrical objects stay separate in the
 //! display list. Only their paint is combined, once, in board coordinates.
 
-use std::collections::HashMap;
-
 use i_overlay::{
     core::{fill_rule::FillRule, overlay_rule::OverlayRule},
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
 };
 
-use super::{Mesh2, segments};
+use super::{Mesh2, Ring, fill_rings, narrow, segments};
 use crate::{DrawLayer, LayerKind, Prim, Pt, Rgba};
-
-type Ring = Vec<[f64; 2]>;
 
 /// The rings of one item (or of one erased piece) with their bounds, so that a clear run
 /// only reworks the paint it can touch.
@@ -52,6 +48,34 @@ fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
+/// Paint of one colour, laid in one go between the slots before and after it.
+struct Slot {
+    color: Rgba,
+    /// Whether the caller picked its items.
+    picked: bool,
+    groups: Vec<Group>,
+    /// Bounds of every group ever added.
+    bounds: [f64; 4],
+}
+
+/// The slot an item goes to: the last one of its colour, unless paint of another colour
+/// that was laid after that slot reaches the item. Then the item is on top of that paint
+/// and needs a slot of its own.
+fn slot(slots: &[Slot], color: Rgba, picked: bool, bounds: &[f64; 4]) -> Option<usize> {
+    for (i, s) in slots.iter().enumerate().rev() {
+        if s.picked != picked {
+            continue;
+        }
+        if s.color == color {
+            return Some(i);
+        }
+        if overlaps(&s.bounds, bounds) && s.groups.iter().any(|g| overlaps(&g.bounds, bounds)) {
+            return None;
+        }
+    }
+    None
+}
+
 impl DrawLayer {
     /// Whether this layer needs one non-overlapping coat. Copper can become
     /// translucent when another copper layer is active. Opaque inks need no
@@ -83,9 +107,7 @@ impl Mesh2 {
     /// with no overlap, so either coat can be tinted on its own without blending twice.
     /// Picked ink is on top of the layer's other paint; clear items erase both.
     pub fn board_layer_split(layer: &DrawLayer, pick: impl Fn(&crate::Item) -> bool) -> [Self; 2] {
-        let mut paints: Vec<(Rgba, Vec<Group>)> = Vec::new();
-        let mut picked: Vec<bool> = Vec::new();
-        let mut slots = HashMap::new();
+        let mut slots: Vec<Slot> = Vec::new();
         // Clear items erase only what the layer drew before them: a run of clear items is
         // subtracted from everything accumulated so far, and later dark items draw again.
         let mut clearing: Vec<Ring> = Vec::new();
@@ -95,7 +117,7 @@ impl Mesh2 {
                 continue;
             }
             if !clearing.is_empty() {
-                erase(&mut paints, &std::mem::take(&mut clearing));
+                erase(&mut slots, &std::mem::take(&mut clearing));
             }
             // Authored ink has the same group opacity as its layer.
             let color = item.color.map_or(layer.color, |ink| {
@@ -103,50 +125,64 @@ impl Mesh2 {
                 ink.with_alpha(((alpha + 127) / 255) as u8)
             });
             let on = pick(item);
-            let slot = *slots.entry((color.0, on)).or_insert_with(|| {
-                paints.push((color, Vec::new()));
-                picked.push(on);
-                paints.len() - 1
-            });
             let mut rings = Vec::new();
             contours(&item.prim, &mut rings);
-            if !rings.is_empty() {
-                paints[slot].1.push(Group::new(rings));
-            }
-        }
-        if !clearing.is_empty() {
-            erase(&mut paints, &clearing);
-        }
-        let paints: Vec<(Rgba, Vec<Ring>)> = paints
-            .into_iter()
-            .map(|(color, groups)| (color, groups.into_iter().flat_map(|g| g.rings).collect()))
-            .collect();
-        // Picked paint last, so that it is laid first and covers the rest.
-        let mut order: Vec<(bool, (Rgba, Vec<Ring>))> = picked.into_iter().zip(paints).collect();
-        order.sort_by_key(|(on, _)| *on);
-
-        let mut meshes = [Self::default(), Self::default()];
-        let mut covered: Vec<Ring> = Vec::new();
-        // A later, differently coloured paint (for instance, explicit lettering)
-        // covers the earlier paint. Most board layers have just one colour.
-        while let Some((on, (paint, rings))) = order.pop() {
             if rings.is_empty() {
                 continue;
             }
-            let shapes = if covered.is_empty() {
+            let group = Group::new(rings);
+            let b = group.bounds;
+            if let Some(i) = slot(&slots, color, on, &b) {
+                let s = &mut slots[i];
+                s.bounds = [
+                    s.bounds[0].min(b[0]),
+                    s.bounds[1].min(b[1]),
+                    s.bounds[2].max(b[2]),
+                    s.bounds[3].max(b[3]),
+                ];
+                s.groups.push(group);
+            } else {
+                slots.push(Slot {
+                    color,
+                    picked: on,
+                    groups: vec![group],
+                    bounds: b,
+                });
+            }
+        }
+        if !clearing.is_empty() {
+            erase(&mut slots, &clearing);
+        }
+        // Picked paint last, so that it is laid first and covers the rest.
+        slots.sort_by_key(|s| s.picked);
+
+        let mut meshes = [Self::default(), Self::default()];
+        // What later paint covers, in pieces, so that each slot meets only what is near it.
+        let mut covered: Vec<Group> = Vec::new();
+        // Later, differently coloured paint (for instance, explicit lettering)
+        // covers the earlier paint. Most board layers have just one colour.
+        while let Some(s) = slots.pop() {
+            let rings: Vec<Ring> = s.groups.into_iter().flat_map(|g| g.rings).collect();
+            if rings.is_empty() {
+                continue;
+            }
+            let over: Vec<&Ring> = covered
+                .iter()
+                .filter(|g| overlaps(&g.bounds, &s.bounds))
+                .flat_map(|g| &g.rings)
+                .collect();
+            let shapes = if over.is_empty() {
                 rings.simplify_shape(FillRule::Positive)
             } else {
-                rings.overlay(&covered, OverlayRule::Difference, FillRule::Positive)
+                let over: Vec<Ring> = over.into_iter().cloned().collect();
+                rings.overlay(&over, OverlayRule::Difference, FillRule::Positive)
             };
+            let mesh = &mut meshes[usize::from(s.picked)];
             for shape in shapes {
-                let polygon = shape
-                    .iter()
-                    .map(|ring| ring.iter().map(|p| [p[0] as f32, p[1] as f32]).collect())
-                    .collect::<Vec<_>>();
-                meshes[usize::from(on)].fill(&polygon, paint);
-                if !order.is_empty() {
-                    covered.extend(shape);
+                if !slots.is_empty() {
+                    covered.push(Group::new(shape.clone()));
                 }
+                mesh.fill_simple(&narrow(shape), s.color);
             }
         }
         meshes
@@ -163,12 +199,7 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
     rings
         .simplify_shape(FillRule::Positive)
         .into_iter()
-        .flatten()
-        .map(|ring| {
-            ring.into_iter()
-                .map(|p| [p[0] as f32, p[1] as f32])
-                .collect()
-        })
+        .flat_map(narrow)
         .collect()
 }
 
@@ -178,9 +209,9 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
 /// Only the groups whose bounds meet the bounds of `clear` take part in the boolean:
 /// the others cannot lose anything, and under the positive fill rule the paint is the union
 /// of its groups, so leaving them as they are is exact.
-fn erase(paints: &mut [(Rgba, Vec<Group>)], clear: &[Ring]) {
+fn erase(slots: &mut [Slot], clear: &[Ring]) {
     let reach = ring_bounds(clear);
-    for (_, groups) in paints.iter_mut() {
+    for groups in slots.iter_mut().map(|s| &mut s.groups) {
         let (touched, kept): (Vec<Group>, Vec<Group>) = std::mem::take(groups)
             .into_iter()
             .partition(|g| overlaps(&g.bounds, &reach));
@@ -200,35 +231,9 @@ fn erase(paints: &mut [(Rgba, Vec<Group>)], clear: &[Ring]) {
 
 fn contours(prim: &Prim, out: &mut Vec<Ring>) {
     match prim {
-        Prim::Fill { rings } => {
-            // Fill primitives define holes by index, regardless of source winding.
-            // A global even-odd rule would instead punch out every overlap.
-            for (index, ring) in rings.iter().enumerate() {
-                if ring.len() < 3 {
-                    if index == 0 {
-                        return;
-                    }
-                    continue;
-                }
-                let mut r = ring.iter().map(|p| p.map(f64::from)).collect::<Ring>();
-                let signed = r
-                    .iter()
-                    .zip(r.iter().cycle().skip(1))
-                    .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
-                    .sum::<f64>();
-                if !signed.is_finite() {
-                    // A non-finite coordinate would abort the boolean operations.
-                    if index == 0 {
-                        return;
-                    }
-                    continue;
-                }
-                if (signed < 0.0) == (index == 0) {
-                    r.reverse();
-                }
-                out.push(r);
-            }
-        }
+        // Fill primitives define holes by index, regardless of source winding.
+        // A global even-odd rule would instead punch out every overlap.
+        Prim::Fill { rings } => fill_rings(rings, out),
         Prim::Stroke {
             points,
             width,

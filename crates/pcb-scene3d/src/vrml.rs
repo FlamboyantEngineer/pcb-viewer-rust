@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::Material;
-use crate::loaders::LoadedModel;
+use crate::loaders::{LoadedModel, ModelError};
 use crate::math::{
     IDENTITY, Mat4, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
 };
@@ -18,11 +18,14 @@ pub const UNIT_MM: f64 = 2.54;
 /// Deepest node nesting read, in the file and after `USE` expansion. A deeper model is not
 /// read: recursion without a bound overflows the stack, an abort that no caller can catch.
 const MAX_DEPTH: usize = 256;
+const TOO_DEEP: ModelError = ModelError::TooLarge("nesting");
 /// Work allowed per input byte, counted in visited nodes plus face indices. `USE` makes a
 /// node cost nothing to repeat, so a file of a few hundred bytes can describe millions of
 /// triangles; a model that needs more is not read.
 const WORK_PER_BYTE: usize = 100;
-/// Work allowed for any model, see [`WORK_PER_BYTE`].
+/// Work allowed for any model, see [`WORK_PER_BYTE`]. Smoothing by `creaseAngle` and cutting
+/// large faces have a second budget of the same size: a shape that would pass it is drawn flat,
+/// a face that would is drawn as a fan.
 const MAX_WORK: usize = 20_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,7 +44,7 @@ fn tokenize(text: &str) -> Vec<Tok> {
         match c {
             '#' => {
                 for c in chars.by_ref() {
-                    if c == '\n' {
+                    if matches!(c, '\n' | '\r') {
                         break;
                     }
                 }
@@ -293,8 +296,14 @@ impl Node {
 /// Parses a VRML 2 file into meshes in millimetres (scaled by [`UNIT_MM`]). VRML 1 files
 /// (`#VRML V1.0`) are not read: `None`, so the caller reports the model as missing.
 pub fn parse(text: &str) -> Option<LoadedModel> {
+    read(text).ok()
+}
+
+/// [`parse`], with the reason when the file is refused.
+pub(crate) fn read(text: &str) -> Result<LoadedModel, ModelError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim_start().starts_with("#VRML V1.") {
-        return None;
+        return Err(ModelError::Unsupported);
     }
     let mut p = Parser {
         toks: tokenize(text),
@@ -314,36 +323,56 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
         }
     }
     if p.too_deep {
-        return None;
+        return Err(TOO_DEEP);
     }
+    let work = text.len().saturating_mul(WORK_PER_BYTE).min(MAX_WORK);
     let mut w = Walk {
         out: LoadedModel::default(),
         by_color: HashMap::new(),
-        work: text.len().saturating_mul(WORK_PER_BYTE).min(MAX_WORK),
+        work,
+        finish: work,
+        counting: true,
     };
     let root = scale(UNIT_MM, UNIT_MM, UNIT_MM);
+    // Counted first, so that a model beyond the limit is refused before anything is built.
     walk(&p.nodes, &roots, root, &mut w)?;
-    Some(w.out)
+    w.counting = false;
+    w.work = work;
+    walk(&p.nodes, &roots, root, &mut w)?;
+    Ok(w.out)
 }
 
 /// What [`walk`] builds, and the work it may still do.
 struct Walk {
     out: LoadedModel,
-    by_color: HashMap<[u32; 4], usize>,
+    /// The mesh of each colour, transparency and roughness, in thousandths.
+    by_color: HashMap<[u32; 5], usize>,
     work: usize,
+    /// Work left for smoothing and for cutting large faces.
+    finish: usize,
+    /// Only the work is added up, nothing is built.
+    counting: bool,
 }
 
 impl Walk {
-    /// Takes `cost` from the work left; `None` when it is used up.
-    fn spend(&mut self, cost: usize) -> Option<()> {
-        self.work = self.work.checked_sub(cost)?;
-        Some(())
+    /// Takes `cost` from the work left; fails when it is used up.
+    fn spend(&mut self, cost: usize) -> Result<(), ModelError> {
+        let left = self.work.checked_sub(cost);
+        self.work = left.ok_or(ModelError::TooLarge("repeated shapes"))?;
+        Ok(())
+    }
+
+    /// Takes `cost` from the work left for smoothing and cutting, when there is that much.
+    fn afford(&mut self, cost: usize) -> bool {
+        let left = self.finish.checked_sub(cost);
+        self.finish = left.unwrap_or(self.finish);
+        left.is_some()
     }
 }
 
 /// One iterator per open group keeps auxiliary storage bounded by depth,
 /// regardless of the number of children or repeated instances.
-fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Option<()> {
+fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Result<(), ModelError> {
     let mut stack = vec![(roots.iter(), root)];
     while let Some((siblings, parent)) = stack.last_mut() {
         let Some(&id) = siblings.next() else {
@@ -363,24 +392,26 @@ fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Option<()
                 .and_then(|c| c.nums("point"))
                 .map_or(0, |p| p.len() / 3);
             w.spend(indices.saturating_add(points))?;
-            shape(nodes, n, parent, &mut w.out, &mut w.by_color);
+            if !w.counting {
+                shape(nodes, n, parent, w);
+            }
         } else {
             let children = n.nodes("children");
             if children.is_empty() {
                 continue;
             }
-            let matrix = if n.kind == "Transform" {
+            let matrix = if n.kind == "Transform" && !w.counting {
                 transform(n, parent)
             } else {
                 *parent
             };
             if stack.len() >= MAX_DEPTH {
-                return None;
+                return Err(TOO_DEEP);
             }
             stack.push((children.iter(), matrix));
         }
     }
-    Some(())
+    Ok(())
 }
 
 fn transform(n: &Node, m: &Mat4) -> Mat4 {
@@ -412,13 +443,7 @@ fn transform(n: &Node, m: &Mat4) -> Mat4 {
     mul(m, &local)
 }
 
-fn shape(
-    nodes: &[Node],
-    n: &Node,
-    m: &Mat4,
-    out: &mut LoadedModel,
-    by_color: &mut HashMap<[u32; 4], usize>,
-) {
+fn shape(nodes: &[Node], n: &Node, m: &Mat4, w: &mut Walk) {
     let Some(geom) = n
         .child(nodes, "geometry")
         .filter(|g| g.kind == "IndexedFaceSet")
@@ -450,9 +475,10 @@ fn shape(
     let roughness = (1.0 - shininess as f32).clamp(0.2, 1.0);
     // The mesh of one colour; colours of a `Color` node replace the diffuse colour.
     let mesh_for =
-        |out: &mut LoadedModel, by_color: &mut HashMap<[u32; 4], usize>, color: [f64; 3]| {
+        |out: &mut LoadedModel, by_color: &mut HashMap<[u32; 5], usize>, color: [f64; 3]| {
             let rgba = [color[0], color[1], color[2], alpha].map(|v| v as f32);
-            let key = rgba.map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() as u32);
+            let [r, g, b, a] = rgba;
+            let key = [r, g, b, a, roughness].map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() as u32);
             *by_color.entry(key).or_insert_with(|| {
                 out.materials.push(Material::from_srgb_f32(
                     &format!("vrml{}", out.materials.len()),
@@ -485,7 +511,8 @@ fn shape(
         .iter()
         .map(|f| newell(&f.corners.iter().map(|c| world[c.0]).collect::<Vec<_>>()))
         .collect();
-    let crease = geom
+    let units: Vec<[f64; 3]> = normals.iter().map(|n| normalize(*n)).collect();
+    let mut crease = geom
         .nums("creaseAngle")
         .and_then(|v| v.first().copied())
         .filter(|a| *a > 0.0);
@@ -494,35 +521,55 @@ fn shape(
     if crease.is_some() {
         for (fi, f) in faces.iter().enumerate() {
             for c in &f.corners {
-                around.entry(c.0).or_default().push(fi);
+                let at = around.entry(c.0).or_default();
+                // Once per face, however often it names the point.
+                if at.last() != Some(&fi) {
+                    at.push(fi);
+                }
             }
+        }
+        // Each corner looks at every face around its point.
+        let cost = faces
+            .iter()
+            .flat_map(|f| &f.corners)
+            .fold(0usize, |sum, c| sum.saturating_add(around[&c.0].len()));
+        if !w.afford(cost) {
+            crease = None;
         }
     }
     for (fi, f) in faces.iter().enumerate() {
         let corners: Vec<[f64; 3]> = f.corners.iter().map(|c| world[c.0]).collect();
-        let own = normalize(normals[fi]);
+        let own = units[fi];
         // A corner's normal: the mean of the faces at its point within `creaseAngle` of this
         // face, weighted by their area (VRML 97, 6.23).
-        let smooth = |point: usize| -> Option<[f64; 3]> {
-            let limit = crease?.cos();
+        let smooth = |point: usize, limit: f64| -> Option<[f64; 3]> {
             let mut sum = [0.0; 3];
             for &g in &around[&point] {
                 let ng = normals[g];
-                if dot(own, normalize(ng)) >= limit - 1e-12 {
+                if dot(own, units[g]) >= limit - 1e-12 {
                     sum = [sum[0] + ng[0], sum[1] + ng[1], sum[2] + ng[2]];
                 }
             }
             (dot(sum, sum) > 0.0).then_some(sum)
         };
-        for t in triangulate(&corners, own) {
+        let smoothed: Option<Vec<_>> = crease.map(|angle| {
+            let limit = angle.cos();
+            f.corners.iter().map(|c| smooth(c.0, limit)).collect()
+        });
+        // Cutting a tangled face looks at every pair of its corners.
+        let cut = corners.len() <= 3 || w.afford(corners.len().saturating_pow(2) / 4);
+        for t in triangulate(&corners, own, cut) {
             let [a, b, c] = t.map(|k| f.corners[k]);
             let color = colors.triangle([a, b, c], f.ordinal).unwrap_or(diffuse);
-            let mi = mesh_for(out, by_color, color);
-            let mesh = &mut out.meshes[mi];
+            let mi = mesh_for(&mut w.out, &mut w.by_color, color);
+            let mesh = &mut w.out.meshes[mi];
             let p = [a, b, c].map(|k| world[k.0]);
-            if given.any() || crease.is_some() {
-                let normal = |k: (usize, usize)| given.get(k, f.ordinal).or_else(|| smooth(k.0));
-                mesh.triangle_with_normals(p, [a, b, c].map(normal));
+            if given.any() || smoothed.is_some() {
+                let normal = |k: usize| {
+                    let given = given.get(f.corners[k], f.ordinal);
+                    given.or_else(|| smoothed.as_ref().and_then(|s| s[k]))
+                };
+                mesh.triangle_with_normals(p, t.map(normal));
             } else {
                 mesh.triangle(p[0], p[1], p[2]);
             }
@@ -538,7 +585,7 @@ struct Face {
 }
 
 /// The faces of `coordIndex`, each ended by `-1` (or the end of the list); corners naming no
-/// point are left out, and faces with fewer than three corners drawn as nothing.
+/// point are left out, and faces with fewer than three different points drawn as nothing.
 fn faces(index: &[f64], points: usize, reverse: bool) -> Vec<Face> {
     let mut out = Vec::new();
     let mut corners = Vec::new();
@@ -546,7 +593,7 @@ fn faces(index: &[f64], points: usize, reverse: bool) -> Vec<Face> {
     for (j, &i) in index.iter().chain(std::iter::once(&-1.0)).enumerate() {
         if i < 0.0 {
             if !corners.is_empty() || j < index.len() {
-                if corners.len() >= 3 {
+                if has_three_points(&corners) {
                     if reverse {
                         corners.reverse();
                     }
@@ -563,6 +610,16 @@ fn faces(index: &[f64], points: usize, reverse: bool) -> Vec<Face> {
         }
     }
     out
+}
+
+/// Whether the corners name at least three different points.
+fn has_three_points(corners: &[(usize, usize)]) -> bool {
+    let Some(&(first, _)) = corners.first() else {
+        return false;
+    };
+    let mut others = corners.iter().map(|c| c.0).filter(|&p| p != first);
+    let second = others.next();
+    second.is_some_and(|second| others.any(|p| p != second))
 }
 
 /// The colours of an `IndexedFaceSet`'s `Color` node (VRML 97, 6.23): per vertex (the
@@ -684,8 +741,8 @@ fn newell(face: &[[f64; 3]]) -> [f64; 3] {
 
 /// Triangulates one face with unit normal `n` into corner triples: a triangle directly, a
 /// larger face with earcut in its own plane (so a concave face is not fanned across its
-/// notch), keeping the face's winding.
-fn triangulate(face: &[[f64; 3]], n: [f64; 3]) -> Vec<[usize; 3]> {
+/// notch), keeping the face's winding. Without `cut` it is fanned.
+fn triangulate(face: &[[f64; 3]], n: [f64; 3], cut: bool) -> Vec<[usize; 3]> {
     if face.len() < 3 {
         return Vec::new();
     }
@@ -693,6 +750,9 @@ fn triangulate(face: &[[f64; 3]], n: [f64; 3]) -> Vec<[usize; 3]> {
         return vec![[0, 1, 2]];
     }
     let fan = || (1..face.len() - 1).map(|k| [0, k, k + 1]).collect();
+    if !cut {
+        return fan();
+    }
     let helper = if n[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {

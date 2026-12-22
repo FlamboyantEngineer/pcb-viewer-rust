@@ -1,5 +1,7 @@
 //! Schematic sheets as display lists.
 
+use std::borrow::Cow;
+
 use ecad_model::geometry::{
     Color, Coord, Dash, Fill, HAlign, Point, Shape, Stroke, Text, TextMetrics, VAlign, mm,
     normalize_degrees,
@@ -7,10 +9,11 @@ use ecad_model::geometry::{
 use ecad_model::schematic::{
     FieldRole, LabelKind, LabelShape, NetLabel, PageFrame, Pin, PinDecoration, PinElectrical,
     SchArea, SchAreaKind, SchGraphic, SchHyperlink, SchImage, SchTextBox, Sheet, SheetSymbol, Wire,
+    unit_letters,
 };
 
 use crate::board::readable;
-use crate::font::StrokeFont;
+use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
     TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
@@ -178,6 +181,15 @@ fn col(c: Option<Color>, d: Rgba) -> Rgba {
     c.map_or(d, Rgba::from)
 }
 
+/// The pin, level when its direction is not finite.
+fn with_finite_direction(p: &Pin) -> Cow<'_, Pin> {
+    let mut p = Cow::Borrowed(p);
+    if !p.direction.is_finite() {
+        p.to_mut().direction = 0.0;
+    }
+    p
+}
+
 /// The stroke's width, or the theme's for a zero ("default") width. Callers skip strokes
 /// that are not stroked at all ([`Stroke::is_none`]).
 fn width_or(s: Stroke, d: f32) -> f32 {
@@ -226,14 +238,15 @@ impl B<'_> {
             },
         );
         let mut prim = text_prim(t, rotation, anchor, false);
-        if let Prim::Text { net_bars, .. } = &mut prim {
-            *net_bars = bars;
-        }
         let altium = if drawn {
             self.theme.style == SheetStyle::Altium
         } else {
             t.style.metrics == TextMetrics::Altium
         };
+        if let Prim::Text { net_bars, .. } = &mut prim {
+            // In KiCad a backslash is a character of the net's name.
+            *net_bars = bars && altium;
+        }
         if let Prim::Text { font, kicad_em, .. } = &mut prim
             && altium
             && matches!(font, TextFont::Stroke)
@@ -267,16 +280,11 @@ impl B<'_> {
         if let Prim::Text {
             font: TextFont::Stroke,
             metrics: TextMetrics::KiCad,
-            bold: false,
             thickness,
-            height,
             ..
         } = &mut prim
-            && *thickness <= 0.0
         {
-            // KiCad draws schematic text without its own thickness with the default pen,
-            // clamped to a quarter of the size.
-            *thickness = self.theme.line.min(*height * 0.25);
+            *thickness = kicad_text_pen(t, self.theme.line);
         }
         Some(prim)
     }
@@ -394,13 +402,9 @@ impl B<'_> {
                 return;
             }
             SchAreaKind::CompileMask | SchAreaKind::Blanket => {
-                self.push(
-                    Prim::Fill {
-                        rings: crate::polygon_rings(&a.region),
-                    },
-                    tint(fill),
-                    None,
-                );
+                for prim in crate::tess::fill_prims(crate::polygon_rings(&a.region)) {
+                    self.push(prim, tint(fill), None);
+                }
             }
             SchAreaKind::RuleArea => {}
         }
@@ -421,33 +425,47 @@ impl B<'_> {
         let Some(prim) = self.sheet_text(&h.text, false, false) else {
             return;
         };
+        // Lay the line under the level text, then turn it with the text about the anchor.
+        let mut level = prim.clone();
         let Prim::Text {
-            rotation, height, ..
-        } = prim
+            text,
+            position: [x, y],
+            rotation,
+            height,
+            anchor,
+            font,
+            ..
+        } = &mut level
         else {
             return;
         };
-        let b = Item::new(prim.clone()).bounds();
-        let width = (height / 10.0).max(HAIRLINE);
-        let line = if rotation.abs() < 1e-3 {
-            Some([b.min, [b.max[0], b.min[1]]])
-        } else if (rotation - 90.0).abs() < 1e-3 {
-            Some([[b.max[0], b.min[1]], b.max])
-        } else {
-            None
+        let (sin, cos) = std::mem::take(rotation).to_radians().sin_cos();
+        let (x, y, h_align, height) = (*x, *y, anchor.h, *height);
+        // The box of outline text is an estimate; its measured width is not.
+        let measured = (*font != TextFont::Stroke).then(|| {
+            text.split('\n')
+                .filter_map(|line| line_width(&prim, line))
+                .fold(0.0, f32::max)
+        });
+        let b = Item::new(level).bounds();
+        let ends = match (measured, h_align) {
+            (None, _) => [b.min[0] - x, b.max[0] - x],
+            (Some(w), HAlign::Left) => [0.0, w],
+            (Some(w), HAlign::Center) => [-w / 2.0, w / 2.0],
+            (Some(w), HAlign::Right) => [-w, 0.0],
         };
+        let drop = b.min[1] - y;
+        let points = ends.map(|along| [x + along * cos - drop * sin, y + along * sin + drop * cos]);
         self.push(prim, color, None);
-        if let Some(points) = line {
-            self.push(
-                Prim::Stroke {
-                    points: points.to_vec(),
-                    width,
-                    closed: false,
-                },
-                color,
-                None,
-            );
-        }
+        self.push(
+            Prim::Stroke {
+                points: points.to_vec(),
+                width: (height / 10.0).max(HAIRLINE),
+                closed: false,
+            },
+            color,
+            None,
+        );
     }
 
     fn polyline(&mut self, pts: &[Point], color: Rgba, width: f32, owner: Option<Owner>) {
@@ -573,6 +591,7 @@ impl B<'_> {
         if p.hidden {
             return;
         }
+        let p = &*with_finite_direction(p);
         let th = self.theme;
         let color = col(p.color, th.pin);
         let end = p.body_end();
@@ -612,16 +631,8 @@ impl B<'_> {
         if no_connect {
             let r = mm(0.381);
             let q = p.position;
-            for (a, b) in [((-r, -r), (r, r)), ((r, -r), (-r, r))] {
-                self.polyline(
-                    &[
-                        Point::new(q.x + a.0, q.y + a.1),
-                        Point::new(q.x + b.0, q.y + b.1),
-                    ],
-                    color,
-                    line,
-                    Some(owner),
-                );
+            for corner in [Point::new(r, r), Point::new(-r, r)] {
+                self.polyline(&[q - corner, q + corner], color, line, Some(owner));
             }
         }
         let inverted = matches!(
@@ -640,9 +651,10 @@ impl B<'_> {
         };
         // Altium shows the electrical direction on an otherwise undecorated pin.
         // Keep the stem outside the hollow arrows, including on short/rotated pins.
-        let altium_line =
-            th.style == SheetStyle::Altium && decoration == PinDecoration::Line && p.length > 0;
-        let arrows = altium_line
+        let altium = th.style == SheetStyle::Altium;
+        let arrows = altium
+            && decoration == PinDecoration::Line
+            && p.length > 0
             && matches!(
                 p.electrical,
                 PinElectrical::Input | PinElectrical::Output | PinElectrical::Bidirectional
@@ -728,12 +740,12 @@ impl B<'_> {
         let out = |d: Coord| along(end, -d);
         let up = |q: Point, d: Coord| {
             if horizontal {
-                Point::new(q.x, q.y + d)
+                q + Point::new(0, d)
             } else {
-                Point::new(q.x - d, q.y)
+                q - Point::new(d, 0)
             }
         };
-        let diam = 2 * bubble;
+        let diam = bubble.saturating_mul(2);
         match decoration {
             PinDecoration::InputLow | PinDecoration::ClockLow => {
                 self.polyline(
@@ -747,16 +759,8 @@ impl B<'_> {
                 self.polyline(&[up(end, diam), out(diam)], color, mark, Some(owner));
             }
             PinDecoration::NonLogic => {
-                for (dx, dy) in [(1, 1), (1, -1)] {
-                    self.polyline(
-                        &[
-                            Point::new(end.x - dx * bubble, end.y - dy * bubble),
-                            Point::new(end.x + dx * bubble, end.y + dy * bubble),
-                        ],
-                        color,
-                        mark,
-                        Some(owner),
-                    );
+                for corner in [Point::new(bubble, bubble), Point::new(bubble, -bubble)] {
+                    self.polyline(&[end - corner, end + corner], color, mark, Some(owner));
                 }
             }
             _ => {}
@@ -775,12 +779,12 @@ impl B<'_> {
         } else {
             mm(0.1016) + mm(f64::from(line) / 2.0)
         };
-        let show_name = p.show_name && !p.name.is_empty() && p.name != "~";
+        let show_name = p.show_name && !p.name.is_empty();
         let side_offset = |q: Point, d: Coord| {
             if vertical {
-                Point::new(q.x - d, q.y)
+                q - Point::new(d, 0)
             } else {
-                Point::new(q.x, q.y + d)
+                q + Point::new(0, d)
             }
         };
         let mk = |s: &str, position: Point, height: Coord, h: HAlign, v: VAlign| Text {
@@ -797,9 +801,10 @@ impl B<'_> {
         };
         // Altium measures its name margin from the body end along the pin for any sign
         // (zero or negative moves the name toward the pin) and keeps the number above the
-        // pin; KiCad's "name outside" layout (name above, number below) is for KiCad pins.
+        // pin, whatever mark the pin carries; KiCad's "name outside" layout (name above, number
+        // below) is for KiCad pins.
         if show_name {
-            let t = if p.name_offset > 0 || altium_line {
+            let t = if p.name_offset > 0 || altium {
                 let h = if toward_body_is_forward {
                     HAlign::Left
                 } else {
@@ -825,10 +830,10 @@ impl B<'_> {
         }
         if p.show_number && !p.number.is_empty() {
             let mid = along(p.position, p.length / 2);
-            let (pos, h, v) = if altium_line {
+            let (pos, h, v) = if altium {
                 // Altium aligns the body-facing edge of the number even when the pin
                 // has no direction symbol. The font descent gives the stem clearance.
-                let half_digit = (p.number_size * 2 / 5).min(p.length / 2);
+                let half_digit = (p.number_size.saturating_mul(2) / 5).min(p.length / 2);
                 let h = if toward_body_is_forward {
                     HAlign::Right
                 } else {
@@ -880,7 +885,7 @@ impl B<'_> {
             return;
         }
         if l.text.style.metrics == TextMetrics::KiCad
-            && let Some((shape, text)) = kicad_label(l, self.label_offset_ratio)
+            && let Some((shape, text)) = kicad_label_with(l, self.label_offset_ratio, th.line)
         {
             if shape.len() > 1 {
                 self.push(
@@ -944,7 +949,7 @@ impl B<'_> {
         };
         let t = Text {
             text: shown.join("\n"),
-            position: Point::new(l.text.position.x, l.text.position.y - height * 3 / 2),
+            position: l.text.position - Point::new(0, height.saturating_mul(3) / 2),
             rotation: 0.0,
             style: ecad_model::geometry::TextStyle {
                 height,
@@ -976,7 +981,7 @@ fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
             let mut flat = flatten_shape(&g.shape);
             let ring = flat.rings.swap_remove(0);
             if ring.len() >= 3 {
-                vec![Prim::Fill { rings: vec![ring] }]
+                crate::tess::fill_prims(vec![ring])
             } else {
                 Vec::new()
             }
@@ -988,7 +993,7 @@ fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
             let mut flat = flatten_shape(&g.shape);
             let mut ring = vec![pt(*center)];
             ring.append(&mut flat.rings[0]);
-            vec![Prim::Fill { rings: vec![ring] }]
+            crate::tess::fill_prims(vec![ring])
         }
         _ => shape_prims(&g.shape, 0.0, true)
             .into_iter()
@@ -999,8 +1004,24 @@ fn fill_prims(g: &SchGraphic) -> Vec<Prim> {
 
 /// KiCad's default gap between label text and its wire, as a fraction of the text height.
 const KICAD_TEXT_OFFSET_RATIO: f64 = 0.15;
+/// The largest such gap drawn: a damaged project file can ask for any number, and more would
+/// tear the label from its wire.
+const MAX_TEXT_OFFSET_RATIO: f64 = 10.0;
 /// KiCad's default schematic pen, which it also draws label text with.
 const KICAD_PEN_MM: f64 = 0.1524;
+
+/// The pen KiCad writes a schematic text with, millimetres: the text's own, else a fifth of the
+/// height for bold text, else the default pen `line`, at most a quarter of the height.
+fn kicad_text_pen(t: &Text, line: f32) -> f32 {
+    let height = len(t.style.height);
+    if t.style.thickness > AUTOMATIC_THICKNESS {
+        len(t.style.thickness)
+    } else if t.style.bold {
+        height / 5.0
+    } else {
+        line.min(height * 0.25)
+    }
+}
 
 /// The direction a KiCad label runs in. The file's angle, to the nearest quarter turn, is the
 /// way the label leaves its anchor; its text is drawn upright all the same.
@@ -1032,8 +1053,8 @@ impl LabelAxis {
     fn point(&self, along: f64, across: f64) -> Point {
         let step = |run: f64, up: f64| (run * along + up * across).round() as Coord;
         Point::new(
-            self.anchor.x + step(self.run.0, self.up.0),
-            self.anchor.y + step(self.run.1, self.up.1),
+            self.anchor.x.saturating_add(step(self.run.0, self.up.0)),
+            self.anchor.y.saturating_add(step(self.run.1, self.up.1)),
         )
     }
 
@@ -1058,16 +1079,25 @@ impl LabelAxis {
 /// pin points out of the sheet). A global label is a flag around its measured text
 /// ([`kicad_global_label`]). `None` for the other kinds, which keep [`label_outline`].
 pub fn kicad_label(l: &NetLabel, offset_ratio: f64) -> Option<(Vec<Point>, Text)> {
+    kicad_label_with(l, offset_ratio, KICAD_PEN_MM as f32)
+}
+
+/// [`kicad_label`] on a sheet whose default line is `line` millimetres wide.
+fn kicad_label_with(l: &NetLabel, offset_ratio: f64, line: f32) -> Option<(Vec<Point>, Text)> {
     let hier = matches!(l.kind, LabelKind::Hierarchical | LabelKind::SheetPin);
     if l.kind == LabelKind::Global {
-        return Some(kicad_global_label(l));
+        return Some(kicad_global_label_with(l, line));
     }
     if l.kind != LabelKind::Local && !hier {
         return None;
     }
     let h = l.text.style.height as f64;
     let axis = LabelAxis::of(l);
-    let offset = offset_ratio * h;
+    let offset = h * if offset_ratio.is_finite() {
+        offset_ratio.clamp(0.0, MAX_TEXT_OFFSET_RATIO)
+    } else {
+        KICAD_TEXT_OFFSET_RATIO
+    };
     if !hier {
         let above = axis.point(0.0, offset + mm(KICAD_PEN_MM) as f64);
         return Some((Vec::new(), axis.text(l, above, VAlign::Bottom)));
@@ -1107,6 +1137,11 @@ const KICAD_LABEL_DROP: f64 = 0.0715;
 /// both (bidirectional, tri-state). It starts at the anchor and runs the way the label's angle
 /// says. PV-DRAW-3.9 gives the measures.
 pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
+    kicad_global_label_with(l, KICAD_PEN_MM as f32)
+}
+
+/// [`kicad_global_label`] on a sheet whose default line is `line` millimetres wide.
+fn kicad_global_label_with(l: &NetLabel, line: f32) -> (Vec<Point>, Text) {
     let h = l.text.style.height as f64;
     let margin = KICAD_LABEL_MARGIN * h;
     let nose = h / 2.0 + margin;
@@ -1116,7 +1151,7 @@ pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
         LabelShape::Bidirectional | LabelShape::TriState => (true, true),
         _ => (false, false),
     };
-    let (text_length, pen) = kicad_label_text_size(&l.text);
+    let (text_length, pen) = kicad_label_text_size(&l.text, line);
     let axis = LabelAxis::of(l);
     let box_start = if enters { nose } else { 0.0 };
     let box_end = box_start + text_length + 2.0 * margin + pen;
@@ -1137,7 +1172,7 @@ pub fn kicad_global_label(l: &NetLabel) -> (Vec<Point>, Text) {
 /// The length KiCad reserves for a label's text and the pen it writes it with, in nanometres.
 /// Stroke text counts without the space after its last letter, a fifth of a glyph, and with
 /// one and a half pens of air at either end.
-fn kicad_label_text_size(text: &Text) -> (f64, f64) {
+fn kicad_label_text_size(text: &Text, line: f32) -> (f64, f64) {
     let anchor = Anchor {
         h: HAlign::Left,
         v: VAlign::Middle,
@@ -1150,16 +1185,17 @@ fn kicad_label_text_size(text: &Text) -> (f64, f64) {
         .fold(0.0_f32, f32::max);
     let widest = f64::from(widest) * 1e6;
     let style = &text.style;
-    let or_height = |size: Coord, share: f64| match size {
-        1.. => size as f64,
-        _ => style.height as f64 * share,
-    };
-    let stroke_pen = f64::from(prim.pen()) * 1e6;
-    if stroke_pen > 0.0 {
-        let gap = or_height(style.width, 1.0) / 5.0;
-        ((widest - gap).max(0.0) + 3.0 * stroke_pen, stroke_pen)
+    let pen = f64::from(kicad_text_pen(text, line)) * 1e6;
+    if TextFont::of(style) == TextFont::Stroke {
+        let glyph = if style.width > 0 {
+            style.width
+        } else {
+            style.height
+        };
+        let gap = glyph as f64 / 5.0;
+        ((widest - gap).max(0.0) + 3.0 * pen, pen)
     } else {
-        (widest, or_height(style.thickness, 1.0 / 8.0))
+        (widest, pen)
     }
 }
 
@@ -1176,12 +1212,12 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     let chars = l.text.text.chars().count() as f64;
     let len = l
         .length
-        .unwrap_or_else(|| (chars * h as f64 * 0.95).round() as Coord + h);
+        .unwrap_or_else(|| ((chars * h as f64 * 0.95).round() as Coord).saturating_add(h));
     let half = (h as f64 * 0.75).round() as Coord;
     let nose = half;
     let base = l.text.position;
     let dir = normalize_degrees(l.text.rotation);
-    let local = |x: Coord, y: Coord| Point::new(base.x + x, base.y + y).rotated(base, dir);
+    let local = |x: Coord, y: Coord| (base + Point::new(x, y)).rotated(base, dir);
     let (start_nose, end_nose) = match l.shape {
         LabelShape::Input => (true, false),
         LabelShape::Output => (false, true),
@@ -1189,9 +1225,9 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
         _ => (false, false),
     };
     let x1 = if l.length.is_some() {
-        len - if end_nose { nose } else { 0 }
+        len.saturating_sub(if end_nose { nose } else { 0 })
     } else {
-        len + if start_nose { nose } else { 0 }
+        len.saturating_add(if start_nose { nose } else { 0 })
     };
     let mut pts = Vec::new();
     if start_nose {
@@ -1201,7 +1237,11 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
         pts.push(local(0, half));
     }
     if end_nose {
-        pts.extend([local(x1, half), local(x1 + nose, 0), local(x1, -half)]);
+        pts.extend([
+            local(x1, half),
+            local(x1.saturating_add(nose), 0),
+            local(x1, -half),
+        ]);
     } else {
         pts.extend([local(x1, half), local(x1, -half)]);
     }
@@ -1210,7 +1250,11 @@ pub fn label_outline(l: &NetLabel) -> Option<(Vec<Point>, Text)> {
     } else {
         local(0, -half)
     });
-    let text_start = if start_nose { nose + h / 3 } else { h / 2 };
+    let text_start = if start_nose {
+        nose.saturating_add(h / 3)
+    } else {
+        h / 2
+    };
     let mut t = l.text.clone();
     t.position = local(text_start, 0);
     t.rotation = dir;
@@ -1291,7 +1335,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     if sheet.paper.is_some() {
         match theme.style {
             SheetStyle::KiCad => default_frame(&mut b, page, sheet, path),
-            SheetStyle::Altium => altium_frame(&mut b, page, sheet),
+            SheetStyle::Altium => altium_frame(&mut b, page, sheet, path),
         }
     }
     let mut pictures = Pictures::default();
@@ -1305,10 +1349,10 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         b.graphic(g, theme.note, None);
     }
     for t in &sheet.texts {
-        let mut t = std::borrow::Cow::Borrowed(t);
+        let mut t = Cow::Borrowed(t);
         let mut color = col(t.style.color, theme.note);
         if t.style.metrics == TextMetrics::Altium && is_special_string(&t.text) {
-            match altium_special_string(&t.text, sheet) {
+            match altium_special_string(&t.text, sheet, path) {
                 Some(v) => t.to_mut().text = v,
                 // Altium greys out a special string that names no parameter.
                 None => color = UNRESOLVED_SPECIAL_STRING,
@@ -1327,8 +1371,8 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     }
     let mut targets = crate::SelectionTargets::default();
     for (si, s) in sheet.sheet_symbols.iter().enumerate() {
-        let min = Point::new(s.position.x, s.position.y - s.size.height);
-        let max = Point::new(s.position.x + s.size.width, s.position.y);
+        let min = s.position - Point::new(0, s.size.height);
+        let max = s.position + Point::new(s.size.width, 0);
         targets.bodies.insert(
             Owner::SheetSymbol(si),
             Bounds {
@@ -1391,7 +1435,11 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             b.push(pictures.place(img), theme.body, Some(Owner::Symbol(si)));
         }
         for tb in &sym.text_boxes {
-            b.text_box(tb, theme.body, Some(Owner::Symbol(si)));
+            let mut tb = Cow::Borrowed(tb);
+            if let Cow::Owned(text) = with_reference(&tb.text, designator) {
+                tb.to_mut().text = text;
+            }
+            b.text_box(&tb, theme.body, Some(Owner::Symbol(si)));
         }
         let mut body = Bounds::EMPTY;
         for item in &b.items[start..] {
@@ -1408,7 +1456,7 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         let mut outline = body;
         for pin in pins.iter().filter(|p| !p.hidden) {
             outline.include(pt(pin.position));
-            outline.include(pt(pin.body_end()));
+            outline.include(pt(with_finite_direction(pin).body_end()));
         }
         if outline != body {
             targets.outlines.insert(Owner::Symbol(si), outline);
@@ -1435,16 +1483,19 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             // that merely share a designator (`R?`, duplicates) get no letter (D4-4).
             let multi = sym.unit_count > 1 || unit > 1;
             let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
-            let mut t = std::borrow::Cow::Borrowed(&f.text);
+            let mut t = with_reference(&f.text, designator);
             let annotated = reference && designator != sym.designator;
             let secondary = annotated && theme.style == SheetStyle::Altium;
             if annotated && !secondary {
                 designator.clone_into(&mut t.to_mut().text);
             }
-            let suffix = (multi && reference && (1..=26).contains(&unit))
-                .then(|| char::from(b'A' + (unit - 1) as u8));
-            if let Some(letter) = suffix {
-                t.to_mut().text.push(letter);
+            let suffix = if multi && reference {
+                unit_letters(unit)
+            } else {
+                String::new()
+            };
+            if !suffix.is_empty() {
+                t.to_mut().text.push_str(&suffix);
             }
             if f.show_name && !f.name.is_empty() {
                 // Altium SHOWNAME, KiCad show_name: the name before the value (AS17).
@@ -1452,11 +1503,8 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 t.to_mut().text = shown;
             }
             if let Some(prim) = b.sheet_text(&t, false, false) {
-                let physical = secondary.then(|| {
-                    let mut name = designator.to_owned();
-                    name.extend(suffix);
-                    physical_reference(&prim, &name)
-                });
+                let physical =
+                    secondary.then(|| physical_reference(&prim, &format!("{designator}{suffix}")));
                 b.push(prim, col(t.style.color, c), owner);
                 if let Some(extra) = physical {
                     b.push(extra, Rgba::hex(0xb0_adab), owner);
@@ -1564,13 +1612,13 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
     for p in &sheet.no_connects {
         let s = mm(0.635);
         b.polyline(
-            &[Point::new(p.x - s, p.y - s), Point::new(p.x + s, p.y + s)],
+            &[*p - Point::new(s, s), *p + Point::new(s, s)],
             theme.no_connect,
             theme.line,
             None,
         );
         b.polyline(
-            &[Point::new(p.x - s, p.y + s), Point::new(p.x + s, p.y - s)],
+            &[*p - Point::new(s, -s), *p + Point::new(s, -s)],
             theme.no_connect,
             theme.line,
             None,
@@ -1628,6 +1676,36 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         mirrored: false,
         images: pictures.images,
     }
+}
+
+/// A KiCad symbol text with `${REFERENCE}`, in any case, replaced by the designator. A reader
+/// leaves the variable in when the designator depends on the sheet instance.
+fn with_reference<'a>(t: &'a Text, designator: &str) -> Cow<'a, Text> {
+    const VARIABLE: &str = "${REFERENCE}";
+    if t.style.metrics != TextMetrics::KiCad {
+        return Cow::Borrowed(t);
+    }
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, _) in t.text.match_indices("${") {
+        let end = at + VARIABLE.len();
+        if t.text
+            .get(at..end)
+            .is_some_and(|name| name.eq_ignore_ascii_case(VARIABLE))
+        {
+            out.push_str(&t.text[done..at]);
+            out.push_str(designator);
+            done = end;
+        }
+    }
+    if done == 0 {
+        return Cow::Borrowed(t);
+    }
+    out.push_str(&t.text[done..]);
+    Cow::Owned(Text {
+        text: out,
+        ..t.clone()
+    })
 }
 
 /// Altium puts the physical reference in parentheses beside the logical one.
@@ -1692,15 +1770,15 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         visible: true,
     };
     let top = s.position.y;
-    let bottom = s.position.y - s.size.height;
+    let bottom = top.saturating_sub(s.size.height);
     let x = s.position.x;
     let kicad = th.style == SheetStyle::KiCad;
     // Placed texts from the source win; otherwise each tool's default spot.
     let mut name = s.name_text.clone().unwrap_or_else(|| {
         let y = if kicad {
-            top + mm(0.2)
+            top.saturating_add(mm(0.2))
         } else {
-            top + mm(0.25) + if s.file_name.is_empty() { 0 } else { mm(3.81) }
+            top.saturating_add(mm(0.25) + if s.file_name.is_empty() { 0 } else { mm(3.81) })
         };
         let mut text = mk(s.name.clone(), Point::new(x, y), VAlign::Bottom);
         text.style.bold = !kicad;
@@ -1710,13 +1788,13 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         if kicad {
             mk(
                 s.file_name.clone(),
-                Point::new(x, bottom - mm(0.2)),
+                Point::new(x, bottom.saturating_sub(mm(0.2))),
                 VAlign::Top,
             )
         } else {
             mk(
                 s.file_name.clone(),
-                Point::new(x, top + mm(0.25)),
+                Point::new(x, top.saturating_add(mm(0.25))),
                 VAlign::Bottom,
             )
         }
@@ -1727,9 +1805,9 @@ fn sheet_symbol_texts(b: &mut B<'_>, s: &SheetSymbol, si: usize) {
         && file.position.y == top
         && file.style.v_align == VAlign::Bottom
     {
-        file.position.y += mm(0.42);
-        if name.position.y == top + mm(2.54) {
-            name.position.y += mm(0.42);
+        file.position.y = file.position.y.saturating_add(mm(0.42));
+        if name.position.y == top.saturating_add(mm(2.54)) {
+            name.position.y = name.position.y.saturating_add(mm(0.42));
         }
     }
     let name_color = col(name.style.color, th.sheet_name);
@@ -1756,20 +1834,42 @@ fn is_special_string(text: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace))
 }
 
+/// The value of the Altium sheet parameter `name` in sheet instance `path`, `None` when it is
+/// missing or empty. The canonical key comes first: a reader stores the resolved value there and
+/// keeps the source parameter, which may be an expression (`Title` = `=ProjectTitle`), beside it.
+fn altium_parameter<'a>(sheet: &'a Sheet, path: &str, name: &str) -> Option<&'a str> {
+    let entries = &sheet.title_block;
+    let get = |key: &str| entries.get(key).map(String::as_str);
+    let resolved = match name.to_ascii_lowercase().as_str() {
+        "sheetnumber" => sheet.page_number_in(path),
+        "sheettotal" => get("sheet_count"),
+        "companyname" => get("company"),
+        "documentnumber" => get("document_number"),
+        "drawnby" => get("drawn_by"),
+        same => get(same),
+    };
+    let set = |v: &&str| !v.is_empty();
+    resolved
+        .filter(set)
+        .or_else(|| get(name).filter(set))
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.as_str())
+                .find(set)
+        })
+}
+
 /// The value of an Altium special string such as `=Title` or `=DocumentName`: a sheet
 /// parameter of that name, or one the sheet itself knows.
-fn altium_special_string(text: &str, sheet: &Sheet) -> Option<String> {
+fn altium_special_string(text: &str, sheet: &Sheet, path: &str) -> Option<String> {
     if !is_special_string(text) {
         return None;
     }
     let name = text[1..].trim();
-    let param = sheet
-        .title_block
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.clone())
-        // `*` (not set) is shown as it is.
-        .filter(|v| !v.is_empty());
+    // `*` (not set) is shown as it is.
+    let param = altium_parameter(sheet, path, name).map(str::to_owned);
     param.or_else(|| match name.to_ascii_lowercase().as_str() {
         "documentname" | "documentfullpathandname" => Some(sheet.file_name.clone()),
         // Built-ins of managed items, which a plain document is not.
@@ -1888,10 +1988,15 @@ fn default_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
         )
     };
     let inner = FRAME_MARGIN + FRAME_STRIP;
-    for d in [FRAME_MARGIN, inner] {
+    let [w, h] = page.size();
+    // A border needs room between its opposite sides.
+    let fits = |d: f32| 2.0 * d < w.min(h);
+    for d in [FRAME_MARGIN, inner].into_iter().filter(|d| fits(*d)) {
         frame_line(b, inset(d), true, FRAME_PEN);
     }
-    let [w, h] = page.size();
+    if !fits(inner) {
+        return;
+    }
     // A point `s` along a side of the page and `d` inwards from it.
     let (lo, hi) = (page.min, page.max);
     let top = |s: f32, d: f32| [lo[0] + s, hi[1] - d];
@@ -2017,9 +2122,28 @@ fn title_rows(page: Bounds, sheet: &Sheet, path: &str) -> Vec<TitleRow> {
 fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow]) {
     const WIDTH: f32 = 100.0;
     const PADDING: f32 = 1.0;
+    if room[0] <= 2.0 * PADDING {
+        return;
+    }
     let width = WIDTH.min(room[0]);
     let left = corner[0] - width;
     let mut bottom = corner[1];
+    let one_high = StrokeStyle {
+        height: 1.0,
+        width: 1.0,
+        thickness: 0.0,
+        bold: false,
+        italic: false,
+        mirrored: false,
+        rotation: 0.0,
+        anchor: Anchor {
+            h: HAlign::Left,
+            v: VAlign::Bottom,
+        },
+        metrics: TextMetrics::KiCad,
+        fit: 0.0,
+        line_spacing: 1.0,
+    };
     for row in rows.iter().rev() {
         let top = bottom + row.height;
         if top > corner[1] + room[1] {
@@ -2041,10 +2165,12 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
                 false,
                 TextFont::Stroke,
             );
-            let value = cell.value.replace('\n', " ");
-            // The width of the value in letter heights.
-            let font = StrokeFont::get();
-            let long: f32 = value.chars().map(|c| font.advance(c)).sum();
+            let value = cell
+                .value
+                .replace("\r\n", " ")
+                .replace(['\n', '\r', '\t'], " ");
+            // The width of the value in letter heights, as drawn: without its markup.
+            let long = crate::font::line_width(&value, &one_high);
             let letters = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
             if letters > 0.0 {
                 frame_text(
@@ -2068,7 +2194,7 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
 
 /// Altium's sheet border with its reference zone strip, and the standard title block when
 /// the sheet turns it on.
-fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
+fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
     let frame = sheet.frame.unwrap_or(PageFrame {
         border: true,
         title_block: false,
@@ -2150,7 +2276,7 @@ fn altium_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet) {
         }
     }
     if frame.title_block {
-        altium_title_block(b, ihi[0], ilo[1], sheet, text_height, serif);
+        altium_title_block(b, [ihi[0], ilo[1]], sheet, path, text_height, serif);
     }
     b.theme_frame = None;
 }
@@ -2164,9 +2290,9 @@ const MAX_FRAME_ZONES: u32 = 512;
 /// Altium's "Standard" title block, 350 x 80 sheet units, against the lower right corner.
 fn altium_title_block(
     b: &mut B<'_>,
-    right: f32,
-    bottom: f32,
+    [right, bottom]: [f32; 2],
     sheet: &Sheet,
+    path: &str,
     height: f32,
     font: TextFont,
 ) {
@@ -2180,17 +2306,7 @@ fn altium_title_block(
     frame_line(b, vec![at(50.0, 20.0), at(50.0, 50.0)], false, lw);
     frame_line(b, vec![at(250.0, 20.0), at(250.0, 50.0)], false, lw);
     frame_line(b, vec![at(200.0, 0.0), at(200.0, 20.0)], false, lw);
-    // Canonical keys first (CONTRACT D9), then Altium's own parameter names.
-    let tb = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|key| {
-                sheet
-                    .title_block
-                    .iter()
-                    .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.is_empty())
-            })
-            .map_or("", |(_, v)| v.as_str())
-    };
+    let tb = |name: &str| altium_parameter(sheet, path, name).unwrap_or_default();
     let label = |b: &mut B<'_>, s: &str, x: f32, y: f32| {
         frame_text(
             b,
@@ -2206,20 +2322,20 @@ fn altium_title_block(
         );
     };
     label(b, "Title", 5.0, 70.0);
-    label(b, tb(&["title"]), 25.0, 55.0);
+    label(b, tb("Title"), 25.0, 55.0);
     label(b, "Size", 5.0, 42.0);
     label(b, "Number", 55.0, 42.0);
-    label(b, tb(&["DocumentNumber"]), 60.0, 25.0);
+    label(b, tb("DocumentNumber"), 60.0, 25.0);
     label(b, "Revision", 255.0, 42.0);
-    label(b, tb(&["revision"]), 260.0, 25.0);
+    label(b, tb("Revision"), 260.0, 25.0);
     label(b, "Date:", 5.0, 12.0);
-    label(b, tb(&["date"]), 40.0, 12.0);
+    label(b, tb("Date"), 40.0, 12.0);
     label(b, "Sheet", 205.0, 12.0);
     label(b, "of", 285.0, 12.0);
-    label(b, tb(&["sheet_number", "SheetNumber"]), 245.0, 12.0);
-    label(b, tb(&["sheet_count", "SheetTotal"]), 305.0, 12.0);
+    label(b, tb("SheetNumber"), 245.0, 12.0);
+    label(b, tb("SheetTotal"), 305.0, 12.0);
     label(b, "File:", 5.0, 2.0);
     label(b, &sheet.file_name, 40.0, 2.0);
     label(b, "Drawn By:", 205.0, 2.0);
-    label(b, tb(&["DrawnBy"]), 255.0, 2.0);
+    label(b, tb("DrawnBy"), 255.0, 2.0);
 }

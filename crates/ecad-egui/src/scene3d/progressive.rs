@@ -173,6 +173,8 @@ impl Scene3dData {
 
     /// Decode distinct models on a bounded pool. A component is published once
     /// all of its models have finished, independently of earlier components.
+    /// Each snapshot lists its components, and the missing models, in the
+    /// order of [`Self::from_scene`], whichever finished first.
     /// The callback runs serially on the calling thread. Returning false stops
     /// scheduling work and waits for in-flight decodes to finish.
     #[cfg(not(target_arch = "wasm32"))]
@@ -209,6 +211,10 @@ impl Scene3dData {
                 ready.push(i);
             }
         }
+        let mut rank = HashMap::new();
+        for (i, key) in jobs.iter().filter_map(|m| ModelKey::new(m)).enumerate() {
+            rank.entry(key.name().to_owned()).or_insert(i);
+        }
         let mut done = 0;
         let mut emit = |p: &mut Progress, ready: &mut Vec<usize>| {
             if ready.is_empty() && total != 0 {
@@ -227,7 +233,12 @@ impl Scene3dData {
                     &mut p.cache,
                 );
             }
+            data.missing_models
+                .sort_by_key(|name| rank.get(name).copied());
             if data.meshes.len() != before {
+                // The board's meshes have no component and stay first, where the
+                // occluders know them.
+                data.meshes.sort_by_key(|m| m.component);
                 data.generation = next_generation();
             }
             publish(Arc::clone(&p.data), done, total)

@@ -733,11 +733,12 @@ fn hyperlinks_are_underlined_and_directive_parameters_listed() {
         .find(|i| matches!(&i.prim, Prim::Text { text, .. } if text == "Datasheet"))
         .unwrap();
     let b = text_item.bounds();
+    let width = ecad_draw::line_width(&text_item.prim, "Datasheet").unwrap();
     let underline = items.iter().any(|i| match &i.prim {
         Prim::Stroke { points, .. } => {
             points.len() == 2
                 && points.iter().all(|p| (p[1] - b.min[1]).abs() < 1e-4)
-                && (points[1][0] - points[0][0] - b.size()[0]).abs() < 1e-4
+                && (points[1][0] - points[0][0] - width).abs() < 1e-4
         }
         _ => false,
     });

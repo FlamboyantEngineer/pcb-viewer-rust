@@ -13,21 +13,26 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **1.2** `Sheet::paper` is the paper size, `None` when unknown. `paper_origin` is its lower left
   corner.
 - **1.3** `title_block` uses the keys `title`, `revision`, `date`, `company`, `comment1` to
-  `comment9`, `sheet_number` and `sheet_count`. Other keys are the source's own.
+  `comment9`, `sheet_number` and `sheet_count`, and for Altium's title block `document_number` and
+  `drawn_by`. They hold resolved values. Other keys are the source's own.
 - **1.4** A page number per sheet instance is stored under `sheet_number:<path>`, a displayed path
   under `sheet_path:<path>`. Use `set_instance_page`, `page_number_in` and `display_path_in`.
 - **1.5** `frame` describes the page border: border, title block, zones, margin, colour, text size.
   `None` leaves the choice to the drawing style.
 - **1.6** `content_bbox()` is the box of the drawn items, `page_bbox()` that of the paper, or of the items
-  when the paper is unknown.
+  when the paper is unknown. Drawn items include pictures, text boxes, junctions, no-connects,
+  harness connectors, label artwork and sheet entries; a text counts with its anchor.
 
 ## PV-SCH-2 Hierarchy
 
 - **2.1** `Schematic::instances` lists every use of every sheet. The first is the root with path `/`.
-  A child's path adds the sheet symbol's `uid`, or its name, and `/`.
+  A child's path adds `/` and the sheet symbol's `uid`, or its name, or `?` when both are empty.
+  Paths are unique: one that is taken gets the suffix ` #2`, ` #3`, … in instance order. Read
+  paths from `instances`; do not build them from names.
 - **2.2** Sheets that no sheet symbol uses become further roots with the path `/<name>`.
-- **2.3** `build_instances` finds a child by file name, without regard to case, and by the file's
-  base name when that is unique. `try_build_instances_by_path` does not use base names.
+- **2.3** `build_instances` finds a child by file name: the exact one first, then without regard to
+  case when just one file fits, and by the file's base name when that is unique.
+  `try_build_instances_by_path` does not use base names. Slashes match either way.
 - **2.4** A sheet that would contain itself is skipped.
 - **2.5** Limits: 65 536 instances, 64 MiB of names and paths and 8 million ancestor checks. Past one
   of them `try_build_instances` returns an error message and every sheet is listed once as a root.
@@ -55,10 +60,13 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
   mapping when there is one, otherwise the number itself.
 - **4.3** `hidden_net` names the net of a hidden pin. Without it a hidden power input joins the net
   of its own name (PV-NET-2.6).
-- **4.4** `name_offset` 0 draws the name outside, along the pin; other values are its distance inside
-  the body.
+- **4.4** `name_offset` is the distance of the name inside the body. In the KiCad style 0 draws the
+  name outside, above the pin, and the number below it. In the Altium style the distance counts from
+  the body end for any sign and the number stays above the pin, whatever mark the pin carries.
 - **4.5** Decorations are line, inverted, clock, inverted clock, input low, output low, falling edge
   clock, clock low and non-logic.
+- **4.6** Every name that is not empty is drawn, `~` too: a reader empties the placeholder of older
+  files.
 
 ## PV-SCH-5 Wires, buses and labels
 
@@ -67,7 +75,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **5.3** `LabelKind` is local, global, hierarchical, power, sheet pin or directive. A local label
   with a power shape is a supply that is local to its sheet.
 - **5.4** A global label with an outline shape is a port.
-- **5.5** `NetLabel::graphics` holds the drawn symbol, when the source gives one. `parameters` keeps
+- **5.5** `NetLabel::graphics` holds the drawn symbol, when the source gives one. `artwork_text()`
+  then places the name; a power port keeps that place when its label is local (5.3). `parameters` keeps
   directive values such as a net class.
 - **5.6** `bus_aliases` maps a name to its members.
 - **5.7** `HarnessConnector` joins a trunk to single wires: `position` meets the trunk, each entry's

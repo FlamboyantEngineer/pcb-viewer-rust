@@ -3,7 +3,7 @@
 //! Like the board, everything is in sheet coordinates (Y-up, nanometres). Symbol graphics are
 //! already transformed by the symbol's placement, rotation and mirroring.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -58,13 +58,76 @@ pub struct Schematic {
     pub higher_level_names_win: Option<bool>,
 }
 
+/// The path segment of a sheet that has neither an identifier nor a name.
+const UNNAMED_SHEET: &str = "?";
+
+/// Paths given out so far, each with the number to try next when it comes up again.
+#[derive(Default)]
+struct UniquePaths(HashMap<String, usize>);
+
+impl UniquePaths {
+    /// `path`, or, when it is taken, the first free one of `path #2`, `path #3` and so on.
+    fn claim(&mut self, path: String) -> String {
+        let Some(&next) = self.0.get(&path) else {
+            self.0.insert(path.clone(), 2);
+            return path;
+        };
+        let mut n = next;
+        let free = loop {
+            let candidate = format!("{path} #{n}");
+            n += 1;
+            if !self.0.contains_key(&candidate) {
+                break candidate;
+            }
+        };
+        self.0.insert(path, n);
+        self.0.insert(free.clone(), 2);
+        free
+    }
+
+    /// The path of a further top-level sheet called `name`.
+    fn root(&mut self, name: &str) -> String {
+        self.claim(format!("/{}", segment(None, name)))
+    }
+}
+
+/// The path segment of a sheet: its uid, otherwise its name. An empty one does not count, since
+/// the path would then be the parent's.
+fn segment<'a>(uid: Option<&'a str>, name: &'a str) -> &'a str {
+    uid.into_iter()
+        .chain([name])
+        .find(|s| !s.is_empty())
+        .unwrap_or(UNNAMED_SHEET)
+}
+
+/// The letters KiCad and Altium name a unit with: `A` to `Z`, then `AA`, `AB` and so on; none
+/// for unit 0.
+pub fn unit_letters(mut unit: u32) -> String {
+    let mut letters = Vec::new();
+    while unit > 0 {
+        unit -= 1;
+        letters.push(char::from(b'A' + (unit % 26) as u8));
+        unit /= 26;
+    }
+    letters.iter().rev().collect()
+}
+
+/// `degrees`, or 0 when it is not finite.
+fn finite(degrees: f64) -> f64 {
+    if degrees.is_finite() { degrees } else { 0.0 }
+}
+
 /// One use of a sheet in the hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SheetInstance {
     /// Hierarchical path, `/` for the root, then one segment per sheet symbol. The segment is
-    /// the sheet symbol's uid when it has one, otherwise its name. Further top-level sheets of a
-    /// flat design are roots named `/<sheet name>`.
+    /// the sheet symbol's uid when it has one, otherwise its name (`?` when both are empty).
+    /// Further top-level sheets of a flat design are roots named `/<sheet name>`.
+    ///
+    /// No two instances share a path: one that is taken already gets the suffix ` #2`, ` #3`, …
+    /// in instance order. Read the path of a further root here rather than building it from the
+    /// sheet's name.
     pub path: String,
     /// Display name: the sheet symbol's name, or the root sheet's name.
     pub name: String,
@@ -79,7 +142,9 @@ pub struct SheetInstance {
 impl Schematic {
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
     /// symbol's file name against [`Sheet::file_name`]. A unique basename is accepted
-    /// when the full path is absent. Cycles and missing files are skipped.
+    /// when the full path is absent. Cycles and missing files are skipped. File names that
+    /// differ only in case are different sheets when both exist; a name that matches none
+    /// exactly is compared without regard to ASCII case and skipped when it fits several.
     ///
     /// Roots are sheet 0 and every sheet that no sheet symbol of any sheet places, in sheet
     /// order. A sheet that is still unreached after all roots were walked (it is only placed
@@ -105,9 +170,9 @@ impl Schematic {
     }
 
     /// Builds instances for a reader that has already resolved all sheet links
-    /// relative to the project root. Compares complete paths, ignoring ASCII
-    /// case and slash direction. A missing file cannot place a sheet from a
-    /// different directory with the same basename.
+    /// relative to the project root. Compares complete paths, ignoring slash
+    /// direction, and ASCII case where that leaves one sheet. A missing file cannot
+    /// place a sheet from a different directory with the same basename.
     ///
     /// # Errors
     ///
@@ -120,6 +185,7 @@ impl Schematic {
         if self.expand_instances(65_536, 64 * 1024 * 1024, 8_000_000, allow_basename) {
             return Ok(());
         }
+        let mut paths = UniquePaths::default();
         self.instances = self
             .sheets
             .iter()
@@ -128,7 +194,7 @@ impl Schematic {
                 path: if sheet == 0 {
                     "/".into()
                 } else {
-                    format!("/{}", s.name)
+                    paths.root(&s.name)
                 },
                 name: s.name.clone(),
                 sheet,
@@ -161,7 +227,7 @@ impl Schematic {
         if !fits(0, 1, self.sheets[0].name.len()) {
             return false;
         }
-        let norm = |f: &str| f.replace('\\', "/").to_ascii_lowercase();
+        let norm = |f: &str| f.replace('\\', "/");
         let by_file: BTreeMap<String, usize> = self
             .sheets
             .iter()
@@ -169,17 +235,25 @@ impl Schematic {
             .filter(|(_, sheet)| !sheet.file_name.is_empty())
             .map(|(i, s)| (norm(&s.file_name), i))
             .collect();
-        // Resolve each source symbol just once, even when its sheet is reused.
-        let mut by_base = BTreeMap::new();
-        if allow_basename {
-            for (file, &i) in &by_file {
-                let base = file.rsplit('/').next().unwrap_or(file);
+        // Names without regard to case, for symbols that match no file exactly. `None` marks a
+        // name that several files share.
+        let mut by_folded: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        let mut by_base: BTreeMap<String, Option<usize>> = BTreeMap::new();
+        for (file, &i) in &by_file {
+            let file = file.to_ascii_lowercase();
+            if allow_basename {
+                let base = file.rsplit('/').next().unwrap_or(&file).to_owned();
                 by_base
                     .entry(base)
                     .and_modify(|v| *v = None)
                     .or_insert(Some(i));
             }
+            by_folded
+                .entry(file)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(i));
         }
+        // Resolve each source symbol just once, even when its sheet is reused.
         let mut placed = vec![false; self.sheets.len()];
         let children: Vec<Vec<_>> = self
             .sheets
@@ -191,8 +265,10 @@ impl Schematic {
                     .filter_map(|(si, sym)| {
                         let file = norm(&sym.file_name);
                         let child = by_file.get(&file).copied().or_else(|| {
+                            let file = file.to_ascii_lowercase();
                             let base = file.rsplit('/').next()?;
-                            by_base.get(base).copied().flatten()
+                            let folded = by_folded.get(&file).copied().flatten();
+                            folded.or_else(|| by_base.get(base).copied().flatten())
                         })?;
                         placed[child] = true;
                         Some((si, child))
@@ -203,6 +279,7 @@ impl Schematic {
         let mut reached = vec![false; self.sheets.len()];
         reached[0] = true;
         let mut pending = 1..self.sheets.len();
+        let mut paths = UniquePaths::default();
         self.instances.push(SheetInstance {
             path: "/".to_owned(),
             name: self.sheets[0].name.clone(),
@@ -234,14 +311,14 @@ impl Schematic {
                 if cyclic {
                     continue;
                 }
-                let seg = sym.uid.as_deref().unwrap_or(&sym.name);
+                let seg = segment(sym.uid.as_deref(), &sym.name);
                 let parent = &self.instances[next].path;
                 let prefix = if parent == "/" { "" } else { parent };
                 let len = prefix.len().saturating_add(1).saturating_add(seg.len());
                 if !fits(self.instances.len(), len, sym.name.len()) {
                     return false;
                 }
-                let path = format!("{prefix}/{seg}");
+                let path = paths.claim(format!("{prefix}/{seg}"));
                 reached[child] = true;
                 self.instances.push(SheetInstance {
                     path,
@@ -265,7 +342,7 @@ impl Schematic {
                 }
                 reached[orphan] = true;
                 self.instances.push(SheetInstance {
-                    path: format!("/{}", self.sheets[orphan].name),
+                    path: paths.root(&self.sheets[orphan].name),
                     name: self.sheets[orphan].name.clone(),
                     sheet: orphan,
                     parent: None,
@@ -411,9 +488,17 @@ impl SchTextBox {
         let m = &self.margins;
         let vertical = (self.text.rotation.rem_euclid(180.0) - 90.0).abs() < 1.0;
         let w = if vertical {
-            (self.max.y - self.min.y) - m.bottom - m.top
+            self.max
+                .y
+                .saturating_sub(self.min.y)
+                .saturating_sub(m.bottom)
+                .saturating_sub(m.top)
         } else {
-            (self.max.x - self.min.x) - m.left - m.right
+            self.max
+                .x
+                .saturating_sub(self.min.x)
+                .saturating_sub(m.left)
+                .saturating_sub(m.right)
         };
         w.max(0)
     }
@@ -574,8 +659,20 @@ impl Sheet {
             .any(|a| inside(&a.region.outline) && !a.region.holes.iter().any(inside))
     }
 
-    /// Bounding box of the drawing content, ignoring the paper.
+    /// Bounding box of the drawing content, ignoring the paper. A text counts with its anchor.
     pub fn content_bbox(&self) -> BBox {
+        let include_image =
+            |b: &mut BBox, i: &SchImage| i.corners().into_iter().for_each(|p| b.include(p));
+        let include_box = |b: &mut BBox, t: &SchTextBox| {
+            b.include(t.min);
+            b.include(t.max);
+        };
+        let include_label = |b: &mut BBox, l: &NetLabel| {
+            b.include(l.text.position);
+            for g in &l.graphics {
+                b.union(&g.shape.bbox());
+            }
+        };
         let mut b = BBox::EMPTY;
         for s in &self.symbols {
             for g in &s.graphics {
@@ -585,6 +682,19 @@ impl Sheet {
                 b.include(p.position);
                 b.include(p.body_end());
             }
+            s.images.iter().for_each(|i| include_image(&mut b, i));
+            s.text_boxes.iter().for_each(|t| include_box(&mut b, t));
+        }
+        self.images.iter().for_each(|i| include_image(&mut b, i));
+        for j in &self.junctions {
+            b.include(j.position);
+        }
+        for p in &self.no_connects {
+            b.include(*p);
+        }
+        for h in &self.harness_connectors {
+            b.include(h.position);
+            h.entries.iter().for_each(|e| b.include(e.position));
         }
         for w in self
             .wires
@@ -595,19 +705,14 @@ impl Sheet {
         {
             w.points.iter().for_each(|p| b.include(*p));
         }
-        for l in &self.labels {
-            b.include(l.text.position);
-        }
+        self.labels.iter().for_each(|l| include_label(&mut b, l));
         for g in &self.graphics {
             b.union(&g.shape.bbox());
         }
         for t in &self.texts {
             b.include(t.position);
         }
-        for t in &self.text_boxes {
-            b.include(t.min);
-            b.include(t.max);
-        }
+        self.text_boxes.iter().for_each(|t| include_box(&mut b, t));
         for h in &self.hyperlinks {
             b.include(h.text.position);
         }
@@ -617,9 +722,15 @@ impl Sheet {
         for s in &self.sheet_symbols {
             b.include(s.position);
             b.include(Point::new(
-                s.position.x + s.size.width,
-                s.position.y - s.size.height,
+                s.position.x.saturating_add(s.size.width),
+                s.position.y.saturating_sub(s.size.height),
             ));
+            s.pins.iter().for_each(|l| include_label(&mut b, l));
+            for t in s.name_text.iter().chain(&s.file_text) {
+                if t.visible {
+                    b.include(t.position);
+                }
+            }
         }
         b
     }
@@ -629,10 +740,7 @@ impl Sheet {
         match self.paper {
             Some(size) => BBox {
                 min: self.paper_origin,
-                max: Point::new(
-                    self.paper_origin.x + size.width,
-                    self.paper_origin.y + size.height,
-                ),
+                max: self.paper_origin + Point::new(size.width, size.height),
             },
             None => self.content_bbox(),
         }
@@ -1058,7 +1166,7 @@ impl Pin {
 
     /// The inner end of the pin, where it meets the symbol body.
     pub fn body_end(&self) -> Point {
-        let (sin, cos) = self.direction.to_radians().sin_cos();
+        let (sin, cos) = finite(self.direction).to_radians().sin_cos();
         Point::from_f64(
             self.position.x as f64 + self.length as f64 * cos,
             self.position.y as f64 + self.length as f64 * sin,
@@ -1242,12 +1350,13 @@ impl NetLabel {
         }
         let mut text = self.text.clone();
         let anchor = text.position;
+        text.rotation = finite(text.rotation);
         let angle = normalize_degrees(text.rotation);
         let offset = match self.kind {
             LabelKind::SheetPin => {
                 text.style.h_align = HAlign::Left;
                 text.style.v_align = VAlign::Middle;
-                length + mil(25.0)
+                length.saturating_add(mil(25.0))
             }
             // Resolving a port against the parent sheet changes its electrical scope,
             // while its authored flag and the caption inside it stay the same.
@@ -1256,19 +1365,21 @@ impl NetLabel {
                 text.style.v_align = VAlign::Middle;
                 length / 2
             }
-            LabelKind::Power | LabelKind::Global | LabelKind::Directive => {
+            LabelKind::Local if !self.shape.is_power() => return None,
+            LabelKind::Hierarchical => return None,
+            // A power port whose name is confined to its sheet is drawn as any other.
+            LabelKind::Power | LabelKind::Local | LabelKind::Global | LabelKind::Directive => {
                 text.rotation = 0.0;
-                (text.style.h_align, text.style.v_align) = match angle as i64 {
-                    90 => (HAlign::Center, VAlign::Bottom),
-                    180 => (HAlign::Right, VAlign::Middle),
-                    270 => (HAlign::Center, VAlign::Top),
+                (text.style.h_align, text.style.v_align) = match (angle / 90.0).round() as i64 {
+                    1 => (HAlign::Center, VAlign::Bottom),
+                    2 => (HAlign::Right, VAlign::Middle),
+                    3 => (HAlign::Center, VAlign::Top),
                     _ => (HAlign::Left, VAlign::Middle),
                 };
                 length
             }
-            _ => return None,
         };
-        text.position = Point::new(anchor.x + offset, anchor.y).rotated(anchor, angle);
+        text.position = (anchor + Point::new(offset, 0)).rotated(anchor, angle);
         if text.rotation != 0.0 && angle > 90.0 && angle <= 270.0 {
             text.rotation = angle - 180.0;
             if text.style.h_align == HAlign::Left {
@@ -1372,8 +1483,8 @@ impl SchImage {
     /// unrotated lower-left corner.
     pub fn corners(&self) -> [Point; 4] {
         let c = Point::new(
-            self.min.x + (self.max.x - self.min.x) / 2,
-            self.min.y + (self.max.y - self.min.y) / 2,
+            self.min.x.midpoint(self.max.x),
+            self.min.y.midpoint(self.max.y),
         );
         let pts = [
             self.min,

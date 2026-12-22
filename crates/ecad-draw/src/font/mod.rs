@@ -27,6 +27,9 @@ const GLYPHS: &str = include_str!("newstroke.txt");
 const UNITS: f32 = 21.0;
 /// Y of the baseline in font units (Y down).
 const BASELINE: f32 = 9.0;
+/// The largest text thickness, in nanometres, that stands for "automatic": KiCad files write
+/// 1 nm for it.
+pub(crate) const AUTOMATIC_THICKNESS: i64 = 1;
 /// Slant of italic text: horizontal shift per unit of height.
 const ITALIC_TILT: f32 = 1.0 / 8.0;
 
@@ -119,7 +122,8 @@ pub struct StrokeStyle {
     /// Glyph width (the width a glyph as wide as it is tall would take), millimetres; zero
     /// uses the height.
     pub width: f32,
-    /// Pen width, millimetres; zero picks the tool's default for the height.
+    /// Pen width, millimetres; zero, or a nanometre as KiCad files write it, picks the tool's
+    /// default for the height.
     pub thickness: f32,
     /// Bold (a heavier default pen).
     pub bold: bool,
@@ -143,7 +147,7 @@ pub struct StrokeStyle {
 impl StrokeStyle {
     /// The pen width used: the given thickness, or the tool's default for the height.
     pub fn pen(&self) -> f32 {
-        if self.thickness > 0.0 {
+        if self.thickness > crate::len(AUTOMATIC_THICKNESS) {
             self.thickness
         } else if self.bold {
             self.height / 5.0

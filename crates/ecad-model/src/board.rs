@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
     BBox, Color, Contour, Coord, FontFamily, HAlign, PathSegment, Point, Point3, Polygon, Shape,
-    Size, Stroke, Text, VAlign, inset_points,
+    Size, Stroke, Text, VAlign, inset_points, signed_area, span,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -107,8 +107,8 @@ impl FlatRegion {
                 .zip(points.iter().cycle().skip(1))
                 .fold(false, |hit, (a, b)| {
                     hit ^ ((a.y > point.y) != (b.y > point.y)
-                        && ((point.x - a.x) as f64)
-                            < (point.y - a.y) as f64 * (b.x - a.x) as f64 / (b.y - a.y) as f64)
+                        && span(a.x, point.x)
+                            < span(a.y, point.y) * span(a.x, b.x) / span(a.y, b.y))
                 })
         };
         inside(&self.outline) && !self.holes.iter().any(inside)
@@ -322,14 +322,24 @@ pub struct XSignal {
 
 impl Board {
     /// Finds a net by name. This is a linear scan; readers that look up many names use a
-    /// [`NetInterner`].
+    /// [`NetInterner`]. An empty name is "no net" and gives `None`.
     pub fn net_by_name(&self, name: &str) -> Option<NetId> {
+        if name.is_empty() {
+            return None;
+        }
         self.nets.iter().position(|n| n.name == name)
     }
 
     /// Returns the id of the net called `name`, adding it when missing. This is a linear scan
     /// per call; readers that intern many names use a [`NetInterner`].
+    ///
+    /// An empty name is "no net": nothing is stored and the answer is [`NetId::MAX`], for which
+    /// `nets.get(id)` is always `None`. Where a name may be empty, use [`NetInterner::intern`],
+    /// which answers `None`, and leave the item's `net` at `None`.
     pub fn intern_net(&mut self, name: &str) -> NetId {
+        if name.is_empty() {
+            return NetId::MAX;
+        }
         if let Some(id) = self.net_by_name(name) {
             return id;
         }
@@ -342,23 +352,24 @@ impl Board {
 
     /// Bounding box of the board outlines, or, when there is no outline, of every primitive
     /// (pads, tracks, vias, graphics, zones, texts, holes and cut-outs). Empty only for a board
-    /// without any geometry. Pads count with their placed copper on every layer (custom
-    /// outlines, layer overrides and offsets included), strokes with half their width, and
-    /// visible texts with an estimated box ([`text_bbox`]); hidden texts are not drawn and do
-    /// not count.
+    /// without any geometry. An outline without segments does not count. Pads count with their
+    /// placed copper on every layer (custom outlines, layer overrides and offsets included),
+    /// zones with their outline and fill, strokes with half their width, and visible texts with
+    /// an estimated box ([`text_bbox`]) and the plate of a framed knockout; hidden texts are not
+    /// drawn and do not count.
     pub fn bbox(&self) -> BBox {
         let mut b = BBox::EMPTY;
-        for o in &self.outlines {
+        for o in self.outlines.iter().filter(|o| !o.is_empty()) {
             b.union(&o.bbox());
         }
         if !b.is_empty() {
             return b;
         }
-        for c in &self.cutouts {
+        for c in self.cutouts.iter().filter(|c| !c.is_empty()) {
             b.union(&c.bbox());
         }
         for t in self.texts.iter().filter(|t| t.text.visible) {
-            b.union(&text_bbox(&t.text));
+            b.union(&t.estimated_bbox());
         }
         for h in &self.holes {
             h.drill.include_bounds(&mut b, h.position, 0.0);
@@ -395,7 +406,12 @@ impl Board {
             b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
         }
         for z in &self.zones {
-            b.union(&z.outline.bbox());
+            let fills = z.fill.iter().map(|poly| &poly.outline);
+            for c in std::iter::once(&z.outline).chain(fills) {
+                if !c.is_empty() {
+                    b.union(&c.bbox());
+                }
+            }
         }
         b
     }
@@ -440,10 +456,13 @@ pub struct NetInterner {
 
 impl NetInterner {
     /// An interner that knows the nets `board` already has (the first of duplicate names wins,
-    /// as with [`Board::net_by_name`]).
+    /// as with [`Board::net_by_name`]; a net without a name is left out).
     pub fn new(board: &Board) -> Self {
         let mut ids = HashMap::with_capacity(board.nets.len());
         for (i, n) in board.nets.iter().enumerate() {
+            if n.name.is_empty() {
+                continue;
+            }
             ids.entry(n.name.clone()).or_insert(i);
         }
         Self { ids }
@@ -543,17 +562,17 @@ impl Component {
     pub fn local_to_board(&self, local: Point) -> Point {
         let p = match self.side {
             Side::Top => local,
-            Side::Bottom => Point::new(local.x, -local.y),
+            Side::Bottom => Point::new(local.x, local.y.saturating_neg()),
         };
-        self.position + p.rotated(Point::ZERO, self.rotation)
+        self.position + p.rotated(Point::ZERO, finite(self.rotation))
     }
 
     /// The inverse of [`Component::local_to_board`]: a board point in the footprint's own frame.
     pub fn board_to_local(&self, board: Point) -> Point {
-        let p = (board - self.position).rotated(Point::ZERO, -self.rotation);
+        let p = (board - self.position).rotated(Point::ZERO, -finite(self.rotation));
         match self.side {
             Side::Top => p,
-            Side::Bottom => Point::new(p.x, -p.y),
+            Side::Bottom => Point::new(p.x, p.y.saturating_neg()),
         }
     }
 }
@@ -803,6 +822,124 @@ fn round_chamfered_rect(
     Contour { start, segments }
 }
 
+/// `degrees`, or 0 when it is not finite.
+fn finite(degrees: f64) -> f64 {
+    if degrees.is_finite() { degrees } else { 0.0 }
+}
+
+/// The corners of a `w` by `h` box centred on `o`. They stop at the ends of the [`Coord`] range.
+fn box_around(o: Point, w: Coord, h: Coord) -> (Point, Point) {
+    let half = Point::new(w / 2, h / 2);
+    (o - half, o + half)
+}
+
+/// The corners of a trapezoid pad ([`PadShape::Trapezoid`]) of size `w` by `h` centred on `o`,
+/// counter-clockwise from the lower left. The short sides end at length zero.
+fn trapezoid_points(o: Point, w: Coord, h: Coord, delta: Size) -> [Point; 4] {
+    let (min, max) = box_around(o, w, h);
+    // Positive `dx` lengthens the -X side, positive `dy` the -Y side.
+    let dx = (delta.width / 2).clamp(-(h / 2), h / 2);
+    let dy = (delta.height / 2).clamp(-(w / 2), w / 2);
+    [
+        min - Point::new(dy, dx),
+        Point::new(max.x, min.y) + Point::new(dy, dx),
+        max - Point::new(dy, dx),
+        Point::new(min.x, max.y) + Point::new(dy, dx),
+    ]
+}
+
+/// Splits an outline that reaches its holes, or parts beside it, through slits without width:
+/// where it runs along one edge in both directions, that edge is dropped and the outline falls
+/// apart into closed loops. The larger turning direction gives the outlines, the other the
+/// holes. `None` for an outline without such an edge.
+fn split_slits(outline: &[Point]) -> Option<Vec<Polygon>> {
+    let n = outline.len();
+    // A vertex on a straight run would hide that the two walls of a slit are one edge.
+    let ring: Vec<Point> = (0..n)
+        .filter(|&i| {
+            let (a, b, c) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n]);
+            let (px, py) = (span(a.x, b.x), span(a.y, b.y));
+            let (qx, qy) = (span(b.x, c.x), span(b.y, c.y));
+            px * qy - py * qx != 0.0 || px * qx + py * qy < 0.0
+        })
+        .map(|i| outline[i])
+        .collect();
+    let mut loops: Vec<Vec<Point>> = Vec::new();
+    // Start points of the edges walked so far, and where on that walk each edge is.
+    let mut walk: Vec<(Point, Point)> = Vec::new();
+    let mut at: HashMap<(Point, Point), Vec<usize>> = HashMap::new();
+    let mut found = false;
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        let Some(k) = at.get_mut(&(b, a)).and_then(Vec::pop) else {
+            at.entry((a, b)).or_default().push(walk.len());
+            walk.push((a, b));
+            continue;
+        };
+        found = true;
+        // The way out and back: what lies between is a loop of its own.
+        for edge in &walk[k + 1..] {
+            if let Some(places) = at.get_mut(edge) {
+                places.pop();
+            }
+        }
+        loops.push(walk.drain(k..).skip(1).map(|(p, _)| p).collect());
+    }
+    if !found {
+        return None;
+    }
+    loops.push(walk.into_iter().map(|(p, _)| p).collect());
+    let turn = signed_area(&ring);
+    let (mut outer, mut holes) = (Vec::new(), Vec::new());
+    for ring in loops {
+        let area = signed_area(&ring);
+        if area * turn > 0.0 {
+            outer.push((ring, area.abs()));
+        } else if area * turn < 0.0 {
+            holes.push(ring);
+        }
+    }
+    // The smallest outline around a hole owns it.
+    outer.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut parts: Vec<Polygon> = outer
+        .iter()
+        .map(|(ring, _)| Polygon::simple(Contour::from_points(ring)))
+        .collect();
+    for hole in holes {
+        let owner = outer
+            .iter()
+            .position(|(ring, _)| ring_inside(&hole, ring))
+            .or_else(|| outer.len().checked_sub(1))?;
+        parts[owner].holes.push(Contour::from_points(&hole));
+    }
+    Some(parts)
+}
+
+/// Whether the loop `inner` lies inside `outer`, given that the two do not cross.
+fn ring_inside(inner: &[Point], outer: &[Point]) -> bool {
+    let bounds = |ring: &[Point]| {
+        let mut b = BBox::EMPTY;
+        for p in ring {
+            b.include(*p);
+        }
+        b
+    };
+    let (i, o) = (bounds(inner), bounds(outer));
+    o.min.x <= i.min.x
+        && o.min.y <= i.min.y
+        && o.max.x >= i.max.x
+        && o.max.y >= i.max.y
+        && inner.iter().all(|p| {
+            // A vertex on the edge of `outer` does not decide.
+            crate::outline::point_in_polygon(*p, outer)
+                || outer.iter().enumerate().any(|(k, a)| {
+                    let b = outer[(k + 1) % outer.len()];
+                    let along = a.distance(*p) + p.distance(b) - a.distance(b);
+                    along.abs() < 1.0
+                })
+        })
+}
+
 /// Copper geometry of a pad on one layer.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -826,7 +963,8 @@ impl PadCopper {
     /// pad shapes along their normals. A free-form ([`PadShape::Custom`]) pad offsets each of
     /// its polygons by the margin, flattened within [`crate::outline::DEFAULT_TOLERANCE`]:
     /// outward with mitred corners (KiCad rounds them), inward per piece, which for
-    /// overlapping pieces only approximates KiCad's inward offset of their union. A zero margin
+    /// overlapping pieces only approximates KiCad's inward offset of their union. An outline
+    /// that reaches a hole through a slit without width is cut there first. A zero margin
     /// keeps the authored shape, arcs included.
     fn polygons_with_margin(&self, margin: Coord) -> Vec<Polygon> {
         self.polygons_with_margins(margin, margin)
@@ -835,8 +973,8 @@ impl PadCopper {
     /// [`PadCopper::polygons_with_margin`] with a different margin along the pad's own X and
     /// Y axes: the size grows by `2 * margin_x` and `2 * margin_y`; corner radii, chamfers,
     /// octagon cuts and custom outlines grow by the smaller of the two. Equal negative margins
-    /// shrink a chamfered pad exactly (the inward offset of its outline). Equal margins give
-    /// exactly the isotropic result.
+    /// shrink a chamfered pad exactly (the inward offset of its outline), equal margins move
+    /// every side of a trapezoid by the margin. Equal margins give exactly the isotropic result.
     fn polygons_with_margins(&self, margin_x: Coord, margin_y: Coord) -> Vec<Polygon> {
         let o = self.offset;
         let margin = margin_x.min(margin_y);
@@ -845,11 +983,23 @@ impl PadCopper {
             expand(self.size.width, margin_x),
             expand(self.size.height, margin_y),
         );
+        if let PadShape::Trapezoid { delta } = self.shape
+            && margin_x == margin_y
+            && margin != 0
+            && self.size.width > 0
+            && self.size.height > 0
+        {
+            // The offset of the drawn outline. It outlives the mean width: the long side of a
+            // tapered pad has room for an opening after its middle has none.
+            let pts = trapezoid_points(o, self.size.width, self.size.height, delta);
+            return inset_points(&pts, margin.saturating_neg())
+                .map(|p| vec![Polygon::simple(Contour::from_points(&p))])
+                .unwrap_or_default();
+        }
         if (w <= 0 || h <= 0) && !matches!(self.shape, PadShape::Custom { .. }) {
             return Vec::new();
         }
-        let min = Point::new(-w / 2 + o.x, -h / 2 + o.y);
-        let max = Point::new(w / 2 + o.x, h / 2 + o.y);
+        let (min, max) = box_around(o, w, h);
         let contour = match &self.shape {
             PadShape::Circle => Contour::circle(o, w.max(h) / 2),
             PadShape::Rect => Contour::rect(min, max),
@@ -868,8 +1018,26 @@ impl PadCopper {
                 let side = w.min(h) / 2;
                 let r = corner_radius.saturating_add(margin).clamp(0, side);
                 let cut = *chamfer as f64 + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
-                let k = (cut.round() as Coord).clamp(0, side);
-                round_chamfered_rect(min, max, r, k, *corners)
+                let k = cut.round() as Coord;
+                if margin_x == margin_y && margin < 0 && k > side {
+                    // The cuts meet and take the sides between them away: offset the drawn
+                    // outline, as below for a pad without a radius.
+                    let (w0, h0) = (self.size.width, self.size.height);
+                    let side0 = w0.min(h0) / 2;
+                    let (min, max) = box_around(o, w0, h0);
+                    let drawn = round_chamfered_rect(
+                        min,
+                        max,
+                        (*corner_radius).clamp(0, side0),
+                        (*chamfer).clamp(0, side0),
+                        *corners,
+                    );
+                    return drawn
+                        .inset(margin.saturating_neg(), ROUND_CORNER_TOLERANCE)
+                        .map(|c| vec![Polygon::simple(c)])
+                        .unwrap_or_default();
+                }
+                round_chamfered_rect(min, max, r, k.clamp(0, side), *corners)
             }
             PadShape::Chamfered {
                 chamfer, corners, ..
@@ -916,12 +1084,8 @@ impl PadCopper {
                     // sides between them are gone and the cuts alone bound the aperture.
                     let (w0, h0) = (self.size.width, self.size.height);
                     let k0 = (*chamfer).clamp(0, w0.min(h0) / 2);
-                    let pts = outline(
-                        Point::new(-w0 / 2 + o.x, -h0 / 2 + o.y),
-                        Point::new(w0 / 2 + o.x, h0 / 2 + o.y),
-                        k0,
-                    );
-                    return inset_points(&pts, -margin)
+                    let (min, max) = box_around(o, w0, h0);
+                    return inset_points(&outline(min, max, k0), margin.saturating_neg())
                         .map(|p| vec![Polygon::simple(Contour::from_points(&p))])
                         .unwrap_or_default();
                 }
@@ -948,14 +1112,7 @@ impl PadCopper {
                 ])
             }
             PadShape::Trapezoid { delta } => {
-                // Positive `dx` lengthens the -X side, positive `dy` the -Y side.
-                let (dx, dy) = (delta.width / 2, delta.height / 2);
-                Contour::from_points(&[
-                    Point::new(min.x - dy, min.y - dx),
-                    Point::new(max.x + dy, min.y + dx),
-                    Point::new(max.x - dy, max.y - dx),
-                    Point::new(min.x + dy, max.y + dx),
-                ])
+                Contour::from_points(&trapezoid_points(o, w, h, *delta))
             }
             PadShape::Custom { polygons } => {
                 let mut placed = polygons.clone();
@@ -975,16 +1132,7 @@ impl PadCopper {
                 let tol = crate::outline::DEFAULT_TOLERANCE as f64;
                 return placed
                     .iter()
-                    .filter_map(|poly| {
-                        Some(Polygon {
-                            outline: poly.outline.inset(-margin, tol)?,
-                            holes: poly
-                                .holes
-                                .iter()
-                                .filter_map(|h| h.inset(margin, tol))
-                                .collect(),
-                        })
-                    })
+                    .flat_map(|poly| offset_custom(poly, margin, tol))
                     .collect();
             }
         };
@@ -992,18 +1140,66 @@ impl PadCopper {
     }
 }
 
+/// How closely an arc is followed where a rounded pad corner is offset as straight edges.
+const ROUND_CORNER_TOLERANCE: f64 = 1_000.0;
+
+/// One piece of a custom pad moved out by `margin` (in when negative): its outline and, the
+/// other way, its holes. Slits are cut open first ([`split_slits`]).
+fn offset_custom(poly: &Polygon, margin: Coord, tolerance: f64) -> Vec<Polygon> {
+    let inward = margin.saturating_neg();
+    let mut parts = split_slits(&poly.outline.flatten(tolerance))
+        .unwrap_or_else(|| vec![Polygon::simple(poly.outline.clone())]);
+    for hole in &poly.holes {
+        let owner = match parts.len() {
+            0 | 1 => parts.len().checked_sub(1),
+            n => {
+                let ring = hole.flatten(tolerance);
+                parts
+                    .iter()
+                    .position(|p| ring_inside(&ring, &p.outline.flatten(tolerance)))
+                    .or(Some(n - 1))
+            }
+        };
+        if let Some(owner) = owner {
+            parts[owner].holes.push(hole.clone());
+        }
+    }
+    parts
+        .iter()
+        .filter_map(|p| {
+            let outline = p.outline.inset(inward, tolerance)?;
+            let holes: Vec<Contour> = p
+                .holes
+                .iter()
+                .filter_map(|h| h.inset(margin, tolerance))
+                .collect();
+            // Copper between the edge and a hole that is thinner than both moves is gone.
+            let ring = outline.flatten(tolerance);
+            let gone = margin < 0
+                && holes.iter().any(|h| {
+                    let hole = h.flatten(tolerance);
+                    ring_inside(&ring, &hole)
+                        && !hole
+                            .iter()
+                            .any(|p| crate::outline::point_in_polygon(*p, &ring))
+                });
+            (!gone).then_some(Polygon { outline, holes })
+        })
+        .collect()
+}
+
 impl Drill {
     /// Centre of the drilled aperture in board coordinates, including its rotated offset.
     pub fn center(&self, position: Point, rotation: f64) -> Point {
-        position + self.offset.rotated(Point::ZERO, rotation)
+        position + self.offset.rotated(Point::ZERO, finite(rotation))
     }
 
     fn axis(&self, center: Point, rotation: f64) -> Option<(Point, Point, f64)> {
         let len = self.slot_length.filter(|&l| l > self.diameter)?;
         let half = len.saturating_sub(self.diameter) / 2;
-        let angle = rotation + self.slot_rotation;
-        let a = Point::new(center.x - half, center.y).rotated(center, angle);
-        let b = Point::new(center.x + half, center.y).rotated(center, angle);
+        let angle = finite(finite(rotation) + finite(self.slot_rotation));
+        let a = (center - Point::new(half, 0)).rotated(center, angle);
+        let b = (center + Point::new(half, 0)).rotated(center, angle);
         Some((a, b, angle))
     }
 
@@ -1303,7 +1499,7 @@ impl Pad {
         margin_y: Coord,
     ) -> Vec<Polygon> {
         let mut polygons = copper.polygons_with_margins(margin_x, margin_y);
-        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let (sin, cos) = finite(self.rotation).to_radians().sin_cos();
         let place = |p: &mut Point| {
             let (x, y) = (p.x as f64, p.y as f64);
             *p = self.position + Point::from_f64(x * cos - y * sin, x * sin + y * cos);
@@ -1365,18 +1561,64 @@ impl Pad {
     }
 }
 
+impl BoardText {
+    /// The estimated board-frame box of the text as drawn: [`text_bbox`], for a text with a
+    /// frame at its place inside that frame, together with the plate of a framed knockout.
+    fn estimated_bbox(&self) -> BBox {
+        let Some(frame) = self.frame else {
+            return text_bbox(&self.text);
+        };
+        let (w, h) = (frame.size.width, frame.size.height);
+        let place = |x: Coord, y: Coord| {
+            let x = if self.text.style.mirrored {
+                x.saturating_neg()
+            } else {
+                x
+            };
+            self.text.position + Point::new(x, y).rotated(Point::ZERO, finite(self.text.rotation))
+        };
+        let mut text = self.text.clone();
+        text.style.h_align = frame.horizontal;
+        text.style.v_align = frame.vertical;
+        text.position = place(
+            match frame.horizontal {
+                HAlign::Left => frame.border,
+                HAlign::Center => w / 2,
+                HAlign::Right => w.saturating_sub(frame.border),
+            },
+            match frame.vertical {
+                VAlign::Bottom => frame.border,
+                VAlign::Middle => h / 2,
+                VAlign::Top => h.saturating_sub(frame.border),
+            },
+        );
+        let mut b = text_bbox(&text);
+        if self.knockout {
+            for (x, y) in [(0, 0), (w, 0), (w, h), (0, h)] {
+                b.include(place(x, y));
+            }
+        }
+        b
+    }
+}
+
 /// `b` grown by `d` on every side (unchanged when empty or `d <= 0`).
 fn grown(mut b: BBox, d: Coord) -> BBox {
     if !b.is_empty() && d > 0 {
-        b.include(Point::new(b.min.x - d, b.min.y - d));
-        b.include(Point::new(b.max.x + d, b.max.y + d));
+        b.include(b.min - Point::new(d, d));
+        b.include(b.max + Point::new(d, d));
     }
     b
 }
 
+/// Advance of a stroke font character as a fraction of the glyph width, for a box that holds
+/// capitals and digits (0.86 to 0.97), not only the narrower average letter.
+const STROKE_ADVANCE: f64 = 0.95;
+
 /// An estimated board-frame box of a text, for framing views: each line `height` tall plus
-/// line spacing (1.6 × `height` from line to line), each character
-/// [`FontFamily::advance_ratio`] of the em wide (or `fit_width` when the source fixes it),
+/// line spacing (1.6 × `height` × `style.line_spacing` from line to line), each character
+/// [`FontFamily::advance_ratio`] of the em wide, or for the stroke font 0.95 of the glyph width
+/// (`style.width`, or `height` when that is zero); `fit_width` when the source fixes the width,
 /// placed by the alignment and rotated about the anchor, with a quarter `height` of slack on
 /// every side. Font metrics differ between tools, so the box is an approximation; an empty
 /// text or a zero height gives the anchor alone.
@@ -1396,9 +1638,14 @@ pub fn text_bbox(text: &Text) -> BBox {
     let w = if style.fit_width > 0 {
         style.fit_width as f64
     } else {
-        chars * family.advance_ratio() * em
+        let advance = match family {
+            FontFamily::Stroke if style.width > 0 => STROKE_ADVANCE * style.width as f64,
+            FontFamily::Stroke => STROKE_ADVANCE * em,
+            _ => family.advance_ratio() * em,
+        };
+        chars * advance
     };
-    let tall = h + (n - 1.0) * 1.6 * h;
+    let tall = h + (n - 1.0) * 1.6 * h * style.effective_line_spacing();
     let (x0, x1) = match style.h_align {
         HAlign::Left => (0.0, w),
         HAlign::Center => (-w / 2.0, w / 2.0),
@@ -1441,7 +1688,7 @@ impl PadCopper {
         let half =
             (drill.slot_length.unwrap_or(0).max(drill.diameter) - drill.diameter) as f64 / 2.0;
         let (sin, cos) = if half > 0.0 {
-            drill.slot_rotation.to_radians().sin_cos()
+            finite(drill.slot_rotation).to_radians().sin_cos()
         } else {
             (0.0, 1.0)
         };

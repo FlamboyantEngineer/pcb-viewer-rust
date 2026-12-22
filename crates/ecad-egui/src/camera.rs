@@ -25,6 +25,12 @@ impl Default for Camera2d {
 }
 
 impl Camera2d {
+    /// The smallest scale that fitting and zooming give: a drawing hundreds of metres wide
+    /// still fits a window.
+    pub const MIN_SCALE: f32 = 1e-3;
+    /// The largest scale that fitting and zooming give.
+    pub const MAX_SCALE: f32 = 50_000.0;
+
     /// Screen position of a world point inside `rect`.
     pub fn to_screen(&self, rect: Rect, p: Pt) -> Pos2 {
         let dx = (p[0] - self.center[0]) * self.scale;
@@ -52,14 +58,23 @@ impl Camera2d {
         let s = b.size();
         let sx = rect.width() / s[0].max(1e-3);
         let sy = rect.height() / s[1].max(1e-3);
-        self.scale = (sx.min(sy) * 0.94).clamp(1e-3, 1e6);
+        self.scale = (sx.min(sy) * 0.94).clamp(Self::MIN_SCALE, Self::MAX_SCALE);
         self.center = b.center();
     }
 
-    /// Zooms by `factor` keeping the world point under `anchor` fixed.
+    /// Zooms by `factor` keeping the world point under `anchor` fixed. A scale outside the zoom
+    /// range is not pulled back into it, so zooming in never zooms out; a factor that is not
+    /// finite does nothing.
     pub fn zoom_at(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
+        if !factor.is_finite() {
+            return;
+        }
         let before = self.to_world(rect, anchor);
-        self.scale = (self.scale * factor).clamp(0.05, 50_000.0);
+        let (low, high) = (
+            Self::MIN_SCALE.min(self.scale),
+            Self::MAX_SCALE.max(self.scale),
+        );
+        self.scale = (self.scale * factor).clamp(low, high);
         let after = self.to_world(rect, anchor);
         self.center[0] += before[0] - after[0];
         self.center[1] += before[1] - after[1];
@@ -106,6 +121,53 @@ mod tests {
         };
         // Y up in the world is up on screen.
         assert!(cam.to_screen(rect, [0.0, 10.0]).y < cam.to_screen(rect, [0.0, 0.0]).y);
+    }
+
+    #[test]
+    fn a_zoom_after_a_fit_goes_the_way_it_was_asked() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let mut wide = Bounds::EMPTY;
+        wide.include([-30_000.0, 0.0]);
+        wide.include([30_000.0, 100.0]);
+        let mut point = Bounds::EMPTY;
+        point.include([1.0, 1.0]);
+        for b in [wide, point] {
+            for (factor, larger) in [(0.9, false), (1.1, true)] {
+                let mut cam = Camera2d::default();
+                cam.fit(rect, &b);
+                let fit = cam.scale;
+                cam.zoom_at(rect, rect.center(), factor);
+                assert!(
+                    if larger {
+                        cam.scale >= fit
+                    } else {
+                        cam.scale < fit && cam.scale > fit * 0.8
+                    },
+                    "{fit} by {factor}: {}",
+                    cam.scale
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zoom_from_outside_the_range_goes_the_way_it_was_asked() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        for (scale, factor) in [(1e-5, 1.25), (1e-5, 0.8), (1e6, 1.25), (1e6, 0.8)] {
+            let mut cam = Camera2d {
+                scale,
+                ..Camera2d::default()
+            };
+            cam.zoom_at(rect, rect.center(), factor);
+            let grew = cam.scale / scale;
+            assert!((grew - 1.0) * (factor - 1.0) >= 0.0, "{scale}: {grew}");
+            assert!(grew < 1.3 && grew > 0.7, "{scale}: {grew}");
+        }
+        for factor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut cam = Camera2d::default();
+            cam.zoom_at(rect, rect.left_top(), factor);
+            assert_eq!(cam, Camera2d::default(), "{factor}");
+        }
     }
 
     #[test]

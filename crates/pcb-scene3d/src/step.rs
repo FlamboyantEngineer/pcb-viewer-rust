@@ -5,12 +5,17 @@
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
+mod exchange;
 mod parts;
+mod repair;
+mod shell;
 mod tessellation;
 
+use parts::Products;
 pub use parts::{StepPart, parts, recolor};
 
-use std::borrow::Cow;
+use std::cell::OnceCell;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -18,15 +23,18 @@ use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
 use truck_stepio::r#in::alias::Surface as StepSurface;
 use truck_stepio::r#in::ruststep::ast::{EntityInstance, Name, Parameter, Record};
-use truck_stepio::r#in::ruststep::tables::PlaceHolder;
 
 use crate::Material;
-use crate::loaders::LoadedModel;
+use crate::loaders::{LoadedModel, ModelError};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
 
 /// Default chord tolerance for tessellation, millimetres.
 pub const TOLERANCE_MM: f64 = 0.01;
+
+/// Triangles one file may give, all instances of its shells counted: a few assemblies reach
+/// millions, and this many take about a gigabyte.
+const MAX_TRIANGLES: usize = 10_000_000;
 
 /// sRGB, like the colours the file carries.
 const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
@@ -38,6 +46,11 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
 
 /// [`parse`] with a chosen chord tolerance in millimetres.
 pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel> {
+    read(text, tolerance_mm).ok()
+}
+
+/// [`parse_with_tolerance`], with the reason when the file is refused.
+pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
     let mut out = LoadedModel::default();
     let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
     read_shells(text, tolerance_mm, |_, shell| {
@@ -67,13 +80,13 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             }
         }
     })?;
-    (!out.is_empty()).then_some(out)
+    (!out.is_empty()).then_some(out).ok_or(ModelError::Empty)
 }
 
 /// A tessellated face of a shell.
 struct FaceMesh<'a> {
-    /// The `ADVANCED_FACE`; `None` when the faces cannot be told apart.
-    id: Option<u64>,
+    /// The `ADVANCED_FACE`.
+    id: u64,
     color: Option<[f32; 4]>,
     /// In the file's units, before placement.
     mesh: &'a PolygonMesh,
@@ -92,37 +105,32 @@ fn read_shells(
     text: &str,
     tolerance_mm: f64,
     mut each: impl FnMut(&Index, ShellMesh),
-) -> Option<()> {
+) -> Result<(), ModelError> {
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
-        return None;
+        return Err(ModelError::Unknown);
     }
-    if !nesting_within(text, MAX_NESTING) {
-        return None;
+    let mut data = exchange::read(text).ok_or(ModelError::Damaged)?;
+    let trimmed = repair::simplify_curves(&mut data.entities);
+    if !exchange::geometry_is_sound(&data.entities) {
+        return Err(ModelError::Damaged);
     }
-    let mut exchange = truck_stepio::r#in::ruststep::parser::parse(&plain_quotes(text)).ok()?;
-    let data = exchange.data.first_mut()?;
-    if !knots_are_sound(&data.entities) {
-        return None;
-    }
-    prefer_spatial_curves(&mut data.entities);
-    normalize_cone_angles(&mut data.entities);
-    drop_degenerate_directions(&mut data.entities);
+    repair::normalize_cone_angles(&mut data.entities);
+    repair::normalize_directions(&mut data.entities);
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
-    let table = Table::from_data_section(data);
+    // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
+    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(&data)))
+        .map_err(|_| ModelError::Damaged)?;
     let colors = index.colors();
-    let placements = index.shell_placements(fallback);
+    let placements = index
+        .shell_placements(fallback)
+        .ok_or(ModelError::TooLarge("assembly placements"))?;
+    let mut triangles = 0usize;
 
     let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
     shell_ids.sort_unstable();
     for &id in shell_ids {
-        let shell = &table.shell[&id];
-        // A second defence behind `knots_are_sound`: the geometry kernel unwraps what it
-        // reads, so a shell it panics on is skipped (where panics unwind).
-        let converted = catch_unwind(AssertUnwindSafe(|| table.to_compressed_shell(shell)));
-        let Ok(Ok(compressed)) = converted else {
-            continue;
-        };
+        let converted = shell::convert(&table, &index, &trimmed, id);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         // Tessellate once at the finest tolerance required by any instance.
@@ -131,28 +139,23 @@ fn read_shells(
             .map(|pose| pose.mm_per_unit)
             .fold(0.0, f64::max);
         let tol = (tolerance_mm / scale).max(TOLERANCE);
-        let Ok((meshed, original_faces)) = catch_unwind(AssertUnwindSafe(|| {
-            let (compressed, original_faces) = tessellation::prepare(compressed, tol);
-            (compressed.robust_triangulation(tol), original_faces)
-        })) else {
+        let prepared = catch_unwind(AssertUnwindSafe(|| {
+            tessellation::prepare(converted.shell, tol, scale)
+        }));
+        let Ok((prepared, kept)) = prepared else {
+            continue;
+        };
+        let Some(meshed) = tessellation::mesh(prepared, tol) else {
             continue;
         };
         let reach = shell_reach(&meshed);
-        let face_ids: Vec<Option<u64>> = shell
-            .cfs_faces
-            .iter()
-            .map(|f| match f {
-                PlaceHolder::Ref(Name::Entity(i)) => Some(*i),
-                _ => None,
-            })
-            .collect();
-        let ids_match = face_ids.len() == original_faces.total;
         let shell_color = index
             .solid_of_shell
             .get(&id)
             .and_then(|s| colors.get(s))
             .or_else(|| colors.get(&id))
             .copied();
+        let turned = index.turned_shells.contains(&id);
         let mut faces = Vec::with_capacity(meshed.faces.len());
         for (fi, face) in meshed.faces.iter().enumerate() {
             let Some(poly) = &face.surface else { continue };
@@ -161,15 +164,18 @@ fn read_shells(
             if reach.is_some_and(|r| !r.contains(poly.positions())) {
                 continue;
             }
-            let id = ids_match
-                .then(|| face_ids[original_faces.kept[fi]])
-                .flatten();
+            let id = converted.faces[kept[fi]];
             faces.push(FaceMesh {
                 id,
-                color: id.and_then(|f| colors.get(&f)).copied().or(shell_color),
+                color: colors.get(&id).copied().or(shell_color),
                 mesh: poly,
-                orientation: face.orientation,
+                orientation: face.orientation != turned,
             });
+            let count = poly.faces().triangle_iter().count();
+            triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
+            if triangles > MAX_TRIANGLES {
+                return Err(ModelError::TooLarge("triangles"));
+            }
         }
         each(
             &index,
@@ -180,121 +186,7 @@ fn read_shells(
             },
         );
     }
-    Some(())
-}
-
-/// The exchange text with the doubled quotes inside its strings (`'it''s'`), which the parser
-/// refuses, as typographic ones.
-fn plain_quotes(text: &str) -> Cow<'_, str> {
-    if !text.contains("''") {
-        return Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut in_string = false;
-    let mut rest = text;
-    while let Some(at) = rest.find('\'') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-        if in_string && rest.starts_with('\'') {
-            out.push('\u{2019}');
-            rest = &rest[1..];
-        } else {
-            out.push('\'');
-            in_string = !in_string;
-        }
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
-}
-
-/// Deepest parenthesis nesting read. Entity records nest three or four deep (a complex
-/// entity, a list of lists of points); the exchange parser recurses once per level and
-/// overflows the stack a few thousand levels down.
-const MAX_NESTING: usize = 64;
-
-/// Whether no parenthesis of the exchange text nests deeper than `limit`, outside strings
-/// (`'...'`, a quote doubled within) and comments (`/* ... */`).
-fn nesting_within(text: &str, limit: usize) -> bool {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        match b {
-            // A doubled quote closes and reopens the string, so the toggle reads it right.
-            b'\'' => match bytes[i + 1..].iter().position(|&c| c == b'\'') {
-                Some(end) => i += end + 1,
-                None => return true,
-            },
-            b'/' if bytes.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
-                Some(end) => i += end + 3,
-                None => return true,
-            },
-            b'(' => {
-                depth += 1;
-                if depth > limit {
-                    return false;
-                }
-            }
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
-    }
-    true
-}
-
-/// Largest knot multiplicity read. A multiplicity is at most the degree plus one, and real
-/// degrees are far below this; the geometry kernel pushes one knot per unit of multiplicity
-/// and reads a negative one as `usize::MAX`.
-const MAX_MULTIPLICITY: i64 = 64;
-
-/// Whether every B-spline knot list (`B_SPLINE_CURVE_WITH_KNOTS`,
-/// `B_SPLINE_SURFACE_WITH_KNOTS`, simple or part of a complex rational spline) can be handed
-/// to the geometry kernel, which unwraps or indexes what it reads: as many multiplicities as
-/// knots, each in `1..=MAX_MULTIPLICITY`, the knots finite and non-decreasing.
-fn knots_are_sound(entities: &[EntityInstance]) -> bool {
-    let records = entities.iter().flat_map(|e| match e {
-        EntityInstance::Simple { record, .. } => vec![(record, true)],
-        EntityInstance::Complex { subsuper, .. } => subsuper.0.iter().map(|r| (r, false)).collect(),
-    });
-    for (record, simple) in records {
-        let a = args(record);
-        // (multiplicities, knots) argument positions, per parameter direction.
-        let lists: &[(usize, usize)] = match (record.name.as_str(), simple) {
-            ("B_SPLINE_CURVE_WITH_KNOTS", true) => &[(6, 7)],
-            ("B_SPLINE_CURVE_WITH_KNOTS", false) => &[(0, 1)],
-            ("B_SPLINE_SURFACE_WITH_KNOTS", true) => &[(8, 10), (9, 11)],
-            ("B_SPLINE_SURFACE_WITH_KNOTS", false) => &[(0, 2), (1, 3)],
-            _ => continue,
-        };
-        for &(m, k) in lists {
-            if !knot_list_is_sound(a.get(m), a.get(k)) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn knot_list_is_sound(multiplicities: Option<&Parameter>, knots: Option<&Parameter>) -> bool {
-    let (Some(Parameter::List(m)), Some(Parameter::List(k))) = (multiplicities, knots) else {
-        return false;
-    };
-    if m.len() != k.len() {
-        return false;
-    }
-    let counts_ok = m
-        .iter()
-        .all(|p| matches!(p, Parameter::Integer(n) if (1..=MAX_MULTIPLICITY).contains(n)));
-    let mut previous = f64::NEG_INFINITY;
-    let knots_ok = k.iter().all(|p| {
-        as_f64(p).is_some_and(|v| {
-            let ok = v.is_finite() && v >= previous;
-            previous = v;
-            ok
-        })
-    });
-    counts_ok && knots_ok
+    Ok(())
 }
 
 /// Bounds of a meshed shell's vertices and edge polylines, grown by one diagonal of
@@ -347,77 +239,6 @@ fn shell_reach(
     })
 }
 
-/// A surface curve carries a spatial curve and alternate representations in
-/// the UV systems of adjacent faces. Meshing operates in XYZ. Following a
-/// p-curve instead can require solving for endpoints on a different seam or
-/// extending a periodic spline beyond its valid knots.
-fn prefer_spatial_curves(entities: &mut [EntityInstance]) {
-    for entity in entities {
-        if let EntityInstance::Simple { record, .. } = entity
-            && matches!(record.name.as_str(), "SURFACE_CURVE" | "SEAM_CURVE")
-            && let Parameter::List(a) = &mut record.parameter
-            && a.get(1).and_then(as_ref).is_some()
-            && let Some(Parameter::Enumeration(kind)) = a.get_mut(3)
-            && matches!(kind.as_str(), "PCURVE_S1" | "PCURVE_S2")
-        {
-            "CURVE_3D".clone_into(kind);
-        }
-    }
-}
-
-/// STEP cones use the representation's plane-angle unit. The geometry
-/// kernel always calls `tan()` with radians. Only convert when the assigned
-/// 3D contexts agree, since a degree definition also references a radian.
-fn normalize_cone_angles(entities: &mut [EntityInstance]) {
-    let cone = |record: &Record| record.name == "CONICAL_SURFACE";
-    if !entities
-        .iter()
-        .any(|e| matches!(e,EntityInstance::Simple{record,..} if cone(record)))
-    {
-        return;
-    }
-    let index = Index::new(entities);
-    let mut degrees = false;
-    for &id in index.records.keys() {
-        let Some(context) = index.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT") else {
-            continue;
-        };
-        if !matches!(args(context).first(), Some(Parameter::Integer(3))) {
-            continue;
-        }
-        let Some(assigned) = index.record(id, "GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
-            continue;
-        };
-        let mut units = Vec::new();
-        refs(&assigned.parameter, &mut units);
-        for unit in units {
-            if index.record(unit, "PLANE_ANGLE_UNIT").is_none() {
-                continue;
-            }
-            let label = index
-                .record(unit, "CONVERSION_BASED_UNIT")
-                .and_then(|r| args(r).first());
-            if !matches!(label,
-                Some(Parameter::String(name)) if name.trim().eq_ignore_ascii_case("degree"))
-            {
-                return;
-            }
-            degrees = true;
-        }
-    }
-    if degrees {
-        for entity in entities {
-            if let EntityInstance::Simple { record, .. } = entity
-                && cone(record)
-                && let Parameter::List(a) = &mut record.parameter
-                && let Some(angle) = a.get(3).and_then(as_f64)
-            {
-                a[3] = Parameter::Real(angle.to_radians());
-            }
-        }
-    }
-}
-
 /// Whether `v` can serve as a direction: finite and not (nearly) zero.
 fn usable_direction(v: [f64; 3]) -> bool {
     v.iter().all(|c| c.is_finite()) && dot(v, v).sqrt() >= 1e-9
@@ -437,48 +258,6 @@ fn usable_reference(axis: [f64; 3], reference: [f64; 3]) -> bool {
         reference[2] - d * z[2],
     ];
     dot(perpendicular, perpendicular).sqrt() >= 1e-9 * dot(reference, reference).sqrt()
-}
-
-/// An `AXIS2_PLACEMENT_3D` whose axis is not finite, or whose reference direction is zero,
-/// not finite or parallel to the axis, gives its surface a NaN frame, and the mesher then
-/// allocates without end. Such a direction is dropped (`$`), so that the geometry
-/// kernel uses its default, as the standard allows for both optional directions.
-fn drop_degenerate_directions(entities: &mut [EntityInstance]) {
-    let fixes: HashMap<u64, (bool, bool)> = {
-        let index = Index::new(entities);
-        let mut fixes = HashMap::new();
-        for &id in index.records.keys() {
-            let Some(placement) = index.record(id, "AXIS2_PLACEMENT_3D") else {
-                continue;
-            };
-            let a = args(placement);
-            let axis = index.direction(a.get(2));
-            let drop_axis = axis.is_some_and(|z| !usable_direction(z));
-            let axis = axis.filter(|_| !drop_axis).unwrap_or([0.0, 0.0, 1.0]);
-            let drop_reference = index
-                .direction(a.get(3))
-                .is_some_and(|r| !usable_reference(axis, r));
-            if drop_axis || drop_reference {
-                fixes.insert(id, (drop_axis, drop_reference));
-            }
-        }
-        fixes
-    };
-    if fixes.is_empty() {
-        return;
-    }
-    for entity in entities {
-        if let EntityInstance::Simple { id, record } = entity
-            && let Some(&(axis, reference)) = fixes.get(id)
-            && let Parameter::List(a) = &mut record.parameter
-        {
-            for (i, drop) in [(2, axis), (3, reference)] {
-                if drop && let Some(p) = a.get_mut(i) {
-                    *p = Parameter::NotProvided;
-                }
-            }
-        }
-    }
 }
 
 /// Bring both parameters to [0, 1] before the mesher projects 3D trim loops
@@ -539,6 +318,11 @@ struct Index<'a> {
     records: BTreeMap<u64, Vec<&'a Record>>,
     /// The solid or surface model that owns each shell.
     solid_of_shell: HashMap<u64, u64>,
+    /// Shells that are the wall of a void in a solid.
+    void_shells: HashSet<u64>,
+    /// Shells used with their faces turned over (`ORIENTED_CLOSED_SHELL` with `.F.`).
+    turned_shells: HashSet<u64>,
+    products: OnceCell<Products>,
 }
 
 fn args(r: &Record) -> &[Parameter] {
@@ -587,12 +371,44 @@ impl<'a> Index<'a> {
             }
         }
         let mut solid_of_shell = HashMap::new();
+        let mut void_shells = HashSet::new();
+        let mut turned_shells = HashSet::new();
+        // The shell that a solid names, itself or through an oriented one.
+        let mut resolve = |named: u64| {
+            let oriented = records.get(&named).into_iter().flatten().find(|r| {
+                matches!(
+                    r.name.as_str(),
+                    "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"
+                )
+            });
+            let Some(a) = oriented.map(|r| args(r)) else {
+                return named;
+            };
+            let shell = a.get(2).and_then(as_ref).unwrap_or(named);
+            if repair::is_false(a.get(3)) {
+                turned_shells.insert(shell);
+            }
+            shell
+        };
         for (id, rs) in &records {
             for r in rs {
                 match r.name.as_str() {
                     "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
                         if let Some(shell) = args(r).get(1).and_then(as_ref) {
-                            solid_of_shell.insert(shell, *id);
+                            solid_of_shell.insert(resolve(shell), *id);
+                        }
+                        let mut voids = Vec::new();
+                        if r.name == "BREP_WITH_VOIDS"
+                            && let Some(list) = args(r).get(2)
+                        {
+                            refs(list, &mut voids);
+                        }
+                        for shell in voids {
+                            let shell = resolve(shell);
+                            if let Entry::Vacant(owner) = solid_of_shell.entry(shell) {
+                                owner.insert(*id);
+                                void_shells.insert(shell);
+                            }
                         }
                     }
                     // Open and closed shells of a surface model are placed and coloured
@@ -603,7 +419,7 @@ impl<'a> Index<'a> {
                             refs(items, &mut shells);
                         }
                         for shell in shells {
-                            solid_of_shell.entry(shell).or_insert(*id);
+                            solid_of_shell.entry(resolve(shell)).or_insert(*id);
                         }
                     }
                     _ => {}
@@ -613,6 +429,9 @@ impl<'a> Index<'a> {
         Self {
             records,
             solid_of_shell,
+            void_shells,
+            turned_shells,
+            products: OnceCell::new(),
         }
     }
 
@@ -624,9 +443,13 @@ impl<'a> Index<'a> {
             .copied()
     }
 
-    /// Millimetres per coordinate for a named length unit. Angle and solid-angle
+    /// Millimetres per coordinate for a length unit. Angle and solid-angle
     /// units often share the same assignment list.
     fn unit_scale(&self, id: u64) -> Option<f64> {
+        self.unit_scale_within(id, MAX_UNIT_CHAIN)
+    }
+
+    fn unit_scale_within(&self, id: u64, chain: usize) -> Option<f64> {
         self.record(id, "LENGTH_UNIT")?;
         if let Some(si) = self.record(id, "SI_UNIT") {
             let prefix = match args(si).first() {
@@ -643,16 +466,28 @@ impl<'a> Index<'a> {
                 _ => 1000.0,
             });
         }
-        let unit = self.record(id, "CONVERSION_BASED_UNIT")?;
-        let Parameter::String(name) = args(unit).first()? else {
+        let a = args(self.record(id, "CONVERSION_BASED_UNIT")?);
+        if let Some(Parameter::String(name)) = a.first() {
+            match name.trim().to_ascii_uppercase().as_str() {
+                "INCH" | "IN" => return Some(25.4),
+                "FOOT" | "FT" => return Some(304.8),
+                "MIL" | "THOU" => return Some(0.0254),
+                _ => {}
+            }
+        }
+        // Any other name is free text; the unit is a number of another one.
+        let measure = self.records.get(&a.get(1).and_then(as_ref)?)?;
+        let [value, unit, ..] = measure
+            .iter()
+            .filter(|r| r.name.ends_with("MEASURE_WITH_UNIT"))
+            .map(|r| args(r))
+            .find(|a| a.len() >= 2)?
+        else {
             return None;
         };
-        match name.trim().to_ascii_uppercase().as_str() {
-            "INCH" | "IN" => Some(25.4),
-            "FOOT" | "FT" => Some(304.8),
-            "MIL" | "THOU" => Some(0.0254),
-            _ => None,
-        }
+        let scale =
+            as_f64(value)? * self.unit_scale_within(as_ref(unit)?, chain.checked_sub(1)?)?;
+        (scale.is_finite() && scale > 0.0).then_some(scale)
     }
 
     fn context_scale(&self, context: u64) -> Option<f64> {
@@ -785,14 +620,13 @@ impl<'a> Index<'a> {
                 .filter(|z| usable_direction(*z))
                 .unwrap_or([0.0, 0.0, 1.0]),
         );
+        // The standard's default: X, or Y where the axis is X.
         let x0 = self
             .direction(a.get(3))
-            .filter(|x| usable_reference(z, *x))
-            .unwrap_or(if z[0].abs() < 0.9 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 1.0, 0.0]
-            });
+            .into_iter()
+            .chain([[1.0, 0.0, 0.0]])
+            .find(|x| usable_reference(z, *x))
+            .unwrap_or([0.0, 1.0, 0.0]);
         let d = dot(x0, z);
         let x = normalize([x0[0] - d * z[0], x0[1] - d * z[1], x0[2] - d * z[2]]);
         let y = cross(z, x);
@@ -845,8 +679,9 @@ impl<'a> Index<'a> {
     }
 
     /// A solid can be listed in both a standalone shape and an instanced
-    /// assembly. Only the latter tells us where to place it in the product.
-    fn shell_placements(&self, fallback: f64) -> HashMap<u64, Vec<Instance>> {
+    /// assembly. Only the latter tells us where to place it in the product. `None` when the
+    /// assembly is too large or too deep to place all of it.
+    fn shell_placements(&self, fallback: f64) -> Option<HashMap<u64, Vec<Instance>>> {
         let mut owners: HashMap<u64, Vec<u64>> = HashMap::new();
         let mut up = Links::new();
         let parent_first = self.parent_first_relationships();
@@ -857,6 +692,9 @@ impl<'a> Index<'a> {
                     refs(items, &mut ids);
                     for item in ids {
                         owners.entry(item).or_default().push(id);
+                        if let Some((part, m)) = self.mapped_item(item, id, fallback) {
+                            up.entry(part).or_default().push((id, Some(m)));
+                        }
                     }
                 }
             }
@@ -907,9 +745,10 @@ impl<'a> Index<'a> {
             up: &up,
             budget: WALK_BUDGET,
             expanded: HashSet::new(),
+            incomplete: false,
         };
         for (&shell, &solid) in &self.solid_of_shell {
-            let mut found = Vec::new();
+            let mut found = Found::default();
             let mut standalone = None;
             for &rep in [solid, shell]
                 .iter()
@@ -921,15 +760,38 @@ impl<'a> Index<'a> {
                 let local = Instance::new(scale.unwrap_or(fallback));
                 ascent.expanded.clear();
                 walk_up(rep, local, false, &mut ascent, &mut vec![rep], &mut found);
+                if ascent.incomplete {
+                    return None;
+                }
             }
-            if found.is_empty() {
-                found.push(Instance::new(standalone.unwrap_or(fallback)));
+            if found.instances.is_empty() {
+                let scale = standalone.unwrap_or(fallback);
+                found.instances.push(Instance::new(scale));
             }
-            out.insert(shell, found);
+            out.insert(shell, found.instances);
         }
-        out
+        Some(out)
+    }
+
+    /// The representation a `MAPPED_ITEM` in the items of representation `whole` places there,
+    /// and its placement. A target other than an `AXIS2_PLACEMENT_3D` is not read.
+    fn mapped_item(&self, item: u64, whole: u64, fallback: f64) -> Option<(u64, Mat4)> {
+        let a = args(self.record(item, "MAPPED_ITEM")?);
+        let (map, target) = (as_ref(a.get(1)?)?, as_ref(a.get(2)?)?);
+        let map = args(self.record(map, "REPRESENTATION_MAP")?);
+        let (origin, part) = (as_ref(map.first()?)?, as_ref(map.get(1)?)?);
+        for frame in [origin, target] {
+            self.record(frame, "AXIS2_PLACEMENT_3D")?;
+        }
+        // Each side has its own units, as for an `ITEM_DEFINED_TRANSFORMATION`.
+        let scale = |rep| self.representation_scale(rep).unwrap_or(fallback);
+        let from = rigid_inverse(&self.axis(origin, scale(part)));
+        Some((part, mul(&self.axis(target, scale(whole)), &from)))
     }
 }
+
+/// Longest chain of length units defined by others, against cycles.
+const MAX_UNIT_CHAIN: usize = 4;
 
 fn is_representation(r: &Record) -> bool {
     r.name.ends_with("SHAPE_REPRESENTATION") || r.name == "REPRESENTATION"
@@ -958,6 +820,16 @@ type Links = HashMap<u64, Vec<(u64, Option<Mat4>)>>;
 /// beyond any real assembly, and it bounds a link graph built to multiply paths.
 const WALK_BUDGET: usize = 200_000;
 
+/// Deepest nesting of an assembly, its plain links counted.
+const MAX_ASSEMBLY_DEPTH: usize = 32;
+
+/// The placements of one shell, each once.
+#[derive(Default)]
+struct Found {
+    instances: Vec<Instance>,
+    keys: HashSet<[i64; 16]>,
+}
+
 /// The state of the placement walk of one file.
 struct Ascent<'a> {
     up: &'a Links,
@@ -966,6 +838,8 @@ struct Ascent<'a> {
     /// The (representation, placed, matrix) states already expanded from the current start:
     /// reaching one again by another path finds the same placements.
     expanded: HashSet<(u64, bool, [i64; 16])>,
+    /// Set when a limit ended the walk before all placements were found.
+    incomplete: bool,
 }
 
 /// A matrix rounded to the 1e-9 that tells placements apart.
@@ -980,9 +854,12 @@ fn walk_up(
     placed: bool,
     ascent: &mut Ascent<'_>,
     path: &mut Vec<u64>,
-    found: &mut Vec<Instance>,
+    found: &mut Found,
 ) {
-    if found.len() >= 256 || path.len() > 32 || ascent.budget == 0 {
+    if path.len() > MAX_ASSEMBLY_DEPTH || ascent.budget == 0 {
+        ascent.incomplete = true;
+    }
+    if ascent.incomplete {
         return;
     }
     ascent.budget -= 1;
@@ -1011,16 +888,8 @@ fn walk_up(
         );
         path.pop();
     }
-    if leaf
-        && placed
-        && !found.iter().any(|f| {
-            f.matrix
-                .iter()
-                .zip(acc.matrix)
-                .all(|(a, b)| (a - b).abs() < 1e-9)
-        })
-    {
-        found.push(acc);
+    if leaf && placed && found.keys.insert(matrix_key(&acc.matrix)) {
+        found.instances.push(acc);
     }
 }
 
@@ -1105,7 +974,7 @@ END-ISO-10303-21;
             let index = Index::new(&entities);
             let fallback = index.length_scale();
             assert!((fallback - 1.0).abs() < 1e-12);
-            let poses = index.shell_placements(fallback);
+            let poses = index.shell_placements(fallback).unwrap();
             assert_eq!(poses[&10].len(), 1);
             let pose = poses[&10][0];
             assert!((pose.mm_per_unit - 1.0).abs() < 1e-12);
@@ -1125,7 +994,7 @@ END-ISO-10303-21;
 #24 = ITEM_DEFINED_TRANSFORMATION('','',#4,#22);
 #25 = (REPRESENTATION_RELATIONSHIP('','',#20,#23) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#24) SHAPE_REPRESENTATION_RELATIONSHIP());"));
             let index = Index::new(&entities);
-            let poses = index.shell_placements(index.length_scale());
+            let poses = index.shell_placements(index.length_scale()).unwrap();
             assert_eq!(poses[&10].len(), 1);
             // The assembly brings the package's local Y axis upright.
             let m = &poses[&10][0].matrix;
@@ -1146,7 +1015,7 @@ END-ISO-10303-21;
 #26 = ITEM_DEFINED_TRANSFORMATION('','',#6,#6);
 #27 = (REPRESENTATION_RELATIONSHIP('','',#24,#25) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26) SHAPE_REPRESENTATION_RELATIONSHIP());");
         let index = Index::new(&entities);
-        let poses = index.shell_placements(index.length_scale());
+        let poses = index.shell_placements(index.length_scale()).unwrap();
         let pose = &poses[&10][0];
         assert!((pose.mm_per_unit - 10.0).abs() < 1e-12);
         // A vertex one centimetre from the child origin placed at 10 mm.
@@ -1158,7 +1027,7 @@ END-ISO-10303-21;
         let entities = index_of(ASSEMBLY);
         let index = Index::new(&entities);
         assert!((index.length_scale() - 1.0).abs() < 1e-12);
-        let placements = index.shell_placements(index.length_scale());
+        let placements = index.shell_placements(index.length_scale()).unwrap();
         let mut at: Vec<[f64; 3]> = placements[&10]
             .iter()
             .map(|pose| apply(&pose.matrix, [1.0, 0.0, 0.0]))
@@ -1193,7 +1062,7 @@ END-ISO-10303-21;
 #38 = PRODUCT_DEFINITION_SHAPE('','',#36);
 #39 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#17,#37);
 #40 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#19,#38);");
-        let placements = Index::new(&entities).shell_placements(1.0);
+        let placements = Index::new(&entities).shell_placements(1.0).unwrap();
         let actual = placements[&10]
             .iter()
             .map(|pose| apply(&pose.matrix, [1.0, 0.0, 0.0]))
@@ -1234,7 +1103,7 @@ END-ISO-10303-21;
 #24=SEAM_CURVE('',#25,(#26,#27),.PCURVE_S2.);
 #28=SURFACE_CURVE('',$,(#29,#30),.PCURVE_S1.);",
         );
-        prefer_spatial_curves(&mut entities);
+        assert!(repair::simplify_curves(&mut entities).is_empty());
         let index = Index::new(&entities);
         for (id, kind, expected) in [
             (20, "SURFACE_CURVE", "CURVE_3D"),
@@ -1254,7 +1123,7 @@ END-ISO-10303-21;
 #21=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
 #22=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit})) REPRESENTATION_CONTEXT('','3D'));
 #23=CONICAL_SURFACE('',#4,1.,45.);"));
-            normalize_cone_angles(&mut entities);
+            repair::normalize_cone_angles(&mut entities);
             let index = Index::new(&entities);
             let angle = as_f64(&args(index.record(23, "CONICAL_SURFACE").unwrap())[3]).unwrap();
             assert!((angle - expected).abs() < 1e-12);
@@ -1284,7 +1153,7 @@ END-ISO-10303-21;
 #27 = (REPRESENTATION_RELATIONSHIP('','',#22,#25) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26) SHAPE_REPRESENTATION_RELATIONSHIP());");
         let index = Index::new(&entities);
         assert_eq!(index.solid_of_shell[&12], 13);
-        let poses = index.shell_placements(1.0);
+        let poses = index.shell_placements(1.0).unwrap();
         assert_eq!(poses[&12].len(), 1);
         let at = apply(&poses[&12][0].matrix, [0.42, 4.08, 1.75]);
         assert!(
@@ -1325,25 +1194,13 @@ END-ISO-10303-21;
         let entities = part(&extra);
         let index = Index::new(&entities);
         let start = std::time::Instant::now();
-        let poses = index.shell_placements(1.0);
+        let poses = index.shell_placements(1.0).unwrap();
         assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
         assert_eq!(poses[&10].len(), 1);
         assert_eq!(
             apply(&poses[&10][0].matrix, [1.0, 2.0, 3.0]),
             [1.0, 2.0, 3.0]
         );
-    }
-
-    /// S6-4: the nesting scan counts parentheses outside strings and comments only.
-    #[test]
-    fn nesting_is_counted_outside_strings_and_comments() {
-        assert!(nesting_within("#1 = A((1,(2)));", 3));
-        assert!(!nesting_within("#1 = A((1,(2)));", 2));
-        assert!(nesting_within("#1 = A('((((it''s', /* (((( */ 1);", 1));
-        assert!(!nesting_within("#1 = A('it''s', ((1)));", 2));
-        // An unterminated string or comment hides nothing from the parser, which refuses it.
-        assert!(nesting_within("#1 = A('(((", 1));
-        assert!(nesting_within("#1 = A(/* (((", 1));
     }
 
     #[test]
