@@ -51,7 +51,8 @@ Lists stop at `limit` entries, 50 when it is 0.
   are within 10 %. It searches 5 times the widest trace and at least 1 mm, unless `search_mm` says
   otherwise.
 - **3.3** `crosstalk` compares tracks only, by default. Its search radius is at most 32 pixels.
-- **3.4** `edge` needs a board outline. Its picture ends at 1 mm by default.
+- **3.4** `edge` needs a board outline that encloses an area. A distance is a lower bound (`capped`)
+  only where the board goes on past the frame. Its picture ends at 1 mm by default.
 - **3.5** `courtyards` skips parts without a courtyard and counts them. A part's own nets do not
   count.
 - **3.6** `keepouts` checks tracks, vias, pads and pours. The restriction on footprints is not checked.

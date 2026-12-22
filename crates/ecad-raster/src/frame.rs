@@ -171,6 +171,12 @@ impl Frame {
         }
     }
 
+    /// Whether `area` lies in the frame, give or take half a pixel.
+    pub(crate) fn shows(&self, area: &Bounds) -> bool {
+        let b = self.bounds().expand(self.mm_per_px() / 2.0);
+        b.contains(area.min) && b.contains(area.max)
+    }
+
     /// Size of one pixel, millimetres.
     pub fn mm_per_px(&self) -> f32 {
         1.0 / self.px_per_mm

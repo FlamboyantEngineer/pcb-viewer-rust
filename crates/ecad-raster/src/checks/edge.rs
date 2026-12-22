@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::Pt;
+use ecad_draw::board::board_area;
+use ecad_draw::{Bounds, Pt};
 use ecad_model::{Board, Layer, Side};
 
 use super::{Canvas, NetRef, palette};
@@ -79,10 +80,20 @@ pub struct EdgeReport {
 ///
 /// # Errors
 ///
-/// Fails without a board outline, on an unknown net or a frame that cannot be made.
+/// Fails without a board outline or with one that encloses no area, on an unknown net or a frame that cannot be made.
 pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     if board.outlines.is_empty() {
         return Err(Error::new("no_outline", "The board has no outline"));
+    }
+    let mut extent = Bounds::EMPTY;
+    for p in board_area(board).iter().flatten().flatten() {
+        extent.include(*p);
+    }
+    if extent.is_empty() {
+        return Err(Error::new(
+            "no_outline",
+            "The board outline encloses no area",
+        ));
     }
     if let Some(n) = &request.nets {
         check_nets(board, n)?;
@@ -97,6 +108,8 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     };
     let dist = distance_to(&outside);
     let px = frame.mm_per_px();
+    // With the whole board in the frame, all that lies past the border is off the board.
+    let whole = frame.shows(&extent);
     let scale = request.heat_scale_mm.filter(|s| *s > 0.0).unwrap_or(1.0);
     let layers = request
         .layers
@@ -124,7 +137,7 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
                 .min(y + 1)
                 .min(frame.width - x)
                 .min(frame.height - y) as f32;
-            let capped = border < dist[i];
+            let capped = !whole && border < dist[i];
             let mm = (dist[i].min(border) - 0.5).max(0.0) * px;
             let e = best.entry((net, l)).or_insert((capped, mm, i));
             if (capped, mm) < (e.0, e.1) {
