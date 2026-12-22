@@ -743,6 +743,9 @@ impl DrawingView {
         if self.fonts_ready != fonts_ready {
             self.fonts_ready = fonts_ready;
             self.screen = None;
+            // Boxes around text were measured in the other font.
+            self.highlight_cache = None;
+            self.hover_cache = None;
         }
         // The GPU path could not build its shaders: draw the layers as egui triangles.
         if self.gpu && self.gpu_failed.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1525,7 +1528,8 @@ impl DrawingView {
         let layout = it.prim.outline_layout(self.camera.mirrored)?;
         // egui sizes fonts by their em; the model gives the cap height.
         let px = layout.em * self.camera.scale;
-        if px < min_px || px > 2000.0 || !bounds.expand(*height).intersects(&view) {
+        // The layout stops growing at the top of the ladder, so large text costs no more.
+        if !px.is_finite() || px < min_px || !bounds.expand(*height).intersects(&view) {
             return None;
         }
         let color = tint.apply(c32(it.color.unwrap_or(layer.color)));
@@ -1583,17 +1587,14 @@ impl DrawingView {
         // The galley's origin is its top-left corner. Offset the requested anchor
         // before rotating, including an Altium baseline measured from the first line.
         let mut pivot = Align2([h_align, v_align]).pos_in_rect(&galley.rect);
-        if let Some(first) = layout.first_baseline
-            && let Some(row) = galley.rows.first()
-            && let Some(g) = row.glyphs.first()
-        {
+        // Every row has the same height and baseline, so any glyph tells where the first
+        // baseline is, also when the first line is empty. Without a glyph nothing is drawn.
+        let glyph = galley.rows.iter().find_map(|r| r.glyphs.first())?;
+        let baseline = galley.rows.first()?.pos.y + glyph.pos.y;
+        if let Some(first) = layout.first_baseline {
             // KiCad: the first baseline lies `first` below the anchor, at the galley's em.
-            pivot.y = row.pos.y + g.pos.y - first / layout.em * size;
-        } else if layout.baseline_on_anchor
-            && let Some(row) = galley.rows.first()
-            && let Some(g) = row.glyphs.first()
-        {
-            let baseline = row.pos.y + g.pos.y;
+            pivot.y = baseline - first / layout.em * size;
+        } else if layout.baseline_on_anchor {
             match layout.v {
                 VAlign::Bottom => pivot.y = baseline,
                 VAlign::Middle if galley.rows.len() == 1 => {
@@ -1701,8 +1702,14 @@ impl DrawingView {
         Some(Shape::Vec(out))
     }
 
-    fn project_overlay(&self, rect: Rect, o: &Overlay) -> ProjectedOverlay {
-        match o.kind {
+    /// `None` for a marker without a place: an empty zone or a point that is not finite.
+    fn project_overlay(&self, rect: Rect, o: &Overlay) -> Option<ProjectedOverlay> {
+        let finite = |p: Pt| p.iter().all(|v| v.is_finite());
+        let placed = match o.kind {
+            OverlayKind::Point(p) => finite(p),
+            OverlayKind::Zone(b) => !b.is_empty() && finite(b.min) && finite(b.max),
+        };
+        placed.then(|| match o.kind {
             OverlayKind::Point(point) => {
                 let anchor = self.camera.to_screen(rect, point);
                 ProjectedOverlay::Pin {
@@ -1716,12 +1723,12 @@ impl DrawingView {
                 let tag = o.label.as_ref().map(|label| {
                     Rect::from_min_size(
                         body.left_top() - vec2(0.0, 18.0),
-                        vec2(8.0 + 7.0 * label.len() as f32, 16.0),
+                        vec2(8.0 + 7.0 * label.chars().count() as f32, 16.0),
                     )
                 });
                 ProjectedOverlay::Zone { body, tag }
             }
-        }
+        })
     }
 
     /// Test a world-space pointer against a marker in the most recent viewport.
@@ -1737,7 +1744,10 @@ impl DrawingView {
             return false;
         }
         let edge = TOLERANCE + overlay.stroke().width / 2.0;
-        match self.project_overlay(rect, overlay) {
+        let Some(projected) = self.project_overlay(rect, overlay) else {
+            return false;
+        };
+        match projected {
             ProjectedOverlay::Pin {
                 anchor,
                 head,
@@ -1755,7 +1765,10 @@ impl DrawingView {
     }
 
     fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
-        match self.project_overlay(rect, o) {
+        let Some(projected) = self.project_overlay(rect, o) else {
+            return;
+        };
+        match projected {
             ProjectedOverlay::Pin {
                 anchor,
                 head,

@@ -43,7 +43,8 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
   the named tool does; `for_format` picks by source.
 - **3.3** `LayerStyle` sets the opacity of copper (0.8), and for a highlighted net the brightness (0.5)
   and opacity (0.5) of everything else and whether the net is drawn on top (yes).
-- **3.4** `Overlay` marks a point or a zone on top of the drawing, for findings.
+- **3.4** `Overlay` marks a point or a zone on top of the drawing, for findings. One without a place (an
+  empty zone, a number that is not finite) is neither drawn nor hit.
 
 ## PV-V2D-4 Drawing
 

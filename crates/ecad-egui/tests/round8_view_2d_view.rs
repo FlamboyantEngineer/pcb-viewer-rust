@@ -544,3 +544,167 @@ fn a_net_id_far_above_the_board_is_harmless_on_the_gpu_path() {
     h.show(&mut v, &far);
     assert!(v.gpu());
 }
+
+/// PV-V2D-4.2: an empty first line takes its place like any other line.
+#[test]
+fn an_empty_first_line_keeps_the_place_of_the_others() {
+    for (metrics, font) in [
+        (TextMetrics::Altium, "Times New Roman"),
+        (TextMetrics::KiCad, "Arial"),
+    ] {
+        for align in [VAlign::Top, VAlign::Middle, VAlign::Bottom] {
+            let bottom = |s: &str| {
+                let mut t = text(s, Point::new(0, 0), 5.0, Some(font), align);
+                t.style.metrics = metrics;
+                let mut d = drawing(LayerKind::Schematic, vec![text_item(&t)]);
+                d.frame = Bounds {
+                    min: [-30.0, -30.0],
+                    max: [30.0, 30.0],
+                };
+                let mut v = view(d);
+                let drawn = Host::default().settle(&mut v);
+                let y = drawn
+                    .iter()
+                    .filter(|t| t.glyph)
+                    .flat_map(|t| t.at)
+                    .map(|p| p.y)
+                    .fold(f32::MIN, f32::max);
+                y / v.camera.scale
+            };
+            let off = bottom("\nH\nH") - bottom("H\nH\nH");
+            assert!(off.abs() < 0.05, "{metrics:?} {align:?}: {off} mm");
+        }
+    }
+}
+
+#[test]
+fn outline_text_stays_when_zoomed_far_in() {
+    let logo = text(
+        "LOGO",
+        Point::new(0, 0),
+        10.0,
+        Some("Arial"),
+        VAlign::Middle,
+    );
+    let mut v = view(drawing(LayerKind::Schematic, vec![text_item(&logo)]));
+    let mut h = Host::default();
+    h.settle(&mut v);
+    v.camera.center = [7.0, 0.0];
+    for scale in [100.0, 140.0, 145.0, 400.0, 5000.0] {
+        v.camera.scale = scale;
+        let out = h.run(|ui| {
+            v.show(ui, &Highlight::default(), &[]);
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::Shape::Text(_)))
+            .count();
+        assert_eq!(texts, 1, "at {scale} points per millimetre");
+    }
+}
+
+/// PV-V2D-3.4: a marker without a place is neither drawn nor hit.
+#[test]
+fn an_overlay_without_a_place_is_not_hit() {
+    let mut h = Host::default();
+    let mut v = view(fixture::board_view_drawing(Side::Top));
+    let plain = h.settle(&mut v);
+    let nowhere = [
+        OverlayKind::Zone(Bounds::EMPTY),
+        OverlayKind::Zone(Bounds {
+            min: [0.0, 0.0],
+            max: [f32::INFINITY, 1.0],
+        }),
+        OverlayKind::Point([f32::NAN, 0.0]),
+    ];
+    for kind in nowhere {
+        let overlay = Overlay {
+            kind,
+            color: Color32::RED,
+            label: Some("1".into()),
+            active: false,
+        };
+        let shown = std::slice::from_ref(&overlay);
+        let (_, t) = h.show_with(&mut v, &Highlight::default(), shown);
+        assert_eq!(t.len(), plain.len(), "{kind:?} is drawn");
+        assert!(!v.hit_overlay(&overlay, v.camera.center), "{kind:?}");
+    }
+}
+
+#[test]
+fn the_tag_of_a_zone_is_sized_by_characters() {
+    let mut h = Host::default();
+    let mut v = view(fixture::board_view_drawing(Side::Top));
+    h.settle(&mut v);
+    let width = |label: &str| {
+        let overlay = Overlay {
+            kind: OverlayKind::Zone(Bounds {
+                min: [10.0, 10.0],
+                max: [12.0, 12.0],
+            }),
+            color: Color32::RED,
+            label: Some(label.into()),
+            active: false,
+        };
+        let from = v.camera.to_screen(window(), [10.0, 12.0]) - vec2(0.0, 10.0);
+        (0..200)
+            .take_while(|&i| {
+                let at = v.camera.to_world(window(), from + vec2(i as f32, 0.0));
+                v.hit_overlay(&overlay, at)
+            })
+            .count()
+    };
+    assert_eq!(width("éàü"), width("abc"));
+    assert_eq!(width("電源線"), width("abc"));
+    assert!(width("abcd") > width("abc"));
+}
+
+/// PV-V2D-3.2: Altium's box fits the text once the bundled font is in use.
+#[cfg(feature = "liberation-fonts")]
+#[test]
+fn altium_box_follows_the_text_when_the_fonts_arrive() {
+    let mut value = text(
+        "WWW",
+        p(5.0, 20.0),
+        3.0,
+        Some("Times New Roman"),
+        VAlign::Middle,
+    );
+    value.style.metrics = TextMetrics::Altium;
+    let mut s = valued_symbol(None, p(0.0, 0.0));
+    s.graphics.clear();
+    s.fields[0].text = value;
+    let sheet = Sheet {
+        symbols: vec![s],
+        ..Sheet::default()
+    };
+    let mut v = view(sheet_drawing(&sheet, &SheetTheme::altium()));
+    v.selection_look = SelectionLook::Altium;
+    let field = select(Owner::Field {
+        symbol: 0,
+        field: 0,
+    });
+    let mut h = Host::default();
+    for frame in 0..4 {
+        let out = h.run(|ui| {
+            v.show(ui, &field, &[]);
+        });
+        let (mut dashes, mut ink) = (Rect::NOTHING, Rect::NOTHING);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.color == Color32::from_rgb(0, 230, 0) =>
+                {
+                    for p in points {
+                        dashes.extend_with(*p);
+                    }
+                }
+                egui::Shape::Text(t) => ink = ink.union(t.visual_bounding_rect()),
+                _ => {}
+            }
+        }
+        let margin = dashes.width() - ink.width();
+        assert!((margin - 4.0).abs() < 0.5, "frame {frame}: {margin}");
+    }
+}
