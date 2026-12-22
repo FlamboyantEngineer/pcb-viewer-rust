@@ -199,6 +199,28 @@ fn port(kind: LabelKind, shape: LabelShape, rotation: f64) -> NetLabel {
 }
 
 #[test]
+fn a_power_port_keeps_its_caption_when_it_becomes_local() {
+    for r in [0.0, 90.0, 180.0, 270.0] {
+        let power = port(LabelKind::Power, LabelShape::Ground, r).artwork_text();
+        assert!(power.is_some(), "{r}");
+        assert_eq!(
+            port(LabelKind::Local, LabelShape::Ground, r).artwork_text(),
+            power
+        );
+        // An angle a rounding error away from a quarter turn places the caption the same.
+        for near in [r - 1e-9, r + 1e-9] {
+            let t = port(LabelKind::Power, LabelShape::Ground, near).artwork_text();
+            assert_eq!(t, power, "{near}");
+        }
+    }
+    // An ordinary net label has no artwork to follow.
+    assert_eq!(
+        port(LabelKind::Local, LabelShape::None, 0.0).artwork_text(),
+        None
+    );
+}
+
+#[test]
 fn an_angle_that_is_not_finite_counts_as_zero() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for (kind, shape) in [

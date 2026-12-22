@@ -70,7 +70,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **5.3** `LabelKind` is local, global, hierarchical, power, sheet pin or directive. A local label
   with a power shape is a supply that is local to its sheet.
 - **5.4** A global label with an outline shape is a port.
-- **5.5** `NetLabel::graphics` holds the drawn symbol, when the source gives one. `parameters` keeps
+- **5.5** `NetLabel::graphics` holds the drawn symbol, when the source gives one. `artwork_text()`
+  then places the name; a power port keeps that place when its label is local (5.3). `parameters` keeps
   directive values such as a net class.
 - **5.6** `bus_aliases` maps a name to its members.
 - **5.7** `HarnessConnector` joins a trunk to single wires: `position` meets the trunk, each entry's

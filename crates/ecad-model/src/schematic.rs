@@ -1322,17 +1322,19 @@ impl NetLabel {
                 text.style.v_align = VAlign::Middle;
                 length / 2
             }
-            LabelKind::Power | LabelKind::Global | LabelKind::Directive => {
+            LabelKind::Local if !self.shape.is_power() => return None,
+            LabelKind::Hierarchical => return None,
+            // A power port whose name is confined to its sheet is drawn as any other.
+            LabelKind::Power | LabelKind::Local | LabelKind::Global | LabelKind::Directive => {
                 text.rotation = 0.0;
-                (text.style.h_align, text.style.v_align) = match angle as i64 {
-                    90 => (HAlign::Center, VAlign::Bottom),
-                    180 => (HAlign::Right, VAlign::Middle),
-                    270 => (HAlign::Center, VAlign::Top),
+                (text.style.h_align, text.style.v_align) = match (angle / 90.0).round() as i64 {
+                    1 => (HAlign::Center, VAlign::Bottom),
+                    2 => (HAlign::Right, VAlign::Middle),
+                    3 => (HAlign::Center, VAlign::Top),
                     _ => (HAlign::Left, VAlign::Middle),
                 };
                 length
             }
-            _ => return None,
         };
         text.position = Point::new(anchor.x + offset, anchor.y).rotated(anchor, angle);
         if text.rotation != 0.0 && angle > 90.0 && angle <= 270.0 {
