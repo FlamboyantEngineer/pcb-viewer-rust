@@ -9,6 +9,8 @@ panics. Constants named here are in the code of the crate given.
 | Bus names (`ecad-project`) | range of 1024, 4096 members, depth 8 | the rest of the bus is not expanded |
 | Track lengths (`ecad-model`) | 64 pads per net, 32 for stubs | net skipped, or stubs left out |
 | Arcs and Bézier board edges (`ecad-model`) | 720 chords each | coarser curve |
+| Track lengths (`ecad-model`) | 32 tracks and 32 vias of one size joined at one point, 64 stretches of a track tried in a pad | the nearest are used, `joints_limited` |
+| Arcs (`ecad-model`) | 720 chords each | coarser curve |
 | Dashes (`ecad-draw`) | 20 000 marks per line | drawn solid |
 | Sheet frame (`ecad-draw`) | 512 zones per side | the rest is not drawn |
 | Clear items (`ecad-svg`) | 256 held for one mask | the next ones get a new mask |

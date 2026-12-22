@@ -739,16 +739,16 @@ fn long_segmented_nets_build_in_linear_time() {
         );
     }
     let expected = compute(&whole).nets[0].pairs[0].length;
-    graph::PROJECTIONS.with(|n| n.set(0));
+    near::TESTED.with(|n| n.set(0));
     let started = std::time::Instant::now();
     let lengths = compute(&cut);
     let elapsed = started.elapsed();
-    let projections = graph::PROJECTIONS.with(std::cell::Cell::get);
+    let tested = near::TESTED.with(std::cell::Cell::get);
     let pair = &lengths.nets[0].pairs[0];
     assert_eq!(pair.length, expected);
     assert_eq!(pair.tracks.len(), segments as usize);
     // Each point meets only the tracks around it, not all 8,000 (64 million before).
-    assert!(projections < 64 * segments as usize, "{projections}");
+    assert!(tested < 64 * segments as usize, "{tested}");
     assert!(elapsed.as_secs() < 60, "{elapsed:?}");
 }
 
@@ -793,4 +793,97 @@ fn diff_pairs_with_an_index_after_the_polarity_are_found() {
             ("LVDS_12", "LVDS_P12", "LVDS_N12"),
         ]
     );
+}
+
+#[test]
+fn vias_meet_only_the_track_ends_around_them() {
+    // ML8-6: a via on every joint of a long row.
+    let pieces: Coord = 4_000;
+    let top = Layer::TOP_COPPER;
+    let mut b = base();
+    smd(&mut b, 0, "1", Point::ZERO, top);
+    smd(&mut b, 1, "1", Point::new(pieces * mm(1.0), 0), top);
+    for i in 0..pieces {
+        let at = Point::new(i * mm(1.0), 0);
+        line(&mut b, top, at, Point::new((i + 1) * mm(1.0), 0));
+        b.vias.push(Via {
+            position: at,
+            diameter: mm(0.5),
+            drill: mm(0.3),
+            span: LayerSpan::THROUGH,
+            net: Some(0),
+            mask: [ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
+        });
+    }
+    near::TESTED.with(|n| n.set(0));
+    let net = &compute(&b).nets[0];
+    let tested = near::TESTED.with(std::cell::Cell::get);
+    assert!(tested < 32 * pieces as usize, "{tested}");
+    assert_eq!(net.pairs[0].length, pieces * mm(1.0));
+    assert!(!net.joints_limited);
+}
+
+#[test]
+fn overlapping_short_wide_tracks_join_a_bounded_number_and_say_so() {
+    // ML8-7: every end lies on every track.
+    let pieces: Coord = 2_000;
+    let top = Layer::TOP_COPPER;
+    let mut b = base();
+    let end = Point::new(pieces * 2_000, 0);
+    smd(&mut b, 0, "1", Point::ZERO, top);
+    smd(&mut b, 1, "1", end, top);
+    for i in 0..pieces {
+        let (from, to) = (Point::new(i * 2_000, 0), Point::new((i + 1) * 2_000, 0));
+        line(&mut b, top, from, to);
+        b.tracks[i as usize].width = mm(20.0);
+    }
+    near::TESTED.with(|n| n.set(0));
+    let net = &compute(&b).nets[0];
+    let tested = near::TESTED.with(std::cell::Cell::get);
+    assert!(tested < 100 * pieces as usize, "{tested}");
+    assert!(net.joints_limited);
+    assert_eq!(net.pairs[0].length, end.x);
+    // The same copper in few pieces needs no limit.
+    b.tracks.truncate(20);
+    b.pads[1].position = Point::new(40_000, 0);
+    let net = &compute(&b).nets[0];
+    assert!(!net.joints_limited);
+    assert_eq!(net.pairs[0].length, 40_000);
+}
+
+#[test]
+fn a_long_or_wide_track_among_many_is_found() {
+    // The index files tracks by size; a crossing must show whatever the sizes are.
+    let top = Layer::TOP_COPPER;
+    for scale in [0.05, 1.0, 40.0] {
+        let mut b = base();
+        smd(&mut b, 0, "1", Point::from_mm(-3.0, 0.0), top);
+        smd(&mut b, 1, "1", Point::from_mm(-3.0, 9.0), top);
+        // A tooth from pad A, and a trunk beside its tip that only its width reaches.
+        let tip = Point::from_mm(-3.0, 4.0);
+        line(&mut b, top, Point::from_mm(-3.0, 0.0), tip);
+        line(
+            &mut b,
+            top,
+            Point::from_mm(-60.0, 5.0),
+            Point::from_mm(60.0, 5.0),
+        );
+        b.tracks[1].width = mm(2.0);
+        line(
+            &mut b,
+            top,
+            Point::from_mm(-3.0, 5.0),
+            Point::from_mm(-3.0, 9.0),
+        );
+        for i in 0..100 {
+            let x = mm(5.0) + i * mm(0.3);
+            let far = Point::new(x, -mm(1.0) - (scale * 1e6) as Coord);
+            line(&mut b, top, Point::new(x, -mm(1.0)), far);
+        }
+        let net = &compute(&b).nets[0];
+        assert_eq!(net.pairs.len(), 1, "{scale}");
+        assert_eq!(net.pairs[0].length, mm(9.0), "{scale}");
+        assert_eq!(net.floating_tracks.len(), 100, "{scale}");
+    }
 }

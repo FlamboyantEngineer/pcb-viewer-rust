@@ -20,7 +20,8 @@
 //!
 //! Connectivity comes from tracks, vias and pads only: copper pours and fills carry no length,
 //! so two pads joined only through a zone are listed in [`NetLengths::unrouted`]. A track end
-//! joins another track, a pad or a via when it lies inside that copper on the same layer.
+//! joins another track, a pad or a via when it lies inside that copper on the same layer, and a
+//! via joins a pad or another via that its land overlaps.
 //!
 //! Delays are estimates from the stack-up ([`delay`]): microstrip on the outer layers (from the
 //! track width, the dielectric height and its permittivity), stripline on inner layers, the
@@ -39,6 +40,7 @@ use crate::layer::{DEFAULT_BOARD_THICKNESS, Layer};
 
 pub mod delay;
 mod graph;
+mod near;
 mod power;
 
 pub use delay::{DelayModel, LayerDelay, TraceStructure};
@@ -169,6 +171,17 @@ pub struct NetLengths {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub floating_tracks: Vec<usize>,
+    /// Some track end or via lies on more than 32 tracks or vias of one size, which only
+    /// happens where copper is drawn in pieces far shorter than they are wide. The nearest ones
+    /// were joined there, so a length can be longer than the shortest route and, where nothing
+    /// else joins the pieces, a pair can be missing.
+    /// Also set when a track passes a pad's centre outside its copper with more than 64 stretches
+    /// to look at.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub joints_limited: bool,
 }
 
 /// The shortest routed path between two pads.
