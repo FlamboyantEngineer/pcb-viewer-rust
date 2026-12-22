@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{
     BBox, Color, Contour, Coord, FontFamily, HAlign, PathSegment, Point, Point3, Polygon, Shape,
-    Size, Stroke, Text, VAlign, inset_points,
+    Size, Stroke, Text, VAlign, inset_points, signed_area,
 };
 use crate::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 
@@ -808,6 +808,114 @@ fn finite(degrees: f64) -> f64 {
     if degrees.is_finite() { degrees } else { 0.0 }
 }
 
+/// The corners of a trapezoid pad ([`PadShape::Trapezoid`]) of size `w` by `h` centred on `o`,
+/// counter-clockwise from the lower left. The short sides end at length zero.
+fn trapezoid_points(o: Point, w: Coord, h: Coord, delta: Size) -> [Point; 4] {
+    let min = Point::new(-w / 2 + o.x, -h / 2 + o.y);
+    let max = Point::new(w / 2 + o.x, h / 2 + o.y);
+    // Positive `dx` lengthens the -X side, positive `dy` the -Y side.
+    let dx = (delta.width / 2).clamp(-(h / 2), h / 2);
+    let dy = (delta.height / 2).clamp(-(w / 2), w / 2);
+    [
+        Point::new(min.x - dy, min.y - dx),
+        Point::new(max.x + dy, min.y + dx),
+        Point::new(max.x - dy, max.y - dx),
+        Point::new(min.x + dy, max.y + dx),
+    ]
+}
+
+/// Splits an outline that reaches its holes, or parts beside it, through slits without width:
+/// where it runs along one edge in both directions, that edge is dropped and the outline falls
+/// apart into closed loops. The larger turning direction gives the outlines, the other the
+/// holes. `None` for an outline without such an edge.
+fn split_slits(outline: &[Point]) -> Option<Vec<Polygon>> {
+    let n = outline.len();
+    // A vertex on a straight run would hide that the two walls of a slit are one edge.
+    let ring: Vec<Point> = (0..n)
+        .filter(|&i| {
+            let (a, b, c) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n]);
+            let (px, py) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let (qx, qy) = ((c.x - b.x) as f64, (c.y - b.y) as f64);
+            px * qy - py * qx != 0.0 || px * qx + py * qy < 0.0
+        })
+        .map(|i| outline[i])
+        .collect();
+    let mut loops: Vec<Vec<Point>> = Vec::new();
+    // Start points of the edges walked so far, and where on that walk each edge is.
+    let mut walk: Vec<(Point, Point)> = Vec::new();
+    let mut at: HashMap<(Point, Point), Vec<usize>> = HashMap::new();
+    let mut found = false;
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        let Some(k) = at.get_mut(&(b, a)).and_then(Vec::pop) else {
+            at.entry((a, b)).or_default().push(walk.len());
+            walk.push((a, b));
+            continue;
+        };
+        found = true;
+        // The way out and back: what lies between is a loop of its own.
+        for edge in &walk[k + 1..] {
+            if let Some(places) = at.get_mut(edge) {
+                places.pop();
+            }
+        }
+        loops.push(walk.drain(k..).skip(1).map(|(p, _)| p).collect());
+    }
+    if !found {
+        return None;
+    }
+    loops.push(walk.into_iter().map(|(p, _)| p).collect());
+    let turn = signed_area(&ring);
+    let (mut outer, mut holes) = (Vec::new(), Vec::new());
+    for ring in loops {
+        let area = signed_area(&ring);
+        if area * turn > 0.0 {
+            outer.push((ring, area.abs()));
+        } else if area * turn < 0.0 {
+            holes.push(ring);
+        }
+    }
+    // The smallest outline around a hole owns it.
+    outer.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut parts: Vec<Polygon> = outer
+        .iter()
+        .map(|(ring, _)| Polygon::simple(Contour::from_points(ring)))
+        .collect();
+    for hole in holes {
+        let owner = outer
+            .iter()
+            .position(|(ring, _)| ring_inside(&hole, ring))
+            .or_else(|| outer.len().checked_sub(1))?;
+        parts[owner].holes.push(Contour::from_points(&hole));
+    }
+    Some(parts)
+}
+
+/// Whether the loop `inner` lies inside `outer`, given that the two do not cross.
+fn ring_inside(inner: &[Point], outer: &[Point]) -> bool {
+    let bounds = |ring: &[Point]| {
+        let mut b = BBox::EMPTY;
+        for p in ring {
+            b.include(*p);
+        }
+        b
+    };
+    let (i, o) = (bounds(inner), bounds(outer));
+    o.min.x <= i.min.x
+        && o.min.y <= i.min.y
+        && o.max.x >= i.max.x
+        && o.max.y >= i.max.y
+        && inner.iter().all(|p| {
+            // A vertex on the edge of `outer` does not decide.
+            crate::outline::point_in_polygon(*p, outer)
+                || outer.iter().enumerate().any(|(k, a)| {
+                    let b = outer[(k + 1) % outer.len()];
+                    let along = a.distance(*p) + p.distance(b) - a.distance(b);
+                    along.abs() < 1.0
+                })
+        })
+}
+
 /// Copper geometry of a pad on one layer.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -831,7 +939,8 @@ impl PadCopper {
     /// pad shapes along their normals. A free-form ([`PadShape::Custom`]) pad offsets each of
     /// its polygons by the margin, flattened within [`crate::outline::DEFAULT_TOLERANCE`]:
     /// outward with mitred corners (KiCad rounds them), inward per piece, which for
-    /// overlapping pieces only approximates KiCad's inward offset of their union. A zero margin
+    /// overlapping pieces only approximates KiCad's inward offset of their union. An outline
+    /// that reaches a hole through a slit without width is cut there first. A zero margin
     /// keeps the authored shape, arcs included.
     fn polygons_with_margin(&self, margin: Coord) -> Vec<Polygon> {
         self.polygons_with_margins(margin, margin)
@@ -840,8 +949,8 @@ impl PadCopper {
     /// [`PadCopper::polygons_with_margin`] with a different margin along the pad's own X and
     /// Y axes: the size grows by `2 * margin_x` and `2 * margin_y`; corner radii, chamfers,
     /// octagon cuts and custom outlines grow by the smaller of the two. Equal negative margins
-    /// shrink a chamfered pad exactly (the inward offset of its outline). Equal margins give
-    /// exactly the isotropic result.
+    /// shrink a chamfered pad exactly (the inward offset of its outline), equal margins move
+    /// every side of a trapezoid by the margin. Equal margins give exactly the isotropic result.
     fn polygons_with_margins(&self, margin_x: Coord, margin_y: Coord) -> Vec<Polygon> {
         let o = self.offset;
         let margin = margin_x.min(margin_y);
@@ -850,6 +959,19 @@ impl PadCopper {
             expand(self.size.width, margin_x),
             expand(self.size.height, margin_y),
         );
+        if let PadShape::Trapezoid { delta } = self.shape
+            && margin_x == margin_y
+            && margin != 0
+            && self.size.width > 0
+            && self.size.height > 0
+        {
+            // The offset of the drawn outline. It outlives the mean width: the long side of a
+            // tapered pad has room for an opening after its middle has none.
+            let pts = trapezoid_points(o, self.size.width, self.size.height, delta);
+            return inset_points(&pts, margin.saturating_neg())
+                .map(|p| vec![Polygon::simple(Contour::from_points(&p))])
+                .unwrap_or_default();
+        }
         if (w <= 0 || h <= 0) && !matches!(self.shape, PadShape::Custom { .. }) {
             return Vec::new();
         }
@@ -873,8 +995,25 @@ impl PadCopper {
                 let side = w.min(h) / 2;
                 let r = corner_radius.saturating_add(margin).clamp(0, side);
                 let cut = *chamfer as f64 + margin as f64 * (2.0 - std::f64::consts::SQRT_2);
-                let k = (cut.round() as Coord).clamp(0, side);
-                round_chamfered_rect(min, max, r, k, *corners)
+                let k = cut.round() as Coord;
+                if margin_x == margin_y && margin < 0 && k > side {
+                    // The cuts meet and take the sides between them away: offset the drawn
+                    // outline, as below for a pad without a radius.
+                    let (w0, h0) = (self.size.width, self.size.height);
+                    let side0 = w0.min(h0) / 2;
+                    let drawn = round_chamfered_rect(
+                        Point::new(-w0 / 2 + o.x, -h0 / 2 + o.y),
+                        Point::new(w0 / 2 + o.x, h0 / 2 + o.y),
+                        (*corner_radius).clamp(0, side0),
+                        (*chamfer).clamp(0, side0),
+                        *corners,
+                    );
+                    return drawn
+                        .inset(margin.saturating_neg(), ROUND_CORNER_TOLERANCE)
+                        .map(|c| vec![Polygon::simple(c)])
+                        .unwrap_or_default();
+                }
+                round_chamfered_rect(min, max, r, k.clamp(0, side), *corners)
             }
             PadShape::Chamfered {
                 chamfer, corners, ..
@@ -953,14 +1092,7 @@ impl PadCopper {
                 ])
             }
             PadShape::Trapezoid { delta } => {
-                // Positive `dx` lengthens the -X side, positive `dy` the -Y side.
-                let (dx, dy) = (delta.width / 2, delta.height / 2);
-                Contour::from_points(&[
-                    Point::new(min.x - dy, min.y - dx),
-                    Point::new(max.x + dy, min.y + dx),
-                    Point::new(max.x - dy, max.y - dx),
-                    Point::new(min.x + dy, max.y + dx),
-                ])
+                Contour::from_points(&trapezoid_points(o, w, h, *delta))
             }
             PadShape::Custom { polygons } => {
                 let mut placed = polygons.clone();
@@ -980,21 +1112,60 @@ impl PadCopper {
                 let tol = crate::outline::DEFAULT_TOLERANCE as f64;
                 return placed
                     .iter()
-                    .filter_map(|poly| {
-                        Some(Polygon {
-                            outline: poly.outline.inset(-margin, tol)?,
-                            holes: poly
-                                .holes
-                                .iter()
-                                .filter_map(|h| h.inset(margin, tol))
-                                .collect(),
-                        })
-                    })
+                    .flat_map(|poly| offset_custom(poly, margin, tol))
                     .collect();
             }
         };
         vec![Polygon::simple(contour)]
     }
+}
+
+/// How closely an arc is followed where a rounded pad corner is offset as straight edges.
+const ROUND_CORNER_TOLERANCE: f64 = 1_000.0;
+
+/// One piece of a custom pad moved out by `margin` (in when negative): its outline and, the
+/// other way, its holes. Slits are cut open first ([`split_slits`]).
+fn offset_custom(poly: &Polygon, margin: Coord, tolerance: f64) -> Vec<Polygon> {
+    let inward = margin.saturating_neg();
+    let mut parts = split_slits(&poly.outline.flatten(tolerance))
+        .unwrap_or_else(|| vec![Polygon::simple(poly.outline.clone())]);
+    for hole in &poly.holes {
+        let owner = match parts.len() {
+            0 | 1 => parts.len().checked_sub(1),
+            n => {
+                let ring = hole.flatten(tolerance);
+                parts
+                    .iter()
+                    .position(|p| ring_inside(&ring, &p.outline.flatten(tolerance)))
+                    .or(Some(n - 1))
+            }
+        };
+        if let Some(owner) = owner {
+            parts[owner].holes.push(hole.clone());
+        }
+    }
+    parts
+        .iter()
+        .filter_map(|p| {
+            let outline = p.outline.inset(inward, tolerance)?;
+            let holes: Vec<Contour> = p
+                .holes
+                .iter()
+                .filter_map(|h| h.inset(margin, tolerance))
+                .collect();
+            // Copper between the edge and a hole that is thinner than both moves is gone.
+            let ring = outline.flatten(tolerance);
+            let gone = margin < 0
+                && holes.iter().any(|h| {
+                    let hole = h.flatten(tolerance);
+                    ring_inside(&ring, &hole)
+                        && !hole
+                            .iter()
+                            .any(|p| crate::outline::point_in_polygon(*p, &ring))
+                });
+            (!gone).then_some(Polygon { outline, holes })
+        })
+        .collect()
 }
 
 impl Drill {

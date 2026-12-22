@@ -96,9 +96,12 @@ files.
 - **6.3** `mask_geometry(side)` is the shape of the mask opening before the margin. A plated hole
   keeps the opening of its full pad where the outer land was removed.
 - **6.4** A margin moves every edge by the same distance. Corner radii grow with it; chamfers and
-  octagon cuts grow by `margin · (2 − √2)`. A shape that shrinks to nothing has no polygon.
+  octagon cuts grow by `margin · (2 − √2)`. A shape that shrinks to nothing has no polygon. A
+  corner that turns by more than 120° is clipped at twice the margin as it grows. With
+  different margins along X and Y a trapezoid keeps its slant, and its short side ends at 0.
 - **6.5** Custom pads grow piece by piece with mitred corners. A shrinking margin on overlapping
-  pieces is an approximation.
+  pieces is an approximation. A piece that reaches a hole through a slit without width counts as
+  an outline with that hole, so the slit stays closed.
 
 ## PV-BOARD-7 Tracks, vias and holes
 
