@@ -649,6 +649,36 @@ fn odd_tolerances_still_build_round_boards() {
     }
 }
 
+/// S38-11: a part whose models are all hidden shows nothing, not the box for a missing model.
+#[test]
+fn hidden_models_have_no_placeholder() {
+    let mut hidden = Model3d::from_path("a.step");
+    hidden.visible = false;
+    let shown = Model3d::from_path("b.step");
+    let mut b = board();
+    for models in [
+        vec![hidden.clone()],
+        vec![hidden, shown.clone()],
+        vec![shown],
+        Vec::new(),
+    ] {
+        b.pads.push(Pad {
+            component: Some(b.components.len()),
+            ..pad(0.0, 0.0)
+        });
+        b.components.push(Component {
+            models,
+            ..Component::default()
+        });
+    }
+    let boxes: Vec<_> = scene(&b)
+        .components
+        .iter()
+        .map(|c| c.placeholder.is_some())
+        .collect();
+    assert_eq!(boxes, [false, true, true, true]);
+}
+
 /// S38-12: the finish is matched by word.
 #[test]
 fn finish_names_are_matched_by_word() {
@@ -672,6 +702,36 @@ fn finish_names_are_matched_by_word() {
             ..board()
         };
         assert_eq!(scene(&b).materials[mat::FINISH].name, material, "{finish}");
+    }
+}
+
+/// S38-14: a height of zero or less is "not stated".
+#[test]
+fn a_component_without_a_height_gets_the_estimated_one() {
+    let height = |height: Option<i64>| {
+        let mut b = board();
+        b.components.push(Component {
+            height,
+            ..Component::default()
+        });
+        b.pads.push(Pad {
+            component: Some(0),
+            ..pad(0.0, 0.0)
+        });
+        let s = scene(&b);
+        let (lo, hi) = s.components[0]
+            .placeholder
+            .as_ref()
+            .and_then(Mesh::bounds)
+            .expect("placeholder");
+        assert!(lo[2].abs() < 1e-6, "{lo:?}");
+        hi[2]
+    };
+    assert!((height(Some(mm(2.0))) - 2.0).abs() < 1e-6);
+    let estimate = height(None);
+    assert!((estimate - 0.4).abs() < 1e-3, "{estimate}");
+    for unset in [0, mm(-1.0), i64::MIN] {
+        assert!((height(Some(unset)) - estimate).abs() < 1e-6, "{unset}");
     }
 }
 
@@ -724,4 +784,106 @@ fn far_items_keep_the_near_ones() {
         assert!(!covers(&s, "board_faces", [-3.0, 0.0]), "hole, case {i}");
         assert!(mesh(&s, "hole_plating").is_some(), "plating, case {i}");
     }
+}
+
+type Change = (&'static str, fn(&mut Board, i64));
+
+/// FZ8-14: any one extreme coordinate builds without a panic and without NaN.
+#[test]
+fn extreme_coordinates_do_not_panic() {
+    let mut b = board();
+    let net = b.intern_net("A");
+    b.pads.push(Pad {
+        component: Some(0),
+        net: Some(net),
+        ..pad(0.0, 0.0)
+    });
+    b.vias.push(Via {
+        net: Some(net),
+        ..via(3.0, 0.6, 0.3)
+    });
+    b.holes.push(slot(-3.0, 0.0, 30.0));
+    b.tracks.push(track(line(0.0, 5.0, 5.0, 5.0), mm(0.2)));
+    b.graphics.push(disc(5.0, -5.0, 1.0));
+    b.zones.push(zone(
+        Contour::default(),
+        Vec::new(),
+        vec![Polygon::simple(rect(-5.0, -5.0, 5.0, 0.0))],
+    ));
+    b.components.push(Component::default());
+    let changes: &[Change] = &[
+        ("pad x", |b, v| b.pads[0].position.x = v),
+        ("pad y", |b, v| b.pads[0].position.y = v),
+        ("via x", |b, v| b.vias[0].position.x = v),
+        ("via diameter", |b, v| b.vias[0].diameter = v),
+        ("via drill", |b, v| b.vias[0].drill = v),
+        ("via opening", |b, v| {
+            b.vias[0].mask[0] = ViaMask::Open { diameter: v };
+        }),
+        ("via land", |b, v| b.vias[0].layer_diameters.push((TOP, v))),
+        ("hole x", |b, v| b.holes[0].position.x = v),
+        ("track end", |b, v| {
+            b.tracks[0].shape = Shape::Line {
+                start: Point::ZERO,
+                end: Point::new(v, v),
+            };
+        }),
+        ("track width", |b, v| b.tracks[0].width = v),
+        ("circle centre", |b, v| {
+            b.graphics[0].shape = Shape::Circle {
+                center: Point::new(v, 0),
+                radius: mm(1.0),
+            };
+        }),
+        ("circle radius", |b, v| {
+            b.graphics[0].shape = Shape::Circle {
+                center: Point::ZERO,
+                radius: v,
+            };
+        }),
+        ("fill corner", |b, v| {
+            b.zones[0].fill[0].outline.segments[0] = PathSegment::Line {
+                to: Point::new(v, 0),
+            };
+        }),
+        ("outline start", |b, v| b.outlines[0].start.x = v),
+        ("component x", |b, v| b.components[0].position.x = v),
+        ("component height", |b, v| b.components[0].height = Some(v)),
+        ("board thickness", |b, v| b.thickness = v),
+    ];
+    for (what, change) in changes {
+        for value in [i64::MIN, i64::MAX] {
+            let mut b = b.clone();
+            change(&mut b, value);
+            let s = scene(&b);
+            let overlay = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(net));
+            let finite = s
+                .meshes
+                .iter()
+                .chain(&overlay.meshes)
+                .chain(s.components.iter().filter_map(|c| c.placeholder.as_ref()))
+                .flat_map(|m| m.positions.iter().chain(&m.normals))
+                .flatten()
+                .all(|v| v.is_finite());
+            assert!(finite, "{what} = {value}");
+            assert!(
+                s.components
+                    .iter()
+                    .all(|c| c.transform.iter().all(|v| v.is_finite())),
+                "{what} = {value}"
+            );
+        }
+    }
+}
+
+/// A via's mask opening is on its own side only (PV-CONV-7.5).
+#[test]
+fn a_bottom_opening_opens_the_bottom_only() {
+    let mut b = board();
+    let mut v = via(0.0, 0.6, 0.3);
+    v.mask[Side::Bottom as usize] = ViaMask::Open { diameter: mm(1.0) };
+    b.vias.push(v);
+    let s = scene(&b);
+    assert!(covers(&s, "mask_top", [0.4, 0.02]));
+    assert!(!covers(&s, "mask_bottom", [0.4, 0.02]));
 }

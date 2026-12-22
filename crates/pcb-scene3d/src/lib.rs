@@ -47,7 +47,7 @@ pub mod step;
 mod surface;
 pub mod vrml;
 
-use ecad_model::board::{Board, ComponentId, NetId, Pad, StackRegion};
+use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
 
@@ -220,7 +220,8 @@ pub struct ComponentNode {
     pub transform: Mat4,
     /// Model placements, in the component frame.
     pub models: Vec<ModelNode>,
-    /// A box over the pads, for when no model can be shown.
+    /// A box over the pads, for when no model can be shown. `None` when the component's models
+    /// are all hidden.
     pub placeholder: Option<Mesh>,
 }
 
@@ -613,8 +614,7 @@ impl<'a> Builder<'a> {
             }
             let inverse = rigid_inverse(&frame);
             let origin = self.scene.origin;
-            let local = move |p: Point| {
-                let q = [(p.x - origin.x) as f64 / 1e6, (p.y - origin.y) as f64 / 1e6];
+            let local = move |q: Xy| {
                 let l = math::apply(&inverse, [q[0], q[1], face]);
                 [l[0], l[1]]
             };
@@ -634,7 +634,7 @@ impl<'a> Builder<'a> {
                         let ring: Vec<Xy> = outline
                             .flatten(self.tol_nm)
                             .into_iter()
-                            .map(local)
+                            .map(|p| local(scene_xy(p, origin)))
                             .collect();
                         // Keep opacity even without an explicit colour, and
                         // multiply the source alpha as for loaded meshes.
@@ -673,9 +673,15 @@ impl<'a> Builder<'a> {
                     opacity,
                 });
             }
-            let placeholder = pads
-                .as_ref()
-                .and_then(|groups| Self::placeholder(&groups[id], comp.height, &local));
+            // A part whose models are all hidden is meant to show nothing.
+            let hidden = !comp.models.is_empty() && models.is_empty();
+            let placeholder = pads.as_ref().filter(|_| !hidden).and_then(|groups| {
+                let pads = groups[id].iter().map(|p| {
+                    let r = p.size.width.max(p.size.height) as f64 / 2e6;
+                    (scene_xy(p.position, origin), r)
+                });
+                Self::placeholder(pads, comp.height, &local)
+            });
             self.scene.components.push(ComponentNode {
                 component: id,
                 designator: comp.designator.clone(),
@@ -687,20 +693,20 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The box over `pads`, given by their centre in the scene and half their longer side.
     fn placeholder(
-        pads: &[&Pad],
+        pads: impl ExactSizeIterator<Item = (Xy, f64)>,
         height: Option<i64>,
-        local: &impl Fn(Point) -> Xy,
+        local: &impl Fn(Xy) -> Xy,
     ) -> Option<Mesh> {
         let mut lo = [f64::MAX; 2];
         let mut hi = [f64::MIN; 2];
-        if pads.is_empty() {
+        if pads.len() == 0 {
             return None;
         }
-        for p in pads {
-            let r = p.size.width.max(p.size.height) / 2;
+        for ([x, y], r) in pads {
             for (dx, dy) in [(-r, -r), (r, -r), (r, r), (-r, r)] {
-                let q = local(Point::new(p.position.x + dx, p.position.y + dy));
+                let q = local([x + dx, y + dy]);
                 for k in 0..2 {
                     lo[k] = lo[k].min(q[k]);
                     hi[k] = hi[k].max(q[k]);
@@ -711,7 +717,10 @@ impl<'a> Builder<'a> {
         let size = [(hi[0] - lo[0]).max(0.4), (hi[1] - lo[1]).max(0.4)];
         let c = [f64::midpoint(lo[0], hi[0]), f64::midpoint(lo[1], hi[1])];
         let (w, d) = (size[0] * 0.8, size[1] * 0.8);
-        let h = height.map_or_else(|| (w.min(d) * 0.5).clamp(0.3, 3.0), |h| h as f64 / 1e6);
+        // Files write 0 for "not set".
+        let h = height
+            .filter(|h| *h > 0)
+            .map_or_else(|| (w.min(d) * 0.5).clamp(0.3, 3.0), |h| h as f64 / 1e6);
         let ring = vec![
             [c[0] - w / 2.0, c[1] - d / 2.0],
             [c[0] + w / 2.0, c[1] - d / 2.0],

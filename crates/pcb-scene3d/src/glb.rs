@@ -2,7 +2,8 @@
 //!
 //! The root node turns the Z-up scene into glTF's Y-up frame. Board meshes hang off the root;
 //! each component is a node named by its designator, with `extras` holding the designator,
-//! value, footprint and side so a viewer can pick and highlight it, and one child per model.
+//! value, footprint and side so a viewer can pick and highlight it, and one child per model
+//! (no children when it shows none).
 
 use std::collections::HashMap;
 
@@ -220,24 +221,25 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
         {
             kids.push(g.node(json!({ "mesh": mi })));
         }
-        if kids.is_empty() {
-            continue;
-        }
         let side = match c.side {
             ecad_model::layer::Side::Top => "top",
             ecad_model::layer::Side::Bottom => "bottom",
         };
-        children.push(g.node(json!({
+        let mut node = json!({
             "name": c.designator,
             "matrix": c.transform,
-            "children": kids,
             "extras": {
                 "designator": c.designator,
                 "value": comp.value,
                 "footprint": comp.footprint,
                 "side": side,
             }
-        })));
+        });
+        // A part that shows nothing is still in the scene; glTF forbids an empty array.
+        if !kids.is_empty() {
+            node["children"] = json!(kids);
+        }
+        children.push(g.node(node));
     }
     let h = std::f64::consts::FRAC_1_SQRT_2;
     let mut root = json!({

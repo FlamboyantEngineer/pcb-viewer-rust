@@ -54,10 +54,11 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 ## PV-SCN-4 Components
 
 - **4.1** Every component gets a node. Parts that are not populated are left out unless `show_dnp` is
-  set. Hidden models are left out.
+  set. Hidden models are left out; a component whose models are all hidden shows nothing.
 - **4.2** `ModelSource::Extruded` is built here. Other sources stay references for a `ModelLoader`.
-- **4.3** `placeholder` is a box over the pads for a component without a usable model. Its height is
-  `Component::height`, or half its shorter side within 0.3 to 3 mm.
+- **4.3** `placeholder` is a box over the pads for a component without a usable model, `None` when its
+  models are all hidden. Its height is `Component::height` when that is above 0, or half its shorter
+  side within 0.3 to 3 mm.
 
 ## PV-SCN-5 GLB
 
@@ -65,7 +66,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **5.2** The root node turns Z up into glTF's Y up and scales by 0.001, so lengths are metres as glTF
   asks. Do not scale again.
 - **5.3** Each component is a node named by its designator, with designator, value, footprint and
-  side in `extras`. Each distinct model is stored once.
+  side in `extras`, also when it has nothing to show and so no children. Each distinct model is
+  stored once.
 - **5.4** The root's `extras` hold the board origin in nanometres and the thickness in millimetres.
 - **5.5** A model that cannot be loaded is replaced by the placeholder box.
 
