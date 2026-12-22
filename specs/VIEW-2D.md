@@ -33,6 +33,8 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
 - **2.3** The scale is kept between 0.05 and 50 000 points per millimetre. A fit of a very small or
   very large drawing may leave that range; zooming then only goes back towards it. A factor that is not
   finite is ignored.
+- **2.2** Home fits, the arrow keys pan by 40 points, plus and minus zoom by a quarter.
+- **2.3** The scale is kept between 0.001 and 50 000 points per millimetre, by fitting and by zooming.
 - **2.4** The wheel does nothing while another window covers the view.
 - **2.5** Picking (PV-DRAW-4) allows 3 screen points of distance.
 
