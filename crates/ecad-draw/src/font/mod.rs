@@ -325,7 +325,7 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             let k = script_scale(r.script);
             let (sx, sy) = (gw * k / UNITS, h * k / UNITS);
             // KiCad moves a script run's baseline by 0.15 (down) or 0.35 (up) of its 0.8×
-            // size (`STROKE_FONT::GetTextAsGlyphs`, D5-5).
+            // size (D5-5).
             let shift = match r.script {
                 Script::Normal => 0.0,
                 Script::Sub => -0.12 * h,
@@ -356,7 +356,7 @@ pub fn layout(text: &str, position: Pt, style: &StrokeStyle) -> StrokeText {
             }
             if r.overbar {
                 // The bar sits at the line's full-size height whatever script the run is in
-                // (KiCad passes the unscaled size and baseline to the overbar, D5-5).
+                // (D5-5).
                 let y = h * 1.2 + pen / 2.0;
                 let tl = h * 1.2 * tilt;
                 local.push(vec![[start + pen / 2.0 + tl, y], [x - pen / 2.0 + tl, y]]);
@@ -451,11 +451,10 @@ pub fn bounds(text: &str, position: Pt, style: &StrokeStyle) -> Bounds {
 fn baselines(style: &StrokeStyle, n: f32) -> (f32, f32) {
     let h = style.height;
     let pen = style.pen();
-    // KiCad: interline = GetInterline(size) × line spacing (common/font/font.cpp).
     let pitch = 1.61 * h * style.line_spacing;
     let first = match style.metrics {
         Metrics::KiCad => {
-            // Measured against KiCad's plotter.
+            // Measured on KiCad's plotted output.
             let top = -(1.046 * h - 0.04 * pen);
             let bottom = 0.125 * h + 0.04 * pen;
             match style.anchor.v {
@@ -525,7 +524,7 @@ mod tests {
         }
     }
 
-    /// D5-7: KiCad's interline is the font pitch times the line spacing; a bottom anchor
+    /// D5-7: the line pitch is the font pitch times the line spacing; a bottom anchor
     /// keeps the last line in place and pushes the first one up.
     #[test]
     fn line_spacing_multiplies_the_pitch() {

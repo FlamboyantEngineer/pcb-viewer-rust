@@ -1752,9 +1752,9 @@ fn hierarchy_navigation_uses_the_same_unique_port_spelling_in_both_directions() 
     );
 }
 
-/// AS5-4: with `labels_name_nets_before_power` (Altium's default) a net label names a net
-/// ahead of a power port on it; without it (KiCad's rule) the power name wins. Global labels
-/// win either way.
+/// AS5-4: `labels_name_nets_before_power` decides between a local label and a power port on
+/// one net: the label with it (Altium's default), the power port without (KiCad's rule).
+/// Global labels win either way.
 #[test]
 fn net_labels_can_name_nets_ahead_of_power_ports() {
     let analyse = |labels_first: bool, global: bool| {

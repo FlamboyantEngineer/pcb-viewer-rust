@@ -572,7 +572,7 @@ impl Prim {
             return None;
         }
         // KiCad sizes every outline face at an em of 1.4 × the text size and spaces lines
-        // 1.2 em apart (`OUTLINE_FONT::GetEmSize`, `GetInterline`, D5-11); Altium's size is
+        // 1.2 em apart (D5-11); Altium's size is
         // the cap height of the face.
         let (em, pitch) = if *kicad_em {
             (height * KICAD_OUTLINE_EM, KICAD_OUTLINE_LINE_PITCH)
@@ -583,7 +583,7 @@ impl Prim {
         let lines = text.split('\n').count();
         // KiCad puts the first baseline one size below the top of a block that is
         // 1.17 sizes tall for the first line plus one pitch per further line, for stroke and
-        // outline fonts alike (`FONT::getLinePositions`).
+        // outline fonts alike.
         let first_baseline = kicad_em.then(|| {
             let block = KICAD_FIRST_LINE * height + (lines - 1) as f32 * line_pitch;
             match anchor.v {
@@ -740,14 +740,14 @@ fn word_length(text: &str) -> usize {
 /// Line pitch of outline-font text, in ems, at a line spacing of 1.
 pub const OUTLINE_LINE_PITCH: f32 = 1.15;
 
-/// KiCad's outline-font em in text sizes, for every face (`OUTLINE_FONT::GetEmSize`).
+/// KiCad's outline-font em in text sizes, for every face.
 pub const KICAD_OUTLINE_EM: f32 = 1.4;
 
-/// KiCad's outline-font line pitch in ems (`OUTLINE_FONT::GetInterline`: 1.68 × size).
+/// KiCad's outline-font line pitch in ems.
 pub const KICAD_OUTLINE_LINE_PITCH: f32 = 1.2;
 
 /// Height of the first line of a KiCad text block in text sizes, for its vertical
-/// alignment (`FONT::getLinePositions`: "1.17 is a fudge to match 6.0 positioning").
+/// alignment.
 pub const KICAD_FIRST_LINE: f32 = 1.17;
 
 /// A text's line spacing as drawn: the value when finite and positive, else 1.

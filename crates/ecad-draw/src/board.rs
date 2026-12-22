@@ -19,7 +19,8 @@ use crate::{
 
 mod regions;
 
-/// Display colour of a layer, after KiCad's default palette.
+/// Display colour of a layer: the values of KiCad's default theme, so that a board looks as it
+/// does there (recorded in `THIRD-PARTY.md`).
 pub fn layer_color(layer: Layer) -> Rgba {
     Rgba::hex(match layer {
         Layer::Copper(0) => 0xc8_3434,
@@ -816,7 +817,7 @@ fn keepout_graphic(dl: &mut DrawLayer, g: &ecad_model::board::Graphic) {
 }
 
 /// A board graphic as drawn: [`crate::graphic_prims`], with a dashed or dotted outline split
-/// into its marks (KiCad `STROKE_PARAMS::Stroke`); fills and line-ending figures stay solid.
+/// into its marks; fills and line-ending figures stay solid.
 fn board_graphic_prims(g: &ecad_model::board::Graphic) -> Vec<Prim> {
     let width = stroke_width(g.stroke.width);
     let mut prims = Vec::new();

@@ -472,7 +472,7 @@ pub fn copper_heights(board: &Board) -> Vec<(Layer, f64)> {
         .collect()
 }
 
-/// Differential pairs found from net names as KiCad finds them (`BOARD::MatchDpSuffix`): the
+/// Differential pairs found from net names as KiCad finds them: the
 /// polarity is the last character that is not a digit or `_`, `+`/`-` or `P`/`N`, and the two
 /// names agree everywhere else (`USB_D+`/`USB_D-`, `CLK_P`/`CLK_N`, `TXP`/`TXN`, `ETH_TX_P1`/
 /// `ETH_TX_N1`, `USB_D+_1`/`USB_D-_1`). The pair is named after the part before the polarity

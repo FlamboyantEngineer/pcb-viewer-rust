@@ -1797,37 +1797,37 @@ mod model_tests {
 
     #[test]
     fn trapezoid_delta_width_lengthens_the_minus_x_side() {
-        // qa/data/pcbnew/padstacks.kicad_pcb pad "2": size 3 x 2 mm, rect_delta 1 0.
+        // The sides x = ±2 are 2.4 mm long, one 0.8 mm longer and the other as much shorter.
         let pad = PadCopper {
             shape: PadShape::Trapezoid {
-                delta: Size::new(mm(1.0), 0),
+                delta: Size::new(mm(0.8), 0),
             },
-            size: Size::new(mm(3.0), mm(2.0)),
+            size: Size::new(mm(4.0), mm(2.4)),
             offset: Point::ZERO,
         };
         assert_eq!(
             corners(&pad),
             [
-                Point::from_mm(-1.5, -1.5),
-                Point::from_mm(1.5, -0.5),
-                Point::from_mm(1.5, 0.5),
-                Point::from_mm(-1.5, 1.5),
+                Point::from_mm(-2.0, -1.6),
+                Point::from_mm(2.0, -0.8),
+                Point::from_mm(2.0, 0.8),
+                Point::from_mm(-2.0, 1.6),
             ]
         );
         // A positive delta.height makes the -Y side the long one.
         let pad = PadCopper {
             shape: PadShape::Trapezoid {
-                delta: Size::new(0, mm(1.0)),
+                delta: Size::new(0, mm(0.8)),
             },
             ..pad
         };
         assert_eq!(
             corners(&pad),
             [
-                Point::from_mm(-2.0, -1.0),
-                Point::from_mm(2.0, -1.0),
-                Point::from_mm(1.0, 1.0),
-                Point::from_mm(-1.0, 1.0),
+                Point::from_mm(-2.4, -1.2),
+                Point::from_mm(2.4, -1.2),
+                Point::from_mm(1.6, 1.2),
+                Point::from_mm(-1.6, 1.2),
             ]
         );
     }
