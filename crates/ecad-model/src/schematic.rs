@@ -652,6 +652,37 @@ pub struct SchGraphic {
     pub fill: Fill,
 }
 
+/// The SPICE model of a symbol.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SimModel {
+    /// Name of the `.subckt` or `.model` in the model file; empty for a plain element such as a
+    /// resistor.
+    pub name: String,
+    /// `SUBCKT`, the `.model` type such as `NPN` or `D`, or the element letter such as `R`.
+    pub kind: String,
+    /// One line on what it is.
+    pub description: String,
+    /// The model's nodes in netlist order.
+    pub nodes: Vec<SimNode>,
+    /// Parameters given to this instance, by name.
+    pub params: Vec<(String, String)>,
+    /// File name of the model file.
+    pub file: String,
+    /// Contents of the model file.
+    pub text: String,
+}
+
+/// A node of a [`SimModel`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct SimNode {
+    /// Name in the model.
+    pub name: String,
+    /// Number of the symbol's pin it goes to; `None` leaves it open.
+    pub pin: Option<String>,
+}
+
 /// A placed symbol (one unit of a part).
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -732,6 +763,13 @@ pub struct SchSymbol {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub other_units: Vec<UnitBody>,
+    /// The simulation model, for the library writers. Readers leave the tools' own fields in
+    /// `properties` and do not set it.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub simulation: Option<SimModel>,
     /// Images inside the symbol (Altium images owned by a component or in a library symbol),
     /// sheet coordinates, already placed.
     #[cfg_attr(
