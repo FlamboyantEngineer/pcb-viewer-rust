@@ -233,25 +233,22 @@ impl Builder<'_> {
             .filter(|t| t.text.visible && t.layer == layer)
             .filter(|_| every_net || self.net.is_none() || !layer.is_copper())
         {
+            let mut prim = ecad_draw::board::board_text_prim(t);
+            // Altium text's ink includes its knockout plate. Other knockout text needs the
+            // plate below, which is measured from stroke glyphs.
             #[cfg(feature = "liberation-fonts")]
-            if let Some(ink) = ecad_draw::lettering::ink(t) {
-                for polygon in ink {
-                    merged.push(
-                        polygon
-                            .into_iter()
-                            .map(|ring| {
-                                ring.into_iter()
-                                    .map(|[x, y]| {
-                                        self.xy(Point::from_mm(f64::from(x), f64::from(y)))
-                                    })
-                                    .collect()
-                            })
-                            .collect(),
-                    );
-                }
+            if let Some(ink) = ecad_draw::lettering::ink(t).or_else(|| {
+                (!t.knockout)
+                    .then(|| ecad_draw::lettering::text_ink(&prim))
+                    .flatten()
+            }) {
+                let fills: Vec<_> = ink
+                    .into_iter()
+                    .map(|rings| ecad_draw::Prim::Fill { rings })
+                    .collect();
+                merged.extend(self.prim_polygons(&fills));
                 continue;
             }
-            let mut prim = ecad_draw::board::board_text_prim(t);
             if let ecad_draw::Prim::Text { font, .. } = &mut prim {
                 *font = ecad_draw::TextFont::Stroke;
             }

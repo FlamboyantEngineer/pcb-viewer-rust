@@ -59,5 +59,5 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 
 ## Known gaps
 
-- KiCad board text with an outline font is drawn with the stroke font.
+- KiCad knockout text with an outline font is drawn with the stroke font.
 - Edge plating, castellated edges and via fills are not modelled.
