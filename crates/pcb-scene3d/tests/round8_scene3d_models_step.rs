@@ -742,6 +742,136 @@ fn a_far_control_point_does_not_hold_the_reader() {
     }
 }
 
+impl Writer {
+    /// Places representation `part` in `whole`, moved from frame `from` to frame `to`.
+    fn place(&mut self, part: u64, whole: u64, from: u64, to: u64) {
+        let t = self.add(&format!("ITEM_DEFINED_TRANSFORMATION('','',#{from},#{to})"));
+        self.add(&format!(
+            "(REPRESENTATION_RELATIONSHIP('','',#{part},#{whole}) \
+             REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{t}) \
+             SHAPE_REPRESENTATION_RELATIONSHIP())"
+        ));
+    }
+}
+
+/// A red block with a hole inside, placed at x = 100. `outer` and `hole` name the shells.
+fn block_with_void(solid: impl Fn(u64, u64) -> String) -> String {
+    let mut w = Writer::new();
+    w.cube([4.0; 3], 2.0);
+    let hole = w.shell();
+    w.cube(ORIGIN, 10.0);
+    let outer = w.shell();
+    let hole = w.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{hole},.F.)"));
+    let solid = w.add(&solid(outer, hole));
+    w.style(solid, X);
+    let from = w.frame(ORIGIN, Z, Some(X));
+    let to = w.frame([100.0, 0.0, 0.0], Z, Some(X));
+    let part = w.shape(&[from, solid]);
+    let whole = w.shape(&[from, to]);
+    w.place(part, whole, from, to);
+    w.file()
+}
+
+/// SM8-3: the wall of a void moves, is coloured and is listed with its solid.
+#[test]
+fn a_void_belongs_to_its_solid() {
+    let text = block_with_void(|outer, hole| format!("BREP_WITH_VOIDS('body',#{outer},(#{hole}))"));
+    let (lo, hi) = ([100.0, 0.0, 0.0], [110.0, 10.0, 10.0]);
+    assert_seen("model", &look("void", &text), 624.0, lo, hi, 1e-3);
+    assert_eq!(parse(&text).unwrap().materials.len(), 1);
+    let list = parts(&text).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].id.as_str(), list[0].name.as_str()), ("1", "body"));
+    assert_seen("part", &seen([&list[0].mesh]), 624.0, lo, hi, 1e-3);
+    // Its faces look into the void, away from the material.
+    let mesh = &parse(&text).unwrap().meshes[0];
+    let middle = [105.0, 5.0, 5.0];
+    let mut checked = 0;
+    for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
+        let d: Vec<f32> = (0..3).map(|k| p[k] - middle[k]).collect();
+        if d.iter().all(|v| v.abs() < 1.5) {
+            checked += 1;
+            assert!(
+                (0..3).map(|k| d[k] * n[k]).sum::<f32>() < 0.0,
+                "{p:?} {n:?}"
+            );
+        }
+    }
+    assert_eq!(checked, 36);
+    // A new colour reaches the void too.
+    let green = recolor(&text, &[(&list[0], [0.0, 1.0, 0.0, 1.0])]).unwrap();
+    assert_eq!(parse(&green).unwrap().materials.len(), 1);
+    // A solid can name an oriented shell as its only one.
+    let text = block_with_void(|_, hole| format!("MANIFOLD_SOLID_BREP('hole',#{hole})"));
+    let list = parts(&text).unwrap();
+    let hole = list.iter().find(|p| p.name == "hole").unwrap();
+    let (lo, hi) = ([104.0, 4.0, 4.0], [106.0, 6.0, 6.0]);
+    assert_seen("hole", &seen([&hole.mesh]), 24.0, lo, hi, 1e-3);
+}
+
+/// `n` balls, here cubes, in rows of 20, a millimetre apart.
+fn grid(n: usize) -> String {
+    let mut w = Writer::new();
+    w.cube(ORIGIN, 0.5);
+    let ball = w.solid("ball");
+    let origin = w.frame(ORIGIN, Z, Some(X));
+    let part = w.shape(&[origin, ball]);
+    let whole = w.shape(&[origin]);
+    for k in 0..n {
+        let to = w.frame([(k % 20) as f64, (k / 20) as f64, 0.0], Z, Some(X));
+        w.place(part, whole, origin, to);
+    }
+    w.file()
+}
+
+/// SM8-4: every ball of a large package is there.
+#[test]
+fn every_instance_of_a_part_is_placed() {
+    for n in [256, 400, 2_000] {
+        let text = grid(n);
+        let got = within(60, "instances", move || {
+            parse(&text).map(|m| seen(&m.meshes))
+        });
+        let got = got.expect("reads");
+        assert_eq!(got.triangles, 12 * n);
+        let hi = [19.5, (n - 1) as f64 / 20.0, 0.5];
+        assert!(
+            (got.hi[1] - hi[1].floor() - 0.5).abs() < 1e-4,
+            "{n}: {got:?}"
+        );
+        assert!((got.hi[0] - hi[0]).abs() < 1e-4, "{n}: {got:?}");
+    }
+    let list = parts(&grid(400)).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].mesh.triangle_count(), 4_800);
+}
+
+/// SM8-4: an assembly that multiplies its parts beyond the limits is refused, not cut.
+#[test]
+fn an_assembly_beyond_the_limits_is_refused() {
+    // Each level places the one below it ten times.
+    let nested = |levels: usize| {
+        let mut w = Writer::new();
+        w.cube(ORIGIN, 0.5);
+        let solid = w.solid("");
+        let origin = w.frame(ORIGIN, Z, Some(X));
+        let mut part = w.shape(&[origin, solid]);
+        for level in 0..levels {
+            let whole = w.shape(&[origin]);
+            for k in 0..10 {
+                let x = f64::from(k) * 10_f64.powi(level as i32);
+                let to = w.frame([x, 0.0, 0.0], Z, Some(X));
+                w.place(part, whole, origin, to);
+            }
+            part = whole;
+        }
+        w.file()
+    };
+    assert_eq!(look("3 levels", &nested(3)).triangles, 12_000);
+    let text = nested(7);
+    assert!(within(60, "7 levels", move || parse(&text).is_none()));
+}
+
 /// SM8-9: a unit under any name is what its factor says.
 #[test]
 fn a_length_unit_is_read_by_its_factor() {
@@ -784,4 +914,29 @@ fn a_length_unit_is_read_by_its_factor() {
                 #7=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#4);\n";
     let gross = "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#6)";
     assert!((read("GROSS", gross, more) - 144.0).abs() < 1e-3);
+}
+
+/// SM8-10: the other way to place a part in an assembly.
+#[test]
+fn mapped_items_are_placed() {
+    let mut w = cube();
+    let solid = w.solid("");
+    let origin = w.frame([1.0, 0.0, 0.0], Z, Some(X));
+    let part = w.shape(&[origin, solid]);
+    let map = w.add(&format!("REPRESENTATION_MAP(#{origin},#{part})"));
+    let mut items = Vec::new();
+    let mut frames = Vec::new();
+    // The second one is turned: its X axis is along Y.
+    for (x, along) in [(11.0, X), (20.0, Y)] {
+        let to = w.frame([x, 0.0, 0.0], Z, Some(along));
+        frames.push(to);
+        items.push(w.add(&format!("MAPPED_ITEM('',#{map},#{to})")));
+    }
+    let whole = w.shape(&items);
+    let text = w.file();
+    let (lo, hi) = ([10.0, -1.0, 0.0], [20.0, 1.0, 1.0]);
+    assert_seen("mapped", &look("mapped", &text), 12.0, lo, hi, 1e-4);
+    // A file that says the same in both ways has each part once.
+    w.place(part, whole, origin, frames[0]);
+    assert_seen("both", &look("both", &w.file()), 12.0, lo, hi, 1e-4);
 }

@@ -38,7 +38,10 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
   converted to millimetres. A unit named inch, foot or mil has its usual size, any other one the
   factor the file gives.
 - **3.2** Colours come from `STYLED_ITEM`, per face. A face without a colour is grey.
-- **3.3** Assemblies are placed, nested ones too.
+- **3.3** Assemblies are placed, nested ones too, by representation relationships and by `MAPPED_ITEM`.
+  All instances of a part are shown. A `MAPPED_ITEM` whose target is a
+  `CARTESIAN_TRANSFORMATION_OPERATOR_3D` is not read. The wall of a void has the place and the colour
+  of its solid, and belongs to the same part.
 - **3.4** `step::parts` lists the parts of a file with their names and colours; `step::recolor` changes
   colours.
 - **3.5** Faces the geometry library cannot cut are left out, and only these: the other faces of the

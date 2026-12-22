@@ -21,8 +21,8 @@ use crate::mesh::Mesh;
 /// A part of a STEP model: a solid, or a feature standing on one of its faces.
 #[derive(Debug, Clone)]
 pub struct StepPart {
-    /// `1`, `2`, … for the solids, in file order, and `1.1`, `1.2`, … for the features that
-    /// stand on solid 1. The same file always gives the same ids.
+    /// `1`, `2`, … for the solids, in file order (a void belongs to its solid), and `1.1`, `1.2`, …
+    /// for the features that stand on solid 1. The same file always gives the same ids.
     pub id: String,
     /// The solid's name in the file, or its product's; may be empty.
     pub name: String,
@@ -36,13 +36,31 @@ pub struct StepPart {
 
 /// Lists the parts of a STEP file, or `None` when it does not read.
 pub fn parts(text: &str) -> Option<Vec<StepPart>> {
-    let mut out = Vec::new();
+    let mut out: Vec<StepPart> = Vec::new();
     let mut solids = 0;
+    // The place of each solid's body in `out`, and the walls of the voids in it.
+    let mut bodies: HashMap<u64, usize> = HashMap::new();
+    let mut voids: Vec<(u64, Mesh, Vec<u64>)> = Vec::new();
     read_shells(text, TOLERANCE_MM, |index, shell| {
         if shell.faces.is_empty() {
             return;
         }
+        let solid = index.solid_of_shell.get(&shell.id).copied();
+        if let Some(solid) = solid
+            && index.void_shells.contains(&shell.id)
+        {
+            let mut mesh = Mesh::new(String::new(), 0);
+            for face in &shell.faces {
+                for pose in shell.instances {
+                    add_polygon(&mut mesh, face.mesh, face.orientation, &pose.matrix);
+                }
+            }
+            let faces = shell.faces.iter().map(|f| f.id).collect();
+            voids.push((solid, mesh, faces));
+            return;
+        }
         solids += 1;
+        bodies.insert(solid.unwrap_or(shell.id), out.len());
         let name = index.name_of_shell(shell.id);
         for (k, group) in features(index, &shell.faces).iter().enumerate() {
             let mut mesh = Mesh::new(String::new(), 0);
@@ -70,6 +88,18 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
             });
         }
     })?;
+    for (solid, wall, faces) in voids {
+        // Without its outer shell a solid has no body, and nothing to see of the void.
+        let Some(body) = bodies.get(&solid).and_then(|&at| out.get_mut(at)) else {
+            continue;
+        };
+        let mesh = &mut body.mesh;
+        let first = mesh.positions.len() as u32;
+        mesh.positions.extend(wall.positions);
+        mesh.normals.extend(wall.normals);
+        mesh.indices.extend(wall.indices.iter().map(|i| first + i));
+        body.faces.extend(faces);
+    }
     (!out.is_empty()).then_some(out)
 }
 

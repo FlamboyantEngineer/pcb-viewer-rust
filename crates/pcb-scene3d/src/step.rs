@@ -13,6 +13,7 @@ mod tessellation;
 
 pub use parts::{StepPart, parts, recolor};
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -28,6 +29,10 @@ use crate::mesh::Mesh;
 
 /// Default chord tolerance for tessellation, millimetres.
 pub const TOLERANCE_MM: f64 = 0.01;
+
+/// Triangles one file may give, all instances of its shells counted: a few assemblies reach
+/// millions, and this many take about a gigabyte.
+const MAX_TRIANGLES: usize = 10_000_000;
 
 /// sRGB, like the colours the file carries.
 const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
@@ -109,7 +114,8 @@ fn read_shells(
     // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
     let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(&data))).ok()?;
     let colors = index.colors();
-    let placements = index.shell_placements(fallback);
+    let placements = index.shell_placements(fallback)?;
+    let mut triangles = 0usize;
 
     let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
     shell_ids.sort_unstable();
@@ -139,6 +145,7 @@ fn read_shells(
             .and_then(|s| colors.get(s))
             .or_else(|| colors.get(&id))
             .copied();
+        let turned = index.turned_shells.contains(&id);
         let mut faces = Vec::with_capacity(meshed.faces.len());
         for (fi, face) in meshed.faces.iter().enumerate() {
             let Some(poly) = &face.surface else { continue };
@@ -152,8 +159,13 @@ fn read_shells(
                 id,
                 color: colors.get(&id).copied().or(shell_color),
                 mesh: poly,
-                orientation: face.orientation,
+                orientation: face.orientation != turned,
             });
+            let count = poly.faces().triangle_iter().count();
+            triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
+            if triangles > MAX_TRIANGLES {
+                return None;
+            }
         }
         each(
             &index,
@@ -296,6 +308,10 @@ struct Index<'a> {
     records: BTreeMap<u64, Vec<&'a Record>>,
     /// The solid or surface model that owns each shell.
     solid_of_shell: HashMap<u64, u64>,
+    /// Shells that are the wall of a void in a solid.
+    void_shells: HashSet<u64>,
+    /// Shells used with their faces turned over (`ORIENTED_CLOSED_SHELL` with `.F.`).
+    turned_shells: HashSet<u64>,
 }
 
 fn args(r: &Record) -> &[Parameter] {
@@ -344,12 +360,44 @@ impl<'a> Index<'a> {
             }
         }
         let mut solid_of_shell = HashMap::new();
+        let mut void_shells = HashSet::new();
+        let mut turned_shells = HashSet::new();
+        // The shell that a solid names, itself or through an oriented one.
+        let mut resolve = |named: u64| {
+            let oriented = records.get(&named).into_iter().flatten().find(|r| {
+                matches!(
+                    r.name.as_str(),
+                    "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL"
+                )
+            });
+            let Some(a) = oriented.map(|r| args(r)) else {
+                return named;
+            };
+            let shell = a.get(2).and_then(as_ref).unwrap_or(named);
+            if repair::is_false(a.get(3)) {
+                turned_shells.insert(shell);
+            }
+            shell
+        };
         for (id, rs) in &records {
             for r in rs {
                 match r.name.as_str() {
                     "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => {
                         if let Some(shell) = args(r).get(1).and_then(as_ref) {
-                            solid_of_shell.insert(shell, *id);
+                            solid_of_shell.insert(resolve(shell), *id);
+                        }
+                        let mut voids = Vec::new();
+                        if r.name == "BREP_WITH_VOIDS"
+                            && let Some(list) = args(r).get(2)
+                        {
+                            refs(list, &mut voids);
+                        }
+                        for shell in voids {
+                            let shell = resolve(shell);
+                            if let Entry::Vacant(owner) = solid_of_shell.entry(shell) {
+                                owner.insert(*id);
+                                void_shells.insert(shell);
+                            }
                         }
                     }
                     // Open and closed shells of a surface model are placed and coloured
@@ -360,7 +408,7 @@ impl<'a> Index<'a> {
                             refs(items, &mut shells);
                         }
                         for shell in shells {
-                            solid_of_shell.entry(shell).or_insert(*id);
+                            solid_of_shell.entry(resolve(shell)).or_insert(*id);
                         }
                     }
                     _ => {}
@@ -370,6 +418,8 @@ impl<'a> Index<'a> {
         Self {
             records,
             solid_of_shell,
+            void_shells,
+            turned_shells,
         }
     }
 
@@ -617,8 +667,9 @@ impl<'a> Index<'a> {
     }
 
     /// A solid can be listed in both a standalone shape and an instanced
-    /// assembly. Only the latter tells us where to place it in the product.
-    fn shell_placements(&self, fallback: f64) -> HashMap<u64, Vec<Instance>> {
+    /// assembly. Only the latter tells us where to place it in the product. `None` when the
+    /// assembly is too large or too deep to place all of it.
+    fn shell_placements(&self, fallback: f64) -> Option<HashMap<u64, Vec<Instance>>> {
         let mut owners: HashMap<u64, Vec<u64>> = HashMap::new();
         let mut up = Links::new();
         let parent_first = self.parent_first_relationships();
@@ -629,6 +680,9 @@ impl<'a> Index<'a> {
                     refs(items, &mut ids);
                     for item in ids {
                         owners.entry(item).or_default().push(id);
+                        if let Some((part, m)) = self.mapped_item(item, id, fallback) {
+                            up.entry(part).or_default().push((id, Some(m)));
+                        }
                     }
                 }
             }
@@ -679,9 +733,10 @@ impl<'a> Index<'a> {
             up: &up,
             budget: WALK_BUDGET,
             expanded: HashSet::new(),
+            incomplete: false,
         };
         for (&shell, &solid) in &self.solid_of_shell {
-            let mut found = Vec::new();
+            let mut found = Found::default();
             let mut standalone = None;
             for &rep in [solid, shell]
                 .iter()
@@ -693,13 +748,33 @@ impl<'a> Index<'a> {
                 let local = Instance::new(scale.unwrap_or(fallback));
                 ascent.expanded.clear();
                 walk_up(rep, local, false, &mut ascent, &mut vec![rep], &mut found);
+                if ascent.incomplete {
+                    return None;
+                }
             }
-            if found.is_empty() {
-                found.push(Instance::new(standalone.unwrap_or(fallback)));
+            if found.instances.is_empty() {
+                let scale = standalone.unwrap_or(fallback);
+                found.instances.push(Instance::new(scale));
             }
-            out.insert(shell, found);
+            out.insert(shell, found.instances);
         }
-        out
+        Some(out)
+    }
+
+    /// The representation a `MAPPED_ITEM` in the items of representation `whole` places there,
+    /// and its placement. A target other than an `AXIS2_PLACEMENT_3D` is not read.
+    fn mapped_item(&self, item: u64, whole: u64, fallback: f64) -> Option<(u64, Mat4)> {
+        let a = args(self.record(item, "MAPPED_ITEM")?);
+        let (map, target) = (as_ref(a.get(1)?)?, as_ref(a.get(2)?)?);
+        let map = args(self.record(map, "REPRESENTATION_MAP")?);
+        let (origin, part) = (as_ref(map.first()?)?, as_ref(map.get(1)?)?);
+        for frame in [origin, target] {
+            self.record(frame, "AXIS2_PLACEMENT_3D")?;
+        }
+        // Each side has its own units, as for an `ITEM_DEFINED_TRANSFORMATION`.
+        let scale = |rep| self.representation_scale(rep).unwrap_or(fallback);
+        let from = rigid_inverse(&self.axis(origin, scale(part)));
+        Some((part, mul(&self.axis(target, scale(whole)), &from)))
     }
 }
 
@@ -733,6 +808,16 @@ type Links = HashMap<u64, Vec<(u64, Option<Mat4>)>>;
 /// beyond any real assembly, and it bounds a link graph built to multiply paths.
 const WALK_BUDGET: usize = 200_000;
 
+/// Deepest nesting of an assembly, its plain links counted.
+const MAX_ASSEMBLY_DEPTH: usize = 32;
+
+/// The placements of one shell, each once.
+#[derive(Default)]
+struct Found {
+    instances: Vec<Instance>,
+    keys: HashSet<[i64; 16]>,
+}
+
 /// The state of the placement walk of one file.
 struct Ascent<'a> {
     up: &'a Links,
@@ -741,6 +826,8 @@ struct Ascent<'a> {
     /// The (representation, placed, matrix) states already expanded from the current start:
     /// reaching one again by another path finds the same placements.
     expanded: HashSet<(u64, bool, [i64; 16])>,
+    /// Set when a limit ended the walk before all placements were found.
+    incomplete: bool,
 }
 
 /// A matrix rounded to the 1e-9 that tells placements apart.
@@ -755,9 +842,12 @@ fn walk_up(
     placed: bool,
     ascent: &mut Ascent<'_>,
     path: &mut Vec<u64>,
-    found: &mut Vec<Instance>,
+    found: &mut Found,
 ) {
-    if found.len() >= 256 || path.len() > 32 || ascent.budget == 0 {
+    if path.len() > MAX_ASSEMBLY_DEPTH || ascent.budget == 0 {
+        ascent.incomplete = true;
+    }
+    if ascent.incomplete {
         return;
     }
     ascent.budget -= 1;
@@ -786,16 +876,8 @@ fn walk_up(
         );
         path.pop();
     }
-    if leaf
-        && placed
-        && !found.iter().any(|f| {
-            f.matrix
-                .iter()
-                .zip(acc.matrix)
-                .all(|(a, b)| (a - b).abs() < 1e-9)
-        })
-    {
-        found.push(acc);
+    if leaf && placed && found.keys.insert(matrix_key(&acc.matrix)) {
+        found.instances.push(acc);
     }
 }
 
@@ -880,7 +962,7 @@ END-ISO-10303-21;
             let index = Index::new(&entities);
             let fallback = index.length_scale();
             assert!((fallback - 1.0).abs() < 1e-12);
-            let poses = index.shell_placements(fallback);
+            let poses = index.shell_placements(fallback).unwrap();
             assert_eq!(poses[&10].len(), 1);
             let pose = poses[&10][0];
             assert!((pose.mm_per_unit - 1.0).abs() < 1e-12);
@@ -900,7 +982,7 @@ END-ISO-10303-21;
 #24 = ITEM_DEFINED_TRANSFORMATION('','',#4,#22);
 #25 = (REPRESENTATION_RELATIONSHIP('','',#20,#23) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#24) SHAPE_REPRESENTATION_RELATIONSHIP());"));
             let index = Index::new(&entities);
-            let poses = index.shell_placements(index.length_scale());
+            let poses = index.shell_placements(index.length_scale()).unwrap();
             assert_eq!(poses[&10].len(), 1);
             // The assembly brings the package's local Y axis upright.
             let m = &poses[&10][0].matrix;
@@ -921,7 +1003,7 @@ END-ISO-10303-21;
 #26 = ITEM_DEFINED_TRANSFORMATION('','',#6,#6);
 #27 = (REPRESENTATION_RELATIONSHIP('','',#24,#25) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26) SHAPE_REPRESENTATION_RELATIONSHIP());");
         let index = Index::new(&entities);
-        let poses = index.shell_placements(index.length_scale());
+        let poses = index.shell_placements(index.length_scale()).unwrap();
         let pose = &poses[&10][0];
         assert!((pose.mm_per_unit - 10.0).abs() < 1e-12);
         // A vertex one centimetre from the child origin placed at 10 mm.
@@ -933,7 +1015,7 @@ END-ISO-10303-21;
         let entities = index_of(ASSEMBLY);
         let index = Index::new(&entities);
         assert!((index.length_scale() - 1.0).abs() < 1e-12);
-        let placements = index.shell_placements(index.length_scale());
+        let placements = index.shell_placements(index.length_scale()).unwrap();
         let mut at: Vec<[f64; 3]> = placements[&10]
             .iter()
             .map(|pose| apply(&pose.matrix, [1.0, 0.0, 0.0]))
@@ -968,7 +1050,7 @@ END-ISO-10303-21;
 #38 = PRODUCT_DEFINITION_SHAPE('','',#36);
 #39 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#17,#37);
 #40 = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#19,#38);");
-        let placements = Index::new(&entities).shell_placements(1.0);
+        let placements = Index::new(&entities).shell_placements(1.0).unwrap();
         let actual = placements[&10]
             .iter()
             .map(|pose| apply(&pose.matrix, [1.0, 0.0, 0.0]))
@@ -1059,7 +1141,7 @@ END-ISO-10303-21;
 #27 = (REPRESENTATION_RELATIONSHIP('','',#22,#25) REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#26) SHAPE_REPRESENTATION_RELATIONSHIP());");
         let index = Index::new(&entities);
         assert_eq!(index.solid_of_shell[&12], 13);
-        let poses = index.shell_placements(1.0);
+        let poses = index.shell_placements(1.0).unwrap();
         assert_eq!(poses[&12].len(), 1);
         let at = apply(&poses[&12][0].matrix, [0.42, 4.08, 1.75]);
         assert!(
@@ -1100,7 +1182,7 @@ END-ISO-10303-21;
         let entities = part(&extra);
         let index = Index::new(&entities);
         let start = std::time::Instant::now();
-        let poses = index.shell_placements(1.0);
+        let poses = index.shell_placements(1.0).unwrap();
         assert!(start.elapsed().as_secs_f64() < 1.0, "{:?}", start.elapsed());
         assert_eq!(poses[&10].len(), 1);
         assert_eq!(
