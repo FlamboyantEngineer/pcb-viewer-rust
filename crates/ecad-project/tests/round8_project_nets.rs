@@ -456,6 +456,14 @@ fn supply_flags_do_not_name_nets() {
     let project = analyze(SourceFormat::KiCad, vec![s.clone()]);
     assert_eq!(net(&project, "R1").as_deref(), Some("Net-(D1-K)"));
     assert_eq!(net(&project, "R2"), None);
+    let open = project
+        .pins
+        .iter()
+        .find(|p| p.designator == "R2" && p.number == "2");
+    assert_eq!(
+        open.and_then(|p| p.schematic_net.as_deref()),
+        Some("unconnected-(R2-Pad2)")
+    );
     assert_eq!(project.nets.len(), 1);
     assert_eq!(project.nets[0].pins.len(), 3, "the flag stays on the net");
     let project = analyze(SourceFormat::Altium, vec![s]);
@@ -499,12 +507,13 @@ fn nets_never_share_a_name() {
                 .into_iter()
                 .map(|r| (r.name, r.pins.len()))
                 .collect();
-            let want = [(format!("/{name}/SDA"), 2), (format!("/{name} #2/SDA"), 2)];
-            assert_eq!(
-                BTreeSet::from_iter(rows),
-                BTreeSet::from(want),
-                "{format:?}"
-            );
+            let mut want =
+                BTreeSet::from([(format!("/{name}/SDA"), 2), (format!("/{name} #2/SDA"), 2)]);
+            if format == SourceFormat::KiCad {
+                // The open second pins, which KiCad exports by name (PV-PRJ-4.3).
+                want.extend((1..=4).map(|r| (format!("unconnected-(R{r}-Pad2)"), 1)));
+            }
+            assert_eq!(BTreeSet::from_iter(rows), want, "{format:?}");
         }
     }
     // A label that reads like the generated name of another net keeps it.

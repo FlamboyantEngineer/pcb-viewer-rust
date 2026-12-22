@@ -34,7 +34,7 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
   trunk and through ports and sheet entries.
 - **2.8** A net without any pin, and a single pin without a name on its net, are not listed. A pin on a
   port that names no net is. Pins of supply symbols and of symbols whose designator starts with `#`
-  do not count here.
+  do not count here. [PROJECT.md](PROJECT.md) 4.3 names lone KiCad pins in the pin table.
 
 ## PV-NET-3 Names
 
@@ -49,10 +49,12 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
   nothing.
 - **3.4** Local and hierarchical names carry the readable path of their sheet instance: `/SDA` on the
   root, `/child/SDA` below; a sheet without a name is `?`. In an Altium design the path is left out while the name is unique.
-- **3.5** A net without a name is named after its first pin in alphabetical order. Pins of supply
-  symbols and flags (`#FLG1`) are passed over while there is another pin:
-  - KiCad: `Net-(R1-Pad2)`, or `Net-(U1A-NAME)` when the pin has a name; the units
-    after `Z` are `AA`, `AB` and so on;
+- **3.5** A net without a name gets a name from its pins. Pins of supply symbols and flags (`#FLG1`)
+  are passed over while there is another pin.
+  - KiCad prefers a unique pin name over a numbered one, then the first candidate in alphabetical
+    order. A named pin includes its unit letter on a multi-unit part (`Net-(U1A-IN)`; the units after
+    `Z` are `AA`, `AB` and so on). A repeated name also gets a pad number
+    (`Net-(U1A-IN-Pad2)`). A pin without a distinct name omits the letter (`Net-(U1-Pad2)`).
   - Altium: `NetR1_2`;
   - other sources: `Net-(R1-Pad2)`.
 - **3.6** All nets have different names. A generated name that repeats gets the instance path in front,

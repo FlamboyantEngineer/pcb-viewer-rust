@@ -355,11 +355,50 @@ pub(crate) fn sweep(gl: &Arc<egui_glow::glow::Context>) {
     }
 }
 
+/// A layer target can serve all views of the same pixel size. The failure flag already
+/// travels with every draw and identifies a view without keeping it alive.
+struct SharedTarget<T> {
+    size: (i32, i32),
+    users: Vec<Weak<AtomicBool>>,
+    value: T,
+}
+
+fn target_for<'a, T>(
+    targets: &'a mut Vec<SharedTarget<T>>,
+    view: &Arc<AtomicBool>,
+    size: (i32, i32),
+    make: impl FnOnce() -> Option<T>,
+    mut free: impl FnMut(&T),
+) -> Option<&'a T> {
+    let user = Arc::downgrade(view);
+    targets.retain_mut(|t| {
+        t.users
+            .retain(|u| u.strong_count() != 0 && !u.ptr_eq(&user));
+        if t.users.is_empty() && t.size != size {
+            free(&t.value);
+            return false;
+        }
+        true
+    });
+    if let Some(i) = targets.iter().position(|t| t.size == size) {
+        targets[i].users.push(user);
+        return Some(&targets[i].value);
+    }
+    targets.push(SharedTarget {
+        size,
+        users: vec![user],
+        value: make()?,
+    });
+    targets.last().map(|t| &t.value)
+}
+
 #[allow(unsafe_code)]
 mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use super::{Draw, GpuMesh, GpuVertex, HashMap, Run, Weak};
+    use super::{
+        AtomicBool, Draw, GpuMesh, GpuVertex, HashMap, Run, SharedTarget, Weak, target_for,
+    };
     use crate::glsl::ContextId;
     use egui_glow::glow::{self, HasContext as _};
     use std::sync::Arc;
@@ -443,7 +482,6 @@ void main() {
     /// The offscreen target of a coat: a colour buffer with a stencil, multisampled where
     /// the driver allows, resolved into a texture.
     struct Target {
-        size: (i32, i32),
         /// Where the coat is drawn: the multisampled framebuffer, or `resolve` itself.
         draw: glow::Framebuffer,
         renderbuffers: Vec<glow::Renderbuffer>,
@@ -457,7 +495,7 @@ void main() {
         programs: Option<Programs>,
         failed: bool,
         buffers: Option<HashMap<u64, Uploaded>>,
-        target: Option<Target>,
+        targets: Vec<SharedTarget<Target>>,
         nets: Option<(u64, glow::Texture, i32, i32)>,
     }
 
@@ -492,12 +530,12 @@ void main() {
         }
     }
 
-    unsafe fn delete_target(gl: &glow::Context, t: Target) {
+    unsafe fn delete_target(gl: &glow::Context, t: &Target) {
         unsafe {
             if t.draw != t.resolve {
                 gl.delete_framebuffer(t.draw);
             }
-            for rb in t.renderbuffers {
+            for &rb in &t.renderbuffers {
                 gl.delete_renderbuffer(rb);
             }
             gl.delete_framebuffer(t.resolve);
@@ -568,7 +606,6 @@ void main() {
                     if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
                     {
                         return Some(Target {
-                            size,
                             draw: fb,
                             renderbuffers: vec![c, st],
                             resolve,
@@ -594,7 +631,6 @@ void main() {
             let complete = stencil.is_some()
                 && gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
             let target = Target {
-                size,
                 draw: resolve,
                 renderbuffers: stencil.into_iter().collect(),
                 resolve,
@@ -603,7 +639,7 @@ void main() {
             if !complete {
                 log::warn!("2D: no offscreen target of {} x {} pixels", size.0, size.1);
                 gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-                delete_target(gl, target);
+                delete_target(gl, &target);
                 return None;
             }
             Some(target)
@@ -616,7 +652,7 @@ void main() {
             programs: None,
             failed: false,
             buffers: None,
-            target: None,
+            targets: Vec::new(),
             nets: None,
         };
 
@@ -671,18 +707,22 @@ void main() {
             }
         }
 
-        /// [`Self::sweep`] from outside a 2D paint, when the resources belong to `gl`. With no
-        /// mesh left the offscreen target goes too, the largest object of all.
+        /// [`Self::sweep`] from outside a 2D paint, when the resources belong to `gl`. The
+        /// offscreen targets, the largest objects of all, go with the last view that used them,
+        /// and all of them when no mesh is left.
         pub(super) fn sweep_context(&mut self, gl: &Arc<glow::Context>) {
             if self.context.as_ref() != Some(&ContextId::of(gl)) {
                 return;
             }
             self.sweep(gl);
-            if self.buffers.as_ref().is_none_or(HashMap::is_empty)
-                && let Some(t) = self.target.take()
-            {
-                unsafe { delete_target(gl, t) };
-            }
+            let idle = self.buffers.as_ref().is_none_or(HashMap::is_empty);
+            self.targets.retain(|t| {
+                let keep = !idle && t.users.iter().any(|u| u.strong_count() != 0);
+                if !keep {
+                    unsafe { delete_target(gl, &t.value) };
+                }
+                keep
+            });
         }
 
         /// Frees the buffers of meshes that no longer exist.
@@ -800,16 +840,20 @@ void main() {
             }
         }
 
-        /// The offscreen target, (re)made for `size` pixels.
-        fn target(&mut self, gl: &glow::Context, size: (i32, i32)) -> Option<&Target> {
-            if self.target.as_ref().is_some_and(|t| t.size != size) {
-                let t = self.target.take()?;
-                unsafe { delete_target(gl, t) };
-            }
-            if self.target.is_none() {
-                self.target = unsafe { make_target(gl, size) };
-            }
-            self.target.as_ref()
+        /// The offscreen target for `size` pixels, shared by the views of that size.
+        fn target(
+            &mut self,
+            gl: &glow::Context,
+            view: &Arc<AtomicBool>,
+            size: (i32, i32),
+        ) -> Option<&Target> {
+            target_for(
+                &mut self.targets,
+                view,
+                size,
+                || unsafe { make_target(gl, size) },
+                |t| unsafe { delete_target(gl, t) },
+            )
         }
 
         /// Draws `draw`; `false` when this context refuses the layer shaders or another
@@ -873,7 +917,7 @@ void main() {
 
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
-                let Some(t) = self.target(gl, size) else {
+                let Some(t) = self.target(gl, &draw.failed, size) else {
                     return false;
                 };
                 let (draw_fb, resolve, texture) = (t.draw, t.resolve, t.texture);
@@ -1068,6 +1112,37 @@ mod tests {
         for at in [[-0.31, 0.03], [0.26, 0.03], [0.81, 0.03]] {
             assert!(!covers(at), "{at:?}");
         }
+    }
+
+    #[test]
+    fn split_views_share_sizes_and_release_them_on_resize_or_drop() {
+        let mut targets = Vec::new();
+        let mut allocated = 0;
+        let mut freed = Vec::new();
+        let mut paint = |view: &Arc<AtomicBool>, width| {
+            *target_for(
+                &mut targets,
+                view,
+                (width, 600),
+                || {
+                    allocated += 1;
+                    Some(allocated)
+                },
+                |id| freed.push(*id),
+            )
+            .unwrap()
+        };
+        let a = Arc::default();
+        let b = Arc::default();
+        for _ in 0..3 {
+            assert_eq!(paint(&a, 400), 1);
+            assert_eq!(paint(&b, 600), 2);
+        }
+        assert_eq!(paint(&a, 600), 2);
+        assert_eq!(paint(&b, 700), 3);
+        drop(a);
+        assert_eq!(paint(&b, 700), 3);
+        assert_eq!(freed, [1, 2]);
     }
 
     #[test]

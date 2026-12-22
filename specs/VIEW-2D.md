@@ -60,6 +60,18 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
   other formats, a frame names the type.
 - **4.4** `legend::layer_legend` (feature `legend`) is a list of layers with colours and switches, made
   of `rusty-components` widgets. It returns whether something changed.
+- **4.5** Views on the same OpenGL context share one offscreen layer target per pixel size.
+  When a view changes size, switches to CPU layers or closes, the next layer target request,
+  or the next paint of a 3D view, frees any sizes that no view still uses.
+
+## Desktop checks
+
+On Windows 11 24H2 (26100.9911), Intel UHD Graphics 770, driver 32.0.101.7088, OpenGL 3.3,
+the `glow` renderer drew three boards at 960 × 640 with GPU layers on and off. The checks
+covered layer visibility, net highlighting, bottom view, mask openings, zoom and selection.
+An additional case used a synthetic negative plane. The GPU stayed enabled throughout
+the GPU runs. Equal and unequal split views produced the same captures before and after
+sharing the layer targets by size.
 
 ## Known gaps
 

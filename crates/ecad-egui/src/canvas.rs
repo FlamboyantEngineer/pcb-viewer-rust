@@ -627,8 +627,8 @@ impl DrawingView {
             return;
         }
         self.gpu = on;
-        self.gpu_failed
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        // Leave the shared layer target and ignore failures from pending old callbacks.
+        self.gpu_failed = Arc::default();
         self.meshes = self.drawing.layers.iter().map(|_| None).collect();
         self.gpu_substrate = self.gpu_substrate_mesh();
         self.net_mask = None;

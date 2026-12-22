@@ -225,7 +225,13 @@ impl FileLoader {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .chain(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        let root = self.roots.first().map(|r| r.to_string_lossy().into_owned());
+        // A relative project directory would be joined to itself by candidates().
+        // Resolve only the default here. Explicit variables still take precedence.
+        let root = self.roots.first().filter(|_| name == "KIPRJMOD");
+        let absolute = root
+            .filter(|r| !r.has_root())
+            .and_then(|r| std::path::absolute(r).ok());
+        let root = absolute.as_ref().or(root).map(|r| r.to_string_lossy());
         variable(name, known, root.as_deref())
     }
 }
@@ -669,6 +675,16 @@ mod tests {
             assert!(same.eq_ignore_ascii_case(dir.join(present)), "{found:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_relative_project_root_is_applied_once() {
+        // Use a file already in the crate. Candidate lookup does not decode it.
+        let loader = FileLoader::new("src");
+        let expected = std::path::absolute("src/loaders.rs").unwrap();
+        for path in ["${KIPRJMOD}/loaders.rs", "$(KIPRJMOD)/loaders.rs"] {
+            assert_eq!(loader.candidates(path), std::slice::from_ref(&expected));
+        }
     }
 
     #[test]

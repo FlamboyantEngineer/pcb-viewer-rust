@@ -101,6 +101,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   - the text begins one margin after the anchor, `0.75 h` further when there is a nose there, and is
     centred `0.0715 h` below the axis. It is upright: horizontal, or reading upwards on a vertical
     flag.
+- **3.10** In the KiCad style, text above or below a pin is anchored 0.3556 mm (14 mil)
+  from the pin centre line. This matches KiCad 11 SVG plots with the default 6 mil line.
 
 ## PV-DRAW-4 Picking
 

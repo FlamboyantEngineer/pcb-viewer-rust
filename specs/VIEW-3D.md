@@ -48,6 +48,15 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted and keep their transparency.
 
+## Desktop checks
+
+On Windows 11 24H2 (26100.9911), Intel UHD Graphics 770, driver 32.0.101.7088, OpenGL 3.3,
+an eframe `glow` host with a 24-bit depth buffer built and painted 30 successive views of
+one board with STEP and VRML models, alternating perspective and parallel projection.
+All models loaded and `unavailable()` stayed false. Windows reported 45.3–49.3 MiB of
+shared GPU memory for the process across the 30 samples. This run did not exercise
+context loss or a driver without shader support.
+
 ## Known gaps
 
 - No shadows, and no measuring.

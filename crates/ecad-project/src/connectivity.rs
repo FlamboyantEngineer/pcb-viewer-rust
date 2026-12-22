@@ -9,7 +9,7 @@ mod bus;
 mod harness;
 mod segments;
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
+    LabelKind, LabelShape, NetLabel, Pin, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
     SheetInstance, unit_letters,
 };
 use segments::Segments;
@@ -72,7 +72,7 @@ pub fn schematic_nets(schematic: &Schematic) -> Vec<SchNet> {
 /// What net building tells project analysis besides the nets.
 #[derive(Default)]
 pub(super) struct Notes {
-    /// Pins that a "no connect" mark keeps apart.
+    /// KiCad pins with nothing else at their place, with or without a "no connect" mark.
     pub(super) isolated: HashSet<PinRef>,
     /// Whether a bus name was not expanded in full.
     pub(super) bus_cut: bool,
@@ -410,9 +410,6 @@ pub(super) fn nets_for_format(
                     pin: pi,
                 };
                 let n = if alone && no_connects.contains(&at) {
-                    if format == SourceFormat::KiCad {
-                        notes.isolated.insert(pin_ref);
-                    }
                     uf.add()
                 } else {
                     anchor(&mut uf, at)
@@ -745,6 +742,13 @@ pub(super) fn nets_for_format(
                 .take(2)
                 .count();
             if real < 2 && !silent.contains(&root) {
+                // KiCad exports a pin alone as unconnected even without a no-connect mark.
+                if let [pin] = pins[..]
+                    && format == SourceFormat::KiCad
+                    && !wires_of.contains_key(&root)
+                {
+                    notes.isolated.insert(pin);
+                }
                 continue;
             }
             (
@@ -977,6 +981,32 @@ pub fn child_instance(schematic: &Schematic, instance: usize, sheet: usize) -> O
     })
 }
 
+/// KiCad adds the unit letter only when a name distinguishes the pin.
+/// A repeated name and an unconnected pin also need the logical number.
+pub(super) fn kicad_pin_name(
+    sym: &SchSymbol,
+    path: &str,
+    pin: &Pin,
+    include_pad: bool,
+) -> (bool, String) {
+    let mut reference = sym.designator_in(path).to_owned();
+    let named = !pin.name.is_empty() && pin.name != pin.number && pin.name != "~";
+    if named {
+        let unit = sym.unit_in(path);
+        if sym.unit_count > 1 || unit > 1 {
+            reference.push_str(&unit_letters(unit));
+        }
+        reference.push('-');
+        reference.push_str(&pin.name);
+    }
+    let suffix = !named || include_pad;
+    if suffix {
+        reference.push_str("-Pad");
+        reference.push_str(&pin.number);
+    }
+    (suffix, reference)
+}
+
 fn auto_name(
     schematic: &Schematic,
     instances: &[SheetInstance],
@@ -1007,23 +1037,9 @@ fn auto_name(
         return pins
             .iter()
             .map(|p| {
-                let (des, pin, sym, inst) = parts(p);
-                let mut reference = des.to_owned();
-                let unit = sym.unit_in(&inst.path);
-                if sym.unit_count > 1 || unit > 1 {
-                    reference.push_str(&unit_letters(unit));
-                }
-                let named = !pin.name.is_empty() && pin.name != pin.number;
-                let suffix =
-                    !named || repeated.contains(&(p.instance, p.symbol, pin.name.as_str()));
-                if named {
-                    reference.push('-');
-                    reference.push_str(&pin.name);
-                }
-                if suffix {
-                    reference.push_str("-Pad");
-                    reference.push_str(&pin.number);
-                }
+                let (_, pin, sym, inst) = parts(p);
+                let duplicate = repeated.contains(&(p.instance, p.symbol, pin.name.as_str()));
+                let (suffix, reference) = kicad_pin_name(sym, &inst.path, pin, duplicate);
                 (suffix, format!("Net-({reference})"))
             })
             .min()

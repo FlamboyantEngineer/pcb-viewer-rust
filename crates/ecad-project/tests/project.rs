@@ -462,7 +462,13 @@ fn stacked_pins_under_a_no_connect_stay_apart() {
     assert!(project.nets.is_empty(), "{:?}", project.nets);
     assert_eq!(project.pins.len(), 3);
     for row in &project.pins {
-        assert_eq!(row.schematic_net, row.board_net);
+        if row.number == "12" {
+            // The schematic exports even this unmarked pin. It has no board pad.
+            assert_eq!(row.schematic_net.as_deref(), Some("unconnected-(U8-Pad12)"));
+            assert_eq!(row.board_net, None);
+        } else {
+            assert_eq!(row.schematic_net, row.board_net);
+        }
     }
 }
 
@@ -1503,6 +1509,104 @@ fn automatic_net_names_use_the_source_tools_pin_priority_and_ordering() {
     let a = Project::analyze(&d, None);
     assert_eq!(net_of(&a, "C105", "1").as_deref(), Some("NetC105_1"));
     assert_eq!(net_of(&a, "R21", "1").as_deref(), Some("NetR21_1"));
+}
+
+#[test]
+fn kicad_names_named_and_unnamed_unit_pins_like_the_netlist() {
+    let mut s = sheet("top");
+    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
+    driver.unit_count = 3;
+    driver.unit = 3;
+    driver.pins[0].name = "SIGNAL".into();
+    s.symbols.push(driver);
+    s.symbols.push(resistor("Z1", "x", p(0., 0.), p(10., 0.)));
+    let project = Project::analyze(&flat(vec![s], None), None);
+    assert_eq!(
+        net_of(&project, "U4", "1").as_deref(),
+        Some("Net-(U4C-SIGNAL)")
+    );
+    assert_eq!(
+        net_of(&project, "U4", "2").as_deref(),
+        Some("Net-(U4-Pad2)")
+    );
+}
+
+#[test]
+fn kicad_names_after_a_real_pin_even_with_a_power_flag() {
+    let mut s = sheet("top");
+    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
+    driver.pins[0].name = "SIGNAL".into();
+    s.symbols.push(driver);
+    s.symbols.push(resistor("Z1", "x", p(0., 0.), p(10., 0.)));
+    s.symbols.push(SchSymbol {
+        designator: "#FLG03".into(),
+        pins: vec![Pin {
+            name: "FLAG".into(),
+            ..pin("1", p(0., 0.))
+        }],
+        ..SchSymbol::default()
+    });
+    let project = Project::analyze(&flat(vec![s], None), None);
+    assert_eq!(
+        net_of(&project, "U4", "1").as_deref(),
+        Some("Net-(U4-SIGNAL)")
+    );
+}
+
+#[test]
+fn kicad_distinguishes_pins_with_no_number() {
+    let mut s = sheet("top");
+    s.symbols.push(SchSymbol {
+        designator: "U6".into(),
+        pins: vec![
+            Pin {
+                name: "IN".into(),
+                ..pin("", p(0., 0.))
+            },
+            pin("", p(10., 0.)),
+        ],
+        ..SchSymbol::default()
+    });
+    let project = Project::analyze(&flat(vec![s], None), None);
+    let names: BTreeSet<_> = project
+        .pins
+        .iter()
+        .filter_map(|row| row.schematic_net.as_deref())
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["unconnected-(U6-IN-Pad)", "unconnected-(U6-Pad)"])
+    );
+}
+
+#[test]
+fn kicad_names_isolated_pins_without_adding_wired_nets() {
+    let mut s = sheet("top");
+    let mut driver = resistor("U4", "x", p(0., 0.), p(10., 0.));
+    driver.unit_count = 3;
+    driver.unit = 3;
+    driver.pins[0].name = "SIGNAL".into();
+    driver.pins.push(Pin {
+        name: "NC".into(),
+        electrical: ecad_model::schematic::PinElectrical::NoConnect,
+        ..pin("3", p(20., 0.))
+    });
+    driver.pins.push(Pin {
+        name: "IN".into(),
+        ..pin("", p(30., 0.))
+    });
+    s.symbols.push(driver);
+    s.no_connects.push(p(0., 0.));
+    let project = Project::analyze(&flat(vec![s], None), None);
+    assert_eq!(project.nets, []);
+    for (number, expected) in [
+        ("1", "unconnected-(U4C-SIGNAL-Pad1)"),
+        ("2", "unconnected-(U4-Pad2)"),
+        ("3", "unconnected-(U4C-NC-Pad3)"),
+        ("", "unconnected-(U4C-IN-Pad)"),
+    ] {
+        assert_eq!(net_of(&project, "U4", number).as_deref(), Some(expected));
+    }
 }
 
 #[test]

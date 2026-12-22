@@ -831,7 +831,13 @@ fn pins(
                             Some(net) if !again || contact.schematic.is_empty() => {
                                 contact.schematic.insert((*net).to_owned());
                             }
-                            None if isolated.contains(&id) => contact.no_connect = true,
+                            // Two unannotated placements can share the same designator and
+                            // number without sharing a net.
+                            None if isolated.contains(&id) && annotated(&c.designator) => {
+                                contact.isolated.get_or_insert_with(|| {
+                                    connectivity::kicad_pin_name(sym, &inst.path, pin, true).1
+                                });
+                            }
                             _ => {}
                         }
                     }
@@ -850,18 +856,12 @@ fn pins(
         }
         let mut list: Vec<PinRow> = Vec::new();
         for ((number, _), mut contact) in contacts {
-            // Match KiCad XML for explicit no-connect markers, without making
-            // them wired nets. A connected unit of a shared pin takes priority.
-            if contact.no_connect && contact.schematic.is_empty() {
-                let name = &contact.name;
-                let name = if name.is_empty() || *name == number || name == "~" {
-                    String::new()
-                } else {
-                    format!("-{name}")
-                };
-                contact
-                    .schematic
-                    .insert(format!("unconnected-({}{name}-Pad{number})", c.designator));
+            // Match KiCad XML for isolated pins, without making them wired nets. A connected
+            // unit of a shared pin takes priority.
+            if let Some(pin) = contact.isolated.take()
+                && contact.schematic.is_empty()
+            {
+                contact.schematic.insert(format!("unconnected-({pin})"));
             }
             let name = contact.name.clone();
             for (schematic_net, board_net) in contact.net_pairs() {
@@ -895,7 +895,8 @@ struct Contact {
     /// Different nets of its pins, and of its pads.
     schematic: BTreeSet<String>,
     board: BTreeSet<String>,
-    no_connect: bool,
+    /// Name of its first KiCad pin that is on no net, for `unconnected-(…)`.
+    isolated: Option<String>,
 }
 
 impl Contact {
