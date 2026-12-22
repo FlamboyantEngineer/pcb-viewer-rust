@@ -1138,7 +1138,10 @@ fn see_beyond(runs: &mut [Bare], samples: &[Sample], wide: &View<'_>, chain: &[P
 
 /// Measures one route on `view`. `wide` gives the view of the whole board when that of the
 /// request shows less.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the route, its view and the limits it is held to"
+)]
 fn measure<'a>(
     board: &Board,
     view: &View<'_>,

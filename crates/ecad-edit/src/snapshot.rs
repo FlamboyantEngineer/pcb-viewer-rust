@@ -140,6 +140,7 @@ pub(crate) fn hashed(value: &impl std::fmt::Debug) -> u64 {
         }
     }
     let mut hasher = DefaultHasher::new();
+    // The hasher takes every write.
     let _ = std::fmt::Write::write_fmt(&mut Into(&mut hasher), format_args!("{value:?}"));
     hasher.finish()
 }

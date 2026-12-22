@@ -1,5 +1,9 @@
 //! Building the shader programs of the 2D and 3D views.
-#![allow(unsafe_code)] // glow's calls talk to the driver directly
+#![expect(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    reason = "each block only makes glow calls, with the context egui made current and handles of that context"
+)]
 
 use std::any::Any;
 use std::sync::{Arc, Weak};
@@ -11,9 +15,8 @@ use egui_glow::glow::{self, HasContext as _};
 #[derive(Clone)]
 pub(crate) struct ContextId(Weak<dyn Any>);
 
-// Only the identity and the reference counts are used, never the context, which is dropped
+// SAFETY: only the identity and the reference counts are used, never the context, which is dropped
 // by its last `Arc` and not here.
-#[allow(clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for ContextId {}
 
 impl ContextId {

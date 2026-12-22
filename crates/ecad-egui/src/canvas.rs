@@ -488,7 +488,10 @@ enum Picture {
     Failed,
 }
 
-#[allow(clippy::missing_fields_in_debug)]
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the caches and textures would drown the rest"
+)]
 impl std::fmt::Debug for DrawingView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DrawingView")
@@ -1287,7 +1290,10 @@ impl DrawingView {
     }
 
     #[cfg(not(feature = "images"))]
-    #[allow(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "the same call as with the images feature"
+    )]
     fn texture(&self, _image: usize) -> Option<egui::TextureId> {
         None
     }
@@ -1449,7 +1455,7 @@ impl DrawingView {
                         let color = ink(it).apply(c32(it.color.unwrap_or(layer.color)));
                         // egui fades lines thinner than a pixel, much as KiCad's
                         // anti-aliasing does.
-                        let stroke = egui::Stroke::new((t.pen * cam.scale).max(0.6), color);
+                        let stroke = Stroke::new((t.pen * cam.scale).max(0.6), color);
                         for s in &t.strokes {
                             shapes.push(Shape::line(s.iter().map(|p| to(*p)).collect(), stroke));
                         }
@@ -1475,7 +1481,7 @@ impl DrawingView {
                             closed,
                         } if *width * cam.scale < 1.0 && points.len() >= 2 => {
                             let pts: Vec<Pos2> = points.iter().map(|p| to(*p)).collect();
-                            let stroke = egui::Stroke::new(1.0, color());
+                            let stroke = Stroke::new(1.0, color());
                             shapes.push(if *closed {
                                 Shape::closed_line(pts, stroke)
                             } else {
@@ -1490,7 +1496,7 @@ impl DrawingView {
                             shapes.push(Shape::circle_stroke(
                                 to(*center),
                                 radius * cam.scale,
-                                egui::Stroke::new(1.0, color()),
+                                Stroke::new(1.0, color()),
                             ));
                         }
                         _ => {}
@@ -1582,7 +1588,10 @@ impl DrawingView {
         shapes
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the item, where it is drawn and its look"
+    )]
     fn text_shape(
         &self,
         painter: &egui::Painter,

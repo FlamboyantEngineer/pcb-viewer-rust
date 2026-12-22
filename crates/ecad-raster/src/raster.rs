@@ -933,7 +933,7 @@ pub(crate) mod tests {
     fn masks_include_kicad_outline_text() {
         use crate::checks::{EdgeRequest, edge};
         let top = Layer::TOP_COPPER;
-        let f = Frame { ..frame_10() };
+        let f = frame_10();
         let count = |b: &Board| layer_mask(b, &f, top, None, None).area_mm2(&f);
         let kicad = text_board(Some("Arial"), TextMetrics::KiCad);
         let altium = text_board(Some("Arial"), TextMetrics::Altium);

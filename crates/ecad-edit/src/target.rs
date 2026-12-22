@@ -9,7 +9,10 @@ use crate::{Change, Conflict, Detached, ItemId, Reason, Snapshot, Violation};
 /// What a [`Target`] can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[allow(clippy::exhaustive_structs)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a target outside this crate builds it field by field"
+)]
 pub struct Access {
     /// It sees changes in the open tool that are not saved yet. A file does not: they have to be saved first,
     /// and the tool has to load the file again afterwards.

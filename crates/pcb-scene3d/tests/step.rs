@@ -338,7 +338,7 @@ fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
                     .map(pcb_scene3d::mesh::Mesh::triangle_count)
                     .sum::<usize>()
             });
-            send.send(tris).ok();
+            let _ = send.send(tris);
         });
         let tris = receive
             .recv_timeout(std::time::Duration::from_secs(20))

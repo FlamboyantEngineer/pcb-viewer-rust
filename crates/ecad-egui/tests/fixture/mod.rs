@@ -1,5 +1,5 @@
 //! Drawings and a headless egui harness shared by the view tests.
-#![allow(dead_code, missing_docs)]
+#![allow(dead_code, missing_docs, reason = "each test file uses its own part")]
 
 use std::sync::Arc;
 

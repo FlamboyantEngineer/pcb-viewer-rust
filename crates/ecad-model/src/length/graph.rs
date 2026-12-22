@@ -289,7 +289,7 @@ impl Graph {
             }
         }
 
-        // Track ends.
+        // Both ends of each track, joined where they meet.
         let mut cells = (tracks.len() >= 32).then(EndCells::new);
         let first_end = g.nodes.len();
         let mut track_ends = Vec::with_capacity(tracks.len());

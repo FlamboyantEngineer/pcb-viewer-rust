@@ -27,6 +27,11 @@
 //!
 //! Specifications: [display lists](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/DRAWING.md), [fonts](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/FONTS.md).
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+)]
+
 pub mod board;
 mod endings;
 pub mod font;
@@ -352,7 +357,7 @@ mod font_tests {
                 let (em, pitch) = if metrics == TextMetrics::KiCad {
                     (2.8, 1.2)
                 } else {
-                    (2.0 / super::TextFont::family(face).cap_ratio(), 1.15)
+                    (2.0 / TextFont::family(face).cap_ratio(), 1.15)
                 };
                 assert!((l.em - em).abs() < 1e-5, "{face} {metrics:?}: {l:?}");
                 assert!(

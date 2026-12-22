@@ -30,6 +30,11 @@
 //!
 //! Specifications: [2D view](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/VIEW-2D.md), [3D view](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/VIEW-3D.md).
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+)]
+
 pub mod camera;
 pub mod canvas;
 pub mod fonts;

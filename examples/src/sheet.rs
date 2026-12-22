@@ -554,6 +554,7 @@ fn peripherals(sheet: &mut Sheet) {
 }
 
 /// The demo schematic, one A4 sheet.
+#[must_use]
 pub fn schematic() -> Schematic {
     let mut sheet = Sheet {
         name: "sensor-node".into(),

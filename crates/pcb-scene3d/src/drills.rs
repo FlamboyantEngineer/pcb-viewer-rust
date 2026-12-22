@@ -279,8 +279,8 @@ impl Builder<'_> {
     }
 
     pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
-        let top_face = self.levels.laminate(ecad_model::layer::Side::Top);
-        let bottom_face = self.levels.laminate(ecad_model::layer::Side::Bottom);
+        let top_face = self.levels.laminate(Side::Top);
+        let bottom_face = self.levels.laminate(Side::Bottom);
         let substrate = if self.region.is_some_and(|r| r.is_flex) {
             mat::FLEX
         } else {

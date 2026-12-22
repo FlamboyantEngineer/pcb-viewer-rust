@@ -6,7 +6,7 @@
 //! cut-outs) is not merged on the CPU. Its items are drawn in order into an offscreen target
 //! with blending off, so each pixel keeps the last ink that covered it and a clear item
 //! writes transparency. The target is then composited once, with the layer's fade, the same
-//! way the merged coat used to be: overlaps are not blended twice and cut-outs show the
+//! way as a coat merged on the CPU: overlaps are not blended twice and cut-outs show the
 //! layers beneath.
 
 use std::collections::{BTreeSet, HashMap};
@@ -392,7 +392,11 @@ fn target_for<'a, T>(
     targets.last().map(|t| &t.value)
 }
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    reason = "each block only makes glow calls, with the context egui made current and handles of that context"
+)]
 mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
@@ -499,9 +503,8 @@ void main() {
         nets: Option<(u64, glow::Texture, i32, i32)>,
     }
 
-    // Raw GL handles are plain integers or JS objects owned by the one GL context; they are
+    // SAFETY: raw GL handles are plain integers or JS objects owned by the one GL context; they are
     // only touched from paint callbacks, on the thread that owns the context.
-    #[allow(clippy::non_send_fields_in_send_ty)]
     unsafe impl Send for Gpu2d {}
 
     /// A renderbuffer of `format` with `samples` (0 for none).

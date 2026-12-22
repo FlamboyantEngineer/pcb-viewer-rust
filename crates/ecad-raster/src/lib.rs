@@ -39,6 +39,11 @@
 //!
 //! Specification: [captures and checks](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/RASTER.md).
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+)]
+
 mod capture;
 pub mod checks;
 mod color;

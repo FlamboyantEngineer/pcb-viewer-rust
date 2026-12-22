@@ -1881,7 +1881,10 @@ fn altium_special_string(text: &str, sheet: &Sheet, path: &str) -> Option<String
 }
 
 /// A frame text: `baseline` is where the glyphs sit (Y up).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "where the text stands and each part of its look"
+)]
 fn frame_text(
     b: &mut B<'_>,
     text: &str,

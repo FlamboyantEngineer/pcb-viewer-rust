@@ -1,6 +1,6 @@
 //! A synthetic board with repeated placements, skipped components and missing assets.
 
-use ecad_egui::{ComponentBatches, OrbitCamera, Scene3dData, Scene3dView};
+use ecad_egui::{OrbitCamera, Scene3dData, Scene3dView};
 use ecad_model::{
     Board,
     board::{Component, Model3d},
@@ -87,7 +87,7 @@ fn batches_preserve_component_indices_missing_files_and_shared_geometry() {
     assert!(initial.meshes.iter().all(|m| m.component.is_none()));
     assert_eq!(n, scene.meshes.iter().filter(|m| !m.is_empty()).count());
     let mut loader = Loader::default();
-    let mut batches: ComponentBatches = initial
+    let mut batches = initial
         .clone()
         .component_batches(scene.clone(), board.clone());
     let (first, completed, total) = batches.next_batch(&mut loader, 2).unwrap();

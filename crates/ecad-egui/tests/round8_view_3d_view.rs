@@ -1,5 +1,5 @@
 //! Corner cases of the 3D view: cameras, the first fit and picking.
-#![allow(missing_docs)]
+#![allow(missing_docs, reason = "a test file has no public items to document")]
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

@@ -87,7 +87,10 @@ impl<'de> Deserialize<'de> for Angle {
 pub(crate) mod angle {
     use super::{Angle, Deserialize, Deserializer, Serialize, Serializer};
 
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes fields by reference
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes fields by reference"
+    )]
     pub fn serialize<S: Serializer>(value: &f64, s: S) -> Result<S::Ok, S::Error> {
         Angle(*value).serialize(s)
     }
@@ -97,27 +100,36 @@ pub(crate) mod angle {
     }
 }
 
-/// [`angle`] for three-component values such as rotations and scales.
 /// Serde default of a ratio that is 1 when absent (text line spacing, image opacity).
 pub(crate) fn one() -> f64 {
     1.0
 }
 
 /// Skips a ratio that holds its default of 1, so older readers' output is unchanged.
-#[allow(clippy::trivially_copy_pass_by_ref, clippy::float_cmp)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::float_cmp,
+    reason = "serde passes fields by reference; the default is exact"
+)]
 pub(crate) fn is_one(v: &f64) -> bool {
     *v == 1.0
 }
 
 /// Skips an angle or length that holds its default of 0.
-#[allow(clippy::trivially_copy_pass_by_ref, clippy::float_cmp)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes fields by reference"
+)]
 pub(crate) fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
 
 /// Skips an integer length that holds its default of 0.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-pub(crate) fn is_zero_coord(v: &crate::geometry::Coord) -> bool {
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes fields by reference"
+)]
+pub(crate) fn is_zero_coord(v: &Coord) -> bool {
     *v == 0
 }
 

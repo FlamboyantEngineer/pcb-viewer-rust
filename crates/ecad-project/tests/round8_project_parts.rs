@@ -222,7 +222,7 @@ fn an_empty_schematic_reports_the_parts_of_the_board() {
         ["R1 appears only in the PCB."]
     );
     let mut alone = Design::new(SourceFormat::KiCad, "t");
-    alone.board = Some(b.clone());
+    alone.board = Some(b);
     let project = Project::analyze(&alone, None);
     assert!(project.checks.is_empty(), "{:?}", project.checks);
     alone.schematic = Some(Schematic::default());

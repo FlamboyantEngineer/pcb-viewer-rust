@@ -5,6 +5,11 @@
 //! package draws the pictures of the README from it. The design is for looking at, it was
 //! never built.
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+)]
+
 mod board;
 mod pour;
 mod routes;
@@ -22,6 +27,7 @@ use ecad_model::{Design, SourceInfo};
 /// let project = ecad_project::Project::analyze(&design, None);
 /// assert!(project.checks.is_empty(), "{:?}", project.checks);
 /// ```
+#[must_use]
 pub fn design() -> Design {
     Design {
         source: SourceInfo {

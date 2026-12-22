@@ -207,7 +207,7 @@ fn polygons_that_cross_or_overlap_cover_the_same_area_everywhere() {
         pad.pads.push(Pad {
             size: Size::new(mm(1.0), mm(1.0)),
             shape: PadShape::Custom {
-                polygons: vec![polygon.clone()],
+                polygons: vec![polygon],
             },
             copper: Some(LayerSpan::THROUGH),
             ..Pad::default()
@@ -467,7 +467,7 @@ fn coordinates_at_the_ends_of_the_range_draw() {
         let tri = Contour::from_points(&[p(0.0, 0.0), p(5.0, 0.0), far]);
         b.zones.push(zone(PLANE, 1, tri.clone(), 1));
         b.graphics
-            .push(filled(Shape::Polygon(Polygon::simple(tri.clone()))));
+            .push(filled(Shape::Polygon(Polygon::simple(tri))));
         b.graphics.push(filled(Shape::Rect {
             min: Point::ZERO,
             max: far,

@@ -95,10 +95,7 @@ fn picking_prefers_pads_over_tracks_and_finds_nets() {
     assert!(hits.contains(&Owner::Track(0)));
     let mid = d.hit([10.0, 5.05], 0.01, |_| true);
     assert_eq!(mid.first(), Some(&Owner::Track(0)));
-    assert_eq!(
-        d.hit([10.0, 8.0], 0.01, |_| true),
-        [] as [ecad_draw::Owner; 0]
-    );
+    assert_eq!(d.hit([10.0, 8.0], 0.01, |_| true), [] as [Owner; 0]);
     let top = d.layer("top_copper").unwrap();
     assert!(top.items.iter().all(|i| i.net == Some(0)));
     // The mask layer holds the opening for the pad.
@@ -495,7 +492,7 @@ fn sheet_instances_draw_their_own_unit_and_fields_show_their_names() {
     assert!(refs[1].1 < refs[0].1 && refs[1].0[0] > refs[0].0[0]);
     s.symbols[0].fields[0].text.visible = false;
     let hidden = ecad_draw::sheet::sheet_drawing_in(&s, "/b", &SheetTheme::altium());
-    assert!(!texts(&hidden).contains(&"(U7B)".to_string()));
+    assert!(!texts(&hidden).contains(&"(U7B)".to_owned()));
 
     s.symbols[0].instance_states.insert(
         "/b".into(),

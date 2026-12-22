@@ -369,6 +369,7 @@ fn stackup() -> Vec<StackEntry> {
 }
 
 /// The demo board, routed and with its copper poured.
+#[must_use]
 pub fn board() -> Board {
     let stackup = stackup();
     let mut board = Board {

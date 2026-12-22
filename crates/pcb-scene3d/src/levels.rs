@@ -290,7 +290,7 @@ mod tests {
         assert!(near(l.mask(Side::Top), 0.800_099));
         assert!(near(l.mask(Side::Top) - l.mask(Side::Bottom), 1.600_198));
         // Authored outer copper of another weight is used as written; mask defaults.
-        let mut heavy = board.clone();
+        let mut heavy = board;
         heavy.stackup[1].thickness = nm(0.07);
         heavy.stackup.pop();
         let l = Levels::board(&heavy);

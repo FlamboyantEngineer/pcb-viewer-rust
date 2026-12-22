@@ -1316,7 +1316,7 @@ mod tests {
 
     #[test]
     fn polygon_holes_and_ellipses_are_kept() {
-        let poly = Shape::Polygon(crate::geometry::Polygon {
+        let poly = Shape::Polygon(Polygon {
             outline: Contour::rect(Point::ZERO, Point::from_mm(20.0, 20.0)),
             holes: vec![Contour::rect(
                 Point::from_mm(5.0, 5.0),
@@ -1390,7 +1390,7 @@ mod tests {
             max: Point::from_mm(10.0, 10.0),
             corner_radius: mm(1.0),
         };
-        let poly = Shape::Polygon(crate::geometry::Polygon::simple(Contour::rect(
+        let poly = Shape::Polygon(Polygon::simple(Contour::rect(
             Point::ZERO,
             Point::from_mm(10.0, 10.0),
         )));

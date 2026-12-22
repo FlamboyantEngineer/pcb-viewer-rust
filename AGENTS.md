@@ -26,4 +26,7 @@ cargo clean against shared outputs. No automatic retries after a safety error.
 - For build tooling changes run `python -B scripts/test_clean_build.py` and
   `python -B scripts/test_viewer_cleanup.py` first. Follow
   [the viewer workflows](docs/clean-build.md) for rendering and web checks.
+- Follow the [code quality rules](docs/code-quality.md): finished work, comments that give reasons, no hidden
+  failures, no copied blocks. Run `python3 scripts/check-slop.py` before every commit; CI runs it too.
+- For a change of that script run `python3 -B scripts/test_check_slop.py`, and run the script on the other six libraries.
 - A behaviour change updates its specification in [specs/](specs/README.md) in the same pull request.

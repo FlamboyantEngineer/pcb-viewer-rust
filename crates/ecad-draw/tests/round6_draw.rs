@@ -207,7 +207,7 @@ fn kicad_outline_text_puts_its_first_baseline_where_kicad_does() {
             assert!((first - expected).abs() < 1e-5, "{lines:?} {v:?}: {first}");
             // The hit box holds the first line's ascent above that baseline and the last
             // line's descent below its own.
-            let b = Item::new(prim.clone()).bounds();
+            let b = Item::new(prim).bounds();
             let ascent = ecad_draw::OUTLINE_ASCENT * layout.em;
             assert!((b.max[1] - (ascent - first)).abs() < 1e-4, "{v:?} {b:?}");
             let last = -first - (layout.lines - 1) as f32 * pitch;

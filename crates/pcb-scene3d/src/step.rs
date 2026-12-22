@@ -908,8 +908,6 @@ fn predefined(name: &str) -> Option<[f32; 3]> {
 }
 
 #[cfg(test)]
-// The placements under test are exact in binary floating point.
-#[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
 
