@@ -2,7 +2,25 @@
 
 use std::time::Instant;
 
-use ecad_model::geometry::{Point, inset_points, mm, signed_area};
+use ecad_model::geometry::{Point, Shape, inset_points, mm, signed_area};
+
+/// MG8-5: equal ends with another middle are the circle on that diameter.
+#[test]
+fn equal_ends_make_a_full_circle() {
+    let start = Point::from_mm(60.0, 50.0);
+    assert_eq!(
+        Shape::arc_through(start, Point::from_mm(40.0, 50.0), start),
+        Shape::Arc {
+            center: Point::from_mm(50.0, 50.0),
+            radius: mm(10.0),
+            start_angle: 0.0,
+            sweep: 360.0,
+        }
+    );
+    // Without a middle point there is nothing to go round.
+    let dot = Shape::Line { start, end: start };
+    assert_eq!(Shape::arc_through(start, start, start), dot);
+}
 
 /// MG8-7: neither a long straight run nor many vanishing edges take quadratic time.
 #[test]

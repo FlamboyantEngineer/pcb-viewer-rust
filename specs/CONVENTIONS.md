@@ -123,7 +123,8 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   the shape has no stroke.
 - **8.2** Tracks and strokes have round ends and round joins.
 - **8.3** `PathSegment::Arc::sweep` and `Shape::Arc::sweep` are signed: positive turns
-  counter-clockwise. A contour is closed; its last point joins its first.
+  counter-clockwise. A contour is closed; its last point joins its first. An arc through three
+  points whose ends are equal is the full circle on the diameter from there to the middle point.
 - **8.4** Curves become chords only when drawn. `flatten(tolerance)` keeps the chords within
   `tolerance` nanometres of the curve, with 1 to 720 steps per arc.
 - **8.5** An outline's direction carries no meaning. Holes are given as holes.

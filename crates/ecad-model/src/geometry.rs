@@ -1173,8 +1173,19 @@ impl Shape {
         }
     }
 
-    /// Makes an arc that passes through `start`, `mid` and `end`.
+    /// Makes an arc that passes through `start`, `mid` and `end`. With `start == end` and
+    /// another `mid` it is the full circle whose diameter runs from `start` to `mid` (a sweep of
+    /// 360°). Collinear points give a line.
     pub fn arc_through(start: Point, mid: Point, end: Point) -> Shape {
+        if start == end && mid != start {
+            let center = Point::new(start.x.midpoint(mid.x), start.y.midpoint(mid.y));
+            return Shape::Arc {
+                center,
+                radius: (start.distance(mid) / 2.0).round() as Coord,
+                start_angle: start.angle_from(center),
+                sweep: 360.0,
+            };
+        }
         match circle_through(start, mid, end) {
             Some(center) => {
                 let ccw = cross(start, mid, end) > 0.0;
