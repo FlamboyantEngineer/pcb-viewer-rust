@@ -45,6 +45,11 @@ impl Surface {
             _ => Self::Model,
         }
     }
+
+    /// Whether this is bare or finished copper. Copper seen through the mask is the mask's.
+    pub fn is_copper(self) -> bool {
+        matches!(self, Self::Copper | Self::Gold | Self::Tin)
+    }
 }
 
 #[cfg(test)]
