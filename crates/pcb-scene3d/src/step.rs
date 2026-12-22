@@ -5,12 +5,12 @@
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
+mod exchange;
 mod parts;
 mod tessellation;
 
 pub use parts::{StepPart, parts, recolor};
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -96,12 +96,8 @@ fn read_shells(
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
         return None;
     }
-    if !nesting_within(text, MAX_NESTING) {
-        return None;
-    }
-    let mut exchange = truck_stepio::r#in::ruststep::parser::parse(&plain_quotes(text)).ok()?;
-    let data = exchange.data.first_mut()?;
-    if !knots_are_sound(&data.entities) {
+    let mut data = exchange::read(text)?;
+    if !exchange::geometry_is_sound(&data.entities) {
         return None;
     }
     prefer_spatial_curves(&mut data.entities);
@@ -109,7 +105,8 @@ fn read_shells(
     drop_degenerate_directions(&mut data.entities);
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
-    let table = Table::from_data_section(data);
+    // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
+    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(&data))).ok()?;
     let colors = index.colors();
     let placements = index.shell_placements(fallback);
 
@@ -117,8 +114,7 @@ fn read_shells(
     shell_ids.sort_unstable();
     for &id in shell_ids {
         let shell = &table.shell[&id];
-        // A second defence behind `knots_are_sound`: the geometry kernel unwraps what it
-        // reads, so a shell it panics on is skipped (where panics unwind).
+        // As above: a shell it panics on is skipped (where panics unwind).
         let converted = catch_unwind(AssertUnwindSafe(|| table.to_compressed_shell(shell)));
         let Ok(Ok(compressed)) = converted else {
             continue;
@@ -181,120 +177,6 @@ fn read_shells(
         );
     }
     Some(())
-}
-
-/// The exchange text with the doubled quotes inside its strings (`'it''s'`), which the parser
-/// refuses, as typographic ones.
-fn plain_quotes(text: &str) -> Cow<'_, str> {
-    if !text.contains("''") {
-        return Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut in_string = false;
-    let mut rest = text;
-    while let Some(at) = rest.find('\'') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-        if in_string && rest.starts_with('\'') {
-            out.push('\u{2019}');
-            rest = &rest[1..];
-        } else {
-            out.push('\'');
-            in_string = !in_string;
-        }
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
-}
-
-/// Deepest parenthesis nesting read. Entity records nest three or four deep (a complex
-/// entity, a list of lists of points); the exchange parser recurses once per level and
-/// overflows the stack a few thousand levels down.
-const MAX_NESTING: usize = 64;
-
-/// Whether no parenthesis of the exchange text nests deeper than `limit`, outside strings
-/// (`'...'`, a quote doubled within) and comments (`/* ... */`).
-fn nesting_within(text: &str, limit: usize) -> bool {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        match b {
-            // A doubled quote closes and reopens the string, so the toggle reads it right.
-            b'\'' => match bytes[i + 1..].iter().position(|&c| c == b'\'') {
-                Some(end) => i += end + 1,
-                None => return true,
-            },
-            b'/' if bytes.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
-                Some(end) => i += end + 3,
-                None => return true,
-            },
-            b'(' => {
-                depth += 1;
-                if depth > limit {
-                    return false;
-                }
-            }
-            b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        i += 1;
-    }
-    true
-}
-
-/// Largest knot multiplicity read. A multiplicity is at most the degree plus one, and real
-/// degrees are far below this; the geometry kernel pushes one knot per unit of multiplicity
-/// and reads a negative one as `usize::MAX`.
-const MAX_MULTIPLICITY: i64 = 64;
-
-/// Whether every B-spline knot list (`B_SPLINE_CURVE_WITH_KNOTS`,
-/// `B_SPLINE_SURFACE_WITH_KNOTS`, simple or part of a complex rational spline) can be handed
-/// to the geometry kernel, which unwraps or indexes what it reads: as many multiplicities as
-/// knots, each in `1..=MAX_MULTIPLICITY`, the knots finite and non-decreasing.
-fn knots_are_sound(entities: &[EntityInstance]) -> bool {
-    let records = entities.iter().flat_map(|e| match e {
-        EntityInstance::Simple { record, .. } => vec![(record, true)],
-        EntityInstance::Complex { subsuper, .. } => subsuper.0.iter().map(|r| (r, false)).collect(),
-    });
-    for (record, simple) in records {
-        let a = args(record);
-        // (multiplicities, knots) argument positions, per parameter direction.
-        let lists: &[(usize, usize)] = match (record.name.as_str(), simple) {
-            ("B_SPLINE_CURVE_WITH_KNOTS", true) => &[(6, 7)],
-            ("B_SPLINE_CURVE_WITH_KNOTS", false) => &[(0, 1)],
-            ("B_SPLINE_SURFACE_WITH_KNOTS", true) => &[(8, 10), (9, 11)],
-            ("B_SPLINE_SURFACE_WITH_KNOTS", false) => &[(0, 2), (1, 3)],
-            _ => continue,
-        };
-        for &(m, k) in lists {
-            if !knot_list_is_sound(a.get(m), a.get(k)) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn knot_list_is_sound(multiplicities: Option<&Parameter>, knots: Option<&Parameter>) -> bool {
-    let (Some(Parameter::List(m)), Some(Parameter::List(k))) = (multiplicities, knots) else {
-        return false;
-    };
-    if m.len() != k.len() {
-        return false;
-    }
-    let counts_ok = m
-        .iter()
-        .all(|p| matches!(p, Parameter::Integer(n) if (1..=MAX_MULTIPLICITY).contains(n)));
-    let mut previous = f64::NEG_INFINITY;
-    let knots_ok = k.iter().all(|p| {
-        as_f64(p).is_some_and(|v| {
-            let ok = v.is_finite() && v >= previous;
-            previous = v;
-            ok
-        })
-    });
-    counts_ok && knots_ok
 }
 
 /// Bounds of a meshed shell's vertices and edge polylines, grown by one diagonal of
@@ -1332,18 +1214,6 @@ END-ISO-10303-21;
             apply(&poses[&10][0].matrix, [1.0, 2.0, 3.0]),
             [1.0, 2.0, 3.0]
         );
-    }
-
-    /// S6-4: the nesting scan counts parentheses outside strings and comments only.
-    #[test]
-    fn nesting_is_counted_outside_strings_and_comments() {
-        assert!(nesting_within("#1 = A((1,(2)));", 3));
-        assert!(!nesting_within("#1 = A((1,(2)));", 2));
-        assert!(nesting_within("#1 = A('((((it''s', /* (((( */ 1);", 1));
-        assert!(!nesting_within("#1 = A('it''s', ((1)));", 2));
-        // An unterminated string or comment hides nothing from the parser, which refuses it.
-        assert!(nesting_within("#1 = A('(((", 1));
-        assert!(nesting_within("#1 = A(/* (((", 1));
     }
 
     #[test]

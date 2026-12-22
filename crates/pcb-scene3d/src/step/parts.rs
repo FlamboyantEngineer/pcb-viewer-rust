@@ -14,7 +14,7 @@ use truck_meshalgo::prelude::PolygonMesh;
 use truck_meshalgo::prelude::*;
 
 use super::{FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, args, as_ref, refs};
-use super::{is_representation, plain_quotes, read_shells};
+use super::{exchange, is_representation, read_shells};
 use crate::math::{dot, normalize};
 use crate::mesh::Mesh;
 
@@ -77,8 +77,8 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
 /// everything else in it as it was. `None` when the file does not read or has no
 /// representation to attach a colour to.
 pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
-    let exchange = truck_stepio::r#in::ruststep::parser::parse(&plain_quotes(text)).ok()?;
-    let index = Index::new(&exchange.data.first()?.entities);
+    let data = exchange::read(text)?;
+    let index = Index::new(&data.entities);
     let statements = statements(text)?;
     let context = index.records.keys().find_map(|&id| {
         let r = index.records[&id].iter().find(|r| is_representation(r))?;
@@ -99,7 +99,10 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
             }
         }
     }
-    let mut next = index.records.keys().next_back()? + 1;
+    // Free ids, more than any file has faces to colour.
+    let last = *index.records.keys().next_back()?;
+    last.checked_add(u64::from(u32::MAX))?;
+    let mut next = last + 1;
     let mut added = String::new();
     let mut changed: BTreeMap<usize, String> = BTreeMap::new();
     let mut items = Vec::new();

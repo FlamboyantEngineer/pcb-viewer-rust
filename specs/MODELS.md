@@ -42,6 +42,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
   colours.
 - **3.5** Faces the geometry library cannot cut are left out. When nothing remains the model is not
   loaded.
+- **3.6** The text may start with a byte order mark, blank lines and comments. Empty lists and binary
+  literals read as a value that is not given.
 
 ## PV-MOD-4 VRML
 

@@ -27,7 +27,9 @@ panics. Constants named here are in the code of the crate given.
 | Compressed models (`pcb-scene3d`) | 256 MiB unpacked | model not loaded |
 | VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps | model not loaded |
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
-| STEP (`pcb-scene3d`) | nesting 64, knot multiplicity 64, 200 000 placement steps | model, surface or placement left out |
+| STEP text (`pcb-scene3d`) | nesting 64, integers of 18 digits, exponents of 4, words of 4096 characters | model not loaded |
+| STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64, chains of 32 definitions, 256 definitions in one | model not loaded |
+| STEP assemblies (`pcb-scene3d`) | 200 000 placement steps | placement left out |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
 
 - **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles count as 0, scales as 1,
