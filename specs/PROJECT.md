@@ -39,8 +39,11 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/project.r
   (`Pin::pad_numbers`).
 - **4.2** `net_rows` lists the nets with their pins, `net_mismatches` runs the net check of PV-PRJ-5 alone,
   `nets_of` gives the nets of one part, and `component` finds a row by designator.
-- **4.3** In a KiCad design a pin marked "no connect" is expected on the board net
-  `unconnected-(REF-NAME-PadN)`.
+- **4.3** An isolated KiCad pin on an annotated part gets an `unconnected-` net name in the pin
+  table, with or without a no-connect marker. It adds no wired net. A named pin includes its unit
+  letter on a multi-unit part (`unconnected-(U1B-IN-Pad4)`), an unnamed one omits the letter
+  (`unconnected-(U1-Pad4)`). Pins with missing numbers keep separate rows and the `-Pad` suffix. A connection on a
+  different unit of the same pad takes priority.
 
 ## PV-PRJ-5 Checks
 

@@ -45,8 +45,11 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
   nothing.
 - **3.4** Local and hierarchical names carry the readable path of their sheet instance: `/SDA` on the
   root, `/child/SDA` below. In an Altium design the path is left out while the name is unique.
-- **3.5** A net without a name is named after its first pin in alphabetical order:
-  - KiCad: `Net-(R1-Pad2)`, or `Net-(U1A-NAME)` when the pin has a name;
+- **3.5** A net without a name gets a name from its pins.
+  - KiCad prefers a physical pin over a virtual one (`#` reference), then a unique pin name over a
+    numbered one, then the first candidate in alphabetical order. A named pin includes its unit
+    letter on a multi-unit part (`Net-(U1A-IN)`). A repeated name also gets a pad number
+    (`Net-(U1A-IN-Pad2)`). A pin without a distinct name omits the letter (`Net-(U1-Pad2)`).
   - Altium: `NetR1_2`;
   - other sources: `Net-(R1-Pad2)`.
 - **3.6** A generated name that repeats gets the instance path in front, then ` #2`, ` #3` and so on.
