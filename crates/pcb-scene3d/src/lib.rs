@@ -1,11 +1,12 @@
-//! Builds a 3D scene from an [`ecad_model`] board and writes it as glTF binary (GLB).
+//! Builds a 3D scene from an [`ecad_model`] board and, with the `glb` feature, writes it as
+//! glTF binary (GLB).
 //!
 //! The scene is in millimetres with Z up and the board's midplane at Z = 0; the top side faces
 //! +Z. The laminate body includes structural films and inner copper. The outer copper, exposed
 //! finish, solder mask, silkscreen and paste are flat meshes stacked on each face with the
 //! stack-up's thicknesses (defaults without one, keeping the board's total thickness), and
 //! parts are seated on the paste. Components carry their 3D models
-//! as placements; [`glb::write_glb`] loads them through a [`loaders::ModelLoader`] and turns the
+//! as placements; `glb::write_glb` loads them through a [`loaders::ModelLoader`] and turns the
 //! scene to the Y-up frame glTF expects.
 //!
 //! Board text is drawn with the stroke font from `ecad-draw`, placed as the 2D views place it.
@@ -15,6 +16,7 @@
 
 mod copper;
 mod drills;
+#[cfg(feature = "glb")]
 pub mod glb;
 pub mod gzip;
 mod levels;

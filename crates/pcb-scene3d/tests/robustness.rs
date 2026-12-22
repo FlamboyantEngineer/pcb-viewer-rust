@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use ecad_model::board::{Board, Component, Graphic, Model3d, ModelFormat, ModelSource, Track};
 use ecad_model::geometry::{Color, Contour, Point, Shape, Stroke, mm};
 use ecad_model::layer::Layer;
-use pcb_scene3d::loaders::{NoModels, load_bytes};
-use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb};
+use pcb_scene3d::loaders::load_bytes;
+use pcb_scene3d::{SceneOptions, build_scene};
 
 fn board() -> Board {
     Board {
@@ -96,10 +96,14 @@ fn non_finite_and_overflowing_values_build_a_finite_scene() {
                 mesh.name
             );
         }
-        let glb = write_glb(&scene, &b, &mut NoModels);
-        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
-        assert!(!json.contains("null"), "{v}: {json}");
+        #[cfg(feature = "glb")]
+        {
+            use pcb_scene3d::{glb::write_glb, loaders::NoModels};
+            let glb = write_glb(&scene, &b, &mut NoModels);
+            let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+            let json = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+            assert!(!json.contains("null"), "{v}: {json}");
+        }
     }
 }
 

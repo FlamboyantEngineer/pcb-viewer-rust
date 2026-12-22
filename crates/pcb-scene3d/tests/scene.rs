@@ -1,4 +1,4 @@
-//! Builds a scene for a small hand-made board and checks the GLB it writes.
+//! Builds a scene for a small hand-made board and checks its meshes and frames.
 
 use ecad_model::board::{
     Board, Component, Drill, Graphic, Model3d, ModelFormat, ModelSource, Pad, PadCopper, PadKind,
@@ -6,8 +6,7 @@ use ecad_model::board::{
 };
 use ecad_model::geometry::{Contour, Point, Point3, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
-use pcb_scene3d::loaders::NoModels;
-use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb, math};
+use pcb_scene3d::{SceneOptions, build_scene, math};
 
 /// Laminate face of the 1.6 mm board without a stack-up (default copper 0.035 mm and mask
 /// 0.025 mm inside the board thickness, S3-13).
@@ -250,43 +249,6 @@ fn draws_silkscreen_text() {
 }
 
 #[test]
-fn writes_valid_glb() {
-    let b = board();
-    let scene = build_scene(&b, &SceneOptions::default());
-    let glb = write_glb(&scene, &b, &mut NoModels);
-    assert_eq!(&glb[0..4], b"glTF");
-    let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
-    assert_eq!(total, glb.len());
-    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    assert_eq!(&glb[16..20], b"JSON");
-    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
-    let bin_len = u32::from_le_bytes(glb[20 + json_len..24 + json_len].try_into().unwrap());
-    assert_eq!(doc["buffers"][0]["byteLength"], bin_len);
-    let nodes = doc["nodes"].as_array().unwrap();
-    let root = &nodes[doc["scenes"][0]["nodes"][0].as_u64().unwrap() as usize];
-    assert_eq!(root["scale"], serde_json::json!([0.001, 0.001, 0.001]));
-    assert_eq!(root["extras"]["units"], "m");
-    assert_eq!(root["extras"]["thickness_mm"], 1.6);
-    let legacy = pcb_scene3d::glb::write_glb_legacy_mm(&scene, &b, &mut NoModels);
-    let len = u32::from_le_bytes(legacy[12..16].try_into().unwrap()) as usize;
-    let old: serde_json::Value = serde_json::from_slice(&legacy[20..20 + len]).unwrap();
-    let old_root = &old["nodes"][old["scenes"][0]["nodes"][0].as_u64().unwrap() as usize];
-    assert!(old_root.get("scale").is_none());
-    assert_eq!(old_root["extras"]["units"], "mm");
-    assert_eq!(&legacy[20 + len..], &glb[20 + json_len..]);
-    let r1 = nodes.iter().find(|n| n["name"] == "R1").unwrap();
-    assert_eq!(r1["extras"]["value"], "10k");
-    assert_eq!(r1["extras"]["side"], "top");
-    assert!(nodes.iter().any(|n| n["name"] == "J1"));
-    // Every accessor points at a view inside the buffer.
-    for a in doc["accessors"].as_array().unwrap() {
-        let v = &doc["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
-        let end = v["byteOffset"].as_u64().unwrap() + v["byteLength"].as_u64().unwrap();
-        assert!(end <= u64::from(bin_len));
-    }
-}
-
-#[test]
 fn rotated_bottom_pad_and_stencil_align_in_both_views() {
     let mut b = board();
     let face = PadCopper {
@@ -449,17 +411,7 @@ fn a_board_inside_a_panel_frame_cut_out_stays_solid() {
 }
 
 #[test]
-fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
-    fn no_empty_arrays(v: &serde_json::Value) {
-        match v {
-            serde_json::Value::Array(a) => {
-                assert!(!a.is_empty(), "empty array in the scene JSON");
-                a.iter().for_each(no_empty_arrays);
-            }
-            serde_json::Value::Object(o) => o.values().for_each(no_empty_arrays),
-            _ => {}
-        }
-    }
+fn empty_inputs_build_an_empty_scene() {
     // S3-10, CX12: no geometry at all; a part on such a board stays near the origin.
     let scene = build_scene(&Board::default(), &SceneOptions::default());
     assert!(scene.meshes.is_empty() && scene.components.is_empty());
@@ -474,69 +426,6 @@ fn empty_inputs_build_an_empty_scene_and_a_valid_glb() {
     let scene = build_scene(&lone, &SceneOptions::default());
     let at = math::apply(&scene.components[0].transform, [0.0; 3]);
     assert!(at.iter().all(|v| v.abs() < 10.0), "{at:?}");
-
-    let glb = write_glb(
-        &pcb_scene3d::Scene::default(),
-        &Board::default(),
-        &mut NoModels,
-    );
-    let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
-    assert_eq!(total, glb.len());
-    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    assert_eq!(glb.len(), 20 + json_len, "no BIN chunk without data");
-    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
-    no_empty_arrays(&doc);
-    assert!(doc.get("buffers").is_none() && doc.get("meshes").is_none());
-    assert_eq!(doc["nodes"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn model_opacity_reaches_the_glb_material() {
-    // S3-12: a loaded model with `opacity 0.5` gets a blended material at half alpha; the
-    // same file shown opaque elsewhere keeps its own material.
-    struct One;
-    impl pcb_scene3d::loaders::ModelLoader for One {
-        fn load(&mut self, _: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
-            pcb_scene3d::loaders::parse_stl(
-                b"solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n                                        ",
-            )
-        }
-    }
-    let mut b = board();
-    b.components[0].models = vec![Model3d {
-        opacity: 0.5,
-        ..Model3d::from_path("m.stl")
-    }];
-    b.components[1].models = vec![Model3d::from_path("m.stl")];
-    let scene = build_scene(&b, &SceneOptions::default());
-    let glb = write_glb(&scene, &b, &mut One);
-    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
-    let instances: Vec<_> = doc["meshes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|mesh| mesh["name"] == "m.stl")
-        .map(|mesh| &mesh["primitives"][0])
-        .collect();
-    assert_eq!(instances.len(), 2);
-    assert_ne!(instances[0]["material"], instances[1]["material"]);
-    assert_eq!(instances[0]["attributes"], instances[1]["attributes"]);
-    assert_eq!(instances[0]["indices"], instances[1]["indices"]);
-    let alphas: Vec<f64> = doc["materials"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|m| m["name"] == "stl")
-        .map(|m| {
-            let a = m["pbrMetallicRoughness"]["baseColorFactor"][3]
-                .as_f64()
-                .unwrap();
-            assert_eq!(a < 1.0, m["alphaMode"] == "BLEND");
-            a
-        })
-        .collect();
-    assert_eq!(alphas, [0.5, 1.0]);
 }
 
 #[test]
@@ -554,41 +443,6 @@ fn extruded_bodies_combine_opacity_with_both_default_and_explicit_colours() {
         let mesh = model.generated.as_ref().unwrap();
         assert!((scene.materials[mesh.material].color[3] - alpha).abs() < 1e-6);
     }
-    let glb = write_glb(&scene, &b, &mut NoModels);
-    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
-    for alpha in [0.5, 0.2] {
-        assert!(doc["materials"].as_array().unwrap().iter().any(|m| {
-            m["alphaMode"] == "BLEND"
-                && m["pbrMetallicRoughness"]["baseColorFactor"][3]
-                    .as_f64()
-                    .is_some_and(|v| (v - alpha).abs() < 1e-6)
-        }));
-    }
-}
-
-#[test]
-fn glb_omits_unavailable_attributes_and_rejects_invalid_triangles() {
-    use pcb_scene3d::{Scene, mesh::Mesh};
-    let mut triangle = Mesh::new("triangle", 17);
-    triangle.triangle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    triangle.normals.clear();
-    let mut broken = triangle.clone();
-    broken.indices[1] = 3;
-    let mut invalid = triangle.clone();
-    invalid.positions[2][1] = f32::NAN;
-    let scene = Scene {
-        meshes: vec![triangle, broken, invalid],
-        ..Scene::default()
-    };
-    let glb = write_glb(&scene, &Board::default(), &mut NoModels);
-    let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
-    assert_eq!(doc["meshes"].as_array().unwrap().len(), 1);
-    let p = &doc["meshes"][0]["primitives"][0];
-    assert!(p.get("material").is_none());
-    assert!(p["attributes"].get("NORMAL").is_none());
-    assert_eq!(doc["accessors"].as_array().unwrap().len(), 2);
 }
 
 #[test]

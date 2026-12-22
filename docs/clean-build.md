@@ -17,7 +17,7 @@ keeps the same lease and the files produced by its earlier stages.
 | Measure synthetic large-board frame times | `python scripts/clean-build.py test --locked --release -p ecad-egui --test view_speed -- --ignored --nocapture` |
 | Compile benchmark targets | `python scripts/clean-build.py bench --locked --workspace --no-run` |
 | Run STEP model regressions | `python scripts/clean-build.py test --locked -p pcb-scene3d --features step` |
-| Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step --example model2glb -- "part.step" "part.glb"` |
+| Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- "part.step" "part.glb"` |
 | Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
 | Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps` |
