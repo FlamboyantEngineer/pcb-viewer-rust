@@ -135,43 +135,14 @@ enum Job {
     Barrels,
 }
 
-/// `make(0..count)`, in index order. On native targets the calls share up to eight threads,
-/// so a section takes about as long as its slowest part (usually a plane layer) instead of
-/// the sum of its parts; WebAssembly (one thread) runs them in turn.
+/// Most threads a board section is built on; more would only wait for its slowest part.
+const SECTION_THREADS: usize = 8;
+
+/// `make(0..count)`, in index order, on up to [`SECTION_THREADS`] threads, so a section takes
+/// about as long as its slowest part (usually a plane layer) instead of the sum of its parts.
 fn run_jobs<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let threads = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(8)
-            .min(count);
-        if threads > 1 {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            let next = AtomicUsize::new(0);
-            let run = || {
-                let mut out = Vec::new();
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    if i >= count {
-                        break out;
-                    }
-                    out.push((i, make(i)));
-                }
-            };
-            let mut all = std::thread::scope(|scope| {
-                let workers: Vec<_> = (1..threads)
-                    .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, run).ok())
-                    .collect();
-                // If the host cannot start a helper, this thread drains the queue itself.
-                let mut all = run();
-                for w in workers {
-                    all.extend(w.join().expect("board section worker panicked"));
-                }
-                all
-            });
-            all.sort_unstable_by_key(|(i, _)| *i);
-            return all.into_iter().map(|(_, t)| t).collect();
-        }
-    }
-    (0..count).map(make).collect()
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(SECTION_THREADS);
+    crate::jobs::run_indexed(&(0..count).collect::<Vec<_>>(), threads, make)
 }

@@ -238,28 +238,33 @@ impl Scene3dData {
 
         let workers = parallelism.clamp(1, jobs.len());
         let next = AtomicUsize::new(0);
+        let decode_next = || {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let model = jobs.get(id)?;
+            let meshes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                prepare_model(decode(model))
+            }))
+            .unwrap_or_default();
+            Some((id, meshes))
+        };
         std::thread::scope(|scope| {
             let (tx, rx) = sync_channel(workers);
             for _ in 0..workers {
-                let (tx, jobs, next, decode) = (tx.clone(), &jobs, &next, &decode);
-                scope.spawn(move || {
-                    loop {
-                        let id = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(model) = jobs.get(id) else {
-                            break;
-                        };
-                        let meshes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            prepare_model(decode(model))
-                        }))
-                        .unwrap_or_default();
-                        if tx.send((id, meshes)).is_err() {
+                let tx = tx.clone();
+                let work = move || {
+                    while let Some(result) = decode_next() {
+                        if tx.send(result).is_err() {
                             break;
                         }
                     }
-                });
+                };
+                // Fewer workers will do when the system refuses a thread.
+                let _ = std::thread::Builder::new().spawn_scoped(scope, work);
             }
             drop(tx);
-            for (id, meshes) in rx {
+            // The workers leave nothing to decode here, unless none could be started.
+            let results = rx.into_iter().chain(std::iter::from_fn(decode_next));
+            for (id, meshes) in results {
                 progress.cache[id] = Some(meshes);
                 for &i in &placements[id] {
                     pending[i] -= 1;

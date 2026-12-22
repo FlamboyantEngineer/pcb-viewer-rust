@@ -19,6 +19,7 @@ mod drills;
 #[cfg(feature = "glb")]
 pub mod glb;
 pub mod gzip;
+pub mod jobs;
 mod levels;
 pub mod loaders;
 pub mod math;
