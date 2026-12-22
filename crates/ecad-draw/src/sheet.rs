@@ -769,8 +769,12 @@ impl B<'_> {
         } else {
             !(90.0..=270.0).contains(&dir)
         };
-        // KiCad keeps pin text 4 mil clear of the pin's pen.
-        let gap = mm(0.1016) + mm(f64::from(line) / 2.0);
+        // KiCad 11 plots the anchors 14 mil off the stem with its default 6 mil line.
+        let gap = if kicad {
+            mm(0.3556)
+        } else {
+            mm(0.1016) + mm(f64::from(line) / 2.0)
+        };
         let show_name = p.show_name && !p.name.is_empty() && p.name != "~";
         let side_offset = |q: Point, d: Coord| {
             if vertical {
