@@ -26,6 +26,7 @@ panics. Constants named here are in the code of the crate given.
 | Coordinates in 3D (`pcb-scene3d`) | 1 km from the scene's origin | moved to that distance |
 | Compressed models (`pcb-scene3d`) | 256 MiB unpacked | model not loaded |
 | VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps | model not loaded |
+| VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
 | STEP (`pcb-scene3d`) | nesting 64, knot multiplicity 64, 200 000 placement steps | model, surface or placement left out |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
 

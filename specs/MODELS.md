@@ -47,7 +47,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 
 - **4.1** `IndexedFaceSet` shapes are read, with transforms, `DEF` and `USE`, and `Color`, `Normal`,
   `ccw` and `creaseAngle`. Other geometry nodes are skipped.
-- **4.2** Colour, transparency and shininess come from the `Material` node.
+- **4.2** Colour, transparency and shininess come from the `Material` node. Shapes that differ in one of
+  them keep their own materials.
+- **4.3** A line ends at a line feed, a carriage return or both.
 
 ## PV-MOD-5 STL
 
