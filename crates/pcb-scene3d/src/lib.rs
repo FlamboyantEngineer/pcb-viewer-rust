@@ -331,7 +331,7 @@ impl<'a> Builder<'a> {
                 meshes: Vec::new(),
                 components: Vec::new(),
             },
-            tol_nm: options.tolerance * 1e6,
+            tol_nm: finite_or(options.tolerance, SceneOptions::default().tolerance) * 1e6,
             limit: {
                 let mut b = BBox::EMPTY;
                 for o in &board.outlines {

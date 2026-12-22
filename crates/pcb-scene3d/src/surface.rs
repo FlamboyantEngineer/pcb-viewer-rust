@@ -46,16 +46,25 @@ pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> 
         .as_deref()
         .unwrap_or_default()
         .to_ascii_lowercase();
+    // Whole words: "phosphorus" is not OSP.
+    let words: Vec<&str> = finish
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let bare = matches!(words[..], ["copper" | "cu"])
+        || words
+            .array_windows::<2>()
+            .any(|w| matches!(w, ["bare", "copper" | "cu"]));
     let copper = Color::rgb(0xc5, 0x76, 0x40);
     let (name, tint, roughness) = if finish.contains("hasl")
-        || finish
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| matches!(word, "tin" | "sn" | "hal" | "snpb"))
+        || words
+            .iter()
+            .any(|word| matches!(*word, "tin" | "sn" | "hal" | "snpb"))
         || finish.contains("hot air")
         || finish.contains("silver")
     {
         ("tin", Color::rgb(0xd1, 0xd0, 0xca), 0.38)
-    } else if finish.contains("bare copper") || finish.contains("osp") {
+    } else if bare || words.contains(&"osp") {
         ("copper", copper, 0.35)
     } else {
         // ENIG is the display default for unspecified finishes, including "None".

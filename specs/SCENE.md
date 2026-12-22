@@ -34,7 +34,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **3.4** Colours come from the options, then the stack-up, then the board: green mask and white
   silkscreen when nothing is set.
 - **3.5** The finish name sets exposed copper: tin for HASL, tin and silver, copper for OSP and bare
-  copper, gold otherwise. `finish_color` overrides it.
+  copper, gold otherwise. The words `OSP`, `bare copper` and `bare Cu` count anywhere in the name,
+  `copper` and `Cu` only alone. `finish_color` overrides it.
 - **3.6** Clear artwork, negative planes and knockout text follow PV-CONV-7.
 - **3.7** `build_net_overlay(board, &options, &NetFilter)` builds the copper of one net, by layer and
   barrels.

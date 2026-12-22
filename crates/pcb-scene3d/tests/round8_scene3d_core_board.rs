@@ -1,0 +1,231 @@
+//! PV-SCN-2 to 4: holes, foils, vias, polygons, odd stack regions, placeholders and
+//! coordinates far off the board.
+
+use ecad_model::board::{
+    Board, BoardText, Component, Drill, Graphic, Hole, Model3d, Pad, PadKind, StackRegion,
+    TextRole, Track, Via, ViaMask, Zone,
+};
+use ecad_model::geometry::{
+    Contour, PathSegment, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
+};
+use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{NetFilter, Scene, SceneOptions, build_net_overlay, build_scene, mat};
+
+const TOP: Layer = Layer::TOP_COPPER;
+const BOTTOM: Layer = Layer::BOTTOM_COPPER;
+
+fn board() -> Board {
+    Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![rect(-10.0, -10.0, 10.0, 10.0)],
+        ..Board::default()
+    }
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
+    Contour::rect(Point::from_mm(x0, y0), Point::from_mm(x1, y1))
+}
+
+fn via(x: f64, diameter: f64, drill: f64) -> Via {
+    Via {
+        position: Point::from_mm(x, 0.0),
+        diameter: mm(diameter),
+        drill: mm(drill),
+        span: LayerSpan::THROUGH,
+        net: None,
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    }
+}
+
+fn pad(x: f64, y: f64) -> Pad {
+    Pad {
+        position: Point::from_mm(x, y),
+        size: Size::new(mm(1.0), mm(1.0)),
+        ..Pad::default()
+    }
+}
+
+fn hole(x: f64, y: f64, diameter: f64, plated: bool) -> Hole {
+    Hole {
+        position: Point::from_mm(x, y),
+        drill: Drill {
+            diameter: mm(diameter),
+            plated,
+            ..Drill::default()
+        },
+        ..Hole::default()
+    }
+}
+
+fn slot(x: f64, y: f64, turn: f64) -> Hole {
+    let mut h = hole(x, y, 1.0, true);
+    h.drill.slot_length = Some(mm(5.0));
+    h.drill.slot_rotation = turn;
+    h
+}
+
+fn graphic(shape: Shape, filled: bool, width: i64) -> Graphic {
+    Graphic {
+        layer: TOP,
+        shape,
+        stroke: Stroke {
+            width,
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net: None,
+        clear: false,
+        keepout: None,
+    }
+}
+
+fn disc(x: f64, y: f64, radius: f64) -> Graphic {
+    let shape = Shape::Circle {
+        center: Point::from_mm(x, y),
+        radius: mm(radius),
+    };
+    graphic(shape, true, 0)
+}
+
+fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Shape {
+    Shape::Line {
+        start: Point::from_mm(x0, y0),
+        end: Point::from_mm(x1, y1),
+    }
+}
+
+fn track(shape: Shape, width: i64) -> Track {
+    Track {
+        layer: TOP,
+        width,
+        shape,
+        net: None,
+        component: None,
+    }
+}
+
+fn zone(outline: Contour, holes: Vec<Contour>, fill: Vec<Polygon>) -> Zone {
+    Zone {
+        layer: TOP,
+        net: None,
+        outline,
+        holes,
+        fill,
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    }
+}
+
+fn region(layers: Vec<StackEntry>, top: i64, bottom: i64) -> StackRegion {
+    StackRegion {
+        name: String::new(),
+        stack_name: String::new(),
+        is_flex: true,
+        polygon: Polygon::simple(rect(-5.0, -5.0, 5.0, 5.0)),
+        layers,
+        materials: Vec::new(),
+        top,
+        bottom,
+    }
+}
+
+fn copper_row(layer: Option<Layer>) -> StackEntry {
+    StackEntry {
+        layer,
+        material: StackMaterial::Copper,
+        thickness: mm(0.035),
+        ..StackEntry::default()
+    }
+}
+
+fn scene(board: &Board) -> Scene {
+    build_scene(board, &SceneOptions::default())
+}
+
+fn mesh<'a>(scene: &'a Scene, name: &str) -> Option<&'a Mesh> {
+    scene.meshes.iter().find(|m| m.name == name)
+}
+
+fn hit(p: [[f32; 2]; 3], [x, y]: [f32; 2]) -> bool {
+    let edge = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    let d = [edge(p[0], p[1]), edge(p[1], p[2]), edge(p[2], p[0])];
+    let area: f32 = d.iter().sum();
+    area.abs() > 1e-8 && d.iter().all(|v| v * area.signum() >= -1e-7)
+}
+
+/// Whether a triangle of the named meshes covers a point seen from above.
+fn covers(scene: &Scene, name: &str, at: [f32; 2]) -> bool {
+    scene.meshes.iter().filter(|m| m.name == name).any(|m| {
+        m.indices.as_chunks::<3>().0.iter().any(|t| {
+            let corners = t.map(|i| {
+                let [x, y, _] = m.positions[i as usize];
+                [x, y]
+            });
+            hit(corners, at)
+        })
+    })
+}
+
+/// The same for a layer of the 2D drawing.
+fn drawn_2d(board: &Board, layer: Layer, at: [f32; 2]) -> bool {
+    let options = ecad_draw::board::BoardOptions::default();
+    let drawing = ecad_draw::board::board_drawing(board, &options);
+    let Some(layer) = drawing.layer(&layer.key()) else {
+        return false;
+    };
+    let m = ecad_draw::tess::Mesh2::board_layer(layer);
+    m.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .any(|t| hit(t.map(|i| m.positions[i as usize]), at))
+}
+
+/// S38-10: a tolerance that is not a number falls back to the default.
+#[test]
+fn odd_tolerances_still_build_round_boards() {
+    let mut b = board();
+    b.outlines = vec![Contour::circle(Point::ZERO, mm(10.0))];
+    b.holes.push(hole(0.0, 0.0, 1.0, false));
+    for tolerance in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0, 0.2] {
+        let options = SceneOptions {
+            tolerance,
+            ..SceneOptions::default()
+        };
+        let s = build_scene(&b, &options);
+        assert!(covers(&s, "board_faces", [5.0, 0.1]), "{tolerance}");
+        assert!(!covers(&s, "board_faces", [0.0, 0.0]), "{tolerance}");
+    }
+}
+
+/// S38-12: the finish is matched by word.
+#[test]
+fn finish_names_are_matched_by_word() {
+    for (finish, material) in [
+        ("Electroless nickel-phosphorus / immersion gold", "gold"),
+        ("ENIG", "gold"),
+        ("None", "gold"),
+        ("Copper", "copper"),
+        ("Cu", "copper"),
+        ("Bare Cu", "copper"),
+        ("bare copper", "copper"),
+        ("OSP", "copper"),
+        ("ENTEK/OSP", "copper"),
+        ("HT_OSP", "copper"),
+        ("Gold over copper", "gold"),
+        ("Immersion silver", "tin"),
+        ("Sn/Pb", "tin"),
+    ] {
+        let b = Board {
+            finish: Some(finish.into()),
+            ..board()
+        };
+        assert_eq!(scene(&b).materials[mat::FINISH].name, material, "{finish}");
+    }
+}
