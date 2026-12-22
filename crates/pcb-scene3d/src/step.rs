@@ -5,8 +5,12 @@
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
+mod parts;
 mod tessellation;
 
+pub use parts::{StepPart, parts, recolor};
+
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -34,13 +38,68 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
 
 /// [`parse`] with a chosen chord tolerance in millimetres.
 pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel> {
+    let mut out = LoadedModel::default();
+    let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
+    read_shells(text, tolerance_mm, |_, shell| {
+        for face in shell.faces {
+            let color = face.color.unwrap_or(DEFAULT_COLOR);
+            let key = color.map(|v| (v * 1000.0) as u32);
+            let mi = *by_color.entry(key).or_insert_with(|| {
+                out.materials.push(Material::from_srgb_f32(
+                    &format!("step{}", out.materials.len()),
+                    color,
+                    0.0,
+                    0.5,
+                ));
+                out.meshes.push(Mesh::new(
+                    format!("step{}", out.meshes.len()),
+                    out.materials.len() - 1,
+                ));
+                out.meshes.len() - 1
+            });
+            for pose in shell.instances {
+                add_polygon(
+                    &mut out.meshes[mi],
+                    face.mesh,
+                    face.orientation,
+                    &pose.matrix,
+                );
+            }
+        }
+    })?;
+    (!out.is_empty()).then_some(out)
+}
+
+/// A tessellated face of a shell.
+struct FaceMesh<'a> {
+    /// The `ADVANCED_FACE`; `None` when the faces cannot be told apart.
+    id: Option<u64>,
+    color: Option<[f32; 4]>,
+    /// In the file's units, before placement.
+    mesh: &'a PolygonMesh,
+    orientation: bool,
+}
+
+/// A tessellated shell and where it stands.
+struct ShellMesh<'a> {
+    id: u64,
+    faces: Vec<FaceMesh<'a>>,
+    instances: &'a [Instance],
+}
+
+/// Reads and tessellates every shell of a STEP file, in the order of their ids.
+fn read_shells(
+    text: &str,
+    tolerance_mm: f64,
+    mut each: impl FnMut(&Index, ShellMesh),
+) -> Option<()> {
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
         return None;
     }
     if !nesting_within(text, MAX_NESTING) {
         return None;
     }
-    let mut exchange = truck_stepio::r#in::ruststep::parser::parse(text).ok()?;
+    let mut exchange = truck_stepio::r#in::ruststep::parser::parse(&plain_quotes(text)).ok()?;
     let data = exchange.data.first_mut()?;
     if !knots_are_sound(&data.entities) {
         return None;
@@ -54,8 +113,6 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
     let colors = index.colors();
     let placements = index.shell_placements(fallback);
 
-    let mut out = LoadedModel::default();
-    let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
     let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
     shell_ids.sort_unstable();
     for &id in shell_ids {
@@ -96,6 +153,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             .and_then(|s| colors.get(s))
             .or_else(|| colors.get(&id))
             .copied();
+        let mut faces = Vec::with_capacity(meshed.faces.len());
         for (fi, face) in meshed.faces.iter().enumerate() {
             let Some(poly) = &face.surface else { continue };
             // A face whose trim was lost is meshed over its whole parameter range, which
@@ -103,34 +161,50 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             if reach.is_some_and(|r| !r.contains(poly.positions())) {
                 continue;
             }
-            let face_color = if ids_match {
-                face_ids[original_faces.kept[fi]]
-                    .and_then(|f| colors.get(&f))
-                    .copied()
-            } else {
-                None
-            };
-            let color = face_color.or(shell_color).unwrap_or(DEFAULT_COLOR);
-            let key = color.map(|v| (v * 1000.0) as u32);
-            let mi = *by_color.entry(key).or_insert_with(|| {
-                out.materials.push(Material::from_srgb_f32(
-                    &format!("step{}", out.materials.len()),
-                    color,
-                    0.0,
-                    0.5,
-                ));
-                out.meshes.push(Mesh::new(
-                    format!("step{}", out.meshes.len()),
-                    out.materials.len() - 1,
-                ));
-                out.meshes.len() - 1
+            let id = ids_match
+                .then(|| face_ids[original_faces.kept[fi]])
+                .flatten();
+            faces.push(FaceMesh {
+                id,
+                color: id.and_then(|f| colors.get(&f)).copied().or(shell_color),
+                mesh: poly,
+                orientation: face.orientation,
             });
-            for pose in instances {
-                add_polygon(&mut out.meshes[mi], poly, face.orientation, &pose.matrix);
-            }
+        }
+        each(
+            &index,
+            ShellMesh {
+                id,
+                faces,
+                instances,
+            },
+        );
+    }
+    Some(())
+}
+
+/// The exchange text with the doubled quotes inside its strings (`'it''s'`), which the parser
+/// refuses, as typographic ones.
+fn plain_quotes(text: &str) -> Cow<'_, str> {
+    if !text.contains("''") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut rest = text;
+    while let Some(at) = rest.find('\'') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if in_string && rest.starts_with('\'') {
+            out.push('\u{2019}');
+            rest = &rest[1..];
+        } else {
+            out.push('\'');
+            in_string = !in_string;
         }
     }
-    (!out.is_empty()).then_some(out)
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// Deepest parenthesis nesting read. Entity records nest three or four deep (a complex
