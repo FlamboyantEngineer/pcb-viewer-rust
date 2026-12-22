@@ -3,14 +3,16 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_draw::{Prim, Pt, dist_to_polyline, flatten_shape, len, pt};
+use ecad_draw::{
+    Bounds, Drawing, Prim, Pt, dist_to_polyline, flatten_shape, len, point_in_ring, pt,
+};
 use ecad_model::{Board, Layer, Side};
 
-use super::{Canvas, NetRef, is_ground_name, palette};
+use super::{Canvas, NetRef, distinct, is_ground_name, is_unconnected_name, palette};
 use crate::capture::check_nets;
 use crate::color::heat_color;
 use crate::dist::regions;
-use crate::raster::{ItemKind, drawing, lands_in, layer_mask_in};
+use crate::raster::{ItemKind, draw_layer, drawing, lands_in, layer_mask_in};
 use crate::{Error, Frame, FrameSpec, Image, Mask, Result, board_mask, reference_layers};
 
 /// What to check.
@@ -72,7 +74,7 @@ pub enum GapKind {
     Void,
     /// The trace starts or ends off the plane.
     EndsOff,
-    /// No plane under the whole route.
+    /// No plane under the whole route, from one pad, via, branch point or end to the next.
     NoPlane,
 }
 
@@ -91,7 +93,7 @@ pub struct Gap {
     pub length_mm: f32,
 }
 
-/// A run of track between branch points, pads or ends.
+/// A run of track between branch points, pads or vias of its net, or ends.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
@@ -130,10 +132,17 @@ pub struct NetSummary {
     /// Share of the checked length (off its own pads, inside the frame) with plane under
     /// it, 0 to 100.
     pub covered_pct: f32,
-    /// Smallest left margin of its routes.
+    /// Smallest left margin of its routes. As in [`SideStats::min_mm`], a margin up to a
+    /// plane edge counts before one that is only a lower bound.
     pub min_left_mm: Option<f32>,
-    /// Smallest right margin of its routes.
+    /// No route measured a plane edge on its left: `min_left_mm` is a lower bound.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub left_capped: bool,
+    /// Smallest right margin of its routes, chosen like `min_left_mm`.
     pub min_right_mm: Option<f32>,
+    /// No route measured a plane edge on its right: `min_right_mm` is a lower bound.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub right_capped: bool,
     /// Split crossings.
     pub splits: usize,
     /// Void crossings.
@@ -232,6 +241,15 @@ struct Piece {
     track: usize,
 }
 
+/// The tracks of one route in order.
+type Chain = Vec<Piece>;
+
+/// The chains of each requested net with tracks on `layer`.
+struct Routed {
+    layer: Layer,
+    nets: Vec<(usize, Vec<Chain>)>,
+}
+
 /// Measures, along every track of `request.nets`, how far the reference plane reaches past
 /// each edge, where the trace leaves the plane, and how far each signal via is from a
 /// return via.
@@ -263,26 +281,30 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
         .filter(|s| *s > 0.0)
         .unwrap_or((5.0 * widest).max(1.0));
     let scale = request.heat_scale_mm.filter(|s| *s > 0.0).unwrap_or(search);
-    let signal_layers: Vec<Layer> = match &request.signal_layers {
-        Some(l) => l.clone(),
-        None => board
-            .copper_layers()
-            .into_iter()
-            .filter(|l| {
-                board
-                    .tracks
-                    .iter()
-                    .any(|t| t.layer == *l && t.net.is_some_and(|n| request.nets.contains(&n)))
-            })
-            .collect(),
+    // The tracks to check by layer and net, so that no net looks at those of the others.
+    let mut tracks: HashMap<(Layer, usize), Vec<usize>> = HashMap::new();
+    for (i, t) in board.tracks.iter().enumerate() {
+        if let Some(n) = t.net.filter(|n| request.nets.contains(n)) {
+            tracks.entry((t.layer, n)).or_default().push(i);
+        }
+    }
+    let signal_layers: Vec<Layer> = if let Some(l) = &request.signal_layers {
+        distinct(l.clone())
+    } else {
+        let routed: BTreeSet<Layer> = tracks.keys().map(|k| k.0).collect();
+        let mut l = board.copper_layers();
+        l.retain(|l| routed.contains(l));
+        l
     };
     // Layer pairs and the return nets of each.
     let mut plan = Vec::new();
     for &sl in &signal_layers {
-        let refs = request
-            .reference_layers
-            .clone()
-            .unwrap_or_else(|| reference_layers(board, sl));
+        let refs = distinct(
+            request
+                .reference_layers
+                .clone()
+                .unwrap_or_else(|| reference_layers(board, sl)),
+        );
         for rl in refs.into_iter().filter(|r| *r != sl) {
             let nets = if let Some(n) = &request.reference_nets {
                 n.clone()
@@ -292,6 +314,7 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                     .iter()
                     .filter(|z| z.layer == rl && z.keepout.is_none())
                     .filter_map(|z| z.net)
+                    .filter(|&n| !is_unconnected_name(&crate::net_name(board, n)))
                     .collect();
                 // A layer poured with something other than ground (a power plane) is
                 // the return of the signals next to it.
@@ -316,8 +339,24 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
     let board_area = (!request.no_images).then(|| board_mask(board, &frame));
     let mut pairs = Vec::new();
     let mut images = Vec::new();
+    // The chains of each net on the signal layer at hand.
+    let mut routed: Option<Routed> = None;
     for (sl, rl, pair_nets) in plan {
         {
+            if routed.as_ref().is_none_or(|r| r.layer != sl) {
+                let lands = Lands::of(&d.drawing, sl, &request.nets);
+                let none = Lands::default();
+                let chains = request
+                    .nets
+                    .iter()
+                    .filter_map(|&n| Some((n, tracks.get(&(sl, n))?)))
+                    .map(|(n, t)| (n, chains(board, t, lands.get(&n).unwrap_or(&none))))
+                    .collect();
+                routed = Some(Routed {
+                    layer: sl,
+                    nets: chains,
+                });
+            }
             // Keep just this pair's plane in memory, even for a deep stack.
             let plane = layer_mask_in(&d, &frame, rl, Some(&pair_nets), None);
             let own = lands_in(
@@ -349,16 +388,16 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                 );
                 c
             });
-            for &net in &request.nets {
-                for chain in chains(board, sl, net) {
+            for (net, chains) in routed.iter().flat_map(|r| &r.nets) {
+                for chain in chains {
                     routes.push(measure(
                         board,
                         &frame,
                         &plane,
                         &labels,
                         &own,
-                        net,
-                        &chain,
+                        *net,
+                        chain,
                         search,
                         scale,
                         painter.as_mut(),
@@ -403,7 +442,7 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                 signal_layer: sl,
                 reference_layer: rl,
                 reference_nets: pair_nets.iter().map(|&n| NetRef::of(board, n)).collect(),
-                nets: summaries(board, &request.nets, &routes),
+                nets: summaries(&routes),
                 routes,
                 image,
             });
@@ -420,36 +459,145 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
     })
 }
 
-/// Key of an end point, on a 5 µm grid.
-fn node(p: Pt) -> (i64, i64) {
-    ((p[0] * 200.0).round() as i64, (p[1] * 200.0).round() as i64)
+/// Track ends this close are joined, millimetres.
+const JOINT_MM: f32 = 0.005;
+
+/// A cell of the grid that joints are found on, [`JOINT_MM`] wide.
+type Cell = (i64, i64);
+
+/// The points where tracks meet, each named by the cell of the end that made it.
+#[derive(Default)]
+struct Joints(HashMap<Cell, Pt>);
+
+impl Joints {
+    /// The joint at `p`: that of its cell, else the nearest in a cell beside it within
+    /// [`JOINT_MM`] and other than `except`, else a new one.
+    fn at(&mut self, p: Pt, except: Option<Cell>) -> Cell {
+        let own = (
+            (p[0] / JOINT_MM).round() as i64,
+            (p[1] / JOINT_MM).round() as i64,
+        );
+        if self.0.contains_key(&own) {
+            return own;
+        }
+        let near = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |y| (own.0.saturating_add(x), own.1.saturating_add(y))))
+            .filter(|c| Some(*c) != except)
+            .filter_map(|c| {
+                let q = self.0.get(&c)?;
+                Some(((p[0] - q[0]).hypot(p[1] - q[1]), c))
+            })
+            .filter(|(d, _)| *d <= JOINT_MM)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        near.map_or_else(
+            || {
+                self.0.insert(own, p);
+                own
+            },
+            |(_, c)| c,
+        )
+    }
 }
 
-/// The tracks of `net` on `layer` joined into runs between ends and branch points.
-fn chains(board: &Board, layer: Layer, net: usize) -> Vec<Vec<Piece>> {
-    let mut edges: Vec<Piece> = Vec::new();
-    for (i, t) in board.tracks.iter().enumerate() {
-        if t.layer != layer || t.net != Some(net) {
-            continue;
+/// The pad and via lands of one net on one layer, left to right.
+#[derive(Default)]
+struct Lands<'a> {
+    lands: Vec<(Bounds, &'a Prim)>,
+    widest: f32,
+}
+
+impl<'a> Lands<'a> {
+    /// The lands of each of `nets` on `layer`.
+    fn of(d: &'a Drawing, layer: Layer, nets: &BTreeSet<usize>) -> HashMap<usize, Lands<'a>> {
+        let mut out: HashMap<usize, Lands<'a>> = HashMap::new();
+        for it in draw_layer(d, layer).into_iter().flat_map(|l| &l.items) {
+            if let Some(net) = it.net.filter(|n| nets.contains(n))
+                && !it.clear
+                && matches!(ItemKind::of(it), ItemKind::Pad | ItemKind::Via)
+            {
+                let l = out.entry(net).or_default();
+                let b = it.bounds();
+                l.widest = l.widest.max(b.size()[0]);
+                l.lands.push((b, &it.prim));
+            }
         }
+        for l in out.values_mut() {
+            l.lands.sort_by(|a, b| a.0.min[0].total_cmp(&b.0.min[0]));
+        }
+        out
+    }
+
+    /// Whether one land holds all of `points`.
+    fn hold(&self, points: &[Pt]) -> bool {
+        let Some(first) = points.first() else {
+            return false;
+        };
+        let end = self.lands.partition_point(|l| l.0.min[0] <= first[0]);
+        self.lands[..end]
+            .iter()
+            .rev()
+            .take_while(|l| l.0.min[0] + self.widest >= first[0])
+            .any(|(b, prim)| points.iter().all(|&p| b.contains(p) && prim_holds(prim, p)))
+    }
+}
+
+/// Whether the ink of a pad or via holds `p`.
+fn prim_holds(prim: &Prim, p: Pt) -> bool {
+    match prim {
+        Prim::Fill { rings } => rings.iter().filter(|r| point_in_ring(r, p)).count() % 2 == 1,
+        Prim::Stroke {
+            points,
+            width,
+            closed,
+        } => dist_to_polyline(points, *closed, p) <= width / 2.0,
+        Prim::Circle {
+            center,
+            radius,
+            width,
+        } => (p[0] - center[0]).hypot(p[1] - center[1]) <= radius + width / 2.0,
+        Prim::Text { .. } | Prim::Image { .. } => false,
+    }
+}
+
+/// A flattened track with the joints at its ends, and whether one land holds all of it.
+struct Edge {
+    piece: Piece,
+    ends: [Cell; 2],
+    on_land: bool,
+}
+
+/// The board's `tracks` (of one net on one layer) joined into runs between ends, branch
+/// points and the `lands` of the net.
+fn chains(board: &Board, tracks: &[usize], lands: &Lands<'_>) -> Vec<Chain> {
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut joints = Joints::default();
+    for &i in tracks {
+        let t = &board.tracks[i];
         let flat = flatten_shape(&t.shape);
         for mut r in flat.rings {
-            if r.len() >= 2 {
-                if flat.closed && r.first() != r.last() {
-                    r.push(r[0]);
-                }
-                edges.push(Piece {
+            if flat.closed && r.first() != r.last() {
+                r.push(r[0]);
+            }
+            let (&[first, _, ..], Some(&last)) = (&r[..], r.last()) else {
+                continue;
+            };
+            let a = joints.at(first, None);
+            // A track shorter than a joint still joins what is at its two ends.
+            let b = joints.at(last, Some(a));
+            edges.push(Edge {
+                ends: [a, b],
+                on_land: lands.hold(&r),
+                piece: Piece {
                     pts: r,
                     width: len(t.width),
                     track: i,
-                });
-            }
+                },
+            });
         }
     }
-    let ends = |e: &Piece| (node(e.pts[0]), node(*e.pts.last().expect("two points")));
-    let mut at: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut at: HashMap<Cell, Vec<usize>> = HashMap::new();
     for (i, e) in edges.iter().enumerate() {
-        let (a, b) = ends(e);
+        let [a, b] = e.ends;
         at.entry(a).or_default().push(i);
         if b != a {
             at.entry(b).or_default().push(i);
@@ -457,32 +605,38 @@ fn chains(board: &Board, layer: Layer, net: usize) -> Vec<Vec<Piece>> {
     }
     let mut used = vec![false; edges.len()];
     let mut out = Vec::new();
-    let walk = |start_node: (i64, i64), first: usize, used: &mut Vec<bool>| -> Vec<Piece> {
-        let mut chain = Vec::new();
-        let mut cur = start_node;
-        let mut e = first;
+    // Follows the tracks from `start` along `first`, a chain up to each land on the way. A
+    // piece that lies in a land goes with the chain that enters it.
+    let mut follow = |start: Cell, first: usize, used: &mut Vec<bool>| {
+        let (mut cur, mut e) = (start, first);
+        let mut chain = Chain::new();
+        let mut outside = false;
         loop {
             used[e] = true;
-            let mut p = edges[e].clone();
-            let (a, b) = ends(&p);
+            let [a, b] = edges[e].ends;
+            let mut p = edges[e].piece.clone();
             if a != cur {
                 p.pts.reverse();
             }
             cur = if a == cur { b } else { a };
+            outside |= !edges[e].on_land;
+            let end = p.pts.last().copied();
             chain.push(p);
             let next = at
                 .get(&cur)
                 .filter(|v| v.len() == 2)
                 .and_then(|v| v.iter().copied().find(|&n| !used[n]));
-            match next {
-                Some(n) => e = n,
-                None => break,
+            let Some(n) = next else { break };
+            if outside && !edges[n].on_land && end.is_some_and(|p| lands.hold(&[p])) {
+                out.push(std::mem::take(&mut chain));
+                outside = false;
             }
+            e = n;
         }
-        chain
+        out.push(chain);
     };
-    // Start at ends and branch points, then whatever is left (loops).
-    let mut starts: Vec<(i64, i64)> = at
+    // Start at ends and branch points, then on the lands of loops, then whatever is left.
+    let mut starts: Vec<Cell> = at
         .iter()
         .filter(|(_, v)| v.len() != 2)
         .map(|(k, _)| *k)
@@ -491,14 +645,25 @@ fn chains(board: &Board, layer: Layer, net: usize) -> Vec<Vec<Piece>> {
     for s in starts {
         for &e in &at[&s] {
             if !used[e] {
-                out.push(walk(s, e, &mut used));
+                follow(s, e, &mut used);
             }
         }
     }
-    for e in 0..edges.len() {
-        if !used[e] {
-            let s = ends(&edges[e]).0;
-            out.push(walk(s, e, &mut used));
+    for lands_only in [true, false] {
+        for (i, e) in edges.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            let start = [e.piece.pts.first(), e.piece.pts.last()]
+                .into_iter()
+                .zip(e.ends)
+                .find(|(p, _)| !e.on_land && p.is_some_and(|p| lands.hold(&[*p])))
+                .map(|(_, cell)| cell);
+            match start {
+                Some(s) => follow(s, i, &mut used),
+                None if lands_only => {}
+                None => follow(e.ends[0], i, &mut used),
+            }
         }
     }
     out
@@ -765,18 +930,21 @@ fn paint_route(c: &mut Canvas<'_>, samples: &[Sample], scale: f32) {
     }
 }
 
-fn summaries(board: &Board, nets: &BTreeSet<usize>, routes: &[Route]) -> Vec<NetSummary> {
+/// The totals of each net; the routes of a net are next to each other.
+fn summaries(routes: &[Route]) -> Vec<NetSummary> {
     let mut out = Vec::new();
-    for &n in nets {
-        let rs: Vec<&Route> = routes.iter().filter(|r| r.net.id == n).collect();
-        if rs.is_empty() {
-            continue;
-        }
+    for rs in routes.chunk_by(|a, b| a.net.id == b.net.id) {
         let length: f32 = rs.iter().map(|r| r.length_mm).sum();
         let covered: f32 = rs.iter().map(|r| r.covered_mm).sum();
         let uncovered: f32 = rs.iter().flat_map(|r| &r.gaps).map(|g| g.length_mm).sum();
-        let min =
-            |f: &dyn Fn(&Route) -> Option<f32>| rs.iter().filter_map(|r| f(r)).reduce(f32::min);
+        // As within a route, a measured edge beats a lower bound.
+        let side = |of: fn(&Route) -> &SideStats| {
+            rs.iter()
+                .map(of)
+                .filter_map(|s| s.min_mm.map(|m| (s.capped, m)))
+                .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        };
+        let (left, right) = (side(|r| &r.left), side(|r| &r.right));
         let count = |k: &[GapKind]| {
             rs.iter()
                 .flat_map(|r| &r.gaps)
@@ -784,15 +952,17 @@ fn summaries(board: &Board, nets: &BTreeSet<usize>, routes: &[Route]) -> Vec<Net
                 .count()
         };
         out.push(NetSummary {
-            net: NetRef::of(board, n),
+            net: rs[0].net.clone(),
             length_mm: length,
             covered_pct: if covered + uncovered > 0.0 {
                 (100.0 * covered / (covered + uncovered)).min(100.0)
             } else {
                 0.0
             },
-            min_left_mm: min(&|r| r.left.min_mm),
-            min_right_mm: min(&|r| r.right.min_mm),
+            min_left_mm: left.map(|s| s.1),
+            left_capped: left.is_some_and(|s| s.0),
+            min_right_mm: right.map(|s| s.1),
+            right_capped: right.is_some_and(|s| s.0),
             splits: count(&[GapKind::Split]),
             voids: count(&[GapKind::Void]),
             off_plane: count(&[GapKind::EndsOff, GapKind::NoPlane]),
