@@ -78,7 +78,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   page number of the sheet instance.
 - **3.6** In the KiCad style a part that is not populated is greyed and crossed out in red.
 - **3.7** Compile masks are drawn as a translucent area over their content.
-- **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too.
+- **3.8** Label parameters, harness connectors, text boxes, hyperlinks and images are drawn too. A
+  hyperlink is underlined over the width of its text, at any angle.
 - **3.9** In the KiCad style a global label is a flag around its text, starting at the anchor and
   running the way the label's angle says. With letters of height `h`:
   - the margin around the text is `0.375 h`;

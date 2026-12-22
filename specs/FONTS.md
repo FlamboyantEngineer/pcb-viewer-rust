@@ -36,6 +36,8 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 - **2.4** Bold is drawn by thickening and italic by slanting the regular face.
 - **2.5** No monospaced face is bundled.
 - **2.6** There is no kerning, no ligatures and no right-to-left shaping.
+- **2.7** In the bundled faces a tab is as wide as a space; other control characters have no glyph and
+  no width.
 
 ## PV-FONT-3 Who draws what
 

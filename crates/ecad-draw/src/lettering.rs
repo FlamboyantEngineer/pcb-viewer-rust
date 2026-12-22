@@ -27,6 +27,16 @@ fn face(font: TextFont) -> Option<Face<'static>> {
     Face::parse(data, 0).ok()
 }
 
+/// The character outline text shows for `ch`: a tab is a space, and other control characters
+/// have no glyph and no width.
+fn drawn_char(ch: char) -> Option<char> {
+    match ch {
+        '\t' => Some(' '),
+        c if c.is_control() => None,
+        c => Some(c),
+    }
+}
+
 /// Simple shapes (an exterior, then its holes) of overlapping glyph outlines, thickened by
 /// `grow` for bold text once merged, so that letters keep their counters.
 fn merged(rings: &[Vec<Pt>], grow: Option<f32>) -> Vec<Vec<Vec<Pt>>> {
@@ -127,7 +137,7 @@ pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
     let face = Face::parse(data, 0).ok()?;
     let scale = em / f32::from(face.units_per_em());
     let mut w = 0.0;
-    for ch in line.chars() {
+    for ch in line.chars().filter_map(drawn_char) {
         let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
         w += f32::from(face.glyph_hor_advance(glyph)?) * scale;
     }
@@ -158,7 +168,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     for line in text.text.split('\n') {
         let first = pen.rings.len();
         pen.cursor = 0.;
-        for ch in line.chars() {
+        for ch in line.chars().filter_map(drawn_char) {
             pen.set(&face, ch)?;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
@@ -274,11 +284,7 @@ pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
         let (plain, bars) = font::overbars(line, layout.net_bars);
         let mut barred: Option<f32> = None;
         for (ch, over) in plain.chars().zip(bars) {
-            // A tab is as wide as a space; other control characters have no glyph.
-            let ch = if ch == '\t' { ' ' } else { ch };
-            if ch.is_control() {
-                continue;
-            }
+            let Some(ch) = drawn_char(ch) else { continue };
             if over {
                 barred.get_or_insert(pen.cursor);
             } else if let Some(start) = barred.take() {

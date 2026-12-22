@@ -437,33 +437,47 @@ impl B<'_> {
         let Some(prim) = self.sheet_text(&h.text, false, false) else {
             return;
         };
+        // Lay the line under the level text, then turn it with the text about the anchor.
+        let mut level = prim.clone();
         let Prim::Text {
-            rotation, height, ..
-        } = prim
+            text,
+            position: [x, y],
+            rotation,
+            height,
+            anchor,
+            font,
+            ..
+        } = &mut level
         else {
             return;
         };
-        let b = Item::new(prim.clone()).bounds();
-        let width = (height / 10.0).max(HAIRLINE);
-        let line = if rotation.abs() < 1e-3 {
-            Some([b.min, [b.max[0], b.min[1]]])
-        } else if (rotation - 90.0).abs() < 1e-3 {
-            Some([[b.max[0], b.min[1]], b.max])
-        } else {
-            None
+        let (sin, cos) = std::mem::take(rotation).to_radians().sin_cos();
+        let (x, y, h_align, height) = (*x, *y, anchor.h, *height);
+        // The box of outline text is an estimate; its measured width is not.
+        let measured = (*font != TextFont::Stroke).then(|| {
+            text.split('\n')
+                .filter_map(|line| line_width(&prim, line))
+                .fold(0.0, f32::max)
+        });
+        let b = Item::new(level).bounds();
+        let ends = match (measured, h_align) {
+            (None, _) => [b.min[0] - x, b.max[0] - x],
+            (Some(w), HAlign::Left) => [0.0, w],
+            (Some(w), HAlign::Center) => [-w / 2.0, w / 2.0],
+            (Some(w), HAlign::Right) => [-w, 0.0],
         };
+        let drop = b.min[1] - y;
+        let points = ends.map(|along| [x + along * cos - drop * sin, y + along * sin + drop * cos]);
         self.push(prim, color, None);
-        if let Some(points) = line {
-            self.push(
-                Prim::Stroke {
-                    points: points.to_vec(),
-                    width,
-                    closed: false,
-                },
-                color,
-                None,
-            );
-        }
+        self.push(
+            Prim::Stroke {
+                points: points.to_vec(),
+                width: (height / 10.0).max(HAIRLINE),
+                closed: false,
+            },
+            color,
+            None,
+        );
     }
 
     fn polyline(&mut self, pts: &[Point], color: Rgba, width: f32, owner: Option<Owner>) {
