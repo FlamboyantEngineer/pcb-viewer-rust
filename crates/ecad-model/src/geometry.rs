@@ -6,6 +6,9 @@
 //! The frame is Y-up: positive `y` points north on the board or sheet, as in Gerber and Altium.
 //! Readers of Y-down formats (KiCad) negate `y` on import. Angles are degrees, counter-clockwise.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +117,13 @@ impl std::ops::Neg for Point {
     fn neg(self) -> Point {
         Point::new(-self.x, -self.y)
     }
+}
+
+/// The signed distance `to - from`, exact for every distance an `i64` can hold and close to it
+/// for longer ones, so extreme coordinates cannot overflow.
+pub(crate) fn span(from: Coord, to: Coord) -> f64 {
+    to.checked_sub(from)
+        .map_or_else(|| to as f64 - from as f64, |d| d as f64)
 }
 
 /// Wraps an angle into `[0, 360)`.
@@ -551,22 +561,27 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
     while pts.len() > 1 && pts.first() == pts.last() {
         pts.pop();
     }
-    // Drop collinear vertices (a straight run is one edge).
-    let mut changed = true;
-    while changed && pts.len() >= 3 {
-        changed = false;
-        let n = pts.len();
-        for i in 0..n {
-            let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
-            let ab = ((b.x - a.x) as f64, (b.y - a.y) as f64);
-            let bc = ((c.x - b.x) as f64, (c.y - b.y) as f64);
-            if cross(ab, bc) == 0.0 {
-                pts.remove(i);
-                changed = true;
-                break;
-            }
+    // Drop collinear vertices (a straight run is one edge), always the first one in the loop.
+    // A vertex needs another look only when a neighbour goes, so the queue holds just those.
+    let mut ring = Ring::new(pts.len());
+    let mut todo: BinaryHeap<Reverse<usize>> = (0..pts.len()).map(Reverse).collect();
+    while let Some(Reverse(i)) = todo.pop() {
+        if ring.len < 3 {
+            return None;
+        }
+        if !ring.alive[i] {
+            continue;
+        }
+        let (a, b, c) = (pts[ring.prev[i]], pts[i], pts[ring.next[i]]);
+        let ab = (span(a.x, b.x), span(a.y, b.y));
+        let bc = (span(b.x, c.x), span(b.y, c.y));
+        if cross(ab, bc) == 0.0 {
+            let (p, n) = ring.remove(i);
+            todo.push(Reverse(p));
+            todo.push(Reverse(n));
         }
     }
+    let pts: Vec<Point> = ring.alive().map(|i| pts[i]).collect();
     if pts.len() < 3 {
         return None;
     }
@@ -581,80 +596,153 @@ pub fn inset_points(points: &[Point], distance: Coord) -> Option<Vec<Point>> {
     let ccw = area > 0.0;
     // Offset lines: a point and a unit direction per edge.
     let n = pts.len();
-    let mut lines: Vec<(V, V)> = (0..n)
+    let lines: Vec<(V, V)> = (0..n)
         .map(|i| {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
-            let (dx, dy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+            let (dx, dy) = (span(a.x, b.x), span(a.y, b.y));
             let len = dx.hypot(dy);
             let u = (dx / len, dy / len);
             let inward = if ccw { (-u.1, u.0) } else { (u.1, -u.0) };
             ((a.x as f64 + inward.0 * d, a.y as f64 + inward.1 * d), u)
         })
         .collect();
-    'offset: loop {
-        let n = lines.len();
-        if n < 3 {
+    // Vertex `k` is where line `k` meets the line before it; `None` for two opposite walls.
+    let vertex = |before: usize, k: usize| -> Option<V> {
+        let (pa, ua) = lines[before];
+        let (pb, ub) = lines[k];
+        let den = cross(ua, ub);
+        if den.abs() < 1e-12 {
+            return (dot(ua, ub) >= 0.0).then_some(pb);
+        }
+        let t = cross((pb.0 - pa.0, pb.1 - pa.1), ub) / den;
+        Some((pa.0 + ua.0 * t, pa.1 + ua.1 * t))
+    };
+    // Lines leave the ring one at a time: opposite walls first, then the shortest new edge
+    // (the first of equals). Dropping a line moves one vertex and changes two edge lengths, so
+    // only those are computed again; `version` marks the older lengths in the heap as stale.
+    let mut ring = Ring::new(n);
+    let mut verts: Vec<V> = vec![(0.0, 0.0); n];
+    let mut version = vec![0u32; n];
+    let mut todo: BinaryHeap<Reverse<usize>> = (0..n).map(Reverse).collect();
+    let mut lengths: BinaryHeap<Reverse<(i64, usize, u32)>> = BinaryHeap::with_capacity(n);
+    let mut moved: Vec<usize> = Vec::new();
+    loop {
+        while let Some(Reverse(k)) = todo.pop() {
+            if !ring.alive[k] {
+                continue;
+            }
+            let before = ring.prev[k];
+            if let Some(v) = vertex(before, k) {
+                verts[k] = v;
+                moved.push(k);
+                continue;
+            }
+            // Two opposite walls met: the tab or slot between them is gone (and the whole
+            // shape, when it was a strip: fewer than three lines remain).
+            ring.remove(before);
+            let (_, next) = ring.remove(k);
+            if ring.len < 3 {
+                return None;
+            }
+            todo.push(Reverse(next));
+        }
+        for k in moved.drain(..) {
+            if !ring.alive[k] {
+                continue;
+            }
+            for edge in [ring.prev[k], k] {
+                // Signed length of the new edge along its original direction.
+                let (a, b) = (verts[edge], verts[ring.next[edge]]);
+                let len = dot((b.0 - a.0, b.1 - a.1), lines[edge].1);
+                version[edge] += 1;
+                lengths.push(Reverse((total_order(len), edge, version[edge])));
+            }
+        }
+        let worst = loop {
+            let Reverse((len, k, v)) = lengths.pop()?;
+            if ring.alive[k] && version[k] == v {
+                break (len, k);
+            }
+        };
+        if worst.0 > total_order(1e-6) {
+            break;
+        }
+        let (_, next) = ring.remove(worst.1);
+        if ring.len < 3 {
             return None;
         }
-        let mut verts: Vec<V> = Vec::with_capacity(n);
-        for k in 0..n {
-            let (pa, ua) = lines[(k + n - 1) % n];
-            let (pb, ub) = lines[k];
-            let den = cross(ua, ub);
-            if den.abs() < 1e-12 {
-                if dot(ua, ub) < 0.0 {
-                    // Two opposite walls met: the tab or slot between them is gone (and the
-                    // whole shape, when it was a strip: fewer than three lines remain).
-                    let prev = (k + n - 1) % n;
-                    lines.remove(prev.max(k));
-                    lines.remove(prev.min(k));
-                    continue 'offset;
-                }
-                verts.push(pb);
-            } else {
-                let t = cross((pb.0 - pa.0, pb.1 - pa.1), ub) / den;
-                verts.push((pa.0 + ua.0 * t, pa.1 + ua.1 * t));
-            }
-        }
-        // Signed length of every new edge along its original direction.
-        let (worst, len) = (0..n)
-            .map(|k| {
-                let (a, b) = (verts[k], verts[(k + 1) % n]);
-                (k, dot((b.0 - a.0, b.1 - a.1), lines[k].1))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        if len > 1e-6 {
-            let mut out: Vec<Point> = Vec::with_capacity(n);
-            for k in 0..n {
-                let v = verts[k];
-                let (ua, ub) = (lines[(k + n - 1) % n].1, lines[k].1);
-                let turn = cross(ua, ub);
-                // cos and sin of half the turn angle.
-                let cos_half = f64::midpoint(1.0, dot(ua, ub)).max(0.0).sqrt();
-                let sin_half = f64::midpoint(1.0, -dot(ua, ub)).max(0.0).sqrt();
-                let limit = 2.0 * d.abs();
-                if d < 0.0 && turn != 0.0 && (turn > 0.0) == ccw && d.abs() > limit * cos_half {
-                    // Clip the mitre square to its bisector at `limit` from the corner.
-                    let mitre = d.abs() / cos_half;
-                    let near = |j: usize| {
-                        let (a, b) = (verts[j], verts[(j + 1) % n]);
-                        (b.0 - a.0).hypot(b.1 - a.1) / 2.0
-                    };
-                    let back = ((mitre - limit) / sin_half)
-                        .min(near((k + n - 1) % n))
-                        .min(near(k));
-                    out.push(Point::from_f64(v.0 - ua.0 * back, v.1 - ua.1 * back));
-                    out.push(Point::from_f64(v.0 + ub.0 * back, v.1 + ub.1 * back));
-                } else {
-                    out.push(Point::from_f64(v.0, v.1));
-                }
-            }
-            out.dedup();
-            let a = signed_area(&out);
-            return (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out);
-        }
-        lines.remove(worst);
+        todo.push(Reverse(next));
     }
+    let (lines, verts): (Vec<(V, V)>, Vec<V>) = ring.alive().map(|k| (lines[k], verts[k])).unzip();
+    let n = lines.len();
+    let mut out: Vec<Point> = Vec::with_capacity(n);
+    for k in 0..n {
+        let v = verts[k];
+        let (ua, ub) = (lines[(k + n - 1) % n].1, lines[k].1);
+        let turn = cross(ua, ub);
+        // cos and sin of half the turn angle.
+        let cos_half = f64::midpoint(1.0, dot(ua, ub)).max(0.0).sqrt();
+        let sin_half = f64::midpoint(1.0, -dot(ua, ub)).max(0.0).sqrt();
+        let limit = 2.0 * d.abs();
+        if d < 0.0 && turn != 0.0 && (turn > 0.0) == ccw && d.abs() > limit * cos_half {
+            // Clip the mitre square to its bisector at `limit` from the corner.
+            let mitre = d.abs() / cos_half;
+            let near = |j: usize| {
+                let (a, b) = (verts[j], verts[(j + 1) % n]);
+                (b.0 - a.0).hypot(b.1 - a.1) / 2.0
+            };
+            let back = ((mitre - limit) / sin_half)
+                .min(near((k + n - 1) % n))
+                .min(near(k));
+            out.push(Point::from_f64(v.0 - ua.0 * back, v.1 - ua.1 * back));
+            out.push(Point::from_f64(v.0 + ub.0 * back, v.1 + ub.1 * back));
+        } else {
+            out.push(Point::from_f64(v.0, v.1));
+        }
+    }
+    out.dedup();
+    let a = signed_area(&out);
+    (a.abs() >= 1.0 && (a > 0.0) == ccw).then_some(out)
+}
+
+/// A loop of numbered items that can leave it in constant time.
+struct Ring {
+    prev: Vec<usize>,
+    next: Vec<usize>,
+    alive: Vec<bool>,
+    len: usize,
+}
+
+impl Ring {
+    fn new(n: usize) -> Self {
+        Ring {
+            prev: (0..n).map(|i| (i + n - 1) % n).collect(),
+            next: (0..n).map(|i| (i + 1) % n).collect(),
+            alive: vec![true; n],
+            len: n,
+        }
+    }
+
+    /// Takes `i` out and returns its former neighbours.
+    fn remove(&mut self, i: usize) -> (usize, usize) {
+        let (p, n) = (self.prev[i], self.next[i]);
+        self.next[p] = n;
+        self.prev[n] = p;
+        self.alive[i] = false;
+        self.len -= 1;
+        (p, n)
+    }
+
+    /// The items left, in their original order.
+    fn alive(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.alive.len()).filter(|&i| self.alive[i])
+    }
+}
+
+/// An integer that sorts as [`f64::total_cmp`] does.
+fn total_order(v: f64) -> i64 {
+    let bits = v.to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
 }
 
 /// Signed area of a vertex loop, positive when counter-clockwise.
