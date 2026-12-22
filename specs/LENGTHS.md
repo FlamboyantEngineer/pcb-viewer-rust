@@ -44,4 +44,5 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 - **4.1** `infer_diff_pairs` finds pairs by name: `+` and `-`, or `P` and `N`, at the end, also before
   trailing digits or an underscore. Pairs from the source stay as they are.
 - **4.2** A pair's result gives both nets' lengths and their difference per segment between two parts.
-- **4.3** `XSignal`s are measured from their first to their last pin across the parts between.
+- **4.3** `XSignal`s are measured from their first to their last pin across the parts between. A
+  signal that starts and ends on one part is measured outside that part.
