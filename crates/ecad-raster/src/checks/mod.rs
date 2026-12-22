@@ -152,3 +152,14 @@ pub(crate) fn is_ground_name(name: &str) -> bool {
 pub(crate) fn is_unconnected_name(name: &str) -> bool {
     name.starts_with("unconnected-(")
 }
+
+/// `items` without repeats, in order.
+pub(crate) fn distinct<T: Copy + PartialEq>(items: Vec<T>) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(items.len());
+    for i in items {
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out
+}

@@ -7,7 +7,7 @@ use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
 use ecad_model::board::KeepOut;
 use ecad_model::{Board, Layer, Side};
 
-use super::{Canvas, NetRef, palette};
+use super::{Canvas, NetRef, distinct, palette};
 use crate::capture::check_nets;
 use crate::raster::{ItemKind, drawing, mask_items, net_map_in, paint, shape};
 use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
@@ -97,8 +97,16 @@ impl Acc {
     }
 }
 
+/// Longest side in pixels at which an outline is filled on the frame's own pixels.
+const MAX_OUTLINE_PX: i64 = 8192;
+
+/// Longest side in pixels of the picture that a larger outline is filled on instead: 16
+/// million pixels at most, and an error under 1/4000 of the outline's size.
+const LARGE_OUTLINE_PX: u32 = 4096;
+
 /// The area enclosed by `prims` (outlines or filled), on `frame`: everything the outside
-/// cannot reach without crossing them. Works on the prims' bounding box only.
+/// cannot reach without crossing them. Works on the prims' bounding box only, and on a
+/// coarser picture of it when it is larger than [`MAX_OUTLINE_PX`].
 fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
     let mut b = ecad_draw::Bounds::EMPTY;
     for p in prims {
@@ -111,28 +119,61 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
     let c1 = frame.to_px(b.max);
     // The whole outline, even where it reaches past the frame, so that the outside is
     // found from a border that really is outside.
-    let i0 = c0[0].min(c1[0]).floor() as i64 - 2;
-    let i1 = c0[0].max(c1[0]).ceil() as i64 + 2;
-    let j0 = c0[1].min(c1[1]).floor() as i64 - 2;
-    let j1 = c0[1].max(c1[1]).ceil() as i64 + 2;
+    let i0 = (c0[0].min(c1[0]).floor() as i64).saturating_sub(2);
+    let i1 = (c0[0].max(c1[0]).ceil() as i64).saturating_add(2);
+    let j0 = (c0[1].min(c1[1]).floor() as i64).saturating_sub(2);
+    let j1 = (c0[1].max(c1[1]).ceil() as i64).saturating_add(2);
     let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
     if i1 <= 0 || j1 <= 0 || i0 >= fw || j0 >= fh {
         return Vec::new();
     }
-    // Larger outlines than this (a courtyard bigger than 8192 px) are skipped.
-    let max = 8192;
-    if i1 - i0 > max || j1 - j0 > max {
-        return Vec::new();
+    let index = |x: i64, y: i64| (y * fw + x) as usize;
+    let (bw, bh) = (i1.saturating_sub(i0), j1.saturating_sub(j0));
+    if bw > MAX_OUTLINE_PX || bh > MAX_OUTLINE_PX {
+        // The part in view alone would not do: its border may lie inside the outline.
+        let [w, h] = b.size();
+        let area = b.expand(w.max(h) * 4.0 / LARGE_OUTLINE_PX as f32);
+        let Ok(coarse) = Frame::fit(area, LARGE_OUTLINE_PX, LARGE_OUTLINE_PX) else {
+            return Vec::new();
+        };
+        let inside = not_outside(&coarse, prims);
+        let mut out = Vec::new();
+        for y in j0.max(0)..j1.min(fh) {
+            for x in i0.max(0)..i1.min(fw) {
+                if inside.at(&coarse, frame.pixel_center(x as u32, y as u32)) {
+                    out.push(index(x, y));
+                }
+            }
+        }
+        return out;
     }
-    let sub = frame.sub(i0, j0, (i1 - i0) as u32, (j1 - j0) as u32);
-    let mut pm = tiny_skia::Pixmap::new(sub.width, sub.height).expect("non-empty");
+    let sub = frame.sub(i0, j0, bw as u32, bh as u32);
+    not_outside(&sub, prims)
+        .bits
+        .iter()
+        .enumerate()
+        .filter(|(_, inside)| **inside)
+        .filter_map(|(i, _)| {
+            let i = i as i64;
+            let (x, y) = (i0 + i % bw, j0 + i / bw);
+            (x >= 0 && y >= 0 && x < fw && y < fh).then(|| index(x, y))
+        })
+        .collect()
+}
+
+/// The pixels of `frame` that its border cannot reach without crossing `prims`.
+fn not_outside(frame: &Frame, prims: &[Prim]) -> Mask {
+    let mut inside = Mask::new(frame);
+    let Some(mut pm) = tiny_skia::Pixmap::new(frame.width, frame.height) else {
+        return inside;
+    };
     for p in prims {
-        if let Some(s) = shape(p, &sub) {
+        if let Some(s) = shape(p, frame) {
             paint(&mut pm, &s, tiny_skia::Color::WHITE, false);
         }
     }
     let wall: Vec<bool> = pm.pixels().iter().map(|p| p.alpha() > 0).collect();
-    let (w, h) = (sub.width as usize, sub.height as usize);
+    let (w, h) = (frame.width as usize, frame.height as usize);
     let mut out = vec![false; w * h];
     let mut stack: Vec<usize> = Vec::new();
     for x in 0..w {
@@ -162,14 +203,8 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
             stack.push(i + w);
         }
     }
-    out.iter()
-        .enumerate()
-        .filter(|(_, reached)| !**reached)
-        .filter_map(|(i, _)| {
-            let (x, y) = (i0 + (i % w) as i64, j0 + (i / w) as i64);
-            (x >= 0 && y >= 0 && x < fw && y < fh).then(|| (y * fw + x) as usize)
-        })
-        .collect()
+    inside.bits = out.iter().map(|reached| !reached).collect();
+    inside
 }
 
 /// The pixels of `frame` that `prims` cover, as indices into the frame. Rasterises only
@@ -187,10 +222,10 @@ fn covered_pixels(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
     let c1 = frame.to_px(b.max);
     let (fw, fh) = (i64::from(frame.width), i64::from(frame.height));
     // One pixel of slack each side; the sub-frame shares the frame's pixel grid.
-    let i0 = (c0[0].min(c1[0]).floor() as i64 - 1).max(0);
-    let i1 = (c0[0].max(c1[0]).ceil() as i64 + 1).min(fw);
-    let j0 = (c0[1].min(c1[1]).floor() as i64 - 1).max(0);
-    let j1 = (c0[1].max(c1[1]).ceil() as i64 + 1).min(fh);
+    let i0 = (c0[0].min(c1[0]).floor() as i64).saturating_sub(1).max(0);
+    let i1 = (c0[0].max(c1[0]).ceil() as i64).saturating_add(1).min(fw);
+    let j0 = (c0[1].min(c1[1]).floor() as i64).saturating_sub(1).max(0);
+    let j1 = (c0[1].max(c1[1]).ceil() as i64).saturating_add(1).min(fh);
     if i0 >= i1 || j0 >= j1 {
         return Vec::new();
     }
@@ -230,10 +265,12 @@ pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<Courtyard
         .kinds
         .clone()
         .unwrap_or_else(|| vec![ItemKind::Track, ItemKind::Via]);
-    let layers = request
-        .layers
-        .clone()
-        .unwrap_or_else(|| board.copper_layers());
+    let layers = distinct(
+        request
+            .layers
+            .clone()
+            .unwrap_or_else(|| board.copper_layers()),
+    );
     let maps: Vec<(Layer, NetMap)> = layers
         .iter()
         .map(|&l| (l, net_map_in(&d, &frame, l, Some(&kinds))))

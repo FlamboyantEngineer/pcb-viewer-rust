@@ -54,7 +54,8 @@ Lists stop at `limit` entries, 50 when it is 0.
 - **3.4** `edge` needs a board outline that encloses an area. A distance is a lower bound (`capped`)
   only where the board goes on past the frame. Its picture ends at 1 mm by default.
 - **3.5** `courtyards` skips parts without a courtyard and counts them. A part's own nets do not
-  count.
+  count. An outline of any size is checked, one larger than 8192 pixels on a coarser picture. A layer
+  named twice counts once.
 - **3.6** `keepouts` checks tracks, vias, pads and pours. The restriction on footprints is not checked.
 - **3.7** Distance pictures run from red (close) to blue (far); `HEAT_LEGEND` has the colours.
 
