@@ -50,6 +50,8 @@ files.
 - **3.1** `Board::nets` is the only net list. `NetId` is an index into it.
 - **3.2** `Board::net_by_name` and `Board::intern_net` scan the list. `NetInterner` does the same in
   constant time for readers. The first of two nets with one name wins, and an empty name gives `None`.
+  `intern_net` has no `None` to give: for an empty name it stores nothing and returns `NetId::MAX`,
+  which is no index into `nets`.
 - **3.3** `Net::class` is the net class name, when the source has one.
 - **3.4** `Board::diff_pairs` are pairs the source defines (`ValueSource::File`) or pairs found from
   net names (`ValueSource::Inferred`, see [LENGTHS.md](LENGTHS.md)).

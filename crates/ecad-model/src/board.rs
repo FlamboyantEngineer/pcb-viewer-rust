@@ -322,14 +322,24 @@ pub struct XSignal {
 
 impl Board {
     /// Finds a net by name. This is a linear scan; readers that look up many names use a
-    /// [`NetInterner`].
+    /// [`NetInterner`]. An empty name is "no net" and gives `None`.
     pub fn net_by_name(&self, name: &str) -> Option<NetId> {
+        if name.is_empty() {
+            return None;
+        }
         self.nets.iter().position(|n| n.name == name)
     }
 
     /// Returns the id of the net called `name`, adding it when missing. This is a linear scan
     /// per call; readers that intern many names use a [`NetInterner`].
+    ///
+    /// An empty name is "no net": nothing is stored and the answer is [`NetId::MAX`], for which
+    /// `nets.get(id)` is always `None`. Where a name may be empty, use [`NetInterner::intern`],
+    /// which answers `None`, and leave the item's `net` at `None`.
     pub fn intern_net(&mut self, name: &str) -> NetId {
+        if name.is_empty() {
+            return NetId::MAX;
+        }
         if let Some(id) = self.net_by_name(name) {
             return id;
         }
@@ -446,10 +456,13 @@ pub struct NetInterner {
 
 impl NetInterner {
     /// An interner that knows the nets `board` already has (the first of duplicate names wins,
-    /// as with [`Board::net_by_name`]).
+    /// as with [`Board::net_by_name`]; a net without a name is left out).
     pub fn new(board: &Board) -> Self {
         let mut ids = HashMap::with_capacity(board.nets.len());
         for (i, n) in board.nets.iter().enumerate() {
+            if n.name.is_empty() {
+                continue;
+            }
             ids.entry(n.name.clone()).or_insert(i);
         }
         Self { ids }

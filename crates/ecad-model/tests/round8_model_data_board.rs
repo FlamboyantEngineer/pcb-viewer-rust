@@ -347,6 +347,28 @@ fn an_empty_contour_does_not_count_in_the_board_box() {
     assert_eq!(both.bbox(), want);
 }
 
+#[test]
+fn an_empty_name_is_never_stored_as_a_net() {
+    let mut b = Board::default();
+    let id = b.intern_net("");
+    assert!(b.nets.is_empty(), "{:?}", b.nets);
+    assert!(b.nets.get(id).is_none(), "{id}");
+    let gnd = b.intern_net("GND");
+    assert_eq!((gnd, b.intern_net("GND")), (0, 0));
+    // The answer for the empty name does not come to name a later net.
+    assert!(b.nets.get(id).is_none(), "{id}");
+    // A board from elsewhere may hold such a net; lookups do not find it.
+    b.nets.push(Net {
+        name: String::new(),
+        class: None,
+    });
+    assert_eq!(b.net_by_name(""), None);
+    let mut nets = NetInterner::new(&b);
+    assert_eq!(nets.get(""), None);
+    assert_eq!(nets.intern(&mut b, ""), None);
+    assert_eq!(b.nets.len(), 2);
+}
+
 fn board_text(text: &str, style: TextStyle, frame: Option<TextFrame>) -> BoardText {
     BoardText {
         layer: Layer::Silkscreen(Side::Top),
