@@ -464,7 +464,7 @@ pub struct Scene3dEvents {
 }
 
 /// The parts of the scene a view shows.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     components: bool,
     board: bool,
@@ -647,13 +647,18 @@ impl Scene3dView {
                 self.camera.fit_aspect(self.data.bounds, aspect);
             }
         }
+        let shown = Shown {
+            components: self.show_components,
+            board: self.show_board,
+            copper: self.show_copper,
+        };
         let pick = |cam: &OrbitCamera, p: Pos2| -> Option<usize> {
             let ndc = [
                 (p.x - rect.center().x) / (rect.width() / 2.0),
                 (rect.center().y - p.y) / (rect.height() / 2.0),
             ];
             let (o, d) = cam.ray(ndc, aspect);
-            self.data.pick_component(o, d)
+            self.data.pick_component(o, d, shown)
         };
         if let Some(p) = response.hover_pos()
             && self.show_components
@@ -695,11 +700,6 @@ impl Scene3dView {
         );
         let gpu = self.gpu.clone();
         let selected = selected.clone();
-        let shown = Shown {
-            components: self.show_components,
-            board: self.show_board,
-            copper: self.show_copper,
-        };
         let (_, fwd, _, _) = self.camera.basis();
         let eye = self.camera.viewpoint();
         let ctx = ui.ctx().clone();
@@ -1472,6 +1472,59 @@ mod gl {
                 "the sweep empties the list"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+    use crate::canvas::fixture::Harness;
+
+    /// A square board with part 1 above its left half and part 2 below its right half.
+    fn scene() -> Arc<Scene3dData> {
+        let identity = m32(&pcb_scene3d::math::IDENTITY);
+        let mut data = Scene3dData::default();
+        for (name, x, half, z, part) in [
+            ("board_faces", 0.0, 10.0, 0.0f64, None),
+            ("above", -5.0, 2.0, 1.0, Some(1)),
+            ("below", 5.0, 2.0, -1.0, Some(2)),
+        ] {
+            let mut m = Mesh::new(name, 0);
+            let at = |dx: f64, dy: f64| [x + dx * half, dy * half, z];
+            m.triangle(at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0));
+            m.triangle(at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0));
+            data.push(&m, &[], identity, part);
+        }
+        Arc::new(data)
+    }
+
+    fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
+        let mut events = Scene3dEvents::default();
+        h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
+        events
+    }
+
+    /// A view from the top, and where the middles of parts 1 and 2 are on the screen.
+    fn view(h: &mut Harness) -> (Scene3dView, [Pos2; 2]) {
+        let mut view = Scene3dView::new(scene());
+        view.camera.preset(ViewPreset::Top);
+        frame(h, &mut view);
+        let at = [[-5.0, 0.3, 1.0], [5.0, 0.3, -1.0]].map(|p| view.project(p).unwrap());
+        (view, at)
+    }
+
+    #[test]
+    fn a_part_seen_through_a_hidden_board_is_hovered_and_clicked() {
+        let mut h = Harness::new();
+        let (mut view, [_, below]) = view(&mut h);
+        h.hover(below.x, below.y);
+        assert_eq!(frame(&mut h, &mut view).hovered, None, "behind the board");
+        view.show_board = false;
+        assert_eq!(frame(&mut h, &mut view).hovered, Some(2));
+        h.click(below.x, below.y);
+        assert_eq!(frame(&mut h, &mut view).clicked, Some(Some(2)));
+        view.show_board = true;
+        assert_eq!(frame(&mut h, &mut view).hovered, None);
     }
 }
 
