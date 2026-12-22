@@ -156,7 +156,8 @@ pub(crate) fn encode_base64(data: &[u8]) -> String {
     out
 }
 
-/// Decodes standard base64; padding is optional, ASCII whitespace is skipped.
+/// Decodes standard base64; padding is optional, ASCII whitespace is skipped. `None` for other
+/// characters and for a length that no payload encodes to.
 pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut acc = 0u32;
@@ -189,7 +190,8 @@ pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
             acc &= (1 << bits) - 1;
         }
     }
-    Some(out)
+    // One character left over holds no whole byte: the text was cut off.
+    (bits < 6).then_some(out)
 }
 
 fn decode<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
@@ -413,6 +415,10 @@ mod tests {
         assert_eq!(encode_base64(b"M"), "TQ==");
         assert_eq!(decode_base64("TW E=\n").as_deref(), Some(&b"Ma"[..]));
         assert_eq!(decode_base64("T!"), None);
+        // A payload cut off after one character of a group is an error, not a shorter payload.
+        assert_eq!(decode_base64("TWFuT"), None);
+        assert_eq!(decode_base64("T==="), None);
+        assert_eq!(decode_base64("TWE").as_deref(), Some(&b"Ma"[..]));
         let enc = encode_base64(&data);
         assert_eq!(decode_base64(&enc).as_deref(), Some(&data[..]));
     }
