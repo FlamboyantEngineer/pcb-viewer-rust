@@ -1842,8 +1842,8 @@ fn frame_line(b: &mut B<'_>, points: Vec<[f32; 2]>, closed: bool, width: f32) {
     );
 }
 
-/// ISO and ANSI paper names by size, for the title block.
-fn paper_name(page: Bounds) -> String {
+/// ISO and ANSI paper names by size, for the title block; any other size is KiCad's `User`.
+fn paper_name(page: Bounds) -> &'static str {
     let [w, h] = page.size();
     let (w, h) = (w.max(h), w.min(h));
     let sizes = [
@@ -1863,7 +1863,7 @@ fn paper_name(page: Bounds) -> String {
     sizes
         .iter()
         .find(|(_, sw, sh)| (w - sw).abs() < 1.5 && (h - sh).abs() < 1.5)
-        .map_or_else(|| format!("{w:.0}x{h:.0}mm"), |(n, _, _)| (*n).to_owned())
+        .map_or("User", |(n, _, _)| n)
 }
 
 /// KiCad's default drawing sheet: a double border with reference zones every 50 mm and the
@@ -1891,6 +1891,8 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
             stroke,
         );
     };
+    // Labels stand 25 mm into their zone, also in a last, partial one. One that would stand
+    // outside the frame is left out.
     // Like Altium's, bounded: a caller may give any paper size.
     let cols = (((w - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
     for i in 0..cols {
@@ -1899,9 +1901,11 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
             frame_line(b, vec![k(x, 10.0), k(x, 12.0)], false, lw);
             frame_line(b, vec![k(x, h - 12.0), k(x, h - 10.0)], false, lw);
         }
-        let n = (i + 1).to_string();
-        zone(b, &n, k(x + 25.0, 11.0), HAlign::Left);
-        zone(b, &n, k(x + 25.0, h - 11.0), HAlign::Left);
+        if x + 25.0 <= w - 10.0 {
+            let n = (i + 1).to_string();
+            zone(b, &n, k(x + 25.0, 11.0), HAlign::Left);
+            zone(b, &n, k(x + 25.0, h - 11.0), HAlign::Left);
+        }
     }
     let rows = (((h - 20.0) / 50.0).ceil() as usize).min(MAX_FRAME_ZONES as usize);
     for i in 0..rows {
@@ -1910,9 +1914,11 @@ fn kicad_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
             frame_line(b, vec![k(10.0, y), k(12.0, y)], false, lw);
             frame_line(b, vec![k(w - 12.0, y), k(w - 10.0, y)], false, lw);
         }
-        let l = char::from(b'A' + (i % 26) as u8).to_string();
-        zone(b, &l, k(11.0, y + 25.0), HAlign::Center);
-        zone(b, &l, k(w - 11.0, y + 25.0), HAlign::Center);
+        if y + 25.0 <= h - 10.0 {
+            let l = char::from(b'A' + (i % 26) as u8).to_string();
+            zone(b, &l, k(11.0, y + 25.0), HAlign::Center);
+            zone(b, &l, k(w - 11.0, y + 25.0), HAlign::Center);
+        }
     }
     // Title block: 108 x 32 mm against the inner border's lower right corner.
     let (rx, by) = (w - 12.0, h - 12.0);
