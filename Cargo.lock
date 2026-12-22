@@ -769,6 +769,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "khronos-egl"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+dependencies = [
+ "libc",
+ "libloading",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -791,6 +801,16 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
 
 [[package]]
 name = "libm"
@@ -949,6 +969,23 @@ dependencies = [
  "truck-modeling",
  "truck-stepio",
  "truck-topology",
+]
+
+[[package]]
+name = "pcb-viewer-examples"
+version = "0.1.0"
+dependencies = [
+ "ecad-draw",
+ "ecad-egui",
+ "ecad-model",
+ "ecad-project",
+ "ecad-raster",
+ "ecad-svg",
+ "egui",
+ "egui_glow",
+ "i_overlay",
+ "khronos-egl",
+ "pcb-scene3d",
 ]
 
 [[package]]

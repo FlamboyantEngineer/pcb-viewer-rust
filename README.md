@@ -1,77 +1,173 @@
 # PCB Viewer Rust
 
-One format-neutral model for printed circuit boards and schematics, plus the pieces that
-render and analyse it. KiCad, Altium and Gerber readers in the sibling repositories all produce
-this model, so every viewer works the same whatever the source.
+[![CI](https://github.com/FlamboyantEngineer/pcb-viewer-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/FlamboyantEngineer/pcb-viewer-rust/actions/workflows/ci.yml)
+
+Rust crates to show and analyse printed circuit boards and schematics. One model holds a design,
+whatever tool it came from. On top of it there are interactive 2D and 3D views, SVG and PNG
+output, GLB export, net and parts analysis, and picture-based checks. File readers for KiCad, Altium
+and Gerber live in sibling repositories and fill the same model.
+
+| | |
+| --- | --- |
+| ![Top side of a small four-layer board: red copper pours, tracks, pads and yellow part names](docs/images/board.png) | ![The same board in 3D with a terminal block, chips and a pin header](docs/images/board-3d.png) |
+| 2D board, drawn to PNG | 3D view |
+| ![The same board dimmed, with the two I2C nets in bright red](docs/images/net.png) | ![The I2C tracks coloured by how far the ground plane reaches beside them, red near the header pins](docs/images/return-path.png) |
+| Two nets highlighted | Return path check: red is where the ground plane ends close to the track |
+
+![Schematic sheet with power supply, microcontroller, memory, LEDs and a header](docs/images/schematic.png)
+
+All pictures come from the demo design in `examples/`; see [how to make them](docs/images/README.md).
+
+## Crates
 
 | Crate | What it does |
 | --- | --- |
-| `ecad-model` | The model: boards (stack-up, outline, pads, tracks, vias, zones, graphics, holes, components with 3D models), schematics (sheets, hierarchy, instances, symbols, wires, labels), variants and diagnostics. Integer nanometres, Y up, angles counter-clockwise. |
-| `ecad-project` | Project analysis: schematic connectivity and nets (with the wires and labels on each), label navigation across the hierarchy, components and pins with schematic-to-PCB reconciliation by designator, BOM, variants (DNP, BOM-exclude) and checks such as unmatched or ambiguous references and value mismatches. |
-| `ecad-svg` | Renders boards layer by layer (top or bottom view) and schematic sheets to SVG for previews and thumbnails. |
-| `ecad-raster` | Pixel captures for agents and automated review, on a locked frame shared by every image of a request (same window, scale and grid, bottom side unmirrored by default, so images compare pixel for pixel): styled images of chosen layers with nets highlighted and the rest dimmed or hidden, flat layer masks, and checks that return numbers, board locations and a picture — return path (plane margin on each side of a trace with a distance heatmap, split and void crossings, stitching vias at layer changes), crosstalk overlap on neighbouring layers, copper near the board edge, copper under courtyards and inside keep-outs, and a generic mask comparison. |
-| `ecad-draw` | Renderer-neutral display lists: a board as stacked layers seen from either side (copper, mask, paste, silkscreen, fabrication, courtyard, outline, drills) or a schematic sheet, flattened to millimetre primitives tagged with the pad, track, component, symbol, pin, wire or label they came from. Answers hit tests and box selections, and tessellates for GPU renderers. |
-| `ecad-egui` | Interactive egui viewers on `ecad-draw` and `pcb-scene3d`: a 2D canvas (pan, zoom, KiCad/Altium navigation schemes, layer visibility and active layer, picking, box selection, selection and net highlighting, marker overlays), a 3D board view with component models drawn with OpenGL natively and WebGL 2 on the web, and with the `legend` feature a layer legend in the `rusty-components` design system. |
-| `pcb-scene3d` | Builds a 3D scene (board body with cut holes, copper, mask openings, silkscreen, plated barrels, component frames) and, with the `glb` feature, writes glTF binary. Loads STEP (tessellated with the pure-Rust `truck` crates, with face colours and assembly placements), VRML and STL models, trying sibling `.step`/`.wrl` files when the named one is missing, and draws board text with the `ecad-draw` stroke font. Other formats plug in through `ModelLoader`. |
+| [`ecad-model`](crates/ecad-model/README.md) | The model of boards, schematics, variants and diagnostics |
+| [`ecad-project`](crates/ecad-project/README.md) | Nets, parts, bill of materials, variants, checks between schematic and board |
+| [`ecad-draw`](crates/ecad-draw/README.md) | Display lists shared by all renderers, picking |
+| [`ecad-svg`](crates/ecad-svg/README.md) | Boards and sheets as SVG |
+| [`ecad-raster`](crates/ecad-raster/README.md) | PNG captures and pixel checks, without a GPU |
+| [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
+| [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, component model loaders, GLB export |
 
-```rust
-let design = kicad_tools::read_any("board.kicad_pcb", &text)?;
-let board = design.board.as_ref().unwrap();
-let svg = ecad_svg::render_board(board, &ecad_svg::PcbOptions::default());
-let scene = pcb_scene3d::build_scene(board, &Default::default());
-// With pcb-scene3d's `glb` feature:
-let glb = pcb_scene3d::glb::write_glb(&scene, board, &mut pcb_scene3d::loaders::FileLoader::new("."));
-let report = ecad_project::Project::analyze(&design, None);
+## What is supported
 
-// Interactive viewers (egui):
-let drawing = ecad_draw::board::board_drawing(board, &Default::default());
-let mut view = ecad_egui::DrawingView::new(std::sync::Arc::new(drawing));
-// each frame: let events = view.show(ui, &ecad_egui::Highlight::default(), &[]);
+| Area | Supported | Not supported |
+| --- | --- | --- |
+| Input | The model in memory, or as JSON | Design files: use a reader crate |
+| Boards | Any layer count, blind vias, slots, negative planes, flexible regions, knockout text | Pouring copper, design rule checks |
+| Schematics | Hierarchy, repeated sheets, multi-unit parts, buses, harnesses, variants | Electrical rule checks, simulation |
+| Component models | STEP (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
+| Export | SVG, PNG, GLB, JSON | PDF, STEP, fabrication files |
+| Text | Stroke font, two bundled outline fonts | Chinese, Japanese and Korean stroke glyphs, kerning |
+| Views | egui with the `glow` renderer, WebGL 2 | egui with `wgpu`; editing |
+
+## Install
+
+The crates are not on crates.io. Clone this repository and
+[`rusty-components`](https://github.com/FlamboyantEngineer/rusty-components) side by side:
+
+```text
+work/
+  pcb-viewer-rust/
+  rusty-components/     needed to resolve the workspace, used by the feature `legend`
+  your-project/
 ```
 
-The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 24`).
+```toml
+[dependencies]
+ecad-model = { path = "../pcb-viewer-rust/crates/ecad-model" }
+ecad-svg = { path = "../pcb-viewer-rust/crates/ecad-svg" }
+```
 
-`pcb_scene3d::glb::write_glb` exports at physical size. The root applies a scale of
-0.001 to convert scene millimetres to [glTF metres](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#coordinate-system-and-units).
-If your importer already applies this conversion, remove that extra scaling.
+Rust 1.95 or newer is needed.
 
-## Connectivity and saved designs
+| Feature | Crates | Default | Cost |
+| --- | --- | --- | --- |
+| `serde` | `ecad-model`, `ecad-project` | on | `serde` |
+| `serde` | `ecad-raster` | off | `serde` |
+| `liberation-fonts` | `ecad-draw`, `ecad-svg`, `ecad-egui`, `pcb-scene3d` | off | 0.8 MB of fonts; always on in `ecad-raster` |
+| `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
+| `glb` | `pcb-scene3d` | off | `serde_json` |
+| `images` | `ecad-egui` | off | the `image` crate |
+| `legend` | `ecad-egui` | off | `rusty-components` |
 
-`ecad-model` and `ecad-project` enable their `serde` features by default. Set
-`default-features = false` on both for in-memory analysis without serialization.
-The readers and renderers leave model serialization off. Enable `ecad-raster/serde`
-to serialize capture requests and reports, including their model types.
+## Examples
 
-`Project::analyze` uses the design's source format to name unlabelled nets. A pin's
-`number` stays on the schematic. Use `Pin::pad_numbers()` to find all of its physical
-pads. With no saved mapping, the method returns just the logical number. A hidden
-pin can name a supply explicitly in `hidden_net`.
+The examples use the demo design. A reader such as `kicad-tools` gives you the same
+`ecad_model::Design` from a file.
 
-Signal harnesses have separate trunk and wire contacts. `Sheet::harness_connectors`
-records which named members meet individual wires. Project analysis follows the
-trunk through ports and sheet entries before connecting matching members. Older
-schematic JSON defaults to no connectors, overrides or pin mappings.
+Draw a board and a sheet as SVG, and list the parts:
 
-For cross-sheet navigation, use `ecad_project::label_targets_for_format` with
-`design.source.format`. It follows the same unique, case-insensitive Altium
-port matches as project analysis. The original `label_targets` function and
-KiCad use exact spelling.
+```rust
+let design = pcb_viewer_examples::design();
+let board = design.board.as_ref().unwrap();
+let sheet = &design.schematic.as_ref().unwrap().sheets[0];
 
-Board JSON still accepts the original `components` array. When embedded model
-bytes repeat, the writer uses an object with `version` set to 1. Its `placements`
-array keeps the components and transformations, with empty inline model bytes.
-`payloads` holds base64 strings. Each embedded model consumes one zero-based index
-from `references`, in component order and then model order. Path and extruded
-models consume no index. The reader rejects unknown versions, invalid indices
-and missing or extra references. Boards without repeated payloads keep the array.
+let board_svg = ecad_svg::render_board(board, &ecad_svg::PcbOptions::default());
+let sheet_svg = ecad_svg::render_sheet(sheet, &ecad_draw::sheet::SheetTheme::kicad());
+assert!(board_svg.contains("<svg") && sheet_svg.contains("<svg"));
 
-## Building and testing
+let project = ecad_project::Project::analyze(&design, None);
+for line in &project.bom {
+    println!("{} x {} {}", line.quantity, line.value, line.footprint);
+}
+```
 
-Install Rust 1.95 or newer, Git and Python 3.11 or newer. Keep the
-[`rusty-components`](https://github.com/FlamboyantEngineer/rusty-components) checkout beside
-`pcb-viewer-rust`. The `legend` feature of the interactive viewer imports its widgets by path, and
-Cargo needs the checkout to resolve the workspace even when the feature is off.
-Run these commands at the root of `pcb-viewer-rust`.
+Capture a picture with one net highlighted:
+
+```rust
+use ecad_raster::{CaptureRequest, ImageSpec, capture};
+
+let board = pcb_viewer_examples::board();
+let request = CaptureRequest {
+    images: vec![ImageSpec {
+        nets: board.net_by_name("SDA").into_iter().collect(),
+        ..ImageSpec::default()
+    }],
+    ..CaptureRequest::default()
+};
+let captured = capture(&board, &request)?;
+let png: Vec<u8> = captured.images[0].to_png()?;
+# assert!(png.starts_with(b"\x89PNG"));
+# Ok::<(), ecad_raster::Error>(())
+```
+
+Export 3D as GLB, with component models read from disk (feature `glb`). The file is in metres,
+as glTF asks:
+
+```rust
+use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb, loaders::FileLoader};
+
+let board = pcb_viewer_examples::board();
+let scene = build_scene(&board, &SceneOptions::default());
+let glb: Vec<u8> = write_glb(&scene, &board, &mut FileLoader::new("."));
+# assert!(glb.starts_with(b"glTF"));
+```
+
+Show a board in an egui application:
+
+```rust
+use std::sync::Arc;
+use ecad_egui::{DrawingView, Highlight};
+
+struct App {
+    view: DrawingView,
+}
+
+impl App {
+    fn new(board: &ecad_model::Board) -> Self {
+        let drawing = ecad_draw::board::board_drawing(board, &Default::default());
+        Self { view: DrawingView::new(Arc::new(drawing)) }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let events = self.view.show(ui, &Highlight::default(), &[]);
+        if let Some(owners) = events.clicked {
+            println!("clicked {owners:?}");
+        }
+    }
+}
+# let mut app = App::new(&pcb_viewer_examples::board());
+# let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| app.ui(ui));
+# output.textures_delta.clear();
+```
+
+The 3D view, `ecad_egui::scene3d::Scene3dView`, works the same way. It needs eframe's `glow` renderer
+with `depth_buffer: 24`.
+
+## Documentation
+
+- [Specifications](specs/README.md): what each crate promises, with limits and known gaps.
+- [Model conventions](specs/CONVENTIONS.md): units, axes, bottom-side parts, text rotation, polarity.
+  Read this first when you write a reader or a renderer.
+- API documentation: `python3 scripts/clean-build.py doc --locked --workspace --no-deps --all-features`,
+  then open `target/doc/ecad_model/index.html`.
+
+## Build and test
+
+Install Rust, Git and Python 3.11 or newer, and clone `rusty-components` as shown above. Run the
+commands at the root of `pcb-viewer-rust`.
 
 Every top-level build uses `scripts/clean-build.py`. It checks for conflicts, cleans
 the private workspace outputs under `target/`, and holds the workspace lock through
@@ -104,22 +200,6 @@ Stop any unmanaged compiler or profiler writing to this checkout before starting
 See [viewer build workflows](docs/clean-build.md) for the rendering checks, release
 benchmark, model conversion example, output ownership and recovery from a busy workspace.
 
-### Model conventions
-
-- Lengths are `i64` nanometres; points are in board or sheet coordinates with Y pointing up.
-- Primitives are stored flat in board coordinates and point at their component, so renderers
-  never apply footprint transforms.
-- Copper layers are `Copper(0)` (top) to `BOTTOM_COPPER`, whatever the layer count.
-- A 3D model sits in its component's frame; bottom-side frames are flipped about the
-  footprint's own X axis (`T(position) · Rz(rotation) · Rx(180°)`). See `Model3d` for the
-  full transform.
-
-### Known gaps
-
-- STEP loading is optional. Enable `step` on `ecad-egui` or `pcb-scene3d` to use it.
-- KiCad TrueType board text is drawn with the stroke font in 3D. Altium TrueType text is
-  outlined there with the `liberation-fonts` feature.
-
 ## License
 
 Licensed under either of
@@ -127,7 +207,7 @@ Licensed under either of
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-at your option. This is a clean-room implementation written from file format documentation
+at your option. Fonts by others are listed in [THIRD-PARTY.md](THIRD-PARTY.md). This is a clean-room implementation written from file format documentation
 and observed file contents; it contains no code from GPL-licensed ECAD libraries.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
