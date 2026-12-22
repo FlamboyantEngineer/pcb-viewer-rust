@@ -180,7 +180,8 @@ impl Scene3dData {
         let mesh = CpuMesh::prepare(m, materials, component.is_some());
         if component.is_none()
             && (matches!(m.name.as_str(), "board_faces" | "board_edges")
-                || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper))
+                || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper)
+                || mesh.surface.is_copper())
         {
             self.occluders
                 .push(occluder::Occluder::new(self.meshes.len()));

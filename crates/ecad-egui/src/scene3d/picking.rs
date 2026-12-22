@@ -2,7 +2,7 @@
 
 use pcb_scene3d::math::{apply, cross, dot, sub};
 
-use super::{CpuMesh, Scene3dData, Shown, ray_box};
+use super::{CpuMesh, Scene3dData, Shown, Surface, ray_box};
 
 type V = [f32; 3];
 
@@ -51,8 +51,15 @@ pub(super) fn hit(mesh: &CpuMesh, indices: [u32; 3], origin: V, dir: V) -> Optio
     triangle(origin, dir, a, b, c)
 }
 
+/// How far a box may seem to lie behind a hit on its own surface: the two are computed
+/// differently and round differently.
+fn slack(distance: f32) -> f32 {
+    distance * 1e-5 + 1e-5
+}
+
 impl Scene3dData {
     /// The nearest component on the ray that is not behind a part of the board that is `shown`.
+    /// Of parts at the same place it is the last one, whose pixels are the ones seen.
     pub(super) fn pick_component(&self, origin: V, dir: V, shown: Shown) -> Option<usize> {
         let mut closest = f32::INFINITY;
         let mut selected = None;
@@ -65,10 +72,12 @@ impl Scene3dData {
             if mesh.color[3] <= 0.0 {
                 continue;
             }
-            if ray_box(origin, dir, &mesh.bounds).is_some_and(|(near, _)| near < closest) {
+            if ray_box(origin, dir, &mesh.bounds)
+                .is_some_and(|(near, _)| near <= closest + slack(closest))
+            {
                 for &face in mesh.indices.as_chunks::<3>().0 {
                     if let Some(hit) = hit(mesh, face, origin, dir)
-                        && hit < closest
+                        && hit <= closest
                     {
                         selected = Some(id);
                         closest = hit;
@@ -79,10 +88,19 @@ impl Scene3dData {
         // Avoid testing the substrate at all when the ray misses every model.
         let id = selected?;
         let limit = closest - 1e-5;
-        for occluder in &self.occluders {
-            let Some(board) = self.meshes.get(occluder.mesh).filter(|m| shown.has(m)) else {
+        let boards = || {
+            self.occluders.iter().filter_map(|o| {
+                let board = self.meshes.get(o.mesh).filter(|m| shown.has(m))?;
+                Some((o, board))
+            })
+        };
+        // The copper lies on the laminate, which hides the same parts with fewer triangles.
+        let laminate =
+            boards().any(|(_, m)| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate));
+        for (occluder, board) in boards() {
+            if laminate && board.surface.is_copper() {
                 continue;
-            };
+            }
             if let Some((near, far)) = ray_box(origin, dir, &board.bounds)
                 && near < limit
                 && occluder
