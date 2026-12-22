@@ -60,7 +60,8 @@ impl Material {
 
     /// A material from sRGB components in `[0, 1]` and a linear alpha, as model files
     /// (VRML `diffuseColor`, STEP `COLOUR_RGB`) write them: KiCad shows those numbers as
-    /// display colours, so they are linearised here.
+    /// display colours, so they are linearised here. A value that is not finite, which a
+    /// damaged file can hold, becomes opaque, not metallic or of [`DEFAULT_ROUGHNESS`].
     pub fn from_srgb_f32(name: &str, c: [f32; 4], metallic: f32, roughness: f32) -> Self {
         Self {
             name: name.to_owned(),
@@ -68,11 +69,23 @@ impl Material {
                 srgb_to_linear(c[0]),
                 srgb_to_linear(c[1]),
                 srgb_to_linear(c[2]),
-                c[3].clamp(0.0, 1.0),
+                fraction_or(c[3], 1.0),
             ],
-            metallic,
-            roughness,
+            metallic: fraction_or(metallic, 0.0),
+            roughness: fraction_or(roughness, DEFAULT_ROUGHNESS),
         }
+    }
+}
+
+/// Roughness of a surface whose file gives none that can be used: neither matt nor glossy.
+pub const DEFAULT_ROUGHNESS: f32 = 0.5;
+
+/// `v` limited to `[0, 1]`, or `fallback` when `v` is NaN or infinite.
+fn fraction_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        fallback
     }
 }
 

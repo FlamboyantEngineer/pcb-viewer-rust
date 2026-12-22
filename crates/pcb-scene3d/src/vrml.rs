@@ -667,7 +667,9 @@ impl<'a> Normals<'a> {
         let n = self.vectors.get(i)?;
         let [a, b, c] = self.turn;
         let turned = [0, 1, 2].map(|k| a[k] * n[0] + b[k] * n[1] + c[k] * n[2]);
-        (dot(turned, turned) > 0.0).then_some(turned)
+        // A vector too long to measure has no direction either.
+        let length2 = dot(turned, turned);
+        (length2 > 0.0 && length2.is_finite()).then_some(turned)
     }
 }
 
@@ -937,6 +939,44 @@ mod tests {
         // An index out of range falls back on the crease angle.
         let n = normals("", &format!("{lean} normalIndex [9 9 9 9 -1]"));
         assert!(near(n[0], [0.0, 0.0, 1.0]), "{n:?}");
+    }
+
+    #[test]
+    fn a_normal_that_is_not_finite_is_replaced_by_the_face_normal() {
+        let m = face_set(
+            "rotation 1 1 1 0.5",
+            "normal Normal { vector [1e999 0 1] } normalPerVertex FALSE
+             coord Coordinate { point [0 0 0, 1 0 0, 1 1 0] }",
+            "0,1,2,-1",
+        );
+        let turned = apply(&axis_angle([1.0; 3], 0.5), [0.0, 0.0, 1.0]);
+        for n in &m.meshes[0].normals {
+            let close = n
+                .iter()
+                .zip(turned)
+                .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5);
+            assert!(close, "{n:?} vs {turned:?}");
+        }
+    }
+
+    #[test]
+    fn material_values_that_are_not_finite_are_replaced() {
+        for (field, color3, roughness) in [
+            ("transparency +nan", 1.0, 0.8),
+            ("transparency 1e999", 1.0, 0.8),
+            ("shininess -nan", 1.0, 0.5),
+        ] {
+            let m = parse(&format!(
+                "#VRML V2.0 utf8
+                Shape {{ appearance Appearance {{ material Material {{ {field} }} }}
+                  geometry IndexedFaceSet {{ coord Coordinate {{ point [0 0 0, 1 0 0, 0 1 0] }}
+                    coordIndex [0,1,2,-1] }} }}"
+            ))
+            .unwrap();
+            let got = &m.materials[0];
+            assert!((got.color[3] - color3).abs() < 1e-6, "{field}: {got:?}");
+            assert!((got.roughness - roughness).abs() < 1e-6, "{field}: {got:?}");
+        }
     }
 
     #[test]
