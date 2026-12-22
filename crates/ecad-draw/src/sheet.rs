@@ -12,7 +12,7 @@ use ecad_model::schematic::{
 };
 
 use crate::board::readable;
-use crate::font::{AUTOMATIC_THICKNESS, StrokeFont};
+use crate::font::{AUTOMATIC_THICKNESS, StrokeStyle};
 use crate::{
     Anchor, Bounds, DrawLayer, Drawing, HAIRLINE, Image, Item, LayerKind, Owner, Prim, Rgba,
     TextFont, contour_pts, flatten_shape, len, line_width, pt, shape_prims, text_prim, wrap_words,
@@ -1956,10 +1956,15 @@ fn default_frame(b: &mut B<'_>, page: Bounds, sheet: &Sheet, path: &str) {
         )
     };
     let inner = FRAME_MARGIN + FRAME_STRIP;
-    for d in [FRAME_MARGIN, inner] {
+    let [w, h] = page.size();
+    // A border needs room between its opposite sides.
+    let fits = |d: f32| 2.0 * d < w.min(h);
+    for d in [FRAME_MARGIN, inner].into_iter().filter(|d| fits(*d)) {
         frame_line(b, inset(d), true, FRAME_PEN);
     }
-    let [w, h] = page.size();
+    if !fits(inner) {
+        return;
+    }
     // A point `s` along a side of the page and `d` inwards from it.
     let (lo, hi) = (page.min, page.max);
     let top = |s: f32, d: f32| [lo[0] + s, hi[1] - d];
@@ -2085,9 +2090,28 @@ fn title_rows(page: Bounds, sheet: &Sheet, path: &str) -> Vec<TitleRow> {
 fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow]) {
     const WIDTH: f32 = 100.0;
     const PADDING: f32 = 1.0;
+    if room[0] <= 2.0 * PADDING {
+        return;
+    }
     let width = WIDTH.min(room[0]);
     let left = corner[0] - width;
     let mut bottom = corner[1];
+    let one_high = StrokeStyle {
+        height: 1.0,
+        width: 1.0,
+        thickness: 0.0,
+        bold: false,
+        italic: false,
+        mirrored: false,
+        rotation: 0.0,
+        anchor: Anchor {
+            h: HAlign::Left,
+            v: VAlign::Bottom,
+        },
+        metrics: TextMetrics::KiCad,
+        fit: 0.0,
+        line_spacing: 1.0,
+    };
     for row in rows.iter().rev() {
         let top = bottom + row.height;
         if top > corner[1] + room[1] {
@@ -2109,10 +2133,12 @@ fn title_block(b: &mut B<'_>, corner: [f32; 2], room: [f32; 2], rows: &[TitleRow
                 false,
                 TextFont::Stroke,
             );
-            let value = cell.value.replace('\n', " ");
-            // The width of the value in letter heights.
-            let font = StrokeFont::get();
-            let long: f32 = value.chars().map(|c| font.advance(c)).sum();
+            let value = cell
+                .value
+                .replace("\r\n", " ")
+                .replace(['\n', '\r', '\t'], " ");
+            // The width of the value in letter heights, as drawn: without its markup.
+            let long = crate::font::line_width(&value, &one_high);
             let letters = row.letters.min((right - x - 2.0 * PADDING) / long.max(1.0));
             if letters > 0.0 {
                 frame_text(

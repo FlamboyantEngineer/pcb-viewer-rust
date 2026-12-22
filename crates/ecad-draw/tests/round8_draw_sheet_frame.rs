@@ -114,3 +114,77 @@ fn altium_title_blocks_show_the_page_of_the_instance() {
         assert!(!shown.contains(&other), "{path}: {shown:?}");
     }
 }
+
+/// The letter height of the title `title` and the right end of its box.
+fn title(title: &str) -> (f32, f32) {
+    let mut s = paper(297.0, 210.0);
+    s.title_block.insert("title".into(), title.into());
+    let d = sheet_drawing(&s, &SheetTheme::kicad());
+    d.layers[0]
+        .items
+        .iter()
+        .filter(|i| i.bounds().min[0] > 185.0)
+        .find_map(|i| match &i.prim {
+            Prim::Text {
+                height, bold: true, ..
+            } => Some((*height, i.bounds().max[0])),
+            _ => None,
+        })
+        .expect("the title")
+}
+
+/// DS8-10: a value is measured as it is drawn: a tab is a space and markup takes no room.
+#[test]
+fn titles_with_tabs_and_markup_fit_their_cell() {
+    let cell_end = 285.0;
+    let tabs = title("A\tB\tC\tD\tE\tF\tG\tH\tI\tJ\tK\tL\tM\r\nN\tO\tP\tQ\tR\tS\tT\tU\tV\tW\tX");
+    let spaces = title("A B C D E F G H I J K L M N O P Q R S T U V W X");
+    assert!(tabs.1 <= cell_end, "{tabs:?}");
+    assert_eq!(tabs, spaces);
+    let marked = title("~{ACTIVE LOW} V_{CC} I_{OUT} x^{2} SOMETHING LONGER HERE");
+    let plain = title("ACTIVE LOW VCC IOUT x2 SOMETHING LONGER HERE");
+    assert!(marked.1 <= cell_end, "{marked:?}");
+    assert!(marked.0 >= plain.0, "{marked:?} {plain:?}");
+}
+
+/// DS8-11: a page too small for the default frame gets the part that fits, never lines or
+/// labels off the paper.
+#[test]
+fn the_default_frame_stays_on_a_tiny_page() {
+    for (w, h) in [
+        (5.0, 300.0),
+        (300.0, 5.0),
+        (15.0, 15.0),
+        (20.0, 200.0),
+        (22.0, 200.0),
+        (24.0, 24.0),
+        (25.0, 200.0),
+        (40.0, 200.0),
+    ] {
+        let mut s = paper(w, h);
+        s.file_name = "f".into();
+        s.title_block.insert("title".into(), "T".into());
+        let d = sheet_drawing(&s, &SheetTheme::kicad());
+        for i in &d.layers[0].items {
+            let b = i.bounds();
+            assert!(
+                b.min[0] >= -0.01
+                    && b.min[1] >= -0.01
+                    && b.max[0] <= w as f32 + 0.01
+                    && b.max[1] <= h as f32 + 0.01,
+                "{w} x {h}: {i:?}"
+            );
+            if let Prim::Stroke {
+                points,
+                closed: true,
+                ..
+            } = &i.prim
+            {
+                assert!(
+                    points[2][0] > points[0][0] && points[2][1] > points[0][1],
+                    "{w} x {h}: {points:?}"
+                );
+            }
+        }
+    }
+}

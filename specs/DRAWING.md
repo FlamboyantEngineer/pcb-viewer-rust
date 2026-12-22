@@ -66,7 +66,10 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
     then the company and up to nine comments (`Note`), each only when it is set;
   - the size is the ISO or ANSI name of the paper, `User` for any other. The page is the number, or
     `2 / 5` when the number of sheets is known;
-  - a value too long for its cell is written smaller, and rows that do not fit the page are left out.
+  - a value too long for its cell is written smaller (line breaks and tabs count as spaces), and rows
+    that do not fit the page are left out;
+  - a line of the border is left out when the paper has no room for it, and with the inner one the
+    zones and the title block.
 - **3.5** Altium special strings (`=Title`, `=SheetNumber` and others) are resolved from the title block
   and the sheet's file name. One that names nothing is drawn as it is, in grey. They and Altium's
   title block take the canonical key (`title`) before the source's own parameter (`Title`), and the
