@@ -6,8 +6,8 @@
 //! the same pen width as the source tool.
 //!
 //! The glyphs are those of the Newstroke font by Vladimir Uryvaev, released under CC0 1.0
-//! (public domain dedication); see `NOTICE.md` next to this file. Only the glyph table is
-//! used: the layout code here is written for this crate.
+//! (public domain dedication); see `NOTICE.md` next to this file. The layout code is written for
+//! this crate.
 //!
 //! Glyph format: each glyph is a string of character pairs. Every character is a coordinate
 //! offset from `'R'`. The first pair holds the left and right side bearings; the rest are
