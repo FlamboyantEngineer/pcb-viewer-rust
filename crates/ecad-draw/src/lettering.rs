@@ -4,7 +4,7 @@ pub static SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 /// Liberation Serif, distributed with its license in fonts/OFL.txt.
 pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf");
 
-use crate::{Pt, TextFont, len, pt};
+use crate::{Prim, Pt, TextFont, font, len, pt};
 use ecad_model::{
     board::BoardText,
     geometry::{HAlign, TextMetrics, VAlign},
@@ -15,6 +15,27 @@ use i_overlay::{
     mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle},
 };
 use ttf_parser::{Face, OutlineBuilder};
+
+/// Shift of italic ink per unit of height: the bundled faces are upright.
+const ITALIC_SLANT: f32 = 0.21;
+/// Growth of bold ink on each side, in cap heights: the bundled faces are regular.
+const BOLD_GROWTH: f32 = 0.028;
+
+/// The bundled face that stands in for `font`: serif, or else sans.
+fn face(font: TextFont) -> Option<Face<'static>> {
+    let data = if font == TextFont::Serif { SERIF } else { SANS };
+    Face::parse(data, 0).ok()
+}
+
+/// Simple shapes (an exterior, then its holes) of overlapping glyph outlines, thickened by
+/// `grow` for bold text once merged, so that letters keep their counters.
+fn merged(rings: &[Vec<Pt>], grow: Option<f32>) -> Vec<Vec<Vec<Pt>>> {
+    let ink = rings.simplify_shape(FillRule::NonZero);
+    match grow {
+        Some(by) => ink.outline(&OutlineStyle::new(by)),
+        None => ink,
+    }
+}
 
 #[derive(Default)]
 struct Glyphs {
@@ -30,6 +51,27 @@ impl Glyphs {
             self.cursor + self.scale * (x + self.slant * y),
             self.scale * y,
         ]
+    }
+
+    /// Sets `ch` (or a question mark, when the face lacks it) at the cursor and moves on by
+    /// its advance.
+    fn set(&mut self, face: &Face<'_>, ch: char) -> Option<()> {
+        let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
+        face.outline_glyph(glyph, self);
+        self.cursor += f32::from(face.glyph_hor_advance(glyph)?) * self.scale;
+        Some(())
+    }
+
+    /// A bar `thickness` high centred on `y`, from `start` to the cursor. It winds as the
+    /// glyphs do, so that ink it crosses is merged and not cut out.
+    fn overbar(&mut self, start: f32, y: f32, thickness: f32) {
+        let (lo, hi) = (y - thickness / 2.0, y + thickness / 2.0);
+        let end = self.cursor;
+        self.rings.push(
+            [[start, lo], [start, hi], [end, hi], [end, lo]]
+                .map(|[x, y]| [x + self.slant * y, y])
+                .to_vec(),
+        );
     }
 
     fn curve(&mut self, mut sample: impl FnMut(Pt, f32, f32) -> Pt) {
@@ -102,13 +144,13 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         return None;
     }
     let font = TextFont::of(style);
-    let face = Face::parse(if font == TextFont::Serif { SERIF } else { SANS }, 0).ok()?;
+    let face = face(font)?;
     let cap = len(style.height);
     let em = cap / font.cap_ratio();
     let pitch = em * crate::OUTLINE_LINE_PITCH * style.effective_line_spacing() as f32;
     let mut pen = Glyphs {
         scale: em / f32::from(face.units_per_em()),
-        slant: if style.italic { 0.21 } else { 0. },
+        slant: if style.italic { ITALIC_SLANT } else { 0. },
         ..Glyphs::default()
     };
     let mut width = 0.0_f32;
@@ -117,9 +159,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         let first = pen.rings.len();
         pen.cursor = 0.;
         for ch in line.chars() {
-            let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
-            face.outline_glyph(glyph, &mut pen);
-            pen.cursor += f32::from(face.glyph_hor_advance(glyph)?) * pen.scale;
+            pen.set(&face, ch)?;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
             p[1] -= lines as f32 * pitch;
@@ -130,11 +170,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     if pen.rings.is_empty() {
         return None;
     }
-    let mut ink = pen.rings.simplify_shape(FillRule::NonZero);
-    // Preserve counters when thickening the bundled regular face.
-    if style.bold {
-        ink = ink.outline(&OutlineStyle::new(cap * 0.028));
-    }
+    let mut ink = merged(&pen.rings, style.bold.then_some(cap * BOLD_GROWTH));
     let descent = (lines - 1) as f32 * pitch;
     let (dx, dy, background) = if let Some(frame) = t.frame {
         let (w, h) = (len(frame.size.width), len(frame.size.height));
@@ -187,9 +223,103 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
     Some(ink)
 }
 
+/// Polygonal ink of an outline-font [`Prim::Text`], placed by [`Prim::outline_layout`] and
+/// drawn with the bundled faces; each shape starts with an exterior followed by holes.
+/// Overbars are part of the ink and mirrored text is mirrored. `None` for stroke-font text,
+/// other primitives and text without ink.
+pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
+    let layout = prim.outline_layout(false)?;
+    let Prim::Text {
+        text,
+        position,
+        rotation,
+        anchor,
+        mirrored,
+        bold,
+        italic,
+        font,
+        ..
+    } = prim
+    else {
+        return None;
+    };
+    let em = layout.em;
+    if !(em.is_finite() && em > 0.0) {
+        return None;
+    }
+    let face = face(*font)?;
+    let scale = em / f32::from(face.units_per_em());
+    let ascent = f32::from(face.ascender()) * scale;
+    let descent = f32::from(face.descender()) * scale;
+    let bar = face
+        .underline_metrics()
+        .map_or(em / 14.0, |m| f32::from(m.thickness) * scale);
+    // How far the first baseline lies below the anchor: KiCad's rule, or the em box of the
+    // lines as the SVG writer places it.
+    let block = layout.line_pitch * (layout.lines - 1) as f32;
+    let first = layout.first_baseline.unwrap_or(match layout.v {
+        VAlign::Top => ascent,
+        VAlign::Middle => f32::midpoint(ascent, descent) - block / 2.0,
+        VAlign::Bottom if layout.baseline_on_anchor => 0.0,
+        VAlign::Bottom => descent - block,
+    });
+    let mut pen = Glyphs {
+        scale,
+        slant: if *italic { ITALIC_SLANT } else { 0.0 },
+        ..Glyphs::default()
+    };
+    for (i, line) in text.split('\n').enumerate() {
+        let from = pen.rings.len();
+        pen.cursor = 0.0;
+        let (plain, bars) = font::overbars(line, layout.net_bars);
+        let mut barred: Option<f32> = None;
+        for (ch, over) in plain.chars().zip(bars) {
+            // A tab is as wide as a space; other control characters have no glyph.
+            let ch = if ch == '\t' { ' ' } else { ch };
+            if ch.is_control() {
+                continue;
+            }
+            if over {
+                barred.get_or_insert(pen.cursor);
+            } else if let Some(start) = barred.take() {
+                pen.overbar(start, ascent, bar);
+            }
+            pen.set(&face, ch)?;
+        }
+        if let Some(start) = barred {
+            pen.overbar(start, ascent, bar);
+        }
+        let x = match anchor.h {
+            HAlign::Left => 0.0,
+            HAlign::Center => -pen.cursor / 2.0,
+            HAlign::Right => -pen.cursor,
+        };
+        let y = first + i as f32 * layout.line_pitch;
+        for p in pen.rings[from..].iter_mut().flatten() {
+            p[0] += x;
+            p[1] -= y;
+        }
+    }
+    if pen.rings.is_empty() {
+        return None;
+    }
+    let grow = bold.then_some(em * font.cap_ratio() * BOLD_GROWTH);
+    let mut ink = merged(&pen.rings, grow);
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    for p in ink.iter_mut().flatten().flatten() {
+        let (x, y) = (if *mirrored { -p[0] } else { p[0] }, p[1]);
+        *p = [
+            position[0] + cos * x - sin * y,
+            position[1] + sin * x + cos * y,
+        ];
+    }
+    Some(ink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Anchor, Bounds, text_prim};
     use ecad_model::{
         board::{TextFrame, TextRole},
         geometry::{Point, Size, Text, TextStyle, mm},
@@ -253,5 +383,103 @@ mod tests {
                 .flatten()
                 .all(|p| p[1] < 5.01 && p[0] < 20.1)
         );
+    }
+
+    /// Outline text at (10, 20): 2 mm, KiCad metrics.
+    fn prim(text: &str, edit: impl FnOnce(&mut TextStyle), rotation: f32) -> Prim {
+        let mut t = Text {
+            text: text.into(),
+            position: Point::from_mm(10., 20.),
+            rotation: 0.,
+            visible: true,
+            style: TextStyle {
+                height: mm(2.),
+                font: Some("Arial".into()),
+                h_align: HAlign::Left,
+                v_align: VAlign::Middle,
+                ..TextStyle::default()
+            },
+        };
+        edit(&mut t.style);
+        let anchor = Anchor {
+            h: t.style.h_align,
+            v: t.style.v_align,
+        };
+        text_prim(&t, rotation, anchor, t.style.mirrored)
+    }
+
+    fn bounds(shapes: &[Vec<Vec<Pt>>]) -> Bounds {
+        let mut b = Bounds::EMPTY;
+        for p in shapes.iter().flatten().flatten() {
+            b.include(*p);
+        }
+        b
+    }
+
+    #[test]
+    fn outline_text_ink_follows_the_shared_layout() {
+        let p = prim("HH", |_| (), 0.);
+        let layout = p.outline_layout(false).unwrap();
+        let b = bounds(&text_ink(&p).unwrap());
+        // Capitals stand on KiCad's first baseline and reach the face's cap height.
+        let base = 20. - layout.first_baseline.unwrap();
+        assert!((b.min[1] - base).abs() < 0.01, "{b:?} {base}");
+        let cap = b.max[1] - b.min[1];
+        // Liberation Sans capitals are 1409 of 2048 units tall.
+        assert!((cap - layout.em * 0.688).abs() < 0.01, "{cap}");
+        let width = line_width("HH", TextFont::Sans, layout.em).unwrap();
+        assert!(b.min[0] > 10. && b.max[0] < 10. + width, "{b:?}");
+        // Other lines hang one pitch below; the anchor side follows the alignment.
+        let two = prim("H\nH", |s| s.h_align = HAlign::Right, 0.);
+        let b2 = bounds(&text_ink(&two).unwrap());
+        assert!(b2.max[0] < 10.);
+        assert!((b2.max[1] - b2.min[1] - cap - layout.line_pitch).abs() < 0.01);
+        // Mirrored text runs the other way, and a quarter turn swaps the axes.
+        let m = bounds(&text_ink(&prim("HH", |s| s.mirrored = true, 0.)).unwrap());
+        assert!((m.min[0] + b.max[0] - 20.).abs() < 1e-3, "{m:?}");
+        let turned = bounds(&text_ink(&prim("HH", |_| (), 90.)).unwrap());
+        assert!((turned.min[1] - 20. - (b.min[0] - 10.)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn outline_text_ink_has_bold_italic_and_overbars() {
+        let area = |p: &Prim| -> f32 {
+            text_ink(p)
+                .unwrap()
+                .iter()
+                .flatten()
+                .map(|r| {
+                    let next = r.iter().cycle().skip(1);
+                    r.iter()
+                        .zip(next)
+                        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+                        .sum::<f32>()
+                        / 2.
+                })
+                .sum()
+        };
+        let plain = prim("O", |_| (), 0.);
+        let shapes = text_ink(&plain).unwrap();
+        assert!(shapes.len() == 1 && shapes[0].len() == 2, "a counter");
+        assert!(area(&prim("O", |s| s.bold = true, 0.)).abs() > 1.1 * area(&plain).abs());
+        let slanted = bounds(&text_ink(&prim("l", |s| s.italic = true, 0.)).unwrap());
+        let upright = bounds(&text_ink(&prim("l", |_| (), 0.)).unwrap());
+        assert!(slanted.max[0] > upright.max[0] + 0.3);
+        // The bar is a shape of its own above the barred letters only, and not markup text.
+        let barred = text_ink(&prim("n~{H}", |_| (), 0.)).unwrap();
+        assert_eq!(barred.len(), 3);
+        let top = bounds(&barred).max[1];
+        assert!(top > bounds(&shapes).max[1] + 0.2);
+        // A bar crossing a letter (a tall accent) joins it instead of cutting it.
+        let mut pen = Glyphs {
+            scale: 0.001,
+            ..Glyphs::default()
+        };
+        pen.set(&face(TextFont::Sans).unwrap(), 'l').unwrap();
+        pen.overbar(0., 0.5, 0.2);
+        let joined = merged(&pen.rings, None);
+        assert!(joined.len() == 1 && joined[0].len() == 1, "{joined:?}");
+        assert!(text_ink(&prim(" \t ", |_| (), 0.)).is_none());
+        assert!(text_ink(&prim("A", |s| s.font = None, 0.)).is_none());
     }
 }

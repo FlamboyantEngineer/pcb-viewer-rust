@@ -10,9 +10,8 @@ repository.workspace = true
 [dependencies]
 ecad-model = { workspace = true }
 ecad-draw = { workspace = true, features = ["liberation-fonts"] }
-ecad-svg = { workspace = true, features = ["liberation-fonts"] }
-resvg = { version = "0.45", default-features = false, features = ["text"] }
 serde = { workspace = true, optional = true }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 
 [features]
 default = []

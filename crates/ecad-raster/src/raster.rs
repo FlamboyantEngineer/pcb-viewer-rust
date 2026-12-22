@@ -3,12 +3,12 @@
 use std::collections::BTreeSet;
 
 use ecad_draw::board::{BoardOptions, board_area, board_drawing_with_drill_spans};
-use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt};
+use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt, TextFont, lettering};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
-use resvg::tiny_skia::{
-    self, BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke,
-    Transform,
+use tiny_skia::{
+    BlendMode, Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Shader,
+    Stroke, Transform,
 };
 
 use crate::{Error, Frame, Result};
@@ -83,6 +83,14 @@ impl Mask {
             width: frame.width,
             height: frame.height,
             bits: vec![false; frame.len()],
+        }
+    }
+
+    fn empty() -> Mask {
+        Mask {
+            width: 0,
+            height: 0,
+            bits: Vec::new(),
         }
     }
 
@@ -284,114 +292,125 @@ pub(crate) enum Shape {
     Stroke(Path, f32),
 }
 
-/// The pixel paths of `prim` on `frame`. Text draws its stroke-font ink (outline-font board
-/// text arrives as filled lettering items); images draw nothing.
-pub(crate) fn shapes(prim: &Prim, frame: &Frame) -> Vec<Shape> {
+/// The pixel path of `prim` on `frame`, if it has any ink there. All strokes of a text share
+/// one path, so that translucent ink is not doubled where they meet. Outline-font text was
+/// turned into fills by [`drawing`], and board drawings hold no images.
+pub(crate) fn shape(prim: &Prim, frame: &Frame) -> Option<Shape> {
     let s = frame.px_per_mm;
-    let poly = |pts: &[Pt], close: bool| -> Option<Path> {
-        let mut pb = PathBuilder::new();
-        for (i, p) in pts.iter().enumerate() {
-            let [x, y] = frame.to_px(*p);
-            if i == 0 {
-                pb.move_to(x, y);
-            } else {
-                pb.line_to(x, y);
-            }
-        }
-        if pts.len() == 1 {
-            // A dot: a zero-length stroke still gets its round caps.
-            let [x, y] = frame.to_px(pts[0]);
-            pb.line_to(x + 1e-3, y);
-        }
-        if close {
-            pb.close();
-        }
-        pb.finish()
-    };
     match prim {
-        Prim::Fill { rings } => {
-            let mut pb = PathBuilder::new();
-            for r in rings.iter().filter(|r| r.len() >= 3) {
-                for (i, p) in r.iter().enumerate() {
-                    let [x, y] = frame.to_px(*p);
-                    if i == 0 {
-                        pb.move_to(x, y);
-                    } else {
-                        pb.line_to(x, y);
-                    }
-                }
-                pb.close();
-            }
-            pb.finish().map(Shape::Fill).into_iter().collect()
-        }
+        Prim::Fill { rings } => rings_path(rings, frame, true).map(Shape::Fill),
         Prim::Stroke {
             points,
             width,
             closed,
-        } => poly(points, *closed)
-            .map(|p| Shape::Stroke(p, width * s))
-            .into_iter()
-            .collect(),
+        } => rings_path(std::slice::from_ref(points), frame, *closed)
+            .map(|p| Shape::Stroke(p, width * s)),
         Prim::Circle {
             center,
             radius,
             width,
         } => {
             let [x, y] = frame.to_px(*center);
-            let Some(p) = PathBuilder::from_circle(x, y, (radius * s).max(1e-3)) else {
-                return Vec::new();
-            };
-            if *width > 0.0 {
-                vec![Shape::Stroke(p, width * s)]
+            let p = PathBuilder::from_circle(x, y, (radius * s).max(1e-3))?;
+            Some(if *width > 0.0 {
+                Shape::Stroke(p, width * s)
             } else {
-                vec![Shape::Fill(p)]
-            }
-        }
-        Prim::Text { .. } => prim
-            .stroke_text()
-            .map(|t| {
-                t.strokes
-                    .iter()
-                    .filter_map(|r| poly(r, false))
-                    .map(|p| Shape::Stroke(p, t.pen * s))
-                    .collect()
+                Shape::Fill(p)
             })
-            .unwrap_or_default(),
-        Prim::Image { .. } => Vec::new(),
+        }
+        Prim::Text { .. } => {
+            let t = prim.stroke_text()?;
+            rings_path(&t.strokes, frame, false).map(|p| Shape::Stroke(p, t.pen * s))
+        }
+        Prim::Image { .. } => None,
     }
 }
 
-/// Paints `shape` in `color` with the source blend (it replaces what is there).
+/// One path of every ring (or polyline) with at least one point, in pixels. A ring with a
+/// point that is not finite is left out.
+pub(crate) fn rings_path(rings: &[Vec<Pt>], frame: &Frame, close: bool) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for r in rings {
+        let Some((first, rest)) = r.split_first() else {
+            continue;
+        };
+        if !r.iter().flatten().all(|v| v.is_finite()) {
+            continue;
+        }
+        let [x, y] = frame.to_px(*first);
+        pb.move_to(x, y);
+        for p in rest {
+            let [x, y] = frame.to_px(*p);
+            pb.line_to(x, y);
+        }
+        if rest.is_empty() {
+            // A dot: a zero-length stroke still gets its round caps.
+            pb.line_to(x + 1e-3, y);
+        }
+        if close && r.len() >= 3 {
+            pb.close();
+        }
+    }
+    pb.finish()
+}
+
+/// Paints `shape` in `color`: anti-aliased over what is there, or else replacing it on every
+/// pixel whose centre is covered.
 pub(crate) fn paint(pixmap: &mut Pixmap, shape: &Shape, color: Color, anti_alias: bool) {
-    let mut paint = Paint {
+    // Thinner than a pixel would drop out without anti-aliasing.
+    let (mode, min_width) = if anti_alias {
+        (BlendMode::SourceOver, 0.5)
+    } else {
+        (BlendMode::Source, 1.0)
+    };
+    let brush = Paint {
         anti_alias,
-        blend_mode: if anti_alias {
-            BlendMode::SourceOver
-        } else {
-            BlendMode::Source
-        },
+        blend_mode: mode,
+        shader: Shader::SolidColor(color),
         ..Paint::default()
     };
-    paint.set_color(color);
+    paint_with(pixmap, shape, &brush, min_width, Transform::identity());
+}
+
+/// Fills or strokes `shape` with `brush`, moved by `to`; strokes are at least `min_width`
+/// pixels wide, and nothing is drawn for a width that is still not positive.
+pub(crate) fn paint_with(
+    pixmap: &mut Pixmap,
+    shape: &Shape,
+    brush: &Paint<'_>,
+    min_width: f32,
+    to: Transform,
+) {
     match shape {
-        Shape::Fill(p) => {
-            pixmap.fill_path(p, &paint, FillRule::EvenOdd, Transform::identity(), None);
-        }
+        Shape::Fill(p) => pixmap.fill_path(p, brush, FillRule::EvenOdd, to, None),
         Shape::Stroke(p, w) => {
+            let width = w.max(min_width);
+            if !(width.is_finite() && width > 0.0) {
+                return;
+            }
             let stroke = Stroke {
-                // Thinner than a pixel would drop out without anti-aliasing.
-                width: if anti_alias { w.max(0.5) } else { w.max(1.0) },
+                width,
                 line_cap: LineCap::Round,
                 line_join: LineJoin::Round,
                 ..Stroke::default()
             };
-            pixmap.stroke_path(p, &paint, &stroke, Transform::identity(), None);
+            pixmap.stroke_path(p, brush, &stroke, to, None);
         }
     }
 }
 
-fn new_pixmap(frame: &Frame) -> Pixmap {
-    Pixmap::new(frame.width, frame.height).expect("frames have at least one pixel")
+/// A transparent pixmap of `frame`'s size; `None` for a frame without pixels.
+fn new_pixmap(frame: &Frame) -> Option<Pixmap> {
+    Pixmap::new(frame.width, frame.height)
+}
+
+/// The pixels of `pm` with any ink; `None` stands for a frame without pixels.
+fn inked(pm: Option<&Pixmap>) -> Mask {
+    pm.map_or_else(Mask::empty, |pm| Mask {
+        width: pm.width(),
+        height: pm.height(),
+        bits: pm.pixels().iter().map(|p| p.alpha() > 0).collect(),
+    })
 }
 
 /// Rasterises `items` without anti-aliasing: `keep` items set their pixels, clear items
@@ -401,7 +420,9 @@ pub(crate) fn mask_items<'a>(
     items: impl IntoIterator<Item = &'a Item>,
     keep: impl Fn(&Item) -> bool,
 ) -> Mask {
-    let mut pm = new_pixmap(frame);
+    let Some(mut pm) = new_pixmap(frame) else {
+        return Mask::empty();
+    };
     for it in items {
         let color = if it.clear {
             Color::TRANSPARENT
@@ -410,33 +431,58 @@ pub(crate) fn mask_items<'a>(
         } else {
             continue;
         };
-        for s in shapes(&it.prim, frame) {
+        if let Some(s) = shape(&it.prim, frame) {
             paint(&mut pm, &s, color, false);
         }
     }
-    Mask {
-        width: frame.width,
-        height: frame.height,
-        bits: pm.pixels().iter().map(|p| p.alpha() > 0).collect(),
-    }
+    inked(Some(&pm))
 }
 
 /// The drawing every capture and check of a frame is made from: all layers, seen from
-/// `side`.
+/// `side`, with outline-font text as filled ink.
 pub(crate) struct BoardDrawing {
     pub drawing: Drawing,
     pub spans: Vec<LayerSpan>,
 }
 
 pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
-    let (drawing, spans) = board_drawing_with_drill_spans(
+    let (mut drawing, spans) = board_drawing_with_drill_spans(
         board,
         &BoardOptions {
             side,
             ..BoardOptions::default()
         },
     );
+    for l in &mut drawing.layers {
+        if l.items.iter().any(is_outline_text) {
+            l.items = std::mem::take(&mut l.items)
+                .into_iter()
+                .flat_map(inked_text)
+                .collect();
+        }
+    }
     BoardDrawing { drawing, spans }
+}
+
+fn is_outline_text(it: &Item) -> bool {
+    matches!(it.prim, Prim::Text { font, .. } if font != TextFont::Stroke)
+}
+
+/// The filled shapes of an outline-font text, each with the item's owner, colour and
+/// polarity; any other item unchanged.
+fn inked_text(it: Item) -> Vec<Item> {
+    if !is_outline_text(&it) {
+        return vec![it];
+    }
+    lettering::text_ink(&it.prim)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|rings| Item {
+            prim: Prim::Fill { rings },
+            lettering: true,
+            ..it.clone()
+        })
+        .collect()
 }
 
 /// The drawing layer of `layer`, if the board has anything on it.
@@ -469,11 +515,7 @@ pub(crate) fn layer_mask_in(
         nets.is_none_or(|n| it.net.is_some_and(|x| n.contains(&x)))
             .then_some(Color::WHITE)
     });
-    Mask {
-        width: frame.width,
-        height: frame.height,
-        bits: pm.pixels().iter().map(|p| p.alpha() > 0).collect(),
-    }
+    inked(pm.as_ref())
 }
 
 /// [`layer_mask_in`] without cutting the drill holes: pads and vias as whole lands.
@@ -502,10 +544,10 @@ fn layer_pixels(
     layer: Layer,
     kinds: Option<&[ItemKind]>,
     ink: impl Fn(&Item) -> Option<Color>,
-) -> Pixmap {
-    let mut pm = new_pixmap(frame);
+) -> Option<Pixmap> {
+    let mut pm = new_pixmap(frame)?;
     let mut draw = |it: &Item, color| {
-        for s in shapes(&it.prim, frame) {
+        if let Some(s) = shape(&it.prim, frame) {
             paint(&mut pm, &s, color, false);
         }
     };
@@ -532,7 +574,7 @@ fn layer_pixels(
             }
         }
     }
-    pm
+    Some(pm)
 }
 
 /// The net on each pixel of copper `layer`, with only `kinds` of objects (all by default).
@@ -547,7 +589,7 @@ pub(crate) fn net_map_in(
     layer: Layer,
     kinds: Option<&[ItemKind]>,
 ) -> NetMap {
-    let pm = layer_pixels(d, frame, layer, kinds, |it| {
+    let pixels = layer_pixels(d, frame, layer, kinds, |it| {
         let id = it
             .net
             .filter(|&n| n < NetMap::NO_NET as usize - 1)
@@ -559,6 +601,13 @@ pub(crate) fn net_map_in(
             255,
         ))
     });
+    let Some(pm) = pixels else {
+        return NetMap {
+            width: 0,
+            height: 0,
+            ids: Vec::new(),
+        };
+    };
     NetMap {
         width: frame.width,
         height: frame.height,
@@ -578,33 +627,28 @@ pub(crate) fn net_map_in(
 
 /// The board itself: inside the outline, less cut-outs. Empty without an outline.
 pub fn board_mask(board: &Board, frame: &Frame) -> Mask {
-    let mut pm = new_pixmap(frame);
+    let Some(mut pm) = new_pixmap(frame) else {
+        return Mask::empty();
+    };
     for rings in board_area(board) {
-        for s in shapes(&Prim::Fill { rings }, frame) {
-            // Shapes are disjoint, so drawing over is a union.
-            let mut p = Paint {
-                anti_alias: false,
-                ..Paint::default()
-            };
-            p.set_color(Color::WHITE);
-            if let Shape::Fill(path) = s {
-                pm.fill_path(&path, &p, FillRule::EvenOdd, Transform::identity(), None);
-            }
+        // Shapes are disjoint, so drawing over is a union.
+        if let Some(s) = shape(&Prim::Fill { rings }, frame) {
+            paint(&mut pm, &s, Color::WHITE, false);
         }
     }
-    Mask {
-        width: frame.width,
-        height: frame.height,
-        bits: pm.pixels().iter().map(|p| p.alpha() > 0).collect(),
-    }
+    inked(Some(&pm))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::FrameSpec;
     use ecad_draw::Bounds;
-    use ecad_model::board::{Net, Track, Zone};
-    use ecad_model::geometry::{Contour, Point, Polygon, Shape as MShape, mm};
+    use ecad_model::board::{BoardText, Net, TextFrame, TextRole, Track, Zone};
+    use ecad_model::geometry::{
+        Contour, HAlign, Point, Polygon, Shape as MShape, Size, Text, TextMetrics, TextStyle,
+        VAlign, mm,
+    };
 
     /// A 40 × 20 mm two-layer board: GND plane on the bottom with a 2 mm slot across it at
     /// x = 20, a 0.2 mm SIG track on top along y = 10 from x = 5 to 35.
@@ -803,6 +847,81 @@ pub(crate) mod tests {
             "{:?}",
             report.nets
         );
+    }
+
+    /// A 40 × 20 mm board with one 1.5 mm text on top copper, 0.2 mm from the left edge.
+    fn text_board(font: Option<&str>, metrics: TextMetrics) -> Board {
+        let mut b = slot_board();
+        b.zones.clear();
+        b.tracks.clear();
+        b.texts.push(BoardText {
+            layer: Layer::TOP_COPPER,
+            text: Text {
+                text: "HELLO 123".into(),
+                position: Point::from_mm(0.2, 10.0),
+                rotation: 0.0,
+                visible: true,
+                style: TextStyle {
+                    height: mm(1.5),
+                    metrics,
+                    font: font.map(Into::into),
+                    h_align: HAlign::Left,
+                    v_align: VAlign::Bottom,
+                    ..TextStyle::default()
+                },
+            },
+            role: TextRole::Plain,
+            component: None,
+            knockout: false,
+            frame: None,
+        });
+        b
+    }
+
+    /// V7-2: TrueType text on copper is copper, whichever tool the board comes from.
+    #[test]
+    fn masks_include_kicad_outline_text() {
+        use crate::checks::{EdgeRequest, edge};
+        let top = Layer::TOP_COPPER;
+        let f = Frame { ..frame_10() };
+        let count = |b: &Board| layer_mask(b, &f, top, None, None).area_mm2(&f);
+        let kicad = text_board(Some("Arial"), TextMetrics::KiCad);
+        let altium = text_board(Some("Arial"), TextMetrics::Altium);
+        let (k, a) = (count(&kicad), count(&altium));
+        assert!(k > 0.0 && (k / a - 1.0).abs() < 0.25, "{k} {a}");
+        assert_eq!(
+            net_map(&kicad, &f, top, None).copper(),
+            layer_mask(&kicad, &f, top, None, None)
+        );
+        let report = edge(
+            &kicad,
+            &EdgeRequest {
+                frame: FrameSpec {
+                    px_per_mm: Some(20.0),
+                    max_width: 2000,
+                    max_height: 2000,
+                    ..FrameSpec::default()
+                },
+                ..EdgeRequest::default()
+            },
+        )
+        .unwrap();
+        // The first letter starts a side bearing (0.17 mm) after the anchor.
+        assert_eq!(report.nets.len(), 1, "{:?}", report.nets);
+        let near = &report.nets[0];
+        assert!(near.net.is_none() && near.layer == top, "{near:?}");
+        assert!((near.min_mm - 0.37).abs() < 0.08, "{near:?}");
+        // Text of a knockout keeps erasing.
+        let mut b = text_board(Some("Arial"), TextMetrics::KiCad);
+        b.texts[0].knockout = true;
+        b.texts[0].frame = Some(TextFrame {
+            size: Size::new(mm(14.0), mm(3.0)),
+            border: mm(0.2),
+            horizontal: HAlign::Left,
+            vertical: VAlign::Middle,
+        });
+        let plate = count(&b);
+        assert!((plate - (42.0 - k)).abs() < 1.5, "{plate} {k}");
     }
 
     #[test]
