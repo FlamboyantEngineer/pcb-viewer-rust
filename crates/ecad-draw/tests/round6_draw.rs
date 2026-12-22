@@ -90,6 +90,41 @@ fn kicad_pins_with_names_outside_keep_the_number_below() {
     assert!(mid(name) > 0.0, "{name:?}");
 }
 
+/// PV-DRAW-3.10. Stroke centre lines measured on a 50 mil pin label in a KiCad 11 SVG.
+#[test]
+fn kicad_pin_labels_clear_the_stem_on_both_sides() {
+    for offset in [mm(1.27), 0] {
+        let mut sheet = two_pins(offset);
+        let pin = &mut sheet.symbols[0].pins[0];
+        pin.name = "N03".into();
+        pin.number = "P03".into();
+        pin.name_size = mm(1.27);
+        pin.number_size = mm(1.27);
+        let drawing = sheet_drawing(&sheet, &SheetTheme::kicad());
+        let top = |label: &str| {
+            let item = drawing.layers[0]
+                .items
+                .iter()
+                .find(|i| matches!(&i.prim, Prim::Text { text, .. } if text == label))
+                .unwrap();
+            item.prim
+                .stroke_text()
+                .unwrap()
+                .strokes
+                .iter()
+                .flatten()
+                .map(|p| p[1])
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        if offset == 0 {
+            assert!((top("N03") - 1.7891).abs() < 0.005);
+            assert!((top("P03") + 0.408).abs() < 0.005);
+        } else {
+            assert!((top("P03") - 1.7891).abs() < 0.005);
+        }
+    }
+}
+
 /// D6-3: the KiCad frame's zone marks are bounded however large the paper is.
 #[test]
 fn kicad_frame_zones_are_bounded_on_a_huge_page() {

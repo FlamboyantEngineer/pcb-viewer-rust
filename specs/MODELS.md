@@ -26,7 +26,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 - **2.1** `FileLoader` resolves relative paths against its `roots`, in order.
 - **2.2** `${NAME}` and `$(NAME)` are replaced from `vars`, then from the environment. An unknown name
   stays as text.
-- **2.3** A missing `KIPRJMOD` is the first root. A missing `KISYS3DMOD` or `KICAD<n>_3DMODEL_DIR` is the newest
+- **2.3** A missing `KIPRJMOD` is the first root, applied once even when the root is relative.
+  A missing `KISYS3DMOD` or `KICAD<n>_3DMODEL_DIR` is the newest
   `KICAD<n>_3DMODEL_DIR` that is set.
 - **2.4** When the named file is missing or cannot be read, files of the same name with the extensions
   `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz` and `wrz` are tried, in this order, in lower and upper

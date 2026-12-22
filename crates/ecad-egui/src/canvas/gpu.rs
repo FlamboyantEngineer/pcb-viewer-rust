@@ -334,11 +334,50 @@ impl Draw {
 /// documents or closing a view does not leak them.
 static SHARED: Mutex<gl::Gpu2d> = Mutex::new(gl::Gpu2d::EMPTY);
 
+/// A layer target can serve all views of the same pixel size. The failure flag already
+/// travels with every draw and identifies a view without keeping it alive.
+struct SharedTarget<T> {
+    size: (i32, i32),
+    users: Vec<Weak<AtomicBool>>,
+    value: T,
+}
+
+fn target_for<'a, T>(
+    targets: &'a mut Vec<SharedTarget<T>>,
+    view: &Arc<AtomicBool>,
+    size: (i32, i32),
+    make: impl FnOnce() -> Option<T>,
+    mut free: impl FnMut(&T),
+) -> Option<&'a T> {
+    let user = Arc::downgrade(view);
+    targets.retain_mut(|t| {
+        t.users
+            .retain(|u| u.strong_count() != 0 && !u.ptr_eq(&user));
+        if t.users.is_empty() && t.size != size {
+            free(&t.value);
+            return false;
+        }
+        true
+    });
+    if let Some(i) = targets.iter().position(|t| t.size == size) {
+        targets[i].users.push(user);
+        return Some(&targets[i].value);
+    }
+    targets.push(SharedTarget {
+        size,
+        users: vec![user],
+        value: make()?,
+    });
+    targets.last().map(|t| &t.value)
+}
+
 #[allow(unsafe_code)]
 mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use super::{Draw, GpuMesh, GpuVertex, HashMap, Run, Weak};
+    use super::{
+        AtomicBool, Draw, GpuMesh, GpuVertex, HashMap, Run, SharedTarget, Weak, target_for,
+    };
     use egui_glow::glow::{self, HasContext as _};
     use std::sync::Arc;
 
@@ -421,7 +460,6 @@ void main() {
     /// The offscreen target of a coat: a colour buffer with a stencil, multisampled where
     /// the driver allows, resolved into a texture.
     struct Target {
-        size: (i32, i32),
         /// Where the coat is drawn: the multisampled framebuffer, or `resolve` itself.
         draw: glow::Framebuffer,
         renderbuffers: Vec<glow::Renderbuffer>,
@@ -435,7 +473,7 @@ void main() {
         programs: Option<Programs>,
         failed: bool,
         buffers: Option<HashMap<u64, Uploaded>>,
-        target: Option<Target>,
+        targets: Vec<SharedTarget<Target>>,
         nets: Option<(u64, glow::Texture, i32, i32)>,
     }
 
@@ -528,7 +566,6 @@ void main() {
                     if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
                     {
                         return Some(Target {
-                            size,
                             draw: fb,
                             renderbuffers: vec![c, st],
                             resolve,
@@ -550,7 +587,6 @@ void main() {
                 Some(stencil),
             );
             Some(Target {
-                size,
                 draw: resolve,
                 renderbuffers: vec![stencil],
                 resolve,
@@ -565,7 +601,7 @@ void main() {
             programs: None,
             failed: false,
             buffers: None,
-            target: None,
+            targets: Vec::new(),
             nets: None,
         };
 
@@ -729,25 +765,28 @@ void main() {
             }
         }
 
-        /// The offscreen target, (re)made for `size` pixels.
-        fn target(&mut self, gl: &glow::Context, size: (i32, i32)) -> Option<&Target> {
-            if self.target.as_ref().is_some_and(|t| t.size != size) {
-                let t = self.target.take()?;
-                unsafe {
+        fn target(
+            &mut self,
+            gl: &glow::Context,
+            view: &Arc<AtomicBool>,
+            size: (i32, i32),
+        ) -> Option<&Target> {
+            target_for(
+                &mut self.targets,
+                view,
+                size,
+                || unsafe { make_target(gl, size) },
+                |t| unsafe {
                     if t.draw != t.resolve {
                         gl.delete_framebuffer(t.draw);
                     }
-                    for rb in t.renderbuffers {
+                    for &rb in &t.renderbuffers {
                         gl.delete_renderbuffer(rb);
                     }
                     gl.delete_framebuffer(t.resolve);
                     gl.delete_texture(t.texture);
-                }
-            }
-            if self.target.is_none() {
-                self.target = unsafe { make_target(gl, size) };
-            }
-            self.target.as_ref()
+                },
+            )
         }
 
         /// Draws `draw`; `false` when the layer shaders cannot be built on this context
@@ -811,7 +850,7 @@ void main() {
 
                 let vp = info.viewport_in_pixels();
                 let size = (vp.width_px.max(1), vp.height_px.max(1));
-                let Some(t) = self.target(gl, size) else {
+                let Some(t) = self.target(gl, &draw.failed, size) else {
                     return true;
                 };
                 let (draw_fb, resolve, texture) = (t.draw, t.resolve, t.texture);
@@ -973,6 +1012,37 @@ mod tests {
         let m = GpuMesh::layer(&l.items, l.color, false, |_| true);
         assert!(m.vertices.iter().all(|v| v.net != CLEAR));
         assert!(m.runs.iter().all(|r| matches!(r, Run::Tris(..))));
+    }
+
+    #[test]
+    fn split_views_share_sizes_and_release_them_on_resize_or_drop() {
+        let mut targets = Vec::new();
+        let mut allocated = 0;
+        let mut freed = Vec::new();
+        let mut paint = |view: &Arc<AtomicBool>, width| {
+            *target_for(
+                &mut targets,
+                view,
+                (width, 600),
+                || {
+                    allocated += 1;
+                    Some(allocated)
+                },
+                |id| freed.push(*id),
+            )
+            .unwrap()
+        };
+        let a = Arc::default();
+        let b = Arc::default();
+        for _ in 0..3 {
+            assert_eq!(paint(&a, 400), 1);
+            assert_eq!(paint(&b, 600), 2);
+        }
+        assert_eq!(paint(&a, 600), 2);
+        assert_eq!(paint(&b, 700), 3);
+        drop(a);
+        assert_eq!(paint(&b, 700), 3);
+        assert_eq!(freed, [1, 2]);
     }
 
     #[test]
