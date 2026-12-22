@@ -39,6 +39,6 @@ mod target;
 
 pub use change::{Change, ChangeError, copper};
 pub use check::{Violation, ViolationKind};
-pub use merge::{Conflict, Merge, Reason, merge};
+pub use merge::{Conflict, Detached, Merge, Reason, merge};
 pub use snapshot::{BoardIds, Content, ItemId, NetRule, Rules, Snapshot};
 pub use target::{Access, Applied, ApplyError, Options, Report, RunError, Target, run};

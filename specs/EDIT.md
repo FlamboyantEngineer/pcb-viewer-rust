@@ -10,20 +10,23 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **1.1** A `Change` adds or removes a track or a via, or moves and turns a part. Nets are given by name, items by the ids of
   the `Snapshot` the change was made for.
 - **1.2** `Snapshot::with` gives the board after a list of changes. All ids are those of the board before the first
-  change, so that the order of removals does not matter.
-- **1.3** An item without an id cannot be changed. Sources give none to what is locked or part of something else.
+  change, so that the order of removals does not matter. Of several moves of one part the last one counts.
+- **1.3** An item without an id cannot be changed, nor one whose id is there twice. Sources give none to what is locked or part of something else.
 - **1.4** A moved part takes its pads, tracks, vias, drawings, texts, zones and bodies along. It stays on its side.
-- **1.5** A change for an unknown item or net, or without a sensible size or layer, is an error. New copper on a negative
-  plane is one too.
+- **1.5** A change for an unknown item or net, or without a sensible size or layer, is an error. So are new copper on a negative
+  plane, places and sizes over 10 m, an arc without a sweep or with a full turn, and a via on one layer. `copper` makes two
+  halves of a ring.
 - **1.6** With the feature `serde`, changes are JSON objects with the kind in `do`, such as
   `{"do": "remove_via", "id": "…"}`.
-- **1.7** `Snapshot::inverse` gives the changes that take a burst back.
+- **1.7** `Snapshot::inverse` gives the changes that take a burst back. A removed via comes back covered by the mask and with one
+  land for all layers, since `AddVia` has no more.
 
 ## PV-EDIT-2 What counts as a change of the design
 
 - **2.1** `Snapshot::content` leaves out the order of items, layer names, zone fills and routed lengths. Boards that differ
   only there are the same, as after an autosave.
 - **2.2** `Content::differences` names the areas that differ, such as `tracks` or `rules`.
+- **2.3** A snapshot that was kept as JSON is the same board, when `serde_json` has its feature `float_roundtrip`.
 
 ## PV-EDIT-3 Merge
 
@@ -31,31 +34,42 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 
 - **3.1** What has nothing to do with what changed meanwhile is kept.
 - **3.2** A removed item is found again by its id, or by what it is when ids are places in a file. If it is gone already, that
-  is no conflict. A part that is already where it should go is none either.
+  is no conflict. A part that is already where it should go is none either. An item that somebody made wider is not gone.
 - **3.3** All copper of a net stays together: when one change of it is in conflict, all are. A net is in conflict when any
-  pad, track or via of it changed meanwhile, and when its part could not be moved.
+  pad, track or via of it changed meanwhile, and when its part could not be moved. A change
+  that is not possible at all takes its net along too. Each piece of copper without a net stands for itself.
 - **3.4** A part that was moved, turned, deleted or locked meanwhile is not moved.
+- **3.5** A part is moved even when the copper planned for one of its nets is left out, so that a planner can route the net at the
+  new place. `detached` names the part and the net, which can be open.
+- **3.6** Nets that `Options::bonded` names together, such as a differential pair, are left out together.
 
 ## PV-EDIT-4 Checks
 
 New copper and moved parts are checked against the board as it is now.
 
-- **4.1** Copper that touches another net is a conflict, always.
+- **4.1** Copper that touches another net is a conflict, always, also when the rules ask for no distance. All copper counts:
+  tracks, vias, pads with their shapes on each layer, drawings of every shape with their pen, and areas that are not
+  poured, without their holes. A part is moved with all of it. A drawing of a part without a net has that of the pads it
+  lies on.
 - **4.2** A distance under the rules is a conflict too: between copper of different nets, to the board edge, and between
   the walls of holes. So is copper in a keep-out.
-- **4.3** A distance under the rules that the plan already had on its own board is a warning.
+- **4.3** A distance under the rules is only a warning when the same net or part had it to the same item in the plan, on its own
+  board, and was no farther away.
 - **4.4** The larger clearance of the two nets counts. Pours are not checked, since they are filled again, and nothing is
-  checked on negative planes. Copper texts are not checked. This is no replacement for the rule check of the design tool.
+  checked on negative planes. Copper texts are not checked, nor is the distance of a moved part to the board edge. This
+  is no replacement for the rule check of the design tool.
+- **4.5** The time grows with the number of changes, not with changes times items.
 
 ## PV-EDIT-5 Rounds
 
 `run` reads the board, merges, and applies what fits in one step.
 
 - **5.1** What is in conflict goes to `plan_again`, with the board that has all the rest. Its new changes are checked in the same
-  way. This is repeated up to `Options::rounds` times.
-- **5.2** What still does not fit is left out and listed in `Report::conflicts`.
-- **5.3** When the target can run the tool's own check, new errors take the burst back, unless `undo_on_errors` is
-  off.
+  way. Only distances of the first plan stay warnings. This is repeated up to `Options::rounds` times.
+- **5.2** What still does not fit is left out and listed in `Report::conflicts`, with its changes in `Report::left_out`. A
+  conflict that `plan_again` has no changes for stays one, and is asked for again in the next round.
+- **5.3** When the target can run the tool's own check, it runs right before the burst and after it. New errors take the burst
+  back, unless `undo_on_errors` is off. When the board is not as before then, `Report::notes` says what differs.
 - **5.4** A target refuses a burst when the board changed after it was read. `run` then merges again, five times at most, and gives
   up with `RunError::Busy`.
 - **5.5** A target makes all changes or none.

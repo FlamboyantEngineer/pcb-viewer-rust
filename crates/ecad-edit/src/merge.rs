@@ -1,11 +1,12 @@
 //! Changes planned for one version of a board, on another one.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::check::violations;
+use crate::change::Lookup;
+use crate::check::{Found, violations};
 use crate::snapshot::hashed;
 use crate::{Change, ChangeError, ItemId, Snapshot, Violation, ViolationKind};
 
@@ -29,6 +30,12 @@ pub enum Reason {
     NeedsPart {
         /// The part.
         component: String,
+    },
+    /// Nothing is wrong with this net, but it goes with another one that was left out. See
+    /// [`Options::bonded`](crate::Options::bonded).
+    NeedsNet {
+        /// The other net.
+        net: String,
     },
     /// Something is in the way.
     Blocked {
@@ -61,27 +68,134 @@ pub struct Merge {
     pub changes: Vec<Change>,
     /// The changes that do not.
     pub conflicts: Vec<Conflict>,
-    /// Changes with nothing left to do, by their places in the list: someone else made them.
+    /// Changes with nothing left to do, by their places in the list: someone else made them, or another change in the
+    /// list does.
     pub already: Vec<usize>,
     /// Distances under the rules that the plan had from the start. The board can allow them by a rule that is
     /// not in [`Rules`](crate::Rules).
     pub warnings: Vec<Violation>,
+    /// Parts that move while the copper planned for one of their nets stays out.
+    pub detached: Vec<Detached>,
+}
+
+/// A part that moves away from the copper of a net, which can be open now: its changes are a [`Conflict`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Detached {
+    /// The part.
+    pub component: String,
+    /// The net.
+    pub net: String,
+}
+
+/// The parts that `changes` move and that have a pad on a net in conflict.
+pub(crate) fn detached(on: &Snapshot, changes: &[Change], conflicts: &[Conflict]) -> Vec<Detached> {
+    let nets: BTreeSet<&str> = conflicts.iter().filter_map(|c| c.net.as_deref()).collect();
+    let lookup = Lookup::new(on);
+    let moved = changes.iter().filter_map(|change| match change {
+        Change::MoveComponent { id, .. } => lookup.component(id).ok(),
+        _ => None,
+    });
+    let moved: HashSet<usize> = moved.collect();
+    let pads = on.board.pads.iter().filter_map(|pad| {
+        let part = pad.component.filter(|c| moved.contains(c))?;
+        let net = on.net(pad.net).filter(|net| nets.contains(net))?;
+        Some(Detached {
+            component: on.board.components[part].designator.clone(),
+            net: net.to_owned(),
+        })
+    });
+    pads.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// Who made something: a net or a part by its id. `None` for copper without a net.
+pub(crate) type Owner = Option<(&'static str, String)>;
+
+fn owner(change: &Change, on: &Snapshot, lookup: &Lookup<'_>) -> Owner {
+    let net = |net: Option<&str>| Some(("net", net?.to_owned()));
+    let board = &on.board;
+    match change {
+        Change::AddTrack { net: name, .. } | Change::AddVia { net: name, .. } => {
+            net(name.as_deref())
+        }
+        Change::RemoveTrack { id } => net(on.net(board.tracks[lookup.track(id).ok()?].net)),
+        Change::RemoveVia { id } => net(on.net(board.vias[lookup.via(id).ok()?].net)),
+        Change::MoveComponent { id, .. } => Some(("part", id.clone())),
+    }
+}
+
+/// The owners of changes, with parts by their designator as in a [`Conflict`].
+pub(crate) fn owners(changes: &[Change], on: &Snapshot) -> Vec<Owner> {
+    let lookup = Lookup::new(on);
+    let named = changes.iter().map(|change| match change {
+        Change::MoveComponent { id, .. } => {
+            let part = lookup.component(id).ok()?;
+            Some(("part", on.board.components[part].designator.clone()))
+        }
+        _ => owner(change, on, &lookup),
+    });
+    named.collect()
+}
+
+/// The distances under the rules that a plan has on the board it was made for. The board can have a rule
+/// that allows them.
+#[derive(Default)]
+pub(crate) struct Allowed(HashMap<(ViolationKind, Owner, u64), i64>);
+
+impl Allowed {
+    pub(crate) fn of(base: &Snapshot, changes: &[Change]) -> Self {
+        let lookup = Lookup::new(base);
+        let usable = changes.iter().filter(|c| lookup.fits(c).is_ok());
+        let usable: Vec<Change> = usable.cloned().collect();
+        let mut out = Self::default();
+        let Ok((after, made)) = base.made(&usable) else {
+            return out;
+        };
+        for Found {
+            violation,
+            identity,
+        } in violations(&after, &made)
+        {
+            let owner = owner(&usable[violation.change], base, &lookup);
+            let gap = out.0.entry((violation.kind, owner, identity));
+            let gap = gap.or_insert(violation.gap);
+            *gap = violation.gap.min(*gap);
+        }
+        out
+    }
+
+    /// Whether the plan had this one already, and was no farther away.
+    fn has(&self, found: &Found, owner: Owner) -> bool {
+        let Found {
+            violation,
+            identity,
+        } = found;
+        let planned = self.0.get(&(violation.kind, owner, *identity));
+        violation.kind != ViolationKind::Short
+            && planned.is_some_and(|gap| violation.gap + 10 >= *gap)
+    }
 }
 
 /// A group of changes that stand or fall together.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
-    Net(Option<String>),
+    Net(String),
     /// By index in the board it was planned for.
     Part(usize),
+    /// What has no net is not one thing: a change by its place in the list.
+    Alone(usize),
 }
 
 /// Finds the items of `base` again in `now`.
 struct Finder<'a> {
     base: &'a Snapshot,
     now: &'a Snapshot,
+    of_base: &'a Lookup<'a>,
+    of_now: &'a Lookup<'a>,
     tracks: HashMap<u64, Vec<usize>>,
     vias: HashMap<u64, Vec<usize>>,
+    /// Where tracks and vias are, whatever their size and net.
+    places: HashMap<u64, HashSet<u64>>,
 }
 
 fn by_key(count: usize, key: impl Fn(usize) -> u64) -> HashMap<u64, Vec<usize>> {
@@ -92,62 +206,93 @@ fn by_key(count: usize, key: impl Fn(usize) -> u64) -> HashMap<u64, Vec<usize>> 
     out
 }
 
-enum Found {
+enum Match {
     At(ItemId),
     Gone,
     Changed,
 }
 
+fn track_place(s: &Snapshot, index: usize) -> u64 {
+    let track = &s.board.tracks[index];
+    hashed(&(track.layer, &track.shape))
+}
+
+fn via_place(s: &Snapshot, index: usize) -> u64 {
+    hashed(&("via", s.board.vias[index].position))
+}
+
 impl<'a> Finder<'a> {
-    fn new(base: &'a Snapshot, now: &'a Snapshot) -> Self {
+    fn new(
+        (base, of_base): (&'a Snapshot, &'a Lookup<'a>),
+        (now, of_now): (&'a Snapshot, &'a Lookup<'a>),
+    ) -> Self {
+        let mut places: HashMap<_, HashSet<_>> = HashMap::new();
+        for i in 0..now.board.tracks.len() {
+            let same = places.entry(track_place(now, i)).or_default();
+            same.insert(now.track_key(i));
+        }
+        for i in 0..now.board.vias.len() {
+            let same = places.entry(via_place(now, i)).or_default();
+            same.insert(now.via_key(i));
+        }
         Self {
             base,
             now,
+            of_base,
+            of_now,
             tracks: by_key(now.board.tracks.len(), |i| now.track_key(i)),
             vias: by_key(now.board.vias.len(), |i| now.via_key(i)),
+            places,
         }
     }
 
     /// The track or via of `base` with this id, as it is in `now`.
-    fn copper(&mut self, id: &str, via: bool) -> Result<Found, ChangeError> {
-        let (key, list, ids) = if via {
-            let key = self.base.via_key(self.base.via(id)?);
-            (key, &mut self.vias, &self.now.ids.vias)
+    fn copper(&mut self, id: &str, via: bool) -> Result<Match, ChangeError> {
+        let (base, now) = (self.base, self.now);
+        let (key, place) = if via {
+            let index = self.of_base.via(id)?;
+            (base.via_key(index), via_place(base, index))
         } else {
-            let key = self.base.track_key(self.base.track(id)?);
-            (key, &mut self.tracks, &self.now.ids.tracks)
+            let index = self.of_base.track(id)?;
+            (base.track_key(index), track_place(base, index))
         };
-        let named = |i: usize| ids.get(i).cloned().flatten();
-        let equal = list.entry(key).or_default();
-        if self.now.ids.stable && self.base.ids.stable {
-            let same = equal.iter().position(|&i| named(i).as_deref() == Some(id));
-            return Ok(match same {
-                Some(_) => Found::At(id.to_owned()),
-                None if ids.iter().any(|i| i.as_deref() == Some(id)) => Found::Changed,
-                None => Found::Gone,
-            });
+        if now.ids.stable && base.ids.stable {
+            let there = if via {
+                self.of_now.via(id).map(|i| now.via_key(i))
+            } else {
+                self.of_now.track(id).map(|i| now.track_key(i))
+            };
+            return match there {
+                Ok(now) if now == key => Ok(Match::At(id.to_owned())),
+                Ok(_) => Ok(Match::Changed),
+                Err(ChangeError::UnknownItem { .. }) => Ok(Match::Gone),
+                Err(error) => Err(error),
+            };
         }
         // Ids name places in a file: any item that is the same will do, and each only once.
-        Ok(match equal.pop().and_then(named) {
-            Some(id) => Found::At(id),
-            None => Found::Gone,
-        })
-    }
-
-    fn part(&self, id: &str) -> Result<(usize, Option<usize>), ChangeError> {
-        Ok((self.base.component(id)?, self.now.component(id).ok()))
+        let (list, ids) = if via {
+            (&mut self.vias, &now.ids.vias)
+        } else {
+            (&mut self.tracks, &now.ids.tracks)
+        };
+        if let Some(index) = list.get_mut(&key).and_then(Vec::pop) {
+            let id = ids.get(index).cloned().flatten();
+            // What is there and has no id is locked by now.
+            return Ok(id.map_or(Match::Changed, Match::At));
+        }
+        let others = self.places.get(&place);
+        let changed = others.is_some_and(|keys| keys.iter().any(|k| *k != key));
+        Ok(if changed { Match::Changed } else { Match::Gone })
     }
 }
 
 /// The copper of each net, as a number for each item.
-fn copper_of(s: &Snapshot, nets: &BTreeSet<Option<String>>) -> BTreeMap<Option<String>, Vec<u64>> {
-    let mut out: BTreeMap<Option<String>, Vec<u64>> = BTreeMap::new();
+fn copper_of(s: &Snapshot, nets: &BTreeSet<String>) -> BTreeMap<String, Vec<u64>> {
+    let mut out: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let b = &s.board;
     let mut add = |net: Option<usize>, key: &dyn Fn() -> u64| {
-        let net = s.net(net).map(str::to_owned);
-        // What has no net is not one thing.
-        if net.is_some() && nets.contains(&net) {
-            out.entry(net).or_default().push(key());
+        if let Some(net) = s.net(net).filter(|net| nets.contains(*net)) {
+            out.entry(net.to_owned()).or_default().push(key());
         }
     };
     for (i, pad) in b.pads.iter().enumerate() {
@@ -165,22 +310,86 @@ fn copper_of(s: &Snapshot, nets: &BTreeSet<Option<String>>) -> BTreeMap<Option<S
     out
 }
 
-fn net_of(s: &Snapshot, change: &Change) -> Result<Group, ChangeError> {
-    let name = |net| Group::Net(s.net(net).map(str::to_owned));
-    Ok(match change {
-        Change::AddTrack { net, .. } | Change::AddVia { net, .. } => Group::Net(net.clone()),
-        Change::RemoveTrack { id } => name(s.board.tracks[s.track(id)?].net),
-        Change::RemoveVia { id } => name(s.board.vias[s.via(id)?].net),
-        Change::MoveComponent { id, .. } => Group::Part(s.component(id)?),
-    })
+/// The nets with a pad on each part.
+fn nets_by_part(s: &Snapshot) -> HashMap<usize, BTreeSet<&str>> {
+    let mut out: HashMap<usize, BTreeSet<&str>> = HashMap::new();
+    for pad in &s.board.pads {
+        if let (Some(part), Some(net)) = (pad.component, s.net(pad.net)) {
+            out.entry(part).or_default().insert(net);
+        }
+    }
+    out
 }
 
-/// The nets with a pad on a part.
-fn nets_on(s: &Snapshot, part: usize) -> BTreeSet<Option<String>> {
-    let pads = s.board.pads.iter().filter(|p| p.component == Some(part));
-    pads.filter_map(|p| s.net(p.net))
-        .map(|n| Some(n.to_owned()))
-        .collect()
+/// The changes that another one in the list makes needless: all moves of a part but the last, and all removals of
+/// an item but the first.
+fn repeated(changes: &[Change]) -> HashSet<usize> {
+    let mut seen = HashSet::new();
+    let later_moves = (0..changes.len()).rev().filter(|&i| match &changes[i] {
+        Change::MoveComponent { id, .. } => !seen.insert(id),
+        _ => false,
+    });
+    let mut out: HashSet<usize> = later_moves.collect();
+    let mut seen = HashSet::new();
+    out.extend((0..changes.len()).filter(|&i| match &changes[i] {
+        Change::RemoveTrack { id } => !seen.insert((false, id)),
+        Change::RemoveVia { id } => !seen.insert((true, id)),
+        _ => false,
+    }));
+    out
+}
+
+/// What became of a change on the board as it is now.
+enum Fate {
+    Kept(Change),
+    Already,
+    Out(Reason),
+}
+
+fn fate(change: &Change, finder: &mut Finder<'_>) -> Fate {
+    match change {
+        Change::AddTrack { .. } | Change::AddVia { .. } => match finder.of_now.fits(change) {
+            Ok(()) => Fate::Kept(change.clone()),
+            Err(error) => Fate::Out(Reason::Unusable { error }),
+        },
+        Change::RemoveTrack { id } | Change::RemoveVia { id } => {
+            let via = matches!(change, Change::RemoveVia { .. });
+            match finder.copper(id, via) {
+                Ok(Match::At(id)) if via => Fate::Kept(Change::RemoveVia { id }),
+                Ok(Match::At(id)) => Fate::Kept(Change::RemoveTrack { id }),
+                Ok(Match::Gone) => Fate::Already,
+                Ok(Match::Changed) => Fate::Out(Reason::NetChanged),
+                Err(error) => Fate::Out(Reason::Unusable { error }),
+            }
+        }
+        Change::MoveComponent {
+            id,
+            position,
+            rotation,
+        } => {
+            let was = match finder.of_base.component(id) {
+                Ok(index) => &finder.base.board.components[index],
+                Err(error) => return Fate::Out(Reason::Unusable { error }),
+            };
+            let Ok(is) = finder.of_now.component(id) else {
+                return Fate::Out(Reason::PartDeleted);
+            };
+            let is = &finder.now.board.components[is];
+            let place = |c: &ecad_model::board::Component| (c.position, c.side);
+            let turned = |a: f64, b: f64| {
+                let by = ecad_model::geometry::normalize_degrees(a - b);
+                by.min(360.0 - by) > 0.001
+            };
+            // A file can round places to its own unit.
+            if is.position.distance(*position) < 10.0 && !turned(is.rotation, *rotation) {
+                Fate::Already
+            } else if place(was) == place(is) && !turned(was.rotation, is.rotation) {
+                Fate::Kept(change.clone())
+            } else {
+                Fate::Out(Reason::PartMoved)
+            }
+        }
+    }
 }
 
 /// Puts `changes`, which were planned on `base`, on the board as it is `now`.
@@ -189,102 +398,54 @@ fn nets_on(s: &Snapshot, part: usize) -> BTreeSet<Option<String>> {
 /// [`Conflict`]. All new and removed copper of a net stays together. Copper that would touch another net is
 /// always a conflict; a distance under the rules only when the plan did not have it already.
 pub fn merge(base: &Snapshot, now: &Snapshot, changes: &[Change]) -> Merge {
+    merge_with(base, now, changes, &Allowed::of(base, changes), &[]).0
+}
+
+/// [`merge()`], with the distances under the rules that are no conflicts. Also gives the places in the list of the changes
+/// that fit.
+pub(crate) fn merge_with(
+    base: &Snapshot,
+    now: &Snapshot,
+    changes: &[Change],
+    allowed: &Allowed,
+    bonded: &[Vec<String>],
+) -> (Merge, Vec<usize>) {
     let mut out = Merge::default();
     let mut groups: BTreeMap<Group, Vec<usize>> = BTreeMap::new();
     let mut left_out: BTreeMap<Group, Reason> = BTreeMap::new();
-    let mut usable = Vec::new();
-    // The plan on its own board: is each change possible at all?
-    for (i, change) in changes.iter().enumerate() {
-        match base.fits(change).and_then(|()| net_of(base, change)) {
-            Ok(group) => {
-                groups.entry(group).or_default().push(i);
-                usable.push(i);
-            }
-            Err(error) => out.conflicts.push(Conflict {
-                changes: vec![i],
-                net: None,
-                component: None,
-                reason: Reason::Unusable { error },
-            }),
-        }
-    }
-
-    // The same change on the board as it is now.
-    let mut finder = Finder::new(base, now);
+    let (of_base, of_now) = (Lookup::new(base), Lookup::new(now));
+    let mut finder = Finder::new((base, &of_base), (now, &of_now));
+    let repeated = repeated(changes);
     let mut current: BTreeMap<usize, Change> = BTreeMap::new();
-    for (group, members) in &groups {
-        for &i in members {
-            let change = &changes[i];
-            let reason = match change {
-                Change::AddTrack { .. } | Change::AddVia { .. } => match now.fits(change) {
-                    Ok(()) => {
-                        current.insert(i, change.clone());
-                        None
-                    }
-                    Err(error) => Some(Reason::Unusable { error }),
-                },
-                Change::RemoveTrack { id } | Change::RemoveVia { id } => {
-                    let via = matches!(change, Change::RemoveVia { .. });
-                    match finder.copper(id, via) {
-                        Ok(Found::At(id)) => {
-                            let change = if via {
-                                Change::RemoveVia { id }
-                            } else {
-                                Change::RemoveTrack { id }
-                            };
-                            current.insert(i, change);
-                            None
-                        }
-                        Ok(Found::Gone) => {
-                            out.already.push(i);
-                            None
-                        }
-                        Ok(Found::Changed) => Some(Reason::NetChanged),
-                        Err(error) => Some(Reason::Unusable { error }),
-                    }
-                }
-                Change::MoveComponent {
-                    id,
-                    position,
-                    rotation,
-                } => match finder.part(id) {
-                    Ok((_, None)) => Some(Reason::PartDeleted),
-                    Ok((was, Some(is))) => {
-                        let (was, is) = (&base.board.components[was], &now.board.components[is]);
-                        let place = |c: &ecad_model::board::Component| (c.position, c.side);
-                        let turned = |a: f64, b: f64| {
-                            let by = ecad_model::geometry::normalize_degrees(a - b);
-                            by.min(360.0 - by) > 0.001
-                        };
-                        // A file can round places to its own unit.
-                        if is.position.distance(*position) < 10.0 && !turned(is.rotation, *rotation)
-                        {
-                            out.already.push(i);
-                            None
-                        } else if place(was) == place(is) && !turned(was.rotation, is.rotation) {
-                            current.insert(i, change.clone());
-                            None
-                        } else {
-                            Some(Reason::PartMoved)
-                        }
-                    }
-                    Err(error) => Some(Reason::Unusable { error }),
-                },
-            };
-            if let Some(reason) = reason {
-                left_out.entry(group.clone()).or_insert(reason);
-            }
+    let mut group_of: Vec<Group> = Vec::with_capacity(changes.len());
+    for (i, change) in changes.iter().enumerate() {
+        // A change that is not possible at all still takes the rest of its net or part with it.
+        let group = match (change, owner(change, base, &of_base)) {
+            (Change::MoveComponent { id, .. }, _) => of_base.component(id).ok().map(Group::Part),
+            (_, Some((_, net))) => Some(Group::Net(net)),
+            (_, None) => None,
+        };
+        let group = group.unwrap_or(Group::Alone(i));
+        groups.entry(group.clone()).or_default().push(i);
+        group_of.push(group.clone());
+        let fate = match of_base.fits(change) {
+            Err(error) => Fate::Out(Reason::Unusable { error }),
+            Ok(()) if repeated.contains(&i) => Fate::Already,
+            Ok(()) => fate(change, &mut finder),
+        };
+        match fate {
+            Fate::Kept(change) => drop(current.insert(i, change)),
+            Fate::Already => out.already.push(i),
+            Fate::Out(reason) => drop(left_out.entry(group).or_insert(reason)),
         }
     }
 
     // Copper is planned for the pads and tracks of its net.
-    let nets: BTreeSet<Option<String>> = groups
-        .keys()
-        .filter_map(|g| match g {
-            Group::Net(net) => Some(net.clone()),
-            Group::Part(_) => None,
-        })
-        .collect();
+    let nets = groups.keys().filter_map(|g| match g {
+        Group::Net(net) => Some(net.clone()),
+        _ => None,
+    });
+    let nets: BTreeSet<String> = nets.collect();
     let (before, after) = (copper_of(base, &nets), copper_of(now, &nets));
     for net in nets
         .iter()
@@ -295,38 +456,40 @@ pub fn merge(base: &Snapshot, now: &Snapshot, changes: &[Change]) -> Merge {
     }
 
     // What breaks a rule goes, and what depends on it, until all fits.
-    let planned: Vec<Change> = usable.iter().map(|&i| changes[i].clone()).collect();
-    let planned: BTreeSet<_> = match base.made(&planned) {
-        Ok((after, made)) => violations(&after, &made)
-            .into_iter()
-            .map(|v| key(&v, usable[v.change]))
-            .collect(),
-        Err(_) => BTreeSet::new(),
-    };
-    let group_of: HashMap<usize, &Group> = groups
-        .iter()
-        .flat_map(|(group, members)| members.iter().map(move |i| (*i, group)))
-        .collect();
-    loop {
-        let parts: Vec<usize> = left_out
-            .keys()
-            .filter_map(|g| match g {
-                Group::Part(part) => Some(*part),
-                Group::Net(_) => None,
-            })
-            .collect();
-        for part in parts {
-            for net in nets_on(base, part).intersection(&nets) {
+    let on_part = nets_by_part(base);
+    let kept = loop {
+        let parts = left_out.keys().filter_map(|g| match g {
+            Group::Part(part) => Some(*part),
+            _ => None,
+        });
+        for part in parts.collect::<Vec<_>>() {
+            let own = on_part.get(&part).into_iter().flatten();
+            for net in own.filter(|net| nets.contains(**net)) {
                 let component = base.board.components[part].designator.clone();
                 left_out
-                    .entry(Group::Net(net.clone()))
+                    .entry(Group::Net((*net).to_owned()))
                     .or_insert(Reason::NeedsPart { component });
+            }
+        }
+        // One bond can lead to the next.
+        for _ in 0..bonded.len() {
+            for bond in bonded {
+                let out = |net: &&String| left_out.contains_key(&Group::Net((*net).clone()));
+                let Some(needed) = bond.iter().find(out).cloned() else {
+                    continue;
+                };
+                for net in bond.iter().filter(|net| nets.contains(*net)) {
+                    let net_of = needed.clone();
+                    left_out
+                        .entry(Group::Net(net.clone()))
+                        .or_insert(Reason::NeedsNet { net: net_of });
+                }
             }
         }
         let kept: Vec<usize> = current
             .keys()
             .copied()
-            .filter(|i| !left_out.contains_key(group_of[i]))
+            .filter(|i| !left_out.contains_key(&group_of[*i]))
             .collect();
         out.changes = kept.iter().map(|i| current[i].clone()).collect();
         let Ok((after, made)) = now.made(&out.changes) else {
@@ -335,33 +498,33 @@ pub fn merge(base: &Snapshot, now: &Snapshot, changes: &[Change]) -> Merge {
         };
         out.warnings.clear();
         let mut blocked: BTreeMap<&Group, (Violation, usize)> = BTreeMap::new();
-        for mut violation in violations(&after, &made) {
-            violation.change = kept[violation.change];
-            let known = planned.contains(&key(&violation, violation.change));
-            if known && violation.kind != ViolationKind::Short {
-                out.warnings.push(violation);
+        for mut found in violations(&after, &made) {
+            let change = kept[found.violation.change];
+            found.violation.change = change;
+            if allowed.has(&found, owner(&changes[change], base, &of_base)) {
+                out.warnings.push(found.violation);
                 continue;
             }
-            let group = group_of[&violation.change];
             blocked
-                .entry(group)
+                .entry(&group_of[change])
                 .and_modify(|(_, count)| *count += 1)
-                .or_insert((violation, 1));
+                .or_insert((found.violation, 1));
         }
         if blocked.is_empty() {
-            break;
+            break kept;
         }
         for (group, (violation, count)) in blocked {
             left_out.insert(group.clone(), Reason::Blocked { violation, count });
         }
-    }
+    };
 
-    out.already.retain(|i| !left_out.contains_key(group_of[i]));
-    out.already.sort_unstable();
+    out.already
+        .retain(|i| !left_out.contains_key(&group_of[*i]));
     for (group, reason) in left_out {
         let (net, component) = match &group {
-            Group::Net(net) => (net.clone(), None),
+            Group::Net(net) => (Some(net.clone()), None),
             Group::Part(part) => (None, Some(base.board.components[*part].designator.clone())),
+            Group::Alone(_) => (None, None),
         };
         out.conflicts.push(Conflict {
             changes: groups.remove(&group).unwrap_or_default(),
@@ -370,10 +533,6 @@ pub fn merge(base: &Snapshot, now: &Snapshot, changes: &[Change]) -> Merge {
             reason,
         });
     }
-    out
-}
-
-/// What makes two violations the same one in two versions of a board.
-fn key(v: &Violation, change: usize) -> (ViolationKind, usize, String, Option<String>) {
-    (v.kind, change, v.other.clone(), v.net.clone())
+    out.detached = detached(now, &out.changes, &out.conflicts);
+    (out, kept)
 }
