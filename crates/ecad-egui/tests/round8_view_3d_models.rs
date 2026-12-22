@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ecad_egui::MemoryModels;
 use ecad_model::board::Model3d;
-use pcb_scene3d::loaders::ModelLoader;
+use pcb_scene3d::loaders::{ModelError, ModelLoader};
 
 #[test]
 fn models_in_memory_are_found_like_files_on_disk() {
@@ -55,5 +55,23 @@ fn models_in_memory_are_found_like_files_on_disk() {
             loaded.meshes[0].positions.contains(&[width, 0.0, 0.0]),
             "{asked}"
         );
+    }
+}
+
+/// PV-MOD-1.4: a file that is there but refused is told from one that is not there.
+#[test]
+fn a_model_in_memory_that_is_refused_has_a_reason() {
+    let old = Arc::new(b"#VRML V1.0 ascii".to_vec());
+    let mut models = MemoryModels {
+        files: HashMap::from([("lib/Part.wrl".to_owned(), old)]),
+    };
+    for (asked, reason) in [
+        ("lib/Part.wrl", ModelError::Unsupported),
+        ("lib/Part.step", ModelError::Unsupported),
+        ("lib/Other.wrl", ModelError::NotFound),
+    ] {
+        let model = Model3d::from_path(asked);
+        assert_eq!(models.try_load(&model), Err(reason), "{asked}");
+        assert!(models.load(&model).is_none(), "{asked}");
     }
 }

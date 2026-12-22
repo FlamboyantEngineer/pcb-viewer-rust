@@ -4,11 +4,14 @@
 //! `miniz_oxide`, never to more than a caller's limit. Concatenated members are joined, as
 //! `gunzip` does.
 
+use crate::loaders::ModelError;
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 
 /// The largest model file inflated from a gzip container, bytes.
 pub const MAX_INFLATED: usize = 256 << 20;
+
+const INFLATED: ModelError = ModelError::TooLarge("uncompressed size");
 
 const FHCRC: u8 = 0x02;
 const FEXTRA: u8 = 0x04;
@@ -24,28 +27,35 @@ pub fn is_gzip(bytes: &[u8]) -> bool {
 /// The contents of a gzip file, or `None` when it is not one, is damaged (bad header,
 /// truncated data, wrong length or CRC-32) or would inflate to more than `limit` bytes.
 pub fn gunzip(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
+    inflate_file(bytes, limit).ok()
+}
+
+/// [`gunzip`], with the reason when it fails.
+pub(crate) fn inflate_file(bytes: &[u8], limit: usize) -> Result<Vec<u8>, ModelError> {
     // `out[..written]` holds the inflated data; the rest is room for more. The room is kept
     // across members, so each byte of it is cleared once however many members there are.
     let mut out = Vec::new();
     let mut written = 0;
     let mut rest = bytes;
     loop {
-        let body = header(rest)?;
+        let body = header(rest).ok_or(ModelError::Damaged)?;
         let start = written;
         let used = inflate_raw(body, &mut out, &mut written, limit)?;
-        let trailer = body.get(used..used + 8)?;
-        let crc = u32::from_le_bytes(trailer[..4].try_into().ok()?);
-        let size = u32::from_le_bytes(trailer[4..].try_into().ok()?);
+        let trailer = body.get(used..).and_then(|t| t.first_chunk::<8>());
+        let &[c0, c1, c2, c3, s0, s1, s2, s3] = trailer.ok_or(ModelError::Damaged)?;
+        let crc = u32::from_le_bytes([c0, c1, c2, c3]);
+        let size = u32::from_le_bytes([s0, s1, s2, s3]);
         let member = &out[start..written];
         // ISIZE is the length modulo 2^32.
         if crc32(member) != crc || (member.len() & 0xffff_ffff) as u32 != size {
-            return None;
+            return Err(ModelError::Damaged);
         }
         rest = &body[used + 8..];
         // Trailing zero padding after the last member is ignored, as gunzip does.
         if !is_gzip(rest) {
             out.truncate(written);
-            return rest.iter().all(|b| *b == 0).then_some(out);
+            let ends = rest.iter().all(|b| *b == 0);
+            return ends.then_some(out).ok_or(ModelError::Damaged);
         }
     }
 }
@@ -76,7 +86,7 @@ fn header(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 /// Inflates one raw DEFLATE stream from `input` into `out` from `written` on, and returns the
-/// number of input bytes it used; `None` when the stream is damaged or the data would exceed
+/// number of input bytes it used; fails when the stream is damaged or the data would exceed
 /// `limit`. `out` only grows (by doubling, the first time from an estimate of the input), so
 /// the bytes after `written` are room for the next stream.
 fn inflate_raw(
@@ -84,7 +94,7 @@ fn inflate_raw(
     out: &mut Vec<u8>,
     written: &mut usize,
     limit: usize,
-) -> Option<usize> {
+) -> Result<usize, ModelError> {
     let mut state = InflateState::new_boxed(DataFormat::Raw);
     let mut used = 0;
     let room = |len: usize| {
@@ -98,7 +108,7 @@ fn inflate_raw(
     loop {
         if *written == out.len() {
             if out.len() > limit {
-                return None;
+                return Err(INFLATED);
             }
             out.resize(room(out.len()).max(out.len() + 1), 0);
         }
@@ -111,17 +121,17 @@ fn inflate_raw(
         used += r.bytes_consumed;
         *written += r.bytes_written;
         if *written > limit {
-            return None;
+            return Err(INFLATED);
         }
         match r.status {
-            Ok(MZStatus::StreamEnd) => return Some(used),
+            Ok(MZStatus::StreamEnd) => return Ok(used),
             Ok(_) | Err(MZError::Buf) => {
                 if *written < out.len() && r.bytes_consumed == 0 && r.bytes_written == 0 {
                     // Out of input before the end of the stream.
-                    return None;
+                    return Err(ModelError::Damaged);
                 }
             }
-            Err(_) => return None,
+            Err(_) => return Err(ModelError::Damaged),
         }
     }
 }

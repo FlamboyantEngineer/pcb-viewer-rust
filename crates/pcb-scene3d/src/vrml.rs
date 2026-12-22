@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::Material;
-use crate::loaders::LoadedModel;
+use crate::loaders::{LoadedModel, ModelError};
 use crate::math::{
     IDENTITY, Mat4, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
 };
@@ -18,6 +18,7 @@ pub const UNIT_MM: f64 = 2.54;
 /// Deepest node nesting read, in the file and after `USE` expansion. A deeper model is not
 /// read: recursion without a bound overflows the stack, an abort that no caller can catch.
 const MAX_DEPTH: usize = 256;
+const TOO_DEEP: ModelError = ModelError::TooLarge("nesting");
 /// Work allowed per input byte, counted in visited nodes plus face indices. `USE` makes a
 /// node cost nothing to repeat, so a file of a few hundred bytes can describe millions of
 /// triangles; a model that needs more is not read.
@@ -295,9 +296,14 @@ impl Node {
 /// Parses a VRML 2 file into meshes in millimetres (scaled by [`UNIT_MM`]). VRML 1 files
 /// (`#VRML V1.0`) are not read: `None`, so the caller reports the model as missing.
 pub fn parse(text: &str) -> Option<LoadedModel> {
+    read(text).ok()
+}
+
+/// [`parse`], with the reason when the file is refused.
+pub(crate) fn read(text: &str) -> Result<LoadedModel, ModelError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim_start().starts_with("#VRML V1.") {
-        return None;
+        return Err(ModelError::Unsupported);
     }
     let mut p = Parser {
         toks: tokenize(text),
@@ -317,7 +323,7 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
         }
     }
     if p.too_deep {
-        return None;
+        return Err(TOO_DEEP);
     }
     let work = text.len().saturating_mul(WORK_PER_BYTE).min(MAX_WORK);
     let mut w = Walk {
@@ -325,10 +331,15 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
         by_color: HashMap::new(),
         work,
         finish: work,
+        counting: true,
     };
     let root = scale(UNIT_MM, UNIT_MM, UNIT_MM);
+    // Counted first, so that a model beyond the limit is refused before anything is built.
     walk(&p.nodes, &roots, root, &mut w)?;
-    Some(w.out)
+    w.counting = false;
+    w.work = work;
+    walk(&p.nodes, &roots, root, &mut w)?;
+    Ok(w.out)
 }
 
 /// What [`walk`] builds, and the work it may still do.
@@ -339,13 +350,16 @@ struct Walk {
     work: usize,
     /// Work left for smoothing and for cutting large faces.
     finish: usize,
+    /// Only the work is added up, nothing is built.
+    counting: bool,
 }
 
 impl Walk {
-    /// Takes `cost` from the work left; `None` when it is used up.
-    fn spend(&mut self, cost: usize) -> Option<()> {
-        self.work = self.work.checked_sub(cost)?;
-        Some(())
+    /// Takes `cost` from the work left; fails when it is used up.
+    fn spend(&mut self, cost: usize) -> Result<(), ModelError> {
+        let left = self.work.checked_sub(cost);
+        self.work = left.ok_or(ModelError::TooLarge("repeated shapes"))?;
+        Ok(())
     }
 
     /// Takes `cost` from the work left for smoothing and cutting, when there is that much.
@@ -358,7 +372,7 @@ impl Walk {
 
 /// One iterator per open group keeps auxiliary storage bounded by depth,
 /// regardless of the number of children or repeated instances.
-fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Option<()> {
+fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Result<(), ModelError> {
     let mut stack = vec![(roots.iter(), root)];
     while let Some((siblings, parent)) = stack.last_mut() {
         let Some(&id) = siblings.next() else {
@@ -378,24 +392,26 @@ fn walk(nodes: &[Node], roots: &[NodeId], root: Mat4, w: &mut Walk) -> Option<()
                 .and_then(|c| c.nums("point"))
                 .map_or(0, |p| p.len() / 3);
             w.spend(indices.saturating_add(points))?;
-            shape(nodes, n, parent, w);
+            if !w.counting {
+                shape(nodes, n, parent, w);
+            }
         } else {
             let children = n.nodes("children");
             if children.is_empty() {
                 continue;
             }
-            let matrix = if n.kind == "Transform" {
+            let matrix = if n.kind == "Transform" && !w.counting {
                 transform(n, parent)
             } else {
                 *parent
             };
             if stack.len() >= MAX_DEPTH {
-                return None;
+                return Err(TOO_DEEP);
             }
             stack.push((children.iter(), matrix));
         }
     }
-    Some(())
+    Ok(())
 }
 
 fn transform(n: &Node, m: &Mat4) -> Mat4 {

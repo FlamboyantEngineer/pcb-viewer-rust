@@ -31,6 +31,39 @@ impl LoadedModel {
     }
 }
 
+/// Why a model was not loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModelError {
+    /// No file was found where the model points to.
+    NotFound,
+    /// A format, or a version of one, that is not read.
+    Unsupported,
+    /// The file does not follow its format, or has a coordinate that is not finite.
+    Damaged,
+    /// The file has no surface to draw.
+    Empty,
+    /// The file needs more than a limit allows; names what there is too much of.
+    TooLarge(&'static str),
+    /// The loader gives no reason.
+    Unknown,
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("the model file was not found"),
+            Self::Unsupported => f.write_str("the model format is not supported"),
+            Self::Damaged => f.write_str("the model file is damaged"),
+            Self::Empty => f.write_str("the model has no surface"),
+            Self::TooLarge(what) => write!(f, "the model is too large: {what}"),
+            Self::Unknown => f.write_str("the model was not loaded"),
+        }
+    }
+}
+
+impl std::error::Error for ModelError {}
+
 /// Cache identity of a loadable asset. Placements belong to individual components,
 /// while embedded files with matching names and sizes can still have different meshes.
 ///
@@ -93,6 +126,16 @@ impl<'a> ModelKey<'a> {
 pub trait ModelLoader {
     /// Loads a model, or `None` when it cannot be found or read.
     fn load(&mut self, model: &Model3d) -> Option<LoadedModel>;
+
+    /// [`Self::load`], with the reason when there is no model. A loader that does not
+    /// implement this gives [`ModelError::Unknown`].
+    ///
+    /// # Errors
+    ///
+    /// Why the model cannot be found or read.
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        self.load(model).ok_or(ModelError::Unknown)
+    }
 }
 
 /// A loader that loads nothing, so every component gets its placeholder.
@@ -189,19 +232,33 @@ impl FileLoader {
 
 impl ModelLoader for FileLoader {
     fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+        self.try_load(model).ok()
+    }
+
+    /// Of several files that could hold the model, the reason is the first one's.
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
         match &model.source {
-            ModelSource::Path { path } => self.candidates(path).into_iter().find_map(|file| {
-                let bytes = std::fs::read(&file).ok()?;
-                load_bytes(&bytes, model_format(&file.to_string_lossy()))
-            }),
+            ModelSource::Path { path } => {
+                let mut reason = None;
+                for file in self.candidates(path) {
+                    let read = std::fs::read(&file)
+                        .map_err(|_| ModelError::NotFound)
+                        .and_then(|b| read_bytes(&b, model_format(&file.to_string_lossy())));
+                    match read {
+                        Ok(model) => return Ok(model),
+                        Err(e) => reason = reason.or(Some(e)),
+                    }
+                }
+                Err(reason.unwrap_or(ModelError::NotFound))
+            }
             ModelSource::Embedded { name, data } => {
                 let format = match model.format {
                     ModelFormat::Unknown => model_format(name),
                     f => f,
                 };
-                load_bytes(data, format)
+                read_bytes(data, format)
             }
-            ModelSource::Extruded { .. } => None,
+            ModelSource::Extruded { .. } => Err(ModelError::Unsupported),
         }
     }
 }
@@ -225,31 +282,47 @@ pub fn model_format(name: &str) -> ModelFormat {
 /// first, to at most [`crate::gzip::MAX_INFLATED`] bytes; their format is then taken from
 /// the contents when `format` is unknown.
 pub fn load_bytes(bytes: &[u8], format: ModelFormat) -> Option<LoadedModel> {
+    read_bytes(bytes, format).ok()
+}
+
+/// [`load_bytes`], with the reason when the file is refused.
+///
+/// # Errors
+///
+/// Why the bytes give no model.
+pub fn read_bytes(bytes: &[u8], format: ModelFormat) -> Result<LoadedModel, ModelError> {
     if crate::gzip::is_gzip(bytes) {
-        let inflated = crate::gzip::gunzip(bytes, crate::gzip::MAX_INFLATED)?;
+        let inflated = crate::gzip::inflate_file(bytes, crate::gzip::MAX_INFLATED)?;
         let format = match format {
             ModelFormat::Unknown => sniff(&inflated),
             f => f,
         };
         // A gzip file inside a gzip file is not a model.
-        return (!crate::gzip::is_gzip(&inflated))
-            .then(|| load_bytes(&inflated, format))
-            .flatten();
+        return if crate::gzip::is_gzip(&inflated) {
+            Err(ModelError::Unsupported)
+        } else {
+            read_bytes(&inflated, format)
+        };
     }
     let model = match format {
-        ModelFormat::Wrl => crate::vrml::parse(&String::from_utf8_lossy(bytes)),
-        ModelFormat::Stl => parse_stl(bytes),
+        ModelFormat::Wrl => crate::vrml::read(&String::from_utf8_lossy(bytes)),
+        ModelFormat::Stl => parse_stl(bytes).ok_or(ModelError::Damaged),
         #[cfg(feature = "step")]
-        ModelFormat::Step => crate::step::parse(&String::from_utf8_lossy(bytes)),
-        _ => return None,
+        ModelFormat::Step => {
+            crate::step::read(&String::from_utf8_lossy(bytes), crate::step::TOLERANCE_MM)
+        }
+        _ => Err(ModelError::Unsupported),
     }?;
+    if model.is_empty() {
+        return Err(ModelError::Empty);
+    }
     // A coordinate beyond `f32` (a crafted `1.0E300`) becomes infinite and would break
     // camera fitting and the GLB bounds (S4-6); such a model is not drawn.
     let finite = model
         .meshes
         .iter()
         .all(|m| m.positions.iter().flatten().all(|v| v.is_finite()));
-    (!model.is_empty() && finite).then_some(model)
+    finite.then_some(model).ok_or(ModelError::Damaged)
 }
 
 /// The format a model file's text announces: a VRML header or a STEP exchange header.
@@ -545,6 +618,36 @@ mod tests {
         assert_eq!(sniff(b"/* ISO-10303-21;"), ModelFormat::Unknown);
         // Damaged compressed data loads nothing.
         assert!(load_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl).is_none());
+    }
+
+    #[test]
+    fn a_refused_file_has_a_reason() {
+        let wrl = |text: &str| read_bytes(text.as_bytes(), ModelFormat::Wrl);
+        assert_eq!(wrl("#VRML V1.0 ascii"), Err(ModelError::Unsupported));
+        assert_eq!(wrl("#VRML V2.0 utf8"), Err(ModelError::Empty));
+        let nested = "Group { children [ ".repeat(300);
+        assert_eq!(wrl(&nested), Err(ModelError::TooLarge("nesting")));
+        let obj = read_bytes(b"v 0 0 0", ModelFormat::Unknown);
+        assert_eq!(obj, Err(ModelError::Unsupported));
+        let packed = crate::gzip::tests::gzip(b"#VRML V2.0 utf8", None);
+        let cut = read_bytes(&packed[..packed.len() - 4], ModelFormat::Wrl);
+        assert_eq!(cut, Err(ModelError::Damaged));
+        assert_eq!(
+            crate::gzip::inflate_file(&packed, 4),
+            Err(ModelError::TooLarge("uncompressed size"))
+        );
+        let far = "solid\nfacet\nouter loop\nvertex 0 0 0\nvertex 1e300 0 0\nvertex 0 1 0\n\
+            endloop\nendfacet\nendsolid";
+        let far = read_bytes(far.as_bytes(), ModelFormat::Stl);
+        assert_eq!(far, Err(ModelError::Damaged));
+        let missing = Model3d::from_path("no/such/part.wrl");
+        assert_eq!(
+            FileLoader::default().try_load(&missing),
+            Err(ModelError::NotFound)
+        );
+        assert_eq!(NoModels.try_load(&missing), Err(ModelError::Unknown));
+        let shown = ModelError::TooLarge("triangles").to_string();
+        assert_eq!(shown, "the model is too large: triangles");
     }
 
     /// A model that ships only as `.vrml`, or with an upper-case extension, is found from disk

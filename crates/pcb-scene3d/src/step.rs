@@ -25,7 +25,7 @@ use truck_stepio::r#in::alias::Surface as StepSurface;
 use truck_stepio::r#in::ruststep::ast::{EntityInstance, Name, Parameter, Record};
 
 use crate::Material;
-use crate::loaders::LoadedModel;
+use crate::loaders::{LoadedModel, ModelError};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
 
@@ -46,6 +46,11 @@ pub fn parse(text: &str) -> Option<LoadedModel> {
 
 /// [`parse`] with a chosen chord tolerance in millimetres.
 pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel> {
+    read(text, tolerance_mm).ok()
+}
+
+/// [`parse_with_tolerance`], with the reason when the file is refused.
+pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
     let mut out = LoadedModel::default();
     let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
     read_shells(text, tolerance_mm, |_, shell| {
@@ -75,7 +80,7 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
             }
         }
     })?;
-    (!out.is_empty()).then_some(out)
+    (!out.is_empty()).then_some(out).ok_or(ModelError::Empty)
 }
 
 /// A tessellated face of a shell.
@@ -100,23 +105,26 @@ fn read_shells(
     text: &str,
     tolerance_mm: f64,
     mut each: impl FnMut(&Index, ShellMesh),
-) -> Option<()> {
+) -> Result<(), ModelError> {
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
-        return None;
+        return Err(ModelError::Unknown);
     }
-    let mut data = exchange::read(text)?;
+    let mut data = exchange::read(text).ok_or(ModelError::Damaged)?;
     let trimmed = repair::simplify_curves(&mut data.entities);
     if !exchange::geometry_is_sound(&data.entities) {
-        return None;
+        return Err(ModelError::Damaged);
     }
     repair::normalize_cone_angles(&mut data.entities);
     repair::normalize_directions(&mut data.entities);
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
     // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
-    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(&data))).ok()?;
+    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(&data)))
+        .map_err(|_| ModelError::Damaged)?;
     let colors = index.colors();
-    let placements = index.shell_placements(fallback)?;
+    let placements = index
+        .shell_placements(fallback)
+        .ok_or(ModelError::TooLarge("assembly placements"))?;
     let mut triangles = 0usize;
 
     let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
@@ -166,7 +174,7 @@ fn read_shells(
             let count = poly.faces().triangle_iter().count();
             triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
             if triangles > MAX_TRIANGLES {
-                return None;
+                return Err(ModelError::TooLarge("triangles"));
             }
         }
         each(
@@ -178,7 +186,7 @@ fn read_shells(
             },
         );
     }
-    Some(())
+    Ok(())
 }
 
 /// Bounds of a meshed shell's vertices and edge polylines, grown by one diagonal of

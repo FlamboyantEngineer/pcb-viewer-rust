@@ -89,7 +89,8 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
                 faces: group.iter().map(|&i| shell.faces[i].id).collect(),
             });
         }
-    })?;
+    })
+    .ok()?;
     for (solid, wall, faces) in voids {
         // Without its outer shell a solid has no body, and nothing to see of the void.
         let Some(body) = bodies.get(&solid).and_then(|&at| out.get_mut(at)) else {

@@ -20,6 +20,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
   used. The scene then shows the placeholder. A loader of your own can add formats.
 - **1.2** `NoModels` loads nothing. `FileLoader` reads files. `load_bytes` reads bytes of a known format.
 - **1.3** Each distinct file or embedded model is loaded once, however often it is placed.
+- **1.4** `ModelLoader::try_load` and `read_bytes` do the same and give the reason, a `ModelError`, when
+  there is no model: not found, not supported, damaged, without a surface, or over a limit, which it
+  names. Of several files tried, the reason is the first one's.
 
 ## PV-MOD-2 Finding files
 
@@ -70,6 +73,6 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 
 ## PV-MOD-6 Damaged files
 
-- **6.1** A damaged or hostile file gives `None`, never a panic. The limits are in
-  [LIMITS.md](LIMITS.md).
+- **6.1** A damaged or hostile file gives no model, never a panic. The limits are in
+  [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so.
 - **6.2** A model with a coordinate that is not finite is not used.

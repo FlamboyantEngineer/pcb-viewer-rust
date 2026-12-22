@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+use ecad_model::board::ModelFormat;
+use pcb_scene3d::loaders::{ModelError, read_bytes};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::step::{parse, parse_with_tolerance, parts, recolor};
 
@@ -869,7 +871,11 @@ fn an_assembly_beyond_the_limits_is_refused() {
     };
     assert_eq!(look("3 levels", &nested(3)).triangles, 12_000);
     let text = nested(7);
-    assert!(within(60, "7 levels", move || parse(&text).is_none()));
+    assert!(within(60, "7 levels", move || {
+        let refused = read_bytes(text.as_bytes(), ModelFormat::Step).err();
+        let named = matches!(refused, Some(ModelError::TooLarge(what)) if !what.is_empty());
+        named && parse(&text).is_none()
+    }));
 }
 
 /// SM8-9: a unit under any name is what its factor says.
