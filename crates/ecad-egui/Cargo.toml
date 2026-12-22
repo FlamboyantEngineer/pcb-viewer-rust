@@ -15,9 +15,9 @@ egui = { version = "0.38", default-features = false, features = ["default_fonts"
 egui_glow = { version = "0.38", default-features = false }
 bytemuck = "1"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
-# from a sibling checkout (CI clones it next to this repository). Only the widgets are used, so
-# none of its optional parts (PDF viewer, emoji images) are asked for here.
-rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0", default-features = false }
+# from a sibling checkout (CI clones it next to this repository). Only the layer legend uses it
+# (feature `legend`), and only the widgets, so none of its optional parts are asked for here.
+rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0", default-features = false, optional = true }
 # Pure-Rust PNG, JPEG and BMP decoders for embedded schematic images (feature `images`).
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"], optional = true }
 
@@ -32,6 +32,8 @@ step = ["pcb-scene3d/step"]
 ## Decodes embedded PNG, JPEG and BMP images on the 2D canvas (pure Rust, also on the web).
 ## Without it each image is drawn as a framed placeholder naming its type.
 images = ["dep:image"]
+## The layer legend (`legend::layer_legend`), built with the rusty-components design system.
+legend = ["dep:rusty-components"]
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.
