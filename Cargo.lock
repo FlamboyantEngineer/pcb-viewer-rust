@@ -325,6 +325,8 @@ version = "0.1.0"
 dependencies = [
  "ecad-draw",
  "ecad-model",
+ "miniz_oxide 0.9.1",
+ "png 0.17.16",
  "serde",
  "tiny-skia",
 ]
@@ -1560,7 +1562,6 @@ dependencies = [
  "bytemuck",
  "cfg-if",
  "log",
- "png 0.17.16",
  "tiny-skia-path",
 ]
 

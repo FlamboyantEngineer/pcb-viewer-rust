@@ -10,8 +10,13 @@ repository.workspace = true
 [dependencies]
 ecad-model = { workspace = true }
 ecad-draw = { workspace = true, features = ["liberation-fonts"] }
+miniz_oxide = "0.9"
 serde = { workspace = true, optional = true }
-tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[dev-dependencies]
+# Reads back what `Image::to_png` writes.
+png = "0.17"
 
 [features]
 default = []

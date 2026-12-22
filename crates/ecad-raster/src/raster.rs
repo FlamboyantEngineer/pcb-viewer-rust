@@ -42,15 +42,11 @@ impl Image {
     ///
     /// # Errors
     ///
-    /// Fails when the PNG encoder does.
+    /// Fails on an image without pixels, or whose `rgba` does not hold `width` × `height`
+    /// pixels.
     pub fn to_png(&self) -> Result<Vec<u8>> {
-        let mut p = Pixmap::new(self.width, self.height)
-            .ok_or_else(|| Error::new("render_failed", "empty image"))?;
-        for (dst, src) in p.pixels_mut().iter_mut().zip(self.rgba.as_chunks::<4>().0) {
-            *dst = tiny_skia::ColorU8::from_rgba(src[0], src[1], src[2], src[3]).premultiply();
-        }
-        p.encode_png()
-            .map_err(|e| Error::new("render_failed", e.to_string()))
+        crate::png::encode(self.width, self.height, &self.rgba)
+            .ok_or_else(|| Error::new("render_failed", "The image has no pixels"))
     }
 
     /// The colour of pixel `(x, y)`.
@@ -922,12 +918,5 @@ pub(crate) mod tests {
         });
         let plate = count(&b);
         assert!((plate - (42.0 - k)).abs() < 1.5, "{plate} {k}");
-    }
-
-    #[test]
-    fn png_round_trips() {
-        let f = frame_10();
-        let png = Mask::new(&f).to_image().to_png().unwrap();
-        assert_eq!(&png[1..4], b"PNG");
     }
 }
