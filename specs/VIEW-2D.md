@@ -4,7 +4,7 @@
 application.
 
 Sources: `crates/ecad-egui/src/{canvas,camera,fonts,legend}.rs` and `crates/ecad-egui/src/canvas/`.
-Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
+Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed}.rs`.
 
 ## PV-V2D-1 The view
 
@@ -50,6 +50,9 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
   and opacity (0.5) of everything else and whether the net is drawn on top (yes).
 - **3.4** `Overlay` marks a point or a zone on top of the drawing, for findings. One without a place (an
   empty zone, a number that is not finite) is neither drawn nor hit.
+- **3.5** `origin` marks a point, the origin of a library symbol or footprint, with a cross of 20 screen
+  points at any zoom. It lies over the artwork and under the overlays, is not picked and does not
+  change what `fit` frames. It is off by default; a number that is not finite marks nothing.
 
 ## PV-V2D-4 Drawing
 
