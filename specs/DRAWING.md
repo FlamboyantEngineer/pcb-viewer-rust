@@ -50,7 +50,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 ## PV-DRAW-3 Sheets
 
 - **3.1** `sheet_drawing(sheet, &theme)` draws one sheet, `sheet_drawing_in` the same for one sheet
-  instance, with its designators, units and page number.
+  instance, with its designators, units and page number. The designator of a part with several units
+  ends in the unit's letters: A to Z, then AA, AB and so on. `${REFERENCE}` in a KiCad symbol's
+  fields and text boxes is the designator in that instance.
 - **3.2** `SheetTheme::kicad()` and `SheetTheme::altium()` set colours, line widths, frame, power
   symbols and label shapes after the two tools. `SheetTheme::for_format` picks one.
 - **3.3** Lines are 0.1524 mm (KiCad) or 0.254 mm (Altium) unless the item says otherwise; buses are twice

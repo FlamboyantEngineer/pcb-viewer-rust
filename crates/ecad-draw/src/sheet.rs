@@ -1437,7 +1437,11 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             b.push(pictures.place(img), theme.body, Some(Owner::Symbol(si)));
         }
         for tb in &sym.text_boxes {
-            b.text_box(tb, theme.body, Some(Owner::Symbol(si)));
+            let mut tb = Cow::Borrowed(tb);
+            if let Cow::Owned(text) = with_reference(&tb.text, designator) {
+                tb.to_mut().text = text;
+            }
+            b.text_box(&tb, theme.body, Some(Owner::Symbol(si)));
         }
         let mut body = Bounds::EMPTY;
         for item in &b.items[start..] {
@@ -1481,16 +1485,19 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
             // that merely share a designator (`R?`, duplicates) get no letter (D4-4).
             let multi = sym.unit_count > 1 || unit > 1;
             let reference = f.role == FieldRole::Reference && f.text.text == sym.designator;
-            let mut t = Cow::Borrowed(&f.text);
+            let mut t = with_reference(&f.text, designator);
             let annotated = reference && designator != sym.designator;
             let secondary = annotated && theme.style == SheetStyle::Altium;
             if annotated && !secondary {
                 designator.clone_into(&mut t.to_mut().text);
             }
-            let suffix = (multi && reference && (1..=26).contains(&unit))
-                .then(|| char::from(b'A' + (unit - 1) as u8));
-            if let Some(letter) = suffix {
-                t.to_mut().text.push(letter);
+            let suffix = if multi && reference {
+                unit_letters(unit)
+            } else {
+                String::new()
+            };
+            if !suffix.is_empty() {
+                t.to_mut().text.push_str(&suffix);
             }
             if f.show_name && !f.name.is_empty() {
                 // Altium SHOWNAME, KiCad show_name: the name before the value (AS17).
@@ -1498,11 +1505,8 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
                 t.to_mut().text = shown;
             }
             if let Some(prim) = b.sheet_text(&t, false, false) {
-                let physical = secondary.then(|| {
-                    let mut name = designator.to_owned();
-                    name.extend(suffix);
-                    physical_reference(&prim, &name)
-                });
+                let physical =
+                    secondary.then(|| physical_reference(&prim, &format!("{designator}{suffix}")));
                 b.push(prim, col(t.style.color, c), owner);
                 if let Some(extra) = physical {
                     b.push(extra, Rgba::hex(0xb0_adab), owner);
@@ -1674,6 +1678,48 @@ pub fn sheet_drawing_in(sheet: &Sheet, path: &str, theme: &SheetTheme) -> Drawin
         mirrored: false,
         images: pictures.images,
     }
+}
+
+/// The letters of a unit: A to Z, then AA, AB and so on; none for unit 0.
+fn unit_letters(unit: u32) -> String {
+    let mut letters = Vec::new();
+    let mut rest = unit;
+    while rest > 0 {
+        rest -= 1;
+        letters.push(char::from(b'A' + (rest % 26) as u8));
+        rest /= 26;
+    }
+    letters.iter().rev().collect()
+}
+
+/// A KiCad symbol text with `${REFERENCE}`, in any case, replaced by the designator. A reader
+/// leaves the variable in when the designator depends on the sheet instance.
+fn with_reference<'a>(t: &'a Text, designator: &str) -> Cow<'a, Text> {
+    const VARIABLE: &str = "${REFERENCE}";
+    if t.style.metrics != TextMetrics::KiCad {
+        return Cow::Borrowed(t);
+    }
+    let mut out = String::new();
+    let mut done = 0;
+    for (at, _) in t.text.match_indices("${") {
+        let end = at + VARIABLE.len();
+        if t.text
+            .get(at..end)
+            .is_some_and(|name| name.eq_ignore_ascii_case(VARIABLE))
+        {
+            out.push_str(&t.text[done..at]);
+            out.push_str(designator);
+            done = end;
+        }
+    }
+    if done == 0 {
+        return Cow::Borrowed(t);
+    }
+    out.push_str(&t.text[done..]);
+    Cow::Owned(Text {
+        text: out,
+        ..t.clone()
+    })
 }
 
 /// Altium puts the physical reference in parentheses beside the logical one.
