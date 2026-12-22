@@ -221,6 +221,21 @@ impl Scene3dData {
     }
 }
 
+/// How a camera projects the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Projection {
+    /// Farther things look smaller.
+    #[default]
+    Perspective,
+    /// Parallel edges stay parallel and sizes do not depend on the distance, as in an
+    /// isometric drawing. What lies at the target has the same size as in perspective.
+    Parallel,
+}
+
+/// How far behind the target a parallel view's rays start and its light is seen from: outside
+/// any board, millimetres.
+const PARALLEL_BACK: f32 = 2_000.0;
+
 /// An orbiting camera looking at a target, Z up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OrbitCamera {
@@ -234,6 +249,8 @@ pub struct OrbitCamera {
     pub distance: f32,
     /// Vertical field of view, degrees.
     pub fov: f32,
+    /// Perspective or parallel.
+    pub projection: Projection,
 }
 
 impl Default for OrbitCamera {
@@ -244,6 +261,7 @@ impl Default for OrbitCamera {
             pitch: 45.0,
             distance: 100.0,
             fov: 35.0,
+            projection: Projection::Perspective,
         }
     }
 }
@@ -281,6 +299,25 @@ impl OrbitCamera {
         (eye, fwd, right, up)
     }
 
+    /// Near and far depths that hold a scene of `size` around the target. A parallel view has
+    /// no eye to stay in front of, so nothing is cut off however far it zooms in.
+    fn depths(&self, size: f32) -> (f32, f32) {
+        let far = self.distance + size * 4.0;
+        match self.projection {
+            Projection::Perspective => ((self.distance * 0.01).max(0.05), far),
+            Projection::Parallel => (self.distance - size * 4.0, far),
+        }
+    }
+
+    /// The point the scene is lit and seen from: far away for a parallel view.
+    fn viewpoint(&self) -> [f32; 3] {
+        let (eye, f, _, _) = self.basis();
+        match self.projection {
+            Projection::Perspective => eye,
+            Projection::Parallel => [0, 1, 2].map(|i| self.target[i] - f[i] * PARALLEL_BACK * 50.0),
+        }
+    }
+
     /// View-projection matrix for an aspect ratio.
     pub fn view_proj(&self, aspect: f32, near: f32, far: f32) -> [f32; 16] {
         let (eye, f, r, u) = self.basis();
@@ -303,6 +340,18 @@ impl OrbitCamera {
             1.0,
         ];
         let t = 1.0 / (self.fov.to_radians() / 2.0).tan();
+        if self.projection == Projection::Parallel {
+            let s = t / self.distance;
+            let depth = near - far;
+            #[rustfmt::skip]
+            let proj = [
+                s / aspect, 0.0, 0.0, 0.0,
+                0.0, s, 0.0, 0.0,
+                0.0, 0.0, 2.0 / depth, 0.0,
+                0.0, 0.0, (far + near) / depth, 1.0,
+            ];
+            return mul(&proj, &view);
+        }
         let proj = [
             t / aspect,
             0.0,
@@ -324,10 +373,20 @@ impl OrbitCamera {
         mul(&proj, &view)
     }
 
-    /// Ray from the eye through a point in normalised device coordinates.
+    /// Ray through a point in normalised device coordinates: from the eye, or from well
+    /// behind the scene in a parallel view.
     pub fn ray(&self, ndc: [f32; 2], aspect: f32) -> ([f32; 3], [f32; 3]) {
         let (eye, f, r, u) = self.basis();
         let t = (self.fov.to_radians() / 2.0).tan();
+        if self.projection == Projection::Parallel {
+            let (x, y) = (
+                ndc[0] * t * aspect * self.distance,
+                ndc[1] * t * self.distance,
+            );
+            let from =
+                [0, 1, 2].map(|i| self.target[i] + r[i] * x + u[i] * y - f[i] * PARALLEL_BACK);
+            return (from, f);
+        }
         let d = [
             f[0] + r[0] * ndc[0] * t * aspect + u[0] * ndc[1] * t,
             f[1] + r[1] * ndc[0] * t * aspect + u[1] * ndc[1] * t,
@@ -404,7 +463,28 @@ pub struct Scene3dEvents {
     pub additive: bool,
 }
 
+/// The parts of the scene a view shows.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    components: bool,
+    board: bool,
+    copper: bool,
+}
+
+impl Shown {
+    fn has(self, m: &CpuMesh) -> bool {
+        if m.component.is_some() {
+            self.components
+        } else if m.surface.is_copper() {
+            self.copper
+        } else {
+            self.board
+        }
+    }
+}
+
 /// An interactive 3D view of a board. Keep it between frames.
+#[allow(clippy::struct_excessive_bools)] // independent switches a host binds to checkboxes
 pub struct Scene3dView {
     data: Arc<Scene3dData>,
     gpu: Arc<Mutex<gl::Gpu>>,
@@ -412,8 +492,10 @@ pub struct Scene3dView {
     pub camera: OrbitCamera,
     /// Show component models.
     pub show_components: bool,
-    /// Show the board itself: laminate, copper, mask, silkscreen and holes.
+    /// Show the board without its copper: laminate, mask, paste and silkscreen.
     pub show_board: bool,
+    /// Show the copper: lands, tracks, planes, plated holes and highlighted nets.
+    pub show_copper: bool,
     /// Background colour.
     pub background: Color32,
     /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
@@ -445,6 +527,7 @@ impl Scene3dView {
             camera: OrbitCamera::default(),
             show_components: true,
             show_board: true,
+            show_copper: true,
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
             dim: NET_FADE,
@@ -592,8 +675,7 @@ impl Scene3dView {
             .max(self.data.bounds.1[1] - self.data.bounds.0[1])
             .max(self.data.bounds.1[2] - self.data.bounds.0[2])
             .max(1.0);
-        let near = (self.camera.distance * 0.01).max(0.05);
-        let far = self.camera.distance + size * 4.0;
+        let (near, far) = self.camera.depths(size);
         let vp = self.camera.view_proj(aspect, near, far);
         self.last = (rect, vp);
         ui.painter().rect_filled(rect, 0.0, self.background);
@@ -606,9 +688,13 @@ impl Scene3dView {
         );
         let gpu = self.gpu.clone();
         let selected = selected.clone();
-        let show_components = self.show_components;
-        let show_board = self.show_board;
-        let (eye, fwd, _, _) = self.camera.basis();
+        let shown = Shown {
+            components: self.show_components,
+            board: self.show_board,
+            copper: self.show_copper,
+        };
+        let (_, fwd, _, _) = self.camera.basis();
+        let eye = self.camera.viewpoint();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 g.paint(
@@ -618,8 +704,7 @@ impl Scene3dView {
                     look,
                     &vp,
                     &selected,
-                    show_components,
-                    show_board,
+                    shown,
                     eye,
                     fwd,
                 );
@@ -800,6 +885,43 @@ mod selection_tests {
         assert_eq!(material(&one, &BTreeSet::new()), (one.color, [0.0; 3]));
         let board = mesh(None, 0.0);
         assert_eq!(material(&board, &selected), (board.color, [0.0; 3]));
+    }
+
+    #[test]
+    fn the_copper_shows_without_the_board() {
+        let board = |surface| CpuMesh {
+            surface,
+            ..mesh(None, 0.0)
+        };
+        let copper = [Surface::Copper, Surface::Gold, Surface::Tin].map(board);
+        let rest = [
+            Surface::Laminate,
+            Surface::FlexLaminate,
+            Surface::Mask,
+            Surface::CoveredCopper,
+            Surface::Silkscreen,
+            Surface::SolderPaste,
+        ]
+        .map(board);
+        // A model with a copper colour is still a component.
+        let part = CpuMesh {
+            surface: Surface::Copper,
+            ..mesh(Some(1), 0.0)
+        };
+        for (components, board, copper_shown) in [
+            (true, false, true),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let shown = Shown {
+                components,
+                board,
+                copper: copper_shown,
+            };
+            assert!(copper.iter().all(|m| shown.has(m) == copper_shown));
+            assert!(rest.iter().all(|m| shown.has(m) == board));
+            assert_eq!(shown.has(&part), components);
+        }
     }
 
     #[test]
@@ -1153,8 +1275,7 @@ mod gl {
             look: super::Look,
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
-            show_components: bool,
-            show_board: bool,
+            shown: super::Shown,
             eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
@@ -1218,12 +1339,7 @@ mod gl {
                         .zip(&self.order)
                         .enumerate()
                     {
-                        let shown = if m.component.is_some() {
-                            show_components
-                        } else {
-                            show_board
-                        };
-                        if Pass::of(m) != pass || !shown {
+                        if Pass::of(m) != pass || !shown.has(m) {
                             continue;
                         }
                         let on_net = i >= board;
@@ -1672,6 +1788,80 @@ mod tests {
         let o = proj([0.0, 0.0, 0.0]);
         assert!(proj([10.0, 0.0, 0.0])[0] > o[0] + 0.01);
         assert!(proj([0.0, 10.0, 0.0])[1] > o[1] + 0.01);
+    }
+
+    /// Where a scene point lands in normalised device coordinates.
+    fn seen(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
+        let at = |r: usize| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+        [0, 1, 2].map(|r| at(r) / at(3))
+    }
+
+    #[test]
+    fn a_parallel_view_keeps_sizes_at_any_depth() {
+        let perspective = OrbitCamera {
+            target: [3.0, -2.0, 1.0],
+            distance: 40.0,
+            ..Default::default()
+        };
+        let parallel = OrbitCamera {
+            projection: Projection::Parallel,
+            ..perspective
+        };
+        let (aspect, size) = (1.6, 30.0);
+        let matrix = |c: &OrbitCamera| {
+            let (near, far) = c.depths(size);
+            c.view_proj(aspect, near, far)
+        };
+        let (_, f, r, _) = parallel.basis();
+        let point = |across: f32, along: f32| {
+            [0, 1, 2].map(|i| parallel.target[i] + r[i] * across + f[i] * along)
+        };
+        let width = |c: &OrbitCamera, along: f32| {
+            seen(&matrix(c), point(5.0, along))[0] - seen(&matrix(c), point(-5.0, along))[0]
+        };
+        assert!(width(&perspective, -10.0) > 1.2 * width(&perspective, 10.0));
+        for along in [-20.0, 0.0, 20.0] {
+            // The size at the target is the perspective one, so switching does not zoom.
+            assert!((width(&parallel, along) - width(&perspective, 0.0)).abs() < 1e-5);
+        }
+        // Nearer points win the depth test, and nothing is cut off when zoomed in.
+        let close = OrbitCamera {
+            distance: 0.5,
+            ..parallel
+        };
+        for c in [parallel, close] {
+            let z = [-25.0, 0.0, 25.0].map(|a| seen(&matrix(&c), point(0.0, a))[2]);
+            assert!(
+                -1.0 < z[0] && z[0] < z[1] && z[1] < z[2] && z[2] < 1.0,
+                "{z:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_parallel_ray_goes_through_what_is_seen_there() {
+        for distance in [0.5, 60.0] {
+            let c = OrbitCamera {
+                target: [3.0, -2.0, 1.0],
+                distance,
+                projection: Projection::Parallel,
+                ..Default::default()
+            };
+            let (near, far) = c.depths(30.0);
+            let m = c.view_proj(1.6, near, far);
+            for ndc in [[0.0, 0.0], [0.7, -0.4], [-0.9, 0.8]] {
+                let (o, d) = c.ray(ndc, 1.6);
+                let p = [0, 1, 2].map(|i| o[i] + d[i] * PARALLEL_BACK);
+                let q = seen(&m, p);
+                assert!(
+                    (q[0] - ndc[0]).abs() < 2e-3 && (q[1] - ndc[1]).abs() < 2e-3,
+                    "{q:?}"
+                );
+            }
+            // Even zoomed in past a box, a click still finds it.
+            let (o, d) = c.ray([0.0, 0.0], 1.6);
+            assert!(ray_box(o, d, &([0.0, -5.0, -2.0], [6.0, 1.0, 4.0])).is_some());
+        }
     }
 
     #[test]

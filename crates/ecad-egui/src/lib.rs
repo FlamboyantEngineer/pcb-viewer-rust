@@ -24,6 +24,6 @@ pub use canvas::{
 };
 pub use legend::layer_legend;
 pub use scene3d::{
-    ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Scene3dData,
-    Scene3dEvents, Scene3dView, ViewPreset,
+    ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Projection,
+    Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
 };
