@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use egui::{Color32, Pos2, Rect, Sense, Ui, Vec2, pos2};
-use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
+use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
@@ -720,10 +720,12 @@ impl Scene3dView {
             if (f - 1.0).abs() > 1e-4 {
                 self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
             }
-            // In a text field the key moves the cursor.
-            if ui.input(|i| i.key_pressed(egui::Key::Home)) && !ui.ctx().text_edit_focused() {
-                self.frame(aspect);
-            }
+        }
+        if response.clicked() {
+            response.request_focus();
+        }
+        if crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home)) {
+            self.frame(aspect);
         }
         let shown = Shown {
             components: self.show_components,
@@ -1149,40 +1151,13 @@ pub(crate) use gl::free_orphans;
 mod gl {
     //! OpenGL resources. glow's calls are `unsafe` because they talk to the driver directly.
 
-    use std::any::Any;
     use std::collections::{BTreeSet, HashMap};
     use std::sync::{Arc, Weak};
 
     use egui_glow::glow::{self, HasContext as _};
 
     use super::{BufferKey, Scene3dData, upload_plan};
-
-    /// Which GL context an object belongs to. It keeps the context's allocation, not the
-    /// context, so no later context can have the same identity, as it could with a bare address.
-    #[derive(Clone)]
-    pub(super) struct ContextId(Weak<dyn Any>);
-
-    // Only the identity and the reference counts are used, never the context, which is dropped
-    // by its last `Arc` and not here.
-    #[allow(clippy::non_send_fields_in_send_ty)]
-    unsafe impl Send for ContextId {}
-
-    impl ContextId {
-        pub(super) fn of<T: 'static>(context: &Arc<T>) -> Self {
-            let weak: Weak<T> = Arc::downgrade(context);
-            Self(weak)
-        }
-
-        fn is_alive(&self) -> bool {
-            self.0.strong_count() > 0
-        }
-    }
-
-    impl PartialEq for ContextId {
-        fn eq(&self, other: &Self) -> bool {
-            Weak::ptr_eq(&self.0, &other.0)
-        }
-    }
+    use crate::glsl::ContextId;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Pass {
@@ -1452,6 +1427,7 @@ mod gl {
             view_dir: [f32; 3],
         ) {
             free_orphans(gl);
+            crate::canvas::gpu::sweep(gl);
             self.adopt(ContextId::of(gl));
             let Some(program) = self.program(gl) else {
                 return;
@@ -1812,6 +1788,20 @@ pub struct MemoryModels {
 impl ModelLoader for MemoryModels {
     fn load(&mut self, model: &ecad_model::board::Model3d) -> Option<LoadedModel> {
         self.load_with(model, pcb_scene3d::loaders::load_bytes)
+    }
+
+    /// Of several files that could hold the model, the reason is the first one's.
+    fn try_load(&mut self, model: &ecad_model::board::Model3d) -> Result<LoadedModel, ModelError> {
+        let reason = std::cell::Cell::new(None);
+        let decode = |bytes: &[u8], format| match pcb_scene3d::loaders::read_bytes(bytes, format) {
+            Ok(model) => Some(model),
+            Err(e) => {
+                reason.set(reason.get().or(Some(e)));
+                None
+            }
+        };
+        self.load_with(model, decode)
+            .ok_or_else(|| reason.get().unwrap_or(ModelError::NotFound))
     }
 }
 

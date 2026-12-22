@@ -340,9 +340,10 @@ fn typing_in_a_text_field_leaves_the_view_alone() {
     assert_eq!(typed, "-");
 }
 
-/// PV-V2D-2.2: only the view under the pointer takes a key, and Ctrl and plus is not its.
+/// PV-V2D-2.2: the view under the pointer takes a key, the one with the focus too, and no view
+/// Ctrl and plus.
 #[test]
-fn keys_go_to_the_view_under_the_pointer_and_not_with_ctrl() {
+fn keys_go_to_the_view_under_the_pointer_or_with_the_focus_and_not_with_ctrl() {
     let mut h = Host::default();
     let mut a = view(fixture::kicad_sheet());
     let mut b = view(fixture::kicad_sheet());
@@ -360,6 +361,12 @@ fn keys_go_to_the_view_under_the_pointer_and_not_with_ctrl() {
     }
     h.pointer(200.0, 300.0);
     frame(&mut h);
+    let before = frame(&mut h);
+    h.key(Key::Plus);
+    let after = frame(&mut h);
+    let ratio = [after[0] / before[0], after[1] / before[1]];
+    assert!((ratio[0] - 1.25).abs() < 1e-3, "{ratio:?}");
+    assert!((ratio[1] - 1.0).abs() < 1e-6, "neither: {ratio:?}");
     for pressed in [true, false] {
         h.button(200.0, 300.0, pressed);
         frame(&mut h);
@@ -369,10 +376,7 @@ fn keys_go_to_the_view_under_the_pointer_and_not_with_ctrl() {
     h.key(Key::Plus);
     let after = frame(&mut h);
     let ratio = [after[0] / before[0], after[1] / before[1]];
-    assert!(
-        (ratio[0] - 1.0).abs() < 1e-6,
-        "clicked, not under: {ratio:?}"
-    );
+    assert!((ratio[0] - 1.25).abs() < 1e-3, "with the focus: {ratio:?}");
     assert!(
         (ratio[1] - 1.25).abs() < 1e-3,
         "under the pointer: {ratio:?}"
@@ -413,12 +417,12 @@ fn arrow_keys_pan_and_keep_the_focus_in_the_view() {
         x.push(frame(&mut h));
     }
     assert!(x.windows(2).all(|w| w[1] < w[0]), "{x:?}");
-    // Away from the view the keys do nothing, and the focus still stays.
+    // The view that has the focus takes the keys with the pointer elsewhere too.
     h.pointer(100.0, 590.0);
     frame(&mut h);
-    let still = frame(&mut h);
+    let away = frame(&mut h);
     h.key(Key::ArrowLeft);
-    assert_eq!(frame(&mut h).to_bits(), still.to_bits());
+    assert!(frame(&mut h) < away);
     h.key(Key::Enter);
     frame(&mut h);
     frame(&mut h);

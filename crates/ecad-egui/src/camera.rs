@@ -62,10 +62,19 @@ impl Camera2d {
         self.center = b.center();
     }
 
-    /// Zooms by `factor` keeping the world point under `anchor` fixed.
+    /// Zooms by `factor` keeping the world point under `anchor` fixed. A scale outside the zoom
+    /// range is not pulled back into it, so zooming in never zooms out; a factor that is not
+    /// finite does nothing.
     pub fn zoom_at(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
+        if !factor.is_finite() {
+            return;
+        }
         let before = self.to_world(rect, anchor);
-        self.scale = (self.scale * factor).clamp(Self::MIN_SCALE, Self::MAX_SCALE);
+        let (low, high) = (
+            Self::MIN_SCALE.min(self.scale),
+            Self::MAX_SCALE.max(self.scale),
+        );
+        self.scale = (self.scale * factor).clamp(low, high);
         let after = self.to_world(rect, anchor);
         self.center[0] += before[0] - after[0];
         self.center[1] += before[1] - after[1];
@@ -138,6 +147,26 @@ mod tests {
                     cam.scale
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_zoom_from_outside_the_range_goes_the_way_it_was_asked() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        for (scale, factor) in [(1e-5, 1.25), (1e-5, 0.8), (1e6, 1.25), (1e6, 0.8)] {
+            let mut cam = Camera2d {
+                scale,
+                ..Camera2d::default()
+            };
+            cam.zoom_at(rect, rect.center(), factor);
+            let grew = cam.scale / scale;
+            assert!((grew - 1.0) * (factor - 1.0) >= 0.0, "{scale}: {grew}");
+            assert!(grew < 1.3 && grew > 0.7, "{scale}: {grew}");
+        }
+        for factor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut cam = Camera2d::default();
+            cam.zoom_at(rect, rect.left_top(), factor);
+            assert_eq!(cam, Camera2d::default(), "{factor}");
         }
     }
 

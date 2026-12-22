@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use ecad_draw::tess::Mesh2;
+use ecad_draw::tess::{Mesh2, resolve_fill};
 use ecad_draw::{Item, Prim, Rgba, TextFont};
 use egui::{Color32, Rect};
 
@@ -176,7 +176,9 @@ impl GpuMesh {
                 Prim::Fill { rings } if planar => {
                     let points = rings.iter().map(Vec::len).sum::<usize>();
                     let finite = rings.iter().flatten().flatten().all(|v| v.is_finite());
-                    (points >= STENCIL_FILL_POINTS && finite).then_some(rings)
+                    // The stencil counts even-odd: rings that cross are made plain first.
+                    (points >= STENCIL_FILL_POINTS && finite)
+                        .then(|| resolve_fill(rings).unwrap_or_else(|| vec![rings.clone()]))
                 }
                 _ => None,
             };
@@ -201,7 +203,11 @@ impl GpuMesh {
                 out.nets.push(n);
             }
             match stencil {
-                Some(rings) => out.push_stencil(rings, color, net),
+                Some(shapes) => {
+                    for rings in &shapes {
+                        out.push_stencil(rings, color, net);
+                    }
+                }
                 None => out.push(&scratch, color, net),
             }
         }
@@ -341,11 +347,20 @@ impl Draw {
 /// documents or closing a view does not leak them.
 static SHARED: Mutex<gl::Gpu2d> = Mutex::new(gl::Gpu2d::EMPTY);
 
+/// Frees what dropped 2D drawings left in `gl`: a host that shows only the 3D view from now on
+/// has no 2D paint that would.
+pub(crate) fn sweep(gl: &Arc<egui_glow::glow::Context>) {
+    if let Ok(mut g) = SHARED.lock() {
+        g.sweep_context(gl);
+    }
+}
+
 #[allow(unsafe_code)]
 mod gl {
     //! OpenGL calls. glow's calls are `unsafe` because they talk to the driver directly.
 
     use super::{Draw, GpuMesh, GpuVertex, HashMap, Run, Weak};
+    use crate::glsl::ContextId;
     use egui_glow::glow::{self, HasContext as _};
     use std::sync::Arc;
 
@@ -438,7 +453,7 @@ void main() {
 
     pub(super) struct Gpu2d {
         /// The context the resources below belong to.
-        context: crate::glsl::ContextOf<glow::Context>,
+        context: Option<ContextId>,
         programs: Option<Programs>,
         failed: bool,
         buffers: Option<HashMap<u64, Uploaded>>,
@@ -597,7 +612,7 @@ void main() {
 
     impl Gpu2d {
         pub(super) const EMPTY: Self = Self {
-            context: crate::glsl::ContextOf::NONE,
+            context: None,
             programs: None,
             failed: false,
             buffers: None,
@@ -649,9 +664,24 @@ void main() {
 
         /// Forgets resources of another context (they cannot be freed from this one).
         fn adopt(&mut self, gl: &Arc<glow::Context>) {
-            if !self.context.is(gl) {
+            let context = ContextId::of(gl);
+            if self.context.as_ref() != Some(&context) {
                 *self = Self::EMPTY;
-                self.context = crate::glsl::ContextOf::of(gl);
+                self.context = Some(context);
+            }
+        }
+
+        /// [`Self::sweep`] from outside a 2D paint, when the resources belong to `gl`. With no
+        /// mesh left the offscreen target goes too, the largest object of all.
+        pub(super) fn sweep_context(&mut self, gl: &Arc<glow::Context>) {
+            if self.context.as_ref() != Some(&ContextId::of(gl)) {
+                return;
+            }
+            self.sweep(gl);
+            if self.buffers.as_ref().is_none_or(HashMap::is_empty)
+                && let Some(t) = self.target.take()
+            {
+                unsafe { delete_target(gl, t) };
             }
         }
 
@@ -1005,6 +1035,39 @@ mod tests {
         let m = GpuMesh::layer(&l.items, l.color, false, |_| true);
         assert!(m.vertices.iter().all(|v| v.net != CLEAR));
         assert!(m.runs.iter().all(|r| matches!(r, Run::Tris(..))));
+    }
+
+    /// The stencil counts even-odd, which holes that overlap would fill again.
+    #[test]
+    fn a_large_area_whose_holes_overlap_is_plain_in_the_stencil() {
+        let wide: Vec<ecad_draw::Pt> = square(0.0, STENCIL_FILL_POINTS)
+            .iter()
+            .map(|p| p.map(|v| v * 10.0))
+            .collect();
+        let rings = vec![wide, square(0.0, 32), square(0.5, 32)];
+        let mut l = DrawLayer::new("c", "c", LayerKind::Copper, Rgba([200, 0, 0, 255]), true);
+        l.items.push(Item::new(Prim::Fill { rings }));
+        let m = GpuMesh::layer(&l.items, l.color, true, |_| true);
+        let covers = |at: [f32; 2]| {
+            m.runs.iter().any(|r| {
+                let Run::Stencil { fan, .. } = *r else {
+                    return false;
+                };
+                let fans = &m.indices[fan.0 as usize..(fan.0 + fan.1) as usize];
+                let hits = fans.as_chunks::<3>().0.iter().filter(|t| {
+                    let [a, b, c] = t.map(|i| m.vertices[i as usize].pos);
+                    let side = |a: [f32; 2], b: [f32; 2]| {
+                        (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]) > 0.0
+                    };
+                    side(a, b) == side(b, c) && side(b, c) == side(c, a)
+                });
+                hits.count() % 2 == 1
+            })
+        };
+        assert!(covers([-2.03, 0.11]));
+        for at in [[-0.31, 0.03], [0.26, 0.03], [0.81, 0.03]] {
+            assert!(!covers(at), "{at:?}");
+        }
     }
 
     #[test]

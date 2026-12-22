@@ -28,13 +28,12 @@ Tests: `crates/ecad-egui/tests/{view_output,covered_view,idle,view_speed}.rs`.
 
 - **2.1** Pinch zooms in every scheme. Zooming keeps the point under the pointer.
 - **2.2** Home fits, the arrow keys pan by 40 points, plus and minus zoom by a quarter. The keys act
-  on the view under the pointer, without Ctrl, Cmd or Alt, and not while a text field has the keyboard
-  focus. The arrow keys do not move the focus out of a view that has it; Tab does.
-- **2.3** The scale is kept between 0.05 and 50 000 points per millimetre. A fit of a very small or
-  very large drawing may leave that range; zooming then only goes back towards it. A factor that is not
-  finite is ignored.
-- **2.2** Home fits, the arrow keys pan by 40 points, plus and minus zoom by a quarter.
-- **2.3** The scale is kept between 0.001 and 50 000 points per millimetre, by fitting and by zooming.
+  on the view under the pointer and on the view that has the keyboard focus, without Ctrl, Cmd or Alt,
+  and not while a text field has the focus. A click gives a view the focus. The arrow keys do not move
+  the focus out of a view that has it; Tab does.
+- **2.3** The scale is kept between 0.001 and 50 000 points per millimetre
+  (`Camera2d::MIN_SCALE`, `MAX_SCALE`), by fitting and by zooming. From a scale set outside that range
+  zooming only goes back towards it. A factor that is not finite is ignored.
 - **2.4** The wheel does nothing while another window covers the view.
 - **2.5** Picking (PV-DRAW-4) allows 3 screen points of distance.
 

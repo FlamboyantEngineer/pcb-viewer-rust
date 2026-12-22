@@ -15,7 +15,7 @@ use egui::{
 
 use crate::camera::Camera2d;
 
-mod gpu;
+pub(crate) mod gpu;
 mod net;
 #[cfg(feature = "images")]
 mod picture;
@@ -92,9 +92,6 @@ pub enum OverlayKind {
 }
 
 const PIN_FOOT_RADIUS: f32 = 2.5;
-/// The scale range of zooming, in points per millimetre. A fitted view may lie outside it.
-const MIN_SCALE: f32 = 0.05;
-const MAX_SCALE: f32 = 50_000.0;
 /// Opacity of a sheet's artwork that is not selected under [`Highlight::dim_others`].
 const SHEET_DIM: f32 = 0.35;
 /// Boxes a [`BoxList`] tests one by one; past this many it answers by their common box, so
@@ -772,22 +769,12 @@ impl DrawingView {
     fn scale_to(&mut self, rect: Rect, z: f32) {
         let mut fit = Camera2d::default();
         fit.fit(rect, &self.drawing.frame);
-        self.camera.scale =
-            (fit.scale * z).clamp(MIN_SCALE.min(fit.scale), MAX_SCALE.max(fit.scale));
+        self.camera.scale = (fit.scale * z).clamp(Camera2d::MIN_SCALE, Camera2d::MAX_SCALE);
     }
 
-    /// Zooms by `factor` keeping the world point under `anchor`. A fitted scale outside the
-    /// zoom range is not pulled back into it, so zooming in never zooms out.
+    /// Zooms by `factor` keeping the world point under `anchor`.
     fn zoom_by(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
-        if !factor.is_finite() {
-            return;
-        }
-        let before = self.camera.to_world(rect, anchor);
-        let scale = self.camera.scale;
-        self.camera.scale = (scale * factor).clamp(MIN_SCALE.min(scale), MAX_SCALE.max(scale));
-        let after = self.camera.to_world(rect, anchor);
-        self.camera.center[0] += before[0] - after[0];
-        self.camera.center[1] += before[1] - after[1];
+        self.camera.zoom_at(rect, anchor, factor);
         self.screen = None;
     }
 
@@ -872,10 +859,7 @@ impl DrawingView {
             };
             ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
         }
-        // Only for the view under the pointer, and never what is typed in a text field or
-        // meant as a shortcut of the application.
-        let shortcut = modifiers.ctrl || modifiers.command || modifiers.alt;
-        if response.hovered() && !shortcut && !ui.ctx().text_edit_focused() {
+        if crate::takes_keys(&response) {
             if ui.input(|i| i.key_pressed(Key::Home)) {
                 self.camera.fit(rect, &self.drawing.frame);
                 self.screen = None;

@@ -49,3 +49,13 @@ pub use scene3d::{
     ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Projection,
     Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
 };
+
+/// Whether a view takes the keys pressed: the one under the pointer and the one that has the
+/// keyboard focus do, never what is typed in a text field or meant as a shortcut of the
+/// application.
+fn takes_keys(view: &egui::Response) -> bool {
+    let shortcut = view
+        .ctx
+        .input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt);
+    (view.hovered() || view.has_focus()) && !shortcut && !view.ctx.text_edit_focused()
+}

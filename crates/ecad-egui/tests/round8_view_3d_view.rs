@@ -322,6 +322,44 @@ fn home() -> egui::Event {
     }
 }
 
+/// PV-V3D-3.2: Home acts on the view under the pointer and on the one that was clicked.
+#[test]
+fn home_goes_to_the_view_under_the_pointer_or_with_the_focus() {
+    let mut h = Harness::default();
+    let mut v = Scene3dView::new(build(&board(50.0, vec![])));
+    let mut run = |h: &mut Harness, home_key: bool| {
+        v.camera.distance = 7.0;
+        if home_key {
+            h.events.push(home());
+        }
+        h.frame_only(|ui| {
+            egui::Panel::left("side").exact_size(200.0).show(ui, |_| {});
+            v.show(ui, &BTreeSet::new());
+        });
+        v.camera.distance > 50.0
+    };
+    h.hover(100.0, 300.0);
+    for _ in 0..3 {
+        run(&mut h, false);
+    }
+    assert!(!run(&mut h, true), "beside the view");
+    h.hover(500.0, 300.0);
+    run(&mut h, false);
+    assert!(run(&mut h, true), "under the pointer");
+    for pressed in [true, false] {
+        h.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(500.0, 300.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(&mut h, false);
+    }
+    h.hover(100.0, 300.0);
+    run(&mut h, false);
+    assert!(run(&mut h, true), "with the focus");
+}
+
 #[test]
 fn home_in_a_text_field_leaves_the_view_alone() {
     let mut v = Scene3dView::new(build(&board(50.0, vec![])));

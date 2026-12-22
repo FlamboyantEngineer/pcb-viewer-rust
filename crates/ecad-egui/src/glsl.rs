@@ -1,26 +1,37 @@
 //! Building the shader programs of the 2D and 3D views.
 #![allow(unsafe_code)] // glow's calls talk to the driver directly
 
+use std::any::Any;
 use std::sync::{Arc, Weak};
 
 use egui_glow::glow::{self, HasContext as _};
 
-/// Which context a set of GL objects belongs to. Holding the context weakly keeps its
-/// address taken after it is gone, so a new context is never mistaken for the dead one.
-pub(crate) struct ContextOf<T>(Weak<T>);
+/// Which GL context an object belongs to. It keeps the context's allocation, not the
+/// context, so no later context can have the same identity, as it could with a bare address.
+#[derive(Clone)]
+pub(crate) struct ContextId(Weak<dyn Any>);
 
-impl<T> ContextOf<T> {
-    /// No context yet.
-    pub(crate) const NONE: Self = Self(Weak::new());
+// Only the identity and the reference counts are used, never the context, which is dropped
+// by its last `Arc` and not here.
+#[allow(clippy::non_send_fields_in_send_ty)]
+unsafe impl Send for ContextId {}
 
-    /// Whether the objects belong to `gl`.
-    pub(crate) fn is(&self, gl: &Arc<T>) -> bool {
-        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(gl))
+impl ContextId {
+    /// The identity of `context`.
+    pub(crate) fn of<T: 'static>(context: &Arc<T>) -> Self {
+        let weak: Weak<T> = Arc::downgrade(context);
+        Self(weak)
     }
 
-    /// The key of `gl`.
-    pub(crate) fn of(gl: &Arc<T>) -> Self {
-        Self(Arc::downgrade(gl))
+    /// Whether the context still exists.
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for ContextId {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -87,18 +98,17 @@ pub(crate) fn compile(
 
 #[cfg(test)]
 mod tests {
-    use super::ContextOf;
+    use super::ContextId;
     use std::sync::Arc;
 
     #[test]
     fn a_new_context_is_never_taken_for_a_dead_one() {
-        assert!(!ContextOf::NONE.is(&Arc::new(0_u64)));
         let first = Arc::new(1_u64);
-        let key = ContextOf::of(&first);
-        assert!(key.is(&first) && key.is(&Arc::clone(&first)));
+        let key = ContextId::of(&first);
+        assert!(ContextId::of(&Arc::clone(&first)) == key && key.is_alive());
         drop(first);
         // The allocator would like to give the freed address to one of these.
         let next: Vec<Arc<u64>> = (0..64).map(Arc::new).collect();
-        assert!(next.iter().all(|gl| !key.is(gl)));
+        assert!(next.iter().all(|gl| ContextId::of(gl) != key));
     }
 }
