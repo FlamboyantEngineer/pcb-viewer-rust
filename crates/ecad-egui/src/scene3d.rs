@@ -4,6 +4,7 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod net;
+mod occluder;
 mod picking;
 mod progressive;
 mod surface;
@@ -88,8 +89,8 @@ pub struct Scene3dData {
     pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
     /// Models that could not be loaded, by path or name.
     pub missing_models: Vec<String>,
-    // Indices of solid board meshes, for occlusion during selection.
-    substrates: Vec<usize>,
+    // The solid board meshes, for occlusion during selection.
+    occluders: Vec<occluder::Occluder>,
     generation: u64,
 }
 
@@ -146,8 +147,8 @@ impl Scene3dData {
             if !keep(mesh) {
                 continue;
             }
-            if self.substrates.contains(&i) {
-                result.substrates.push(result.meshes.len());
+            if let Some(o) = self.occluders.iter().find(|o| o.mesh == i) {
+                result.occluders.push(o.moved(result.meshes.len()));
             }
             if let Some(id) = mesh.component {
                 let bounds = result.components.entry(id).or_insert(EMPTY_BOX);
@@ -181,7 +182,8 @@ impl Scene3dData {
             && (matches!(m.name.as_str(), "board_faces" | "board_edges")
                 || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper))
         {
-            self.substrates.push(self.meshes.len());
+            self.occluders
+                .push(occluder::Occluder::new(self.meshes.len()));
         }
         self.place(mesh, transform, component);
     }
@@ -433,7 +435,8 @@ impl OrbitCamera {
     }
 }
 
-fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<f32> {
+/// The distances at which a ray enters and leaves a box, if it meets it.
+fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<(f32, f32)> {
     let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
     for i in 0..3 {
         let inv = 1.0 / d[i];
@@ -447,7 +450,7 @@ fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<f32> {
             return None;
         }
     }
-    Some(t0)
+    Some((t0, t1))
 }
 
 /// What happened in the 3D view this frame.
@@ -457,7 +460,7 @@ pub struct Scene3dEvents {
     pub clicked: Option<Option<usize>>,
     /// Component double-clicked.
     pub double_clicked: Option<usize>,
-    /// Component under the pointer.
+    /// Component under the pointer; none while the pointer drags the view.
     pub hovered: Option<usize>,
     /// Shift, Ctrl or Cmd held on the click.
     pub additive: bool,
@@ -483,6 +486,16 @@ impl Shown {
     }
 }
 
+/// The last pick and all that it depends on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PickKey {
+    at: Pos2,
+    rect: Rect,
+    camera: OrbitCamera,
+    shown: Shown,
+    generation: u64,
+}
+
 /// An interactive 3D view of a board. Keep it between frames.
 #[allow(clippy::struct_excessive_bools)] // independent switches a host binds to checkboxes
 pub struct Scene3dView {
@@ -506,6 +519,10 @@ pub struct Scene3dView {
     net: Option<Arc<Scene3dData>>,
     fitted: bool,
     last: (Rect, [f32; 16]),
+    /// The component under a point, so that a resting pointer is picked once.
+    last_pick: Option<(PickKey, Option<usize>)>,
+    #[cfg(test)]
+    picks: u64,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -534,6 +551,9 @@ impl Scene3dView {
             net: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
+            last_pick: None,
+            #[cfg(test)]
+            picks: 0,
         }
     }
 
@@ -541,6 +561,7 @@ impl Scene3dView {
     /// Use [`Scene3dData::filtered`] for a layer change and [`Self::fit`] to reframe.
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         self.data = data;
+        self.last_pick = None;
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
@@ -607,6 +628,37 @@ impl Scene3dView {
         ))
     }
 
+    /// The visible component at a point of the view.
+    fn pick(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<usize> {
+        if !shown.components {
+            return None;
+        }
+        let key = PickKey {
+            at,
+            rect,
+            camera: self.camera,
+            shown,
+            generation: self.data.generation,
+        };
+        if let Some((last, part)) = self.last_pick
+            && last == key
+        {
+            return part;
+        }
+        #[cfg(test)]
+        {
+            self.picks += 1;
+        }
+        let ndc = [
+            (at.x - rect.center().x) / (rect.width() / 2.0),
+            (rect.center().y - at.y) / (rect.height() / 2.0),
+        ];
+        let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
+        let part = self.data.pick_component(o, d, shown);
+        self.last_pick = Some((key, part));
+        part
+    }
+
     /// Draws the view filling the available space, highlighting `selected` components.
     pub fn show(&mut self, ui: &mut Ui, selected: &BTreeSet<usize>) -> Scene3dEvents {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -652,35 +704,21 @@ impl Scene3dView {
             board: self.show_board,
             copper: self.show_copper,
         };
-        let pick = |cam: &OrbitCamera, p: Pos2| -> Option<usize> {
-            let ndc = [
-                (p.x - rect.center().x) / (rect.width() / 2.0),
-                (rect.center().y - p.y) / (rect.height() / 2.0),
-            ];
-            let (o, d) = cam.ray(ndc, aspect);
-            self.data.pick_component(o, d, shown)
-        };
+        // Not while the view turns or moves under the pointer, as in the 2D view.
         if let Some(p) = response.hover_pos()
-            && self.show_components
+            && !response.dragged()
         {
-            ev.hovered = pick(&self.camera, p);
+            ev.hovered = self.pick(rect, shown, p);
         }
-        if response.clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            ev.clicked = Some(if self.show_components {
-                pick(&self.camera, p)
-            } else {
-                None
-            });
-            ev.additive =
-                ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
-        }
-        if response.double_clicked()
-            && self.show_components
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            ev.double_clicked = pick(&self.camera, p);
+        if let Some(p) = response.interact_pointer_pos() {
+            if response.clicked() {
+                ev.clicked = Some(self.pick(rect, shown, p));
+                ev.additive =
+                    ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+            }
+            if response.double_clicked() {
+                ev.double_clicked = self.pick(rect, shown, p);
+            }
         }
 
         let size = (self.data.bounds.1[0] - self.data.bounds.0[0])
@@ -1511,6 +1549,42 @@ mod hover_tests {
         frame(h, &mut view);
         let at = [[-5.0, 0.3, 1.0], [5.0, 0.3, -1.0]].map(|p| view.project(p).unwrap());
         (view, at)
+    }
+
+    #[test]
+    fn a_resting_pointer_is_picked_once_and_a_drag_not_at_all() {
+        let mut h = Harness::new();
+        let (mut view, [above, below]) = view(&mut h);
+        h.hover(above.x, above.y);
+        for _ in 0..10 {
+            assert_eq!(frame(&mut h, &mut view).hovered, Some(1));
+        }
+        assert_eq!(view.picks, 1);
+        // A click where the pointer rests takes the answer there is.
+        h.click(above.x, above.y);
+        assert_eq!(frame(&mut h, &mut view).clicked, Some(Some(1)));
+        assert_eq!(view.picks, 1);
+        h.hover(below.x, below.y);
+        frame(&mut h, &mut view);
+        assert_eq!(view.picks, 2, "a moved pointer picks again");
+        view.set_data(scene());
+        frame(&mut h, &mut view);
+        assert_eq!(view.picks, 3, "another scene picks again");
+
+        h.hover(above.x, above.y);
+        frame(&mut h, &mut view);
+        h.primary(above.x, above.y, true);
+        frame(&mut h, &mut view);
+        let (before, yaw) = (view.picks, view.camera.yaw);
+        for i in 1..5_u8 {
+            h.hover(above.x + 10.0 * f32::from(i), above.y);
+            assert_eq!(frame(&mut h, &mut view).hovered, None);
+        }
+        assert!(
+            (view.camera.yaw - yaw).abs() > 1.0,
+            "the drag turns the view"
+        );
+        assert_eq!(view.picks, before);
     }
 
     #[test]
