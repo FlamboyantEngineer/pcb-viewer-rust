@@ -1,0 +1,77 @@
+# Schematic nets
+
+How `ecad-project` joins wires, pins and labels into nets, names them and follows labels between
+sheets. The items come from [SCHEMATIC.md](SCHEMATIC.md); [PROJECT.md](PROJECT.md) uses the result.
+
+Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
+`crates/ecad-project/tests/project.rs`.
+
+## PV-NET-1 What touches
+
+- **1.1** Points must be equal to the nanometre. There is no snapping.
+- **1.2** The end of a wire joins a wire it lies on. Two wires that only cross join where a junction
+  lies on the crossing.
+- **1.3** A pin, label, supply or sheet entry joins a wire when its connection point lies anywhere on
+  the wire. Items at one point join each other.
+- **1.4** Compile masks leave out: a symbol whose origin and pins all lie inside, a wire whose corners all
+  lie inside, and labels, junctions and sheet entries by their connection point.
+- **1.5** Pins stacked under a "no connect" mark, with no wire or label there, stay separate.
+
+## PV-NET-2 What joins by name
+
+- **2.1** Local and hierarchical labels of one name join within one sheet instance.
+- **2.2** Global labels and supplies of one name join across the design. On one sheet a local or
+  hierarchical label also joins a global name written the same.
+- **2.3** A hierarchical label joins the sheet entry of the same name on the sheet symbol that places
+  the instance.
+- **2.4** Names match exactly. In an Altium design a sheet entry also matches a port in another
+  letter case when that match is unique.
+- **2.5** In an Altium design a supply wired to a port of a child sheet is local to that sheet.
+- **2.6** A hidden pin joins the global net in `hidden_net`. Without one, a hidden power input joins the
+  net of its pin name. Pins of supply symbols do neither.
+- **2.7** Harness members join by harness type and member name, without regard to case, along the
+  trunk and through ports and sheet entries.
+- **2.8** A net without any pin, and a single pin without a name on its net, are not listed. A pin on a
+  port that names no net is.
+
+## PV-NET-3 Names
+
+- **3.1** The strongest name on a net wins, in this order: global label; local label when
+  `labels_name_nets_before_power` is set; supply and hidden supply pin; KiCad supply that is local to
+  its sheet; local label; hierarchical label; port when `ports_name_nets` is `Some(true)`.
+- **3.2** Among equals the name on the sheet nearest the root wins, or the farthest when
+  `higher_level_names_win` is `Some(false)`; then the first in alphabetical order.
+- **3.3** With `ports_name_nets` `None` a port counts as a global label; with `Some(false)` it names
+  nothing.
+- **3.4** Local and hierarchical names carry the readable path of their sheet instance: `/SDA` on the
+  root, `/child/SDA` below. In an Altium design the path is left out while the name is unique.
+- **3.5** A net without a name is named after its first pin in alphabetical order:
+  - KiCad: `Net-(R1-Pad2)`, or `Net-(U1A-NAME)` when the pin has a name;
+  - Altium: `NetR1_2`;
+  - other sources: `Net-(R1-Pad2)`.
+- **3.6** A generated name that repeats gets the instance path in front, then ` #2`, ` #3` and so on.
+- **3.7** A net that carries a bus member is named after that member of the bus's strongest name.
+
+## PV-NET-4 Buses
+
+- **4.1** `D[0..7]` is a vector: `D0` to `D7`, in the order written. A range may span up to 1024
+  steps. A range with equal ends is no vector.
+- **4.2** `USB{DP DN}` is a group with the members `USB.DP` and `USB.DN`, matched by member name.
+- **4.3** `Sheet::bus_aliases` expands inside groups: first those of the sheet, then those of the other
+  sheets.
+- **4.4** Vectors join by position, groups by name. Nesting stops at depth 8 and a bus at 4096 members.
+
+## PV-NET-5 Navigation
+
+- **5.1** `label_targets_for_format` lists where a label, port or sheet entry leads on other sheets.
+  It uses the matching of the named source format, as project analysis does. `label_targets` matches
+  exactly.
+- **5.2** `child_instance` gives the sheet instance behind a sheet symbol.
+- **5.3** Each net lists its wires and labels with their sheet instance, so that a view can highlight
+  it.
+- **5.4** `natural_cmp` sorts names with numbers by value: `R2` before `R10`.
+
+## Known gaps
+
+- There is no electrical rule check: two outputs on one net are not reported.
+- Net classes on schematic directives are kept as text and do not reach the net list.

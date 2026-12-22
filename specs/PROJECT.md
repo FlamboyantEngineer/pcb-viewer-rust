@@ -1,0 +1,67 @@
+# Project analysis
+
+`ecad_project::Project::analyze(&design, variant)` puts a schematic and a board side by side:
+components, pins, nets, bill of materials and checks. Net rules are in [NETS.md](NETS.md).
+
+Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/project.rs`.
+
+## PV-PRJ-1 Components
+
+- **1.1** There is one row per designator, in natural order (`R2` before `R10`). Units of one part
+  share a row.
+- **1.2** Left out are supply symbols, designators that start with `#`, symbols without a designator
+  and symbols inside a compile mask.
+- **1.3** Parts without a final designator (empty, with `?`, or ending in `*`) get one row each.
+- **1.4** A board part is matched by designator. When several footprints share one, only the first is
+  matched. `board_only` parts are skipped.
+- **1.5** Value and footprint come from the schematic; from the board when there is no symbol, and the
+  footprint also when the symbol names none.
+- **1.6** "Do not populate" and "exclude from BOM" hold when the schematic or the board says so.
+
+## PV-PRJ-2 Variants
+
+- **2.1** The variant is chosen by its exact name, then without regard to case. An unknown name gives
+  the design as drawn.
+- **2.2** A variant entry applies in this order: the alternate part (library id, footprint and fields),
+  then changed fields, then the fitted, BOM and board states.
+- **2.3** Without a variant the parts are as drawn.
+
+## PV-PRJ-3 Bill of materials
+
+- **3.1** Parts that are not populated or excluded from the BOM are left out.
+- **3.2** Lines group parts of equal value and equal footprint name. The library prefix does not
+  count.
+- **3.3** Designators in a line are in natural order.
+
+## PV-PRJ-4 Pins and nets
+
+- **4.1** Each pin has its schematic net and the net of its pads on the board, by pad number
+  (`Pin::pad_numbers`).
+- **4.2** `net_rows` lists the nets with their pins, `net_mismatches` runs the net check of PV-PRJ-5 alone,
+  `nets_of` gives the nets of one part, and `component` finds a row by designator.
+- **4.3** In a KiCad design a pin marked "no connect" is expected on the board net
+  `unconnected-(REF-NAME-PadN)`.
+
+## PV-PRJ-5 Checks
+
+`Project::checks` holds these, followed by the reader's own diagnostics:
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `INVALID_SHEET_INSTANCE` | error | The saved sheet hierarchy has invalid indices. It is rebuilt from the sheets. |
+| `SHEET_INSTANCE_LIMIT` | error | The hierarchy was cut at a limit ([LIMITS.md](LIMITS.md)). |
+| `AMBIGUOUS_REFERENCE` | warning | Symbols with one designator differ in library id or value, or several footprints use it. |
+| `DUPLICATE_REFERENCE` | warning | One unit of a part is placed twice in the same sheet instance. |
+| `VALUE_MISMATCH` | warning | Schematic and board give different values. |
+| `NET_MISMATCH` | warning | A schematic net is split over several board nets, or a board net joins several schematic nets. |
+| `UNMATCHED_REFERENCE` | info | A part is only in the schematic or only on the board. |
+
+- **5.1** `UNMATCHED_REFERENCE` and `NET_MISMATCH` need both a schematic and a board. Parts excluded
+  from the board are not reported as missing there.
+- **5.2** Checks run after the variant is applied, except `VALUE_MISMATCH`, which compares the saved
+  values.
+- **5.3** Net names alone may differ between schematic and board; only the grouping of pins counts.
+
+## PV-PRJ-6 Features
+
+- **6.1** `serde` (on by default) makes the results serializable.

@@ -1,0 +1,60 @@
+# Component model files
+
+How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-CONV-3.
+
+Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
+`crates/pcb-scene3d/tests/{step,step_parts,robustness}.rs` and the test modules in those files.
+
+| Format | Support | Units |
+| --- | --- | --- |
+| STEP (`.step`, `.stp`) | feature `step` | from the file |
+| VRML 2.0 (`.wrl`, `.vrml`) | yes | 1 unit = 2.54 mm |
+| STL, binary and ASCII | yes | millimetres |
+| Gzip of STEP and VRML (`.stpz`, `.wrz`) | yes | as above |
+| VRML 1.0, OBJ | no | |
+| glTF, GLB | written only ([SCENE.md](SCENE.md)) | |
+
+## PV-MOD-1 Loaders
+
+- **1.1** `ModelLoader::load` returns triangles with materials, or `None` when the model cannot be
+  used. The scene then shows the placeholder. A loader of your own can add formats.
+- **1.2** `NoModels` loads nothing. `FileLoader` reads files. `load_bytes` reads bytes of a known format.
+- **1.3** Each distinct file or embedded model is loaded once, however often it is placed.
+
+## PV-MOD-2 Finding files
+
+- **2.1** `FileLoader` resolves relative paths against its `roots`, in order.
+- **2.2** `${NAME}` and `$(NAME)` are replaced from `vars`, then from the environment. An unknown name
+  stays as text.
+- **2.3** A missing `KIPRJMOD` is the first root. A missing `KISYS3DMOD` or `KICAD<n>_3DMODEL_DIR` is the newest
+  `KICAD<n>_3DMODEL_DIR` that is set.
+- **2.4** When the named file is missing or cannot be read, files of the same name with the extensions
+  `step`, `stp`, `wrl`, `vrml`, `stl`, `stpz` and `wrz` are tried, in this order, in lower and upper
+  case.
+
+## PV-MOD-3 STEP
+
+- **3.1** Solids and shells are cut into triangles within 0.01 mm. Length units in the file are
+  converted to millimetres.
+- **3.2** Colours come from `STYLED_ITEM`, per face. A face without a colour is grey.
+- **3.3** Assemblies are placed, nested ones too.
+- **3.4** `step::parts` lists the parts of a file with their names and colours; `step::recolor` changes
+  colours.
+- **3.5** Faces the geometry library cannot cut are left out. When nothing remains the model is not
+  loaded.
+
+## PV-MOD-4 VRML
+
+- **4.1** `IndexedFaceSet` shapes are read, with transforms, `DEF` and `USE`, and `Color`, `Normal`,
+  `ccw` and `creaseAngle`. Other geometry nodes are skipped.
+- **4.2** Colour, transparency and shininess come from the `Material` node.
+
+## PV-MOD-5 STL
+
+- **5.1** The file has no colour; the model is grey.
+
+## PV-MOD-6 Damaged files
+
+- **6.1** A damaged or hostile file gives `None`, never a panic. The limits are in
+  [LIMITS.md](LIMITS.md).
+- **6.2** A model with a coordinate that is not finite is not used.

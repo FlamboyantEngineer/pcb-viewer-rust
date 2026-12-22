@@ -1,0 +1,96 @@
+# Schematic model
+
+`ecad_model::schematic::Schematic`: sheets, the hierarchy between them and everything drawn on them.
+Units, axes and text are in [CONVENTIONS.md](CONVENTIONS.md). How nets come out of it is in
+[NETS.md](NETS.md), how it is drawn in [DRAWING.md](DRAWING.md).
+
+Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that file and
+`crates/ecad-project/tests/project.rs`.
+
+## PV-SCH-1 Sheets
+
+- **1.1** `Schematic::sheets` holds each sheet file once, the root first.
+- **1.2** `Sheet::paper` is the paper size, `None` when unknown. `paper_origin` is its lower left
+  corner.
+- **1.3** `title_block` uses the keys `title`, `revision`, `date`, `company`, `comment1` to
+  `comment9`, `sheet_number` and `sheet_count`. Other keys are the source's own.
+- **1.4** A page number per sheet instance is stored under `sheet_number:<path>`, a displayed path
+  under `sheet_path:<path>`. Use `set_instance_page`, `page_number_in` and `display_path_in`.
+- **1.5** `frame` describes the page border: border, title block, zones, margin, colour, text size.
+  `None` leaves the choice to the drawing style.
+- **1.6** `content_bbox()` is the box of the drawn items, `page_bbox()` that of the paper, or of the items
+  when the paper is unknown.
+
+## PV-SCH-2 Hierarchy
+
+- **2.1** `Schematic::instances` lists every use of every sheet. The first is the root with path `/`.
+  A child's path adds the sheet symbol's `uid`, or its name, and `/`.
+- **2.2** Sheets that no sheet symbol uses become further roots with the path `/<name>`.
+- **2.3** `build_instances` finds a child by file name, without regard to case, and by the file's
+  base name when that is unique. `try_build_instances_by_path` does not use base names.
+- **2.4** A sheet that would contain itself is skipped.
+- **2.5** Limits: 65 536 instances, 64 MiB of names and paths and 8 million ancestor checks. Past one
+  of them `try_build_instances` returns an error message and every sheet is listed once as a root.
+
+## PV-SCH-3 Symbols
+
+- **3.1** `SchSymbol::graphics`, `pins` and `fields` are in sheet coordinates, already turned and
+  mirrored. `rotation`, `mirror_x` and `mirror_y` only record how: first the rotation, then
+  `mirror_x` changes the sign of Y and `mirror_y` that of X.
+- **3.2** `unit` counts from 1. `unit_count` is 0 when unknown.
+- **3.3** On a sheet used several times a symbol has values per instance path:
+  `instance_designators`, `instance_units` and `instance_states`. `designator_in`, `unit_in`,
+  `states_in`, `pins_in` and `graphics_in` pick them and fall back to the symbol's own.
+- **3.4** `power` marks a supply symbol. It is no part; it names a net through a label.
+- **3.5** `footprint` may keep a library prefix. Compare the part after the last `:`.
+- **3.6** `Field::role` marks reference, value, footprint and datasheet. Hidden fields stay in the
+  list with `text.visible == false`.
+- **3.7** `simulation` carries a SPICE model reference as read. Nothing here runs a simulation.
+
+## PV-SCH-4 Pins
+
+- **4.1** `Pin::position` is the connection point, the outer end. `direction` points from there to
+  the body and `length` leads to it.
+- **4.2** `Pin::number` is what the sheet shows. `pad_numbers()` gives the physical pads: the
+  mapping when there is one, otherwise the number itself.
+- **4.3** `hidden_net` names the net of a hidden pin. Without it a hidden power input joins the net
+  of its own name (PV-NET-2.6).
+- **4.4** `name_offset` 0 draws the name outside, along the pin; other values are its distance inside
+  the body.
+- **4.5** Decorations are line, inverted, clock, inverted clock, input low, output low, falling edge
+  clock, clock low and non-logic.
+
+## PV-SCH-5 Wires, buses and labels
+
+- **5.1** `Wire` is a polyline. Wires, buses, harness trunks and bus entries are separate lists.
+- **5.2** A width of 0 draws at the style's own line width.
+- **5.3** `LabelKind` is local, global, hierarchical, power, sheet pin or directive. A local label
+  with a power shape is a supply that is local to its sheet.
+- **5.4** A global label with an outline shape is a port.
+- **5.5** `NetLabel::graphics` holds the drawn symbol, when the source gives one. `parameters` keeps
+  directive values such as a net class.
+- **5.6** `bus_aliases` maps a name to its members.
+- **5.7** `HarnessConnector` joins a trunk to single wires: `position` meets the trunk, each entry's
+  position a wire.
+
+## PV-SCH-6 Sheet symbols
+
+- **6.1** `SheetSymbol::position` is the upper left corner. The symbol extends right and down by
+  `size`.
+- **6.2** `pins` are its sheet entries. They join a hierarchical label or port of the same name in
+  the child.
+
+## PV-SCH-7 Other items
+
+- **7.1** `SchTextBox` wraps its text inside the box less its margins. Its rotation is 0° or 90°.
+- **7.2** `SchArea` is a compile mask, a blanket or a rule area. `Sheet::masked(point)` is true inside a
+  compile mask; a collapsed mask masks nothing.
+- **7.3** `SchImage` holds the bytes and their MIME type, a box, a rotation about its centre and an
+  opacity. Opacity that is not finite counts as 1, the rest is clamped to 0 to 1.
+- **7.4** `Schematic::labels_name_nets_before_power`, `ports_name_nets` and `higher_level_names_win`
+  carry the source's net naming options (PV-NET-3).
+
+## Known gaps
+
+- Symbol libraries carry the first unit of each symbol, placed at the origin.
+- Electrical rule checks are not part of the model.

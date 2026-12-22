@@ -1,0 +1,135 @@
+# Board model
+
+`ecad_model::board::Board`: everything on one printed circuit board. Units, frames, polarity and
+layer numbers are in [CONVENTIONS.md](CONVENTIONS.md). Track lengths are in [LENGTHS.md](LENGTHS.md).
+
+Sources: `crates/ecad-model/src/{board,layer,outline,geometry}.rs`. Tests: the test modules in those
+files.
+
+## PV-BOARD-1 Board and stack-up
+
+- **1.1** `Board::thickness` is the finished thickness: the sum of copper, dielectric, adhesive,
+  stiffener and solder mask layers. Silkscreen and paste do not count. Without a stack-up it is the
+  source's value or `DEFAULT_BOARD_THICKNESS`, 1.6 mm.
+- **1.2** `Board::stackup` lists the physical layers from top to bottom. An entry has a material, a
+  thickness, a source name, and where known a logical layer, a colour, a relative permittivity and a
+  loss tangent. The list may be empty.
+- **1.3** `Board::copper_layer_count` is the number of copper layers. `Board::copper_layers()` lists
+  them from the top and treats a count of 0 as 1.
+- **1.4** `Board::layers` lists the logical layers in use, with source names and colours, in display
+  order.
+- **1.5** `Board::stack_regions` holds areas with a stack of their own, such as a flexible tail. Its
+  `top` and `bottom` are heights of the structural faces, measured from the midplane of the primary
+  board, positive toward the top. A uniform board has none.
+- **1.6** `mask_color`, `silkscreen_color` and `finish` are set only when the source names them.
+
+## PV-BOARD-2 Outline
+
+- **2.1** `Board::outlines` holds closed outlines, `Board::cutouts` the holes in them. Several
+  outlines are a panel or several boards. An outline inside a cut-out is solid again.
+- **2.2** `outline::assemble` builds closed contours from loose lines and arcs. Ends within
+  `outline::DEFAULT_TOLERANCE` (10 µm) meet. A segment given twice is used once. Pieces that do not
+  close are returned as open chains, not dropped silently.
+- **2.3** Contours nest by even and odd depth: depth 0, 2, … are outlines, 1, 3, … cut-outs.
+- **2.4** `outline::board_regions` pairs each outline with the cut-outs directly inside it;
+  `outline::board_polygons` gives the same as polygons.
+- **2.5** `Board::bbox()` is the box of the outlines. A board without an outline takes the box of all
+  its geometry, with an estimate for visible text; hidden text does not count. A board without
+  geometry has an empty box.
+
+## PV-BOARD-3 Nets
+
+- **3.1** `Board::nets` is the only net list. `NetId` is an index into it.
+- **3.2** `Board::net_by_name` and `Board::intern_net` scan the list. `NetInterner` does the same in
+  constant time for readers. The first of two nets with one name wins, and an empty name gives `None`.
+- **3.3** `Net::class` is the net class name, when the source has one.
+- **3.4** `Board::diff_pairs` are pairs the source defines (`ValueSource::File`) or pairs found from
+  net names (`ValueSource::Inferred`, see [LENGTHS.md](LENGTHS.md)).
+
+## PV-BOARD-4 Components
+
+- **4.1** A `Component` has a designator, a value, a footprint name without library prefix, the
+  library, a position, a rotation and a side.
+- **4.2** `properties` keeps the source's own keys. `description` and `datasheet` in lower case are
+  set as well when the source has these facts.
+- **4.3** `do_not_populate`, `exclude_from_bom` and `board_only` are independent flags. A
+  `board_only` part has no schematic symbol on purpose.
+- **4.4** `uid` links the part to `SchSymbol::uid`, when the source has such a link; otherwise it is
+  the part's own identifier.
+- **4.5** `height` is the body height, when the source states one.
+- **4.6** `models` may hold several 3D models. A source is a path with its variables left in, the
+  bytes of an embedded file (shared between placements), or an extruded outline.
+- **4.7** `ModelFormat::from_path` reads the extension without regard to case: `step`, `stp`, `stpz`;
+  `wrl`, `vrml`, `wrz`; `gltf`, `glb`; `stl`; `obj`. Everything else is `Unknown`. What can be drawn
+  is in [MODELS.md](MODELS.md).
+
+## PV-BOARD-5 Pads
+
+- **5.1** `PadShape` is one of circle, rectangle, oval, rounded rectangle, chamfered rectangle,
+  octagon, trapezoid or custom polygons.
+- **5.2** A circle uses the larger of width and height. An octagon cuts each corner by a quarter of the
+  shorter side.
+- **5.3** Chamfered corners are listed top left, top right, bottom left, bottom right. Corners that
+  are not cut take `corner_radius`.
+- **5.4** A trapezoid with a positive `delta.width` has the longer side at −X; with a positive
+  `delta.height`, at −Y. The longer side has size + delta, the shorter one size − delta.
+- **5.5** `layer_overrides` replaces shape, size and offset on single copper layers.
+- **5.6** `Pad::copper_on(layer)` gives the copper on a layer: `None` outside the pad's span, and
+  `None` when the hole is not plated and the land does not reach past it.
+- **5.7** Kinds are SMD, plated through-hole, non-plated and connector. The default is SMD.
+- **5.8** `Pad::default()` is a round pad of size 0 on all copper layers.
+- **5.9** `die` adds a length and delay inside the package, with its origin (`ValueSource`).
+
+## PV-BOARD-6 Mask and paste
+
+- **6.1** `mask` and `paste` say per side whether there is an opening. `mask_margin` and
+  `paste_margin` are effective values after inheritance; `None` counts as 0.
+- **6.2** The paste opening along each pad axis is
+  `size + 2 · (paste_margin + round(size · paste_margin_ratio))`.
+- **6.3** `mask_geometry(side)` is the shape of the mask opening before the margin. A plated hole
+  keeps the opening of its full pad where the outer land was removed.
+- **6.4** A margin moves every edge by the same distance. Corner radii grow with it; chamfers and
+  octagon cuts grow by `margin · (2 − √2)`. A shape that shrinks to nothing has no polygon.
+- **6.5** Custom pads grow piece by piece with mitred corners. A shrinking margin on overlapping
+  pieces is an approximation.
+
+## PV-BOARD-7 Tracks, vias and holes
+
+- **7.1** A `Track` is a shape with a width on one layer: a line or an arc.
+- **7.2** A `Via` has a diameter, a drill, a span and a net. `layer_diameters` overrides the diameter
+  on single layers. A land exists on a layer only when it is larger than the drill.
+- **7.3** `Via::mask` is `Covered` or `Open { diameter }` per side.
+- **7.4** A `Hole` is a drill without pad. Its `span` is `None` for a hole through the board.
+- **7.5** A slot has `slot_length` (end to end) and `slot_rotation`; the drill diameter is its width.
+
+## PV-BOARD-8 Zones
+
+- **8.1** `Zone::outline` and `holes` are the drawn boundary, `fill` the poured copper as polygons.
+  The model never computes a pour: a zone without `fill` has no copper, except on a negative plane
+  (PV-CONV-7.4).
+- **8.2** The zone with the higher `priority` wins where zones overlap.
+- **8.3** A zone with `keepout` is a keep-out. `KeepOut` says for tracks, vias, pads, pours and
+  footprints whether they are restricted; `KeepOut::ALL` restricts all five.
+
+## PV-BOARD-9 Graphics and text
+
+- **9.1** A `Graphic` is a shape on any layer with a stroke and an optional fill. On copper it may
+  have a net.
+- **9.2** `BoardText::role` marks designators and values.
+- **9.3** `knockout` text is the gap in a filled plate. `frame` gives a text box its size; the text
+  position is then the corner of the frame.
+- **9.4** `text_bbox` estimates a box from the text height. It is for framing a view, not for
+  measuring.
+
+## PV-BOARD-10 Rules and signals
+
+- **10.1** `length_rules` keeps length, matched length, skew and delay rules with the source's scope
+  expression, and the nets the reader could resolve from it.
+- **10.2** `xsignals` are signals from pin to pin that may cross series parts.
+- **10.3** Clearance, width and other design rules are not part of the model.
+
+## Known gaps
+
+- Teardrops, tented or filled via classes, dimensions and tables have no type of their own. Readers
+  turn them into graphics, text and polygons.
+- There is no copper pour engine and no design rule check.

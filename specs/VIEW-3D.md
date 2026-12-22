@@ -1,0 +1,50 @@
+# 3D view
+
+`ecad_egui::scene3d::Scene3dView` shows the scene of [SCENE.md](SCENE.md) in an egui application, with
+OpenGL natively and WebGL 2 on the web.
+
+Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
+`crates/ecad-egui/tests/progressive.rs` and the test modules in those files.
+
+## PV-V3D-1 Set-up
+
+- **1.1** The host must use egui's `glow` renderer with a depth buffer, in eframe
+  `depth_buffer: 24`.
+- **1.2** `unavailable()` is true when the shaders could not be built. The view then stays empty and the
+  host can say so.
+- **1.3** Shaders need GLSL 1.30 or ES 3.00.
+
+## PV-V3D-2 Data
+
+- **2.1** `Scene3dData::build(board, &options, &mut loader)` builds the scene and loads every model.
+- **2.2** `Scene3dData::board_only` gives the board first. `component_batches` then adds components
+  between frames, and `load_components_parallel` decodes on threads.
+- **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer_id`).
+- **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
+  with a variable is also looked up by the part after it, then by file name alone.
+
+## PV-V3D-3 Camera and input
+
+- **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
+  perspective. `Projection::Parallel` has no foreshortening.
+- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits. Pitch
+  stays within ±89.9°.
+- **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part.
+- **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
+  behind a shown part of the board is not picked; a fully transparent model never is.
+- **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and
+  `to_board` convert between board and scene.
+
+## PV-V3D-4 Look
+
+- **4.1** `show_board`, `show_copper` and `show_components` switch the parts of the picture.
+- **4.2** `set_net_overlay` shows a net's copper over the board in `net_color`, orange by default, and
+  fades the rest by `dim` (0.5).
+- **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
+  `update` every frame while it answers `Building`.
+- **4.4** Selected components are tinted.
+
+## Known gaps
+
+- No shadows, and no measuring.
+- The view cannot be used with egui's `wgpu` renderer.

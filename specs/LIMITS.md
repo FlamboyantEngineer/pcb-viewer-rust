@@ -1,0 +1,25 @@
+# Limits
+
+What bounds work and memory on large or hostile input, and what happens at the bound. A limit never
+panics. Constants named here are in the code of the crate given.
+
+| Area | Limit | At the limit |
+| --- | --- | --- |
+| Sheet hierarchy (`ecad-model`) | 65 536 instances, 64 MiB of paths, 8 million checks | each sheet once, `SHEET_INSTANCE_LIMIT` |
+| Bus names (`ecad-project`) | range of 1024, 4096 members, depth 8 | the rest of the bus is not expanded |
+| Track lengths (`ecad-model`) | 64 pads per net, 32 for stubs | net skipped, or stubs left out |
+| Arcs (`ecad-model`) | 720 chords each | coarser curve |
+| Dashes (`ecad-draw`) | 20 000 marks per line | drawn solid |
+| Sheet frame (`ecad-draw`) | 512 zones per side | the rest is not drawn |
+| Clear items (`ecad-svg`) | 256 held for one mask | the next ones get a new mask |
+| Captures (`ecad-raster`) | 6 images, 16 384 pixels per side, default 1568 | error `too_many_images`, `image_too_large` |
+| Report lists (`ecad-raster`) | 50 entries by default | cut, the total is given |
+| Pictures on sheets (`ecad-egui`) | 8192 pixels per side, 64 MiB decoded | placeholder frame |
+| Compressed models (`pcb-scene3d`) | 256 MiB unpacked | model not loaded |
+| VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps | model not loaded |
+| STEP (`pcb-scene3d`) | nesting 64, knot multiplicity 64, 200 000 placement steps | model, surface or placement left out |
+| Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
+
+- **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles count as 0, scales as 1,
+  and a 3D model with such coordinates is not drawn.
+- **PV-LIMIT-1.2** There is no limit on the number of items on a board. Time and memory grow with it.

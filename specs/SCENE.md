@@ -1,0 +1,63 @@
+# 3D scene
+
+`pcb-scene3d` builds triangles for a board: body, copper, coatings and component frames. Component
+models are in [MODELS.md](MODELS.md), frames in PV-CONV-2 and PV-CONV-3.
+
+Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `scene.rs`,
+`surfaces.rs`, `copper_stack.rs`, `stackup_depths.rs`, `stack_regions.rs` and `net_overlay.rs`.
+
+## PV-SCN-1 Coordinates
+
+- **1.1** The scene is in millimetres, right-handed, Z up. X and Y run as on the board.
+- **1.2** The origin is the centre of `Board::bbox()`; `Scene::origin` has it in nanometres. Z = 0 is
+  the middle of the board body.
+- **1.3** `ComponentNode::transform` places the component frame. Its origin lies on the solder paste of
+  its side.
+
+## PV-SCN-2 Heights
+
+- **2.1** The body is the sum of the dielectric, adhesive, stiffener and inner copper layers. Without
+  these entries it is the board thickness less outer copper and mask, and at least a quarter of it.
+- **2.2** Without stack-up values, outer copper is 0.035 mm and mask 0.025 mm thick.
+- **2.3** Mask over copper is raised by the copper. Finish adds 0.006 mm, silkscreen lies 0.006 mm above the
+  mask, paste is at least 0.04 mm high.
+- **2.4** Stack regions have their own heights, measured from the midplane of the board.
+
+## PV-SCN-3 Meshes
+
+- **3.1** `build_scene(board, &SceneOptions)` makes the board with its cut-outs and holes, copper on
+  every layer, plated barrels, mask with openings, paste, silkscreen and component nodes.
+- **3.2** Curves are within `tolerance`, 0.01 mm by default. A round hole has 8 to 96 sides.
+- **3.3** `Mesh::layer_id()` groups meshes for switching: `board`, `vias`, `top_copper`,
+  `inner_copper_1`, `bottom_copper`, `top_soldermask`, `top_paste`, `top_silkscreen` and so on. These
+  are not the names of `Layer::key()`.
+- **3.4** Colours come from the options, then the stack-up, then the board: green mask and white
+  silkscreen when nothing is set.
+- **3.5** The finish name sets exposed copper: tin for HASL, tin and silver, copper for OSP and bare
+  copper, gold otherwise. `finish_color` overrides it.
+- **3.6** Clear artwork, negative planes and knockout text follow PV-CONV-7.
+- **3.7** `build_net_overlay(board, &options, &NetFilter)` builds the copper of one net, by layer and
+  barrels.
+
+## PV-SCN-4 Components
+
+- **4.1** Every component gets a node. Parts that are not populated are left out unless `show_dnp` is
+  set. Hidden models are left out.
+- **4.2** `ModelSource::Extruded` is built here. Other sources stay references for a `ModelLoader`.
+- **4.3** `placeholder` is a box over the pads for a component without a usable model. Its height is
+  `Component::height`, or half its shorter side within 0.3 to 3 mm.
+
+## PV-SCN-5 GLB
+
+- **5.1** `glb::write_glb(&scene, board, &mut loader)` (feature `glb`) returns a glTF 2.0 binary file.
+- **5.2** The root node turns Z up into glTF's Y up and scales by 0.001, so lengths are metres as glTF
+  asks. Do not scale again.
+- **5.3** Each component is a node named by its designator, with designator, value, footprint and
+  side in `extras`. Each distinct model is stored once.
+- **5.4** The root's `extras` hold the board origin in nanometres and the thickness in millimetres.
+- **5.5** A model that cannot be loaded is replaced by the placeholder box.
+
+## Known gaps
+
+- KiCad board text with an outline font is drawn with the stroke font.
+- Edge plating, castellated edges and via fills are not modelled.
