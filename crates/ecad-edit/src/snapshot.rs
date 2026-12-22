@@ -96,6 +96,9 @@ impl Rules {
 }
 
 /// A board as it was read at one moment.
+///
+/// To keep one as JSON, turn on the feature `float_roundtrip` of `serde_json`: without it, some angles come back one bit
+/// off, and the board counts as changed.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Snapshot {

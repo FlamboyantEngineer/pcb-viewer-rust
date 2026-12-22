@@ -1,11 +1,13 @@
 //! PV-EDIT: bursts of changes on a small board.
 
 use ecad_edit::{
-    Access, Applied, ApplyError, BoardIds, Change, Options, Reason, Rules, RunError, Snapshot,
-    Target, ViolationKind, merge, run,
+    Access, Applied, ApplyError, BoardIds, Change, ChangeError, Detached, Options, Reason, Rules,
+    RunError, Snapshot, Target, ViolationKind, copper, merge, run,
 };
-use ecad_model::board::{Board, Component, KeepOut, Net, Pad, PadShape, Track, Via, ViaMask, Zone};
-use ecad_model::geometry::{Contour, Point, Shape, Size, mm};
+use ecad_model::board::{
+    Board, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, Track, Via, ViaMask, Zone,
+};
+use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 
 fn at(x: f64, y: f64) -> Point {
@@ -259,7 +261,7 @@ fn removed_items_are_found_by_what_they_are() {
 
 #[test]
 fn rules_that_the_plan_did_not_keep_are_warnings() {
-    // PV-EDIT-4.2
+    // PV-EDIT-4.3
     let base = board();
     let close = add("A", at(5.0, 11.0), at(5.7, 9.6));
     let merged = merge(&base, &base, &[close]);
@@ -272,7 +274,7 @@ fn rules_that_the_plan_did_not_keep_are_warnings() {
 
 #[test]
 fn vias_keep_away_from_holes_edges_and_keepouts() {
-    // PV-EDIT-4.3
+    // PV-EDIT-4.2
     let base = board();
     let via = |x, y| Change::AddVia {
         position: at(x, y),
@@ -453,6 +455,605 @@ fn a_board_that_never_rests_is_left_alone() {
     );
     assert_eq!(result, Err(RunError::Busy));
     assert_eq!(target.now.board.tracks, []);
+}
+
+/// The board without its parts.
+fn bare() -> Snapshot {
+    let mut s = board();
+    s.board.pads.clear();
+    s.board.components.clear();
+    s.ids.components.clear();
+    s
+}
+
+fn shift(id: &str, to: Point, rotation: f64) -> Change {
+    Change::MoveComponent {
+        id: id.into(),
+        position: to,
+        rotation,
+    }
+}
+
+fn drawing(shape: Shape, pen: f64, filled: bool, net: Option<usize>) -> Graphic {
+    Graphic {
+        layer: Layer::TOP_COPPER,
+        shape,
+        stroke: Stroke {
+            width: mm(pen),
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net,
+        clear: false,
+        keepout: None,
+    }
+}
+
+fn free_via(net: Option<usize>) -> Via {
+    Via {
+        position: at(5.0, 5.0),
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span: LayerSpan::THROUGH,
+        net,
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+    }
+}
+
+#[test]
+fn the_last_move_of_a_part_counts() {
+    // PV-EDIT-1.2
+    let base = board();
+    let plan = [
+        shift("r1", at(6.0, 5.0), 90.0),
+        shift("r1", at(5.0, 10.0), 0.0),
+    ];
+    let merged = merge(&base, &base, &plan);
+    assert_eq!((merged.changes, merged.already), (vec![], vec![0, 1]));
+    assert_eq!(
+        base.with(&plan).unwrap().board.components[0].position,
+        at(5.0, 10.0)
+    );
+}
+
+#[test]
+fn an_impossible_change_takes_its_net_along() {
+    // PV-EDIT-3.3
+    let base = board();
+    let mut thin = route_a();
+    if let Change::AddTrack { width, .. } = &mut thin {
+        *width = 0;
+    }
+    let merged = merge(&base, &base, &[route_a(), route_b(), thin]);
+    assert_eq!(merged.changes, [route_b()]);
+    assert_eq!(merged.conflicts[0].changes, [0, 2]);
+    assert_eq!(merged.conflicts[0].net.as_deref(), Some("A"));
+}
+
+#[test]
+fn places_and_arcs_that_no_tool_can_hold_are_refused() {
+    // PV-EDIT-1.5
+    let base = board();
+    let arc = |start_angle, sweep| Change::AddTrack {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.2),
+        shape: Shape::Arc {
+            center: at(5.0, 5.0),
+            radius: mm(1.0),
+            start_angle,
+            sweep,
+        },
+        net: None,
+    };
+    assert!(base.with(&[arc(10.0, -359.0)]).is_ok());
+    let far = Point::new(i64::MAX, 0);
+    let one_layer = Change::AddVia {
+        position: at(5.0, 5.0),
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span: LayerSpan {
+            from: Layer::TOP_COPPER,
+            to: Layer::TOP_COPPER,
+        },
+        net: None,
+    };
+    for change in [
+        arc(f64::NAN, 90.0),
+        arc(0.0, 0.0),
+        arc(0.0, 1e-13),
+        arc(0.0, 360.0),
+        arc(0.0, 1e9),
+        one_layer,
+        add("A", far, at(1.0, 1.0)),
+        shift("r1", far, 45.0),
+        shift("r1", at(1.0, 1.0), f64::NAN),
+    ] {
+        let result = base.with(std::slice::from_ref(&change));
+        assert!(
+            matches!(result, Err(ChangeError::Invalid { .. })),
+            "{change:?}"
+        );
+    }
+    // A router's ring becomes two halves.
+    let ring = Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(0.2),
+        shape: Shape::Circle {
+            center: at(5.0, 5.0),
+            radius: mm(1.0),
+        },
+        net: None,
+        component: None,
+    };
+    let halves = copper(&base.board, &[ring], &[]);
+    assert_eq!(base.with(&halves).unwrap().board.tracks.len(), 2);
+}
+
+#[test]
+fn an_id_that_is_there_twice_names_nothing() {
+    // PV-EDIT-1.3
+    let mut base = bare();
+    track(&mut base, "t", Some(0), at(2.0, 3.0), at(4.0, 3.0));
+    track(&mut base, "t", Some(1), at(2.0, 9.0), at(4.0, 9.0));
+    let result = base.with(&[Change::RemoveTrack { id: "t".into() }]);
+    assert!(matches!(result, Err(ChangeError::Invalid { .. })));
+}
+
+#[test]
+fn copper_without_a_net_stands_alone() {
+    // PV-EDIT-3.1, PV-EDIT-3.2
+    let base = bare();
+    let mut now = base.clone();
+    track(&mut now, "x", Some(1), at(3.0, 2.0), at(3.0, 4.0));
+    let free = |a, b| match add("A", a, b) {
+        Change::AddTrack {
+            layer,
+            width,
+            shape,
+            ..
+        } => Change::AddTrack {
+            layer,
+            width,
+            shape,
+            net: None,
+        },
+        other => other,
+    };
+    let plan = [
+        free(at(2.0, 3.0), at(4.0, 3.0)),
+        free(at(15.0, 15.0), at(16.0, 15.0)),
+    ];
+    let merged = merge(&base, &now, &plan);
+    assert_eq!(merged.changes, plan[1..]);
+
+    // One that somebody made wider is not gone, also where ids are places in a file.
+    let mut base = bare();
+    base.ids.stable = false;
+    track(&mut base, "track:0", None, at(2.0, 3.0), at(4.0, 3.0));
+    let mut now = base.clone();
+    now.board.tracks[0].width = mm(0.5);
+    let plan = [Change::RemoveTrack {
+        id: "track:0".into(),
+    }];
+    let merged = merge(&base, &now, &plan);
+    assert_eq!(merged.already, [0_usize; 0]);
+    assert_eq!(merged.conflicts[0].reason, Reason::NetChanged);
+}
+
+#[test]
+fn touching_is_a_short_without_any_clearance() {
+    // PV-EDIT-4.1
+    let mut base = board();
+    base.rules.default.clearance = 0;
+    let short = add("A", at(5.0, 11.0), at(5.0, 9.0));
+    assert_eq!(merge(&base, &base, &[short]).changes, []);
+    let area = Polygon::simple(Contour::rect(at(9.0, 4.0), at(11.0, 6.0)));
+    let shape = Shape::Polygon(area);
+    base.board.graphics = vec![drawing(shape, 0.0, true, Some(1))];
+    let short = add("A", at(8.0, 5.0), at(12.0, 5.0));
+    assert_eq!(merge(&base, &base, &[short]).changes, []);
+}
+
+#[test]
+fn copper_drawings_of_every_shape_are_seen() {
+    // PV-EDIT-4.1
+    let center = at(10.0, 5.0);
+    let shapes = [
+        Shape::Circle {
+            center,
+            radius: mm(1.0),
+        },
+        Shape::Rect {
+            min: at(11.0, 6.0),
+            max: at(9.0, 4.0),
+            corner_radius: 0,
+        },
+        Shape::Ellipse {
+            center,
+            radius_x: mm(1.0),
+            radius_y: mm(1.0),
+            rotation: 0.0,
+        },
+        Shape::Polyline {
+            points: vec![at(9.0, 4.0), at(11.0, 4.0), at(11.0, 6.0), at(9.0, 6.0)],
+        },
+        Shape::Polygon(Polygon::simple(Contour::rect(at(9.0, 4.0), at(11.0, 6.0)))),
+    ];
+    let hits = |shape: &Shape, pen, filled, x: f64| {
+        let mut base = bare();
+        base.board.graphics = vec![drawing(shape.clone(), pen, filled, Some(1))];
+        let short = add("A", at(x - 0.1, 5.0), at(x + 0.1, 5.0));
+        merge(&base, &base, &[short]).changes.is_empty()
+    };
+    for shape in &shapes {
+        assert!(hits(shape, 0.0, true, 10.0), "{shape:?}");
+        // The pen carries it farther than its outline.
+        assert!(hits(shape, 1.0, true, 11.55), "{shape:?}");
+        // Only a line around.
+        assert!(!hits(shape, 0.1, false, 10.0), "{shape:?}");
+        let on_the_line = matches!(shape, Shape::Polyline { .. }) || hits(shape, 0.1, false, 11.0);
+        assert!(on_the_line, "{shape:?}");
+    }
+    let curve = Shape::Bezier {
+        points: [at(10.0, 4.0), at(10.0, 4.5), at(10.0, 5.5), at(10.0, 6.0)],
+    };
+    assert!(hits(&curve, 0.2, false, 10.0));
+}
+
+#[test]
+fn pads_are_as_large_as_their_copper() {
+    // PV-EDIT-4.1
+    let pad = |shape| Pad {
+        position: at(10.0, 5.0),
+        size: Size::new(mm(1.0), mm(2.0)),
+        shape,
+        copper: Some(LayerSpan::THROUGH),
+        net: Some(1),
+        ..Pad::default()
+    };
+    let mut base = bare();
+    // Its long side is 3.8 mm.
+    base.board.pads = vec![pad(PadShape::Trapezoid {
+        delta: Size::new(mm(1.8), 0),
+    })];
+    let land = base.board.pads[0].copper_on(Layer::TOP_COPPER).unwrap();
+    let copper = base.board.pads[0].placed_polygons(&land, 0)[0]
+        .outline
+        .bbox();
+    let (low, high) = (copper.min, copper.max);
+    let corners = [
+        low,
+        high,
+        Point::new(low.x, high.y),
+        Point::new(high.x, low.y),
+    ];
+    let seen = corners.iter().filter(|&&corner| {
+        let track = add("A", corner, corner + (corner - at(10.0, 5.0)));
+        !merge(&base, &base, &[track]).conflicts.is_empty()
+    });
+    assert_eq!(seen.count(), 2, "the two on the long side");
+
+    // One layer has a shape of its own.
+    let bar = Polygon::simple(Contour::rect(at(-3.0, -0.2), at(3.0, 0.2)));
+    let own = PadCopper {
+        shape: PadShape::Custom {
+            polygons: vec![bar],
+        },
+        size: Size::new(mm(0.5), mm(0.5)),
+        offset: Point::ZERO,
+    };
+    base.board.pads = vec![Pad {
+        layer_overrides: vec![(Layer::TOP_COPPER, own)],
+        ..pad(PadShape::Circle)
+    }];
+    let short = add("A", at(12.5, 4.5), at(12.5, 5.5));
+    assert_eq!(merge(&base, &base, &[short]).changes, []);
+}
+
+#[test]
+fn a_moved_part_is_checked_with_all_its_copper() {
+    // PV-EDIT-4.1
+    let coil = |net| {
+        let mut s = bare();
+        s.board.components = vec![Component {
+            designator: "L1".into(),
+            position: at(5.0, 5.0),
+            ..Component::default()
+        }];
+        s.ids.components = vec![Some("l1".into())];
+        s.board.pads = vec![Pad {
+            component: Some(0),
+            position: at(4.0, 5.0),
+            size: Size::new(mm(0.5), mm(0.5)),
+            copper: Some(LayerSpan::THROUGH),
+            net: Some(0),
+            ..Pad::default()
+        }];
+        let shape = Shape::Rect {
+            min: at(4.0, 4.5),
+            max: at(6.0, 5.5),
+            corner_radius: 0,
+        };
+        s.board.graphics = vec![Graphic {
+            component: Some(0),
+            ..drawing(shape, 0.0, true, net)
+        }];
+        s
+    };
+    for net in [Some(0), None] {
+        let mut base = coil(net);
+        track(&mut base, "b", Some(1), at(11.0, 1.0), at(11.0, 15.0));
+        let plan = [shift("l1", at(10.0, 5.0), 0.0)];
+        assert_eq!(merge(&base, &base, &plan).changes, [], "{net:?}");
+
+        // A drawing without a net has that of the pad it lies on.
+        let mut base = coil(net);
+        track(&mut base, "a", Some(0), at(11.0, 1.0), at(11.0, 15.0));
+        assert_eq!(merge(&base, &base, &plan).changes, plan, "{net:?}");
+    }
+}
+
+#[test]
+fn holes_of_areas_are_free() {
+    // PV-EDIT-4.1, PV-EDIT-4.2
+    let base = bare();
+    let outline = Contour::rect(at(2.0, 2.0), at(18.0, 18.0));
+    let holes = vec![Contour::rect(at(4.0, 4.0), at(16.0, 16.0))];
+    let frame = Zone {
+        layer: Layer::TOP_COPPER,
+        net: Some(1),
+        outline: outline.clone(),
+        holes: holes.clone(),
+        fill: vec![Polygon { outline, holes }],
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    };
+    let keepout = Zone {
+        net: None,
+        fill: Vec::new(),
+        keepout: Some(KeepOut::ALL),
+        ..frame.clone()
+    };
+    for zone in [frame, keepout] {
+        let mut now = base.clone();
+        now.board.zones = vec![zone];
+        let inside = [add("A", at(8.0, 10.0), at(12.0, 10.0))];
+        assert_eq!(merge(&base, &now, &inside).changes, inside);
+        let across = [add("A", at(8.0, 10.0), at(17.0, 10.0))];
+        assert_eq!(merge(&base, &now, &across).changes, []);
+    }
+}
+
+#[test]
+fn a_known_violation_covers_no_other_one() {
+    // PV-EDIT-4.3
+    let mut base = bare();
+    track(&mut base, "g1", Some(1), at(2.0, 5.35), at(4.0, 5.35));
+    let plan = [add("A", at(2.0, 5.0), at(12.0, 5.0))];
+    let merged = merge(&base, &base, &plan);
+    assert_eq!((merged.changes.len(), merged.warnings.len()), (1, 1));
+    let mut now = base.clone();
+    track(&mut now, "g2", Some(1), at(8.0, 5.201), at(10.0, 5.201));
+    assert_eq!(merge(&base, &now, &plan).changes, []);
+
+    // The edge comes nearer than it was in the plan.
+    let edge = |x| {
+        let mut s = bare();
+        s.board.outlines = vec![Contour::rect(at(0.0, 0.0), at(x, 20.0))];
+        s
+    };
+    let plan = [add("A", at(18.6, 5.0), at(18.6, 8.0))];
+    assert_eq!(merge(&edge(18.9), &edge(18.95), &plan).changes, plan);
+    assert_eq!(merge(&edge(18.9), &edge(18.65), &plan).changes, []);
+}
+
+#[test]
+fn a_part_that_leaves_its_copper_is_named() {
+    // PV-EDIT-3.5
+    let mut base = board();
+    track(&mut base, "t", Some(0), at(5.0, 11.0), at(15.0, 11.0));
+    let mut now = base.clone();
+    now.board.tracks[0].width = mm(0.3);
+    let plan = [
+        shift("r1", at(5.0, 5.0), 0.0),
+        Change::RemoveTrack { id: "t".into() },
+        add("A", at(5.0, 6.0), at(15.0, 11.0)),
+    ];
+    let merged = merge(&base, &now, &plan);
+    assert_eq!(merged.changes, plan[..1]);
+    let detached = Detached {
+        component: "R1".into(),
+        net: "A".into(),
+    };
+    assert_eq!(merged.detached, [detached]);
+}
+
+#[test]
+fn what_is_not_planned_again_stays_a_conflict() {
+    // PV-EDIT-5.1, PV-EDIT-5.2
+    let base = board();
+    let mut now = base.clone();
+    track(&mut now, "x", None, at(10.0, 2.0), at(10.0, 14.0));
+    let mut target = Memory {
+        now,
+        edits: Vec::new(),
+        errors: |_| Vec::new(),
+    };
+    let around = [
+        add("A", at(5.0, 11.0), at(8.0, 15.0)),
+        add("A", at(8.0, 15.0), at(12.0, 15.0)),
+        add("A", at(12.0, 15.0), at(15.0, 11.0)),
+    ];
+    let mut asked = Vec::new();
+    let plan = vec![route_a(), route_b()];
+    let report = run(&mut target, &base, plan, &Options::default(), |_, bad| {
+        asked.push(bad.len());
+        let a = bad.iter().any(|c| c.net.as_deref() == Some("A"));
+        if a { around.to_vec() } else { Vec::new() }
+    });
+    let report = report.unwrap();
+    assert_eq!(asked, [2, 1]);
+    assert_eq!(report.applied, around);
+    assert_eq!(report.conflicts[0].net.as_deref(), Some("B"));
+    assert_eq!(report.conflicts[0].changes, [0]);
+    assert_eq!(report.left_out, [route_b()]);
+}
+
+#[test]
+fn bonded_nets_go_together() {
+    // PV-EDIT-3.6
+    let base = board();
+    let mut now = base.clone();
+    track(&mut now, "x", None, at(10.0, 10.0), at(10.0, 14.0));
+    let mut target = Memory {
+        now,
+        edits: Vec::new(),
+        errors: |_| Vec::new(),
+    };
+    let options = Options {
+        bonded: vec![vec!["A".into(), "B".into()]],
+        ..Options::default()
+    };
+    let plan = vec![route_a(), route_b()];
+    let report = run(&mut target, &base, plan, &options, |_, _| vec![]).unwrap();
+    assert_eq!((report.applied.len(), report.conflicts.len()), (0, 2));
+    let needs = Reason::NeedsNet { net: "A".into() };
+    assert_eq!(report.conflicts[1].reason, needs);
+}
+
+#[test]
+fn the_same_change_again_does_not_fit_either() {
+    // PV-EDIT-5.1
+    let base = board();
+    let mut now = base.clone();
+    track(&mut now, "x", Some(1), at(8.0, 11.201), at(12.0, 11.201));
+    let mut target = Memory {
+        now,
+        edits: Vec::new(),
+        errors: |_| Vec::new(),
+    };
+    let options = Options::default();
+    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| {
+        vec![route_a()]
+    });
+    let report = report.unwrap();
+    assert_eq!((report.applied, report.rounds), (vec![], 3));
+    assert_eq!(report.conflicts.len(), 1);
+}
+
+#[test]
+fn errors_of_someone_else_do_not_count() {
+    // PV-EDIT-5.3
+    let base = board();
+    let mut target = Memory {
+        now: base.clone(),
+        edits: vec![|s| track(s, "x", None, at(1.0, 1.0), at(2.0, 1.0))],
+        errors: |s| {
+            let theirs = s.board.tracks.iter().any(|t| t.net.is_none());
+            theirs.then(|| "theirs".to_owned()).into_iter().collect()
+        },
+    };
+    let options = Options::default();
+    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    assert!(!report.taken_back);
+    assert_eq!(
+        (report.applied, report.new_errors),
+        (vec![route_a()], vec![])
+    );
+}
+
+#[test]
+fn what_comes_back_differently_is_said() {
+    // PV-EDIT-1.7, PV-EDIT-5.3
+    let mut base = bare();
+    base.board.vias = vec![Via {
+        mask: [ViaMask::Open { diameter: mm(0.7) }; 2],
+        ..free_via(Some(0))
+    }];
+    base.ids.vias = vec![Some("v".into())];
+    let mut target = Memory {
+        now: base.clone(),
+        edits: Vec::new(),
+        errors: |s| {
+            let gone = s.board.vias.is_empty();
+            gone.then(|| "open".to_owned()).into_iter().collect()
+        },
+    };
+    let plan = vec![Change::RemoveVia { id: "v".into() }; 2];
+    let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
+    assert!(report.taken_back);
+    assert_eq!(target.now.board.vias.len(), 1);
+    assert_eq!(report.notes, ["taken back, but not all is as before: vias"]);
+
+    // What is removed twice comes back once.
+    let mut base = bare();
+    track(&mut base, "t", Some(0), at(2.0, 3.0), at(4.0, 3.0));
+    let plan = vec![Change::RemoveTrack { id: "t".into() }; 2];
+    assert_eq!(base.inverse(&plan, &[]).unwrap().len(), 1);
+}
+
+#[test]
+fn a_large_burst_takes_seconds() {
+    // PV-EDIT-4.5: this took minutes when everything was compared with everything.
+    let count = 5000;
+    let mut base = bare();
+    base.board.outlines = vec![Contour::rect(at(-10.0, -10.0), at(500.0, 500.0))];
+    base.board.nets.clear();
+    for i in 0..count {
+        let place = at((i % 70) as f64 * 5.0, (i / 70) as f64 * 5.0);
+        base.board.components.push(Component {
+            designator: format!("R{i}"),
+            position: place,
+            ..Component::default()
+        });
+        base.ids.components.push(Some(format!("r{i}")));
+        for k in 0..4 {
+            base.board.nets.push(Net {
+                name: format!("N{i}_{k}"),
+                class: None,
+            });
+            base.board.pads.push(Pad {
+                component: Some(i),
+                position: place + at(f64::from(k) * 0.8, 0.0),
+                size: Size::new(mm(0.4), mm(0.4)),
+                copper: Some(LayerSpan::THROUGH),
+                net: Some(base.board.nets.len() - 1),
+                ..Pad::default()
+            });
+        }
+    }
+    let plan: Vec<_> = base
+        .board
+        .components
+        .iter()
+        .zip(&base.ids.components)
+        .map(|(c, id)| shift(id.as_deref().unwrap(), c.position + at(0.1, 0.1), 0.0))
+        .collect();
+    let start = std::time::Instant::now();
+    assert_eq!(merge(&base, &base, &plan).changes.len(), count);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_snapshot_kept_as_json_is_the_same_board() {
+    // PV-EDIT-2.3
+    let mut base = board();
+    let mut angle = 0.123_456_7_f64;
+    for _ in 0..500 {
+        angle = (angle * 1.734_567_891_2 + 13.77) % 360.0;
+        base.board.components.push(Component {
+            rotation: angle,
+            ..Component::default()
+        });
+    }
+    let text = serde_json::to_string(&base).unwrap();
+    let again: Snapshot = serde_json::from_str(&text).unwrap();
+    assert_eq!(base.content(), again.content());
 }
 
 #[cfg(feature = "serde")]

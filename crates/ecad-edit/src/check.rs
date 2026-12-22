@@ -1,13 +1,16 @@
 //! Whether new and moved copper keeps away from the rest.
 
-use ecad_model::board::{Board, Drill, NetId, Pad};
-use ecad_model::geometry::{Coord, Point, Shape, flatten_arc_into};
+use std::collections::{HashMap, HashSet};
+
+use ecad_model::board::{Board, Drill, Graphic, NetId, Pad, Zone};
+use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, arc_steps, flatten_arc_into};
 use ecad_model::layer::Layer;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::Snapshot;
 use crate::change::Made;
+use crate::snapshot::hashed;
 
 /// How far straight pieces may be off a curve, in nanometres.
 const TOLERANCE: f64 = 500.0;
@@ -57,26 +60,27 @@ fn p(point: Point) -> P {
     [point.x as f64, point.y as f64]
 }
 
-/// A line of some width with round ends, or a filled area.
-enum Form {
-    Line(Vec<P>, f64),
-    Area(Vec<P>),
-}
-
+/// A box around something.
+#[derive(Clone, Copy)]
 struct Bounds([f64; 4]);
 
 impl Bounds {
-    fn of(points: &[P], radius: f64) -> Self {
-        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-        for [x, y] in points {
-            b = [
-                b[0].min(x - radius),
-                b[1].min(y - radius),
-                b[2].max(x + radius),
-                b[3].max(y + radius),
-            ];
-        }
-        Self(b)
+    const NOTHING: Self = Self([f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
+
+    fn of<'a>(points: impl IntoIterator<Item = &'a P>, radius: f64) -> Self {
+        let around = |[x, y]: &P| Self([x - radius, y - radius, x + radius, y + radius]);
+        let boxes = points.into_iter().map(around);
+        boxes.fold(Self::NOTHING, Self::and)
+    }
+
+    fn and(self, other: Self) -> Self {
+        let (a, b) = (self.0, other.0);
+        Self([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ])
     }
 
     fn near(&self, other: &Self, by: f64) -> bool {
@@ -113,32 +117,64 @@ fn segment_distance(a: P, b: P, c: P, d: P) -> f64 {
         .min(point_to_segment(d, a, b))
 }
 
-fn inside(q: P, area: &[P]) -> bool {
-    let mut odd = false;
-    for (i, a) in area.iter().enumerate() {
-        let b = area[(i + 1) % area.len()];
-        if (a[1] > q[1]) != (b[1] > q[1])
-            && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
-            odd = !odd;
-        }
-    }
-    odd
+/// Lines, or an area, drawn with a round pen.
+struct Form {
+    /// One line; or the outline of an area and its holes, each without its first point again at the end.
+    rings: Vec<Vec<P>>,
+    area: bool,
+    /// Half the width of the pen.
+    radius: f64,
+    bounds: Bounds,
 }
 
 impl Form {
+    fn new(rings: Vec<Vec<P>>, area: bool, radius: f64) -> Self {
+        Self {
+            bounds: Bounds::of(rings.iter().flatten(), radius),
+            rings,
+            area,
+            radius,
+        }
+    }
+
+    fn line(points: Vec<P>, width: Coord) -> Self {
+        Self::new(vec![points], false, width.max(0) as f64 / 2.0)
+    }
+
     fn circle(center: Point, diameter: Coord) -> Self {
-        Self::Line(vec![p(center)], diameter as f64 / 2.0)
+        Self::line(vec![p(center)], diameter)
     }
 
-    fn contour(contour: &ecad_model::geometry::Contour) -> Self {
-        Self::Area(contour.flatten(TOLERANCE).into_iter().map(p).collect())
+    fn area<'a>(
+        outline: &'a Contour,
+        holes: impl IntoIterator<Item = &'a Contour>,
+        pen: Coord,
+    ) -> Self {
+        let rings = std::iter::once(outline).chain(holes).map(ring);
+        Self::new(rings.collect(), true, pen.max(0) as f64 / 2.0)
     }
 
-    /// A line or arc; `None` for any other shape.
-    fn path(shape: &Shape, width: Coord) -> Option<Self> {
-        let points = match shape {
-            Shape::Line { start, end } => vec![*start, *end],
+    fn polygon(polygon: &Polygon, pen: Coord) -> Self {
+        Self::area(&polygon.outline, &polygon.holes, pen)
+    }
+
+    /// Closed lines along the edges of an area.
+    fn edges_of(mut self) -> Self {
+        self.area = false;
+        for ring in &mut self.rings {
+            ring.extend(ring.first().copied());
+        }
+        self
+    }
+
+    /// A shape drawn with a pen. Open lines are only filled when `filled` says so.
+    fn drawn(shape: &Shape, pen: Coord, filled: bool) -> Self {
+        let closed = |ring: Vec<P>| {
+            let area = Self::new(vec![ring], true, pen.max(0) as f64 / 2.0);
+            if filled { area } else { area.edges_of() }
+        };
+        match shape {
+            Shape::Line { start, end } => Self::line(vec![p(*start), p(*end)], pen),
             Shape::Arc {
                 center,
                 radius,
@@ -150,74 +186,214 @@ impl Form {
                 let from = *center + Point::from_f64(r * cos, r * sin);
                 let mut out = vec![from];
                 flatten_arc_into(&mut out, *center, from, *sweep, TOLERANCE);
-                out
+                Self::line(out.into_iter().map(p).collect(), pen)
             }
-            Shape::Polyline { points } => points.clone(),
-            _ => return None,
-        };
-        let points = points.into_iter().map(p).collect();
-        Some(Self::Line(points, width as f64 / 2.0))
-    }
-
-    fn points(&self) -> (&[P], f64) {
-        match self {
-            Self::Line(points, radius) => (points, *radius),
-            Self::Area(points) => (points, 0.0),
+            Shape::Circle { center, radius } if filled => {
+                Self::circle(*center, 2 * radius + pen.max(0))
+            }
+            Shape::Circle { center, radius } => closed(ring(&Contour::circle(*center, *radius))),
+            Shape::Ellipse {
+                center,
+                radius_x,
+                radius_y,
+                rotation,
+            } => {
+                let (rx, ry) = (*radius_x as f64, *radius_y as f64);
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let steps = arc_steps(rx.max(ry), 360.0, TOLERANCE).max(8);
+                let points = (0..steps).map(|i| {
+                    let (s, c) = (i as f64 / steps as f64 * std::f64::consts::TAU).sin_cos();
+                    let (x, y) = (rx * c, ry * s);
+                    [
+                        center.x as f64 + x * cos - y * sin,
+                        center.y as f64 + x * sin + y * cos,
+                    ]
+                });
+                closed(points.collect())
+            }
+            Shape::Rect {
+                min,
+                max,
+                corner_radius,
+            } => {
+                let low = Point::new(min.x.min(max.x), min.y.min(max.y));
+                let high = Point::new(min.x.max(max.x), min.y.max(max.y));
+                closed(ring(&if *corner_radius > 0 {
+                    Contour::rounded_rect(low, high, *corner_radius)
+                } else {
+                    Contour::rect(low, high)
+                }))
+            }
+            Shape::Polyline { points } => {
+                let points = points.iter().copied().map(p).collect();
+                if filled {
+                    closed(points)
+                } else {
+                    Self::line(points, pen)
+                }
+            }
+            Shape::Polygon(polygon) => {
+                let area = Self::polygon(polygon, pen);
+                if filled { area } else { area.edges_of() }
+            }
+            Shape::Bezier { points } => {
+                let [a, b, c, d] = points.map(p);
+                let long = [(a, b), (b, c), (c, d)].map(|(a, b)| (b[0] - a[0]).hypot(b[1] - a[1]));
+                // A chord strays an eighth of the second derivative over the steps squared, and that is at most
+                // twelve times the length of the control lines.
+                let steps = (long.iter().sum::<f64>() * 1.5 / TOLERANCE).sqrt().ceil();
+                let steps = steps.clamp(8.0, 1000.0);
+                let at = |i: i32| {
+                    let t = f64::from(i) / steps;
+                    let u = 1.0 - t;
+                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    [0, 1].map(|k| w[0] * a[k] + w[1] * b[k] + w[2] * c[k] + w[3] * d[k])
+                };
+                Self::line((0..=steps as i32).map(at).collect(), pen)
+            }
         }
     }
 
-    fn bounds(&self) -> Bounds {
-        let (points, radius) = self.points();
-        Bounds::of(points, radius)
+    fn first(&self) -> Option<P> {
+        self.rings.first()?.first().copied()
     }
 
-    fn edges(&self) -> Vec<(P, P)> {
-        let (points, _) = self.points();
-        let mut out: Vec<_> = points.windows(2).map(|w| (w[0], w[1])).collect();
-        match self {
-            Self::Area(_) if points.len() > 2 => out.push((points[points.len() - 1], points[0])),
-            _ if points.len() == 1 => out.push((points[0], points[0])),
-            _ => {}
+    fn edges(&self) -> impl Iterator<Item = (P, P)> {
+        self.rings.iter().flat_map(|ring| {
+            let ends = ring.last().copied().zip(ring.first().copied());
+            let ends = ends.filter(|_| self.area || ring.len() == 1);
+            ring.windows(2).map(|w| (w[0], w[1])).chain(ends)
+        })
+    }
+
+    /// Whether a point is in the area and in none of its holes.
+    fn holds(&self, q: P) -> bool {
+        let mut odd = false;
+        for (a, b) in self.edges().filter(|_| self.area) {
+            if (a[1] > q[1]) != (b[1] > q[1])
+                && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]
+            {
+                odd = !odd;
+            }
         }
-        out
+        odd
     }
 
-    /// The distance between two forms. 0 when they touch.
-    fn distance(&self, other: &Self) -> f64 {
-        let ((a, ra), (b, rb)) = (self.points(), other.points());
-        let (Some(a), Some(b)) = (a.first(), b.first()) else {
+    /// The distance between two forms: 0 when they touch, and anything above `limit` when they are farther apart
+    /// than that.
+    fn distance(&self, other: &Self, limit: f64) -> f64 {
+        let (Some(a), Some(b)) = (self.first(), other.first()) else {
             return f64::MAX;
         };
-        let within = |form: &Self, q: P| matches!(form, Self::Area(area) if inside(q, area));
-        if within(other, *a) || within(self, *b) {
+        if !self.bounds.near(&other.bounds, limit) {
+            return f64::MAX;
+        }
+        if other.holds(a) || self.holds(b) {
             return 0.0;
         }
-        let others = other.edges();
+        let radii = self.radius + other.radius;
+        let reach = limit + radii;
+        let near = |form: &Self, to: &Bounds| {
+            let to = *to;
+            let edges = form.edges();
+            let edges = edges.filter(move |(a, b)| Bounds::of([a, b], 0.0).near(&to, reach));
+            edges.collect::<Vec<_>>()
+        };
+        let others = near(other, &self.bounds);
         let mut least = f64::MAX;
-        for (a, b) in self.edges() {
+        for (a, b) in near(self, &other.bounds) {
             for (c, d) in &others {
                 least = least.min(segment_distance(a, b, *c, *d));
             }
         }
-        (least - ra - rb).max(0.0)
+        (least - radii).max(0.0)
     }
 }
 
-/// Copper on some layers.
+fn ring(contour: &Contour) -> Vec<P> {
+    contour.flatten(TOLERANCE).into_iter().map(p).collect()
+}
+
+/// Copper on a layer.
 struct Piece {
     layer: Layer,
     form: Form,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Kind {
+    Track,
+    Via,
+    Pad,
+    Hole,
+    Drawing,
+    Area,
+}
+
 /// A thing on the board, as far as it can be in the way.
 struct Item {
-    name: String,
-    net: Option<NetId>,
+    kind: Kind,
+    /// Its name, for a pad.
+    name: Option<String>,
+    /// Its net; more than one for a drawing that joins the pads of its part.
+    nets: Vec<NetId>,
+    component: Option<usize>,
     copper: Vec<Piece>,
     hole: Option<Form>,
-    /// Whether it is a via or a track, for keep-outs.
-    via: bool,
-    track: bool,
+    bounds: Bounds,
+}
+
+impl Item {
+    fn new(
+        kind: Kind,
+        net: Option<NetId>,
+        component: Option<usize>,
+        copper: Vec<Piece>,
+        hole: Option<Form>,
+    ) -> Self {
+        let forms = copper.iter().map(|c| &c.form).chain(&hole);
+        Self {
+            bounds: forms.fold(Bounds::NOTHING, |b, form| b.and(form.bounds)),
+            kind,
+            name: None,
+            nets: net.into_iter().collect(),
+            component,
+            copper,
+            hole,
+        }
+    }
+
+    fn name(&self) -> String {
+        let name = match self.kind {
+            Kind::Track => "track",
+            Kind::Via => "via",
+            Kind::Pad => "pad",
+            Kind::Hole => "hole",
+            Kind::Drawing => "copper drawing",
+            Kind::Area => "filled area",
+        };
+        self.name.clone().unwrap_or_else(|| name.to_owned())
+    }
+
+    fn joins(&self, other: &Self) -> bool {
+        self.nets.iter().any(|net| other.nets.contains(net))
+    }
+
+    /// The same for the same item in another version of the board, whatever its place in a list or its name.
+    fn identity(&self, on: &Snapshot) -> u64 {
+        let form = |f: &Form| {
+            let rounded = f.rings.iter().flatten().map(|q| q.map(f64::round));
+            hashed(&(rounded.collect::<Vec<_>>(), f.radius, f.area))
+        };
+        let copper = self.copper.iter().map(|c| (c.layer, form(&c.form)));
+        let nets: Vec<_> = self.nets.iter().map(|n| on.net(Some(*n))).collect();
+        hashed(&(
+            self.kind,
+            nets,
+            copper.collect::<Vec<_>>(),
+            self.hole.as_ref().map(form),
+        ))
+    }
 }
 
 fn hole(drill: &Drill, position: Point, rotation: f64) -> Option<Form> {
@@ -225,49 +401,9 @@ fn hole(drill: &Drill, position: Point, rotation: f64) -> Option<Form> {
         if drill.slot_length.is_none() {
             Form::circle(drill.center(position, rotation), drill.diameter)
         } else {
-            Form::contour(&drill.contour(position, rotation))
+            Form::area(&drill.contour(position, rotation), [], 0)
         }
     })
-}
-
-fn track(board: &Board, index: usize) -> Item {
-    let t = &board.tracks[index];
-    let form = Form::path(&t.shape, t.width);
-    Item {
-        name: "track".into(),
-        net: t.net,
-        copper: form
-            .map(|form| Piece {
-                layer: t.layer,
-                form,
-            })
-            .into_iter()
-            .collect(),
-        hole: None,
-        via: false,
-        track: true,
-    }
-}
-
-fn via(board: &Board, index: usize, layers: &[Layer]) -> Item {
-    let v = &board.vias[index];
-    let lands = layers
-        .iter()
-        .filter_map(|&layer| {
-            Some(Piece {
-                layer,
-                form: Form::circle(v.position, v.land_on(layer)?),
-            })
-        })
-        .collect();
-    Item {
-        name: "via".into(),
-        net: v.net,
-        copper: lands,
-        hole: Some(Form::circle(v.position, v.drill)),
-        via: true,
-        track: false,
-    }
 }
 
 fn pad(board: &Board, pad: &Pad, layers: &[Layer]) -> Item {
@@ -279,382 +415,417 @@ fn pad(board: &Board, pad: &Pad, layers: &[Layer]) -> Item {
         for polygon in pad.placed_polygons(&land, 0) {
             copper.push(Piece {
                 layer,
-                form: Form::contour(&polygon.outline),
+                form: Form::polygon(&polygon, 0),
             });
         }
     }
+    let drill = pad.drill.as_ref();
+    let hole = drill.and_then(|d| hole(d, pad.position, pad.rotation));
     let owner = pad.component.and_then(|c| board.components.get(c));
     let owner = owner.map_or("", |c| c.designator.as_str());
     Item {
-        name: format!("pad {owner}.{}", pad.number),
-        net: pad.net,
-        copper,
-        hole: pad
-            .drill
-            .as_ref()
-            .and_then(|d| hole(d, pad.position, pad.rotation)),
-        via: false,
-        track: false,
+        name: Some(format!("pad {owner}.{}", pad.number)),
+        ..Item::new(Kind::Pad, pad.net, pad.component, copper, hole)
     }
 }
 
-/// A box that has all copper and the hole of a pad.
-fn pad_bounds(pad: &Pad) -> Bounds {
-    let sizes = pad.layer_overrides.iter().map(|(_, c)| (c.size, c.offset));
-    let mut reach = pad.size.width.hypot_with(pad.size.height) / 2.0;
-    for (size, offset) in sizes {
-        reach = reach.max(size.width.hypot_with(size.height) / 2.0 + offset.x.hypot_with(offset.y));
+fn drawing(g: &Graphic, layers: &[Layer]) -> Option<Item> {
+    if !layers.contains(&g.layer) || g.clear || g.keepout.is_some() {
+        return None;
     }
-    if let Some(drill) = &pad.drill {
-        let long = drill.slot_length.unwrap_or(0).max(drill.diameter) as f64;
-        reach = reach.max(long / 2.0 + drill.offset.x.hypot_with(drill.offset.y));
-    }
-    if matches!(pad.shape, ecad_model::board::PadShape::Custom { .. }) {
-        let all: Vec<P> = pad
-            .copper
-            .and_then(|s| pad.copper_on(s.from))
-            .map(|land| pad.placed_polygons(&land, 0))
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|poly| poly.outline.flatten(TOLERANCE))
-            .map(p)
-            .collect();
-        let far = all
-            .iter()
-            .map(|q| (q[0] - pad.position.x as f64).hypot(q[1] - pad.position.y as f64));
-        reach = far.fold(reach, f64::max);
-    }
-    Bounds::of(&[p(pad.position)], reach)
+    let piece = Piece {
+        layer: g.layer,
+        form: Form::drawn(&g.shape, g.stroke.width, g.filled),
+    };
+    Some(Item::new(
+        Kind::Drawing,
+        g.net,
+        g.component,
+        vec![piece],
+        None,
+    ))
 }
 
-trait Hypot {
-    fn hypot_with(self, other: Self) -> f64;
+/// A pour makes room when it is filled again. A fixed area does not.
+fn fixed_area(zone: &Zone, layers: &[Layer]) -> Option<Item> {
+    let fixed = zone.component.is_some()
+        || matches!(&zone.fill[..], [only] if only.outline == zone.outline);
+    if zone.keepout.is_some() || !fixed || !layers.contains(&zone.layer) {
+        return None;
+    }
+    let piece = Piece {
+        layer: zone.layer,
+        form: Form::area(&zone.outline, &zone.holes, 0),
+    };
+    Some(Item::new(
+        Kind::Area,
+        zone.net,
+        zone.component,
+        vec![piece],
+        None,
+    ))
 }
 
-impl Hypot for Coord {
-    fn hypot_with(self, other: Self) -> f64 {
-        (self as f64).hypot(other as f64)
+/// Finds what is near without looking at everything.
+struct Grid {
+    cells: HashMap<(i64, i64), Vec<usize>>,
+    /// What covers too many cells.
+    wide: Vec<usize>,
+}
+
+impl Grid {
+    const CELL: f64 = 2_000_000.0;
+    const MOST: f64 = 400.0;
+
+    fn new(items: &[Item]) -> Self {
+        let mut out = Self {
+            cells: HashMap::new(),
+            wide: Vec::new(),
+        };
+        for (i, item) in items.iter().enumerate() {
+            match Self::cells(&item.bounds, 0.0) {
+                Some(cells) => {
+                    for cell in cells {
+                        out.cells.entry(cell).or_default().push(i);
+                    }
+                }
+                None => out.wide.push(i),
+            }
+        }
+        out
+    }
+
+    /// The cells under a box, or `None` when they are too many.
+    fn cells(bounds: &Bounds, by: f64) -> Option<impl Iterator<Item = (i64, i64)>> {
+        let [x0, y0, x1, y1] = bounds.0;
+        let low = [x0, y0].map(|v| ((v - by) / Self::CELL).floor());
+        let high = [x1, y1].map(|v| ((v + by) / Self::CELL).floor());
+        let count = |i: usize| (high[i] - low[i] + 1.0).max(0.0);
+        (count(0) * count(1) <= Self::MOST).then(|| {
+            let (low, high) = (low.map(|v| v as i64), high.map(|v| v as i64));
+            (low[0]..=high[0]).flat_map(move |x| (low[1]..=high[1]).map(move |y| (x, y)))
+        })
+    }
+
+    /// The items that may be near a box, in their order.
+    fn near(&self, bounds: &Bounds, by: f64, all: usize) -> Vec<usize> {
+        let Some(cells) = Self::cells(bounds, by) else {
+            return (0..all).collect();
+        };
+        let mut out = self.wide.clone();
+        out.extend(cells.filter_map(|cell| self.cells.get(&cell)).flatten());
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 }
 
-/// The new or moved item under test, with a box around it.
-struct Subject {
-    item: Item,
-    bounds: Bounds,
-    /// The tracks, vias, pads that are this item itself, or go with it.
-    component: Option<usize>,
-    made: Made,
+/// A violation, and what tells it from others in every version of the board.
+pub(crate) struct Found {
+    pub(crate) violation: Violation,
+    pub(crate) identity: u64,
 }
 
 struct Checker<'a> {
     now: &'a Snapshot,
-    layers: Vec<Layer>,
+    items: Vec<Item>,
+    grid: Grid,
+    /// The outlines and cutouts, as areas.
+    outlines: Vec<Form>,
+    cutouts: Vec<Form>,
+    /// The same as closed lines: an area would have everything on the board inside it.
+    edges: Vec<(&'static str, Form)>,
+    keepouts: Vec<(&'a Zone, Form)>,
+    /// The largest distance that a rule asks for.
     reach: f64,
-    out: Vec<Violation>,
+    out: Vec<Found>,
+}
+
+/// Whether a distance breaks a rule. What touches does, even where no distance is needed.
+fn breaks(gap: f64, needed: Coord) -> bool {
+    gap <= 0.0 || gap + SLACK < needed as f64
+}
+
+/// Drawings of a part often have no net: they have that of the pads they lie on.
+fn join_drawings(items: &mut [Item], first_pad: usize) {
+    let mut pads: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, item) in items.iter().enumerate().skip(first_pad) {
+        if let (Kind::Pad, Some(c)) = (item.kind, item.component) {
+            pads.entry(c).or_default().push(i);
+        }
+    }
+    for i in 0..items.len() {
+        let item = &items[i];
+        let Some(own) = item.component.and_then(|c| pads.get(&c)) else {
+            continue;
+        };
+        if !item.nets.is_empty() || matches!(item.kind, Kind::Pad | Kind::Via | Kind::Hole) {
+            continue;
+        }
+        let touches = |pad: &Item| {
+            let pairs = item.copper.iter().flat_map(|a| {
+                let same = pad.copper.iter().filter(|b| b.layer == a.layer);
+                same.map(move |b| a.form.distance(&b.form, 0.0))
+            });
+            pairs.into_iter().any(|gap| gap <= 0.0)
+        };
+        let nets = own.iter().map(|&i| &items[i]).filter(|pad| touches(pad));
+        let mut nets: Vec<NetId> = nets.flat_map(|pad| pad.nets.clone()).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        items[i].nets = nets;
+    }
 }
 
 /// Every place where what the changes made breaks a rule. `made` belongs to `now`.
-pub(crate) fn violations(now: &Snapshot, made: &[Made]) -> Vec<Violation> {
-    let rules = &now.rules;
+pub(crate) fn violations(now: &Snapshot, made: &[Made]) -> Vec<Found> {
+    if made.iter().all(|m| *m == Made::Nothing) {
+        return Vec::new();
+    }
+    let (rules, board) = (&now.rules, &now.board);
     let widest = rules.classes.values().map(|r| r.clearance);
     let widest = widest.fold(rules.default.clearance, Coord::max);
-    let mut copper = now.board.copper_layers();
-    copper.retain(|layer| !now.board.negative_planes.contains(layer));
+    // What is drawn on a plane layer takes copper away, and pads of other nets are cleared there.
+    let mut layers = board.copper_layers();
+    layers.retain(|layer| !board.negative_planes.contains(layer));
+
+    // Tracks and vias come first, so that `made` counts in them.
+    let mut items: Vec<Item> = Vec::new();
+    items.extend(board.tracks.iter().map(|t| {
+        let on = layers.contains(&t.layer);
+        let piece = on.then(|| Piece {
+            layer: t.layer,
+            form: Form::drawn(&t.shape, t.width, false),
+        });
+        let copper = piece.into_iter().collect();
+        Item::new(Kind::Track, t.net, t.component, copper, None)
+    }));
+    items.extend(board.vias.iter().enumerate().map(|(i, v)| {
+        let lands = layers.iter().filter_map(|&layer| {
+            Some(Piece {
+                layer,
+                form: Form::circle(v.position, v.land_on(layer)?),
+            })
+        });
+        let hole = Some(Form::circle(v.position, v.drill));
+        Item::new(Kind::Via, v.net, now.via_part(i), lands.collect(), hole)
+    }));
+    let first_pad = items.len();
+    items.extend(board.pads.iter().map(|p| pad(board, p, &layers)));
+    items.extend(board.holes.iter().filter_map(|h| {
+        let form = hole(&h.drill, h.position, 0.0)?;
+        Some(Item::new(Kind::Hole, None, None, Vec::new(), Some(form)))
+    }));
+    items.extend(board.graphics.iter().filter_map(|g| drawing(g, &layers)));
+    items.extend(board.zones.iter().filter_map(|z| fixed_area(z, &layers)));
+    join_drawings(&mut items, first_pad);
+
+    let mut parts: HashMap<usize, Vec<usize>> = HashMap::new();
+    let moved = made.iter().filter_map(|m| match m {
+        Made::Component(c) => Some(*c),
+        _ => None,
+    });
+    let moved: HashSet<usize> = moved.collect();
+    for (i, item) in items.iter().enumerate() {
+        if let Some(c) = item.component.filter(|c| moved.contains(c)) {
+            parts.entry(c).or_default().push(i);
+        }
+    }
+    let areas = |list: &[Contour]| list.iter().map(|c| Form::area(c, [], 0)).collect();
+    let line = |c| Form::area(c, [], 0).edges_of();
+    let outlines = board.outlines.iter().map(|c| ("outline", line(c)));
+    let cutouts = board.cutouts.iter().map(|c| ("cutout", line(c)));
+    let keepouts = board.zones.iter().filter(|z| z.keepout.is_some());
     let mut checker = Checker {
         now,
-        // What is drawn on a plane layer takes copper away, and pads of other nets are cleared there.
-        layers: copper,
+        grid: Grid::new(&items),
+        items,
+        outlines: areas(&board.outlines),
+        cutouts: areas(&board.cutouts),
+        edges: outlines.chain(cutouts).collect(),
+        keepouts: keepouts
+            .map(|z| (z, Form::area(&z.outline, &z.holes, 0)))
+            .collect(),
         reach: widest.max(rules.edge_clearance).max(rules.hole_to_hole) as f64,
         out: Vec::new(),
     };
     for (change, made) in made.iter().enumerate() {
-        checker.check(change, *made);
+        match made {
+            Made::Nothing => {}
+            Made::Track(i) => checker.check(change, *i, None),
+            Made::Via(i) => checker.check(change, board.tracks.len() + i, None),
+            Made::Component(c) => {
+                for i in parts.get(c).into_iter().flatten() {
+                    checker.check(change, *i, Some(*c));
+                }
+            }
+        }
     }
     checker.out
 }
 
 impl Checker<'_> {
-    fn check(&mut self, change: usize, made: Made) {
-        let board = &self.now.board;
-        let items = match made {
-            Made::Nothing => return,
-            Made::Track(i) => vec![(track(board, i), None)],
-            Made::Via(i) => vec![(via(board, i, &self.layers), None)],
-            Made::Component(c) => {
-                let pads = board.pads.iter().filter(|p| p.component == Some(c));
-                let pads = pads.map(|p| pad(board, p, &self.layers));
-                let vias = (0..board.vias.len()).filter(|v| self.now.via_part(*v) == Some(c));
-                let vias = vias.map(|v| via(board, v, &self.layers));
-                pads.chain(vias).map(|item| (item, Some(c))).collect()
+    /// Checks a new item, or one of a moved part.
+    fn check(&mut self, change: usize, index: usize, part: Option<usize>) {
+        let item = &self.items[index];
+        if item.copper.is_empty() && item.hole.is_none() {
+            return;
+        }
+        let mut found = Vec::new();
+        for i in self.grid.near(&item.bounds, self.reach, self.items.len()) {
+            let other = &self.items[i];
+            let own = i == index || (part.is_some() && other.component == part);
+            // On one net only two holes can be too close.
+            let harmless = item.joins(other) && (item.hole.is_none() || other.hole.is_none());
+            if !own && !harmless && other.bounds.near(&item.bounds, self.reach) {
+                self.pair(change, item, other, &mut found);
             }
+        }
+        self.against_areas(change, item, part, &mut found);
+        self.out.extend(found);
+    }
+
+    fn pair(&self, change: usize, item: &Item, other: &Item, out: &mut Vec<Found>) {
+        let now = self.now;
+        let rule = |item: &Item| {
+            let nets = item.nets.iter().map(|n| Some(*n));
+            let nets = nets.chain(item.nets.is_empty().then_some(None));
+            let clearances = nets.map(|net| now.rules.of(&now.board, net).clearance);
+            clearances.max().unwrap_or(0)
         };
-        for (item, component) in items {
-            let forms = item.copper.iter().map(|c| &c.form).chain(&item.hole);
-            let mut points = Vec::new();
-            let mut radius = 0.0_f64;
-            for form in forms {
-                let (p, r) = form.points();
-                points.extend_from_slice(p);
-                radius = radius.max(r);
-            }
-            if points.is_empty() {
-                continue;
-            }
-            let bounds = Bounds::of(&points, radius);
-            let subject = Subject {
-                item,
-                bounds,
-                component,
-                made,
-            };
-            self.against_items(change, &subject);
-            self.against_areas(change, &subject);
-        }
-    }
-
-    fn against_items(&mut self, change: usize, s: &Subject) {
-        let board = &self.now.board;
-        for (i, t) in board.tracks.iter().enumerate() {
-            if s.made == Made::Track(i) || (t.component.is_some() && t.component == s.component) {
-                continue;
-            }
-            let harmless = t.net.is_some() && t.net == s.item.net && s.item.hole.is_none();
-            if harmless || !self.layers.contains(&t.layer) {
-                continue;
-            }
-            // The ends and the middle of an arc do not bound it: its whole circle does.
-            let near = match &t.shape {
-                Shape::Line { start, end } => {
-                    Bounds::of(&[p(*start), p(*end)], t.width as f64 / 2.0)
-                }
-                Shape::Arc { center, radius, .. } => {
-                    Bounds::of(&[p(*center)], (*radius + t.width) as f64)
-                }
-                _ => continue,
-            };
-            if near.near(&s.bounds, self.reach) {
-                self.pair(change, s, &track(board, i));
-            }
-        }
-        for (i, v) in board.vias.iter().enumerate() {
-            let part = self.now.via_part(i);
-            if part.is_some() && part == s.component {
-                continue;
-            }
-            let wide = v.layer_diameters.iter().map(|(_, d)| *d);
-            let wide = wide.fold(v.diameter.max(v.drill), Coord::max);
-            if s.made != Made::Via(i)
-                && Bounds::of(&[p(v.position)], wide as f64 / 2.0).near(&s.bounds, self.reach)
-            {
-                self.pair(change, s, &via(board, i, &self.layers));
-            }
-        }
-        for other in &board.pads {
-            if other.component.is_some() && other.component == s.component {
-                continue;
-            }
-            if pad_bounds(other).near(&s.bounds, self.reach) {
-                self.pair(change, s, &pad(board, other, &self.layers));
-            }
-        }
-        for h in &board.holes {
-            let Some(form) = hole(&h.drill, h.position, 0.0) else {
-                continue;
-            };
-            if form.bounds().near(&s.bounds, self.reach) {
-                let item = Item {
-                    name: "hole".into(),
-                    net: None,
-                    copper: Vec::new(),
-                    hole: Some(form),
-                    via: false,
-                    track: false,
-                };
-                self.pair(change, s, &item);
-            }
-        }
-        for g in &board.graphics {
-            if !self.layers.contains(&g.layer)
-                || g.clear
-                || g.keepout.is_some()
-                || (g.component.is_some() && g.component == s.component)
-                || (g.net.is_some() && g.net == s.item.net)
-            {
-                continue;
-            }
-            let form = match &g.shape {
-                Shape::Polygon(polygon) => Some(Form::contour(&polygon.outline)),
-                shape => Form::path(shape, g.stroke.width.max(0)),
-            };
-            if let Some(form) = form.filter(|f| f.bounds().near(&s.bounds, self.reach)) {
-                let item = Item {
-                    name: "copper drawing".into(),
-                    net: g.net,
-                    copper: vec![Piece {
-                        layer: g.layer,
-                        form,
-                    }],
-                    hole: None,
-                    via: false,
-                    track: false,
-                };
-                self.pair(change, s, &item);
-            }
-        }
-    }
-
-    fn pair(&mut self, change: usize, s: &Subject, other: &Item) {
-        let (now, item) = (self.now, &s.item);
-        let same = item.net.is_some() && item.net == other.net;
-        let rule = |net| now.rules.of(&now.board, net).clearance;
-        let clearance = rule(item.net).max(rule(other.net));
-        let mut note = |kind, gap: f64, needed: Coord, form: &Form| {
-            let [x, y] = form.points().0[0];
-            self.out.push(Violation {
-                kind,
-                change,
-                other: other.name.clone(),
-                net: now.net(other.net).map(str::to_owned),
-                at: Point::from_f64(x, y),
-                gap: gap.round() as Coord,
-                needed,
+        let clearance = rule(item).max(rule(other));
+        let limit = self.reach;
+        let mut note = |kind, gap: f64, needed: Coord, form: &Form, holes: bool| {
+            let [x, y] = form.first().unwrap_or_default();
+            out.push(Found {
+                identity: hashed(&(other.identity(now), holes)),
+                violation: Violation {
+                    kind,
+                    change,
+                    other: other.name(),
+                    net: now.net(other.nets.first().copied()).map(str::to_owned),
+                    at: Point::from_f64(x, y),
+                    gap: gap.round() as Coord,
+                    needed,
+                },
             });
         };
-        if !same {
+        if !item.joins(other) {
             let mut closest: Option<(f64, &Form)> = None;
             for a in &item.copper {
                 for b in other.copper.iter().filter(|b| b.layer == a.layer) {
-                    let gap = a.form.distance(&b.form);
+                    let gap = a.form.distance(&b.form, limit);
                     if closest.is_none_or(|(least, _)| gap < least) {
                         closest = Some((gap, &b.form));
                     }
                 }
             }
-            if let Some((gap, form)) = closest.filter(|(gap, _)| *gap + SLACK < clearance as f64) {
+            if let Some((gap, form)) = closest.filter(|(gap, _)| breaks(*gap, clearance)) {
                 let kind = if gap <= 0.0 {
                     ViolationKind::Short
                 } else {
                     ViolationKind::Clearance
                 };
-                note(kind, gap, clearance, form);
+                note(kind, gap, clearance, form, false);
                 return;
             }
             // A hole without a land on the layer still cuts what is there.
             let holes = [(&item.hole, &other.copper), (&other.hole, &item.copper)];
             for (hole, copper) in holes {
                 let Some(hole) = hole else { continue };
-                let gap = copper.iter().map(|c| c.form.distance(hole));
+                let gap = copper.iter().map(|c| c.form.distance(hole, limit));
                 let gap = gap.fold(f64::MAX, f64::min);
-                if gap + SLACK < clearance as f64 {
-                    note(ViolationKind::Hole, gap, clearance, hole);
+                if breaks(gap, clearance) {
+                    note(ViolationKind::Hole, gap, clearance, hole, false);
                     return;
                 }
             }
         }
         if let (Some(a), Some(b)) = (&item.hole, &other.hole) {
-            let (gap, needed) = (a.distance(b), now.rules.hole_to_hole);
-            if gap + SLACK < needed as f64 {
-                note(ViolationKind::Hole, gap, needed, b);
+            let (gap, needed) = (a.distance(b, limit), now.rules.hole_to_hole);
+            if breaks(gap, needed) {
+                note(ViolationKind::Hole, gap, needed, b, true);
             }
         }
     }
 
-    fn against_areas(&mut self, change: usize, s: &Subject) {
-        let now = self.now;
-        let board = &now.board;
-        let mut note = |kind, other: &str, form: &Form, gap: f64, needed| {
-            let [x, y] = form.points().0[0];
-            self.out.push(Violation {
-                kind,
-                change,
-                other: other.to_owned(),
-                net: None,
-                at: Point::from_f64(x, y),
-                gap: gap.round() as Coord,
-                needed,
+    fn against_areas(&self, change: usize, item: &Item, part: Option<usize>, out: &mut Vec<Found>) {
+        let mut note = |kind, other: &str, form: &Form, gap: f64, needed, identity| {
+            let [x, y] = form.first().unwrap_or_default();
+            out.push(Found {
+                identity,
+                violation: Violation {
+                    kind,
+                    change,
+                    other: other.to_owned(),
+                    net: None,
+                    at: Point::from_f64(x, y),
+                    gap: gap.round() as Coord,
+                    needed,
+                },
             });
         };
-        let edge = now.rules.edge_clearance;
-        for contour in board.outlines.iter().chain(&board.cutouts) {
-            // The edge is a line: an area would have everything on the board inside it.
-            let mut points: Vec<P> = contour.flatten(TOLERANCE).into_iter().map(p).collect();
-            points.extend(points.first().copied());
-            let line = Form::Line(points, 0.0);
-            let gap = s.item.copper.iter().map(|c| c.form.distance(&line));
-            let gap = gap.fold(f64::MAX, f64::min);
-            // Pads of an edge connector are over the edge on purpose.
-            if s.component.is_none() && gap + SLACK < edge as f64 {
+        let edge = self.now.rules.edge_clearance;
+        // Pads of an edge connector are over the edge on purpose.
+        if let (None, Some(first)) = (part, item.copper.first()) {
+            for (name, line) in &self.edges {
+                let gaps = item.copper.iter();
+                let gaps = gaps.map(|c| c.form.distance(line, self.reach));
+                let gap = gaps.fold(f64::MAX, f64::min);
+                if !breaks(gap, edge) {
+                    continue;
+                }
+                // It stays the same edge when someone moves it.
+                let identity = hashed(name);
                 note(
                     ViolationKind::Edge,
                     "board edge",
-                    &s.item.copper[0].form,
+                    &first.form,
                     gap,
                     edge,
+                    identity,
+                );
+            }
+            let around = |list: &[Form], q: P| list.iter().filter(|area| area.holds(q)).count();
+            if let Some(at) = first.form.first()
+                && !self.outlines.is_empty()
+                && around(&self.outlines, at) <= around(&self.cutouts, at)
+            {
+                let identity = hashed(&"outside");
+                note(
+                    ViolationKind::Edge,
+                    "outside of the board",
+                    &first.form,
+                    0.0,
+                    edge,
+                    identity,
                 );
             }
         }
-        if s.component.is_none() && !board.outlines.is_empty() {
-            let at = s.item.copper.first().map(|c| c.form.points().0[0]);
-            let areas = |list: &[ecad_model::geometry::Contour], q: P| {
-                let around = |c: &&ecad_model::geometry::Contour| {
-                    let points: Vec<P> = c.flatten(TOLERANCE).into_iter().map(p).collect();
-                    inside(q, &points)
-                };
-                list.iter().filter(around).count()
+        for (zone, area) in &self.keepouts {
+            let Some(keepout) = zone.keepout else {
+                continue;
             };
-            if let Some(at) = at
-                && areas(&board.outlines, at) <= areas(&board.cutouts, at)
-            {
-                let form = &s.item.copper[0].form;
-                note(ViolationKind::Edge, "outside of the board", form, 0.0, edge);
-            }
-        }
-        for zone in &board.zones {
-            let hits = |form: &Form, layer: Layer| {
-                let on = |c: &&Piece| c.layer == layer || layer == Layer::KeepOut;
-                let copper = s.item.copper.iter().filter(on);
-                let gaps = copper.map(|c| c.form.distance(form));
-                gaps.fold(f64::MAX, f64::min)
+            let kept_out = match item.kind {
+                Kind::Track => keepout.tracks,
+                Kind::Via => keepout.vias,
+                _ => keepout.pads,
             };
-            if let Some(keepout) = zone.keepout {
-                let kept_out = if s.item.track {
-                    keepout.tracks
-                } else if s.item.via {
-                    keepout.vias
-                } else {
-                    keepout.pads
-                };
-                if kept_out && (zone.component.is_none() || zone.component != s.component) {
-                    let area = Form::contour(&zone.outline);
-                    if area.bounds().near(&s.bounds, 0.0) && hits(&area, zone.layer) <= 0.0 {
-                        note(ViolationKind::KeepOut, "keep-out area", &area, 0.0, 0);
-                    }
-                }
+            if !kept_out || (part.is_some() && zone.component == part) {
                 continue;
             }
-            // A pour makes room when it is filled again. A fixed area does not.
-            let fixed = zone.component.is_some()
-                || matches!(&zone.fill[..], [only] if only.outline == zone.outline);
-            if !fixed
-                || (zone.net.is_some() && zone.net == s.item.net)
-                || (zone.component.is_some() && zone.component == s.component)
-            {
-                continue;
-            }
-            let area = Form::contour(&zone.outline);
-            if !area.bounds().near(&s.bounds, self.reach) {
-                continue;
-            }
-            let rule = |net| now.rules.of(board, net).clearance;
-            let needed = rule(zone.net).max(rule(s.item.net));
-            let gap = hits(&area, zone.layer);
-            if gap + SLACK < needed as f64 {
-                let kind = if gap <= 0.0 {
-                    ViolationKind::Short
-                } else {
-                    ViolationKind::Clearance
-                };
-                note(kind, "filled area", &area, gap, needed);
+            let mut copper = item.copper.iter();
+            let on = |c: &Piece| c.layer == zone.layer || zone.layer == Layer::KeepOut;
+            if copper.any(|c| on(c) && c.form.distance(area, 0.0) <= 0.0) {
+                let identity = hashed(&(zone.layer, &zone.outline, &zone.holes));
+                note(
+                    ViolationKind::KeepOut,
+                    "keep-out area",
+                    area,
+                    0.0,
+                    0,
+                    identity,
+                );
             }
         }
     }
