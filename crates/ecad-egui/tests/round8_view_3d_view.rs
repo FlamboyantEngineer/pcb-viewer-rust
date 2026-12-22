@@ -1,4 +1,4 @@
-//! Corner cases of the 3D view: picking.
+//! Corner cases of the 3D view: cameras, the first fit and picking.
 #![allow(missing_docs)]
 
 use std::collections::BTreeSet;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ecad_egui::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
+use ecad_egui::{OrbitCamera, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_model::Board;
 use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource, Track};
 use ecad_model::geometry::{Contour, Point, Shape, mm};
@@ -121,6 +121,85 @@ impl ModelLoader for OneTriangle {
 }
 
 #[test]
+fn a_camera_at_a_pole_shows_what_one_next_to_it_shows() {
+    let seen = |yaw: f32, pitch: f32| {
+        let c = OrbitCamera {
+            yaw,
+            pitch,
+            distance: 50.0,
+            ..Default::default()
+        };
+        let m = c.view_proj(1.0, 0.5, 500.0);
+        let at = |r: usize| m[r] * 10.0 + m[4 + r] * 5.0 + m[12 + r];
+        [at(0) / at(3), at(1) / at(3)]
+    };
+    for yaw in [-90.0, 0.0, 37.0] {
+        for (near, pole) in [(89.9, 90.0), (-89.9, -90.0)] {
+            let (a, b) = (seen(yaw, near), seen(yaw, pole));
+            assert!(
+                (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01,
+                "yaw {yaw}, pitch {pole}: {a:?} {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_scene_that_follows_an_empty_one_is_framed() {
+    let framed = |d: &Arc<Scene3dData>| {
+        let mut v = Scene3dView::new(d.clone());
+        frame(&mut Harness::default(), &mut v);
+        v.camera
+    };
+    let real = build(&board(100.0, vec![]));
+    let options = SceneOptions {
+        placeholders: false,
+        ..Default::default()
+    };
+    // A board without outline or copper: nothing shows until its part is loaded.
+    let bare = Board {
+        components: vec![part(Side::Top, Model3d::from_path("a.step"))],
+        ..Default::default()
+    };
+    let scene = Arc::new(build_scene(&bare, &options));
+    let start = Arc::new(Scene3dData::board_only(&scene));
+    assert!(start.meshes.is_empty(), "{}", start.meshes.len());
+    let (loaded, ..) = start
+        .clone()
+        .component_batches(scene, Arc::new(bare))
+        .next_batch(&mut OneTriangle, 1)
+        .unwrap();
+    for (name, first, next) in [
+        ("default", Arc::default(), &real),
+        ("board only", start.clone(), &real),
+        ("part only", start.clone(), &loaded),
+    ] {
+        let mut h = Harness::default();
+        let mut v = Scene3dView::new(first);
+        // Home has nothing to fit either.
+        h.hover(400.0, 300.0);
+        frame(&mut h, &mut v);
+        h.events.push(home());
+        frame(&mut h, &mut v);
+        v.set_data(next.clone());
+        frame(&mut h, &mut v);
+        assert_eq!(v.camera, framed(next), "{name}");
+    }
+    // A camera the host restored before the first scene stays.
+    let camera = OrbitCamera {
+        distance: 33.0,
+        ..Default::default()
+    };
+    let mut h = Harness::default();
+    let mut v = Scene3dView::new(start);
+    v.restore_camera(camera);
+    frame(&mut h, &mut v);
+    v.set_data(real);
+    frame(&mut h, &mut v);
+    assert_eq!(v.camera, camera);
+}
+
+#[test]
 fn shown_copper_hides_the_parts_behind_it() {
     let mut b = board(20.0, vec![part(Side::Bottom, body(3.0, 3.0, 1.0))]);
     b.tracks.push(Track {
@@ -209,4 +288,66 @@ fn parts_loaded_on_threads_keep_the_order_of_the_scene() {
     assert_eq!(order(&got), order(&want));
     assert_eq!(got.missing_models, want.missing_models);
     assert_eq!(got.missing_models, ["missing_a.step", "missing_b.step"]);
+}
+
+#[test]
+fn a_focused_tall_part_is_in_view() {
+    for start in [5.0, 250.0] {
+        for (w, d, tall) in [(8.0, 8.0, 20.0), (2.54, 2.54, 11.5), (5.0, 5.0, 40.0)] {
+            let data = build(&board(50.0, vec![part(Side::Top, body(w, d, tall))]));
+            let bounds = data.components[&0];
+            let mut v = Scene3dView::new(data);
+            v.restore_camera(OrbitCamera {
+                distance: start,
+                ..Default::default()
+            });
+            v.camera.preset(ViewPreset::Front);
+            v.focus_component(0);
+            frame(&mut Harness::default(), &mut v);
+            for z in [bounds.0[2], bounds.1[2]] {
+                let y = v.project([0.0, 0.0, z]).unwrap().y;
+                assert!((0.0..=600.0).contains(&y), "{tall} mm from {start}: {y}");
+            }
+        }
+    }
+}
+
+fn home() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Home,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn home_in_a_text_field_leaves_the_view_alone() {
+    let mut v = Scene3dView::new(build(&board(50.0, vec![])));
+    let mut text = String::from("hello");
+    let mut h = Harness::default();
+    let mut run = |h: &mut Harness, v: &mut Scene3dView, focus: bool| {
+        h.frame_only(|ui| {
+            let field = ui.text_edit_singleline(&mut text);
+            if focus {
+                field.request_focus();
+            } else {
+                field.surrender_focus();
+            }
+            v.show(ui, &BTreeSet::new());
+        });
+    };
+    h.hover(400.0, 300.0);
+    for _ in 0..2 {
+        run(&mut h, &mut v, true);
+    }
+    v.camera.distance = 7.0;
+    h.events.push(home());
+    run(&mut h, &mut v, true);
+    assert!((v.camera.distance - 7.0).abs() < 1e-3);
+    run(&mut h, &mut v, false);
+    h.events.push(home());
+    run(&mut h, &mut v, false);
+    assert!(v.camera.distance > 50.0, "{}", v.camera.distance);
 }

@@ -293,7 +293,10 @@ impl OrbitCamera {
         ];
         let fwd = normalize([-dir[0], -dir[1], -dir[2]]);
         let world_up = if p.cos().abs() < 1e-3 {
-            [-y.cos(), -y.sin(), 0.0]
+            // Where the up direction tends to as the pitch nears the pole: opposite ways above
+            // and below the board.
+            let s = p.sin().signum();
+            [-s * y.cos(), -s * y.sin(), 0.0]
         } else {
             [0.0, 0.0, 1.0]
         };
@@ -609,9 +612,30 @@ impl Scene3dView {
                 f32::midpoint(b.0[1], b.1[1]),
                 f32::midpoint(b.0[2], b.1[2]),
             ];
-            let size = (b.1[0] - b.0[0]).max(b.1[1] - b.0[1]).max(2.0);
+            let size = (b.1[0] - b.0[0])
+                .max(b.1[1] - b.0[1])
+                .max(b.1[2] - b.0[2])
+                .max(2.0);
             self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
         }
+    }
+
+    /// Frames the scene for a viewport's aspect ratio. Without meshes there is nothing to
+    /// frame yet, so the scene that follows is.
+    fn frame(&mut self, aspect: f32) {
+        self.fitted = !self.data.meshes.is_empty();
+        if self.fitted {
+            self.camera.fit_aspect(self.data.bounds, aspect);
+        }
+    }
+
+    /// Colours of this frame. A highlighted net without copper to draw fades the rest too.
+    fn look(&self) -> Look {
+        Look::new(
+            self.net_color,
+            self.background,
+            self.net.is_some().then_some(self.dim),
+        )
     }
 
     /// Screen position of a scene point in the last frame, when in front of the camera.
@@ -669,8 +693,7 @@ impl Scene3dView {
         }
         let aspect = rect.width() / rect.height();
         if !self.fitted {
-            self.camera.fit_aspect(self.data.bounds, aspect);
-            self.fitted = true;
+            self.frame(aspect);
         }
         if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             let d = response.drag_delta();
@@ -696,8 +719,9 @@ impl Scene3dView {
             if (f - 1.0).abs() > 1e-4 {
                 self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Home)) {
-                self.camera.fit_aspect(self.data.bounds, aspect);
+            // In a text field the key moves the cursor.
+            if ui.input(|i| i.key_pressed(egui::Key::Home)) && !ui.ctx().text_edit_focused() {
+                self.frame(aspect);
             }
         }
         let shown = Shown {
@@ -732,11 +756,7 @@ impl Scene3dView {
         ui.painter().rect_filled(rect, 0.0, self.background);
         let data = self.data.clone();
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
-        let look = Look::new(
-            self.net_color,
-            self.background,
-            net.is_some().then_some(self.dim),
-        );
+        let look = self.look();
         let gpu = self.gpu.clone();
         let selected = selected.clone();
         let (_, fwd, _, _) = self.camera.basis();
@@ -868,6 +888,17 @@ mod selection_tests {
             bits(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3]),
             bits(1.0)
         );
+    }
+
+    #[test]
+    fn a_highlighted_net_without_copper_fades_the_rest() {
+        let mut view = Scene3dView::new(Arc::default());
+        let fade = |v: &Scene3dView| v.look().fade[3].to_bits();
+        assert_eq!(fade(&view), 0.0_f32.to_bits());
+        view.set_net_overlay(Some(Arc::default()));
+        assert_eq!(fade(&view), NET_FADE.to_bits());
+        view.set_net_overlay(None);
+        assert_eq!(fade(&view), 0.0_f32.to_bits());
     }
 
     #[test]

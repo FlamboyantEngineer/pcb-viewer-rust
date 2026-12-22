@@ -27,9 +27,10 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 
 - **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
   perspective. `Projection::Parallel` has no foreshortening.
-- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits. Pitch
-  stays within ±89.9°.
-- **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part.
+- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits (not
+  while a text field has the focus). A drag keeps the pitch within ±89.9°.
+- **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
+  and keeps its height in view. The first scene with something to show is framed by itself.
 - **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
   behind a shown part of the board is not picked; a fully transparent model never is.
   Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
@@ -41,7 +42,7 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 
 - **4.1** `show_board`, `show_copper` and `show_components` switch the parts of the picture.
 - **4.2** `set_net_overlay` shows a net's copper over the board in `net_color`, orange by default, and
-  fades the rest by `dim` (0.5).
+  fades the rest by `dim` (0.5), also when the net has no copper to show. Only `None` ends it.
 - **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted.
