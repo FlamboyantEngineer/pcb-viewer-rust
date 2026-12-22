@@ -92,6 +92,10 @@ pub enum OverlayKind {
 }
 
 const PIN_FOOT_RADIUS: f32 = 2.5;
+/// Length of each arm of the cross at [`DrawingView::origin`], in screen points.
+const ORIGIN_ARM: f32 = 10.0;
+/// Colour of that cross: that of KiCad's anchors.
+const ORIGIN_COLOR: Color32 = Color32::from_rgb(255, 38, 226);
 /// Opacity of a sheet's artwork that is not selected under [`Highlight::dim_others`].
 const SHEET_DIM: f32 = 0.35;
 /// Boxes a [`BoxList`] tests one by one; past this many it answers by their common box, so
@@ -432,6 +436,9 @@ pub struct DrawingView {
     pub style: LayerStyle,
     /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
     pub selection_look: SelectionLook,
+    /// The world point marked with a cross of constant screen size, for the origin of a library
+    /// symbol or footprint. `None` (the default) marks nothing.
+    pub origin: Option<Pt>,
     pending: Pending,
     screen: Option<(u64, Vec<Shape>)>,
     /// The font atlas fill ratio at the end of the last [`DrawingView::show`]. egui clears
@@ -543,6 +550,7 @@ impl DrawingView {
             screen: None,
             atlas_fill: 0.0,
             selection_look: SelectionLook::default(),
+            origin: None,
             highlight_cache: None,
             selection_tess: None,
             selection_tessellations: 0,
@@ -976,6 +984,7 @@ impl DrawingView {
             painter.extend(shapes.iter().cloned());
         }
         self.paint_feedback(&painter, rect, key, highlight, ev.hovered);
+        self.paint_origin(&painter, rect);
         for o in overlays {
             self.paint_overlay(&painter, rect, o);
         }
@@ -1834,6 +1843,24 @@ impl DrawingView {
                 body.distance_to_pos(p) <= edge
                     || tag.is_some_and(|r| r.distance_to_pos(p) <= TOLERANCE)
             }
+        }
+    }
+
+    /// The cross at [`DrawingView::origin`], edged in the background colour so that it reads on
+    /// copper and on lines of any colour.
+    fn paint_origin(&self, painter: &egui::Painter, rect: Rect) {
+        let Some(origin) = self.origin.filter(|p| p.iter().all(|v| v.is_finite())) else {
+            return;
+        };
+        let at = self.camera.to_screen(rect, origin);
+        let edge = c32(self.drawing.background);
+        for (reach, width, color) in [
+            (ORIGIN_ARM + 1.0, 3.5, edge),
+            (ORIGIN_ARM, 1.5, ORIGIN_COLOR),
+        ] {
+            let stroke = Stroke::new(width, color);
+            painter.line_segment([at - vec2(reach, 0.0), at + vec2(reach, 0.0)], stroke);
+            painter.line_segment([at - vec2(0.0, reach), at + vec2(0.0, reach)], stroke);
         }
     }
 
