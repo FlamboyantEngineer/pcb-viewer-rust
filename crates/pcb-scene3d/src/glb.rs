@@ -170,16 +170,6 @@ struct Uploaded {
 /// once per distinct path or embedded file. The root converts the scene's
 /// millimetres to metres, including all component translations.
 pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Vec<u8> {
-    encode(scene, board, loader, true)
-}
-
-/// Exports the original, unscaled millimetre coordinates for consumers that
-/// already convert the model to metres. For standard glTF, use [`write_glb`].
-pub fn write_glb_legacy_mm(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Vec<u8> {
-    encode(scene, board, loader, false)
-}
-
-fn encode(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader, metres: bool) -> Vec<u8> {
     let mut g = Gltf::default();
     let materials: Vec<usize> = scene.materials.iter().map(|m| g.material(m)).collect();
     let mut children = Vec::new();
@@ -253,15 +243,13 @@ fn encode(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader, metres: bo
     let mut root = json!({
         "name": "pcb",
         "rotation": [-h, 0.0, 0.0, h],
+        "scale": [0.001, 0.001, 0.001],
         "extras": {
-            "units": if metres { "m" } else { "mm" },
+            "units": "m",
             "origin_nm": [scene.origin.x, scene.origin.y],
             "thickness_mm": scene.thickness,
         }
     });
-    if metres {
-        root["scale"] = json!([0.001, 0.001, 0.001]);
-    }
     // glTF requires every array it carries to be non-empty: leave out what an empty scene
     // does not have.
     if !children.is_empty() {

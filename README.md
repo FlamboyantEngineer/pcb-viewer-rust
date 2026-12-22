@@ -11,14 +11,15 @@ this model, so every viewer works the same whatever the source.
 | `ecad-svg` | Renders boards layer by layer (top or bottom view) and schematic sheets to SVG for previews and thumbnails. |
 | `ecad-raster` | Pixel captures for agents and automated review, on a locked frame shared by every image of a request (same window, scale and grid, bottom side unmirrored by default, so images compare pixel for pixel): styled images of chosen layers with nets highlighted and the rest dimmed or hidden, flat layer masks, and checks that return numbers, board locations and a picture — return path (plane margin on each side of a trace with a distance heatmap, split and void crossings, stitching vias at layer changes), crosstalk overlap on neighbouring layers, copper near the board edge, copper under courtyards and inside keep-outs, and a generic mask comparison. |
 | `ecad-draw` | Renderer-neutral display lists: a board as stacked layers seen from either side (copper, mask, paste, silkscreen, fabrication, courtyard, outline, drills) or a schematic sheet, flattened to millimetre primitives tagged with the pad, track, component, symbol, pin, wire or label they came from. Answers hit tests and box selections, and tessellates for GPU renderers. |
-| `ecad-egui` | Interactive egui viewers on `ecad-draw` and `pcb-scene3d`: a 2D canvas (pan, zoom, KiCad/Altium navigation schemes, layer visibility and active layer, picking, box selection, selection and net highlighting, marker overlays), a layer legend, and a 3D board view with component models drawn with OpenGL natively and WebGL 2 on the web. Uses the `rusty-components` design system from a sibling checkout. |
-| `pcb-scene3d` | Builds a 3D scene (board body with cut holes, copper, mask openings, silkscreen, plated barrels, component frames) and writes glTF binary. Loads STEP (tessellated with the pure-Rust `truck` crates, with face colours and assembly placements), VRML and STL models, trying sibling `.step`/`.wrl` files when the named one is missing, and draws board text with the `ecad-draw` stroke font. Other formats plug in through `ModelLoader`. |
+| `ecad-egui` | Interactive egui viewers on `ecad-draw` and `pcb-scene3d`: a 2D canvas (pan, zoom, KiCad/Altium navigation schemes, layer visibility and active layer, picking, box selection, selection and net highlighting, marker overlays), a 3D board view with component models drawn with OpenGL natively and WebGL 2 on the web, and with the `legend` feature a layer legend in the `rusty-components` design system. |
+| `pcb-scene3d` | Builds a 3D scene (board body with cut holes, copper, mask openings, silkscreen, plated barrels, component frames) and, with the `glb` feature, writes glTF binary. Loads STEP (tessellated with the pure-Rust `truck` crates, with face colours and assembly placements), VRML and STL models, trying sibling `.step`/`.wrl` files when the named one is missing, and draws board text with the `ecad-draw` stroke font. Other formats plug in through `ModelLoader`. |
 
 ```rust
 let design = kicad_tools::read_any("board.kicad_pcb", &text)?;
 let board = design.board.as_ref().unwrap();
 let svg = ecad_svg::render_board(board, &ecad_svg::PcbOptions::default());
 let scene = pcb_scene3d::build_scene(board, &Default::default());
+// With pcb-scene3d's `glb` feature:
 let glb = pcb_scene3d::glb::write_glb(&scene, board, &mut pcb_scene3d::loaders::FileLoader::new("."));
 let report = ecad_project::Project::analyze(&design, None);
 
@@ -32,8 +33,7 @@ The 3D viewer needs eframe's glow renderer with a depth buffer (`depth_buffer: 2
 
 `pcb_scene3d::glb::write_glb` exports at physical size. The root applies a scale of
 0.001 to convert scene millimetres to [glTF metres](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#coordinate-system-and-units).
-If your importer already applies this conversion, remove that extra scaling or use
-`pcb_scene3d::glb::write_glb_legacy_mm` for the original unscaled output.
+If your importer already applies this conversion, remove that extra scaling.
 
 ## Connectivity and saved designs
 
@@ -69,7 +69,8 @@ and missing or extra references. Boards without repeated payloads keep the array
 
 Install Rust 1.95 or newer, Git and Python 3.11 or newer. Keep the
 [`rusty-components`](https://github.com/FlamboyantEngineer/rusty-components) checkout beside
-`pcb-viewer-rust`. The interactive viewer imports its widgets by path.
+`pcb-viewer-rust`. The `legend` feature of the interactive viewer imports its widgets by path, and
+Cargo needs the checkout to resolve the workspace even when the feature is off.
 Run these commands at the root of `pcb-viewer-rust`.
 
 Every top-level build uses `scripts/clean-build.py`. It checks for conflicts, cleans
@@ -109,13 +110,15 @@ benchmark, model conversion example, output ownership and recovery from a busy w
 - Primitives are stored flat in board coordinates and point at their component, so renderers
   never apply footprint transforms.
 - Copper layers are `Copper(0)` (top) to `BOTTOM_COPPER`, whatever the layer count.
-- A 3D model sits in its component's frame; bottom-side frames are turned half a turn about
-  their Y axis. See `Model3d` for the full transform.
+- A 3D model sits in its component's frame; bottom-side frames are flipped about the
+  footprint's own X axis (`T(position) · Rz(rotation) · Rx(180°)`). See `Model3d` for the
+  full transform.
 
 ### Known gaps
 
 - STEP loading is optional. Enable `step` on `ecad-egui` or `pcb-scene3d` to use it.
-- TrueType board text is drawn with the stroke font in 3D.
+- KiCad TrueType board text is drawn with the stroke font in 3D. Altium TrueType text is
+  outlined there with the `liberation-fonts` feature.
 
 ## License
 

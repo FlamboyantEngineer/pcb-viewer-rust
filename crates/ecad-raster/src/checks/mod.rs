@@ -25,9 +25,9 @@ pub use return_path::{
 };
 
 use ecad_draw::{Prim, Pt};
-use resvg::tiny_skia::{Color, Pixmap};
+use tiny_skia::{Color, Pixmap};
 
-use crate::raster::{paint, shapes};
+use crate::raster::{paint, shape};
 use crate::{Frame, Image, Mask};
 
 /// A net by index and name.
@@ -74,6 +74,7 @@ pub(crate) struct Canvas<'a> {
 }
 
 impl<'a> Canvas<'a> {
+    /// A canvas on `frame`, which must be valid ([`Frame::is_valid`]).
     pub fn new(frame: &'a Frame, background: [u8; 3]) -> Canvas<'a> {
         let mut pixmap = Pixmap::new(frame.width, frame.height).expect("frame has pixels");
         pixmap.fill(rgb(background));
@@ -97,7 +98,7 @@ impl<'a> Canvas<'a> {
 
     /// Draws `prim`, anti-aliased.
     pub fn prim(&mut self, prim: &Prim, color: [u8; 3]) {
-        for s in shapes(prim, self.frame) {
+        if let Some(s) = shape(prim, self.frame) {
             paint(&mut self.pixmap, &s, rgb(color), true);
         }
     }

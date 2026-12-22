@@ -7,7 +7,9 @@ use std::collections::HashMap;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, scale, sub, translate};
+use crate::math::{
+    IDENTITY, Mat4, apply, cross, dot, mul, normal_transform, normalize, scale, sub, translate,
+};
 use crate::mesh::Mesh;
 
 /// Millimetres per VRML unit in KiCad models.
@@ -467,7 +469,8 @@ fn shape(
             })
         };
     let colors = Colors::of(nodes, geom);
-    let given = Normals::of(nodes, geom, m);
+    let (turn, mirrored) = normal_transform(m);
+    let given = Normals::of(nodes, geom, turn);
     let world: Vec<[f64; 3]> = points
         .as_chunks::<3>()
         .0
@@ -476,7 +479,6 @@ fn shape(
         .collect();
     // `ccw FALSE` lists vertices clockwise seen from the front. A mirroring transform
     // reverses the winding again.
-    let mirrored = det3(m) < 0.0;
     let reverse = (geom.flag("ccw") == Some(false)) != mirrored;
     let faces = faces(index, world.len(), reverse);
     // Area-weighted face normals (Newell), for flat faces and for smoothing.
@@ -626,25 +628,21 @@ struct Normals<'a> {
     vectors: &'a [[f64; 3]],
     index: &'a [f64],
     per_vertex: bool,
-    /// Turns a normal of the file into one of the model.
-    turn: [[f64; 3]; 3],
+    /// Turns a normal of the file into one of the model, column-major.
+    turn: [f64; 9],
 }
 
 impl<'a> Normals<'a> {
-    fn of(nodes: &'a [Node], geom: &'a Node, m: &Mat4) -> Self {
+    fn of(nodes: &'a [Node], geom: &'a Node, turn: [f64; 9]) -> Self {
         let vectors = geom
             .child(nodes, "normal")
             .and_then(|c| c.nums("vector"))
             .map_or(&[][..], |v| v.as_chunks::<3>().0);
-        // Normals go by the inverse transpose: the cofactors, turned over by a mirroring.
-        let column = |k: usize| [m[4 * k], m[4 * k + 1], m[4 * k + 2]];
-        let (a, b, c) = (column(0), column(1), column(2));
-        let sign = det3(m).signum();
         Self {
             vectors,
             index: geom.nums("normalIndex").unwrap_or_default(),
             per_vertex: geom.flag("normalPerVertex") != Some(false),
-            turn: [cross(b, c), cross(c, a), cross(a, b)].map(|v| v.map(|x| x * sign)),
+            turn,
         }
     }
 
@@ -665,15 +663,12 @@ impl<'a> Normals<'a> {
             self.index.get(through).copied().filter(|i| *i >= 0.0)? as usize
         };
         let n = self.vectors.get(i)?;
-        let [a, b, c] = self.turn;
-        let turned = [0, 1, 2].map(|k| a[k] * n[0] + b[k] * n[1] + c[k] * n[2]);
-        (dot(turned, turned) > 0.0).then_some(turned)
+        let m = &self.turn;
+        let turned = [0, 1, 2].map(|k| m[k] * n[0] + m[3 + k] * n[1] + m[6 + k] * n[2]);
+        // A vector too long to measure has no direction either.
+        let length2 = dot(turned, turned);
+        (length2 > 0.0 && length2.is_finite()).then_some(turned)
     }
-}
-
-fn det3(m: &Mat4) -> f64 {
-    m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
-        + m[8] * (m[1] * m[6] - m[5] * m[2])
 }
 
 /// The Newell normal of a polygon: its area times two along its unit normal.
@@ -937,6 +932,44 @@ mod tests {
         // An index out of range falls back on the crease angle.
         let n = normals("", &format!("{lean} normalIndex [9 9 9 9 -1]"));
         assert!(near(n[0], [0.0, 0.0, 1.0]), "{n:?}");
+    }
+
+    #[test]
+    fn a_normal_that_is_not_finite_is_replaced_by_the_face_normal() {
+        let m = face_set(
+            "rotation 1 1 1 0.5",
+            "normal Normal { vector [1e999 0 1] } normalPerVertex FALSE
+             coord Coordinate { point [0 0 0, 1 0 0, 1 1 0] }",
+            "0,1,2,-1",
+        );
+        let turned = apply(&axis_angle([1.0; 3], 0.5), [0.0, 0.0, 1.0]);
+        for n in &m.meshes[0].normals {
+            let close = n
+                .iter()
+                .zip(turned)
+                .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-5);
+            assert!(close, "{n:?} vs {turned:?}");
+        }
+    }
+
+    #[test]
+    fn material_values_that_are_not_finite_are_replaced() {
+        for (field, color3, roughness) in [
+            ("transparency +nan", 1.0, 0.8),
+            ("transparency 1e999", 1.0, 0.8),
+            ("shininess -nan", 1.0, 0.5),
+        ] {
+            let m = parse(&format!(
+                "#VRML V2.0 utf8
+                Shape {{ appearance Appearance {{ material Material {{ {field} }} }}
+                  geometry IndexedFaceSet {{ coord Coordinate {{ point [0 0 0, 1 0 0, 0 1 0] }}
+                    coordIndex [0,1,2,-1] }} }}"
+            ))
+            .unwrap();
+            let got = &m.materials[0];
+            assert!((got.color[3] - color3).abs() < 1e-6, "{field}: {got:?}");
+            assert!((got.roughness - roughness).abs() < 1e-6, "{field}: {got:?}");
+        }
     }
 
     #[test]

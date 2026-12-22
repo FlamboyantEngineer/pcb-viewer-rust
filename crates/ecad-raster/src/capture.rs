@@ -1,11 +1,9 @@
 //! Styled images and flat masks of chosen layers and nets, on one shared frame.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
 
 use ecad_draw::{DrawLayer, Drawing, LayerKind};
 use ecad_model::{Board, Layer, Side};
-use resvg::{tiny_skia, usvg};
 
 use crate::color::fade;
 use crate::direct;
@@ -60,7 +58,8 @@ pub struct ImageSpec {
     pub others: Others,
     /// Styled: which side's layers are in front. The frame decides mirroring.
     pub side: Side,
-    /// Styled: draw drill holes on top. Masks always cut holes out of copper.
+    /// Styled: leave out the drill holes, which are drawn on top by default. Masks always cut
+    /// holes out of copper.
     pub hide_holes: bool,
     /// Object kinds to highlight on styled copper layers or retain in a mask.
     /// When supplied with nets, both filters must match. `None` accepts all kinds.
@@ -142,14 +141,21 @@ pub(crate) fn check_nets(board: &Board, nets: &BTreeSet<usize>) -> Result<()> {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, or when the drawing cannot be rasterised.
+/// Fails on an unknown net, or a frame that is not valid ([`Frame::is_valid`]).
 pub fn render_styled(board: &Board, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
     check_nets(board, &spec.nets)?;
+    if !frame.is_valid() {
+        return Err(Error::new(
+            "invalid_frame",
+            "The frame has no pixels, too many, or no scale",
+        ));
+    }
     styled_in(&drawing(board, spec.side), frame, spec)
 }
 
 /// The mask `spec` asks for on `frame`: the union of its layers, only its nets when it
-/// names any, with drill holes cut out of copper.
+/// names any, with drill holes cut out of copper. It has no pixels when the frame is not
+/// valid ([`Frame::is_valid`]).
 pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
     mask_in(board, &drawing(board, Side::Top), frame, spec)
 }
@@ -266,53 +272,7 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
         mirrored: frame.mirrored,
         images: base.images.clone(),
     };
-    // Painted straight from the display list; the SVG renderer remains for pictures and
-    // outline-font text.
-    if direct::supported(&d)
-        && let Some(image) = direct::render(&d, frame)
-    {
-        return Ok(image);
-    }
-    let svg = ecad_svg::render_drawing(&d, &|_| true);
-    rasterize(&svg, frame)
-}
-
-fn fonts() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut db = usvg::fontdb::Database::new();
-            db.load_font_data(ecad_draw::lettering::SANS.to_vec());
-            db.load_font_data(ecad_draw::lettering::SERIF.to_vec());
-            db.set_sans_serif_family("Liberation Sans");
-            db.set_serif_family("Liberation Serif");
-            db.set_monospace_family("Liberation Sans");
-            Arc::new(db)
-        })
-        .clone()
-}
-
-/// Renders an SVG whose view box is exactly `frame` onto `frame`'s pixels.
-fn rasterize(svg: &str, frame: &Frame) -> Result<Image> {
-    let opt = usvg::Options {
-        fontdb: fonts(),
-        font_family: "Liberation Sans".into(),
-        ..usvg::Options::default()
-    };
-    let tree =
-        usvg::Tree::from_str(svg, &opt).map_err(|e| Error::new("render_failed", e.to_string()))?;
-    let size = tree.size();
-    let mut pixmap = tiny_skia::Pixmap::new(frame.width, frame.height)
-        .ok_or_else(|| Error::new("render_failed", "empty image"))?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(
-            frame.width as f32 / size.width(),
-            frame.height as f32 / size.height(),
-        ),
-        &mut pixmap.as_mut(),
-    );
-    Ok(Image::from_pixmap(&pixmap))
+    direct::render(&d, frame).ok_or_else(|| Error::new("render_failed", "empty image"))
 }
 
 #[cfg(test)]
@@ -425,44 +385,108 @@ mod tests {
         assert_eq!(out.images[2].pixel(sx, sy), [0, 0, 0, 255]);
     }
 
-    /// Styled images are painted from the display list; they match what the SVG writer
-    /// and resvg draw for the same drawing, cut-outs, layer opacity and both sides included.
+    /// Every pixel of a styled image: the drawing's colours composited by hand.
     #[test]
-    fn direct_painting_matches_the_svg_rendering() {
+    fn styled_layers_keep_cutouts_opacity_and_sides() {
         let b = slot_board();
+        let f = Frame::for_board(&b, &req(Vec::new()).frame).unwrap();
         for side in [Side::Top, Side::Bottom] {
-            let d = drawing(&b, side);
-            let frame = Frame::for_board(&b, &req(Vec::new()).frame).unwrap();
-            let frame = Frame {
+            let f = Frame {
                 mirrored: side == Side::Bottom,
-                ..frame
+                ..f
             };
-            let mut d2 = d.drawing;
-            d2.frame = frame.bounds();
-            d2.mirrored = frame.mirrored;
-            assert!(direct::supported(&d2));
-            let direct = direct::render(&d2, &frame).unwrap();
-            let svg = rasterize(&ecad_svg::render_drawing(&d2, &|_| true), &frame).unwrap();
-            let total: u64 = direct
-                .rgba
-                .iter()
-                .zip(&svg.rgba)
-                .map(|(a, b)| u64::from(a.abs_diff(*b)))
-                .sum();
-            let far = direct
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(svg.rgba.as_chunks::<4>().0)
-                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 48))
-                .count();
-            let mean = total as f64 / direct.rgba.len() as f64;
-            assert!(
-                mean < 0.5 && far * 1000 < direct.rgba.len() / 4,
-                "{side:?}: {mean} {far}"
-            );
+            let spec = ImageSpec {
+                side,
+                ..ImageSpec::default()
+            };
+            let image = render_styled(&b, &f, &spec).unwrap();
+            let at = |p| {
+                let (x, y) = f.pixel_of(p).unwrap();
+                image.pixel(x, y)
+            };
+            let d = drawing(&b, side).drawing;
+            let over = |under: [u8; 4], c: ecad_draw::Rgba| {
+                let a = f32::from(c.0[3]) / 255.0;
+                std::array::from_fn::<u8, 4, _>(|i| match i {
+                    3 => 255,
+                    _ => (f32::from(under[i]) * (1.0 - a) + f32::from(c.0[i]) * a).round() as u8,
+                })
+            };
+            let close = |got: [u8; 4], want: [u8; 4]| {
+                assert!(
+                    got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2),
+                    "{side:?}: {got:?} {want:?}"
+                );
+            };
+            let page = over([0; 4], d.background);
+            close(at([-1.0, 10.0]), page);
+            // Through the slot of the plane: bare board.
+            let board = d.substrate.as_ref().map_or(page, |s| over(page, s.1));
+            close(at([20.0, 5.0]), board);
+            // The plane at its layer's opacity, on the frame's own side of a mirrored view.
+            let plane = d.layer(&Layer::BOTTOM_COPPER.key()).unwrap().color;
+            close(at([10.0, 5.0]), over(board, plane));
+            // The track crosses plane and slot.
+            let track = d.layer(&Layer::TOP_COPPER.key()).unwrap().color;
+            close(at([20.0, 10.0]), over(board, track));
+            let crossed = if side == Side::Top {
+                over(over(board, plane), track)
+            } else {
+                over(over(board, track), plane)
+            };
+            close(at([10.0, 10.0]), crossed);
         }
+    }
+
+    /// V7-1: TrueType text of a KiCad board is painted from the bundled faces.
+    #[test]
+    fn styled_kicad_outline_text_is_painted() {
+        use ecad_model::board::{BoardText, TextRole};
+        use ecad_model::geometry::{HAlign, Point, Text, TextStyle, VAlign, mm};
+        let mut b = slot_board();
+        b.tracks.clear();
+        b.zones.clear();
+        let bare = capture(&b, &req(vec![ImageSpec::default()])).unwrap();
+        b.texts.push(BoardText {
+            layer: Layer::TOP_COPPER,
+            text: Text {
+                text: "HHH".into(),
+                position: Point::from_mm(10.0, 10.0),
+                rotation: 0.0,
+                visible: true,
+                style: TextStyle {
+                    height: mm(3.0),
+                    font: Some("Arial".into()),
+                    h_align: HAlign::Left,
+                    v_align: VAlign::Bottom,
+                    ..TextStyle::default()
+                },
+            },
+            role: TextRole::Plain,
+            component: None,
+            knockout: false,
+            frame: None,
+        });
+        let drawn = capture(&b, &req(vec![ImageSpec::default()])).unwrap();
+        let f = drawn.frame;
+        let mut ink = Mask::new(&f);
+        let (now, before) = (&drawn.images[0].rgba, &bare.images[0].rgba);
+        for (bit, (a, b)) in ink
+            .bits
+            .iter_mut()
+            .zip(now.as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0))
+        {
+            *bit = a != b;
+        }
+        let [lo, hi] = ink.bounds_mm(&f).expect("text pixels");
+        // Three letters of a 4.2 mm em, 0.72 em wide and 0.73 em (the cap height) tall, on
+        // the baseline KiCad puts 0.51 mm above a bottom anchor.
+        assert!(
+            lo[0] > 10.0 && hi[0] < 19.2 && hi[0] > 18.0,
+            "{lo:?} {hi:?}"
+        );
+        assert!((lo[1] - 10.51).abs() < 0.2, "{lo:?}");
+        assert!((hi[1] - lo[1] - 2.95).abs() < 0.3, "{lo:?} {hi:?}");
     }
 
     #[test]

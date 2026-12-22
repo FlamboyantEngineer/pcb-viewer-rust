@@ -15,7 +15,6 @@ pub(super) fn indexed<T: Send>(
     layers: &[&DrawLayer],
     make: impl Fn(usize, &DrawLayer) -> T + Sync,
 ) -> Vec<T> {
-    #[cfg(not(target_arch = "wasm32"))]
     if layers.len() > 1 && layers.iter().map(|l| l.items.len()).sum::<usize>() >= 2048 {
         let jobs = std::thread::available_parallelism()
             .map_or(1, usize::from)
@@ -28,42 +27,21 @@ pub(super) fn indexed<T: Send>(
     layers.iter().enumerate().map(|(i, l)| make(i, l)).collect()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn parallel<T: Send>(
     layers: &[&DrawLayer],
     make: impl Fn(usize, &DrawLayer) -> T + Sync,
     jobs: usize,
 ) -> Vec<T> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     // Start the expensive unions first. A small batch of workers also limits the
     // number of overlay graphs in memory at once.
     let mut order = (0..layers.len()).collect::<Vec<_>>();
     order.sort_unstable_by_key(|&i| {
         std::cmp::Reverse((layers[i].needs_coverage_mesh(), layers[i].items.len()))
     });
-    let next = AtomicUsize::new(0);
-    let run = || {
-        let mut results = Vec::new();
-        while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
-            results.push((i, make(i, layers[i])));
-        }
-        results
-    };
-    std::thread::scope(|scope| {
-        let workers = (1..jobs)
-            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, run).ok())
-            .collect::<Vec<_>>();
-        // If the host cannot start a helper, the caller drains its work too.
-        let mut results = run();
-        for worker in workers {
-            results.extend(worker.join().expect("layer preparation worker panicked"));
-        }
-        results.sort_unstable_by_key(|(i, _)| *i);
-        results.into_iter().map(|(_, mesh)| mesh).collect()
-    })
+    pcb_scene3d::jobs::run_indexed(&order, jobs, |i| make(i, layers[i]))
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 #[test]
 fn parallel_layer_order_is_stable_for_picking_and_visibility() {
     use ecad_draw::{LayerKind, Rgba};

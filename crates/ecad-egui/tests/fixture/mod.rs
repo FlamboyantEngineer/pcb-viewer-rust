@@ -267,6 +267,16 @@ impl Harness {
         }
     }
 
+    /// Presses or releases the primary button at a point.
+    pub fn primary(&mut self, x: f32, y: f32, pressed: bool) {
+        self.events.push(egui::Event::PointerButton {
+            pos: egui::pos2(x, y),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+
     /// A pinch or Ctrl+wheel zoom by `factor` at the pointer.
     pub fn zoom(&mut self, factor: f32) {
         self.events.push(egui::Event::Zoom(factor));

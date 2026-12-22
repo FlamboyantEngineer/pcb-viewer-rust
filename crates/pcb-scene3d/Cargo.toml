@@ -13,7 +13,7 @@ ecad-draw = { workspace = true }
 earcut = { workspace = true }
 i_overlay = { workspace = true }
 miniz_oxide = "0.9"
-serde_json = { workspace = true }
+serde_json = { workspace = true, optional = true }
 truck-meshalgo = { version = "0.4", default-features = false, features = ["tessellation"], optional = true }
 # STEP tests build sample solids. Keep their dependency behind the same feature
 # as truck-stepio, which already depends on truck-modeling.
@@ -27,14 +27,21 @@ liberation-fonts = ["ecad-draw/liberation-fonts"]
 ## STEP model support (pulls in the truck B-rep crates). Off by default:
 ## applications that show STEP models turn it on.
 step = ["dep:truck-meshalgo", "dep:truck-modeling", "dep:truck-stepio", "dep:truck-topology"]
+## Writes a scene as glTF binary (`glb::write_glb`). Off by default: showing a scene does not
+## need it.
+glb = ["dep:serde_json"]
 
 [lints]
 workspace = true
 
 [[example]]
 name = "model2glb"
-required-features = ["step"]
+required-features = ["step", "glb"]
 
 [[example]]
 name = "stepparts"
 required-features = ["step"]
+
+[[test]]
+name = "glb"
+required-features = ["glb"]

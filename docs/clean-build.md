@@ -9,14 +9,15 @@ keeps the same lease and the files produced by its earlier stages.
 
 | Task | Command |
 | --- | --- |
-| Check the six workspace crates | `python scripts/clean-build.py check --locked --workspace` |
+| Check the seven workspace crates | `python scripts/clean-build.py check --locked --workspace` |
 | Lint both feature sets | `python scripts/clean-build.py clippy --locked --workspace --all-targets -- -D warnings ::: clippy --locked --workspace --all-targets --all-features -- -D warnings` |
 | Test both feature sets | `python scripts/clean-build.py test --locked --workspace ::: test --locked --workspace --all-features` |
+| Test the drawing without the bundled fonts | `python scripts/clean-build.py test --locked -p ecad-draw -p ecad-svg` |
 | Check interactive drawing and picking against the bundled-font digests | `python scripts/clean-build.py test --locked -p ecad-egui --features liberation-fonts --test view_output` |
 | Measure synthetic large-board frame times | `python scripts/clean-build.py test --locked --release -p ecad-egui --test view_speed -- --ignored --nocapture` |
 | Compile benchmark targets | `python scripts/clean-build.py bench --locked --workspace --no-run` |
 | Run STEP model regressions | `python scripts/clean-build.py test --locked -p pcb-scene3d --features step` |
-| Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step --example model2glb -- "part.step" "part.glb"` |
+| Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- "part.step" "part.glb"` |
 | Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
 | Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps` |
@@ -36,8 +37,8 @@ editing the expected values. The table is evidence, never a cleanup input.
 ## Workspace ownership
 
 The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-draw`,
-`ecad-svg`, `ecad-egui` and `pcb-scene3d`. Both Cargo target and build directories
-resolve to the workspace's own `target/`. This project has no checked-in Cargo
+`ecad-svg`, `ecad-raster`, `ecad-egui` and `pcb-scene3d`. Both Cargo target and build
+directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
 The GitHub Actions workflow runs lint, tests and the web build as one invocation.
 It restores no target cache. Formatting with `cargo fmt --all --check` does not

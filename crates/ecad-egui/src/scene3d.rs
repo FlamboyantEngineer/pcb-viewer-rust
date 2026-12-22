@@ -4,6 +4,7 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod net;
+mod occluder;
 mod picking;
 mod progressive;
 mod surface;
@@ -88,8 +89,8 @@ pub struct Scene3dData {
     pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
     /// Models that could not be loaded, by path or name.
     pub missing_models: Vec<String>,
-    // Indices of solid board meshes, for occlusion during selection.
-    substrates: Vec<usize>,
+    // The solid board meshes, for occlusion during selection.
+    occluders: Vec<occluder::Occluder>,
     generation: u64,
 }
 
@@ -146,8 +147,8 @@ impl Scene3dData {
             if !keep(mesh) {
                 continue;
             }
-            if self.substrates.contains(&i) {
-                result.substrates.push(result.meshes.len());
+            if let Some(o) = self.occluders.iter().find(|o| o.mesh == i) {
+                result.occluders.push(o.moved(result.meshes.len()));
             }
             if let Some(id) = mesh.component {
                 let bounds = result.components.entry(id).or_insert(EMPTY_BOX);
@@ -181,7 +182,8 @@ impl Scene3dData {
             && (matches!(m.name.as_str(), "board_faces" | "board_edges")
                 || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper))
         {
-            self.substrates.push(self.meshes.len());
+            self.occluders
+                .push(occluder::Occluder::new(self.meshes.len()));
         }
         self.place(mesh, transform, component);
     }
@@ -433,7 +435,8 @@ impl OrbitCamera {
     }
 }
 
-fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<f32> {
+/// The distances at which a ray enters and leaves a box, if it meets it.
+fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<(f32, f32)> {
     let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
     for i in 0..3 {
         let inv = 1.0 / d[i];
@@ -447,7 +450,7 @@ fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<f32> {
             return None;
         }
     }
-    Some(t0)
+    Some((t0, t1))
 }
 
 /// What happened in the 3D view this frame.
@@ -457,14 +460,14 @@ pub struct Scene3dEvents {
     pub clicked: Option<Option<usize>>,
     /// Component double-clicked.
     pub double_clicked: Option<usize>,
-    /// Component under the pointer.
+    /// Component under the pointer; none while the pointer drags the view.
     pub hovered: Option<usize>,
     /// Shift, Ctrl or Cmd held on the click.
     pub additive: bool,
 }
 
 /// The parts of the scene a view shows.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Shown {
     components: bool,
     board: bool,
@@ -481,6 +484,16 @@ impl Shown {
             self.board
         }
     }
+}
+
+/// The last pick and all that it depends on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PickKey {
+    at: Pos2,
+    rect: Rect,
+    camera: OrbitCamera,
+    shown: Shown,
+    generation: u64,
 }
 
 /// An interactive 3D view of a board. Keep it between frames.
@@ -506,6 +519,10 @@ pub struct Scene3dView {
     net: Option<Arc<Scene3dData>>,
     fitted: bool,
     last: (Rect, [f32; 16]),
+    /// The component under a point, so that a resting pointer is picked once.
+    last_pick: Option<(PickKey, Option<usize>)>,
+    #[cfg(test)]
+    picks: u64,
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -534,6 +551,9 @@ impl Scene3dView {
             net: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
+            last_pick: None,
+            #[cfg(test)]
+            picks: 0,
         }
     }
 
@@ -541,6 +561,7 @@ impl Scene3dView {
     /// Use [`Scene3dData::filtered`] for a layer change and [`Self::fit`] to reframe.
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         self.data = data;
+        self.last_pick = None;
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
@@ -558,6 +579,13 @@ impl Scene3dView {
     /// The scene shown.
     pub fn data(&self) -> &Arc<Scene3dData> {
         &self.data
+    }
+
+    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.30 or ES 3.00
+    /// (desktop GL 3, WebGL 2). Known after the first frame was painted; the view then stays
+    /// empty, so show a message instead.
+    pub fn unavailable(&self) -> bool {
+        self.gpu.lock().is_ok_and(|g| g.failed)
     }
 
     /// Frames the board on the next frame.
@@ -600,6 +628,37 @@ impl Scene3dView {
         ))
     }
 
+    /// The visible component at a point of the view.
+    fn pick(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<usize> {
+        if !shown.components {
+            return None;
+        }
+        let key = PickKey {
+            at,
+            rect,
+            camera: self.camera,
+            shown,
+            generation: self.data.generation,
+        };
+        if let Some((last, part)) = self.last_pick
+            && last == key
+        {
+            return part;
+        }
+        #[cfg(test)]
+        {
+            self.picks += 1;
+        }
+        let ndc = [
+            (at.x - rect.center().x) / (rect.width() / 2.0),
+            (rect.center().y - at.y) / (rect.height() / 2.0),
+        ];
+        let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
+        let part = self.data.pick_component(o, d, shown);
+        self.last_pick = Some((key, part));
+        part
+    }
+
     /// Draws the view filling the available space, highlighting `selected` components.
     pub fn show(&mut self, ui: &mut Ui, selected: &BTreeSet<usize>) -> Scene3dEvents {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -640,35 +699,26 @@ impl Scene3dView {
                 self.camera.fit_aspect(self.data.bounds, aspect);
             }
         }
-        let pick = |cam: &OrbitCamera, p: Pos2| -> Option<usize> {
-            let ndc = [
-                (p.x - rect.center().x) / (rect.width() / 2.0),
-                (rect.center().y - p.y) / (rect.height() / 2.0),
-            ];
-            let (o, d) = cam.ray(ndc, aspect);
-            self.data.pick_component(o, d)
+        let shown = Shown {
+            components: self.show_components,
+            board: self.show_board,
+            copper: self.show_copper,
         };
+        // Not while the view turns or moves under the pointer, as in the 2D view.
         if let Some(p) = response.hover_pos()
-            && self.show_components
+            && !response.dragged()
         {
-            ev.hovered = pick(&self.camera, p);
+            ev.hovered = self.pick(rect, shown, p);
         }
-        if response.clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            ev.clicked = Some(if self.show_components {
-                pick(&self.camera, p)
-            } else {
-                None
-            });
-            ev.additive =
-                ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
-        }
-        if response.double_clicked()
-            && self.show_components
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            ev.double_clicked = pick(&self.camera, p);
+        if let Some(p) = response.interact_pointer_pos() {
+            if response.clicked() {
+                ev.clicked = Some(self.pick(rect, shown, p));
+                ev.additive =
+                    ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+            }
+            if response.double_clicked() {
+                ev.double_clicked = self.pick(rect, shown, p);
+            }
         }
 
         let size = (self.data.bounds.1[0] - self.data.bounds.0[0])
@@ -688,15 +738,12 @@ impl Scene3dView {
         );
         let gpu = self.gpu.clone();
         let selected = selected.clone();
-        let shown = Shown {
-            components: self.show_components,
-            board: self.show_board,
-            copper: self.show_copper,
-        };
         let (_, fwd, _, _) = self.camera.basis();
         let eye = self.camera.viewpoint();
+        let ctx = ui.ctx().clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
+                let failed = g.failed;
                 g.paint(
                     painter.gl(),
                     &data,
@@ -708,6 +755,10 @@ impl Scene3dView {
                     eye,
                     fwd,
                 );
+                if g.failed != failed {
+                    // Let the host see [`Self::unavailable`] on an idle screen too.
+                    ctx.request_repaint();
+                }
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -865,6 +916,15 @@ mod selection_tests {
         assert!(view.fitted);
         assert!((view.camera.yaw - 72.0).abs() < f32::EPSILON);
         assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_view_whose_shaders_do_not_build_is_unavailable() {
+        let view = Scene3dView::new(Arc::default());
+        assert!(!view.unavailable());
+        // What the paint callback leaves behind.
+        view.gpu.lock().unwrap().failed = true;
+        assert!(view.unavailable());
     }
 
     #[test]
@@ -1060,13 +1120,51 @@ mod gl {
         count: i32,
     }
 
+    /// Where the program keeps its uniforms, looked up once: each lookup is a string
+    /// comparison in the driver, or a call out of WebAssembly.
+    #[derive(Default)]
+    struct Uniforms {
+        vp: Option<glow::UniformLocation>,
+        view: Option<glow::UniformLocation>,
+        eye: Option<glow::UniformLocation>,
+        surface: Option<glow::UniformLocation>,
+        finish: Option<glow::UniformLocation>,
+        model: Option<glow::UniformLocation>,
+        normal: Option<glow::UniformLocation>,
+        color: Option<glow::UniformLocation>,
+        emissive: Option<glow::UniformLocation>,
+        tint: Option<glow::UniformLocation>,
+        fade: Option<glow::UniformLocation>,
+    }
+
+    impl Uniforms {
+        fn of(gl: &glow::Context, program: glow::Program) -> Self {
+            let at = |name: &str| unsafe { gl.get_uniform_location(program, name) };
+            Self {
+                vp: at("u_vp"),
+                view: at("u_view"),
+                eye: at("u_eye"),
+                surface: at("u_surface"),
+                finish: at("u_finish"),
+                model: at("u_model"),
+                normal: at("u_normal"),
+                color: at("u_color"),
+                emissive: at("u_emissive"),
+                tint: at("u_tint"),
+                fade: at("u_fade"),
+            }
+        }
+    }
+
     #[derive(Default)]
     pub(super) struct Gpu {
         /// The context the objects below were made in (its address), 0 before the first
         /// paint.
         context: usize,
         program: Option<glow::Program>,
-        failed: bool,
+        uniforms: Uniforms,
+        /// The shaders do not build here, so the view stays empty.
+        pub(super) failed: bool,
         /// Generations of the scene and of the net overlay last uploaded.
         generation: (u64, u64),
         /// One set of GL objects per distinct CPU buffer pair: placements of one model
@@ -1157,42 +1255,12 @@ mod gl {
             if let Some(p) = self.program {
                 return Some(p);
             }
-            let version = egui_glow::ShaderVersion::get(gl);
-            let mut header = version.version_declaration().to_owned();
-            header.push('\n');
-            if version.is_embedded() {
-                header.push_str("precision highp float;\n");
+            self.program = crate::glsl::compile(gl, "3D", VS, FS, &["a_pos", "a_normal"]);
+            self.failed = self.program.is_none();
+            if let Some(p) = self.program {
+                self.uniforms = Uniforms::of(gl, p);
             }
-            unsafe {
-                let program = gl.create_program().ok()?;
-                let mut shaders = Vec::new();
-                for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, FS)] {
-                    let s = gl.create_shader(kind).ok()?;
-                    gl.shader_source(s, &format!("{header}{src}"));
-                    gl.compile_shader(s);
-                    if !gl.get_shader_compile_status(s) {
-                        eprintln!("3D shader: {}", gl.get_shader_info_log(s));
-                        self.failed = true;
-                        return None;
-                    }
-                    gl.attach_shader(program, s);
-                    shaders.push(s);
-                }
-                gl.bind_attrib_location(program, 0, "a_pos");
-                gl.bind_attrib_location(program, 1, "a_normal");
-                gl.link_program(program);
-                if !gl.get_program_link_status(program) {
-                    eprintln!("3D program: {}", gl.get_program_info_log(program));
-                    self.failed = true;
-                    return None;
-                }
-                for s in shaders {
-                    gl.detach_shader(program, s);
-                    gl.delete_shader(s);
-                }
-                self.program = Some(program);
-                Some(program)
-            }
+            self.program
         }
 
         fn upload(&mut self, gl: &glow::Context, data: &Scene3dData, net: Option<&Scene3dData>) {
@@ -1296,23 +1364,10 @@ mod gl {
                 gl.disable(glow::BLEND);
                 gl.disable(glow::CULL_FACE);
                 gl.use_program(Some(program));
-                let loc = |n: &str| gl.get_uniform_location(program, n);
-                gl.uniform_matrix_4_f32_slice(loc("u_vp").as_ref(), false, vp);
-                gl.uniform_3_f32(
-                    loc("u_view").as_ref(),
-                    view_dir[0],
-                    view_dir[1],
-                    view_dir[2],
-                );
-                gl.uniform_3_f32(loc("u_eye").as_ref(), eye[0], eye[1], eye[2]);
-                let u_surface = loc("u_surface");
-                let u_finish = loc("u_finish");
-                let u_model = loc("u_model");
-                let u_normal = loc("u_normal");
-                let u_color = loc("u_color");
-                let u_emissive = loc("u_emissive");
-                let u_tint = loc("u_tint");
-                let u_fade = loc("u_fade");
+                let u = &self.uniforms;
+                gl.uniform_matrix_4_f32_slice(u.vp.as_ref(), false, vp);
+                gl.uniform_3_f32(u.view.as_ref(), view_dir[0], view_dir[1], view_dir[2]);
+                gl.uniform_3_f32(u.eye.as_ref(), eye[0], eye[1], eye[2]);
                 let board = data.meshes.len();
                 let mut offset = false;
                 // Resolve all opaque copper first. A thin laminate is one optical
@@ -1355,8 +1410,8 @@ mod gl {
                             offset = on_net;
                         }
                         let (tint, fade) = look.of(on_net);
-                        gl.uniform_4_f32_slice(u_tint.as_ref(), &tint);
-                        gl.uniform_4_f32_slice(u_fade.as_ref(), &fade);
+                        gl.uniform_4_f32_slice(u.tint.as_ref(), &tint);
+                        gl.uniform_4_f32_slice(u.fade.as_ref(), &fade);
                         let Some(up) = self.buffers.get(key) else {
                             continue;
                         };
@@ -1366,19 +1421,19 @@ mod gl {
                         } else {
                             (m.surface, [m.metallic, m.roughness], color)
                         };
-                        gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &m.transform);
+                        gl.uniform_matrix_4_f32_slice(u.model.as_ref(), false, &m.transform);
                         gl.uniform_matrix_3_f32_slice(
-                            u_normal.as_ref(),
+                            u.normal.as_ref(),
                             false,
                             &super::normal_matrix(&m.transform),
                         );
-                        gl.uniform_1_i32(u_surface.as_ref(), surface as i32);
+                        gl.uniform_1_i32(u.surface.as_ref(), surface as i32);
                         if surface != super::Surface::Model {
-                            gl.uniform_2_f32(u_finish.as_ref(), finish[0], finish[1]);
+                            gl.uniform_2_f32(u.finish.as_ref(), finish[0], finish[1]);
                         }
-                        gl.uniform_4_f32(u_color.as_ref(), color[0], color[1], color[2], color[3]);
+                        gl.uniform_4_f32(u.color.as_ref(), color[0], color[1], color[2], color[3]);
                         gl.uniform_3_f32(
-                            u_emissive.as_ref(),
+                            u.emissive.as_ref(),
                             emission[0],
                             emission[1],
                             emission[2],
@@ -1458,6 +1513,95 @@ mod gl {
     }
 }
 
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+    use crate::canvas::fixture::Harness;
+
+    /// A square board with part 1 above its left half and part 2 below its right half.
+    fn scene() -> Arc<Scene3dData> {
+        let identity = m32(&pcb_scene3d::math::IDENTITY);
+        let mut data = Scene3dData::default();
+        for (name, x, half, z, part) in [
+            ("board_faces", 0.0, 10.0, 0.0f64, None),
+            ("above", -5.0, 2.0, 1.0, Some(1)),
+            ("below", 5.0, 2.0, -1.0, Some(2)),
+        ] {
+            let mut m = Mesh::new(name, 0);
+            let at = |dx: f64, dy: f64| [x + dx * half, dy * half, z];
+            m.triangle(at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0));
+            m.triangle(at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0));
+            data.push(&m, &[], identity, part);
+        }
+        Arc::new(data)
+    }
+
+    fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
+        let mut events = Scene3dEvents::default();
+        h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
+        events
+    }
+
+    /// A view from the top, and where the middles of parts 1 and 2 are on the screen.
+    fn view(h: &mut Harness) -> (Scene3dView, [Pos2; 2]) {
+        let mut view = Scene3dView::new(scene());
+        view.camera.preset(ViewPreset::Top);
+        frame(h, &mut view);
+        let at = [[-5.0, 0.3, 1.0], [5.0, 0.3, -1.0]].map(|p| view.project(p).unwrap());
+        (view, at)
+    }
+
+    #[test]
+    fn a_resting_pointer_is_picked_once_and_a_drag_not_at_all() {
+        let mut h = Harness::new();
+        let (mut view, [above, below]) = view(&mut h);
+        h.hover(above.x, above.y);
+        for _ in 0..10 {
+            assert_eq!(frame(&mut h, &mut view).hovered, Some(1));
+        }
+        assert_eq!(view.picks, 1);
+        // A click where the pointer rests takes the answer there is.
+        h.click(above.x, above.y);
+        assert_eq!(frame(&mut h, &mut view).clicked, Some(Some(1)));
+        assert_eq!(view.picks, 1);
+        h.hover(below.x, below.y);
+        frame(&mut h, &mut view);
+        assert_eq!(view.picks, 2, "a moved pointer picks again");
+        view.set_data(scene());
+        frame(&mut h, &mut view);
+        assert_eq!(view.picks, 3, "another scene picks again");
+
+        h.hover(above.x, above.y);
+        frame(&mut h, &mut view);
+        h.primary(above.x, above.y, true);
+        frame(&mut h, &mut view);
+        let (before, yaw) = (view.picks, view.camera.yaw);
+        for i in 1..5_u8 {
+            h.hover(above.x + 10.0 * f32::from(i), above.y);
+            assert_eq!(frame(&mut h, &mut view).hovered, None);
+        }
+        assert!(
+            (view.camera.yaw - yaw).abs() > 1.0,
+            "the drag turns the view"
+        );
+        assert_eq!(view.picks, before);
+    }
+
+    #[test]
+    fn a_part_seen_through_a_hidden_board_is_hovered_and_clicked() {
+        let mut h = Harness::new();
+        let (mut view, [_, below]) = view(&mut h);
+        h.hover(below.x, below.y);
+        assert_eq!(frame(&mut h, &mut view).hovered, None, "behind the board");
+        view.show_board = false;
+        assert_eq!(frame(&mut h, &mut view).hovered, Some(2));
+        h.click(below.x, below.y);
+        assert_eq!(frame(&mut h, &mut view).clicked, Some(Some(2)));
+        view.show_board = true;
+        assert_eq!(frame(&mut h, &mut view).hovered, None);
+    }
+}
+
 /// Loads models from files held in memory, such as files dropped into a web page.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryModels {
@@ -1498,7 +1642,7 @@ impl MemoryModels {
                     candidates.push(base.clone());
                     if let Some((_, ext)) = name.rsplit_once('.') {
                         let stem = &base[..base.len() - ext.len() - 1];
-                        for alternate in ["step", "stp", "wrl", "vrml", "stl", "stpz", "wrz"] {
+                        for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
                             if !ext.eq_ignore_ascii_case(alternate) {
                                 candidates.push(format!("{stem}.{alternate}"));
                             }

@@ -9,7 +9,7 @@ use ecad_model::{Board, Layer, Side};
 
 use super::{Canvas, NetRef, palette};
 use crate::capture::check_nets;
-use crate::raster::{ItemKind, drawing, mask_items, net_map_in, paint, shapes};
+use crate::raster::{ItemKind, drawing, mask_items, net_map_in, paint, shape};
 use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
 
 /// What to check under courtyards.
@@ -125,10 +125,10 @@ fn enclosed(frame: &Frame, prims: &[Prim]) -> Vec<usize> {
         return Vec::new();
     }
     let sub = frame.sub(i0, j0, (i1 - i0) as u32, (j1 - j0) as u32);
-    let mut pm = resvg::tiny_skia::Pixmap::new(sub.width, sub.height).expect("non-empty");
+    let mut pm = tiny_skia::Pixmap::new(sub.width, sub.height).expect("non-empty");
     for p in prims {
-        for s in shapes(p, &sub) {
-            paint(&mut pm, &s, resvg::tiny_skia::Color::WHITE, false);
+        if let Some(s) = shape(p, &sub) {
+            paint(&mut pm, &s, tiny_skia::Color::WHITE, false);
         }
     }
     let wall: Vec<bool> = pm.pixels().iter().map(|p| p.alpha() > 0).collect();

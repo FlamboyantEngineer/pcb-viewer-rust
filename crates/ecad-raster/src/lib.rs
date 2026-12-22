@@ -24,6 +24,7 @@ mod color;
 mod direct;
 mod dist;
 mod frame;
+mod png;
 mod raster;
 mod stack;
 

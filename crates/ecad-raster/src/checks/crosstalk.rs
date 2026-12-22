@@ -97,6 +97,80 @@ struct Acc {
     hi: [u32; 2],
 }
 
+/// The disc of `r_px` pixels, row by row: how far down (or up) a row lies and how many
+/// pixels of it lie within reach to either side.
+fn reach(r_px: f32) -> Vec<(isize, usize)> {
+    let r = r_px.ceil() as isize;
+    let inside = |dx: isize, dy: isize| ((dx * dx + dy * dy) as f32) <= r_px * r_px;
+    (-r..=r)
+        .filter_map(|dy| {
+            let half = (0..=r).rev().find(|&dx| inside(dx, dy))?;
+            Some((dy, half as usize))
+        })
+        .collect()
+}
+
+/// The copper of a [`NetMap`] with a net, as runs of one net along each row, so that finding
+/// the nets near a pixel costs a lookup per row of the disc and not one per pixel.
+struct NetRuns {
+    /// First pixel, pixel after the last, and net; row after row, left to right.
+    runs: Vec<(usize, usize, usize)>,
+    /// Where each row starts in `runs`, and the end of the last.
+    rows: Vec<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Rows and runs looked at by [`NetRuns::near`] on this thread.
+    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl NetRuns {
+    fn new(map: &NetMap) -> NetRuns {
+        let mut out = NetRuns {
+            runs: Vec::new(),
+            rows: vec![0],
+        };
+        for row in map.ids.chunks_exact((map.width as usize).max(1)) {
+            let mut x = 0;
+            for run in row.chunk_by(|a, b| a == b) {
+                let end = x + run.len();
+                if run[0] != 0 && run[0] != NetMap::NO_NET {
+                    out.runs.push((x, end, run[0] as usize - 1));
+                }
+                x = end;
+            }
+            out.rows.push(out.runs.len());
+        }
+        out
+    }
+
+    /// Puts the nets within `reach` of pixel `(x, y)` in `near`, each once.
+    fn near(&self, x: usize, y: usize, reach: &[(isize, usize)], near: &mut Vec<usize>) {
+        near.clear();
+        for &(dy, half) in reach {
+            let Some(row) = y.checked_add_signed(dy) else {
+                continue;
+            };
+            let (Some(&from), Some(&to)) = (self.rows.get(row), self.rows.get(row + 1)) else {
+                continue;
+            };
+            let runs = &self.runs[from..to];
+            // The first run that ends right of the reach's left end, and on from there.
+            let first = runs.partition_point(|&(_, end, _)| end + half <= x);
+            #[cfg(test)]
+            VISITED.with(|v| v.set(v.get() + 1));
+            for &(_, _, net) in runs[first..].iter().take_while(|r| r.0 <= x + half) {
+                #[cfg(test)]
+                VISITED.with(|v| v.set(v.get() + 1));
+                if !near.contains(&net) {
+                    near.push(net);
+                }
+            }
+        }
+    }
+}
+
 /// Finds copper of different nets on neighbouring layers that lies over each other (or
 /// within `distance_mm` sideways).
 ///
@@ -144,16 +218,8 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
         }
     };
     let board_area = (!request.no_images).then(|| board_mask(board, &frame));
-    let r = r_px.ceil() as i64;
-    let mut offsets = Vec::new();
-    for dy in -r..=r {
-        for dx in -r..=r {
-            if ((dx * dx + dy * dy) as f32) <= r_px * r_px {
-                offsets.push((dx, dy));
-            }
-        }
-    }
-    let (w, h) = (i64::from(frame.width), i64::from(frame.height));
+    let reach = reach(r_px);
+    let w = frame.width as usize;
     let mut found: Vec<CrosstalkPair> = Vec::new();
     let mut checked = Vec::new();
     let mut images = Vec::new();
@@ -167,22 +233,12 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
         let b = net_map_in(&d, &frame, lb, Some(&kinds));
         let mut acc: HashMap<(usize, usize), Acc> = HashMap::new();
         let mut hit = board_area.as_ref().map(|_| Mask::new(&frame));
+        let upper = NetRuns::new(&a);
         let mut near: Vec<usize> = Vec::new();
         for i in 0..b.ids.len() {
             let Some(Some(nb)) = b.net(i) else { continue };
-            let (x, y) = ((i as i64) % w, (i as i64) / w);
-            near.clear();
-            for (dx, dy) in &offsets {
-                let (nx, ny) = (x + dx, y + dy);
-                if nx < 0 || ny < 0 || nx >= w || ny >= h {
-                    continue;
-                }
-                if let Some(Some(na)) = a.net((ny * w + nx) as usize)
-                    && !near.contains(&na)
-                {
-                    near.push(na);
-                }
-            }
+            let (x, y) = (i % w, i / w);
+            upper.near(x, y, &reach, &mut near);
             for &na in &near {
                 if !wanted(Some(na), Some(nb)) {
                     continue;
@@ -271,6 +327,106 @@ mod tests {
     use crate::raster::tests::slot_board;
     use ecad_model::board::{Net, Track};
     use ecad_model::geometry::{Point, Shape, mm};
+
+    /// The nets of `a` within `r_px` of pixel `(x, y)`, pixel by pixel: what
+    /// [`NetRuns::near`] must find.
+    fn disc_scan(a: &NetMap, x: i64, y: i64, r_px: f32) -> BTreeSet<usize> {
+        let r = r_px.ceil() as i64;
+        let (w, h) = (i64::from(a.width), i64::from(a.height));
+        let mut near = BTreeSet::new();
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let (nx, ny) = (x + dx, y + dy);
+                if ((dx * dx + dy * dy) as f32) <= r_px * r_px
+                    && (0..w).contains(&nx)
+                    && (0..h).contains(&ny)
+                    && let Some(Some(n)) = a.net((ny * w + nx) as usize)
+                {
+                    near.insert(n);
+                }
+            }
+        }
+        near
+    }
+
+    #[test]
+    fn near_nets_match_the_disc_scan() {
+        let (width, height) = (70, 45);
+        let mut state = 7u32;
+        let mut random = |n: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) % n
+        };
+        // Sparse to full maps, of short to long runs, with copper that has no net.
+        for (gap, longest) in [(0, 4), (3, 3), (12, 9), (60, 2), (200, 30)] {
+            let mut ids = Vec::new();
+            while ids.len() < (width * height) as usize {
+                let id = match random(6) {
+                    0 => NetMap::NO_NET,
+                    n => n,
+                };
+                let (blank, run) = (random(gap + 1), random(longest) + 1);
+                ids.extend(std::iter::repeat_n(0, blank as usize));
+                ids.extend(std::iter::repeat_n(id, run as usize));
+            }
+            ids.truncate((width * height) as usize);
+            let map = NetMap { width, height, ids };
+            let runs = NetRuns::new(&map);
+            let mut near = Vec::new();
+            for r_px in [0.0, 1.0, 1.5, 5.5, 31.999, 32.0] {
+                let reach = reach(r_px);
+                for y in (0..height).step_by(4) {
+                    for x in (0..width).step_by(3).chain([width - 1]) {
+                        runs.near(x as usize, y as usize, &reach, &mut near);
+                        let found: BTreeSet<usize> = near.iter().copied().collect();
+                        assert_eq!(found.len(), near.len(), "each once");
+                        let want = disc_scan(&map, i64::from(x), i64::from(y), r_px);
+                        assert_eq!(found, want, "({x}, {y}) within {r_px}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// V7-3: the work per copper pixel follows the distance, not its square.
+    #[test]
+    fn a_wide_distance_costs_a_lookup_per_row() {
+        let mut b = slot_board();
+        b.zones.clear();
+        b.tracks[0].net = Some(0);
+        let mut below = b.tracks[0].clone();
+        below.layer = Layer::BOTTOM_COPPER;
+        below.net = Some(1);
+        b.tracks.push(below);
+        let frame = FrameSpec {
+            px_per_mm: Some(20.0),
+            max_width: 2000,
+            max_height: 2000,
+            ..FrameSpec::default()
+        };
+        let lower = crate::layer_mask(
+            &b,
+            &Frame::for_board(&b, &frame).unwrap(),
+            Layer::BOTTOM_COPPER,
+            None,
+            None,
+        );
+        VISITED.with(|v| v.set(0));
+        let r = crosstalk(
+            &b,
+            &CrosstalkRequest {
+                frame,
+                distance_mm: MAX_DISTANCE_PX / 20.0,
+                no_images: true,
+                ..CrosstalkRequest::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.pairs.len(), 1, "{r:?}");
+        let visited = VISITED.with(std::cell::Cell::get);
+        let bound = lower.count() * 4 * MAX_DISTANCE_PX as usize;
+        assert!(visited < bound, "{visited} lookups, bound {bound}");
+    }
 
     #[test]
     fn crossing_and_parallel_tracks() {
