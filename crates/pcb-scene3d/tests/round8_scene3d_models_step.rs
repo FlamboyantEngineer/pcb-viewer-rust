@@ -741,3 +741,47 @@ fn a_far_control_point_does_not_hold_the_reader() {
         assert!(got.triangles >= 12, "{far}: {got:?}");
     }
 }
+
+/// SM8-9: a unit under any name is what its factor says.
+#[test]
+fn a_length_unit_is_read_by_its_factor() {
+    let read = |name: &str, measure: &str, more: &str| {
+        let units = format!(
+            "#1=(CONVERSION_BASED_UNIT('{name}',#3) LENGTH_UNIT() NAMED_UNIT(#5));\n\
+             #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) \
+             REPRESENTATION_CONTEXT('',''));\n#3={measure};\n\
+             #4=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));\n\
+             #5=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n{more}"
+        );
+        let mut w = cube();
+        let solid = w.solid("");
+        w.shape(&[solid]);
+        look(name, &file(&units, &w.text)).hi[0]
+    };
+    let measure = |factor: &str| format!("LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({factor}),#4)");
+    let complex = "(LENGTH_MEASURE_WITH_UNIT() MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#4))";
+    for (name, measure, want) in [
+        ("INCH", measure("25.4"), 25.4),
+        ("INCHES", measure("25.4"), 25.4),
+        ("INCH_25.4", measure("25.4"), 25.4),
+        ("METRE", measure("1000."), 1000.0),
+        ("zoll", complex.to_owned(), 25.4),
+        // A known name stands even beside a factor that is wrong.
+        ("inch", measure("1."), 25.4),
+        // A factor that is none leaves the millimetre of the file.
+        ("odd", measure("-3."), 1.0),
+        (
+            "itself",
+            "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#1)".to_owned(),
+            1.0,
+        ),
+    ] {
+        let got = read(name, &measure, "");
+        assert!((got - want).abs() < 1e-3, "{name}: {got}");
+    }
+    // A unit made of a unit.
+    let more = "#6=(CONVERSION_BASED_UNIT('DOZEN',#7) LENGTH_UNIT() NAMED_UNIT(#5));\n\
+                #7=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#4);\n";
+    let gross = "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(12.),#6)";
+    assert!((read("GROSS", gross, more) - 144.0).abs() < 1e-3);
+}

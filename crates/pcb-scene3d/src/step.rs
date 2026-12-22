@@ -381,9 +381,13 @@ impl<'a> Index<'a> {
             .copied()
     }
 
-    /// Millimetres per coordinate for a named length unit. Angle and solid-angle
+    /// Millimetres per coordinate for a length unit. Angle and solid-angle
     /// units often share the same assignment list.
     fn unit_scale(&self, id: u64) -> Option<f64> {
+        self.unit_scale_within(id, MAX_UNIT_CHAIN)
+    }
+
+    fn unit_scale_within(&self, id: u64, chain: usize) -> Option<f64> {
         self.record(id, "LENGTH_UNIT")?;
         if let Some(si) = self.record(id, "SI_UNIT") {
             let prefix = match args(si).first() {
@@ -400,16 +404,28 @@ impl<'a> Index<'a> {
                 _ => 1000.0,
             });
         }
-        let unit = self.record(id, "CONVERSION_BASED_UNIT")?;
-        let Parameter::String(name) = args(unit).first()? else {
+        let a = args(self.record(id, "CONVERSION_BASED_UNIT")?);
+        if let Some(Parameter::String(name)) = a.first() {
+            match name.trim().to_ascii_uppercase().as_str() {
+                "INCH" | "IN" => return Some(25.4),
+                "FOOT" | "FT" => return Some(304.8),
+                "MIL" | "THOU" => return Some(0.0254),
+                _ => {}
+            }
+        }
+        // Any other name is free text; the unit is a number of another one.
+        let measure = self.records.get(&a.get(1).and_then(as_ref)?)?;
+        let [value, unit, ..] = measure
+            .iter()
+            .filter(|r| r.name.ends_with("MEASURE_WITH_UNIT"))
+            .map(|r| args(r))
+            .find(|a| a.len() >= 2)?
+        else {
             return None;
         };
-        match name.trim().to_ascii_uppercase().as_str() {
-            "INCH" | "IN" => Some(25.4),
-            "FOOT" | "FT" => Some(304.8),
-            "MIL" | "THOU" => Some(0.0254),
-            _ => None,
-        }
+        let scale =
+            as_f64(value)? * self.unit_scale_within(as_ref(unit)?, chain.checked_sub(1)?)?;
+        (scale.is_finite() && scale > 0.0).then_some(scale)
     }
 
     fn context_scale(&self, context: u64) -> Option<f64> {
@@ -686,6 +702,9 @@ impl<'a> Index<'a> {
         out
     }
 }
+
+/// Longest chain of length units defined by others, against cycles.
+const MAX_UNIT_CHAIN: usize = 4;
 
 fn is_representation(r: &Record) -> bool {
     r.name.ends_with("SHAPE_REPRESENTATION") || r.name == "REPRESENTATION"

@@ -35,7 +35,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 ## PV-MOD-3 STEP
 
 - **3.1** Solids and shells are cut into triangles within 0.01 mm. Length units in the file are
-  converted to millimetres.
+  converted to millimetres. A unit named inch, foot or mil has its usual size, any other one the
+  factor the file gives.
 - **3.2** Colours come from `STYLED_ITEM`, per face. A face without a colour is grey.
 - **3.3** Assemblies are placed, nested ones too.
 - **3.4** `step::parts` lists the parts of a file with their names and colours; `step::recolor` changes
