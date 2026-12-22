@@ -2,7 +2,9 @@
 
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
-use ecad_model::geometry::{Contour, HAlign, Point, Shape, Size, Text, TextStyle, VAlign, mm};
+use ecad_model::geometry::{
+    Contour, HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm,
+};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
 use ecad_svg::{PcbOptions, View, render_board, render_sheet};
@@ -306,6 +308,9 @@ fn backslash_overbars_only_on_net_identifiers() {
     note.style.font = Some("Arial".into());
     let mut name = text("R\\S\\T", p(10.0, 30.0));
     name.style.font = Some("Arial".into());
+    // As the text of an Altium file says it is: a backslash in a KiCad name is a character.
+    note.style.metrics = TextMetrics::Altium;
+    name.style.metrics = TextMetrics::Altium;
     let sheet = Sheet {
         texts: vec![note],
         labels: vec![NetLabel {
