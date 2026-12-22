@@ -17,6 +17,7 @@ panics. Constants named here are in the code of the crate given.
 | Sheet frame (`ecad-draw`) | 512 zones per side | the rest is not drawn |
 | Label text gap (`ecad-draw`) | 0 to 10 text heights | the nearest of them, 0.15 when not finite |
 | Clear items (`ecad-svg`) | 256 held for one mask | the next ones get a new mask |
+| Nested groups (`ecad-svg`) | `log2(n) + 2` for `n` runs of clear items in a layer | masks repeat items instead |
 | Fill check (`ecad-draw`) | 32 strip entries and 256 comparisons per point | the polygon is resolved by a boolean operation |
 | Captures (`ecad-raster`) | 6 images, 16 384 pixels per side, default 1568 | error `too_many_images`, `image_too_large` |
 | Report lists (`ecad-raster`) | 50 entries by default | cut, the total is given |
