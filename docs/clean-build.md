@@ -53,8 +53,12 @@ Sibling checkouts and their independent
 outputs, the registry, installed toolchains, tracked source and test fixtures,
 font files and licences, reference geometry, baselines, user CAD files and exported
 artifacts stay outside cleanup. Building this library as a path dependency does
-not launch its cleaner. The optional `--suite` controller does not run
-from this repository. This library's own commands always work independently of that controller.
+not launch its cleaner.
+
+The file readers (`altium-tools-rust`, `kicad-tools-rust`, `gerbers-tools-rust`) use this script
+too. Their `scripts/clean-build.py` is a launcher that runs the one here for their own checkout:
+it locks and cleans the reader, never this workspace. Its text is in
+`scripts/test_clean_build.py`, which tests it; change it there and in the readers together.
 
 ### Earlier local probes
 

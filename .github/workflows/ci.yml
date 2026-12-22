@@ -37,7 +37,6 @@ jobs:
 
       # A fixed version, bumped on purpose: each new stable adds pedantic lints, which would
       # turn an unchanged commit red.
-      # clean-build.py knows the output layout of this Cargo; with 1.97.0 its own test fails.
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -83,8 +82,9 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           python scripts/clean-build.py check --locked --workspace --all-features
 
-  # The file readers build against ecad-model. This tells when a change to it breaks one, and
-  # does not fail the run: the readers' own branches may be broken, or follow the change later.
+  # The file readers build against ecad-model, with the clean-build.py of this repository. This
+  # tells when a change to either breaks one, and does not fail the run: the readers' own branches
+  # may be broken, or follow the change later.
   readers:
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -113,10 +113,10 @@ jobs:
         with:
           toolchain: 1.100.1
       # Every reader is checked, also after one failed.
-      - name: Check the readers against this model
+      - name: Check the readers against this model and build script
         run: |
           failed=0
           for reader in kicad-tools-rust altium-tools-rust gerbers-tools-rust; do
-            (cd "$reader" && cargo check --locked) || failed=1
+            (cd "$reader" && python3 scripts/clean-build.py check --locked) || failed=1
           done
           exit "$failed"
