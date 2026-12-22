@@ -42,8 +42,9 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
   All instances of a part are shown. A `MAPPED_ITEM` whose target is a
   `CARTESIAN_TRANSFORMATION_OPERATOR_3D` is not read. The wall of a void has the place and the colour
   of its solid, and belongs to the same part.
-- **3.4** `step::parts` lists the parts of a file with their names and colours; `step::recolor` changes
-  colours.
+- **3.4** `step::parts` lists the parts of a file with their names and colours. Names are decoded from
+  the control directives of ISO 10303-21. `step::recolor` changes colours, clamped to 0..=1. It gives
+  `None` for a colour that is not finite and for a part without faces.
 - **3.5** Faces the geometry library cannot cut are left out, and only these: the other faces of the
   shell keep their outlines and colours. When nothing remains the model is not loaded.
 - **3.6** The text may start with a byte order mark, blank lines and comments. Empty lists and binary

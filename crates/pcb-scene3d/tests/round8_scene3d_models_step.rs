@@ -940,3 +940,68 @@ fn mapped_items_are_placed() {
     w.place(part, whole, origin, frames[0]);
     assert_seen("both", &look("both", &w.file()), 12.0, lo, hi, 1e-4);
 }
+
+/// SM8-15: solids without a name look up their product once, not once per solid and record.
+#[test]
+fn unnamed_solids_take_as_long_as_named_ones() {
+    let solids = |n: usize, name: &str| {
+        let mut w = Writer::new();
+        let mut items = Vec::new();
+        for k in 0..n {
+            w.cube([k as f64 * 2.0, 0.0, 0.0], 1.0);
+            items.push(w.solid(name));
+        }
+        let shape = w.shape(&items);
+        w.text.push_str("#10=PRODUCT('P','strip','',(#19));\n#11=PRODUCT_DEFINITION_FORMATION('','',#10);\n#12=PRODUCT_DEFINITION('','',#11,#19);\n#13=PRODUCT_DEFINITION_SHAPE('','',#12);\n#14=SHAPE_DEFINITION_REPRESENTATION(#13,#15);\n#15=SHAPE_REPRESENTATION('',(#19),#2);\n");
+        writeln!(
+            w.text,
+            "#16=SHAPE_REPRESENTATION_RELATIONSHIP('','',#15,#{shape});"
+        )
+        .unwrap();
+        w.file()
+    };
+    let timed = |text: &str| {
+        let start = Instant::now();
+        let list = parts(text).unwrap();
+        (list, start.elapsed())
+    };
+    let (named, named_time) = timed(&solids(200, "x"));
+    let (unnamed, unnamed_time) = timed(&solids(200, ""));
+    assert_eq!((named.len(), unnamed.len()), (200, 200));
+    assert!(named.iter().all(|p| p.name == "x"));
+    assert!(unnamed.iter().all(|p| p.name == "P"));
+    let limit = named_time * 2 + Duration::from_secs(1);
+    assert!(
+        unnamed_time < limit,
+        "{unnamed_time:?} against {named_time:?}"
+    );
+}
+
+/// SM8-16: names are shown as they are meant.
+#[test]
+fn part_names_are_decoded() {
+    let list = parts(&cube().single("Geh\\X2\\00E4\\X0\\use")).unwrap();
+    assert_eq!(list[0].name, "Geh\u{e4}use");
+}
+
+/// SM8-17: every colour gives a file that reads.
+#[test]
+fn any_colour_can_be_written() {
+    let text = cube_file();
+    let list = parts(&text).unwrap();
+    let color = |c: [f32; 4]| recolor(&text, &[(&list[0], c)]);
+    for (given, want) in [
+        ([1e-6, 0.5, 0.5, 1.0], [1e-6, 0.5, 0.5, 1.0]),
+        ([0.5, 0.5, 0.5, 0.999_999], [0.5, 0.5, 0.5, 0.999_999]),
+        ([-1.0, 2.0, 1e-30, 1.0], [0.0, 1.0, 0.0, 1.0]),
+    ] {
+        let written = color(given).expect("colours");
+        let read = parts(&written).expect("still reads")[0].color.unwrap();
+        let near = (0..4).all(|k: usize| (read[k] - want[k]).abs() < 1e-7);
+        assert!(near, "{given:?}: {read:?}");
+    }
+    for bad in [f32::NAN, f32::INFINITY] {
+        assert!(color([bad, 0.0, 0.0, 1.0]).is_none());
+        assert!(color([0.0, 0.0, 0.0, bad]).is_none());
+    }
+}

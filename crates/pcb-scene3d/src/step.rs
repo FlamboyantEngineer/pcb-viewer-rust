@@ -11,8 +11,10 @@ mod repair;
 mod shell;
 mod tessellation;
 
+use parts::Products;
 pub use parts::{StepPart, parts, recolor};
 
+use std::cell::OnceCell;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -312,6 +314,7 @@ struct Index<'a> {
     void_shells: HashSet<u64>,
     /// Shells used with their faces turned over (`ORIENTED_CLOSED_SHELL` with `.F.`).
     turned_shells: HashSet<u64>,
+    products: OnceCell<Products>,
 }
 
 fn args(r: &Record) -> &[Parameter] {
@@ -420,6 +423,7 @@ impl<'a> Index<'a> {
             solid_of_shell,
             void_shells,
             turned_shells,
+            products: OnceCell::new(),
         }
     }
 

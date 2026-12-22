@@ -6,7 +6,9 @@
 //! the face instead, a pocket or a hole, stays with it. A pin that leaves over a slot or a step
 //! has no such loop, but it is slender and meets the rest in inside corners only.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 
@@ -105,8 +107,15 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
 
 /// Writes sRGB colours for parts of a STEP file (from [`parts`]) into its text, and leaves
 /// everything else in it as it was. `None` when the file does not read or has no
-/// representation to attach a colour to, or when a part has no faces.
+/// representation to attach a colour to, or when a part has no faces
+/// or a colour is not finite. Colours are clamped to 0..=1.
 pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
+    let unusable = |(part, color): &(&StepPart, [f32; 4])| {
+        part.faces.is_empty() || !color.iter().all(|v| v.is_finite())
+    };
+    if colors.iter().any(unusable) {
+        return None;
+    }
     let data = exchange::read(text)?;
     let index = Index::new(&data.entities);
     let statements = statements(text)?;
@@ -142,18 +151,20 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
         let _ = writeln!(added, "#{id}={entity};");
         id
     };
-    for (part, [r, g, b, a]) in colors {
-        let rgb = new(&mut added, format!("COLOUR_RGB('',{r:?},{g:?},{b:?})"));
+    for (part, color) in colors {
+        // A STEP real has a decimal point and no lower case exponent.
+        let [r, g, b, a] = color.map(|v| v.clamp(0.0, 1.0));
+        let rgb = new(&mut added, format!("COLOUR_RGB('',{r:.9},{g:.9},{b:.9})"));
         let fill = new(&mut added, format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
         let fill = new(&mut added, format!("FILL_AREA_STYLE('',(#{fill}))"));
         let mut side = format!(
             "#{}",
             new(&mut added, format!("SURFACE_STYLE_FILL_AREA(#{fill})"))
         );
-        if *a < 1.0 {
+        if a < 1.0 {
             let clear = new(
                 &mut added,
-                format!("SURFACE_STYLE_TRANSPARENT({:?})", 1.0 - a),
+                format!("SURFACE_STYLE_TRANSPARENT({:.9})", 1.0 - a),
             );
             let shade = format!(
                 "SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{rgb},(#{clear}))"
@@ -503,7 +514,7 @@ impl Index<'_> {
     /// The name of the solid a shell belongs to, or of the product it represents.
     fn name_of_shell(&self, shell: u64) -> String {
         let text = |r: &Record, i: usize| match args(r).get(i) {
-            Some(Parameter::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Some(Parameter::String(s)) if !s.trim().is_empty() => Some(decoded(s.trim())),
             _ => None,
         };
         let solid = self.solid_of_shell.get(&shell).copied().unwrap_or(shell);
@@ -517,51 +528,174 @@ impl Index<'_> {
 
     /// The product whose shape holds an item.
     fn product_of(&self, item: u64) -> Option<&Record> {
-        let holds = |rep: u64| {
-            let mut items = Vec::new();
-            for r in self.records.get(&rep).into_iter().flatten() {
-                if is_representation(r)
-                    && let Some(list) = args(r).get(1)
-                {
-                    refs(list, &mut items);
+        let products = self.products.get_or_init(|| Products::new(self));
+        let shapes = products.shapes_of(item)?;
+        self.record(products.of_shapes(self, shapes)?, "PRODUCT")
+    }
+}
+
+/// How the items of a file belong to its products, collected once for all of them.
+#[derive(Default)]
+pub(super) struct Products {
+    /// The representations that list each item, in id order.
+    holders: HashMap<u64, Vec<u64>>,
+    /// The plain links of each representation: the link's place in the file, and the other end.
+    links: HashMap<u64, Vec<(usize, u64)>>,
+    /// The first product definition shape of each representation, and its place in the file.
+    definitions: HashMap<u64, (usize, u64)>,
+    /// The product by the representations that list an item; many items share these.
+    known: RefCell<HashMap<Vec<u64>, Option<u64>>>,
+}
+
+impl Products {
+    fn new(index: &Index) -> Self {
+        let mut out = Self::default();
+        let records = index
+            .records
+            .iter()
+            .flat_map(|(&id, rs)| rs.iter().map(move |r| (id, *r)));
+        for (place, (id, r)) in records.enumerate() {
+            let a = args(r);
+            if is_representation(r)
+                && let Some(list) = a.get(1)
+            {
+                let mut items = Vec::new();
+                refs(list, &mut items);
+                for item in items {
+                    let holders = out.holders.entry(item).or_default();
+                    if holders.last() != Some(&id) {
+                        holders.push(id);
+                    }
                 }
             }
-            items.contains(&item)
-        };
-        let mut shapes: Vec<u64> = (self.records.keys().copied())
-            .filter(|&r| holds(r))
-            .collect();
-        for r in self.records.values().flatten() {
             if r.name == "SHAPE_REPRESENTATION_RELATIONSHIP"
-                && let [_, _, a, b] = args(r)
+                && let [_, _, a, b] = a
                 && let (Some(a), Some(b)) = (as_ref(a), as_ref(b))
             {
-                if shapes.contains(&a) {
-                    shapes.push(b);
-                } else if shapes.contains(&b) {
-                    shapes.push(a);
-                }
+                out.links.entry(a).or_default().push((place, b));
+                out.links.entry(b).or_default().push((place, a));
+            }
+            if r.name == "SHAPE_DEFINITION_REPRESENTATION"
+                && let (Some(shape), Some(definition)) =
+                    (a.get(1).and_then(as_ref), a.first().and_then(as_ref))
+            {
+                out.definitions.entry(shape).or_insert((place, definition));
             }
         }
-        let definition = self.records.values().flatten().find_map(|r| {
-            let shape = args(r).get(1).and_then(as_ref)?;
-            (r.name == "SHAPE_DEFINITION_REPRESENTATION" && shapes.contains(&shape))
-                .then(|| args(r).first().and_then(as_ref))?
-        })?;
-        // Definition shape, definition, formation, product.
-        let mut at = vec![definition];
-        for _ in 0..4 {
-            if let Some(product) = at.iter().find_map(|&id| self.record(id, "PRODUCT")) {
-                return Some(product);
-            }
-            let mut deeper = Vec::new();
-            for r in at.iter().filter_map(|id| self.records.get(id)).flatten() {
-                refs(&r.parameter, &mut deeper);
-            }
-            at = deeper;
-        }
-        None
+        out
     }
+
+    fn shapes_of(&self, item: u64) -> Option<&Vec<u64>> {
+        self.holders.get(&item)
+    }
+
+    /// The `PRODUCT` that representations stand for, themselves or through plain links.
+    fn of_shapes(&self, index: &Index, shapes: &Vec<u64>) -> Option<u64> {
+        if let Some(known) = self.known.borrow().get(shapes) {
+            return *known;
+        }
+        // The links are followed in file order, once each.
+        let mut all: HashSet<u64> = HashSet::new();
+        let mut open = BinaryHeap::new();
+        let mut at = None;
+        let mut fresh = shapes.clone();
+        loop {
+            for shape in fresh.drain(..).filter(|s| all.insert(*s)) {
+                let links = self.links.get(&shape).into_iter().flatten();
+                open.extend(links.filter(|l| Some(l.0) > at).map(|l| Reverse(*l)));
+            }
+            let Some(Reverse((place, shape))) = open.pop() else {
+                break;
+            };
+            at = Some(place);
+            fresh.push(shape);
+        }
+        let definition = all.iter().filter_map(|s| self.definitions.get(s)).min();
+        let product = definition.and_then(|&(_, shape)| product_of_definition(index, shape));
+        self.known.borrow_mut().insert(shapes.clone(), product);
+        product
+    }
+}
+
+/// The product of a product definition shape.
+fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
+    // Definition shape, definition, formation, product.
+    let mut at = vec![shape];
+    for _ in 0..4 {
+        if let Some(&product) = at.iter().find(|&&id| index.record(id, "PRODUCT").is_some()) {
+            return Some(product);
+        }
+        let mut deeper = Vec::new();
+        for r in at.iter().filter_map(|id| index.records.get(id)).flatten() {
+            refs(&r.parameter, &mut deeper);
+        }
+        at = deeper;
+    }
+    None
+}
+
+/// The text of a string whose characters outside ASCII are written as control directives of
+/// ISO 10303-21. A directive that is not complete stays as it is written.
+fn decoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some((read, after)) = directive(rest) {
+            out.push_str(&read);
+            rest = after;
+        } else {
+            out.push('\\');
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the directive after a reverse solidus stands for, and the text after it.
+fn directive(text: &str) -> Option<(String, &str)> {
+    if let Some(after) = text.strip_prefix('\\') {
+        return Some(("\\".to_owned(), after));
+    }
+    if let Some(after) = text.strip_prefix("S\\") {
+        // The upper half of ISO 8859-1.
+        let c = after.chars().next().filter(char::is_ascii)?;
+        return Some((char::from(c as u8 | 0x80).to_string(), &after[1..]));
+    }
+    if let Some(after) = text.strip_prefix("X\\") {
+        let (code, after) = after.split_at_checked(2)?;
+        return Some((
+            char::from(u8::try_from(hex(code)?).ok()?).to_string(),
+            after,
+        ));
+    }
+    if let Some(after) = text.strip_prefix("X2\\") {
+        let (codes, after) = after.split_once("\\X0\\")?;
+        let units: Option<Vec<u16>> = (codes.as_bytes().chunks(4))
+            .map(|c| u16::try_from(hex(std::str::from_utf8(c).ok()?)?).ok())
+            .collect();
+        return (codes.len() % 4 == 0)
+            .then(|| String::from_utf16(&units?).ok())
+            .flatten()
+            .map(|read| (read, after));
+    }
+    if let Some(after) = text.strip_prefix("X4\\") {
+        let (codes, after) = after.split_once("\\X0\\")?;
+        let read: Option<String> = (codes.as_bytes().chunks(8))
+            .map(|c| char::from_u32(hex(std::str::from_utf8(c).ok()?)?))
+            .collect();
+        return (codes.len() % 8 == 0).then_some((read?, after));
+    }
+    // `P?\` picks the alphabet of `S`; only the first one is known here.
+    let after = text.strip_prefix('P')?;
+    let after = after.strip_prefix(|c: char| c.is_ascii_uppercase())?;
+    Some((String::new(), after.strip_prefix('\\')?))
+}
+
+fn hex(digits: &str) -> Option<u32> {
+    let all = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    all.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
 }
 
 /// Where the entities of the first data section stand in the text.
@@ -612,4 +746,33 @@ fn statements(text: &str) -> Option<Statements> {
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decoded;
+
+    /// SM8-16: the control directives of ISO 10303-21.
+    #[test]
+    fn names_are_decoded() {
+        for (text, want) in [
+            ("Geh\\X2\\00E4\\X0\\use", "Geh\u{e4}use"),
+            ("Geh\\S\\duse", "Geh\u{e4}use"),
+            ("Geh\\X\\E4use", "Geh\u{e4}use"),
+            ("\\X2\\D83DDE0000B5\\X0\\!", "\u{1f600}\u{b5}!"),
+            ("\\X4\\0001F600\\X0\\", "\u{1f600}"),
+            ("a\\\\X\\\\b", "a\\X\\b"),
+            ("\\PA\\\\S\\d", "\u{e4}"),
+            // Cut short, or no directive.
+            ("\\X2\\00E4", "\\X2\\00E4"),
+            ("\\X2\\00E\\X0\\", "\\X2\\00E\\X0\\"),
+            ("\\X2\\D83D\\X0\\", "\\X2\\D83D\\X0\\"),
+            ("\\X\\E", "\\X\\E"),
+            ("\\S\\", "\\S\\"),
+            ("a\\b\\", "a\\b\\"),
+            ("\\X\\\u{e4}", "\\X\\\u{e4}"),
+        ] {
+            assert_eq!(decoded(text), want, "{text}");
+        }
+    }
 }
