@@ -138,8 +138,17 @@ fn rgb(c: [u8; 3]) -> Color {
 }
 
 /// Whether a net name reads as ground: `GND`, `AGND`, `GND_D`, `/Power/GND`, `VSS`,
-/// `Ground`, `0V`.
+/// `Ground`, `0V`. The net of an unconnected pin never does, whatever the pin is called.
 pub(crate) fn is_ground_name(name: &str) -> bool {
+    if is_unconnected_name(name) {
+        return false;
+    }
     let n = name.rsplit('/').next().unwrap_or(name).to_ascii_uppercase();
     n.contains("GND") || n.starts_with("VSS") || n.contains("GROUND") || n == "0V"
+}
+
+/// Whether a net name is the one KiCad gives to an unconnected pin, such as
+/// `unconnected-(J1-GND-Pad3)`. No current returns through such a net.
+pub(crate) fn is_unconnected_name(name: &str) -> bool {
+    name.starts_with("unconnected-(")
 }
