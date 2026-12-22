@@ -187,7 +187,7 @@ pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tes
 
 /// `layer` with only the items at `on` (ascending), and the clear items after the first
 /// of them that can touch them, in drawing order.
-fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
+pub(super) fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
     let mut out = DrawLayer {
         items: Vec::new(),
         key: layer.key.clone(),

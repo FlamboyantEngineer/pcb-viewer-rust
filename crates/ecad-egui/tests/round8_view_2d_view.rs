@@ -545,6 +545,97 @@ fn a_net_id_far_above_the_board_is_harmless_on_the_gpu_path() {
     assert!(v.gpu());
 }
 
+/// PV-V2D-3.2: knockout text of a selected part stays cut out of its plate.
+#[test]
+fn knockout_text_stays_open_in_a_selected_part() {
+    let mut b = fixture::board(2, 1);
+    let i = b
+        .texts
+        .iter()
+        .position(|t| t.text.style.font.is_none() && t.component == Some(1))
+        .expect("a designator");
+    b.texts[i].knockout = true;
+    b.texts[i].text.style.height = mm(3.0);
+    b.texts[i].text.text = "HH".into();
+    let d = board_drawing(&b, &BoardOptions::default());
+    let glyph = (d.layers.iter().flat_map(|l| &l.items))
+        .find(|it| it.clear)
+        .and_then(|it| it.prim.stroke_text())
+        .map(|t| {
+            let s = &t.strokes[0];
+            [
+                f32::midpoint(s[0][0], s[1][0]),
+                f32::midpoint(s[0][1], s[1][1]),
+            ]
+        })
+        .expect("a cut-out glyph");
+    for look in [SelectionLook::KiCad, SelectionLook::Altium] {
+        let mut h = Host::default();
+        let mut v = view(d.clone());
+        v.selection_look = look;
+        let plain = h.settle(&mut v);
+        let selected = h.show(&mut v, &select(Owner::Component(1)));
+        let at = v.camera.to_screen(window(), glyph);
+        let (before, mut after) = (stack(&plain, at), stack(&selected, at));
+        // Altium's veil lies over the whole footprint.
+        after.retain(|c| *c != Color32::from_rgba_premultiplied(0x80, 0x80, 0x80, 0x80));
+        assert_eq!(after, before, "{look:?}");
+        assert_ne!(plain.len(), selected.len(), "{look:?}: something is lit");
+    }
+}
+
+/// PV-V2D-3.2: Altium's look marks a dashed wire on its vertices, as a solid one.
+#[test]
+fn a_dashed_wire_has_grips_on_its_vertices_only() {
+    let straight = vec![p(0.0, 0.0), p(100.0, 0.0)];
+    let bent = vec![p(0.0, 0.0), p(60.0, 0.0), p(60.0, 41.3), p(97.0, 70.0)];
+    for points in [straight, bent] {
+        for dash in [
+            Dash::Solid,
+            Dash::Dash,
+            Dash::Dot,
+            Dash::DashDot,
+            Dash::DashDotDot,
+        ] {
+            let wire = Wire {
+                points: points.clone(),
+                stroke: Stroke {
+                    dash,
+                    ..Stroke::default()
+                },
+            };
+            let sheet = Sheet {
+                wires: vec![wire],
+                ..Sheet::default()
+            };
+            let mut v = view(sheet_drawing(&sheet, &SheetTheme::altium()));
+            v.selection_look = SelectionLook::Altium;
+            let mut h = Host::default();
+            h.settle(&mut v);
+            let out = h.run(|ui| {
+                v.show(ui, &select(Owner::Wire(0)), &[]);
+            });
+            let grips: Vec<Pos2> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == Color32::from_rgb(0, 220, 220) => {
+                        Some(r.rect.center())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(grips.len(), points.len(), "{dash:?}: {grips:?}");
+            for (grip, want) in grips.iter().zip(&points) {
+                let at = v.camera.to_screen(window(), ecad_draw::pt(*want));
+                // The last mark may end a gap (four pens) short of the wire's end.
+                let slack = 1.2 * v.camera.scale;
+                assert!(grip.distance(at) <= slack, "{dash:?}: {grip:?} {at:?}");
+            }
+        }
+    }
+}
+
 /// PV-V2D-4.2: an empty first line takes its place like any other line.
 #[test]
 fn an_empty_first_line_keeps_the_place_of_the_others() {
@@ -707,4 +798,28 @@ fn altium_box_follows_the_text_when_the_fonts_arrive() {
         let margin = dashes.width() - ink.width();
         assert!((margin - 4.0).abs() < 0.5, "frame {frame}: {margin}");
     }
+}
+
+/// PV-V2D-3.2: a via is on every copper layer and is still marked once.
+#[test]
+fn a_selected_via_is_filled_once() {
+    let mut b = fixture::board(2, 1);
+    b.copper_layer_count = 8;
+    let at = ecad_draw::pt(b.vias[0].position);
+    let mut h = Host::default();
+    let mut v = view(board_drawing(&b, &BoardOptions::default()));
+    let mut coats = |v: &mut DrawingView| {
+        let plain = h.settle(v);
+        let selected = h.show(v, &select(Owner::Via(0)));
+        let over = v.camera.to_screen(window(), [at[0] + 0.03, at[1] + 0.02]);
+        stack(&selected, over).len() - stack(&plain, over).len()
+    };
+    assert_eq!(coats(&mut v), 1);
+    // With only the holes shown, the hole is what is marked.
+    let keys: Vec<String> = v.drawing().layers.iter().map(|l| l.key.clone()).collect();
+    for key in keys {
+        let shown = key == "holes";
+        v.visible.insert(key, shown);
+    }
+    assert_eq!(coats(&mut v), 1, "holes only");
 }

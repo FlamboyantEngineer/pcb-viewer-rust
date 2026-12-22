@@ -2,9 +2,10 @@
 
 use super::{
     Bounds, Color32, DrawingView, Highlight, Mesh2, Owner, Pos2, Prim, Rect, Rgba, Shape, Stroke,
-    StrokeKind, c32, vec2,
+    StrokeKind, c32, net, vec2,
 };
 use ecad_draw::{LayerKind, Pt};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 /// How selected objects are drawn.
@@ -70,6 +71,79 @@ fn light(c: Rgba) -> bool {
 /// A background fill: filled, and pale (a symbol body), not ink-coloured (a pin arrow).
 fn background(prim: &Prim, color: Rgba) -> bool {
     matches!(prim, Prim::Fill { .. }) && light(color)
+}
+
+/// A wire as drawn, put together again from the marks of its dash style: ecad-draw cuts a
+/// dashed line into one stroke per mark (PV-DRAW-1.7).
+struct WireRun {
+    owner: Owner,
+    width: f32,
+    points: Vec<Pt>,
+}
+
+impl WireRun {
+    /// Points nearer than this are one, millimetres.
+    const SAME: f32 = 1e-3;
+
+    /// `points` without repeated ones, which have no direction.
+    fn distinct(points: &[Pt]) -> Vec<Pt> {
+        let mut out: Vec<Pt> = Vec::with_capacity(points.len());
+        for &p in points {
+            if out
+                .last()
+                .is_none_or(|q| (p[0] - q[0]).hypot(p[1] - q[1]) > Self::SAME)
+            {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Adds the next mark when it continues the run: at most a gap further along the same
+    /// line, or round a corner that lies in the gap. `false` when it does not.
+    fn join(&mut self, mark: &[Pt]) -> bool {
+        let sub = |a: Pt, b: Pt| [a[0] - b[0], a[1] - b[1]];
+        let cross = |a: Pt, b: Pt| a[0] * b[1] - a[1] * b[0];
+        let unit = |v: Pt| {
+            let l = v[0].hypot(v[1]);
+            [v[0] / l, v[1] / l]
+        };
+        // The gap of `ecad_draw::dash_pattern`, with room for rounding.
+        let pen = self.width.max(0.1);
+        let (gap, tolerance) = (4.0 * pen * 1.01 + Self::SAME, 0.05 * pen);
+        let (&[.., a, b], &[c, ..]) = (self.points.as_slice(), mark) else {
+            return false;
+        };
+        let between = sub(c, b);
+        let distance = between[0].hypot(between[1]);
+        if distance.is_nan() || distance > gap {
+            return false;
+        }
+        let mark = Self::distinct(mark);
+        let &[c, d, ..] = mark.as_slice() else {
+            return true;
+        };
+        let (from, to) = (unit(sub(b, a)), unit(sub(d, c)));
+        let same_way = from[0] * to[0] + from[1] * to[1] > 0.99;
+        let ahead = from[0] * between[0] + from[1] * between[1];
+        let straight = same_way && ahead >= -tolerance && cross(from, between).abs() <= tolerance;
+        // The end of the last mark is no vertex; a corner in the gap is one.
+        let mut corner = None;
+        if !straight {
+            // `b + s * from` and `c - t * to` meet in the corner.
+            let turn = cross(from, to);
+            let (s, t) = (cross(between, to) / turn, cross(from, between) / turn);
+            let near = |v: f32| (-tolerance..=gap).contains(&v);
+            if turn.abs() < 1e-3 || !near(s) || !near(t) {
+                return false;
+            }
+            corner = Some([b[0] + s * from[0], b[1] + s * from[1]]);
+        }
+        self.points.pop();
+        self.points.extend(corner);
+        self.points.extend_from_slice(&mark[1..]);
+        true
+    }
 }
 
 /// Adds the glow of `prim`, `g` millimetres wide around its ink.
@@ -316,6 +390,22 @@ fn add_detail(mesh: &mut Mesh2, prim: &Prim, scale: f32, hover: bool) {
     }
 }
 
+/// Adds the triangles of `part` over those of `mesh`.
+fn append(mesh: &mut Mesh2, part: &Mesh2) {
+    let first = mesh.positions.len() as u32;
+    mesh.positions.extend_from_slice(&part.positions);
+    mesh.colors.extend_from_slice(&part.colors);
+    mesh.indices.extend(part.indices.iter().map(|i| first + i));
+}
+
+/// Altium's marks on one selected wire: a dashed line along it and a grip on each vertex.
+fn wire_marks(shapes: &mut Vec<Shape>, line: &[Pos2], clip: Rect) {
+    dashed(shapes, line, 1.0, clip);
+    for &p in line.iter().filter(|p| clip.contains(**p)) {
+        grip(shapes, p, ALTIUM_GRIP);
+    }
+}
+
 impl DrawingView {
     fn mark_bounds(&mut self, owner: Owner) -> Option<Bounds> {
         if self.drawing.targets.opposite.contains(&owner) {
@@ -339,17 +429,9 @@ impl DrawingView {
     /// The selected (or `hovered`) parts traced in the detail colour, in world space.
     fn detail_mesh(&self, h: &Highlight, hovered: Option<Owner>) -> Mesh2 {
         let mut mesh = Mesh2::default();
-        let mut pads = std::collections::HashMap::new();
-        for index in self.layer_order().into_iter().rev() {
-            let layer = &self.drawing.layers[index];
-            if !self.is_visible(&layer.key) {
-                continue;
-            }
-            for item in &layer.items {
-                if item.clear {
-                    continue;
-                }
-                let selected = if let Some(owner) = hovered {
+        let selected = |item: &ecad_draw::Item| {
+            !item.clear
+                && if let Some(owner) = hovered {
                     item.owner == Some(owner)
                 } else {
                     item.owner.is_some_and(|o| {
@@ -357,15 +439,37 @@ impl DrawingView {
                             && h.selected.contains(&o)
                             && !self.drawing.targets.opposite.contains(&o)
                     })
-                };
-                if !selected {
+                }
+        };
+        let order: Vec<usize> = self
+            .layer_order()
+            .into_iter()
+            .rev()
+            .filter(|&index| self.is_visible(&self.drawing.layers[index].key))
+            .collect();
+        // Pads and vias occur on many layers. Keep all polygons on the foremost visible copy
+        // without multiplying its opacity, and the hole only when nothing else is shown.
+        let mut copies: HashMap<Owner, usize> = HashMap::new();
+        for drill in [false, true] {
+            for &index in &order {
+                let layer = &self.drawing.layers[index];
+                if (layer.kind == LayerKind::Drill) != drill {
                     continue;
                 }
-                // Through pads may occur on many layers. Keep all polygons on
-                // the foremost visible copy without multiplying its opacity.
-                if let Some(Owner::Pad(i)) = item.owner
-                    && (layer.kind == ecad_draw::LayerKind::Drill
-                        || *pads.entry(i).or_insert(index) != index)
+                for item in layer.items.iter().filter(|it| selected(it)) {
+                    if let Some(owner @ (Owner::Pad(_) | Owner::Via(_))) = item.owner {
+                        copies.entry(owner).or_insert(index);
+                    }
+                }
+            }
+        }
+        for index in order {
+            for item in &self.drawing.layers[index].items {
+                if !selected(item)
+                    || item
+                        .owner
+                        .and_then(|o| copies.get(&o))
+                        .is_some_and(|&copy| copy != index)
                 {
                     continue;
                 }
@@ -545,19 +649,38 @@ impl DrawingView {
     }
 
     /// Boards: the selected artwork painted again in its own colours moved toward white.
-    /// Drill holes keep their colour so pads stay open.
+    /// Drill holes keep their colour so pads stay open, and clear items still cut through
+    /// the selected artwork that lies under them (knockout text, antipads).
     fn lift_mesh(&self, h: &Highlight, parts: bool) -> Mesh2 {
         let mut mesh = Mesh2::default();
-        for (l, i) in self.selected_items(h, parts) {
-            let layer = &self.drawing.layers[l];
-            let it = &layer.items[i];
-            let color = it.color.unwrap_or(layer.color);
-            let color = if layer.kind == LayerKind::Drill {
-                color
-            } else {
-                lift(color, BOARD_LIFT)
+        let items = self.selected_items(h, parts);
+        for on in items.chunk_by(|a, b| a.0 == b.0) {
+            let layer = &self.drawing.layers[on[0].0];
+            let lifted = |color: Rgba| {
+                if layer.kind == LayerKind::Drill {
+                    color
+                } else {
+                    lift(color, BOARD_LIFT)
+                }
             };
-            mesh.add(&it.prim, color);
+            let clears: Vec<(usize, Bounds)> = (layer.items.iter().enumerate())
+                .filter(|(_, it)| it.clear)
+                .map(|(i, it)| (i, it.bounds()))
+                .collect();
+            if clears.is_empty() {
+                for &(_, i) in on {
+                    let it = &layer.items[i];
+                    mesh.add(&it.prim, lifted(it.color.unwrap_or(layer.color)));
+                }
+                continue;
+            }
+            let on: Vec<usize> = on.iter().map(|&(_, i)| i).collect();
+            let mut part = net::net_layer(layer, &on, &clears);
+            part.color = lifted(part.color);
+            for it in &mut part.items {
+                it.color = it.color.map(lifted);
+            }
+            append(&mut mesh, &Mesh2::board_layer(&part));
         }
         mesh
     }
@@ -629,25 +752,46 @@ impl DrawingView {
             .map(|(o, _)| *o)
             .collect();
         let mut drawn: std::collections::HashMap<Owner, Rect> = std::collections::HashMap::new();
+        let marks = |shapes: &mut Vec<Shape>, run: Option<WireRun>| {
+            if let Some(run) = run {
+                let line: Vec<Pos2> = (run.points.iter())
+                    .map(|p| self.camera.to_screen(rect, *p))
+                    .collect();
+                wire_marks(shapes, &line, clip);
+            }
+        };
         for layer in &self.drawing.layers {
             if !self.is_visible(&layer.key) {
                 continue;
             }
+            // The marks of one dashed wire follow each other.
+            let mut run: Option<WireRun> = None;
             for it in &layer.items {
                 let Some(owner) = it.owner else { continue };
                 if wires.contains(&owner) {
-                    if let Prim::Stroke { points, closed, .. } = &it.prim {
-                        let mut line: Vec<Pos2> = points
-                            .iter()
-                            .map(|p| self.camera.to_screen(rect, *p))
-                            .collect();
-                        if *closed && let Some(&first) = line.first() {
-                            line.push(first);
+                    if let Prim::Stroke {
+                        points,
+                        closed,
+                        width,
+                    } = &it.prim
+                    {
+                        if !closed
+                            && let Some(r) = &mut run
+                            && r.owner == owner
+                            && r.join(points)
+                        {
+                            continue;
                         }
-                        dashed(&mut shapes, &line, 1.0, clip);
-                        for &p in line.iter().filter(|p| clip.contains(**p)) {
-                            grip(&mut shapes, p, ALTIUM_GRIP);
+                        let mut points = WireRun::distinct(points);
+                        if *closed && let Some(&first) = points.first() {
+                            points.push(first);
                         }
+                        let next = WireRun {
+                            owner,
+                            width: *width,
+                            points,
+                        };
+                        marks(&mut shapes, run.replace(next));
                     }
                 } else if let Some(painter) = painter
                     && measured.contains(&owner)
@@ -659,6 +803,7 @@ impl DrawingView {
                         .or_insert(r);
                 }
             }
+            marks(&mut shapes, run);
         }
         for (owner, grips) in boxes {
             let Some(b) = self.mark_bounds(owner) else {
