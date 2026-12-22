@@ -299,6 +299,7 @@ dependencies = [
  "egui",
  "egui_glow",
  "image",
+ "log",
  "pcb-scene3d",
  "rusty-components",
 ]

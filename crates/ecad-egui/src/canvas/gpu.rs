@@ -559,55 +559,6 @@ void main() {
         }
     }
 
-    fn compile(
-        gl: &glow::Context,
-        header: &str,
-        vs: &str,
-        fs: &str,
-        attributes: &[&str],
-    ) -> Option<glow::Program> {
-        unsafe {
-            let program = gl.create_program().ok()?;
-            let mut shaders = Vec::new();
-            // Frees what was made so far when a step fails.
-            let discard = |shaders: &[glow::Shader]| {
-                for &s in shaders {
-                    gl.delete_shader(s);
-                }
-                gl.delete_program(program);
-            };
-            for (kind, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
-                let Ok(s) = gl.create_shader(kind) else {
-                    discard(&shaders);
-                    return None;
-                };
-                shaders.push(s);
-                gl.shader_source(s, &format!("{header}{src}"));
-                gl.compile_shader(s);
-                if !gl.get_shader_compile_status(s) {
-                    eprintln!("2D shader: {}", gl.get_shader_info_log(s));
-                    discard(&shaders);
-                    return None;
-                }
-                gl.attach_shader(program, s);
-            }
-            for (i, a) in attributes.iter().enumerate() {
-                gl.bind_attrib_location(program, i as u32, a);
-            }
-            gl.link_program(program);
-            if !gl.get_program_link_status(program) {
-                eprintln!("2D program: {}", gl.get_program_info_log(program));
-                discard(&shaders);
-                return None;
-            }
-            for s in shaders {
-                gl.detach_shader(program, s);
-                gl.delete_shader(s);
-            }
-            Some(program)
-        }
-    }
-
     impl Gpu2d {
         pub(super) const EMPTY: Self = Self {
             context: 0,
@@ -623,22 +574,16 @@ void main() {
                 return None;
             }
             if self.programs.is_none() {
-                let version = egui_glow::ShaderVersion::get(gl);
-                let mut header = version.version_declaration().to_owned();
-                header.push('\n');
-                if version.is_embedded() {
-                    header.push_str("precision highp float;\nprecision highp int;\n");
-                }
-                let ink = compile(
+                let ink = crate::glsl::compile(
                     gl,
-                    &header,
+                    "2D",
                     INK_VS,
                     &format!("{TINT}{INK_FS}"),
                     &["a_pos", "a_color", "a_net"],
                 );
-                let composite = compile(
+                let composite = crate::glsl::compile(
                     gl,
-                    &header,
+                    "2D",
                     COMPOSITE_VS,
                     &format!("{TINT}{COMPOSITE_FS}"),
                     &[],

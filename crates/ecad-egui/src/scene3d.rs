@@ -560,6 +560,13 @@ impl Scene3dView {
         &self.data
     }
 
+    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.30 or ES 3.00
+    /// (desktop GL 3, WebGL 2). Known after the first frame was painted; the view then stays
+    /// empty, so show a message instead.
+    pub fn unavailable(&self) -> bool {
+        self.gpu.lock().is_ok_and(|g| g.failed)
+    }
+
     /// Frames the board on the next frame.
     pub fn fit(&mut self) {
         self.fitted = false;
@@ -695,8 +702,10 @@ impl Scene3dView {
         };
         let (_, fwd, _, _) = self.camera.basis();
         let eye = self.camera.viewpoint();
+        let ctx = ui.ctx().clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
+                let failed = g.failed;
                 g.paint(
                     painter.gl(),
                     &data,
@@ -708,6 +717,10 @@ impl Scene3dView {
                     eye,
                     fwd,
                 );
+                if g.failed != failed {
+                    // Let the host see [`Self::unavailable`] on an idle screen too.
+                    ctx.request_repaint();
+                }
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -865,6 +878,15 @@ mod selection_tests {
         assert!(view.fitted);
         assert!((view.camera.yaw - 72.0).abs() < f32::EPSILON);
         assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_view_whose_shaders_do_not_build_is_unavailable() {
+        let view = Scene3dView::new(Arc::default());
+        assert!(!view.unavailable());
+        // What the paint callback leaves behind.
+        view.gpu.lock().unwrap().failed = true;
+        assert!(view.unavailable());
     }
 
     #[test]
@@ -1066,7 +1088,8 @@ mod gl {
         /// paint.
         context: usize,
         program: Option<glow::Program>,
-        failed: bool,
+        /// The shaders do not build here, so the view stays empty.
+        pub(super) failed: bool,
         /// Generations of the scene and of the net overlay last uploaded.
         generation: (u64, u64),
         /// One set of GL objects per distinct CPU buffer pair: placements of one model
@@ -1157,42 +1180,9 @@ mod gl {
             if let Some(p) = self.program {
                 return Some(p);
             }
-            let version = egui_glow::ShaderVersion::get(gl);
-            let mut header = version.version_declaration().to_owned();
-            header.push('\n');
-            if version.is_embedded() {
-                header.push_str("precision highp float;\n");
-            }
-            unsafe {
-                let program = gl.create_program().ok()?;
-                let mut shaders = Vec::new();
-                for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, FS)] {
-                    let s = gl.create_shader(kind).ok()?;
-                    gl.shader_source(s, &format!("{header}{src}"));
-                    gl.compile_shader(s);
-                    if !gl.get_shader_compile_status(s) {
-                        eprintln!("3D shader: {}", gl.get_shader_info_log(s));
-                        self.failed = true;
-                        return None;
-                    }
-                    gl.attach_shader(program, s);
-                    shaders.push(s);
-                }
-                gl.bind_attrib_location(program, 0, "a_pos");
-                gl.bind_attrib_location(program, 1, "a_normal");
-                gl.link_program(program);
-                if !gl.get_program_link_status(program) {
-                    eprintln!("3D program: {}", gl.get_program_info_log(program));
-                    self.failed = true;
-                    return None;
-                }
-                for s in shaders {
-                    gl.detach_shader(program, s);
-                    gl.delete_shader(s);
-                }
-                self.program = Some(program);
-                Some(program)
-            }
+            self.program = crate::glsl::compile(gl, "3D", VS, FS, &["a_pos", "a_normal"]);
+            self.failed = self.program.is_none();
+            self.program
         }
 
         fn upload(&mut self, gl: &glow::Context, data: &Scene3dData, net: Option<&Scene3dData>) {

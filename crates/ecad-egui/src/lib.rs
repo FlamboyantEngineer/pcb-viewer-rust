@@ -13,6 +13,7 @@
 pub mod camera;
 pub mod canvas;
 pub mod fonts;
+mod glsl;
 #[cfg(feature = "legend")]
 pub mod legend;
 pub mod scene3d;

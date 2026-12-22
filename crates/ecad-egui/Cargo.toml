@@ -14,6 +14,7 @@ pcb-scene3d = { workspace = true }
 egui = { version = "0.38", default-features = false }
 egui_glow = { version = "0.38", default-features = false }
 bytemuck = "1"
+log = "0.4"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
 # from a sibling checkout (CI clones it next to this repository). Only the layer legend uses it
 # (feature `legend`), and only the widgets, so none of its optional parts are asked for here.
