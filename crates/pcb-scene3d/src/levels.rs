@@ -131,7 +131,12 @@ impl Levels {
                 .map(|r| mm(r.thickness.max(0)))
         };
         let top = foil(structural.first()).unwrap_or(0.0);
-        let bottom = foil(structural.last()).unwrap_or(0.0);
+        // A lone foil is the whole section: it is taken off one face only.
+        let bottom = if structural.len() == 1 {
+            0.0
+        } else {
+            foil(structural.last()).unwrap_or(0.0)
+        };
         let (above, below) = match (first, last) {
             (Some(f), Some(l)) => (&region.layers[..f], &region.layers[l + 1..]),
             _ => (&region.layers[..0], &region.layers[..0]),

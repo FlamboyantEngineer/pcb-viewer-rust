@@ -21,7 +21,9 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **2.2** Without stack-up values, outer copper is 0.035 mm and mask 0.025 mm thick.
 - **2.3** Mask over copper is raised by the copper. Finish adds 0.006 mm, silkscreen lies 0.006 mm above the
   mask, paste is at least 0.04 mm high.
-- **2.4** Stack regions have their own heights, measured from the midplane of the board.
+- **2.4** Stack regions have their own heights, measured from the midplane of the board. A region
+  without height or without copper is not built: the board's own stack and heights go on through it,
+  also under parts. A region of one foil has no laminate.
 
 ## PV-SCN-3 Meshes
 

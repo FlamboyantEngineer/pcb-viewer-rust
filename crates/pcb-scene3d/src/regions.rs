@@ -19,7 +19,7 @@ impl Builder<'_> {
     pub(super) fn build_stack_regions(&mut self) {
         let mut remaining = self.board_area();
         for region in &self.board.stack_regions {
-            if region.top <= region.bottom {
+            if !is_built(region) {
                 continue;
             }
             let mut rings = self.polygon_rings(&region.polygon);
@@ -34,9 +34,6 @@ impl Builder<'_> {
             }
             self.levels = Levels::region(region, &self.board_levels);
             let stack = self.regional_foils(region);
-            if stack.is_empty() {
-                continue;
-            }
             self.region = Some(region);
             self.build_section(&stack, &area);
             remaining = remaining.overlay(&rings, OverlayRule::Difference, FillRule::NonZero);
@@ -59,7 +56,11 @@ impl Builder<'_> {
             // The body, each foil's surface and the barrels only read the board and push
             // their own meshes, so they are built side by side (on native targets) and
             // appended in the order a single thread would have produced them.
-            let mut jobs = vec![Job::Body];
+            let mut jobs = Vec::new();
+            // A section of foils alone has no body; its height is rounding noise, if any.
+            if self.levels.body() > 1e-9 {
+                jobs.push(Job::Body);
+            }
             if self.options.surface {
                 jobs.extend((0..stack.len()).map(Job::Surface));
                 jobs.push(Job::Barrels);
@@ -124,6 +125,17 @@ impl Builder<'_> {
         }
         stack
     }
+}
+
+/// Whether a stack region is built as a section of its own: it has a height and at least one
+/// copper layer. The board's own stack goes on through any other region, and parts there are
+/// seated on it.
+pub(super) fn is_built(region: &StackRegion) -> bool {
+    region.top > region.bottom
+        && region
+            .layers
+            .iter()
+            .any(|l| l.material == StackMaterial::Copper && l.layer.is_some())
 }
 
 /// One independent part of a board section.

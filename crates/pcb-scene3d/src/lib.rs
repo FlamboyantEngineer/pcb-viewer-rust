@@ -541,6 +541,7 @@ impl<'a> Builder<'a> {
         let regions: Vec<_> = board
             .stack_regions
             .iter()
+            .filter(|r| regions::is_built(r))
             .map(|r| (r, r.flattened()))
             .collect();
         let mut body_materials = std::collections::HashMap::new();

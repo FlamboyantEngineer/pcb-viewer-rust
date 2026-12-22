@@ -187,6 +187,52 @@ fn drawn_2d(board: &Board, layer: Layer, at: [f32; 2]) -> bool {
         .any(|t| hit(t.map(|i| m.positions[i as usize]), at))
 }
 
+/// S38-8: a region that is not built does not change where parts sit.
+#[test]
+fn a_skipped_region_does_not_move_parts() {
+    let copper = || vec![copper_row(Some(TOP))];
+    let stiffener = StackEntry {
+        material: StackMaterial::Stiffener,
+        thickness: mm(0.2),
+        ..StackEntry::default()
+    };
+    for r in [
+        region(copper(), 0, 0),
+        region(copper(), mm(-0.1), mm(0.1)),
+        region(vec![stiffener], mm(0.1), mm(-0.1)),
+        region(vec![copper_row(None)], mm(0.1), mm(-0.1)),
+        region(Vec::new(), mm(0.1), mm(-0.1)),
+    ] {
+        let mut b = board();
+        b.stack_regions.push(r);
+        for x in [0.0, 8.0] {
+            b.components.push(Component {
+                position: Point::from_mm(x, 0.0),
+                ..Component::default()
+            });
+        }
+        let s = scene(&b);
+        let z: Vec<_> = s.components.iter().map(|c| c.transform[14]).collect();
+        assert!((z[0] - z[1]).abs() < 1e-9, "{z:?}");
+    }
+}
+
+/// S38-9: a region of one foil has no body, and its foil keeps its thickness.
+#[test]
+fn a_region_of_one_foil_has_no_laminate() {
+    let mut b = board();
+    b.outlines = vec![rect(-5.0, -5.0, 5.0, 5.0)];
+    b.stack_regions
+        .push(region(vec![copper_row(Some(TOP))], mm(0.035), 0));
+    b.graphics.push(disc(0.0, 0.0, 1.0));
+    let s = scene(&b);
+    assert!(!s.meshes.iter().any(|m| m.name.starts_with("board_")));
+    let (lo, hi) = mesh(&s, "copper_edges_top")
+        .and_then(Mesh::bounds)
+        .expect("foil edges");
+    assert!(lo[2].abs() < 1e-6 && (hi[2] - 0.035).abs() < 1e-6);
+}
+
 /// S38-10: a tolerance that is not a number falls back to the default.
 #[test]
 fn odd_tolerances_still_build_round_boards() {
