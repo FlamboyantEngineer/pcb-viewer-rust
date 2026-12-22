@@ -438,3 +438,25 @@ fn the_plate_of_a_framed_knockout_counts_in_the_text_box() {
     let b = text_box(t);
     assert!(b.max.x < -mm(45.0) && b.min.y > mm(15.0), "{b:?}");
 }
+
+/// CX8-13: a number read from JSON is the one that was written, to the last bit.
+#[cfg(feature = "serde")]
+#[test]
+fn numbers_survive_a_round_trip_through_json() {
+    let mut delay = 29.182_541_623_190_474_f64;
+    for _ in 0..200 {
+        let die = PinLength {
+            delay_ps: Some(delay),
+            ..PinLength::default()
+        };
+        let pad = Pad {
+            die: Some(die),
+            rotation: delay * 7.0,
+            ..Pad::default()
+        };
+        let json = serde_json::to_string(&pad).unwrap();
+        let back: Pad = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, pad, "{json}");
+        delay = delay * 1.137 + 0.013;
+    }
+}

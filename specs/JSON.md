@@ -15,6 +15,8 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **1.4** Bytes (embedded models and pictures) are base64 text. A text with a single character
   left over after the groups of four was cut off and is an error.
 - **1.5** Many optional fields are left out when empty, and read back as their default.
+- **1.6** Numbers are written in full. A program that compares designs after loading must enable
+  `float_roundtrip` of `serde_json`; without it some numbers read back off by one in the last place.
 
 ## PV-JSON-2 Repeated 3D models
 
