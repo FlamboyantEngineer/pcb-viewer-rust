@@ -10,6 +10,22 @@
 //! - [`sheet::sheet_drawing`] turns a schematic sheet into one layer with symbols, wires,
 //!   labels, ports, sheet symbols and the page frame.
 //! - [`tess`] turns primitives into triangles for GPU renderers.
+//!
+//! ```
+//! use ecad_model::board::Board;
+//! use ecad_model::geometry::{Contour, Point};
+//!
+//! use ecad_draw::board::{BoardOptions, board_drawing};
+//!
+//! let board = Board {
+//!     outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
+//!     ..Board::default()
+//! };
+//! let drawing = board_drawing(&board, &BoardOptions::default());
+//! assert!(drawing.substrate.is_some());
+//! ```
+//!
+//! Specifications: [display lists](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/DRAWING.md), [fonts](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/FONTS.md).
 
 pub mod board;
 mod endings;
@@ -452,8 +468,8 @@ pub enum Prim {
         /// A value that is not finite or not positive is drawn as `1.0`.
         line_spacing: f32,
         /// An outline face is sized as KiCad sizes it: an em of [`KICAD_OUTLINE_EM`] text
-        /// heights and lines [`KICAD_OUTLINE_LINE_PITCH`] ems apart, whatever the face
-        /// (D5-11). Otherwise the height is the face's cap height ([`TextFont::cap_ratio`])
+        /// heights and lines [`KICAD_OUTLINE_LINE_PITCH`] ems apart, whatever the face.
+        /// Otherwise the height is the face's cap height ([`TextFont::cap_ratio`])
         /// and lines are [`OUTLINE_LINE_PITCH`] ems apart. [`text_prim`] sets it for KiCad
         /// metrics. Stroke text ignores it.
         kicad_em: bool,
@@ -1512,7 +1528,7 @@ pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
         .collect()
 }
 
-/// Most dash marks one line is split into; a longer line is drawn solid (D4-13).
+/// Most dash marks one line is split into; a longer line is drawn solid.
 pub const MAX_DASH_MARKS: usize = 20_000;
 
 /// Splits a polyline into the marks of a dash `pattern` (mark, gap, mark, gap…). A line

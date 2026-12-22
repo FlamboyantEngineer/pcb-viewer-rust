@@ -17,6 +17,27 @@
 //!   ([`checks::compare`]).
 //!
 //! Everything works on in-memory data and runs on the web too.
+//!
+//! ```
+//! use ecad_model::board::Board;
+//! use ecad_model::geometry::{Contour, Point};
+//!
+//! use ecad_raster::{CaptureRequest, ImageSpec, capture};
+//!
+//! let board = Board {
+//!     outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
+//!     ..Board::default()
+//! };
+//! let request = CaptureRequest {
+//!     images: vec![ImageSpec::default()],
+//!     ..CaptureRequest::default()
+//! };
+//! let captured = capture(&board, &request)?;
+//! assert!(captured.images[0].to_png()?.starts_with(b"\x89PNG"));
+//! # Ok::<(), ecad_raster::Error>(())
+//! ```
+//!
+//! Specification: [captures and checks](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/RASTER.md).
 
 mod capture;
 pub mod checks;

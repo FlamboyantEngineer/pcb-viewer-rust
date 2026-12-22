@@ -16,12 +16,11 @@ use crate::mesh::Mesh;
 pub const UNIT_MM: f64 = 2.54;
 
 /// Deepest node nesting read, in the file and after `USE` expansion. A deeper model is not
-/// read: recursion without a bound overflows the stack, an abort that no caller can catch
-/// (S4-5).
+/// read: recursion without a bound overflows the stack, an abort that no caller can catch.
 const MAX_DEPTH: usize = 256;
 /// Work allowed per input byte, counted in visited nodes plus face indices. `USE` makes a
 /// node cost nothing to repeat, so a file of a few hundred bytes can describe millions of
-/// triangles (S4-5); a model that needs more is not read.
+/// triangles; a model that needs more is not read.
 const WORK_PER_BYTE: usize = 100;
 /// Work allowed for any model, see [`WORK_PER_BYTE`].
 const MAX_WORK: usize = 20_000_000;

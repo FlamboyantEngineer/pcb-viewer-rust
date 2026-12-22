@@ -6,8 +6,8 @@ use i_overlay::float::single::SingleFloatOverlay;
 use crate::math::{Mat4, apply, cross, normalize, sub};
 
 /// Most holes triangulated in one piece. Earcut joins each hole to the outline built so far,
-/// so one face costs about holes × vertices: a solder mask with 20,000 openings took seconds
-/// (S4-1). A face with more holes is cut in two, recursively, before triangulation.
+/// so one face costs about holes × vertices: a solder mask with 20,000 openings took seconds.
+/// A face with more holes is cut in two, recursively, before triangulation.
 const MAX_HOLES: usize = 512;
 /// Deepest such cut, a bound for degenerate input: 2^24 pieces is far past any board.
 const MAX_SPLITS: usize = 24;

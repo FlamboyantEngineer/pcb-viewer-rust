@@ -175,7 +175,7 @@ pub(crate) fn area_outline(prims: &[Prim]) -> Vec<Vec<Pt>> {
 /// Subtracts `clear` from every paint accumulated so far. The result keeps positive
 /// winding for solid areas (holes wind the other way), so later items can be added to it.
 ///
-/// Only the groups whose bounds meet the bounds of `clear` take part in the boolean (D4-6):
+/// Only the groups whose bounds meet the bounds of `clear` take part in the boolean:
 /// the others cannot lose anything, and under the positive fill rule the paint is the union
 /// of its groups, so leaving them as they are is exact.
 fn erase(paints: &mut [(Rgba, Vec<Group>)], clear: &[Ring]) {

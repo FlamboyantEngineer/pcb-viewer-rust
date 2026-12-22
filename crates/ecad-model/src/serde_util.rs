@@ -213,7 +213,7 @@ pub(crate) mod bytes {
 /// `#[serde(with)]` for an `Arc<[u8]>` payload written as base64 text.
 ///
 /// Each sharer writes its own copy. Reading interns equal payloads, so placements that
-/// shared one buffer when written share one again after reading (M4-8).
+/// shared one buffer when written share one again after reading.
 pub(crate) mod shared_bytes {
     use std::cell::RefCell;
     use std::collections::HashMap;

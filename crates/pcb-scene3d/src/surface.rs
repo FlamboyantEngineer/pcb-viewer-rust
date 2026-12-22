@@ -301,7 +301,7 @@ impl Builder<'_> {
     }
 
     /// The area a graphic covers. A plain one is [`Builder::shape_polygons`]; one with line
-    /// endings or a dashed outline is drawn as the 2D drawing draws it (D5-8, D5-9): its body
+    /// endings or a dashed outline is drawn as the 2D drawing draws it: its body
     /// shortened under the endings and split into dashes, then the ending figures.
     fn graphic_polygons(&self, g: &ecad_model::board::Graphic) -> Region {
         if !g.stroke.has_endings() && g.stroke.dash == Dash::Solid {

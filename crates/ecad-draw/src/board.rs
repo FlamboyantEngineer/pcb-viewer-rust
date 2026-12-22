@@ -816,8 +816,7 @@ fn keepout_graphic(dl: &mut DrawLayer, g: &ecad_model::board::Graphic) {
 }
 
 /// A board graphic as drawn: [`crate::graphic_prims`], with a dashed or dotted outline split
-/// into its marks (KiCad `STROKE_PARAMS::Stroke`); fills and line-ending figures stay solid
-/// (D5-8).
+/// into its marks (KiCad `STROKE_PARAMS::Stroke`); fills and line-ending figures stay solid.
 fn board_graphic_prims(g: &ecad_model::board::Graphic) -> Vec<Prim> {
     let width = stroke_width(g.stroke.width);
     let mut prims = Vec::new();
@@ -1023,7 +1022,7 @@ pub fn knockout_plate(prim: &Prim) -> Option<Prim> {
 ///
 /// Text with a [`BoardText::frame`] sits inside the frame, whose corner is the text position:
 /// anchored at the frame's alignment point (`border` in from the edge it is aligned to, or
-/// the middle), turned and mirrored with the text (D4-8).
+/// the middle), turned and mirrored with the text.
 pub fn board_text_prim(t: &BoardText) -> Prim {
     let mut anchor = Anchor {
         h: t.text.style.h_align,

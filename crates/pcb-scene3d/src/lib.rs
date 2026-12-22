@@ -13,6 +13,22 @@
 //!
 //! The substrate, each copper foil and each mask are independent. The raised coating
 //! above covered metal is visible only when both its mask and its foil are shown.
+//!
+//! ```
+//! use ecad_model::board::Board;
+//! use ecad_model::geometry::{Contour, Point};
+//!
+//! use pcb_scene3d::{SceneOptions, build_scene};
+//!
+//! let board = Board {
+//!     outlines: vec![Contour::rect(Point::ZERO, Point::from_mm(20.0, 10.0))],
+//!     ..Board::default()
+//! };
+//! let scene = build_scene(&board, &SceneOptions::default());
+//! assert!(scene.meshes.iter().any(|mesh| mesh.layer_id() == "board"));
+//! ```
+//!
+//! Specifications: [scene](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/SCENE.md), [component models](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/MODELS.md).
 
 mod copper;
 mod drills;
