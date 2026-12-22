@@ -545,12 +545,12 @@ impl Component {
             Side::Top => local,
             Side::Bottom => Point::new(local.x, -local.y),
         };
-        self.position + p.rotated(Point::ZERO, self.rotation)
+        self.position + p.rotated(Point::ZERO, finite(self.rotation))
     }
 
     /// The inverse of [`Component::local_to_board`]: a board point in the footprint's own frame.
     pub fn board_to_local(&self, board: Point) -> Point {
-        let p = (board - self.position).rotated(Point::ZERO, -self.rotation);
+        let p = (board - self.position).rotated(Point::ZERO, -finite(self.rotation));
         match self.side {
             Side::Top => p,
             Side::Bottom => Point::new(p.x, -p.y),
@@ -803,6 +803,11 @@ fn round_chamfered_rect(
     Contour { start, segments }
 }
 
+/// `degrees`, or 0 when it is not finite.
+fn finite(degrees: f64) -> f64 {
+    if degrees.is_finite() { degrees } else { 0.0 }
+}
+
 /// Copper geometry of a pad on one layer.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -995,13 +1000,13 @@ impl PadCopper {
 impl Drill {
     /// Centre of the drilled aperture in board coordinates, including its rotated offset.
     pub fn center(&self, position: Point, rotation: f64) -> Point {
-        position + self.offset.rotated(Point::ZERO, rotation)
+        position + self.offset.rotated(Point::ZERO, finite(rotation))
     }
 
     fn axis(&self, center: Point, rotation: f64) -> Option<(Point, Point, f64)> {
         let len = self.slot_length.filter(|&l| l > self.diameter)?;
         let half = len.saturating_sub(self.diameter) / 2;
-        let angle = rotation + self.slot_rotation;
+        let angle = finite(finite(rotation) + finite(self.slot_rotation));
         let a = Point::new(center.x - half, center.y).rotated(center, angle);
         let b = Point::new(center.x + half, center.y).rotated(center, angle);
         Some((a, b, angle))
@@ -1303,7 +1308,7 @@ impl Pad {
         margin_y: Coord,
     ) -> Vec<Polygon> {
         let mut polygons = copper.polygons_with_margins(margin_x, margin_y);
-        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let (sin, cos) = finite(self.rotation).to_radians().sin_cos();
         let place = |p: &mut Point| {
             let (x, y) = (p.x as f64, p.y as f64);
             *p = self.position + Point::from_f64(x * cos - y * sin, x * sin + y * cos);
@@ -1441,7 +1446,7 @@ impl PadCopper {
         let half =
             (drill.slot_length.unwrap_or(0).max(drill.diameter) - drill.diameter) as f64 / 2.0;
         let (sin, cos) = if half > 0.0 {
-            drill.slot_rotation.to_radians().sin_cos()
+            finite(drill.slot_rotation).to_radians().sin_cos()
         } else {
             (0.0, 1.0)
         };

@@ -58,6 +58,11 @@ pub struct Schematic {
     pub higher_level_names_win: Option<bool>,
 }
 
+/// `degrees`, or 0 when it is not finite.
+fn finite(degrees: f64) -> f64 {
+    if degrees.is_finite() { degrees } else { 0.0 }
+}
+
 /// One use of a sheet in the hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -1058,7 +1063,7 @@ impl Pin {
 
     /// The inner end of the pin, where it meets the symbol body.
     pub fn body_end(&self) -> Point {
-        let (sin, cos) = self.direction.to_radians().sin_cos();
+        let (sin, cos) = finite(self.direction).to_radians().sin_cos();
         Point::from_f64(
             self.position.x as f64 + self.length as f64 * cos,
             self.position.y as f64 + self.length as f64 * sin,
@@ -1242,6 +1247,7 @@ impl NetLabel {
         }
         let mut text = self.text.clone();
         let anchor = text.position;
+        text.rotation = finite(text.rotation);
         let angle = normalize_degrees(text.rotation);
         let offset = match self.kind {
             LabelKind::SheetPin => {
