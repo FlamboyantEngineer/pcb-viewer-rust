@@ -48,7 +48,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.9** On a negative plane the antipad is 0.508 mm (20 mil) wide, since the model has no value for
   it. Where two plane areas overlap, the higher priority wins, then the area inside the other, then
   the later one.
-- **2.10** Items are clipped to the stack regions that contain their layer. Flexible regions have
+- **2.10** Items are clipped to the stack regions that contain their layer. Via lands, texts and
+  dots (strokes without length) are kept or left out whole, by their centre. Flexible regions have
   their own substrate colour.
 - **2.11** `board_drawing_with_drill_spans` also returns the copper span of each item in the `holes`
   layer.
