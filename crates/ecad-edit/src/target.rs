@@ -1,0 +1,280 @@
+//! The ways into a design tool, and the whole round through one.
+
+#[cfg(feature = "serde")]
+use serde::{Deserialize, Serialize};
+
+use crate::{Change, Conflict, ItemId, Merge, Snapshot, Violation, merge};
+
+/// What a [`Target`] can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[allow(clippy::exhaustive_structs)]
+pub struct Access {
+    /// It sees changes in the open tool that are not saved yet. A file does not: they have to be saved first,
+    /// and the tool has to load the file again afterwards.
+    pub unsaved_changes: bool,
+    /// A burst is one step of the tool's undo.
+    pub undo: bool,
+    /// Pours are filled again after a burst. When not, the user has to do it.
+    pub refills_pours: bool,
+    /// [`Target::errors`] runs the tool's own rule check.
+    pub checks: bool,
+}
+
+/// What [`Target::apply`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Applied {
+    /// The ids of the new tracks and vias, in the order of the changes that add them.
+    pub added: Vec<ItemId>,
+    /// What the user should know, such as a detail that could not be written.
+    pub notes: Vec<String>,
+}
+
+/// Why [`Target::apply`] did not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApplyError<E> {
+    /// The board is no longer the expected one. Nothing was changed.
+    Changed,
+    /// Another error.
+    Failed(E),
+}
+
+impl<E> From<E> for ApplyError<E> {
+    fn from(e: E) -> Self {
+        Self::Failed(e)
+    }
+}
+
+/// A board somewhere: in a file, or open in a tool with an API. Everything else in this crate works the same for
+/// each of them.
+pub trait Target {
+    /// What can go wrong.
+    type Error;
+
+    /// What this target can do.
+    fn access(&self) -> Access;
+
+    /// The board as it is now.
+    ///
+    /// # Errors
+    /// When it cannot be read.
+    fn read(&mut self) -> Result<Snapshot, Self::Error>;
+
+    /// Makes all changes in one step, or none.
+    ///
+    /// `expected` is the board the changes are for. A target reads its board again right before it writes, and
+    /// refuses with [`ApplyError::Changed`] when the [content](Snapshot::content) differs. Differences that
+    /// are not in the content, such as those of an autosave, are none.
+    ///
+    /// # Errors
+    /// As above, or when the board cannot be written.
+    fn apply(
+        &mut self,
+        title: &str,
+        expected: &Snapshot,
+        changes: &[Change],
+    ) -> Result<Applied, ApplyError<Self::Error>>;
+
+    /// The errors of the tool's own rule check, one text for each that is the same every time. `None`
+    /// when there is no such check.
+    ///
+    /// # Errors
+    /// When the check cannot run.
+    fn errors(&mut self) -> Result<Option<Vec<String>>, Self::Error> {
+        Ok(None)
+    }
+}
+
+/// How [`run`] works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Options {
+    /// The name of the undo step.
+    pub title: String,
+    /// How many times to plan again what does not fit.
+    pub rounds: usize,
+    /// Take everything back when the tool's own check finds errors that were not there before.
+    pub undo_on_errors: bool,
+}
+
+impl Default for Options {
+    /// "Bulk edit", three rounds, and back when the check finds new errors.
+    fn default() -> Self {
+        Self {
+            title: "Bulk edit".to_owned(),
+            rounds: 3,
+            undo_on_errors: true,
+        }
+    }
+}
+
+/// What [`run`] did.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Report {
+    /// The changes that are on the board now. Empty when they were taken back.
+    pub applied: Vec<Change>,
+    /// The ids of the new tracks and vias in `applied`.
+    pub added: Vec<ItemId>,
+    /// What did not fit in the end. Places in lists count in the changes of the last round.
+    pub conflicts: Vec<Conflict>,
+    /// See [`Merge::warnings`].
+    pub warnings: Vec<Violation>,
+    /// The areas that someone else changed between planning and applying, such as `tracks`.
+    pub changed_meanwhile: Vec<String>,
+    /// How many times something was planned again.
+    pub rounds: usize,
+    /// Errors of the tool's own check that were not there before.
+    pub new_errors: Vec<String>,
+    /// Whether the changes were taken back because of `new_errors`.
+    pub taken_back: bool,
+    /// What the user should know.
+    pub notes: Vec<String>,
+}
+
+/// Why [`run`] stopped. Unless it says otherwise, nothing was changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError<E> {
+    /// The target failed.
+    Target(E),
+    /// The board kept changing. Try again when it is quiet.
+    Busy,
+    /// The changes are on the board, and what came after them failed: the check, or taking them back.
+    AfterApplying(E),
+}
+
+impl<E: std::fmt::Display> std::fmt::Display for RunError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Target(e) => e.fmt(f),
+            Self::Busy => f.write_str("the board kept changing; try again when it is quiet"),
+            Self::AfterApplying(e) => write!(f, "the changes are on the board, but then: {e}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for RunError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Target(e) | Self::AfterApplying(e) => Some(e),
+            Self::Busy => None,
+        }
+    }
+}
+
+/// How many times the board may change between reading and applying.
+const TRIES: usize = 5;
+
+/// Puts `changes`, planned on `base`, on the target's board as it is by now.
+///
+/// `plan_again` gets the board with everything that fits, and what does not. It gives new changes for
+/// that board, such as other routes for the nets in conflict, or none to leave them out. Its board has no
+/// ids for what is not on the target yet.
+///
+/// # Errors
+/// See [`RunError`].
+pub fn run<T: Target + ?Sized>(
+    target: &mut T,
+    base: &Snapshot,
+    changes: Vec<Change>,
+    options: &Options,
+    mut plan_again: impl FnMut(&Snapshot, &[Conflict]) -> Vec<Change>,
+) -> Result<Report, RunError<T::Error>> {
+    let mut report = Report::default();
+    let mut changed = std::collections::BTreeSet::new();
+    let mut base = base.clone();
+    let mut changes = changes;
+    let errors_before = target.errors().map_err(RunError::Target)?;
+    let mut given_up: Vec<Conflict> = Vec::new();
+    for _ in 0..TRIES {
+        let now = target.read().map_err(RunError::Target)?;
+        changed.extend(now.content().differences(&base.content()));
+        let mut merged = merge(&base, &now, &changes);
+        while !merged.conflicts.is_empty() && report.rounds < options.rounds {
+            let Ok(so_far) = now.with(&merged.changes) else {
+                break;
+            };
+            let again = plan_again(&so_far, &merged.conflicts);
+            if again.is_empty() {
+                break;
+            }
+            report.rounds += 1;
+            let mut all = std::mem::take(&mut merged.changes);
+            all.extend(again);
+            // Planned on this very board: only its own mistakes can be conflicts now.
+            merged = merge(&now, &now, &all);
+        }
+        let Merge {
+            changes: fitting,
+            conflicts,
+            warnings,
+            ..
+        } = merged;
+        given_up.extend(conflicts);
+        report.warnings = warnings;
+        report.changed_meanwhile = changed.iter().map(|s| (*s).to_owned()).collect();
+        if fitting.is_empty() {
+            report.conflicts = given_up;
+            return Ok(report);
+        }
+        match target.apply(&options.title, &now, &fitting) {
+            Ok(applied) => {
+                report.conflicts = given_up;
+                report.applied = fitting;
+                report.added = applied.added;
+                report.notes = applied.notes;
+                return finish(target, &now, options, errors_before, report)
+                    .map_err(RunError::AfterApplying);
+            }
+            Err(ApplyError::Failed(e)) => return Err(RunError::Target(e)),
+            Err(ApplyError::Changed) => {
+                base = now;
+                changes = fitting;
+            }
+        }
+    }
+    Err(RunError::Busy)
+}
+
+/// Checks the board after a burst.
+fn finish<T: Target + ?Sized>(
+    target: &mut T,
+    before: &Snapshot,
+    options: &Options,
+    errors_before: Option<Vec<String>>,
+    mut report: Report,
+) -> Result<Report, T::Error> {
+    let (Some(mut known), Some(errors)) = (errors_before, target.errors()?) else {
+        return Ok(report);
+    };
+    report.new_errors = errors;
+    report.new_errors.retain(|error| {
+        let old = known.iter().position(|k| k == error);
+        old.map(|i| known.swap_remove(i)).is_none()
+    });
+    if report.new_errors.is_empty() || !options.undo_on_errors {
+        return Ok(report);
+    }
+    let after = target.read()?;
+    let back = match before.inverse(&report.applied, &report.added) {
+        Ok(back) => back,
+        Err(e) => {
+            report.notes.push(format!("not taken back: {e}"));
+            return Ok(report);
+        }
+    };
+    let title = format!("Take back: {}", options.title);
+    match target.apply(&title, &after, &back) {
+        Ok(_) => {
+            report.applied.clear();
+            report.added.clear();
+            report.taken_back = true;
+        }
+        Err(ApplyError::Changed) => {
+            let note = "not taken back: the board was changed again in the meantime";
+            report.notes.push(note.to_owned());
+        }
+        Err(ApplyError::Failed(e)) => return Err(e),
+    }
+    Ok(report)
+}

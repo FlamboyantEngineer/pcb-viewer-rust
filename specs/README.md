@@ -15,6 +15,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [JSON.md](JSON.md) | Saved designs | `ecad-model` |
 | [NETS.md](NETS.md) | Schematic nets, buses and navigation | `ecad-project` |
 | [PROJECT.md](PROJECT.md) | Components, variants, bill of materials, checks | `ecad-project` |
+| [EDIT.md](EDIT.md) | Many changes at once, merged with a board that changed | `ecad-edit` |
 | [DRAWING.md](DRAWING.md) | Display lists and picking | `ecad-draw` |
 | [FONTS.md](FONTS.md) | Text layout and fonts | `ecad-draw` |
 | [SVG.md](SVG.md) | SVG output | `ecad-svg` |

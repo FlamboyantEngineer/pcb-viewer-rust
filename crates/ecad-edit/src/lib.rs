@@ -1,0 +1,44 @@
+//! Many changes of a board at once.
+//!
+//! An agent or a router works on a [`Snapshot`] and hands in a list of [`Change`]s. By then the
+//! board may be another one. [`merge()`] keeps what still fits and says what does not, and
+//! [`run`] does the whole round through a [`Target`]: read, merge, plan the misfits again, apply
+//! in one step.
+//!
+//! ```
+//! use ecad_edit::{BoardIds, Change, Rules, Snapshot, merge};
+//! use ecad_model::board::{Board, Component};
+//! use ecad_model::geometry::Point;
+//!
+//! let part = Component { designator: "R1".into(), ..Component::default() };
+//! let board = Board { components: vec![part], ..Board::default() };
+//! let ids = BoardIds { components: vec![Some("a1".into())], stable: true, ..BoardIds::default() };
+//! let read = Snapshot::new(board, ids, Rules::default());
+//!
+//! let plan = [Change::MoveComponent {
+//!     id: "a1".into(),
+//!     position: Point::from_mm(5.0, 0.0),
+//!     rotation: 90.0,
+//! }];
+//! // Nobody touched the board meanwhile.
+//! assert_eq!(merge(&read, &read, &plan).changes, plan);
+//!
+//! // Someone moved the part: their version stays.
+//! let mut now = read.clone();
+//! now.board.components[0].position = Point::from_mm(1.0, 1.0);
+//! assert_eq!(merge(&read, &now, &plan).conflicts[0].component.as_deref(), Some("R1"));
+//! ```
+//!
+//! Specification: [EDIT](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/EDIT.md).
+
+mod change;
+mod check;
+mod merge;
+mod snapshot;
+mod target;
+
+pub use change::{Change, ChangeError, copper};
+pub use check::{Violation, ViolationKind};
+pub use merge::{Conflict, Merge, Reason, merge};
+pub use snapshot::{BoardIds, Content, ItemId, NetRule, Rules, Snapshot};
+pub use target::{Access, Applied, ApplyError, Options, Report, RunError, Target, run};
