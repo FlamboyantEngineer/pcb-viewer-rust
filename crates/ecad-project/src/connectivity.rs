@@ -6,7 +6,7 @@ use ecad_model::{Point, SourceFormat};
 
 mod harness;
 use ecad_model::schematic::{
-    LabelKind, LabelShape, NetLabel, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
+    LabelKind, LabelShape, NetLabel, Pin, PinElectrical, SchAreaKind, SchSymbol, Schematic, Sheet,
     SheetInstance,
 };
 
@@ -360,9 +360,6 @@ pub(super) fn nets_for_format(
                     pin: pi,
                 };
                 let n = if alone && no_connects.contains(&at) {
-                    if format == SourceFormat::KiCad {
-                        isolated.insert(pin_ref);
-                    }
                     uf.add()
                 } else {
                     anchor(&mut uf, at)
@@ -642,7 +639,14 @@ pub(super) fn nets_for_format(
     let mut nets: Vec<SchNet> = nets
         .into_iter()
         .zip(roots)
-        .filter(|(n, root)| n.named || n.pins.len() > 1 || silent.contains(root))
+        .filter(|(n, root)| {
+            let keep = n.named || n.pins.len() > 1 || silent.contains(root);
+            if !keep && format == SourceFormat::KiCad && n.wires.is_empty() {
+                // KiCad exports these as unconnected even without a no-connect mark.
+                isolated.insert(n.pins[0]);
+            }
+            keep
+        })
         .map(|(n, _)| n)
         .collect();
     // A sheet used several times repeats its designators unless the reader gave each
@@ -1333,6 +1337,32 @@ fn expand_bus<'a>(
     true
 }
 
+/// KiCad adds the unit letter only when a name distinguishes the pin.
+/// A repeated name and an unconnected pin also need the logical number.
+pub(super) fn kicad_pin_name(
+    sym: &SchSymbol,
+    path: &str,
+    pin: &Pin,
+    include_pad: bool,
+) -> (bool, String) {
+    let mut reference = sym.designator_in(path).to_owned();
+    let named = !pin.name.is_empty() && pin.name != pin.number && pin.name != "~";
+    if named {
+        let unit = sym.unit_in(path);
+        if (sym.unit_count > 1 || unit > 1) && (1..=26).contains(&unit) {
+            reference.push(char::from(b'A' + (unit - 1) as u8));
+        }
+        reference.push('-');
+        reference.push_str(&pin.name);
+    }
+    let suffix = !named || include_pad;
+    if suffix {
+        reference.push_str("-Pad");
+        reference.push_str(&pin.number);
+    }
+    (suffix, reference)
+}
+
 fn auto_name(
     schematic: &Schematic,
     instances: &[SheetInstance],
@@ -1357,26 +1387,13 @@ fn auto_name(
             .iter()
             .map(|p| {
                 let (des, pin, sym, inst) = parts(p);
-                let mut reference = des.to_owned();
-                let unit = sym.unit_in(&inst.path);
-                if (sym.unit_count > 1 || unit > 1) && (1..=26).contains(&unit) {
-                    reference.push(char::from(b'A' + (unit - 1) as u8));
-                }
-                let named = !pin.name.is_empty() && pin.name != pin.number;
-                let suffix =
-                    !named || repeated.contains(&(p.instance, p.symbol, pin.name.as_str()));
-                if named {
-                    reference.push('-');
-                    reference.push_str(&pin.name);
-                }
-                if suffix {
-                    reference.push_str("-Pad");
-                    reference.push_str(&pin.number);
-                }
-                (suffix, format!("Net-({reference})"))
+                let duplicate = repeated.contains(&(p.instance, p.symbol, pin.name.as_str()));
+                let (suffix, reference) = kicad_pin_name(sym, &inst.path, pin, duplicate);
+                // A virtual symbol such as a power flag cannot outrank a physical pin.
+                (des.starts_with('#'), suffix, format!("Net-({reference})"))
             })
             .min()
-            .map(|(_, name)| name)
+            .map(|(_, _, name)| name)
             .unwrap_or_default();
     }
     let (r, n) = pins

@@ -741,7 +741,7 @@ fn pins(
     }
     let mut out = Vec::new();
     for c in components {
-        let mut rows: BTreeMap<String, PinRow> = BTreeMap::new();
+        let mut rows: BTreeMap<(&str, Option<PinRef>), PinRow> = BTreeMap::new();
         let mut no_connects = Vec::new();
         if let Some(sch) = sch {
             for r in &c.symbols {
@@ -755,7 +755,11 @@ fn pins(
                     };
                     let net = net_of.get(&id);
                     for number in pin.pad_numbers() {
-                        let row = rows.entry(number.clone()).or_insert_with(|| PinRow {
+                        // KiCad exports separate rows even when two pins lack numbers.
+                        let unnumbered = number.is_empty()
+                            && design.source.format == ecad_model::SourceFormat::KiCad;
+                        let key = (number.as_str(), unnumbered.then_some(id));
+                        let row = rows.entry(key).or_insert_with(|| PinRow {
                             designator: c.designator.clone(),
                             number: number.clone(),
                             name: pin.name.clone(),
@@ -764,8 +768,12 @@ fn pins(
                         });
                         if row.schematic_net.is_none() {
                             row.schematic_net = net.map(|n| (*n).to_owned());
-                            if net.is_none() && isolated.contains(&id) {
-                                no_connects.push(number.clone());
+                            // Two unannotated placements can share the same
+                            // designator and number without sharing a net.
+                            if net.is_none() && isolated.contains(&id) && annotated(&c.designator) {
+                                let (_, pin_name) =
+                                    connectivity::kicad_pin_name(sym, &inst.path, pin, true);
+                                no_connects.push((key, pin_name));
                             }
                         }
                     }
@@ -778,7 +786,7 @@ fn pins(
                     .net
                     .and_then(|n| board.nets.get(n))
                     .map(|n| n.name.clone());
-                let row = rows.entry(pad.number.clone()).or_insert_with(|| PinRow {
+                let row = rows.entry((&pad.number, None)).or_insert_with(|| PinRow {
                     designator: c.designator.clone(),
                     number: pad.number.clone(),
                     name: String::new(),
@@ -790,19 +798,13 @@ fn pins(
                 }
             }
         }
-        // Match KiCad XML for explicit no-connect markers, without making
+        // Match KiCad XML for isolated pins, without making
         // them wired nets. A connected unit of a shared pin takes priority.
-        for number in no_connects {
-            if let Some(row) = rows.get_mut(&number)
+        for (key, pin_name) in no_connects {
+            if let Some(row) = rows.get_mut(&key)
                 && row.schematic_net.is_none()
             {
-                let name = if row.name.is_empty() || row.name == number || row.name == "~" {
-                    String::new()
-                } else {
-                    format!("-{}", row.name)
-                };
-                row.schematic_net =
-                    Some(format!("unconnected-({}{name}-Pad{number})", c.designator));
+                row.schematic_net = Some(format!("unconnected-({pin_name})"));
             }
         }
         let mut list: Vec<PinRow> = rows.into_values().collect();
