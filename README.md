@@ -109,13 +109,15 @@ benchmark, model conversion example, output ownership and recovery from a busy w
 - Primitives are stored flat in board coordinates and point at their component, so renderers
   never apply footprint transforms.
 - Copper layers are `Copper(0)` (top) to `BOTTOM_COPPER`, whatever the layer count.
-- A 3D model sits in its component's frame; bottom-side frames are turned half a turn about
-  their Y axis. See `Model3d` for the full transform.
+- A 3D model sits in its component's frame; bottom-side frames are flipped about the
+  footprint's own X axis (`T(position) · Rz(rotation) · Rx(180°)`). See `Model3d` for the
+  full transform.
 
 ### Known gaps
 
 - STEP loading is optional. Enable `step` on `ecad-egui` or `pcb-scene3d` to use it.
-- TrueType board text is drawn with the stroke font in 3D.
+- KiCad TrueType board text is drawn with the stroke font in 3D. Altium TrueType text is
+  outlined there with the `liberation-fonts` feature.
 
 ## License
 

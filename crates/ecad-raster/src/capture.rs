@@ -58,7 +58,8 @@ pub struct ImageSpec {
     pub others: Others,
     /// Styled: which side's layers are in front. The frame decides mirroring.
     pub side: Side,
-    /// Styled: draw drill holes on top. Masks always cut holes out of copper.
+    /// Styled: leave out the drill holes, which are drawn on top by default. Masks always cut
+    /// holes out of copper.
     pub hide_holes: bool,
     /// Object kinds to highlight on styled copper layers or retain in a mask.
     /// When supplied with nets, both filters must match. `None` accepts all kinds.
