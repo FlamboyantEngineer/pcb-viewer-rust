@@ -278,13 +278,15 @@ impl Builder<'_> {
         if !zones {
             tracks(&mut merged);
         }
+        // Board text belongs to no net, so a net overlay draws none. Knockout text still
+        // erases the net's copper, as clear artwork does.
+        let erase_only = !every_net && self.net.is_some() && layer.is_copper();
         for t in self
             .board
             .texts
             .iter()
-            // Board text belongs to no net.
             .filter(|t| t.text.visible && t.layer == layer)
-            .filter(|_| every_net || self.net.is_none() || !layer.is_copper())
+            .filter(|t| t.knockout || !erase_only)
         {
             let mut prim = ecad_draw::board::board_text_prim(t);
             // Altium text's ink includes its knockout plate. Other knockout text needs the
@@ -295,6 +297,10 @@ impl Builder<'_> {
                     .then(|| ecad_draw::lettering::text_ink(&prim))
                     .flatten()
             }) {
+                // This plate comes with its glyphs cut out and erases nothing below it.
+                if erase_only {
+                    continue;
+                }
                 let fills: Vec<_> = ink
                     .into_iter()
                     .map(|rings| ecad_draw::Prim::Fill { rings })
@@ -338,12 +344,11 @@ impl Builder<'_> {
                 wind(&mut plate);
                 wind(&mut merged);
                 wind(&mut glyphs);
-                merged = combine(
-                    &combine(&merged, &plate, OverlayRule::Union),
-                    &glyphs,
-                    OverlayRule::Difference,
-                );
-            } else {
+                if !erase_only {
+                    merged = combine(&merged, &plate, OverlayRule::Union);
+                }
+                merged = combine(&merged, &glyphs, OverlayRule::Difference);
+            } else if !erase_only {
                 merged.extend(glyphs);
             }
         }

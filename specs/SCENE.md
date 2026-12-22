@@ -40,7 +40,7 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   `copper` and `Cu` only alone. `finish_color` overrides it.
 - **3.6** Clear artwork, negative planes and knockout text follow PV-CONV-7.
 - **3.7** `build_net_overlay(board, &options, &NetFilter)` builds the copper of one net, by layer and
-  barrels.
+  barrels. Knockout text cuts it as it cuts the board's copper.
 - **3.8** A polygon covers what its outline encloses by the non-zero rule, less its holes. Holes that
   overlap, repeat or leave the outline remove copper only inside that outline and never add any.
 

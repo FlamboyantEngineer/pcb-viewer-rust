@@ -310,6 +310,61 @@ fn a_negative_width_draws_nothing() {
     }
 }
 
+/// S38-6: the gaps that knockout text leaves in a pour are gaps in the net's overlay too.
+#[test]
+fn knockout_text_erases_the_net_overlay() {
+    let mut b = board();
+    let net = b.intern_net("A");
+    let mut pour = zone(
+        Contour::default(),
+        Vec::new(),
+        vec![Polygon::simple(rect(-5.0, -5.0, 5.0, 0.0))],
+    );
+    pour.net = Some(net);
+    b.zones.push(pour);
+    let text = |y: f64, knockout: bool| BoardText {
+        layer: TOP,
+        text: Text {
+            text: "-".into(),
+            position: Point::from_mm(0.0, y),
+            rotation: 0.0,
+            style: TextStyle {
+                height: mm(3.0),
+                ..TextStyle::default()
+            },
+            visible: true,
+        },
+        role: TextRole::Plain,
+        component: None,
+        knockout,
+        frame: None,
+    };
+    // One label on the pour, one beside it, and plain text that a net overlay ignores.
+    b.texts
+        .extend([text(-2.5, true), text(5.0, true), text(7.0, false)]);
+    let middle = |t: &BoardText| {
+        let laid = ecad_draw::board::board_text_prim(t)
+            .stroke_text()
+            .expect("stroke glyphs");
+        let s = &laid.strokes[0];
+        [
+            f32::midpoint(s[0][0], s[1][0]),
+            f32::midpoint(s[0][1], s[1][1]),
+        ]
+    };
+    let at = middle(&b.texts[0]);
+    let board_scene = scene(&b);
+    let overlay = build_net_overlay(&b, &SceneOptions::default(), &NetFilter::all(net));
+    assert!(!covers(&board_scene, "copper_top", at));
+    assert!(!covers(&overlay, "copper_top", at));
+    assert!(covers(&overlay, "copper_top", [-4.0, -4.0]));
+    // The plate beside the pour belongs to no net.
+    let above = mesh(&overlay, "copper_top")
+        .and_then(Mesh::bounds)
+        .expect("copper");
+    assert!(above.1[1] < 0.001, "{above:?}");
+}
+
 /// S38-8: a region that is not built does not change where parts sit.
 #[test]
 fn a_skipped_region_does_not_move_parts() {
