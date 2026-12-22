@@ -16,10 +16,12 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   image.
 - **1.4** An `Item` has a colour, an `Owner` (pad, track, via, zone, component, symbol, pin, wire,
   label and so on), a net, and flags for clear items (PV-CONV-7.2), lettering and keep-outs.
-- **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn.
+- **1.5** Curves become chords within 5 µm; an arc uses 12 to 720 steps per turn, an ellipse 48 to
+  720, a Bézier 24 to 720.
 - **1.6** A hairline (width 0) has a nominal width of 0.05 mm.
 - **1.7** Dashed lines are cut into strokes: a dash of 11 line widths, a dot of 0.2, a gap of 4. A line
-  that would need more than 20 000 marks is drawn solid.
+  that would need more than 20 000 marks is drawn solid. A line thinner than 0.1 mm has the dashes
+  of one 0.1 mm wide.
 - **1.8** `Drawing::mirrored` says that the view is from below. Coordinates stay in board coordinates;
   the renderer flips the picture.
 

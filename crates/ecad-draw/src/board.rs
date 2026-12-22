@@ -1,5 +1,6 @@
 //! Boards as layered display lists.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ecad_model::Board;
@@ -258,7 +259,9 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
             drill(LayerSpan::THROUGH);
             holes.items.push(
                 Item::new(Prim::Fill {
-                    rings: vec![contour_pts(&d.contour(p.position, p.rotation))],
+                    rings: vec![contour_pts(
+                        &finite_drill(d).contour(p.position, finite(p.rotation)),
+                    )],
                 })
                 .owner(Some(Owner::Pad(i))),
             );
@@ -278,7 +281,7 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
     for h in board.holes.iter().filter(|h| h.drill.diameter > 0) {
         drill(h.span.unwrap_or_default());
         holes.items.push(Item::new(Prim::Fill {
-            rings: vec![contour_pts(&h.drill.contour(h.position, 0.0))],
+            rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
         }));
     }
     if !holes.items.is_empty() {
@@ -456,6 +459,30 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
     result
 }
 
+/// An angle as drawn: a non-finite one counts as 0 (CONTRACT D9).
+fn finite(angle: f64) -> f64 {
+    if angle.is_finite() { angle } else { 0.0 }
+}
+
+fn finite_drill(d: Drill) -> Drill {
+    Drill {
+        slot_rotation: finite(d.slot_rotation),
+        ..d
+    }
+}
+
+/// The pad with an angle that can be drawn.
+fn finite_pad(p: &Pad) -> Cow<'_, Pad> {
+    if p.rotation.is_finite() {
+        Cow::Borrowed(p)
+    } else {
+        Cow::Owned(Pad {
+            rotation: 0.0,
+            ..p.clone()
+        })
+    }
+}
+
 /// Indices of a board's zones, tracks, graphics and texts by layer, built once so each layer
 /// visits only its own items (in their original order).
 struct ByLayer {
@@ -578,13 +605,14 @@ pub fn negative_plane(board: &Board, layer: Layer) -> Option<NegativePlane> {
     };
     let mut antipads = Vec::new();
     for p in &board.pads {
-        let Some(d) = p.drill.filter(|d| d.diameter > 0) else {
+        let Some(d) = p.drill.filter(|d| d.diameter > 0).map(finite_drill) else {
             continue;
         };
+        let rotation = finite(p.rotation);
         if p.copper.is_some_and(|c| c.contains(layer))
-            && !connected(p.net, d.center(p.position, p.rotation))
+            && !connected(p.net, d.center(p.position, rotation))
         {
-            antipads.push(grown(d).contour(p.position, p.rotation));
+            antipads.push(grown(d).contour(p.position, rotation));
         }
     }
     for v in board.vias.iter().filter(|v| v.span.contains(layer)) {
@@ -937,9 +965,13 @@ fn fill_layer(
     if let Layer::SolderPaste(side) = layer {
         for (i, p) in board.pads.iter().enumerate() {
             // Each axis grows by the margin plus its own share of the ratio (KP18).
-            for prim in p.paste_polygons(side).iter().map(|poly| Prim::Fill {
-                rings: polygon_rings(poly),
-            }) {
+            for prim in finite_pad(p)
+                .paste_polygons(side)
+                .iter()
+                .map(|poly| Prim::Fill {
+                    rings: polygon_rings(poly),
+                })
+            {
                 dl.items.push(Item::new(prim).owner(Some(Owner::Pad(i))));
             }
         }
@@ -1029,7 +1061,7 @@ pub fn board_text_prim(t: &BoardText) -> Prim {
         h: t.text.style.h_align,
         v: t.text.style.v_align,
     };
-    let mut text = std::borrow::Cow::Borrowed(&t.text);
+    let mut text = Cow::Borrowed(&t.text);
     if let Some(frame) = t.frame {
         let (w, h, border) = (
             frame.size.width as f64,
@@ -1066,12 +1098,10 @@ pub fn board_text_prim(t: &BoardText) -> Prim {
 /// frame corner at the text position), in board nanometres: mirrored and turned with the
 /// text, as [`crate::lettering`] places the frame.
 fn frame_point(text: &ecad_model::geometry::Text, x: f64, y: f64) -> [f64; 2] {
-    let rotation = if text.rotation.is_finite() {
-        text.rotation
-    } else {
-        0.0
-    };
-    let (sin, cos) = rotation.rem_euclid(360.0).to_radians().sin_cos();
+    let (sin, cos) = finite(text.rotation)
+        .rem_euclid(360.0)
+        .to_radians()
+        .sin_cos();
     let x = if text.style.mirrored { -x } else { x };
     [
         text.position.x as f64 + cos * x - sin * y,
@@ -1105,7 +1135,8 @@ fn side_copper(side: Side) -> Layer {
 /// The pad's copper on one layer as fills in board coordinates, grown by `margin`
 /// nanometres (for mask and paste openings).
 pub fn pad_prims(p: &Pad, c: &PadCopper, margin: i64) -> Vec<Prim> {
-    p.placed_polygons(c, margin)
+    finite_pad(p)
+        .placed_polygons(c, margin)
         .iter()
         .map(|poly| Prim::Fill {
             rings: polygon_rings(poly),

@@ -41,7 +41,7 @@ use std::collections::HashMap;
 
 use ecad_model::geometry::{
     Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
-    flatten_arc_into,
+    arc_steps, flatten_arc_into,
 };
 
 /// A 2D point in millimetres, Y up.
@@ -1347,6 +1347,21 @@ pub struct Flat {
     pub closed: bool,
 }
 
+/// Fewest and most chords of a Bézier curve; the most is that of a full circle.
+const BEZIER_STEPS: std::ops::RangeInclusive<usize> = 24..=720;
+
+/// How many chords of equal parameter steps follow a cubic Bézier within [`TOLERANCE`]. A
+/// chord over a step `h` strays at most `h² / 8` times the largest second derivative, which
+/// is six times the larger second difference of the control points.
+fn bezier_steps(points: [Point; 4]) -> usize {
+    let [a, b, c, d] = points.map(|p| [p.x as f64, p.y as f64]);
+    let bend = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (a[0] - 2.0 * b[0] + c[0]).hypot(a[1] - 2.0 * b[1] + c[1])
+    };
+    let steps = (0.75 * bend(a, b, c).max(bend(b, c, d)) / TOLERANCE).sqrt();
+    (steps.ceil() as usize).clamp(*BEZIER_STEPS.start(), *BEZIER_STEPS.end())
+}
+
 /// Flattens any model shape.
 pub fn flatten_shape(s: &Shape) -> Flat {
     match s {
@@ -1385,11 +1400,18 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             radius_y,
             rotation,
         } => {
-            let n = 48;
+            // A non-finite angle counts as 0 (CONTRACT D9).
+            let rotation = if rotation.is_finite() { *rotation } else { 0.0 };
+            // The chords of a circle around the ellipse. Never fewer than 48, so that small
+            // ellipses look round when enlarged.
+            let radius = radius_x.unsigned_abs().max(radius_y.unsigned_abs()) as f64;
+            let n = arc_steps(radius, 360.0, TOLERANCE)
+                .max(48)
+                .next_multiple_of(4);
             let (s, c) = rotation.to_radians().sin_cos();
             let ring = (0..n)
                 .map(|i| {
-                    let t = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+                    let t = i as f64 / n as f64 * std::f64::consts::TAU;
                     let (x, y) = (*radius_x as f64 * t.cos(), *radius_y as f64 * t.sin());
                     pt(Point::from_f64(
                         center.x as f64 + x * c - y * s,
@@ -1430,16 +1452,15 @@ pub fn flatten_shape(s: &Shape) -> Flat {
             closed: true,
         },
         Shape::Bezier { points } => {
-            let [p0, p1, p2, p3] = points.map(pt);
-            let v = (0..=24)
+            let [p0, p1, p2, p3] = points.map(|p| [p.x as f64 / 1e6, p.y as f64 / 1e6]);
+            let n = bezier_steps(*points);
+            let v = (0..=n)
                 .map(|i| {
-                    let t = i as f32 / 24.0;
+                    let t = i as f64 / n as f64;
                     let u = 1.0 - t;
                     let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                    [
-                        w[0] * p0[0] + w[1] * p1[0] + w[2] * p2[0] + w[3] * p3[0],
-                        w[0] * p0[1] + w[1] * p1[1] + w[2] * p2[1] + w[3] * p3[1],
-                    ]
+                    [0, 1]
+                        .map(|k| (w[0] * p0[k] + w[1] * p1[k] + w[2] * p2[k] + w[3] * p3[k]) as f32)
                 })
                 .collect();
             Flat {
@@ -1466,8 +1487,8 @@ pub fn dash_pattern(dash: ecad_model::geometry::Dash, width: f32) -> Option<Vec<
 }
 
 /// A stroked primitive split into the marks of `dash` ([`dash_pattern`], [`dashed`]): an
-/// outlined circle becomes a 72-gon first. Fills, filled circles, text and solid strokes come
-/// back unchanged.
+/// outlined circle becomes chords within [`TOLERANCE`] first. Fills, filled circles, text and
+/// solid strokes come back unchanged.
 pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
     let pattern = match &p {
         Prim::Stroke { width, .. } => dash_pattern(dash, *width),
@@ -1487,16 +1508,7 @@ pub fn dash_prim(p: Prim, dash: ecad_model::geometry::Dash) -> Vec<Prim> {
             center,
             radius,
             width,
-        } => (
-            (0..72)
-                .map(|i| {
-                    let a = i as f32 / 72.0 * std::f32::consts::TAU;
-                    [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
-                })
-                .collect(),
-            width,
-            true,
-        ),
+        } => (tess::circle_points(center, radius), width, true),
         other => return vec![other],
     };
     dashed(&points, closed, &pattern)

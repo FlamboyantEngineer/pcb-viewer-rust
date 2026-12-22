@@ -36,18 +36,15 @@ impl Mesh2 {
 
     /// Adds a filled disc.
     pub fn disc(&mut self, center: Pt, radius: f32, color: Rgba) {
-        if !(radius.is_finite() && center.iter().all(|v| v.is_finite())) {
+        if radius <= 0.0 || !(radius.is_finite() && center.iter().all(|v| v.is_finite())) {
             return;
         }
-        let n = segments(radius);
         let c = self.vertex(center, color);
         let first = self.positions.len() as u32;
-        for i in 0..n {
-            let a = i as f32 / n as f32 * std::f32::consts::TAU;
-            self.vertex(
-                [center[0] + radius * a.cos(), center[1] + radius * a.sin()],
-                color,
-            );
+        let rim = circle_points(center, radius);
+        let n = rim.len();
+        for p in rim {
+            self.vertex(p, color);
         }
         for i in 0..n as u32 {
             self.tri(c, first + i, first + (i + 1) % n as u32);
@@ -56,7 +53,8 @@ impl Mesh2 {
 
     /// Adds a ring between `r0` and `r1`.
     pub fn ring(&mut self, center: Pt, r0: f32, r1: f32, color: Rgba) {
-        if !(r0.is_finite() && r1.is_finite() && center.iter().all(|v| v.is_finite())) {
+        if r1 <= 0.0 || !(r0.is_finite() && r1.is_finite() && center.iter().all(|v| v.is_finite()))
+        {
             return;
         }
         let n = segments(r1);
@@ -187,6 +185,17 @@ impl Mesh2 {
             Prim::Image { .. } => {}
         }
     }
+}
+
+/// A circle as the points of its [`segments`] chords, counter-clockwise from the right.
+pub(crate) fn circle_points(center: Pt, radius: f32) -> Vec<Pt> {
+    let n = segments(radius);
+    (0..n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            [center[0] + radius * a.cos(), center[1] + radius * a.sin()]
+        })
+        .collect()
 }
 
 /// Chords for a full circle of `radius` millimetres within the arc flattening tolerance
