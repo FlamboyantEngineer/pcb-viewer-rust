@@ -1,26 +1,44 @@
 //! Resource bounds for STEP trimming. Keep the CAD kernel's analytic surfaces
 //! and trim topology, but sample splines with finite budgets in each direction.
 
+use std::f64::consts::TAU;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use super::{StepSurface, normalize_spline_domain};
 use truck_meshalgo::prelude::*;
-use truck_stepio::r#in::alias::{Curve2D, Curve3D};
+use truck_stepio::r#in::alias::{
+    Conic3D, Curve2D, Curve3D, ElementarySurface, Processor, RevolutedCurve, SweptCurve,
+};
 use truck_topology::compress::{CompressedFace, CompressedShell};
 
 type Range = (f64, f64);
 
-pub(super) struct Faces {
-    pub total: usize,
-    pub kept: Vec<usize>,
-}
+/// Coordinates further out than this do not belong to a component (a kilometre), but would keep
+/// the mesher busy without end.
+const MAX_COORDINATE_MM: f64 = 1e6;
 
+/// Most chords of a full circle, and the finest tolerance of a sphere or torus in radii: either
+/// only matters for radii of metres.
+const MAX_CHORDS: f64 = 4096.0;
+const MIN_RELATIVE_TOLERANCE: f64 = 1e-5;
+
+/// The mesh of a shell before its faces are placed.
+pub(super) type Meshed = CompressedShell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>;
+
+/// Makes a shell safe to mesh, and gives the places its remaining faces had. `mm_per_unit` is
+/// the largest scale it is drawn at.
 pub(super) fn prepare(
     mut shell: CompressedShell<Point3, Curve3D, StepSurface>,
     tol: f64,
-) -> (CompressedShell<Point3, Curve3D, Surface>, Faces) {
+    mm_per_unit: f64,
+) -> (CompressedShell<Point3, Curve3D, Surface>, Vec<usize>) {
     for edge in &mut shell.edges {
-        if let Some(range) = spline_range(&edge.curve) {
-            let evaluate = |t| [edge.curve.subs(t)];
-            let samples = divide(range, tol, 8, evaluate);
+        let range = match &edge.curve {
+            Curve3D::Conic(_) => Some(edge.curve.range_tuple()),
+            curve => spline_range(curve),
+        };
+        if let Some(range) = range {
+            let samples = profile(&edge.curve, range, tol);
             let points: Vec<_> = samples.into_iter().map(|t| edge.curve.subs(t)).collect();
             // Never feed a non-finite spline into recursive subdivision. If a
             // corrupt edge has no valid representation, join its STEP vertices.
@@ -32,10 +50,17 @@ pub(super) fn prepare(
             });
         }
     }
-    let mut original = Faces {
-        total: shell.faces.len(),
-        kept: Vec::new(),
-    };
+    let limit = MAX_COORDINATE_MM / mm_per_unit;
+    let near = |p: &Point3| [p.x, p.y, p.z].iter().all(|v| v.abs() <= limit);
+    let edges_near: Vec<bool> = shell
+        .edges
+        .iter()
+        .map(|e| match &e.curve {
+            Curve3D::Polyline(line) => line.iter().all(near),
+            curve => near(&curve.front()) && near(&curve.back()),
+        })
+        .collect();
+    let mut kept = Vec::new();
     let faces = shell
         .faces
         .into_iter()
@@ -43,19 +68,21 @@ pub(super) fn prepare(
         .filter_map(|(i, mut f)| {
             // A missing coedge can leave an empty wire. Never pass such a wire
             // through as an untrimmed face or shift the remaining colour indices.
-            if f.boundaries
-                .iter()
-                .any(|wire| wire.is_empty() || wire.iter().any(|e| e.index >= shell.edges.len()))
-            {
+            if f.boundaries.iter().any(|wire| {
+                wire.is_empty()
+                    || !wire
+                        .iter()
+                        .all(|e| e.index < edges_near.len() && edges_near[e.index])
+            }) {
                 return None;
             }
             normalize_spline_domain(&mut f.surface);
             // A surface with no finite frame (a plane with a degenerate reference
             // direction) never finishes meshing (S4-2); leave the face out.
-            if !evaluates(&f.surface) {
+            if !has_size(&f.surface) || !evaluates(&f.surface) || !spline_near(&f.surface, near) {
                 return None;
             }
-            original.kept.push(i);
+            kept.push(i);
             Some(CompressedFace {
                 boundaries: f.boundaries,
                 orientation: f.orientation,
@@ -69,8 +96,87 @@ pub(super) fn prepare(
             edges: shell.edges,
             faces,
         },
-        original,
+        kept,
     )
+}
+
+/// Meshes a shell from [`prepare`]. The kernel panics on some faces; where panics unwind such a
+/// face gets no mesh and the others keep theirs.
+pub(super) fn mesh(shell: CompressedShell<Point3, Curve3D, Surface>, tol: f64) -> Option<Meshed> {
+    let guarded = |shell: &CompressedShell<Point3, Curve3D, Surface>| {
+        catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok()
+    };
+    if let Some(meshed) = guarded(&shell) {
+        return Some(meshed);
+    }
+    // Which face it was is not known: mesh each with its own edges.
+    let faces = shell.faces.iter().map(|face| {
+        let mut face = face.clone();
+        let mut edges = Vec::new();
+        for edge in face.boundaries.iter_mut().flatten() {
+            edges.push(shell.edges[edge.index].clone());
+            edge.index = edges.len() - 1;
+        }
+        let single = CompressedShell {
+            vertices: Vec::new(),
+            edges,
+            faces: vec![face.clone()],
+        };
+        CompressedFace {
+            boundaries: Vec::new(),
+            orientation: face.orientation,
+            surface: guarded(&single)
+                .and_then(|mut m| m.faces.pop())
+                .and_then(|f| f.surface),
+        }
+    });
+    let faces = faces.collect();
+    let edges = guarded(&CompressedShell {
+        vertices: shell.vertices,
+        edges: shell.edges,
+        faces: Vec::new(),
+    })?;
+    Some(CompressedShell { faces, ..edges })
+}
+
+/// Whether a sphere or torus has a radius to mesh by.
+fn has_size(surface: &StepSurface) -> bool {
+    match surface {
+        StepSurface::ElementarySurface(e) => match e.as_ref() {
+            ElementarySurface::Sphere(s) => s.entity().0.radius() > 0.0,
+            ElementarySurface::ToroidalSurface(t) => {
+                let t = t.entity();
+                t.small_radius() > 0.0 && t.large_radius() + t.small_radius() > 0.0
+            }
+            _ => true,
+        },
+        _ => true,
+    }
+}
+
+/// Whether the control points a surface is made of are all `near`.
+fn spline_near(surface: &StepSurface, near: impl Fn(&Point3) -> bool) -> bool {
+    // A weight of 0 gives a point that is not finite, which `near` refuses; such a control
+    // point is a direction rather than a place.
+    let rational = |p: &Vector4| p.w.so_small() || near(&Point3::from_homogeneous(*p));
+    let curve = match surface {
+        StepSurface::BSplineSurface(s) => {
+            return s.control_points().iter().flatten().all(near);
+        }
+        StepSurface::NurbsSurface(s) => {
+            return s.control_points().iter().flatten().all(rational);
+        }
+        StepSurface::SweptCurve(s) => match s.as_ref() {
+            SweptCurve::ExtrudedCurve(c) => c.entity_curve(),
+            SweptCurve::RevolutedCurve(c) => c.entity().entity_curve(),
+        },
+        StepSurface::ElementarySurface(_) => return true,
+    };
+    match curve {
+        Curve3D::BSplineCurve(c) => c.control_points().iter().all(near),
+        Curve3D::NurbsCurve(c) => c.control_points().iter().all(rational),
+        _ => true,
+    }
 }
 
 /// Whether the surface has a finite point and normal at one of a few parameters.
@@ -130,6 +236,65 @@ fn divide<const N: usize>(
     out
 }
 
+/// Parameters along a curve that keep its chords within `tol`, in bounded number.
+fn profile(curve: &Curve3D, range: Range, tol: f64) -> Vec<f64> {
+    match curve {
+        Curve3D::Line(_) | Curve3D::Polyline(_) => curve.parameter_division(range, tol).0,
+        Curve3D::Conic(Conic3D::Ellipse(e)) => {
+            let m = e.transform();
+            let radius = (m[0].truncate().magnitude()).max(m[1].truncate().magnitude());
+            let chord = 2.0 * (1.0 - (tol / radius).min(0.8)).acos();
+            even(range, chord)
+        }
+        _ => divide(range, tol, 8, |t| [curve.subs(t)]),
+    }
+}
+
+/// Parameters that divide a range of angles into equal parts of at most `chord`, though never
+/// into more than [`MAX_CHORDS`] for a full turn.
+fn even((start, end): Range, chord: f64) -> Vec<f64> {
+    let most = (MAX_CHORDS * (end - start).abs() / TAU).ceil().max(1.0);
+    // A chord of 0 or one that is not a number gives `most`.
+    let parts = (1.0 + ((end - start).abs() / chord).floor()).min(most);
+    let parts = if parts.is_finite() { parts as usize } else { 1 };
+    (0..=parts)
+        .map(|i| {
+            let t = i as f64 / parts as f64;
+            start * (1.0 - t) + end * t
+        })
+        .collect()
+}
+
+/// The division of a surface of revolution: its profile, and the turn by its largest radius.
+fn revolved<C: ParametricCurve3D>(
+    surface: &Processor<RevolutedCurve<C>, Matrix4>,
+    (u, v): (Range, Range),
+    tol: f64,
+    profile: impl Fn(&C, Range) -> Vec<f64>,
+) -> (Vec<f64>, Vec<f64>) {
+    // Turning a surface over swaps its parameters.
+    let (along, angle) = if surface.orientation() {
+        (u, v)
+    } else {
+        (v, u)
+    };
+    let body = surface.entity();
+    let along = profile(body.entity_curve(), along);
+    let radius = along
+        .iter()
+        .map(|&t| {
+            let d = body.entity_curve().subs(t) - body.origin();
+            (d - body.axis() * d.dot(body.axis())).magnitude()
+        })
+        .fold(0.0, f64::max);
+    let around = even(angle, (1.0 - (tol / radius).min(0.5)).acos());
+    if surface.orientation() {
+        (along, around)
+    } else {
+        (around, along)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Surface(StepSurface, f64);
 
@@ -144,8 +309,40 @@ impl Surface {
 
 impl ParameterDivision2D for Surface {
     fn parameter_division(&self, (u, v): (Range, Range), tol: f64) -> (Vec<f64>, Vec<f64>) {
-        if !self.spline() {
-            return self.0.parameter_division((u, v), tol);
+        match &self.0 {
+            StepSurface::BSplineSurface(_) | StepSurface::NurbsSurface(_) => {}
+            StepSurface::ElementarySurface(e) => {
+                // The kernel refuses tolerances that are too large or small for a radius.
+                let tol = match e.as_ref() {
+                    ElementarySurface::Plane(_) => tol,
+                    ElementarySurface::Sphere(s) => {
+                        let r = s.entity().0.radius();
+                        tol.min(0.5 * r).max(MIN_RELATIVE_TOLERANCE * r)
+                    }
+                    ElementarySurface::ToroidalSurface(t) => {
+                        let (r, reach) = (
+                            t.entity().small_radius(),
+                            t.entity().small_radius() + t.entity().large_radius(),
+                        );
+                        tol.min(0.5 * r).max(MIN_RELATIVE_TOLERANCE * reach)
+                    }
+                    ElementarySurface::CylindricalSurface(s)
+                    | ElementarySurface::ConicalSurface(s) => {
+                        return revolved(s, (u, v), tol, |_, (a, b)| vec![a, b]);
+                    }
+                };
+                return self.0.parameter_division((u, v), tol);
+            }
+            StepSurface::SweptCurve(s) => {
+                return match s.as_ref() {
+                    SweptCurve::ExtrudedCurve(c) => {
+                        (profile(c.entity_curve(), u, tol), vec![v.0, v.1])
+                    }
+                    SweptCurve::RevolutedCurve(c) => {
+                        revolved(c, (u, v), tol, |curve, range| profile(curve, range, tol))
+                    }
+                };
+            }
         }
         let sections = |(a, b): Range| [a, a.midpoint(b), b];
         let xs = divide(u, tol, 6, |x| sections(v).map(|y| self.subs(x, y)));
@@ -230,7 +427,7 @@ impl ParametricSurface3D for Surface {
 mod tests {
     use super::*;
     use truck_modeling::{BSplineCurve, BSplineSurface, KnotVec, NurbsCurve, Plane};
-    use truck_stepio::r#in::alias::{ElementarySurface, PCurve};
+    use truck_stepio::r#in::alias::PCurve;
     use truck_topology::compress::CompressedEdge;
 
     fn plane() -> StepSurface {
@@ -277,8 +474,8 @@ mod tests {
                 },
             ],
         };
-        let (safe, faces) = prepare(shell, 0.01);
-        assert_eq!(faces.kept, [1]);
+        let (safe, kept) = prepare(shell, 0.01, 1.0);
+        assert_eq!(kept, [1]);
         let Curve3D::Polyline(line) = &safe.edges[0].curve else {
             panic!()
         };

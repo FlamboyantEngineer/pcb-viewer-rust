@@ -7,6 +7,8 @@
 
 mod exchange;
 mod parts;
+mod repair;
+mod shell;
 mod tessellation;
 
 pub use parts::{StepPart, parts, recolor};
@@ -18,7 +20,6 @@ use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
 use truck_stepio::r#in::alias::Surface as StepSurface;
 use truck_stepio::r#in::ruststep::ast::{EntityInstance, Name, Parameter, Record};
-use truck_stepio::r#in::ruststep::tables::PlaceHolder;
 
 use crate::Material;
 use crate::loaders::LoadedModel;
@@ -72,8 +73,8 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
 
 /// A tessellated face of a shell.
 struct FaceMesh<'a> {
-    /// The `ADVANCED_FACE`; `None` when the faces cannot be told apart.
-    id: Option<u64>,
+    /// The `ADVANCED_FACE`.
+    id: u64,
     color: Option<[f32; 4]>,
     /// In the file's units, before placement.
     mesh: &'a PolygonMesh,
@@ -97,12 +98,12 @@ fn read_shells(
         return None;
     }
     let mut data = exchange::read(text)?;
+    let trimmed = repair::simplify_curves(&mut data.entities);
     if !exchange::geometry_is_sound(&data.entities) {
         return None;
     }
-    prefer_spatial_curves(&mut data.entities);
-    normalize_cone_angles(&mut data.entities);
-    drop_degenerate_directions(&mut data.entities);
+    repair::normalize_cone_angles(&mut data.entities);
+    repair::normalize_directions(&mut data.entities);
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
     // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
@@ -113,12 +114,7 @@ fn read_shells(
     let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
     shell_ids.sort_unstable();
     for &id in shell_ids {
-        let shell = &table.shell[&id];
-        // As above: a shell it panics on is skipped (where panics unwind).
-        let converted = catch_unwind(AssertUnwindSafe(|| table.to_compressed_shell(shell)));
-        let Ok(Ok(compressed)) = converted else {
-            continue;
-        };
+        let converted = shell::convert(&table, &index, &trimmed, id);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         // Tessellate once at the finest tolerance required by any instance.
@@ -127,22 +123,16 @@ fn read_shells(
             .map(|pose| pose.mm_per_unit)
             .fold(0.0, f64::max);
         let tol = (tolerance_mm / scale).max(TOLERANCE);
-        let Ok((meshed, original_faces)) = catch_unwind(AssertUnwindSafe(|| {
-            let (compressed, original_faces) = tessellation::prepare(compressed, tol);
-            (compressed.robust_triangulation(tol), original_faces)
-        })) else {
+        let prepared = catch_unwind(AssertUnwindSafe(|| {
+            tessellation::prepare(converted.shell, tol, scale)
+        }));
+        let Ok((prepared, kept)) = prepared else {
+            continue;
+        };
+        let Some(meshed) = tessellation::mesh(prepared, tol) else {
             continue;
         };
         let reach = shell_reach(&meshed);
-        let face_ids: Vec<Option<u64>> = shell
-            .cfs_faces
-            .iter()
-            .map(|f| match f {
-                PlaceHolder::Ref(Name::Entity(i)) => Some(*i),
-                _ => None,
-            })
-            .collect();
-        let ids_match = face_ids.len() == original_faces.total;
         let shell_color = index
             .solid_of_shell
             .get(&id)
@@ -157,12 +147,10 @@ fn read_shells(
             if reach.is_some_and(|r| !r.contains(poly.positions())) {
                 continue;
             }
-            let id = ids_match
-                .then(|| face_ids[original_faces.kept[fi]])
-                .flatten();
+            let id = converted.faces[kept[fi]];
             faces.push(FaceMesh {
                 id,
-                color: id.and_then(|f| colors.get(&f)).copied().or(shell_color),
+                color: colors.get(&id).copied().or(shell_color),
                 mesh: poly,
                 orientation: face.orientation,
             });
@@ -229,77 +217,6 @@ fn shell_reach(
     })
 }
 
-/// A surface curve carries a spatial curve and alternate representations in
-/// the UV systems of adjacent faces. Meshing operates in XYZ. Following a
-/// p-curve instead can require solving for endpoints on a different seam or
-/// extending a periodic spline beyond its valid knots.
-fn prefer_spatial_curves(entities: &mut [EntityInstance]) {
-    for entity in entities {
-        if let EntityInstance::Simple { record, .. } = entity
-            && matches!(record.name.as_str(), "SURFACE_CURVE" | "SEAM_CURVE")
-            && let Parameter::List(a) = &mut record.parameter
-            && a.get(1).and_then(as_ref).is_some()
-            && let Some(Parameter::Enumeration(kind)) = a.get_mut(3)
-            && matches!(kind.as_str(), "PCURVE_S1" | "PCURVE_S2")
-        {
-            "CURVE_3D".clone_into(kind);
-        }
-    }
-}
-
-/// STEP cones use the representation's plane-angle unit. The geometry
-/// kernel always calls `tan()` with radians. Only convert when the assigned
-/// 3D contexts agree, since a degree definition also references a radian.
-fn normalize_cone_angles(entities: &mut [EntityInstance]) {
-    let cone = |record: &Record| record.name == "CONICAL_SURFACE";
-    if !entities
-        .iter()
-        .any(|e| matches!(e,EntityInstance::Simple{record,..} if cone(record)))
-    {
-        return;
-    }
-    let index = Index::new(entities);
-    let mut degrees = false;
-    for &id in index.records.keys() {
-        let Some(context) = index.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT") else {
-            continue;
-        };
-        if !matches!(args(context).first(), Some(Parameter::Integer(3))) {
-            continue;
-        }
-        let Some(assigned) = index.record(id, "GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
-            continue;
-        };
-        let mut units = Vec::new();
-        refs(&assigned.parameter, &mut units);
-        for unit in units {
-            if index.record(unit, "PLANE_ANGLE_UNIT").is_none() {
-                continue;
-            }
-            let label = index
-                .record(unit, "CONVERSION_BASED_UNIT")
-                .and_then(|r| args(r).first());
-            if !matches!(label,
-                Some(Parameter::String(name)) if name.trim().eq_ignore_ascii_case("degree"))
-            {
-                return;
-            }
-            degrees = true;
-        }
-    }
-    if degrees {
-        for entity in entities {
-            if let EntityInstance::Simple { record, .. } = entity
-                && cone(record)
-                && let Parameter::List(a) = &mut record.parameter
-                && let Some(angle) = a.get(3).and_then(as_f64)
-            {
-                a[3] = Parameter::Real(angle.to_radians());
-            }
-        }
-    }
-}
-
 /// Whether `v` can serve as a direction: finite and not (nearly) zero.
 fn usable_direction(v: [f64; 3]) -> bool {
     v.iter().all(|c| c.is_finite()) && dot(v, v).sqrt() >= 1e-9
@@ -319,48 +236,6 @@ fn usable_reference(axis: [f64; 3], reference: [f64; 3]) -> bool {
         reference[2] - d * z[2],
     ];
     dot(perpendicular, perpendicular).sqrt() >= 1e-9 * dot(reference, reference).sqrt()
-}
-
-/// An `AXIS2_PLACEMENT_3D` whose axis is not finite, or whose reference direction is zero,
-/// not finite or parallel to the axis, gives its surface a NaN frame, and the mesher then
-/// allocates without end. Such a direction is dropped (`$`), so that the geometry
-/// kernel uses its default, as the standard allows for both optional directions.
-fn drop_degenerate_directions(entities: &mut [EntityInstance]) {
-    let fixes: HashMap<u64, (bool, bool)> = {
-        let index = Index::new(entities);
-        let mut fixes = HashMap::new();
-        for &id in index.records.keys() {
-            let Some(placement) = index.record(id, "AXIS2_PLACEMENT_3D") else {
-                continue;
-            };
-            let a = args(placement);
-            let axis = index.direction(a.get(2));
-            let drop_axis = axis.is_some_and(|z| !usable_direction(z));
-            let axis = axis.filter(|_| !drop_axis).unwrap_or([0.0, 0.0, 1.0]);
-            let drop_reference = index
-                .direction(a.get(3))
-                .is_some_and(|r| !usable_reference(axis, r));
-            if drop_axis || drop_reference {
-                fixes.insert(id, (drop_axis, drop_reference));
-            }
-        }
-        fixes
-    };
-    if fixes.is_empty() {
-        return;
-    }
-    for entity in entities {
-        if let EntityInstance::Simple { id, record } = entity
-            && let Some(&(axis, reference)) = fixes.get(id)
-            && let Parameter::List(a) = &mut record.parameter
-        {
-            for (i, drop) in [(2, axis), (3, reference)] {
-                if drop && let Some(p) = a.get_mut(i) {
-                    *p = Parameter::NotProvided;
-                }
-            }
-        }
-    }
 }
 
 /// Bring both parameters to [0, 1] before the mesher projects 3D trim loops
@@ -667,14 +542,13 @@ impl<'a> Index<'a> {
                 .filter(|z| usable_direction(*z))
                 .unwrap_or([0.0, 0.0, 1.0]),
         );
+        // The standard's default: X, or Y where the axis is X.
         let x0 = self
             .direction(a.get(3))
-            .filter(|x| usable_reference(z, *x))
-            .unwrap_or(if z[0].abs() < 0.9 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 1.0, 0.0]
-            });
+            .into_iter()
+            .chain([[1.0, 0.0, 0.0]])
+            .find(|x| usable_reference(z, *x))
+            .unwrap_or([0.0, 1.0, 0.0]);
         let d = dot(x0, z);
         let x = normalize([x0[0] - d * z[0], x0[1] - d * z[1], x0[2] - d * z[2]]);
         let y = cross(z, x);
@@ -1116,7 +990,7 @@ END-ISO-10303-21;
 #24=SEAM_CURVE('',#25,(#26,#27),.PCURVE_S2.);
 #28=SURFACE_CURVE('',$,(#29,#30),.PCURVE_S1.);",
         );
-        prefer_spatial_curves(&mut entities);
+        assert!(repair::simplify_curves(&mut entities).is_empty());
         let index = Index::new(&entities);
         for (id, kind, expected) in [
             (20, "SURFACE_CURVE", "CURVE_3D"),
@@ -1136,7 +1010,7 @@ END-ISO-10303-21;
 #21=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
 #22=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{unit})) REPRESENTATION_CONTEXT('','3D'));
 #23=CONICAL_SURFACE('',#4,1.,45.);"));
-            normalize_cone_angles(&mut entities);
+            repair::normalize_cone_angles(&mut entities);
             let index = Index::new(&entities);
             let angle = as_f64(&args(index.record(23, "CONICAL_SURFACE").unwrap())[3]).unwrap();
             assert!((angle - expected).abs() < 1e-12);

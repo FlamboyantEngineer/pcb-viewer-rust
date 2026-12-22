@@ -29,6 +29,8 @@ panics. Constants named here are in the code of the crate given.
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
 | STEP text (`pcb-scene3d`) | nesting 64, integers of 18 digits, exponents of 4, words of 4096 characters | model not loaded |
 | STEP curves and surfaces (`pcb-scene3d`) | spline degree and knot multiplicity 64, chains of 32 definitions, 256 definitions in one | model not loaded |
+| STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
+| STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps | placement left out |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
 

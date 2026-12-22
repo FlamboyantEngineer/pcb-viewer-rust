@@ -66,7 +66,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
                 name: name.clone(),
                 color: color.and_then(|(c, _)| *c).map(|c| c.map(f32::from_bits)),
                 mesh,
-                faces: group.iter().filter_map(|&i| shell.faces[i].id).collect(),
+                faces: group.iter().map(|&i| shell.faces[i].id).collect(),
             });
         }
     })?;
@@ -75,7 +75,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
 
 /// Writes sRGB colours for parts of a STEP file (from [`parts`]) into its text, and leaves
 /// everything else in it as it was. `None` when the file does not read or has no
-/// representation to attach a colour to.
+/// representation to attach a colour to, or when a part has no faces.
 pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
     let data = exchange::read(text)?;
     let index = Index::new(&data.entities);
@@ -186,11 +186,7 @@ fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
     let mut around: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut inside: Vec<(usize, Vec<u64>)> = Vec::new();
     for (i, face) in faces.iter().enumerate() {
-        let Some(loops) = face.id.map(|id| index.loops(id)) else {
-            // Faces without an identity cannot be told apart.
-            return vec![(0..faces.len()).collect()];
-        };
-        for (edges, inner) in loops {
+        for (edges, inner) in index.loops(face.id) {
             for &e in &edges {
                 around.entry(e).or_default().push(i);
             }

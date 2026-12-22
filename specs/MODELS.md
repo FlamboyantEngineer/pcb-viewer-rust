@@ -40,10 +40,14 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 - **3.3** Assemblies are placed, nested ones too.
 - **3.4** `step::parts` lists the parts of a file with their names and colours; `step::recolor` changes
   colours.
-- **3.5** Faces the geometry library cannot cut are left out. When nothing remains the model is not
-  loaded.
+- **3.5** Faces the geometry library cannot cut are left out, and only these: the other faces of the
+  shell keep their outlines and colours. When nothing remains the model is not loaded.
 - **3.6** The text may start with a byte order mark, blank lines and comments. Empty lists and binary
   literals read as a value that is not given.
+- **3.7** The length of a `DIRECTION` has no meaning. The default reference direction of a placement is
+  X, or Y when its axis is X.
+- **3.8** Edges run along lines, conics, polylines and B-splines, also inside a `TRIMMED_CURVE`,
+  `SURFACE_CURVE`, `SEAM_CURVE` or `INTERSECTION_CURVE`. The spatial curve is used where there is one.
 
 ## PV-MOD-4 VRML
 
