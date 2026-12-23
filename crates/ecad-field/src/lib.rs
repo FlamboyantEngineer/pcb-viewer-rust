@@ -7,6 +7,10 @@
 //! - [`sample`]: values with their validity.
 //! - [`geometry`]: planes and placements in the scene, in millimetres.
 //! - [`grid`]: values on a flat grid, registered to a place.
+//! - [`volume`]: values in space, and their slices on a plane.
+//! - [`contour`]: lines of equal value on a grid.
+//! - [`cut`]: where a plane cuts a mesh, and the faces it leaves.
+//! - [`mod@profile`]: values along a line.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -22,13 +26,22 @@
     )
 )]
 
+mod chain;
+pub mod contour;
+pub mod cut;
 pub mod geometry;
 pub mod grid;
+pub mod profile;
 pub mod sample;
+pub mod volume;
 
+pub use contour::{Contour, Contours, contours};
+pub use cut::{CutLine, cut_faces, cut_lines};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
+pub use profile::{ProfilePoint, Spacing, profile, profile_on};
 pub use sample::{Reading, Samples, Validity, Value, blend};
+pub use volume::{Grid3, PlaneStack, Volume, VolumeHit, plane_box, slice};
 
 /// Why field data was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]

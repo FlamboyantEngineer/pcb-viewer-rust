@@ -40,6 +40,65 @@ pub struct GridHit<T = f32> {
 /// 2048, and most take this.
 pub const MAX_SIDE: usize = 16_384;
 
+/// The samples around a point of a regular grid of any dimension.
+pub(crate) struct Cell<const N: usize> {
+    /// The sample nearest to the point, also when the point lies outside.
+    pub nearest: [usize; N],
+    /// Whether the grid says anything there.
+    pub inside: bool,
+    /// Along each side the samples before and after the point and how far it is between them.
+    pub between: [(usize, usize, f32); N],
+}
+
+impl<const N: usize> Cell<N> {
+    /// Around grid coordinates, whole numbers being samples. No side of `size` is 0.
+    pub fn at(at: [f64; N], size: [usize; N], interpolation: Interpolation) -> Self {
+        let far = size.map(|n| (n - 1) as f64);
+        let reach = match interpolation {
+            Interpolation::Nearest => 0.5,
+            // What rounding moves a point on the edge by.
+            Interpolation::Linear => 1e-6,
+        };
+        Self {
+            nearest: std::array::from_fn(|k| at[k].clamp(0.0, far[k]).round() as usize),
+            inside: (0..N).all(|k| at[k] >= -reach && at[k] <= far[k] + reach),
+            between: std::array::from_fn(|k| {
+                let v = at[k].clamp(0.0, far[k]);
+                // On a sample, to within rounding, that sample alone counts.
+                let v = if (v - v.round()).abs() < 1e-6 {
+                    v.round()
+                } else {
+                    v
+                };
+                let low = v.floor() as usize;
+                (low, (low + 1).min(size[k] - 1), (v - v.floor()) as f32)
+            }),
+        }
+    }
+}
+
+/// Where the samples of a grid go that covers the box `from` to `to` of a plane: the first
+/// sample and the steps.
+pub(crate) fn frame(
+    plane: &Plane,
+    from: [f64; 2],
+    to: [f64; 2],
+    size: [usize; 2],
+) -> Result<(V3, [V3; 2]), FieldError> {
+    let finite = from.iter().chain(&to).all(|v| v.is_finite());
+    if !finite || to[0] <= from[0] || to[1] <= from[1] {
+        return Err(FieldError::Range);
+    }
+    if size.iter().any(|n| *n < 2 || *n > MAX_SIDE) {
+        return Err(FieldError::Size);
+    }
+    let step = [
+        scaled(plane.u(), (to[0] - from[0]) / (size[0] - 1) as f64),
+        scaled(plane.v(), (to[1] - from[1]) / (size[1] - 1) as f64),
+    ];
+    Ok((plane.point(from), step))
+}
+
 impl<T: Value> Grid2<T> {
     /// A grid of `size[0]` by `size[1]` samples.
     ///
@@ -163,40 +222,20 @@ impl<T: Value> Grid2<T> {
     /// except that with [`Interpolation::Nearest`] the outer cells are whole.
     #[must_use]
     pub fn read(&self, at: [f64; 2]) -> GridHit<T> {
-        let far = self.size.map(|n| (n - 1) as f64);
-        let (reach, slack) = match self.interpolation {
-            Interpolation::Nearest => (0.5, 0.0),
-            // What rounding moves a point on the edge by.
-            Interpolation::Linear => (0.0, 1e-6),
-        };
-        let near = [0, 1].map(|k| at[k].clamp(0.0, far[k]).round() as usize);
-        let sample = near[1] * self.size[0] + near[0];
-        let inside = (0..2).all(|k| at[k] >= -reach - slack && at[k] <= far[k] + reach + slack);
-        if !inside {
+        let cell = Cell::at(at, self.size, self.interpolation);
+        let sample = cell.nearest[1] * self.size[0] + cell.nearest[0];
+        if !cell.inside || self.interpolation == Interpolation::Nearest {
             return GridHit {
-                reading: Reading::None(Validity::Missing),
+                reading: if cell.inside {
+                    self.samples.get(sample)
+                } else {
+                    Reading::None(Validity::Missing)
+                },
                 sample,
                 interpolated: false,
             };
         }
-        if self.interpolation == Interpolation::Nearest {
-            return GridHit {
-                reading: self.samples.get(sample),
-                sample,
-                interpolated: false,
-            };
-        }
-        let [(i, i1, s), (j, j1, t)] = [0, 1].map(|k| {
-            let v = at[k].clamp(0.0, far[k]);
-            // On a sample, to within rounding, that sample alone counts.
-            let v = if (v - v.round()).abs() < 1e-6 {
-                v.round()
-            } else {
-                v
-            };
-            let low = v.floor() as usize;
-            (low, (low + 1).min(self.size[k] - 1), (v - v.floor()) as f32)
-        });
+        let [(i, i1, s), (j, j1, t)] = cell.between;
         let read = |i: usize, j: usize| self.samples.get(j * self.size[0] + i);
         GridHit {
             reading: blend(&[
@@ -208,6 +247,12 @@ impl<T: Value> Grid2<T> {
             sample,
             interpolated: s > 0.0 || t > 0.0,
         }
+    }
+
+    /// Whether grid coordinates lie within the grid, on a value or on a gap.
+    #[must_use]
+    pub fn covers(&self, at: [f64; 2]) -> bool {
+        Cell::at(at, self.size, self.interpolation).inside
     }
 
     /// What the grid says at a point no farther than `reach` from its plane.
@@ -230,7 +275,7 @@ impl<T: Value> Grid2<T> {
     /// `value` at each sample's place.
     ///
     /// # Errors
-    /// As [`Self::new`], and [`FieldError::Range`] when the box is empty.
+    /// As [`Self::new`], and [`FieldError::Range`] when the box is empty or not finite.
     pub fn over(
         plane: &Plane,
         from: [f64; 2],
@@ -238,17 +283,7 @@ impl<T: Value> Grid2<T> {
         size: [usize; 2],
         mut value: impl FnMut(V3) -> Reading<T>,
     ) -> Result<Self, FieldError> {
-        if !(to[0] > from[0] && to[1] > from[1]) {
-            return Err(FieldError::Range);
-        }
-        if size.iter().any(|n| *n < 2 || *n > MAX_SIDE) {
-            return Err(FieldError::Size);
-        }
-        let step = [
-            scaled(plane.u(), (to[0] - from[0]) / (size[0] - 1) as f64),
-            scaled(plane.v(), (to[1] - from[1]) / (size[1] - 1) as f64),
-        ];
-        let origin = plane.point(from);
+        let (origin, step) = frame(plane, from, to, size)?;
         let mut readings = Vec::with_capacity(size[0] * size[1]);
         for j in 0..size[1] {
             for i in 0..size[0] {
