@@ -7,6 +7,7 @@
 //! - [`sample`]: values with their validity.
 //! - [`geometry`]: planes and placements in the scene, in millimetres.
 //! - [`grid`]: values on a flat grid, registered to a place.
+//! - [`frame`]: which frame a field belongs to.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -22,10 +23,12 @@
     )
 )]
 
+pub mod frame;
 pub mod geometry;
 pub mod grid;
 pub mod sample;
 
+pub use frame::{FieldInfo, FrameId};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
 pub use sample::{Reading, Samples, Validity, Value, blend};
