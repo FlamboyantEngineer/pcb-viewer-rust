@@ -310,6 +310,8 @@ dependencies = [
  "log",
  "pcb-scene3d",
  "rusty-components",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

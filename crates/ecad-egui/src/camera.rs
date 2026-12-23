@@ -5,6 +5,8 @@ use egui::{Pos2, Rect, Vec2, pos2};
 
 /// Pan and zoom of a 2D view.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 pub struct Camera2d {
     /// World point at the centre of the view.
     pub center: Pt,

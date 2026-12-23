@@ -9,89 +9,34 @@ use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, R
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
-    Align2, Color32, EventFilter, FontId, Key, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
-    StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, FontId, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
+    Ui, pos2, vec2,
 };
 
 use crate::camera::Camera2d;
+pub use crate::navigation::NavigationScheme;
+use crate::navigation::{self, Motion, ViewKind};
 
+mod framing;
 pub(crate) mod gpu;
+mod labels;
 mod net;
+mod overlay;
+mod pickable;
 #[cfg(feature = "images")]
 mod picture;
 mod prepare;
 mod selection;
+mod state;
+pub use labels::PadLabels;
+pub use overlay::{Overlay, OverlayKind, OverlayLook};
+pub use pickable::OwnerKinds;
 pub use selection::SelectionLook;
+pub use state::ViewState;
 
 pub use net::{LayerStyle, NET_DIM};
 use net::{NetCache, Tint};
 
-/// How the pointer pans, zooms and selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub enum NavigationScheme {
-    /// Wheel zooms, any drag on empty space or middle/right drag pans, Shift-drag box-selects.
-    #[default]
-    Default,
-    /// Like KiCad: wheel zooms, middle drag pans, left drag box-selects.
-    KiCad,
-    /// Like Altium: right drag pans, Ctrl+wheel zooms, wheel scrolls, left drag box-selects.
-    Altium,
-}
-
-impl NavigationScheme {
-    /// Every scheme, in menu order.
-    pub const ALL: [NavigationScheme; 3] = [
-        NavigationScheme::Default,
-        NavigationScheme::KiCad,
-        NavigationScheme::Altium,
-    ];
-
-    /// Display label.
-    pub fn label(self) -> &'static str {
-        match self {
-            NavigationScheme::Default => "Default",
-            NavigationScheme::KiCad => "KiCad",
-            NavigationScheme::Altium => "Altium",
-        }
-    }
-
-    /// One-line help text.
-    pub fn help(self) -> &'static str {
-        match self {
-            NavigationScheme::Default => {
-                "Wheel zoom · drag or middle-drag pan · Shift-drag select · Home fit"
-            }
-            NavigationScheme::KiCad => "Wheel zoom · middle-drag pan · drag select · Home fit",
-            NavigationScheme::Altium => {
-                "Ctrl+wheel zoom · wheel scroll · right-drag pan · drag select · Home fit"
-            }
-        }
-    }
-}
-
-/// A marker drawn over the drawing, such as a review finding.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Overlay {
-    /// Where it is.
-    pub kind: OverlayKind,
-    /// Colour.
-    pub color: Color32,
-    /// Short label, such as a finding number.
-    pub label: Option<String>,
-    /// Drawn emphasised.
-    pub active: bool,
-}
-
-/// The shape of an [`Overlay`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum OverlayKind {
-    /// A pin at a world point.
-    Point(Pt),
-    /// A rectangle in world coordinates.
-    Zone(Bounds),
-}
-
-const PIN_FOOT_RADIUS: f32 = 2.5;
 /// Length of each arm of the cross at [`DrawingView::origin`], in screen points.
 const ORIGIN_ARM: f32 = 10.0;
 /// Colour of that cross: that of KiCad's anchors.
@@ -103,18 +48,6 @@ const SHEET_DIM: f32 = 0.35;
 const MAX_BOXES: usize = 1024;
 /// Device-pixel em of the middle rung of the text layout ladder ([`DrawingView::text_shape`]).
 const TEXT_RUNG_BASE: f32 = 10.0;
-
-enum ProjectedOverlay {
-    Pin {
-        anchor: Pos2,
-        head: Pos2,
-        radius: f32,
-    },
-    Zone {
-        body: Rect,
-        tag: Option<Rect>,
-    },
-}
 
 /// What the camera does once the view has a rectangle; the last request wins.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -175,12 +108,6 @@ fn is_stroke_text(it: &Item) -> bool {
     )
 }
 
-impl Overlay {
-    fn stroke(&self) -> Stroke {
-        Stroke::new(if self.active { 2.5 } else { 1.5 }, self.color)
-    }
-}
-
 /// What the view should emphasise.
 #[derive(Debug, Clone, Default)]
 pub struct Highlight {
@@ -204,14 +131,23 @@ pub struct ViewEvents {
     pub double_clicked: Option<Vec<Owner>>,
     /// Owners inside a finished box selection.
     pub boxed: Option<Vec<Owner>>,
-    /// Owner under the pointer.
+    /// Owner under the pointer: the first of those that a click there would report.
     pub hovered: Option<Owner>,
     /// World point under the pointer.
     pub pointer: Option<Pt>,
     /// World point of a secondary click (for context menus).
     pub context: Option<(Pt, Vec<Owner>)>,
+    /// The overlay under the pointer or at the click, as an index into the overlays given to
+    /// [`DrawingView::show`]: of several the last, which is drawn on top. What lies under it is
+    /// still reported in the other fields.
+    pub overlay: Option<usize>,
+    /// The overlay at a secondary click.
+    pub context_overlay: Option<usize>,
     /// Whether Shift, Ctrl or Cmd was held on the click or box release (add to selection).
     pub additive: bool,
+    /// The view's own response, for a context menu, a tooltip or
+    /// [`takes_keys`](crate::takes_keys). `None` only in a value that no view made.
+    pub response: Option<Response>,
 }
 
 /// A world-space mesh with its vertex colours converted to egui's once.
@@ -227,8 +163,8 @@ impl From<Mesh2> for Tess {
     }
 }
 
-/// World point bits, tolerance bits and visibility key of a hover query.
-type HoverKey = ([u32; 2], u32, u64);
+/// World point bits, tolerance bits, visibility key and pickable owners of a hover query.
+type HoverKey = ([u32; 2], u32, u64, OwnerKinds);
 
 struct LayerMesh {
     batches: Vec<Batch>,
@@ -418,6 +354,10 @@ pub struct DrawingView {
     substrate: Option<Tess>,
     /// Whether layers are kept on the GPU ([`DrawingView::set_gpu`]).
     gpu: bool,
+    /// What the host chose for this view, over the default of the context.
+    gpu_choice: Option<bool>,
+    /// The driver refused the layer shaders or targets for this view.
+    gpu_refused: bool,
     /// The substrate on the GPU, when layers are.
     gpu_substrate: Option<Arc<gpu::GpuMesh>>,
     /// The highlighted nets as the GPU looks them up.
@@ -432,6 +372,14 @@ pub struct DrawingView {
     pub active_layer: Option<String>,
     /// Pointer scheme.
     pub navigation: NavigationScheme,
+    /// What can be hovered, clicked and boxed. The pointer goes through everything else, to the
+    /// owners under it. Everything by default.
+    pub pickable: OwnerKinds,
+    /// Pad numbers and net names to write on the pads, for a board. `None` (the default) writes
+    /// nothing.
+    pub pad_labels: Option<Arc<PadLabels>>,
+    /// How overlays are drawn.
+    pub overlay_look: OverlayLook,
     /// Layer opacity and the fading of artwork off a highlighted net.
     pub style: LayerStyle,
     /// How selected objects are drawn ([`SelectionLook::for_format`] matches the source tool).
@@ -541,6 +489,8 @@ impl DrawingView {
             meshes: Vec::new(),
             substrate: None,
             gpu: false,
+            gpu_choice: None,
+            gpu_refused: false,
             gpu_substrate: None,
             net_mask: None,
             gpu_failed: Arc::default(),
@@ -548,6 +498,9 @@ impl DrawingView {
             visible,
             active_layer: None,
             navigation: NavigationScheme::default(),
+            pickable: OwnerKinds::ALL,
+            pad_labels: None,
+            overlay_look: OverlayLook::default(),
             style: LayerStyle::default(),
             pending: Pending::Fit,
             screen: None,
@@ -632,8 +585,23 @@ impl DrawingView {
     ///
     /// The layer shaders need GLSL 1.30 or ES 3.00 (desktop GL 3, WebGL 2). Where they
     /// cannot be built the view goes back to egui triangles by itself on the next frame, and
-    /// [`DrawingView::gpu`] reports `false`.
+    /// [`DrawingView::gpu`] reports `false`. It stays there however often this is called;
+    /// [`DrawingView::retry_gpu`] tries again.
+    ///
+    /// A choice made here overrides the default of the context ([`use_gpu`](crate::use_gpu)).
     pub fn set_gpu(&mut self, on: bool) {
+        self.gpu_choice = Some(on);
+        self.turn_gpu(on);
+    }
+
+    /// Forgets that the driver refused the GPU path, for example after the host has made a new
+    /// OpenGL context. The next [`DrawingView::set_gpu`] or frame can use it again.
+    pub fn retry_gpu(&mut self) {
+        self.gpu_refused = false;
+    }
+
+    fn turn_gpu(&mut self, on: bool) {
+        let on = on && !self.gpu_refused;
         if self.gpu == on {
             return;
         }
@@ -722,36 +690,6 @@ impl DrawingView {
         self.screen = None;
     }
 
-    /// Centres on `b` and zooms so it fills about a third of the view. Before the first frame
-    /// the view does so when it is shown.
-    pub fn focus(&mut self, b: &Bounds) {
-        if b.is_empty() {
-            return;
-        }
-        if self.last_rect == Rect::NOTHING {
-            self.pending = Pending::Focus(*b);
-            return;
-        }
-        self.settle(self.last_rect);
-        self.pending = Pending::Nothing;
-        self.focus_in(self.last_rect, b);
-        self.screen = None;
-    }
-
-    fn focus_in(&mut self, rect: Rect, b: &Bounds) {
-        let mut cam = self.camera;
-        cam.fit(rect, &b.expand(b.size()[0].max(b.size()[1]).max(2.0)));
-        self.camera.center = cam.center;
-        self.camera.scale = cam.scale.min(self.camera.scale.max(cam.scale * 0.5));
-        self.screen = None;
-    }
-
-    /// Bounds of each owner over the visible layers.
-    pub fn owner_bounds(&mut self) -> &HashMap<Owner, Bounds> {
-        self.prepare_picking();
-        self.pick_owners()
-    }
-
     /// Zoom as a factor of the fitted zoom; 1 before the first frame.
     pub fn zoom_factor(&self) -> f32 {
         if self.last_rect == Rect::NOTHING {
@@ -783,12 +721,6 @@ impl DrawingView {
         self.camera.scale = (fit.scale * z).clamp(Camera2d::MIN_SCALE, Camera2d::MAX_SCALE);
     }
 
-    /// Zooms by `factor` keeping the world point under `anchor`.
-    fn zoom_by(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
-        self.camera.zoom_at(rect, anchor, factor);
-        self.screen = None;
-    }
-
     /// Draws the view filling the available space.
     pub fn show(&mut self, ui: &mut Ui, highlight: &Highlight, overlays: &[Overlay]) -> ViewEvents {
         let fonts_ready = crate::fonts::is_installed(ui.ctx());
@@ -806,11 +738,18 @@ impl DrawingView {
         }
         // The GPU path could not build its shaders: draw the layers as egui triangles.
         if self.gpu && self.gpu_failed.load(std::sync::atomic::Ordering::Relaxed) {
-            self.set_gpu(false);
+            self.gpu_refused = true;
             ui.ctx().request_repaint();
         }
+        let gpu = self
+            .gpu_choice
+            .unwrap_or_else(|| crate::gpu_default(ui.ctx()));
+        self.turn_gpu(gpu);
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let mut ev = ViewEvents::default();
+        let mut ev = ViewEvents {
+            response: Some(response.clone()),
+            ..ViewEvents::default()
+        };
         let pass = ui.ctx().cumulative_pass_nr();
         let tiny = rect.width() < 2.0 || rect.height() < 2.0;
         if tiny || pass.abs_diff(self.last_pass) > 1 {
@@ -827,106 +766,25 @@ impl DrawingView {
         }
         self.last_rect = rect;
 
-        // Input.
-        let (scroll, zoom_delta, modifiers, hover_pos) = ui.input(|i| {
-            (
-                i.smooth_scroll_delta,
-                i.zoom_delta(),
-                i.modifiers,
-                i.pointer.hover_pos(),
-            )
-        });
+        let (modifiers, hover_pos) = ui.input(|i| (i.modifiers, i.pointer.hover_pos()));
         // Only when the view is the widget under the pointer: a window, menu or popup over
         // it takes the wheel and the hover (D4-9).
         let hovering = response.contains_pointer() && hover_pos.is_some_and(|p| rect.contains(p));
-        if hovering {
-            let anchor = hover_pos.unwrap_or(rect.center());
-            let wheel_zooms = match self.navigation {
-                NavigationScheme::Altium => modifiers.command,
-                _ => true,
-            };
-            if (zoom_delta - 1.0).abs() > 1e-6 {
-                self.zoom_by(rect, anchor, zoom_delta);
-            } else if scroll != egui::Vec2::ZERO {
-                if wheel_zooms && !modifiers.shift {
-                    self.zoom_by(rect, anchor, (scroll.y / 200.0).exp());
-                } else if modifiers.shift && self.navigation == NavigationScheme::KiCad {
-                    // KiCad scrolls up and down with Shift.
-                    self.camera.pan(vec2(0.0, scroll.x + scroll.y));
-                } else {
-                    // egui has already turned the wheel sideways while Shift is held.
-                    self.camera.pan(scroll);
-                }
-                self.screen = None;
-            }
-        }
-        if response.has_focus() {
-            // The arrow keys belong to the view: egui would move the focus with them, and the
-            // next Enter would press another widget. Tab still leaves the view.
-            let arrows = EventFilter {
-                horizontal_arrows: true,
-                vertical_arrows: true,
-                ..EventFilter::default()
-            };
-            ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
-        }
-        if crate::takes_keys(&response) {
-            if ui.input(|i| i.key_pressed(Key::Home)) {
-                self.camera.fit(rect, &self.drawing.frame);
-                self.screen = None;
-            }
-            let step = 40.0;
-            let keys = ui.input(|i| {
-                [
-                    (i.key_pressed(Key::ArrowLeft), vec2(step, 0.0)),
-                    (i.key_pressed(Key::ArrowRight), vec2(-step, 0.0)),
-                    (i.key_pressed(Key::ArrowUp), vec2(0.0, step)),
-                    (i.key_pressed(Key::ArrowDown), vec2(0.0, -step)),
-                ]
-            });
-            for (pressed, d) in keys {
-                if pressed {
-                    self.camera.pan(d);
-                    self.screen = None;
-                }
-            }
-            if ui.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
-                self.zoom_by(rect, rect.center(), 1.25);
-            }
-            if ui.input(|i| i.key_pressed(Key::Minus)) {
-                self.zoom_by(rect, rect.center(), 0.8);
-            }
-        }
-        let box_drag = match self.navigation {
-            NavigationScheme::Default => modifiers.shift,
-            _ => true,
-        };
-        if response.drag_started_by(PointerButton::Primary) && box_drag {
-            // egui recognizes a drag only after the pointer has moved a few pixels.
-            // Include the movement between the press and this frame in the marquee.
-            self.drag_box = ui
-                .input(|i| i.pointer.press_origin())
-                .or_else(|| response.interact_pointer_pos());
-        }
-        // Keep the gesture chosen at drag start even if Shift changes, and apply
-        // the pointer delta just once when several buttons are down.
-        let pan = response.dragged_by(PointerButton::Middle)
-            || (self.navigation != NavigationScheme::KiCad
-                && response.dragged_by(PointerButton::Secondary))
-            || (self.navigation == NavigationScheme::Default
-                && response.dragged_by(PointerButton::Primary));
-        if self.drag_box.is_none() && pan {
-            self.camera.pan(response.drag_delta());
-            self.screen = None;
-        }
+        self.navigate(rect, &response, hover_pos.filter(|_| hovering));
         let vis_key = self.prepare_picking();
         let tol = 3.0 / self.camera.scale;
         if let Some(p) = hover_pos.filter(|_| hovering) {
             let w = self.camera.to_world(rect, p);
             ev.pointer = Some(w);
+            ev.overlay = self.overlay_at(rect, overlays, p);
             if !response.dragged() {
                 // The answer only changes with the point, the zoom or the visible layers.
-                let key = ([w[0].to_bits(), w[1].to_bits()], tol.to_bits(), vis_key);
+                let key = (
+                    [w[0].to_bits(), w[1].to_bits()],
+                    tol.to_bits(),
+                    vis_key,
+                    self.pickable,
+                );
                 ev.hovered = match self.last_hover {
                     Some((k, hovered)) if k == key => hovered,
                     _ => {
@@ -942,6 +800,7 @@ impl DrawingView {
             response.request_focus();
             if let Some(p) = response.interact_pointer_pos() {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
+                ev.overlay = self.overlay_at(rect, overlays, p);
                 ev.additive = additive;
             }
         }
@@ -955,6 +814,7 @@ impl DrawingView {
         {
             let w = self.camera.to_world(rect, p);
             ev.context = Some((w, self.hit_at(w, tol)));
+            ev.context_overlay = self.overlay_at(rect, overlays, p);
         }
         let mut box_rect = None;
         if let Some(start) = self.drag_box {
@@ -966,7 +826,9 @@ impl DrawingView {
                     let mut b = Bounds::EMPTY;
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
-                    ev.boxed = Some(self.drawing.intersecting_in(self.pick_owners(), &b));
+                    let mut owners = self.drawing.intersecting_in(self.pick_owners(), &b);
+                    owners.retain(|o| self.pickable.contains(*o));
+                    ev.boxed = Some(owners);
                     ev.additive = additive;
                 }
                 self.drag_box = None;
@@ -987,6 +849,7 @@ impl DrawingView {
             painter.extend(shapes.iter().cloned());
         }
         self.paint_feedback(&painter, rect, key, highlight, ev.hovered);
+        self.paint_pad_labels(&painter, rect);
         self.paint_origin(&painter, rect);
         for o in overlays {
             self.paint_overlay(&painter, rect, o);
@@ -1002,6 +865,66 @@ impl DrawingView {
         }
         self.atlas_fill = ui.ctx().fonts(atlas_fill_ratio);
         ev
+    }
+
+    /// Moves the camera by this frame's wheel, pinch, keys and drag, and starts a selection
+    /// box. `pointer` is where the pointer is when it is over the view.
+    fn navigate(&mut self, rect: Rect, response: &Response, pointer: Option<Pos2>) {
+        let before = self.camera;
+        let ctx = &response.ctx;
+        if let Some(anchor) = pointer {
+            let speed = ctx.options(|o| o.input_options.scroll_zoom_speed);
+            let scroll =
+                ctx.input(|i| navigation::scroll(i, speed, self.navigation, ViewKind::Drawing));
+            let factor = if (scroll.zoom - 1.0).abs() > 1e-6 {
+                scroll.zoom
+            } else {
+                (scroll.zoom_points / 200.0).exp()
+            };
+            self.zoom_by(rect, anchor, factor);
+            self.camera.pan(scroll.pan);
+        }
+        if let Some(keys) = navigation::keys(response) {
+            if keys.fit {
+                self.camera.fit(rect, &self.drawing.frame);
+            }
+            self.camera.pan(keys.pan);
+            self.zoom_by(rect, rect.center(), keys.zoom);
+        }
+        let press = ctx.input(|i| i.pointer.press_origin());
+        let modifiers = ctx.input(|i| i.modifiers);
+        if response.drag_started_by(PointerButton::Primary)
+            && self
+                .navigation
+                .drag(ViewKind::Drawing, PointerButton::Primary, modifiers)
+                == Some(Motion::Select)
+        {
+            // egui recognizes a drag only after the pointer has moved a few pixels.
+            // Include the movement between the press and this frame in the marquee.
+            self.drag_box = press.or_else(|| response.interact_pointer_pos());
+        }
+        // Keep the gesture chosen at drag start even if Shift changes.
+        if self.drag_box.is_none() {
+            match navigation::dragged(response, self.navigation, ViewKind::Drawing) {
+                Some((Motion::Pan, d)) => self.camera.pan(d),
+                Some((Motion::Zoom, d)) => {
+                    let anchor = press.unwrap_or(rect.center());
+                    self.zoom_by(rect, anchor, navigation::drag_zoom(d));
+                }
+                Some((Motion::Orbit | Motion::Select, _)) | None => {}
+            }
+        }
+        if self.camera != before {
+            self.screen = None;
+        }
+    }
+
+    /// Zooms by `factor` keeping the world point under `anchor`. A factor of 1 leaves the camera
+    /// as it is, to the last bit: an idle view keeps what it has drawn.
+    fn zoom_by(&mut self, rect: Rect, anchor: Pos2, factor: f32) {
+        if (factor - 1.0).abs() > 1e-6 {
+            self.camera.zoom_at(rect, anchor, factor);
+        }
     }
 
     /// Drops the cached screen shapes when egui has cleared its font atlas since they were
@@ -1043,17 +966,19 @@ impl DrawingView {
         self.pick_owners.as_ref().map_or(&EMPTY, |(_, o)| o)
     }
 
-    /// Owners under world point `w`, most specific first, over the visible layers.
+    /// The pickable owners under world point `w`, most specific first, over the visible layers.
     fn hit_at(&mut self, w: Pt, tol: f32) -> Vec<Owner> {
         self.hit_scans += 1;
         let vis = &self.visible;
-        self.drawing.hit_in(
+        let mut owners = self.drawing.hit_in(
             &self.item_bounds,
             self.pick_owners(),
             w,
             tol,
             &|l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true),
-        )
+        );
+        owners.retain(|o| self.pickable.contains(*o));
+        owners
     }
 
     fn view_key(&self, ui: &Ui, rect: Rect, h: &Highlight) -> u64 {
@@ -1793,68 +1718,6 @@ impl DrawingView {
         Some(Shape::Vec(out))
     }
 
-    /// `None` for a marker without a place: an empty zone or a point that is not finite.
-    fn project_overlay(&self, rect: Rect, o: &Overlay) -> Option<ProjectedOverlay> {
-        let finite = |p: Pt| p.iter().all(|v| v.is_finite());
-        let placed = match o.kind {
-            OverlayKind::Point(p) => finite(p),
-            OverlayKind::Zone(b) => !b.is_empty() && finite(b.min) && finite(b.max),
-        };
-        placed.then(|| match o.kind {
-            OverlayKind::Point(point) => {
-                let anchor = self.camera.to_screen(rect, point);
-                ProjectedOverlay::Pin {
-                    anchor,
-                    head: anchor - vec2(0.0, 18.0),
-                    radius: if o.active { 9.0 } else { 7.5 },
-                }
-            }
-            OverlayKind::Zone(bounds) => {
-                let body = self.screen_rect(rect, &bounds);
-                let tag = o.label.as_ref().map(|label| {
-                    Rect::from_min_size(
-                        body.left_top() - vec2(0.0, 18.0),
-                        vec2(8.0 + 7.0 * label.chars().count() as f32, 16.0),
-                    )
-                });
-                ProjectedOverlay::Zone { body, tag }
-            }
-        })
-    }
-
-    /// Test a world-space pointer against a marker in the most recent viewport.
-    /// The pin head, stem, foot and zone tag retain their screen size at any zoom.
-    pub fn hit_overlay(&self, overlay: &Overlay, point: Pt) -> bool {
-        const TOLERANCE: f32 = 3.0;
-        let rect = self.last_rect;
-        if !rect.is_positive() {
-            return false;
-        }
-        let p = self.camera.to_screen(rect, point);
-        if !rect.contains(p) {
-            return false;
-        }
-        let edge = TOLERANCE + overlay.stroke().width / 2.0;
-        let Some(projected) = self.project_overlay(rect, overlay) else {
-            return false;
-        };
-        match projected {
-            ProjectedOverlay::Pin {
-                anchor,
-                head,
-                radius,
-            } => {
-                p.distance(head) <= radius + TOLERANCE
-                    || p.distance(anchor) <= PIN_FOOT_RADIUS + TOLERANCE
-                    || Rect::from_two_pos(anchor, head).distance_to_pos(p) <= edge
-            }
-            ProjectedOverlay::Zone { body, tag } => {
-                body.distance_to_pos(p) <= edge
-                    || tag.is_some_and(|r| r.distance_to_pos(p) <= TOLERANCE)
-            }
-        }
-    }
-
     /// The cross at [`DrawingView::origin`], edged in the background colour so that it reads on
     /// copper and on lines of any colour.
     fn paint_origin(&self, painter: &egui::Painter, rect: Rect) {
@@ -1870,51 +1733,6 @@ impl DrawingView {
             let stroke = Stroke::new(width, color);
             painter.line_segment([at - vec2(reach, 0.0), at + vec2(reach, 0.0)], stroke);
             painter.line_segment([at - vec2(0.0, reach), at + vec2(0.0, reach)], stroke);
-        }
-    }
-
-    fn paint_overlay(&self, painter: &egui::Painter, rect: Rect, o: &Overlay) {
-        let Some(projected) = self.project_overlay(rect, o) else {
-            return;
-        };
-        match projected {
-            ProjectedOverlay::Pin {
-                anchor,
-                head,
-                radius,
-            } => {
-                painter.line_segment([anchor, head], o.stroke());
-                painter.circle(head, radius, o.color, Stroke::new(1.5, Color32::WHITE));
-                painter.circle_filled(anchor, PIN_FOOT_RADIUS, o.color);
-                if let Some(l) = &o.label {
-                    painter.text(
-                        head,
-                        Align2::CENTER_CENTER,
-                        l,
-                        FontId::proportional(10.0),
-                        Color32::WHITE,
-                    );
-                }
-            }
-            ProjectedOverlay::Zone { body, tag } => {
-                painter.rect(
-                    body,
-                    3.0,
-                    o.color.gamma_multiply(0.12),
-                    o.stroke(),
-                    StrokeKind::Middle,
-                );
-                if let (Some(l), Some(tag)) = (&o.label, tag) {
-                    painter.rect_filled(tag, 3.0, o.color);
-                    painter.text(
-                        tag.center(),
-                        Align2::CENTER_CENTER,
-                        l,
-                        FontId::proportional(10.0),
-                        Color32::WHITE,
-                    );
-                }
-            }
         }
     }
 }
@@ -2773,9 +2591,45 @@ mod tests {
                 .any(|b| !b.mesh.mesh.indices.is_empty()),
             "CPU layers"
         );
-        // Turning the path on again tries the GPU again.
+        // A host may ask for it on every frame; the layers stay drawn without the GPU.
+        for _ in 0..3 {
+            v.set_gpu(true);
+            let prims = h.frame(|ui| {
+                v.show(ui, &none, &[]);
+            });
+            assert!(!v.gpu());
+            assert_eq!(callbacks(&prims), 0);
+        }
+        v.retry_gpu();
         v.set_gpu(true);
-        assert!(v.gpu());
+        assert!(v.gpu(), "a deliberate retry");
+    }
+
+    #[test]
+    fn a_new_view_follows_the_gpu_default_of_the_context() {
+        let mut h = Harness::new();
+        let gpu_after = |h: &mut Harness, v: &mut DrawingView| {
+            show(h, v);
+            v.gpu()
+        };
+        let view = || DrawingView::new(arc(board_view_drawing(Side::Top)));
+        assert!(!gpu_after(&mut h, &mut view()));
+        crate::use_gpu(&h.ctx, true);
+        assert!(gpu_after(&mut h, &mut view()));
+        let mut own = view();
+        own.set_gpu(false);
+        assert!(!gpu_after(&mut h, &mut own), "the view's own choice wins");
+        let mut refused = view();
+        assert!(gpu_after(&mut h, &mut refused));
+        refused
+            .gpu_failed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for _ in 0..3 {
+            assert!(
+                !gpu_after(&mut h, &mut refused),
+                "the default does not retry"
+            );
+        }
     }
 
     /// With `set_gpu`, layers reach the GPU as paint callbacks in world units: no union is

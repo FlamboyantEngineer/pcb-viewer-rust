@@ -26,7 +26,11 @@ rusty-components = { path = "../../../rusty-components/crates/components", versi
 # Pure-Rust PNG, JPEG and BMP decoders for embedded schematic images (feature `images`).
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"], optional = true }
 
+# Saved view states and settings (feature `serde`).
+serde = { workspace = true, optional = true }
+
 [dev-dependencies]
+serde_json = { workspace = true }
 # The tests lay text out without an application that brings fonts.
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 
@@ -43,6 +47,8 @@ step = ["pcb-scene3d/step"]
 images = ["dep:image"]
 ## The layer legend (`legend::layer_legend`), built with the rusty-components design system.
 legend = ["dep:rusty-components"]
+## Saves and reads `ViewState`, `Camera2d`, `LayerStyle` and `NavigationScheme`.
+serde = ["dep:serde"]
 
 # glow's OpenGL calls are unsafe, so this crate denies unsafe code instead of forbidding it and
 # allows it only in its GL module.
@@ -123,3 +129,7 @@ too_many_lines = "allow"
 [[test]]
 name = "view_output"
 required-features = ["liberation-fonts"]
+
+[[test]]
+name = "legend"
+required-features = ["legend"]
