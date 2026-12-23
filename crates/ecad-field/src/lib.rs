@@ -8,6 +8,9 @@
 //! - [`geometry`]: planes and placements in the scene, in millimetres.
 //! - [`grid`]: values on a flat grid, registered to a place.
 //! - [`frame`]: which frame a field belongs to.
+//! - [`playback`]: stepping through frames, and a bounded cache of them.
+//! - [`compare`]: the difference of two fields that passed the checks for one.
+//! - [`hotspot`]: the most extreme samples.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -23,14 +26,20 @@
     )
 )]
 
+pub mod compare;
 pub mod frame;
 pub mod geometry;
 pub mod grid;
+pub mod hotspot;
+pub mod playback;
 pub mod sample;
 
+pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Stated};
 pub use frame::{FieldInfo, FrameId};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
+pub use hotspot::{Extreme, Hotspot, grid_hotspots, hotspots};
+pub use playback::{FrameCache, LoopMode, Playback, Ticket};
 pub use sample::{Reading, Samples, Validity, Value, blend};
 
 /// Why field data was refused.
