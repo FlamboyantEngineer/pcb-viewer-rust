@@ -7,6 +7,8 @@
 //! - [`sample`]: values with their validity.
 //! - [`geometry`]: planes and placements in the scene, in millimetres.
 //! - [`grid`]: values on a flat grid, registered to a place.
+//! - [`scale`]: one colour scale for every view, its bounds and its ticks.
+//! - [`palette`]: the colours of a scale.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -24,11 +26,15 @@
 
 pub mod geometry;
 pub mod grid;
+pub mod palette;
 pub mod sample;
+pub mod scale;
 
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
+pub use palette::Palette;
 pub use sample::{Reading, Samples, Validity, Value, blend};
+pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
 
 /// Why field data was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
