@@ -34,6 +34,19 @@ pub enum ViolationKind {
     Hole,
 }
 
+impl std::fmt::Display for ViolationKind {
+    /// What is wrong with the new copper, such as `too close to another net`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Short => "touches another net",
+            Self::Clearance => "too close to another net",
+            Self::KeepOut => "in a keep-out",
+            Self::Edge => "too close to the board edge",
+            Self::Hole => "too close to a hole",
+        })
+    }
+}
+
 /// A place where a change breaks a rule.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

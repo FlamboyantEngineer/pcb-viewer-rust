@@ -25,6 +25,8 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   whole picture, not single items.
 - **1.7** Values with other units say so in their name or documentation: delays end in `_ps`,
   opacity and ratios are fractions, 3D model units are millimetres (PV-CONV-3).
+- **1.8** `Shape::arc_through` makes an arc from its start, middle and end, and `Shape::start_mid_end` gives them back,
+  to the nanometres of the points.
 
 ## PV-CONV-2 Component frame
 

@@ -140,7 +140,7 @@ impl std::fmt::Display for ChangeError {
 impl std::error::Error for ChangeError {}
 
 /// No place or size is larger than 10 m: what is comes from a mix-up of units.
-const LARGEST: Coord = 10_000_000_000;
+pub(crate) const LARGEST: Coord = 10_000_000_000;
 
 /// The items and nets of a board by id and name.
 pub(crate) struct Lookup<'a> {
@@ -311,6 +311,15 @@ pub(crate) enum Made {
 }
 
 impl Snapshot {
+    /// Whether [`Snapshot::with`] can make these changes, without making them.
+    ///
+    /// # Errors
+    /// When a change does not go with this board. See [`ChangeError`].
+    pub fn check(&self, changes: &[Change]) -> Result<(), ChangeError> {
+        let lookup = Lookup::new(self);
+        changes.iter().try_for_each(|change| lookup.fits(change))
+    }
+
     /// The board after `changes`. New items have no id, and
     /// [`Board::lengths`](ecad_model::board::Board::lengths) is empty: call
     /// [`Board::update_lengths`] when you need it.

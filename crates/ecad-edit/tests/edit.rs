@@ -1,8 +1,9 @@
 //! PV-EDIT: bursts of changes on a small board.
 
 use ecad_edit::{
-    Access, Applied, ApplyError, BoardIds, Change, ChangeError, Detached, Options, Reason, Rules,
-    RunError, Snapshot, Target, ViolationKind, copper, merge, run,
+    Access, Applied, ApplyError, BoardIds, Change, ChangeError, Conflict, Detached, NetRule,
+    Options, Plan, PlanError, Reason, Rules, RunError, Snapshot, Target, ViolationKind, copper,
+    merge, preview, run,
 };
 use ecad_model::board::{
     Board, BoardText, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, TextRole, Track,
@@ -199,6 +200,8 @@ fn a_new_track_in_the_way_blocks_one_net() {
         panic!("{:?}", conflict.reason);
     };
     assert_eq!(violation.kind, ViolationKind::Short);
+    assert_eq!(violation.kind.to_string(), "touches another net");
+    assert_eq!(conflict.reason.to_string(), "something is in the way");
 }
 
 #[test]
@@ -282,7 +285,6 @@ fn a_removed_item_that_came_back_has_another_id() {
     assert_eq!(merged.conflicts[0].reason, Reason::NetChanged);
 
     // An equal track that has its own id is not taken for the one that is gone.
-    let mut base = base;
     track(&mut base, "t3", Some(0), at(5.0, 11.0), at(8.0, 11.0));
     let now = base.with(&[remove("t1")]).unwrap();
     let merged = merge(&base, &now, &[remove("t1")]);
@@ -306,6 +308,7 @@ fn an_edit_works_again_after_it_was_taken_back() {
     let options = Options::default();
     let report = run(&mut target, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
     assert!(report.taken_back);
+    assert_eq!(report.board.as_ref(), Some(&target.now));
     assert_ne!(target.now.ids.tracks, base.ids.tracks);
 
     target.errors = |_| Vec::new();
@@ -973,9 +976,244 @@ fn a_part_that_leaves_its_copper_is_named() {
     assert_eq!(merged.changes, plan[..1]);
     let detached = Detached {
         component: "R1".into(),
+        component_id: "r1".into(),
         net: "A".into(),
     };
     assert_eq!(merged.detached, [detached]);
+}
+
+#[test]
+fn parts_that_share_a_designator_are_told_apart() {
+    // PV-EDIT-5.6
+    let mut base = board();
+    for part in &mut base.board.components {
+        part.designator = "REF**".into();
+    }
+    let plan = vec![
+        shift("r1", at(5.0, 5.0), 0.0),
+        shift("r2", at(15.0, 5.0), 0.0),
+        add("A", at(5.0, 6.0), at(15.0, 6.0)),
+    ];
+    // Someone moved both meanwhile, and the planner has a new place for one of them.
+    let now = base
+        .with(&[
+            shift("r1", at(4.0, 14.0), 0.0),
+            shift("r2", at(16.0, 14.0), 0.0),
+        ])
+        .unwrap();
+    let mut target = Memory {
+        now,
+        edits: Vec::new(),
+        errors: |_| Vec::new(),
+    };
+    let mut asked = 0;
+    let report = run(&mut target, &base, plan, &Options::default(), |_, _| {
+        asked += 1;
+        if asked == 1 {
+            vec![shift("r1", at(5.0, 5.0), 0.0)]
+        } else {
+            vec![]
+        }
+    });
+    let report = report.unwrap();
+    assert_eq!(report.applied, [shift("r1", at(5.0, 5.0), 0.0)]);
+    let left: Vec<_> = report.conflicts.iter().collect();
+    let part = left.iter().find(|c| c.component.is_some()).unwrap();
+    assert_eq!(part.component_id.as_deref(), Some("r2"));
+    assert_eq!(report.detached[0].component_id, "r1");
+
+    // Copper that needs one of them says which.
+    let mut locked = base.clone();
+    locked.ids.components[1] = None;
+    let plan = [
+        shift("r2", at(15.0, 5.0), 0.0),
+        add("A", at(5.0, 11.0), at(15.0, 6.0)),
+    ];
+    let merged = merge(&base, &locked, &plan);
+    let needed = Reason::NeedsPart {
+        component: "REF**".into(),
+        component_id: "r2".into(),
+    };
+    assert_eq!(merged.conflicts[0].reason, needed);
+}
+
+/// A target that can do less than the board, and whose user works on while its check runs.
+struct Tool {
+    board: Memory,
+    /// What happens during the check after a burst.
+    meanwhile: Option<fn(&mut Snapshot)>,
+    checks: bool,
+    keeps_written: bool,
+    reads: usize,
+}
+
+impl Tool {
+    fn new(now: Snapshot) -> Self {
+        Self {
+            board: Memory {
+                now,
+                edits: Vec::new(),
+                errors: |_| Vec::new(),
+            },
+            meanwhile: None,
+            checks: true,
+            keeps_written: false,
+            reads: 0,
+        }
+    }
+}
+
+impl Target for Tool {
+    type Error = String;
+
+    fn access(&self) -> Access {
+        Access::default()
+    }
+
+    fn read(&mut self) -> Result<Snapshot, String> {
+        self.reads += 1;
+        self.board.read()
+    }
+
+    fn unsupported(&mut self, _: &Snapshot, changes: &[Change]) -> Vec<(usize, String)> {
+        let turned = |change: &Change| matches!(change, Change::MoveComponent { rotation, .. } if rotation % 90.0 != 0.0);
+        let places = changes.iter().enumerate().filter(|(_, c)| turned(c));
+        let why = "it only makes quarter turns";
+        places.map(|(i, _)| (i, why.to_owned())).collect()
+    }
+
+    fn apply(
+        &mut self,
+        title: &str,
+        expected: &Snapshot,
+        changes: &[Change],
+    ) -> Result<Applied, ApplyError<String>> {
+        assert_eq!(self.unsupported(expected, changes), []);
+        self.board.apply(title, expected, changes)
+    }
+
+    fn written(&mut self) -> Option<Snapshot> {
+        self.keeps_written.then(|| self.board.now.clone())
+    }
+
+    fn errors(&mut self) -> Result<Option<Vec<String>>, String> {
+        if self.board.now.board.tracks.is_empty() {
+            return Ok(self.checks.then(Vec::new));
+        }
+        if let Some(meanwhile) = self.meanwhile.take() {
+            meanwhile(&mut self.board.now);
+        }
+        Ok(self.checks.then(Vec::new))
+    }
+}
+
+#[test]
+fn what_a_target_cannot_make_is_left_out_alone() {
+    // PV-EDIT-5.7, PV-EDIT-5.9
+    let base = board();
+    let plan = vec![
+        shift("r1", at(5.0, 5.0), 45.0),
+        // Planned for the new place of R1.
+        add("A", at(5.7, 5.7), at(15.0, 11.0)),
+        shift("r2", at(15.0, 12.0), 90.0),
+    ];
+    let options = Options::default();
+    let mut target = Tool::new(base.clone());
+    let shown = preview(&mut target, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!(target.board.now, base);
+    let done = run(&mut target, &base, plan, &options, |_, _| vec![]).unwrap();
+    for report in [&shown, &done] {
+        assert_eq!(report.applied, [shift("r2", at(15.0, 12.0), 90.0)]);
+        let part = &report.conflicts[1];
+        assert_eq!(part.component.as_deref(), Some("R1"));
+        assert_eq!(part.reason.to_string(), "it only makes quarter turns");
+        let net = &report.conflicts[0].reason;
+        assert_eq!(
+            net.to_string(),
+            "it was planned for the new place of R1, which was left out"
+        );
+    }
+    assert_eq!(done.board.unwrap(), target.board.now);
+}
+
+#[test]
+fn a_preview_says_what_the_run_does() {
+    // PV-EDIT-5.9
+    let base = board();
+    let mut now = base.clone();
+    track(&mut now, "x", None, at(10.0, 10.0), at(10.0, 14.0));
+    let options = Options {
+        bonded: vec![vec!["A".into(), "B".into()]],
+        ..Options::default()
+    };
+    let plan = vec![route_a(), route_b()];
+    let mut target = Tool::new(now);
+    let again = |_: &Snapshot, bad: &[Conflict]| {
+        // B alone is asked for again: it fits when A is not in the plan.
+        let b = bad.iter().any(|c| c.net.as_deref() == Some("B"));
+        if b { vec![route_b()] } else { vec![] }
+    };
+    let shown = preview(&mut target, &base, plan.clone(), &options, again).unwrap();
+    assert_eq!(shown.added, Vec::<String>::new());
+    let done = run(&mut target, &base, plan, &options, again).unwrap();
+    assert_eq!(shown.applied, [route_b()]);
+    assert_eq!(shown.applied, done.applied);
+    assert_eq!(shown.conflicts, done.conflicts);
+    assert_eq!(shown.left_out, done.left_out);
+    assert_eq!(shown.changed_meanwhile, ["tracks"]);
+}
+
+#[test]
+fn what_the_user_does_during_the_check_is_named() {
+    // PV-EDIT-5.8
+    let base = board();
+    let plan = vec![route_a(), shift("r1", at(5.001, 10.0), 0.0)];
+    let options = Options::default();
+    let mut quiet = Tool::new(base.clone());
+    // The tool rounds what it is given.
+    quiet.meanwhile = Some(|s| {
+        s.board.components[0].position.x += 3;
+        s.board.pads[0].position.x += 3;
+        s.board.tracks[0].width += 2;
+    });
+    let report = run(&mut quiet, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.changed_after, Vec::<String>::new());
+
+    let mut busy = Tool::new(base.clone());
+    busy.meanwhile = Some(|s| {
+        *s = s.with(&[shift("r2", at(16.0, 10.0), 0.0)]).unwrap();
+    });
+    let report = run(&mut busy, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.changed_after, ["components", "pads"]);
+    assert_eq!(report.board.unwrap(), busy.board.now);
+
+    // The burst's own copper and part.
+    let mut busy = Tool::new(base.clone());
+    busy.meanwhile = Some(|s| {
+        s.board.tracks.clear();
+        s.ids.tracks.clear();
+        *s = s.with(&[shift("r1", at(4.0, 10.0), 0.0)]).unwrap();
+    });
+    let report = run(&mut busy, &base, plan, &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.changed_after, ["components", "pads", "tracks"]);
+}
+
+#[test]
+fn a_target_that_knows_what_it_wrote_is_read_once() {
+    // PV-EDIT-6.3
+    let base = board();
+    let mut target = Tool::new(base.clone());
+    (target.checks, target.keeps_written) = (false, true);
+    let options = Options::default();
+    let report = run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    assert_eq!(target.reads, 1);
+    assert_eq!(report.board.unwrap(), target.board.now);
+
+    // After a check of its own the board can be another one.
+    let mut target = Tool::new(base.clone());
+    target.keeps_written = true;
+    run(&mut target, &base, vec![route_a()], &options, |_, _| vec![]).unwrap();
+    assert_eq!(target.reads, 2);
 }
 
 #[test]
@@ -1177,4 +1415,145 @@ fn changes_are_json() {
     let text = serde_json::to_string(&plan).unwrap();
     assert!(text.contains(r#""do":"move_component""#), "{text}");
     assert_eq!(serde_json::from_str::<Vec<Change>>(&text).unwrap(), plan);
+}
+
+#[test]
+fn a_group_turns_about_its_middle_and_can_move_again() {
+    // PV-EDIT-1.10
+    let s = board();
+    let mut plan = Plan::new(&s);
+    // R1 at (5, 10) and R2 at (15, 10): a quarter turn about (10, 10), then a millimetre to the right.
+    plan.move_parts(&["R1", "R2", "R1"], at(1.0, 0.0), 90.0, None)
+        .unwrap();
+    plan.place("R2", None, Some(-90.0)).unwrap();
+    plan.move_parts(&["R2"], at(0.0, 1.0), 0.0, None).unwrap();
+    let planned = plan.finish().unwrap();
+    assert_eq!(
+        planned.changes,
+        [
+            shift("r1", at(11.0, 5.0), 90.0),
+            shift("r2", at(11.0, 16.0), 270.0),
+        ]
+    );
+
+    let mut plan = Plan::new(&s);
+    let none: [&str; 0] = [];
+    let nobody = plan.move_parts(&none, Point::ZERO, 0.0, None);
+    assert_eq!(nobody, Err(PlanError::NoParts));
+    assert_eq!(plan.finish(), Err(PlanError::Nothing));
+}
+
+#[test]
+fn locked_copper_of_an_unrouted_net_stays_and_is_counted() {
+    // PV-EDIT-1.10
+    let mut s = board();
+    track(&mut s, "free", Some(0), at(5.0, 11.0), at(8.0, 11.0));
+    track(&mut s, "locked", Some(0), at(8.0, 11.0), at(9.0, 11.0));
+    track(&mut s, "b", Some(1), at(5.0, 9.0), at(8.0, 9.0));
+    s.ids.tracks[1] = None;
+    s.board.vias = vec![free_via(Some(0))];
+    s.ids.vias = vec![Some("via".into())];
+    let mut plan = Plan::new(&s);
+    plan.unroute("A").unwrap();
+    plan.remove("b").unwrap();
+    plan.remove("free").unwrap();
+    let planned = plan.finish().unwrap();
+    let track = |id: &str| Change::RemoveTrack { id: id.into() };
+    let via = Change::RemoveVia { id: "via".into() };
+    assert_eq!(planned.changes, [track("free"), track("b"), via]);
+    assert_eq!(planned.fixed, 1);
+
+    let mut plan = Plan::new(&s);
+    let error = plan.unroute("GND").unwrap_err();
+    assert_eq!(error.to_string(), "the board has no net GND");
+    let error = plan.remove("x").unwrap_err();
+    assert_eq!(error.to_string(), "nothing on the board has the id x");
+}
+
+#[test]
+fn new_copper_takes_its_sizes_from_the_rule_of_the_net() {
+    // PV-EDIT-1.10
+    let mut s = board();
+    s.board.nets[0].class = Some("Power".into());
+    let rule = NetRule {
+        track_width: mm(0.5),
+        via_diameter: mm(1.0),
+        via_drill: mm(0.6),
+        ..NetRule::default()
+    };
+    s.rules.classes.insert("Power".into(), rule);
+    let top = Layer::TOP_COPPER;
+    let corner = [at(1.0, 1.0), at(2.0, 1.0), at(2.0, 1.0), at(2.0, 3.0)];
+    let mut plan = Plan::new(&s);
+    plan.track(Some("A"), top, &corner, None).unwrap();
+    let ends = [at(1.0, 0.0), at(0.0, 1.0), at(-1.0, 0.0)];
+    plan.arc(Some("B"), top, ends, Some(mm(0.3))).unwrap();
+    let upside_down = LayerSpan {
+        from: Layer::BOTTOM_COPPER,
+        to: top,
+    };
+    plan.via(Some("A"), at(4.0, 4.0), None, None, upside_down)
+        .unwrap();
+    let changes = plan.finish().unwrap().changes;
+    let after = s.with(&changes).unwrap().board;
+    let widths: Vec<_> = after.tracks.iter().map(|t| t.width).collect();
+    assert_eq!(widths, [mm(0.5), mm(0.5), mm(0.3)]);
+    assert!(
+        matches!(after.tracks[2].shape, Shape::Arc { sweep, .. } if (sweep - 180.0).abs() < 1e-6)
+    );
+    let via = &after.vias[0];
+    assert_eq!((via.diameter, via.drill), (mm(1.0), mm(0.6)));
+    assert_eq!(via.span, LayerSpan::THROUGH);
+
+    let mut plan = Plan::new(&s);
+    for points in [
+        [at(0.0, 0.0), at(1.0, 0.0), at(2.0, 0.0)],
+        [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 0.0)],
+        // A radius of 50 m.
+        [at(0.0, 0.0), at(10.0, 0.001), at(20.0, 0.0)],
+    ] {
+        let error = plan.arc(None, top, points, None);
+        assert_eq!(error, Err(PlanError::StraightArc));
+    }
+    let point = plan.track(None, top, &corner[..1], None);
+    assert_eq!(point, Err(PlanError::ShortTrack));
+}
+
+#[test]
+fn a_shared_designator_needs_an_id() {
+    // PV-EDIT-1.9
+    let mut s = board();
+    assert_eq!(s.part("R2"), Ok(1));
+    assert_eq!(s.part("r2"), Ok(1));
+    for part in &mut s.board.components {
+        part.designator = "REF**".into();
+    }
+    let ids = vec!["r1".to_owned(), "r2".to_owned()];
+    let name = "REF**".to_owned();
+    assert_eq!(s.part("REF**"), Err(PlanError::SeveralParts { name, ids }));
+    assert_eq!(s.part("r2"), Ok(1));
+    assert!(matches!(s.part(""), Err(PlanError::UnknownPart { .. })));
+    s.ids.components[0] = None;
+    s.board.components[0].designator = "R1".into();
+    let fixed = Plan::new(&s).place("R1", Some(Point::ZERO), None);
+    assert_eq!(fixed.unwrap_err().to_string(), "R1 is fixed on the board");
+}
+
+#[test]
+fn a_check_says_what_making_the_changes_would() {
+    // PV-EDIT-1.8
+    let s = board();
+    let good = [route_a(), shift("r1", at(1.0, 1.0), 0.0)];
+    let bad = [
+        add("GND", at(0.0, 0.0), at(1.0, 0.0)),
+        shift("nobody", at(1.0, 1.0), 0.0),
+        shift("r1", at(1.0, 1.0), f64::NAN),
+        Change::RemoveVia { id: "x".into() },
+    ];
+    assert_eq!(s.check(&good), Ok(()));
+    for change in bad {
+        let list = [good[0].clone(), change];
+        let error = s.with(&list).unwrap_err();
+        assert_eq!(s.check(&list), Err(error));
+    }
 }

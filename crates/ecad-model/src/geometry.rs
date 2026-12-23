@@ -197,6 +197,15 @@ impl Default for BBox {
     }
 }
 
+impl FromIterator<Point> for BBox {
+    /// The box around some points: empty when there are none.
+    fn from_iter<I: IntoIterator<Item = Point>>(points: I) -> Self {
+        let mut b = BBox::EMPTY;
+        points.into_iter().for_each(|p| b.include(p));
+        b
+    }
+}
+
 impl BBox {
     /// The box that contains nothing.
     pub const EMPTY: BBox = BBox {
@@ -1263,6 +1272,28 @@ impl Shape {
         }
     }
 
+    /// The start, the middle and the end of a line or an arc, the way back from [`Shape::arc_through`]. `None` for
+    /// other shapes, which have no ends.
+    pub fn start_mid_end(&self) -> Option<[Point; 3]> {
+        match *self {
+            Shape::Line { start, end } => {
+                let mid = Point::new(start.x.midpoint(end.x), start.y.midpoint(end.y));
+                Some([start, mid, end])
+            }
+            Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep,
+            } => Some([0.0, 0.5, 1.0].map(|t| {
+                let (sin, cos) = (start_angle + t * sweep).to_radians().sin_cos();
+                let r = radius as f64;
+                center + Point::from_f64(r * cos, r * sin)
+            })),
+            _ => None,
+        }
+    }
+
     /// The bounding box of the shape's geometry, ignoring stroke width: the extent of the true
     /// curve, not of its chords or control points. An arc with an angle that is not finite is
     /// the point at its centre.
@@ -1958,6 +1989,63 @@ mod tests {
         assert_eq!(radius, 10);
         assert!(start_angle.abs() < 1e-9);
         assert!((sweep - 180.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_small_arc_far_from_the_origin_keeps_its_centre() {
+        // PV-CONV-1.8
+        let center = Point::from_mm(400.0, 300.0);
+        let arc = Shape::Arc {
+            center,
+            radius: mm(0.1),
+            start_angle: 10.0,
+            sweep: 80.0,
+        };
+        let [a, b, c] = arc.start_mid_end().unwrap();
+        let found = circle_through(a, b, c).unwrap();
+        // The three points themselves are rounded to 1 nm.
+        assert!(found.distance(center) < 5.0, "{found:?}");
+    }
+
+    #[test]
+    fn an_arc_survives_its_three_points() {
+        // PV-CONV-1.8
+        for sweep in [90.0, -90.0, 200.0, -200.0, 340.0] {
+            let arc = Shape::Arc {
+                center: Point::from_mm(3.0, -2.0),
+                radius: mm(5.0),
+                start_angle: 30.0,
+                sweep,
+            };
+            let [a, b, c] = arc.start_mid_end().unwrap();
+            let Shape::Arc {
+                center,
+                radius,
+                start_angle,
+                sweep: back,
+            } = Shape::arc_through(a, b, c)
+            else {
+                panic!("{sweep}");
+            };
+            assert!(center.distance(Point::from_mm(3.0, -2.0)) < 5.0, "{sweep}");
+            assert!((radius - mm(5.0)).abs() < 5, "{sweep}");
+            assert!((start_angle - 30.0).abs() < 1e-3, "{sweep}");
+            assert!((back - sweep).abs() < 1e-3, "{sweep} {back}");
+        }
+        let line = Shape::Line {
+            start: Point::new(0, 0),
+            end: Point::new(10, 4),
+        };
+        let ends = [Point::new(0, 0), Point::new(5, 2), Point::new(10, 4)];
+        assert_eq!(line.start_mid_end(), Some(ends));
+        assert_eq!(
+            Shape::Circle {
+                center: Point::ZERO,
+                radius: 5
+            }
+            .start_mid_end(),
+            None
+        );
     }
 
     #[test]

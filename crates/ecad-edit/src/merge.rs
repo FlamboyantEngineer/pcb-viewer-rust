@@ -15,7 +15,8 @@ use crate::{Change, ChangeError, ItemId, Snapshot, Violation, ViolationKind};
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
 pub enum Reason {
-    /// The change did not go with the board it was planned for, or its net is gone.
+    /// The change did not go with the board it was planned for, its net is gone, or the target cannot make it
+    /// ([`Target::unsupported`](crate::Target::unsupported)).
     Unusable {
         /// What is wrong.
         error: ChangeError,
@@ -28,8 +29,10 @@ pub enum Reason {
     NetChanged,
     /// The net's copper was planned for another place of this part, which was left out.
     NeedsPart {
-        /// The part.
+        /// The part's designator.
         component: String,
+        /// The part's id, since parts can share a designator or have none.
+        component_id: ItemId,
     },
     /// Nothing is wrong with this net, but it goes with another one that was left out. See
     /// [`Options::bonded`](crate::Options::bonded).
@@ -46,6 +49,36 @@ pub enum Reason {
     },
 }
 
+impl std::fmt::Display for Reason {
+    /// One clause for the user, such as `the part was moved or turned meanwhile`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unusable { error } => error.fmt(f),
+            Self::PartMoved => f.write_str("the part was moved or turned meanwhile"),
+            Self::PartDeleted => f.write_str("the part was deleted or locked meanwhile"),
+            Self::NetChanged => f.write_str("a pad, track or via of the net was changed meanwhile"),
+            Self::NeedsPart {
+                component,
+                component_id,
+            } => {
+                let part = if component.is_empty() {
+                    component_id
+                } else {
+                    component
+                };
+                write!(
+                    f,
+                    "it was planned for the new place of {part}, which was left out"
+                )
+            }
+            Self::NeedsNet { net } => {
+                write!(f, "it goes together with {net}, which was left out")
+            }
+            Self::Blocked { .. } => f.write_str("something is in the way"),
+        }
+    }
+}
+
 /// Changes that were left out together.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -54,8 +87,14 @@ pub struct Conflict {
     pub changes: Vec<usize>,
     /// The net whose copper they are. A net is left out as a whole.
     pub net: Option<String>,
-    /// The part they move.
+    /// The designator of the part they move.
     pub component: Option<String>,
+    /// The id of that part, since parts can share a designator or have none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub component_id: Option<ItemId>,
     /// Why.
     pub reason: Reason,
 }
@@ -82,8 +121,10 @@ pub struct Merge {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Detached {
-    /// The part.
+    /// The part's designator.
     pub component: String,
+    /// The part's id, since parts can share a designator or have none.
+    pub component_id: ItemId,
     /// The net.
     pub net: String,
 }
@@ -93,15 +134,17 @@ pub(crate) fn detached(on: &Snapshot, changes: &[Change], conflicts: &[Conflict]
     let nets: BTreeSet<&str> = conflicts.iter().filter_map(|c| c.net.as_deref()).collect();
     let lookup = Lookup::new(on);
     let moved = changes.iter().filter_map(|change| match change {
-        Change::MoveComponent { id, .. } => lookup.component(id).ok(),
+        Change::MoveComponent { id, .. } => Some((lookup.component(id).ok()?, id)),
         _ => None,
     });
-    let moved: HashSet<usize> = moved.collect();
+    let moved: HashMap<usize, &ItemId> = moved.collect();
     let pads = on.board.pads.iter().filter_map(|pad| {
-        let part = pad.component.filter(|c| moved.contains(c))?;
+        let part = pad.component?;
+        let id = moved.get(&part)?;
         let net = on.net(pad.net).filter(|net| nets.contains(net))?;
         Some(Detached {
             component: on.board.components[part].designator.clone(),
+            component_id: (*id).clone(),
             net: net.to_owned(),
         })
     });
@@ -124,17 +167,11 @@ fn owner(change: &Change, on: &Snapshot, lookup: &Lookup<'_>) -> Owner {
     }
 }
 
-/// The owners of changes, with parts by their designator as in a [`Conflict`].
+/// The owners of changes.
 pub(crate) fn owners(changes: &[Change], on: &Snapshot) -> Vec<Owner> {
     let lookup = Lookup::new(on);
-    let named = changes.iter().map(|change| match change {
-        Change::MoveComponent { id, .. } => {
-            let part = lookup.component(id).ok()?;
-            Some(("part", on.board.components[part].designator.clone()))
-        }
-        _ => owner(change, on, &lookup),
-    });
-    named.collect()
+    let owners = changes.iter().map(|change| owner(change, on, &lookup));
+    owners.collect()
 }
 
 /// The distances under the rules that a plan has on the board it was made for. The board can have a rule
@@ -428,17 +465,23 @@ fn fate(change: &Change, finder: &mut Finder<'_>) -> Fate {
 /// [`Conflict`]. All new and removed copper of a net stays together. Copper that would touch another net is
 /// always a conflict; a distance under the rules only when the plan did not have it already.
 pub fn merge(base: &Snapshot, now: &Snapshot, changes: &[Change]) -> Merge {
-    merge_with(base, now, changes, &Allowed::of(base, changes), &[]).0
+    let allowed = Allowed::of(base, changes);
+    merge_with(base, now, changes, &allowed, &[], &mut |_| Vec::new()).0
 }
 
-/// [`merge()`], with the distances under the rules that are no conflicts. Also gives the places in the list of the changes
-/// that fit.
+/// Picks the changes that a target cannot make, by their places, with the reason.
+pub(crate) type Refused<'a> = dyn FnMut(&[Change]) -> Vec<(usize, String)> + 'a;
+
+/// [`merge()`], with the distances under the rules that are no conflicts, and what the target refuses of the changes that
+/// fit. Also gives the places in the list of the
+/// changes that fit.
 pub(crate) fn merge_with(
     base: &Snapshot,
     now: &Snapshot,
     changes: &[Change],
     allowed: &Allowed,
     bonded: &[Vec<String>],
+    refused: &mut Refused<'_>,
 ) -> (Merge, Vec<usize>) {
     let mut out = Merge::default();
     let mut groups: BTreeMap<Group, Vec<usize>> = BTreeMap::new();
@@ -487,6 +530,7 @@ pub(crate) fn merge_with(
 
     // What breaks a rule goes, and what depends on it, until all fits.
     let on_part = nets_by_part(base);
+    let id_of = |part: usize| base.ids.components.get(part).cloned().flatten();
     let kept = loop {
         let parts = left_out.keys().filter_map(|g| match g {
             Group::Part(part) => Some(*part),
@@ -496,9 +540,13 @@ pub(crate) fn merge_with(
             let own = on_part.get(&part).into_iter().flatten();
             for net in own.filter(|net| nets.contains(**net)) {
                 let component = base.board.components[part].designator.clone();
+                let component_id = id_of(part).unwrap_or_default();
                 left_out
                     .entry(Group::Net((*net).to_owned()))
-                    .or_insert(Reason::NeedsPart { component });
+                    .or_insert(Reason::NeedsPart {
+                        component,
+                        component_id,
+                    });
             }
         }
         // One bond can lead to the next.
@@ -541,7 +589,19 @@ pub(crate) fn merge_with(
                 .or_insert((found.violation, 1));
         }
         if blocked.is_empty() {
-            break kept;
+            let refused = refused(&out.changes).into_iter();
+            let refused = refused.filter_map(|(i, why)| Some((*kept.get(i)?, why)));
+            let refused: Vec<(usize, String)> = refused.collect();
+            if refused.is_empty() {
+                break kept;
+            }
+            for (change, why) in refused {
+                let error = ChangeError::Invalid { why };
+                left_out
+                    .entry(group_of[change].clone())
+                    .or_insert(Reason::Unusable { error });
+            }
+            continue;
         }
         for (group, (violation, count)) in blocked {
             left_out.insert(group.clone(), Reason::Blocked { violation, count });
@@ -551,15 +611,16 @@ pub(crate) fn merge_with(
     out.already
         .retain(|i| !left_out.contains_key(&group_of[*i]));
     for (group, reason) in left_out {
-        let (net, component) = match &group {
+        let (net, part) = match &group {
             Group::Net(net) => (Some(net.clone()), None),
-            Group::Part(part) => (None, Some(base.board.components[*part].designator.clone())),
+            Group::Part(part) => (None, Some(*part)),
             Group::Alone(_) => (None, None),
         };
         out.conflicts.push(Conflict {
             changes: groups.remove(&group).unwrap_or_default(),
             net,
-            component,
+            component: part.map(|part| base.board.components[part].designator.clone()),
+            component_id: part.and_then(id_of),
             reason,
         });
     }
