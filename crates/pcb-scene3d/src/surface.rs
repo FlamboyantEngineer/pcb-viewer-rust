@@ -11,7 +11,7 @@ use i_overlay::string::clip::ClipRule;
 use crate::copper::Foil;
 use crate::drills::{Bore, widest_disc};
 use crate::mesh::{Mesh, Xy, ring_area};
-use crate::{Builder, Material, SceneOptions, mat};
+use crate::{Builder, Material, Overlay, SceneOptions, mat};
 
 pub(super) type Region = Vec<Vec<Vec<Xy>>>;
 
@@ -313,7 +313,7 @@ impl Builder<'_> {
         }
         // Board text belongs to no net, so a net overlay draws none. Knockout text still
         // erases the net's copper, as clear artwork does.
-        let erase_only = !every_net && self.net.is_some() && layer.is_copper();
+        let erase_only = !every_net && self.overlay.is_some() && layer.is_copper();
         for t in self
             .board
             .texts
@@ -490,11 +490,11 @@ impl Builder<'_> {
         };
         let mut plane = if shared.zones.is_empty() {
             // A plane with no zones has no net to match.
-            if self.net.is_some() {
+            if self.overlay.is_some() {
                 return Region::new();
             }
             area.clone()
-        } else if let Some(filter) = self.net {
+        } else if let Some(Overlay::Net(filter)) = self.overlay {
             // Use the same winner as the 2D net highlight and via antipads.
             let zones = &self.board.zones;
             let mut ours = Region::new();
@@ -569,7 +569,10 @@ impl Builder<'_> {
             let hole = d.slot_length.unwrap_or(0).max(d.diameter) as f64 / 2.0;
             r = r.max(hole + (d.offset.x as f64).hypot(d.offset.y as f64));
         }
-        let r = (r + pad.mask_margin.unwrap_or(0).max(0) as f64) / 1e6;
+        // A rectangular opening grows on both axes. At 45 degrees the corner moves
+        // by the diagonal of those two margins along a single board axis.
+        let margin = pad.mask_margin.unwrap_or(0).max(0) as f64;
+        let r = (r + margin * std::f64::consts::SQRT_2) / 1e6;
         around(self.xy(pad.position), r)
     }
 
@@ -578,12 +581,12 @@ impl Builder<'_> {
         around(self.xy(via.position), widest_disc(via) as f64 / 2e6)
     }
 
-    /// Boxes around one net's copper on `layer`: each shape of the artwork already in
-    /// `metal`, each of its pads and each of its via lands. Empty when the net has none there.
-    fn net_boxes(&self, layer: Layer, metal: &Region) -> Vec<[f64; 4]> {
+    /// Each selected item has its own box so two distant pads don't bring in every
+    /// hole and mask opening between them.
+    fn overlay_boxes(&self, layer: Layer, metal: &Region) -> Vec<[f64; 4]> {
         let mut boxes: Vec<[f64; 4]> = metal.iter().filter_map(|shape| bounds(shape)).collect();
-        for pad in &self.board.pads {
-            if self.on_net(pad.net) && pad.copper_on(layer).is_some() {
+        for (i, pad) in self.board.pads.iter().enumerate() {
+            if self.includes_pad(i, pad.net) && pad.copper_on(layer).is_some() {
                 boxes.push(self.pad_bounds(pad));
             }
         }
@@ -602,17 +605,17 @@ impl Builder<'_> {
         // enclosing layers stop. Artwork belongs to the physical face, while
         // foil, edge and plating visibility stay with the original copper ID.
         let side = foil.face;
-        let mut metal = if foil.negative_plane {
+        let mut metal = if matches!(self.overlay, Some(Overlay::Pads(_))) {
+            // Pad lands are added after artwork. A plane has no individual lands.
+            Region::new()
+        } else if foil.negative_plane {
             self.negative_plane(layer, area)
         } else {
             self.artwork(layer)
         };
-        // A net overlay only needs the pads, drills and mask openings that meet one of the
-        // net's own items (S3-4, round 3): one box around a net that spans the board would
-        // take in the whole board.
-        let near = match self.net {
+        let near = match self.overlay {
             Some(_) => {
-                let boxes = self.net_boxes(layer, &metal);
+                let boxes = self.overlay_boxes(layer, &metal);
                 if boxes.is_empty() {
                     return;
                 }
@@ -627,7 +630,7 @@ impl Builder<'_> {
         let mut holes = Region::new();
         let mut windows = Region::new();
         let mut paste = Region::new();
-        for pad in &self.board.pads {
+        for (i, pad) in self.board.pads.iter().enumerate() {
             // Nearly every pad's centre is on the board: only the others need their box.
             if (near.is_some() || self.off_board(&around(self.xy(pad.position), 0.0))) && {
                 let b = self.pad_bounds(pad);
@@ -644,7 +647,7 @@ impl Builder<'_> {
             // Negative planes have no lands. Skip a barrel-only pad before tessellating
             // it, so the two approximations of the same circle cannot leave metal slivers.
             if !foil.negative_plane
-                && self.on_net(pad.net)
+                && self.includes_pad(i, pad.net)
                 && let Some(c) = pad.copper_on(layer)
                 && !(pad.has_plated_hole() && pad.drill.is_some_and(|d| c.within_hole(&d)))
             {
@@ -655,7 +658,7 @@ impl Builder<'_> {
                     windows.extend(placed(&pad.mask_geometry(s), pad.mask_margin.unwrap_or(0)));
                 }
                 // Each pad axis grows by its own paste margin (KP18, R5), as in 2D.
-                if self.net.is_none() {
+                if self.overlay.is_none() {
                     paste.extend(
                         pad.paste_polygons(s)
                             .iter()
@@ -736,7 +739,7 @@ impl Builder<'_> {
             windows.extend(self.artwork(Layer::SolderMask(s)));
         }
         if near.is_some() {
-            // Mask artwork comes from the whole board; a net overlay keeps what meets its net.
+            // Mask openings can belong to other items that overlap the selected copper.
             let meets = |shape: &Vec<Vec<Xy>>| bounds(shape).is_some_and(|b| !far(b));
             windows.retain(meets);
         }
@@ -744,7 +747,7 @@ impl Builder<'_> {
         // A surface finish covers all copper the mask leaves open: pad lands, but also open
         // via lands and track ends inside a pad's opening (S4-8).
         let plated = combine(&metal, &windows, OverlayRule::Intersect);
-        // The mask film is the area less its openings. A net overlay has no film, and its
+        // The mask film is the area less its openings. An overlay has no film, and its
         // copper lies within the area, so its covered copper is its copper less the openings.
         let (mask, covered) = if !present(Layer::SolderMask(s)) {
             (Region::new(), Region::new())
@@ -767,7 +770,7 @@ impl Builder<'_> {
         let mut relief = Mesh::new(format!("mask_relief_{tag}"), relief_index);
         face(&mut relief, &covered, levels.mask(s), up);
         walls(&mut relief, &covered, levels.film(s), levels.mask(s));
-        if self.net.is_some() {
+        if self.overlay.is_some() {
             self.scene.meshes.extend([foil_mesh, edges, finish, relief]);
             return;
         }
