@@ -8,6 +8,7 @@ mod occluder;
 mod picking;
 mod progressive;
 mod surface;
+mod wire;
 
 pub use net::{NetHighlighter, NetOverlay};
 pub use progressive::ComponentBatches;
@@ -516,6 +517,8 @@ pub struct Scene3dView {
     pub show_board: bool,
     /// Show the copper: lands, tracks, planes, plated holes and highlighted nets.
     pub show_copper: bool,
+    /// Draw component models as the edges of their triangles, seen through.
+    pub wireframe: bool,
     /// Background colour.
     pub background: Color32,
     /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
@@ -555,6 +558,7 @@ impl Scene3dView {
             show_components: true,
             show_board: true,
             show_copper: true,
+            wireframe: false,
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
             dim: NET_FADE,
@@ -637,11 +641,11 @@ impl Scene3dView {
 
     /// Colours of this frame. A highlighted net without copper to draw fades the rest too.
     fn look(&self) -> Look {
-        Look::new(
-            self.net_color,
-            self.background,
-            self.net.is_some().then_some(self.dim),
-        )
+        let dim = self.net.is_some().then_some(self.dim);
+        Look {
+            wireframe: self.wireframe,
+            ..Look::new(self.net_color, self.background, dim)
+        }
     }
 
     /// Screen position of a scene point in the last frame, when in front of the camera.
@@ -805,13 +809,15 @@ pub const NET_FADE: f32 = 0.5;
 /// The 2D view's net highlight colour.
 const NET_COLOR: Color32 = Color32::from_rgb(0xff, 0x8b, 0x24);
 
-/// Colours of a net highlight, in sRGB.
+/// How the scene is drawn, with colours in sRGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Look {
     /// The net's colour and how much of it replaces the copper's own.
     tint: [f32; 4],
     /// The background and how far the rest of the scene fades toward it.
     fade: [f32; 4],
+    /// Component models are drawn as lines.
+    wireframe: bool,
 }
 
 impl Look {
@@ -822,6 +828,7 @@ impl Look {
         Self {
             tint: [r, g, b, 0.8],
             fade: [br, bg, bb, dim.map_or(0.0, |d| d.clamp(0.0, 1.0))],
+            wireframe: false,
         }
     }
 
@@ -832,6 +839,21 @@ impl Look {
         } else {
             ([0.0; 4], self.fade)
         }
+    }
+
+    /// The colour of a component's lines, faded like the rest of the scene. `None` for a mesh
+    /// drawn as faces.
+    fn lines(&self, m: &CpuMesh, color: [f32; 4]) -> Option<[f32; 3]> {
+        // A fully transparent model has no faces to see, and gets no lines either.
+        if !self.wireframe || m.component.is_none() || m.color[3] <= 0.0 {
+            return None;
+        }
+        let [r, g, b, amount] = self.fade;
+        let mut ink = wire::ink(color, [r, g, b]);
+        for (c, back) in ink.iter_mut().zip([r, g, b]) {
+            *c += (back - *c) * amount;
+        }
+        Some(ink)
     }
 
     /// How a mesh is shaded: its own surface, except that a highlighted net's copper under
@@ -926,6 +948,24 @@ mod selection_tests {
         assert_eq!(Look::surface(&gold, true), Look::surface(&exposed, true));
         // The board's own coating keeps its look.
         assert_eq!(Look::surface(&covered, false).0, Surface::CoveredCopper);
+    }
+
+    /// PV-V3D-4.5: only visible component models are drawn as lines, faded with the scene.
+    #[test]
+    fn a_wireframe_is_of_the_components_only() {
+        let part = mesh(Some(1), 0.0);
+        let mut view = Scene3dView::new(Arc::default());
+        assert_eq!(view.look().lines(&part, part.color), None);
+        view.wireframe = true;
+        let lines = view.look().lines(&part, part.color);
+        assert!(lines.is_some());
+        let board = mesh(None, 0.0);
+        assert_eq!(view.look().lines(&board, board.color), None);
+        let mut invisible = mesh(Some(1), 0.0);
+        invisible.color[3] = 0.0;
+        assert_eq!(view.look().lines(&invisible, invisible.color), None);
+        view.set_net_overlay(Some(Arc::default()));
+        assert!(view.look().lines(&part, part.color) < lines, "faded");
     }
 
     fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
@@ -1196,6 +1236,35 @@ mod gl {
         vbo: glow::Buffer,
         ebo: glow::Buffer,
         count: i32,
+        /// The index buffer of the triangles' edges and its length, made when first drawn.
+        lines: Option<(glow::Buffer, i32)>,
+    }
+
+    impl Uploaded {
+        /// Draws the edges of `m`'s triangles.
+        fn draw_lines(&mut self, gl: &glow::Context, m: &super::CpuMesh) {
+            unsafe {
+                gl.bind_vertex_array(Some(self.vao));
+                if self.lines.is_none()
+                    && let Ok(buffer) = gl.create_buffer()
+                {
+                    let edges = super::wire::edges(&m.indices);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffer));
+                    gl.buffer_data_u8_slice(
+                        glow::ELEMENT_ARRAY_BUFFER,
+                        bytemuck::cast_slice(&edges),
+                        glow::STATIC_DRAW,
+                    );
+                    self.lines = Some((buffer, edges.len() as i32));
+                }
+                if let Some((buffer, count)) = self.lines {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffer));
+                    gl.draw_elements(glow::LINES, count, glow::UNSIGNED_INT, 0);
+                }
+                // The vertex array remembers its index buffer: give it the triangles back.
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.ebo));
+            }
+        }
     }
 
     /// Where the program keeps its uniforms, looked up once: each lookup is a string
@@ -1261,6 +1330,8 @@ mod gl {
     pub(super) enum Orphan {
         /// A mesh's vertex array and its vertex and index buffers.
         Mesh(glow::VertexArray, glow::Buffer, glow::Buffer),
+        /// The index buffer of a mesh's edges.
+        Lines(glow::Buffer),
         /// A view's shader program.
         Program(glow::Program),
     }
@@ -1297,6 +1368,7 @@ mod gl {
                         gl.delete_buffer(vbo);
                         gl.delete_buffer(ebo);
                     }
+                    Orphan::Lines(buffer) => gl.delete_buffer(buffer),
                     Orphan::Program(p) => gl.delete_program(p),
                 }
             }
@@ -1310,7 +1382,10 @@ mod gl {
             let objects: Vec<Orphan> = self
                 .buffers
                 .drain()
-                .map(|(_, up)| Orphan::Mesh(up.vao, up.vbo, up.ebo))
+                .flat_map(|(_, up)| {
+                    let lines = up.lines.map(|(buffer, _)| Orphan::Lines(buffer));
+                    std::iter::once(Orphan::Mesh(up.vao, up.vbo, up.ebo)).chain(lines)
+                })
                 .chain(self.program.take().map(Orphan::Program))
                 .collect();
             let Some(context) = self.context.take() else {
@@ -1368,6 +1443,9 @@ mod gl {
                         gl.delete_vertex_array(up.vao);
                         gl.delete_buffer(up.vbo);
                         gl.delete_buffer(up.ebo);
+                        if let Some((buffer, _)) = up.lines {
+                            gl.delete_buffer(buffer);
+                        }
                     }
                     keep
                 });
@@ -1413,6 +1491,7 @@ mod gl {
                             vbo,
                             ebo,
                             count: m.indices.len() as i32,
+                            lines: None,
                         },
                     );
                 }
@@ -1487,7 +1566,11 @@ mod gl {
                         .zip(&self.order)
                         .enumerate()
                     {
-                        if Pass::of(m) != pass || !shown.has(m) {
+                        let (color, emission) = super::material(m, selected);
+                        let lines = look.lines(m, color);
+                        // Lines are opaque, whatever the faces are.
+                        let own = lines.map_or_else(|| Pass::of(m), |_| Pass::Opaque);
+                        if own != pass || !shown.has(m) {
                             continue;
                         }
                         let on_net = i >= board;
@@ -1502,13 +1585,16 @@ mod gl {
                             }
                             offset = on_net;
                         }
-                        let (tint, fade) = look.of(on_net);
+                        let (tint, mut fade) = look.of(on_net);
+                        if let Some([r, g, b]) = lines {
+                            // Faded all the way to the line's colour: no light and shade.
+                            fade = [r, g, b, 1.0];
+                        }
                         gl.uniform_4_f32_slice(u.tint.as_ref(), &tint);
                         gl.uniform_4_f32_slice(u.fade.as_ref(), &fade);
-                        let Some(up) = self.buffers.get(key) else {
+                        let Some(up) = self.buffers.get_mut(key) else {
                             continue;
                         };
-                        let (color, emission) = super::material(m, selected);
                         let (surface, finish, color) = if on_net {
                             super::Look::surface(m, true)
                         } else {
@@ -1524,15 +1610,20 @@ mod gl {
                         if surface != super::Surface::Model {
                             gl.uniform_2_f32(u.finish.as_ref(), finish[0], finish[1]);
                         }
-                        gl.uniform_4_f32(u.color.as_ref(), color[0], color[1], color[2], color[3]);
+                        let alpha = if lines.is_some() { 1.0 } else { color[3] };
+                        gl.uniform_4_f32(u.color.as_ref(), color[0], color[1], color[2], alpha);
                         gl.uniform_3_f32(
                             u.emissive.as_ref(),
                             emission[0],
                             emission[1],
                             emission[2],
                         );
-                        gl.bind_vertex_array(Some(up.vao));
-                        gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
+                        if lines.is_some() {
+                            up.draw_lines(gl, m);
+                        } else {
+                            gl.bind_vertex_array(Some(up.vao));
+                            gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
+                        }
                     }
                 }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
@@ -1647,6 +1738,8 @@ mod gl {
                         vbo: glow::NativeBuffer(id(10 + k)),
                         ebo: glow::NativeBuffer(id(20 + k)),
                         count: 3,
+                        // Only the second was drawn as a wireframe.
+                        lines: (k == 2).then(|| (glow::NativeBuffer(id(30 + k)), 6)),
                     },
                 );
             }
@@ -1669,6 +1762,7 @@ mod gl {
             let mut want = vec![
                 mesh(1),
                 mesh(2),
+                Orphan::Lines(glow::NativeBuffer(id(32))),
                 Orphan::Program(glow::NativeProgram(id(9))),
             ];
             want.sort_by_key(|o| format!("{o:?}"));

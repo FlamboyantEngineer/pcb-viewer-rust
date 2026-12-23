@@ -47,6 +47,9 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted and keep their transparency.
+- **4.5** `wireframe` draws component models as the edges of their triangles, without faces, in a
+  colour that shows on the background. The board stays solid and hides what is behind it. Parts are
+  still picked by their faces. Off by default.
 
 ## Desktop checks
 
