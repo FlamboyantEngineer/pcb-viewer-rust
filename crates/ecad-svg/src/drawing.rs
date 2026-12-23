@@ -91,23 +91,10 @@ fn drawable(prim: &Prim) -> bool {
     }
 }
 
-/// Smallest side of a picture, millimetres: a `viewBox` needs a positive size.
-const MIN_FRAME: f32 = 0.001;
-
-/// The corners of the drawing's frame, with a size that can be written: a side that is not
-/// positive (a margin that eats the board, a board that is one hairline) becomes
-/// [`MIN_FRAME`] about its middle, one that is not finite 10 mm.
+/// The corners of the drawing's frame, with a size a `viewBox` can have.
 fn frame(d: &Drawing) -> (Pt, Pt) {
-    let (mut min, mut max) = (d.frame.min, d.frame.max);
-    for (a, b) in min.iter_mut().zip(&mut max) {
-        if !(a.is_finite() && b.is_finite()) {
-            (*a, *b) = (0.0, 10.0);
-        } else if *b - *a < MIN_FRAME {
-            let c = f32::midpoint(*a, *b);
-            (*a, *b) = (c - MIN_FRAME / 2.0, c + MIN_FRAME / 2.0);
-        }
-    }
-    (min, max)
+    let b = d.picture_frame();
+    (b.min, b.max)
 }
 
 /// Part of a layer: items to draw, then the clear items that follow them, both written.

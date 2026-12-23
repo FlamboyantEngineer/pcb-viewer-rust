@@ -1,7 +1,7 @@
 # Captures and pixel checks
 
-`ecad-raster` draws boards to pixels on the CPU, without a window or GPU, and measures on them. The
-display list is that of [DRAWING.md](DRAWING.md).
+`ecad-raster` draws boards and schematic sheets to pixels on the CPU, without a window or GPU, and
+measures on board images. The display list is that of [DRAWING.md](DRAWING.md).
 
 Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
 
@@ -76,6 +76,22 @@ Lists stop at `limit` entries, 50 when it is 0.
 
 - **5.1** `serde` (off) reads requests and writes reports as JSON in camelCase. Pixels are left out.
 
+## PV-RAST-6 Whole drawings
+
+- **6.1** `render_sheet(sheet, path, theme, &PictureSpec)` draws one schematic sheet and
+  `render_board(board, side, layers, &PictureSpec)` one board view with a margin of 2 mm and its
+  holes, the bottom mirrored. `render_drawing` does the same for any display list and a choice of
+  layers. The picture is what `ecad-svg` writes for the same drawing ([SVG.md](SVG.md)), painted
+  without an SVG document.
+- **6.2** `PictureSpec::max_px` is the length of the longer side, 1568 pixels by default. The other
+  side follows from the drawing's frame.
+- **6.3** Outline text is filled ink in the bundled faces. Monospace text has no bundled face:
+  `PictureSpec::mono_font` takes a static TrueType font for it (PV-FONT-2.9); without one it is set in
+  the sans face.
+- **6.4** `layers` of `render_board` chooses the layers; `None` draws copper, silkscreen and the board
+  edge, as the viewer does when a board opens.
+
 ## Known gaps
 
-- Schematic sheets are not captured. Use `ecad-svg` or the egui view.
+- Pictures embedded in a schematic sheet are not drawn by `render_sheet`.
+- Sheets have no pixel checks and no shared frame; `capture` is for boards.

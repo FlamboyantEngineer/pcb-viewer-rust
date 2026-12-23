@@ -1,7 +1,8 @@
 # ecad-raster
 
 Board pictures drawn on the CPU, with highlighted nets and flat masks, and checks that measure on the
-pixels: return path, crosstalk, board edge, courtyards and keep-outs.
+pixels: return path, crosstalk, board edge, courtyards and keep-outs. Also whole schematic sheets and
+board views as pictures of a chosen size.
 
 Features: `serde` (off) for requests and reports as JSON.
 

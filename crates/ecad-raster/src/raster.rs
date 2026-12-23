@@ -495,7 +495,7 @@ pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
         if l.items.iter().any(is_outline_text) {
             l.items = std::mem::take(&mut l.items)
                 .into_iter()
-                .flat_map(inked_text)
+                .flat_map(|it| inked_text(it, None))
                 .collect();
         }
     }
@@ -507,12 +507,12 @@ fn is_outline_text(it: &Item) -> bool {
 }
 
 /// The filled shapes of an outline-font text, each with the item's owner, colour and
-/// polarity; any other item unchanged.
-fn inked_text(it: Item) -> Vec<Item> {
+/// polarity; any other item unchanged. Monospace text is set in `mono` when given.
+pub(crate) fn inked_text(it: Item, mono: Option<&lettering::Typeface<'_>>) -> Vec<Item> {
     if !is_outline_text(&it) {
         return vec![it];
     }
-    lettering::text_ink(&it.prim)
+    lettering::text_ink_in(&it.prim, mono)
         .unwrap_or_default()
         .into_iter()
         .map(|rings| Item {

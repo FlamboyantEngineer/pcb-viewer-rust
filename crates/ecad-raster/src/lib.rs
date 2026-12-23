@@ -16,6 +16,9 @@
 //!   ([`checks::courtyards`], [`checks::keepouts`]) and a generic mask comparison
 //!   ([`checks::compare`]).
 //!
+//! - [`render_sheet`] and [`render_board`] draw one whole schematic sheet or board view at a
+//!   chosen size, for looking at.
+//!
 //! Everything works on in-memory data and runs on the web too.
 //!
 //! ```
@@ -55,6 +58,7 @@ mod color;
 mod direct;
 mod dist;
 mod frame;
+mod picture;
 mod png;
 mod raster;
 mod stack;
@@ -65,6 +69,7 @@ pub use capture::{
 };
 pub use color::{HEAT_LEGEND, heat_color};
 pub use frame::{Frame, FrameSpec};
+pub use picture::{PictureSpec, render_board, render_drawing, render_sheet};
 pub use raster::{Image, ItemKind, Mask, NetMap, board_mask, layer_mask, net_map};
 pub use stack::{copper_stack, reference_layers};
 

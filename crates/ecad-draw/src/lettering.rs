@@ -4,6 +4,7 @@ pub static SANS: &[u8] = include_bytes!("../fonts/LiberationSans-Regular.ttf");
 /// Liberation Serif, distributed with its license in fonts/OFL.txt.
 pub static SERIF: &[u8] = include_bytes!("../fonts/LiberationSerif-Regular.ttf");
 
+use crate::truetype::{Face, Outline};
 use crate::{Prim, Pt, TextFont, font, len, pt};
 use ecad_model::{
     board::BoardText,
@@ -14,17 +15,41 @@ use i_overlay::{
     float::{simplify::SimplifyShape, single::SingleFloatOverlay},
     mesh::float::{outline::offset::OutlineOffset, style::OutlineStyle},
 };
-use ttf_parser::{Face, OutlineBuilder};
+use std::sync::OnceLock;
 
 /// Shift of italic ink per unit of height: the bundled faces are upright.
 const ITALIC_SLANT: f32 = 0.21;
 /// Growth of bold ink on each side, in cap heights: the bundled faces are regular.
 const BOLD_GROWTH: f32 = 0.028;
 
+/// A font whose outlines can stand in for a family that is not bundled: monospace.
+pub struct Typeface<'a>(Face<'a>);
+
+impl<'a> Typeface<'a> {
+    /// The font in `data`: a single static TrueType face with `glyf` outlines. `None` for
+    /// anything else, such as a collection or a font with CFF outlines.
+    pub fn parse(data: &'a [u8]) -> Option<Self> {
+        Face::parse(data).map(Self)
+    }
+}
+
+impl std::fmt::Debug for Typeface<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Typeface")
+            .field("units_per_em", &self.0.units_per_em())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The bundled face that stands in for `font`: serif, or else sans.
-fn face(font: TextFont) -> Option<Face<'static>> {
-    let data = if font == TextFont::Serif { SERIF } else { SANS };
-    Face::parse(data, 0).ok()
+fn face(font: TextFont) -> Option<&'static Face<'static>> {
+    static SANS_FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
+    static SERIF_FACE: OnceLock<Option<Face<'static>>> = OnceLock::new();
+    if font == TextFont::Serif {
+        SERIF_FACE.get_or_init(|| Face::parse(SERIF)).as_ref()
+    } else {
+        SANS_FACE.get_or_init(|| Face::parse(SANS)).as_ref()
+    }
 }
 
 /// The character outline text shows for `ch`: a tab is a space, and other control characters
@@ -67,8 +92,8 @@ impl Glyphs {
     /// its advance.
     fn set(&mut self, face: &Face<'_>, ch: char) -> Option<()> {
         let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
-        face.outline_glyph(glyph, self);
-        self.cursor += f32::from(face.glyph_hor_advance(glyph)?) * self.scale;
+        face.outline(glyph, self);
+        self.cursor += f32::from(face.advance(glyph)?) * self.scale;
         Some(())
     }
 
@@ -96,7 +121,7 @@ impl Glyphs {
     }
 }
 
-impl OutlineBuilder for Glyphs {
+impl Outline for Glyphs {
     fn move_to(&mut self, x: f32, y: f32) {
         self.rings.push(vec![self.point(x, y)]);
     }
@@ -113,33 +138,20 @@ impl OutlineBuilder for Glyphs {
             std::array::from_fn(|i| u * u * p[i] + 2. * u * t * a[i] + t * t * b[i])
         });
     }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let a = self.point(x1, y1);
-        let b = self.point(x2, y2);
-        let c = self.point(x, y);
-        self.curve(|p, u, t| {
-            std::array::from_fn(|i| {
-                u * u * u * p[i] + 3. * u * u * t * a[i] + 3. * u * t * t * b[i] + t * t * t * c[i]
-            })
-        });
-    }
-    fn close(&mut self) {}
 }
 
 /// Advance width of one line of outline text in the bundled face for `font` at `em`
 /// millimetres per em; `None` for a face that is not bundled (monospace).
 pub fn line_width(line: &str, font: TextFont, em: f32) -> Option<f32> {
-    let data = match font {
-        TextFont::Sans => SANS,
-        TextFont::Serif => SERIF,
-        TextFont::Mono | TextFont::Stroke => return None,
-    };
-    let face = Face::parse(data, 0).ok()?;
+    if matches!(font, TextFont::Mono | TextFont::Stroke) {
+        return None;
+    }
+    let face = face(font)?;
     let scale = em / f32::from(face.units_per_em());
     let mut w = 0.0;
     for ch in line.chars().filter_map(drawn_char) {
         let glyph = face.glyph_index(ch).or_else(|| face.glyph_index('?'))?;
-        w += f32::from(face.glyph_hor_advance(glyph)?) * scale;
+        w += f32::from(face.advance(glyph)?) * scale;
     }
     Some(w)
 }
@@ -169,7 +181,7 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
         let first = pen.rings.len();
         pen.cursor = 0.;
         for ch in line.chars().filter_map(drawn_char) {
-            pen.set(&face, ch)?;
+            pen.set(face, ch)?;
         }
         for p in pen.rings[first..].iter_mut().flatten() {
             p[1] -= lines as f32 * pitch;
@@ -238,6 +250,12 @@ pub fn ink(t: &BoardText) -> Option<Vec<Vec<Vec<Pt>>>> {
 /// Overbars are part of the ink and mirrored text is mirrored. `None` for stroke-font text,
 /// other primitives and text without ink.
 pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
+    text_ink_in(prim, None)
+}
+
+/// [`text_ink`] with monospace text set in `mono`. Without it, and for a character it lacks,
+/// such text is set in the bundled sans face, which is not of one width.
+pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<Vec<Pt>>>> {
     let layout = prim.outline_layout(false)?;
     let Prim::Text {
         text,
@@ -257,13 +275,16 @@ pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
     if !(em.is_finite() && em > 0.0) {
         return None;
     }
-    let face = face(*font)?;
+    let face = match mono {
+        Some(mono) if *font == TextFont::Mono => &mono.0,
+        _ => face(*font)?,
+    };
     let scale = em / f32::from(face.units_per_em());
     let ascent = f32::from(face.ascender()) * scale;
     let descent = f32::from(face.descender()) * scale;
     let bar = face
-        .underline_metrics()
-        .map_or(em / 14.0, |m| f32::from(m.thickness) * scale);
+        .underline_thickness()
+        .map_or(em / 14.0, |t| f32::from(t) * scale);
     // How far the first baseline lies below the anchor: KiCad's rule, or the em box of the
     // lines as the SVG writer places it.
     let block = layout.line_pitch * (layout.lines - 1) as f32;
@@ -290,7 +311,7 @@ pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
             } else if let Some(start) = barred.take() {
                 pen.overbar(start, ascent, bar);
             }
-            pen.set(&face, ch)?;
+            pen.set(face, ch)?;
         }
         if let Some(start) = barred {
             pen.overbar(start, ascent, bar);
@@ -481,7 +502,7 @@ mod tests {
             scale: 0.001,
             ..Glyphs::default()
         };
-        pen.set(&face(TextFont::Sans).unwrap(), 'l').unwrap();
+        pen.set(face(TextFont::Sans).unwrap(), 'l').unwrap();
         pen.overbar(0., 0.5, 0.2);
         let joined = merged(&pen.rings, None);
         assert!(joined.len() == 1 && joined[0].len() == 1, "{joined:?}");
