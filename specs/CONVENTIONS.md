@@ -27,6 +27,9 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   opacity and ratios are fractions, 3D model units are millimetres (PV-CONV-3).
 - **1.8** `Shape::arc_through` makes an arc from its start, middle and end, and `Shape::start_mid_end` gives them back,
   to the nanometres of the points.
+- **1.9** `SourceFormat::y_down` says whether the source tool shows Y pointing down, which only KiCad does. `DesignFrame`
+  (`Design::frame`) turns points and boxes of the model into the tool's millimetres and back; a box keeps its lower
+  corner first. No other code decides about the direction of Y.
 
 ## PV-CONV-2 Component frame
 
@@ -104,6 +107,9 @@ those files, `crates/pcb-scene3d/tests/scene.rs` for component frames in 3D and
   `inner1_copper`, `bottom_copper`, `top_silkscreen`, `board_outline`, `mechanical1`, `user1`,
   `keep_out`, `drill` and so on.
 - **6.8** A `[T; 2]` indexed by side is always `[top, bottom]`.
+- **6.9** A layer's key parses back to the layer (`FromStr`), in any case. A text that is no exact key is an error.
+- **6.10** `Layer::from_alias` knows KiCad's fixed names, Altium's default names, the extensions of Protel fabrication files and
+  short words such as `top`. It says nothing about a board.
 
 ## PV-CONV-7 Polarity
 

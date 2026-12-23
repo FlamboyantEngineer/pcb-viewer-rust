@@ -22,6 +22,9 @@ files.
   `top` and `bottom` are heights of the structural faces, measured from the midplane of the primary
   board, positive toward the top. A uniform board has none.
 - **1.6** `mask_color`, `silkscreen_color` and `finish` are set only when the source names them.
+- **1.7** `Board::layer_named` finds a layer by its name in the source, its key or a common alias, in this order and in any case,
+  and only one that the board has. An exact source name wins. `Board::layer_name` gives the source's name, or the key,
+  and always leads back to the layer.
 
 ## PV-BOARD-2 Outline
 
@@ -57,6 +60,8 @@ files.
 - **3.3** `Net::class` is the net class name, when the source has one.
 - **3.4** `Board::diff_pairs` are pairs the source defines (`ValueSource::File`) or pairs found from
   net names (`ValueSource::Inferred`, see [LENGTHS.md](LENGTHS.md)).
+- **3.5** `Board::test_points` are the pins that a fabrication data set names without a pad, with their part, net and place.
+  Vias are not listed.
 
 ## PV-BOARD-4 Components
 
@@ -91,6 +96,7 @@ files.
 - **5.7** Kinds are SMD, plated through-hole, non-plated and connector. The default is SMD.
 - **5.8** `Pad::default()` is a round pad of size 0 on all copper layers.
 - **5.9** `die` adds a length and delay inside the package, with its origin (`ValueSource`).
+- **5.10** `Board::pads_named` gives all pads of a part with one number, in the order of `Board::pads`.
 
 ## PV-BOARD-6 Mask and paste
 

@@ -197,6 +197,50 @@ impl Default for BBox {
     }
 }
 
+/// Coordinates as a design tool shows them, in millimetres. The model has Y up; KiCad shows Y pointing down.
+/// [`crate::Design::frame`] gives the one of a design.
+///
+/// ```
+/// use ecad_model::Point;
+/// use ecad_model::geometry::DesignFrame;
+/// let kicad = DesignFrame { y_down: true };
+/// assert_eq!(kicad.show(Point::from_mm(1.5, 2.0)), [1.5, -2.0]);
+/// assert_eq!(kicad.point([1.5, -2.0]), Point::from_mm(1.5, 2.0));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DesignFrame {
+    /// Whether Y points down.
+    pub y_down: bool,
+}
+
+impl DesignFrame {
+    fn flip(self, y: f64) -> f64 {
+        // Without a negative zero, which JSON would show.
+        if self.y_down { 0.0 - y } else { y }
+    }
+
+    /// A point of the model as the tool shows it.
+    pub fn show(self, p: Point) -> [f64; 2] {
+        [to_mm(p.x), self.flip(to_mm(p.y))]
+    }
+
+    /// The point of the model that the tool shows at these coordinates.
+    pub fn point(self, [x, y]: [f64; 2]) -> Point {
+        Point::from_mm(x, self.flip(y))
+    }
+
+    /// The lower and the upper coordinates of a box as the tool shows it. `None` for an empty box.
+    pub fn show_box(self, b: BBox) -> Option<[[f64; 2]; 2]> {
+        let ([ax, ay], [bx, by]) = (self.show(b.min), self.show(b.max));
+        (!b.is_empty()).then(|| [[ax.min(bx), ay.min(by)], [ax.max(bx), ay.max(by)]])
+    }
+
+    /// The box of the model between two corners as the tool shows them.
+    pub fn box_of(self, corners: [[f64; 2]; 2]) -> BBox {
+        corners.into_iter().map(|c| self.point(c)).collect()
+    }
+}
+
 impl FromIterator<Point> for BBox {
     /// The box around some points: empty when there are none.
     fn from_iter<I: IntoIterator<Item = Point>>(points: I) -> Self {
@@ -1989,6 +2033,26 @@ mod tests {
         assert_eq!(radius, 10);
         assert!(start_angle.abs() < 1e-9);
         assert!((sweep - 180.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_design_frame_turns_y_over_and_back() {
+        // PV-CONV-1.9
+        let b = BBox {
+            min: Point::from_mm(1.0, 2.0),
+            max: Point::from_mm(4.0, 7.5),
+        };
+        for (y_down, shown) in [
+            (false, [[1.0, 2.0], [4.0, 7.5]]),
+            (true, [[1.0, -7.5], [4.0, -2.0]]),
+        ] {
+            let frame = DesignFrame { y_down };
+            assert_eq!(frame.point(frame.show(b.max)), b.max);
+            assert_eq!(frame.show_box(b), Some(shown));
+            assert_eq!(frame.box_of(shown), b);
+            assert_eq!(frame.show_box(BBox::EMPTY), None);
+            assert!(frame.show(Point::ZERO)[1].is_sign_positive());
+        }
     }
 
     #[test]

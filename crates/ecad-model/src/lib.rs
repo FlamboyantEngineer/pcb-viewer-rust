@@ -57,9 +57,12 @@
 )]
 
 pub mod board;
+pub mod fields;
+pub mod files;
 pub mod geometry;
 pub mod layer;
 pub mod length;
+mod names;
 pub mod outline;
 pub mod schematic;
 
@@ -91,6 +94,13 @@ pub enum SourceFormat {
     Other,
 }
 
+impl SourceFormat {
+    /// Whether the tool shows places with Y pointing down, as KiCad does. The model itself always has Y up.
+    pub fn y_down(self) -> bool {
+        self == Self::KiCad
+    }
+}
+
 /// Where a design was read from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -106,6 +116,13 @@ pub struct SourceInfo {
     /// Program that wrote the file, as the file names it (KiCad `generator`, Gerber `TF` or
     /// header comment, …), wherever the file names one; `None` otherwise.
     pub generator: Option<String>,
+    /// The file that [`Design::board`] was read from, as given to the loader, like
+    /// [`schematic::Sheet::file_name`]; `None` when the reader does not say. A project can list several boards.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub board_file: Option<String>,
 }
 
 /// An assembly variant: what changes, part by part, for one build of the design.
@@ -294,6 +311,32 @@ impl Design {
             ..Self::default()
         }
     }
+
+    /// How the tool that made the design shows coordinates.
+    pub fn frame(&self) -> geometry::DesignFrame {
+        geometry::DesignFrame {
+            y_down: self.source.format.y_down(),
+        }
+    }
+
+    /// The variant of this name: the exact name first, then without regard to ASCII case.
+    pub fn variant(&self, name: &str) -> Option<&Variant> {
+        let exact = self.variants.iter().find(|v| v.name == name);
+        exact.or_else(|| {
+            let mut variants = self.variants.iter();
+            variants.find(|v| v.name.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// Makes sure that the schematic has a valid list of sheet instances
+    /// ([`Schematic::ensure_instances`]) and notes in [`Design::diagnostics`] what was wrong with it. Whoever keeps
+    /// indices of instances calls this first; the readers' own lists stay as they are.
+    pub fn ensure_instances(&mut self) {
+        if let Some(schematic) = &mut self.schematic {
+            let notes = schematic.ensure_instances(self.source.format);
+            self.diagnostics.extend(notes);
+        }
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -302,6 +345,65 @@ mod serde_util;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exact_variant_name_wins() {
+        // PV-SCH-2.7
+        let design = Design {
+            variants: ["PILOT", "Pilot"].map(Variant::new).into(),
+            ..Design::default()
+        };
+        let name = |name: &str| design.variant(name).map(|v| v.name.as_str());
+        assert_eq!(name("Pilot"), Some("Pilot"));
+        assert_eq!(name("pilot"), Some("PILOT"));
+        assert_eq!(name("Lite"), None);
+    }
+
+    #[test]
+    fn a_broken_sheet_list_is_built_again_once() {
+        // PV-SCH-2.6
+        use schematic::{Sheet, SheetInstance, SheetSymbol};
+        let mut design = Design::new(SourceFormat::KiCad, "a.kicad_sch");
+        let symbol = SheetSymbol {
+            name: "io".into(),
+            file_name: "io.kicad_sch".into(),
+            ..SheetSymbol::default()
+        };
+        let sheet = |file: &str, sheet_symbols| Sheet {
+            file_name: file.into(),
+            sheet_symbols,
+            ..Sheet::default()
+        };
+        let instance = |parent| SheetInstance {
+            parent,
+            ..SheetInstance::default()
+        };
+        design.schematic = Some(Schematic {
+            sheets: vec![
+                sheet("a.kicad_sch", vec![symbol]),
+                sheet("io.kicad_sch", vec![]),
+            ],
+            // The parent comes after its child.
+            instances: vec![instance(Some(1)), instance(None)],
+            ..Schematic::default()
+        });
+        design.ensure_instances();
+        design.ensure_instances();
+        let codes: Vec<_> = design.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["INVALID_SHEET_INSTANCE"]);
+        let instances = &design.schematic.unwrap().instances;
+        assert_eq!((instances.len(), instances[1].parent), (2, Some(0)));
+
+        // A list that was never built is no fault of the file.
+        let mut design = Design::new(SourceFormat::Altium, "a.SchDoc");
+        design.schematic = Some(Schematic {
+            sheets: vec![Sheet::default()],
+            ..Schematic::default()
+        });
+        design.ensure_instances();
+        assert_eq!(design.schematic.unwrap().instances.len(), 1);
+        assert_eq!(design.diagnostics, []);
+    }
 
     #[test]
     fn variant_parts_say_what_changes() {

@@ -17,6 +17,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **1.5** Many optional fields are left out when empty, and read back as their default.
 - **1.6** Numbers are written in full. A program that compares designs after loading must enable
   `float_roundtrip` of `serde_json`; without it some numbers read back off by one in the last place.
+- **1.7** Enumerations that tools print have `as_str`, which is the name in this form. `PadShape::label` is a word for people.
 
 ## PV-JSON-2 Repeated 3D models
 
@@ -42,3 +43,9 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 | `ecad-raster` | off by default | capture requests and reports, in camelCase, without pixels |
 
 - **4.1** The readers and renderers use `ecad-model` with `default-features = false`.
+
+## PV-JSON-5 Files for the readers
+
+- **5.1** `files::SourceFiles` is how a program gives a reader files by path: bytes it lends, none, or an error for a file
+  that cannot be read. Closures and maps of bytes are such sources.
+- **5.2** `files::Tracked` remembers which files were read and which were missing, for `files::Loaded`.
