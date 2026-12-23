@@ -66,6 +66,7 @@ jobs:
         run: |
           python -B scripts/test_clean_build.py
           python -B scripts/test_viewer_cleanup.py
+          python -B scripts/test_pcb_test_scratch.py
       # Every --workspace stage builds ecad-draw with the bundled fonts, because ecad-raster
       # asks for them; the last test runs the drawing without.
       # Check raster serialization separately so other crates cannot enable model serde for it.

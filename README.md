@@ -170,7 +170,11 @@ with `depth_buffer: 24`.
 Install Rust, Git and Python 3.11 or newer, and clone `rusty-components` as shown above. Run the
 commands at the root of `pcb-viewer-rust`.
 
-Every top-level build uses `scripts/clean-build.py`. It checks for conflicts, cleans
+For routine local builds with the v2 launcher use
+`python ../pcb-dev.py viewer check --workspace ::: test --workspace`.
+This keeps dependencies and intermediate files in the shared host cache.
+For standalone and CI builds, explicitly use the cold commands below.
+The cold runner checks for conflicts, cleans
 the private workspace outputs under `target/`, and holds the workspace lock through
 the last command. Separate related Cargo stages with a literal `:::` to clean once
 and reuse the fresh files between stages. The next invocation starts clean again.

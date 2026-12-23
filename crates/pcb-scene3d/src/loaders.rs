@@ -659,21 +659,19 @@ mod tests {
     /// as it is among dropped files.
     #[test]
     fn every_sibling_format_is_a_candidate_in_either_case() {
-        let dir = std::env::temp_dir().join(format!("scene3d-siblings-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        // Candidate lookup only needs filenames. Keep the inputs read-only.
+        let dir = std::path::absolute("tests/sibling-formats").unwrap();
         let loader = FileLoader::new(&dir);
         for (named, present) in [
             ("a.step", "a.vrml"),
             ("b.step", "b.WRL"),
             ("c.wrl", "c.STEP"),
         ] {
-            std::fs::write(dir.join(present), b"x").unwrap();
             let found = loader.candidates(named);
             assert_eq!(found.len(), 1, "{named}: {found:?}");
             let same = found[0].as_os_str();
             assert!(same.eq_ignore_ascii_case(dir.join(present)), "{found:?}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
