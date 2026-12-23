@@ -1225,6 +1225,16 @@ mod gl {
                 Self::Opaque
             }
         }
+
+        /// The side that each drawing of a mesh leaves out, where the pass changes it. The far wall
+        /// of a translucent body comes before the near one: what is blended last is on top, and
+        /// its triangles have no order of their own.
+        fn hidden(self) -> &'static [Option<u32>] {
+            match self {
+                Self::Opaque | Self::Film => &[None],
+                Self::Translucent => &[Some(glow::FRONT), Some(glow::BACK)],
+            }
+        }
     }
 
     struct Uploaded {
@@ -1554,7 +1564,7 @@ mod gl {
                             gl.cull_face(glow::BACK);
                         }
                         Pass::Translucent => {
-                            gl.disable(glow::CULL_FACE);
+                            gl.enable(glow::CULL_FACE);
                             gl.depth_mask(false);
                         }
                     }
@@ -1622,7 +1632,12 @@ mod gl {
                             up.draw_lines(gl, m);
                         } else {
                             gl.bind_vertex_array(Some(up.vao));
-                            gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
+                            for side in own.hidden() {
+                                if let Some(side) = side {
+                                    gl.cull_face(*side);
+                                }
+                                gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
+                            }
                         }
                     }
                 }
@@ -1672,6 +1687,14 @@ mod gl {
                 assert_eq!(color[3].to_bits(), alpha.to_bits());
                 assert_eq!(Pass::of(&mesh), pass, "alpha {alpha}");
             }
+        }
+
+        #[test]
+        fn the_far_side_of_a_translucent_mesh_is_drawn_first() {
+            let sides = [Some(glow::FRONT), Some(glow::BACK)];
+            assert_eq!(Pass::Translucent.hidden(), sides);
+            assert_eq!(Pass::Opaque.hidden(), [None]);
+            assert_eq!(Pass::Film.hidden(), [None]);
         }
 
         #[test]
