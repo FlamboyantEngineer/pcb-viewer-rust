@@ -1,0 +1,17 @@
+[package]
+name = "ecad-field"
+description = "Sampled scalar and vector fields on and around a board: validity, colour scales, sections, streamlines and frames, without a renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme = "README.md"
+keywords = ["pcb", "simulation", "field", "colormap", "streamline"]
+categories = ["visualization", "science"]
+
+[dependencies]
+
+[lints]
+workspace = true

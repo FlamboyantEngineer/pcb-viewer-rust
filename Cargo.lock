@@ -313,6 +313,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ecad-field"
+version = "0.1.0"
+
+[[package]]
 name = "ecad-model"
 version = "0.1.0"
 dependencies = [
