@@ -136,7 +136,7 @@ fn inflate_raw(
     }
 }
 
-// slop-ok: ecad-raster has this table too; neither crate depends on the other
+// anti-slop: allow(copied-block) -- ecad-raster has this table too; neither crate depends on the other
 const fn crc_table() -> [u32; 256] {
     let mut table = [0u32; 256];
     let mut n = 0;

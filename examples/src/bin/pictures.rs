@@ -161,9 +161,10 @@ impl Offscreen {
         let gl = Arc::new(unsafe {
             glow::Context::from_loader_function(|name| {
                 egl.get_proc_address(name)
-                    .map_or(std::ptr::null(), |f| f as *const _)
+                    .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
             })
         });
+        #[expect(clippy::mem_forget, reason = "the library has to stay loaded")]
         std::mem::forget(egl);
         let painter = egui_glow::Painter::new(gl.clone(), "", None, false)?;
         Ok(Self {

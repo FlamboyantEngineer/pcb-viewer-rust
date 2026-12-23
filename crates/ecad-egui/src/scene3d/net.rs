@@ -139,15 +139,13 @@ impl NetHighlighter {
         if *budget == 0 {
             return None;
         }
-        if self.job.as_ref().is_none_or(|j| j.net != net) {
-            self.job = Some(Job {
-                net,
-                steps: steps(board, net),
-                next: 0,
-                data: Scene3dData::default(),
-            });
-        }
-        let job = self.job.as_mut().expect("set above");
+        let started = self.job.take().filter(|job| job.net == net);
+        let mut job = started.unwrap_or_else(|| Job {
+            net,
+            steps: steps(board, net),
+            next: 0,
+            data: Scene3dData::default(),
+        });
         while job.next < job.steps.len() && *budget > 0 {
             let scene = build_net_overlay(board, &self.options, &job.steps[job.next]);
             let part = Scene3dData::board_only(&scene);
@@ -156,9 +154,9 @@ impl NetHighlighter {
             job.next += 1;
         }
         if job.next < job.steps.len() {
+            self.job = Some(job);
             return None;
         }
-        let mut job = self.job.take().expect("set above");
         job.data.generation = next_generation();
         let data = Arc::new(job.data);
         self.cache.push((net, Arc::clone(&data)));

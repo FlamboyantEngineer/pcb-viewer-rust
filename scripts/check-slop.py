@@ -7,7 +7,7 @@ of pcb-viewer-rust.
     python3 scripts/check-slop.py            check the repository the script is started for
     python3 scripts/check-slop.py --root DIR check another checkout
 
-A comment `slop-ok: <reason>` on a line, or on the line above it, lets that line pass
+A comment `anti-slop: allow(<rule>) -- <reason>` on a line, or on the line above it, lets that line pass
 (for a copied block, up to eleven lines above).
 
 Reads the files Git tracks, or would track, and compiles nothing. The readers and generators run
@@ -21,25 +21,38 @@ import sys
 import tomllib
 
 # Every library has these lints, at "warn", next to the shared groups. CI denies warnings.
-RUST_LINTS = {"missing_docs", "trivial_numeric_casts", "unused_qualifications"}
+RUST_LINTS = {
+    "meta_variable_misuse", "missing_docs", "redundant_lifetimes", "single_use_lifetimes",
+    "trivial_numeric_casts", "unit_bindings", "unused_import_braces", "unused_lifetimes", "unused_macro_rules",
+    "unused_qualifications",
+}
 CLIPPY_LINTS = {
-    "allow_attributes_without_reason", "collection_is_never_read", "dbg_macro",
-    "empty_structs_with_brackets", "redundant_clone", "redundant_type_annotations", "str_to_string", "todo",
-    "undocumented_unsafe_blocks", "unimplemented", "unnecessary_struct_initialization", "unused_result_ok",
+    "allow_attributes_without_reason", "as_pointer_underscore", "as_underscore", "cfg_not_test",
+    "collection_is_never_read", "dbg_macro", "debug_assert_with_mut_call", "disallowed_script_idents",
+    "doc_include_without_cfg", "empty_drop", "empty_structs_with_brackets", "exit", "fallible_impl_from",
+    "filetype_is_file", "fn_to_numeric_cast_any", "format_push_string", "get_unwrap", "infinite_loop",
+    "large_include_file", "lossy_float_literal", "mem_forget", "mixed_read_write_in_expression",
+    "non_zero_suggestions", "path_buf_push_overwrite", "pathbuf_init_then_push", "rc_mutex",
+    "read_zero_byte_vec", "redundant_clone", "redundant_test_prefix", "redundant_type_annotations",
+    "same_name_method", "str_to_string", "string_lit_chars_any", "todo", "trait_duplication_in_bounds",
+    "trivial_regex", "try_err", "undocumented_unsafe_blocks", "unimplemented", "unnecessary_safety_comment",
+    "unnecessary_safety_doc", "unnecessary_self_imports", "unnecessary_struct_initialization",
+    "unneeded_field_pattern", "unused_result_ok", "verbose_file_reads",
 }
 # What a library must not do outside its tests: every src/lib.rs starts with this attribute.
-LIBRARY_LINTS = "#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used))]"
+LIBRARY_LINTS = ("#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout, "
+                 "clippy::unwrap_in_result, clippy::unwrap_used))]")
 
 # A copied block counts from this many tokens, about 15 lines.
 COPIED_TOKENS = 110
-EXEMPT = re.compile(r"slop-ok: \S")
+EXEMPT = re.compile(r"anti-slop: allow\(([\w-]+(?:\s*,\s*[\w-]+)*)\)\s*--\s*\S")
 
 UNFINISHED = re.compile(
     r"\b(?:TODO|FIXME|XXX|HACK)\b"
     r"|\b(?i:not (?:yet )?implemented yet|in a real (?:implementation|application|world)|"
     r"(?:placeholder|stub|dummy|simplified|naive) (?:implementation|version|for now)|"
     r"(?:rest|remainder) of the (?:code|implementation)|implementation (?:goes )?here|"
-    r"for now|temporary (?:fix|hack|workaround)|quick (?:fix|hack)|should (?:hopefully )?work now|"
+    r"for now|for simplicity|temporary (?:fix|hack|workaround)|quick (?:fix|hack)|should (?:hopefully )?work now|"
     r"hopefully)\b")
 CHAT = re.compile(
     r"(?i)\b(?:as an ai|as (?:you )?requested|per your request|you asked|the user (?:asked|wants)|"
@@ -64,6 +77,14 @@ BANNER = re.compile(r"^\W{8,}$|^\W{3,}.*\W{8,}$|^(?i:step|phase) \d+\s*[:.-]")
 # Writing to a String cannot fail; removing a leftover or ending a process may find it gone already.
 DROPPED = re.compile(r"\s*let _ = (?!(?:std::)?write(?:ln)?!|[\w:.]*\b(?:remove_(?:file|dir|dir_all)|kill|wait)\()"
                      r".*\(")
+
+# A `//` line that is a statement, an item, an attribute or a brace, not prose.
+COMMENTED_CODE = re.compile(
+    r"let (?:mut )?\w+.*=.*;$|(?:pub(?:\(\w+\))? )?(?:fn|struct|enum|impl|use|mod) \S.*[;{]$|[\w.:]+\(.*\);$|"
+    r"\w+(?:\.\w+)* [+\-*/]?= .*;$|\};?$|return\b.*;$|if .* \{$|for .* in .* \{$|#\[\w.*\]$")
+# Crates that stand in for the code under test. Pass a real file, board or client instead.
+MOCKS = {"double", "fake-clock", "faux", "galvanic-mock", "httpmock", "mock-it", "mock_instant", "mockall",
+         "mockall_double", "mockiato", "mockito", "mocktopus", "mry", "pseudo", "simulacrum", "unimock", "wiremock"}
 
 TOKEN = re.compile(
     r"(?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)"
@@ -134,9 +155,11 @@ def check_comments(source, report):
         body = re.sub(r"^\s*(?://[/!]?|/?\*+[/!]?)|\*/$", "", text, flags=re.M).strip()
         check_prose(body, line, report)
         if BANNER.search(body) and "|" not in body:
-            report(line, "banner", f"decorative or step-numbered comment: {body[:60]}")
+            report(line, "banner-comment", f"decorative or step-numbered comment: {body[:60]}")
         if not re.match(r"//(?![/!])", text):
             continue
+        if COMMENTED_CODE.match(body):
+            report(line, "commented-out-code", f"code in a comment: {body[:70]}")
         row = source.lines[line - 1].strip()
         if not row.startswith("//") or source.lines[line - 2].strip().startswith("//") or line >= len(source.lines):
             continue
@@ -147,12 +170,12 @@ def check_comments(source, report):
         said = [word for word in words(body) if word not in SMALL]
         if 1 < len(said) <= 6 and all(
                 stem(word) in known or VERBS.get(word, "\0") in following for word in said):
-            report(line, "echo", f"the comment repeats the code: {body[:70]}")
+            report(line, "echo-comment", f"the comment repeats the code: {body[:70]}")
 
 
 def check_prose(text, line, report):
     for rule, pattern, what in (
-            ("unfinished", UNFINISHED, "unfinished work"), ("chat", CHAT, "chat text"),
+            ("placeholder-comment", UNFINISHED, "unfinished work"), ("chat-comment", CHAT, "chat text"),
             ("filler", FILLER, "filler"), ("typography", TYPOGRAPHY, "em dash or emoji")):
         for found in pattern.finditer(text):
             report(line + text.count("\n", 0, found.start()), rule, f"{what}: {found.group()}")
@@ -161,20 +184,22 @@ def check_prose(text, line, report):
 def check_code(source, report):
     for text, line in ((t, n) for k, t, n in source.tokens if k == "comment"):
         for found in HISTORY.finditer(text):
-            report(line, "history", f"change history in a comment: {found.group()}")
+            report(line, "history-comment", f"change history in a comment: {found.group()}")
     for number, row in enumerate(source.lines, 1):
         if re.match(r"\s*#\[ignore\s*\]", row):
-            report(number, "ignored", "#[ignore] needs a reason: #[ignore = \"...\"]")
+            report(number, "ignored-test", "#[ignore] needs a reason: #[ignore = \"...\"]")
+        if re.search(r"\bthread::sleep\(", row.split("//")[0]) and source.in_test(number):
+            report(number, "sleep-in-test", "wait for the event, not for the clock")
         if DROPPED.match(row) and not source.in_test(number):
             above = source.lines[number - 2].strip() if number > 1 else ""
             if "//" not in row and not above.startswith("//"):
-                report(number, "dropped", f"say in a comment why this result is dropped: {row.strip()[:70]}")
+                report(number, "dropped-result", f"say in a comment why this result is dropped: {row.strip()[:70]}")
     code = [text for _, text, _ in source.code] + [""] * 6
     for at in range(len(code) - 6):
         if code[at:at + 4] == ["assert", "!", "(", "true"] or (
                 code[at:at + 3] == ["assert_eq", "!", "("] and code[at + 4] == "," and code[at + 3] == code[at + 5]
                 and code[at + 6] == ")"):
-            report(source.code[at][2], "empty-test", "this assertion always holds")
+            report(source.code[at][2], "test-without-assertion", "this assertion always holds")
 
 
 ASSERTING = re.compile(r"\?$|assert|check|expect|panic|same|unreachable|unwrap|verify")
@@ -191,7 +216,7 @@ def check_tests(sources, report):
     for source, name, line, test, names in bodies:
         # A test that something does not panic checks by finishing, and says so in its name.
         if test and name not in proving and "panic" not in name:
-            report(source, line, "empty-test", f"the test {name} checks nothing")
+            report(source, line, "test-without-assertion", f"the test {name} checks nothing")
 
 
 def functions(code):
@@ -236,7 +261,7 @@ def check_copies(sources, report):
             if first[0] is source and first[2] > start - COPIED_TOKENS:
                 continue
             if start > covered:
-                report(source, code[start][2], "copied",
+                report(source, code[start][2], "copied-block",
                        f"the same code is at {first[0].path.as_posix()}:{first[1]}: share it")
             covered = at
 
@@ -257,16 +282,17 @@ def check_manifest(path, root, report):
             for lint in sorted(required):
                 level = lints.get(tool, {}).get(lint)
                 if (level.get("level") if isinstance(level, dict) else level) not in {"warn", "deny", "forbid"}:
-                    report(1, "lints", f"[lints.{tool}] needs {lint} = \"warn\"")
+                    report(1, "weakened-lint", f"[lints.{tool}] needs {lint} = \"warn\"")
     library = path.parent / "src" / "lib.rs"
     if library.is_file() and squeeze(LIBRARY_LINTS) not in squeeze(library.read_text(encoding="utf-8")):
-        report(1, "lints", f"src/lib.rs needs {LIBRARY_LINTS}")
+        report(1, "weakened-lint", f"src/lib.rs needs {LIBRARY_LINTS}")
 
 
 def exempt(lines, line, rule):
-    """Whether a slop-ok comment covers this line. A copied block starts below the head of its item."""
-    above = 12 if rule == "copied" else 2
-    return any(EXEMPT.search(text) for text in lines[max(line - above, 0):line])
+    """Whether an exemption covers this line. A copied block starts below the head of its item."""
+    above = 12 if rule == "copied-block" else 2
+    found = (EXEMPT.search(text) for text in lines[max(line - above, 0):line])
+    return any(rule in re.split(r"\s*,\s*", match.group(1)) for match in found if match)
 
 
 def main():
@@ -278,13 +304,17 @@ def main():
     problems, sources, texts = [], [], {}
     for name in sorted(set(filter(None, listed.split("\0")))):
         path = root / name
-        if path.suffix not in {".rs", ".md", ".toml"} or not path.is_file():
+        if path.suffix not in {".rs", ".md", ".toml", ".lock"} or not path.is_file():
             continue
         def report(line, rule, what, name=name):
             problems.append((name, line, rule, what))
         if path.name == "Cargo.toml":
             check_manifest(path, root, report)
-        if path.suffix == ".toml":
+        if path.name == "Cargo.lock":
+            for package in tomllib.loads(path.read_text(encoding="utf-8")).get("package", []):
+                if package["name"] in MOCKS:
+                    report(1, "mocking-crate", f"{package['name']} stands in for the code under test")
+        if path.suffix in {".toml", ".lock"}:
             continue
         text = path.read_text(encoding="utf-8")
         texts[name] = text.split("\n")

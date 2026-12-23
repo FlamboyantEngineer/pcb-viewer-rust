@@ -31,7 +31,12 @@
 
 #![cfg_attr(
     not(test),
-    warn(clippy::print_stderr, clippy::print_stdout, clippy::unwrap_used)
+    warn(
+        clippy::print_stderr,
+        clippy::print_stdout,
+        clippy::unwrap_in_result,
+        clippy::unwrap_used
+    )
 )]
 
 pub mod connectivity;
