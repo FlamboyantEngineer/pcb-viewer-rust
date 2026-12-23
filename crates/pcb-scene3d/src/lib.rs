@@ -47,15 +47,22 @@ mod drills;
 pub mod glb;
 pub mod gzip;
 pub mod jobs;
+#[cfg(feature = "kicad")]
+pub mod kicad;
+mod layer;
 mod levels;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
+#[cfg(feature = "picture")]
+pub mod picture;
 mod regions;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;
 pub mod vrml;
+
+pub use layer::SceneLayer;
 
 use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
@@ -263,6 +270,37 @@ pub struct Scene {
     pub meshes: Vec<Mesh>,
     /// Component placements.
     pub components: Vec<ComponentNode>,
+}
+
+impl Scene {
+    /// Sorts the components so that the models used most often are loaded first: a few files then
+    /// complete most of a board, before the large models of single parts. Components with the same
+    /// models follow each other. [`ComponentNode::component`] still names the part.
+    pub fn repeated_models_first(&mut self, board: &Board) {
+        use std::cmp::Reverse;
+        use std::collections::HashMap;
+        let mut groups = HashMap::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut group_of = vec![0; board.components.len()];
+        for c in &self.components {
+            let part = &board.components[c.component];
+            let models: Vec<_> = c
+                .models
+                .iter()
+                .filter_map(|node| loaders::ModelKey::new(&part.models[node.model]))
+                .collect();
+            let group = *groups.entry(models).or_insert_with(|| {
+                counts.push(0);
+                counts.len() - 1
+            });
+            counts[group] += 1;
+            group_of[c.component] = group;
+        }
+        self.components.sort_by_key(|c| {
+            let group = group_of[c.component];
+            (Reverse(counts[group]), group)
+        });
+    }
 }
 
 /// Which part of one net's copper [`build_net_overlay`] builds.

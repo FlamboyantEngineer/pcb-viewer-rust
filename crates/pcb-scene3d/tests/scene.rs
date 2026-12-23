@@ -6,7 +6,7 @@ use ecad_model::board::{
 };
 use ecad_model::geometry::{Contour, Point, Point3, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
-use pcb_scene3d::{SceneOptions, build_scene, math};
+use pcb_scene3d::{SceneLayer, SceneOptions, build_scene, math};
 
 /// Laminate face of the 1.6 mm board without a stack-up (default copper 0.035 mm and mask
 /// 0.025 mm inside the board thickness, S3-13).
@@ -477,4 +477,45 @@ fn bodies_of_one_colour_share_one_material() {
         .len();
     let scene = build_scene(&b, &SceneOptions::default());
     assert_eq!(scene.materials.len(), plain + 2);
+}
+
+/// PV-SCN-3.12: every mesh of a board belongs to a layer by its type, and relief of the mask also
+/// needs its foil.
+#[test]
+fn meshes_name_their_layer_and_the_one_they_lie_on() {
+    let scene = build_scene(&board(), &SceneOptions::default());
+    for mesh in &scene.meshes {
+        assert_eq!(mesh.layer().id(), mesh.layer_id(), "{}", mesh.name);
+    }
+    let relief = pcb_scene3d::mesh::Mesh::new("mask_relief_bottom", 0);
+    assert_eq!(relief.layer(), SceneLayer::BottomMask);
+    assert_eq!(relief.requires(), Some(SceneLayer::BottomCopper));
+    let foil = pcb_scene3d::mesh::Mesh::new("inner_copper_2", 0);
+    assert_eq!(foil.layer(), SceneLayer::InnerCopper(2));
+    assert_eq!(foil.requires(), None);
+}
+
+/// PV-SCN-4.4
+#[test]
+fn models_used_most_are_loaded_first_and_equal_parts_follow_each_other() {
+    let part = |paths: &[&str]| Component {
+        models: paths.iter().map(|p| Model3d::from_path(p)).collect(),
+        ..Component::default()
+    };
+    let b = Board {
+        components: vec![
+            part(&["single.step"]),
+            part(&["pair.step"]),
+            part(&["often.step"]),
+            part(&["often.step"]),
+            part(&["pair.step"]),
+            part(&["often.step"]),
+            part(&["often.step", "cap.step"]),
+        ],
+        ..board()
+    };
+    let mut scene = build_scene(&b, &SceneOptions::default());
+    scene.repeated_models_first(&b);
+    let order: Vec<usize> = scene.components.iter().map(|c| c.component).collect();
+    assert_eq!(order, [2, 3, 5, 1, 4, 0, 6]);
 }
