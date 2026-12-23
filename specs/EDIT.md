@@ -58,9 +58,11 @@ New copper and moved parts are checked against the board as it is now.
 - **4.3** A distance under the rules is only a warning when the same net or part had it to the same item in the plan, on its own
   board, and was no farther away.
 - **4.4** The larger clearance of the two nets counts. Pours are not checked, since they are filled again, and nothing is
-  checked on negative planes. Copper texts are not checked, nor is the distance of a moved part to the board edge. This
+  checked on negative planes. The distance of a moved part to the board edge is not checked. This
   is no replacement for the rule check of the design tool.
 - **4.5** The time grows with the number of changes, not with changes times items.
+- **4.6** A visible text on a copper layer counts as the box around it. The box is an estimate, so copper in it is a
+  distance under the rules, never a short. Copper that was planned over a text is applied with a warning.
 
 ## PV-EDIT-5 Rounds
 

@@ -5,10 +5,11 @@ use ecad_edit::{
     RunError, Snapshot, Target, ViolationKind, copper, merge, run,
 };
 use ecad_model::board::{
-    Board, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, Track, Via, ViaMask, Zone,
+    Board, BoardText, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, TextRole, Track,
+    Via, ViaMask, Zone,
 };
-use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
-use ecad_model::layer::{Layer, LayerSpan};
+use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
+use ecad_model::layer::{Layer, LayerSpan, Side};
 
 fn at(x: f64, y: f64) -> Point {
     Point::from_mm(x, y)
@@ -754,6 +755,57 @@ fn copper_drawings_of_every_shape_are_seen() {
         points: [at(10.0, 4.0), at(10.0, 4.5), at(10.0, 5.5), at(10.0, 6.0)],
     };
     assert!(hits(&curve, 0.2, false, 10.0));
+}
+
+#[test]
+fn copper_texts_are_in_the_way() {
+    // PV-EDIT-4.6
+    let base = board();
+    let text = |layer, visible| BoardText {
+        layer,
+        text: Text {
+            text: "REV A".into(),
+            position: at(8.0, 10.5),
+            rotation: 0.0,
+            style: TextStyle {
+                height: mm(1.0),
+                ..TextStyle::default()
+            },
+            visible,
+        },
+        role: TextRole::Plain,
+        component: None,
+        knockout: false,
+        frame: None,
+    };
+    // Planned over the text: it is applied, and says so.
+    let mut with_text = base.clone();
+    with_text.board.texts = vec![text(Layer::TOP_COPPER, true)];
+    let merged = merge(&with_text, &with_text, &[route_a()]);
+    assert_eq!(merged.changes, [route_a()]);
+    let [warning] = &merged.warnings[..] else {
+        panic!("{:?}", merged.warnings);
+    };
+    assert_eq!(warning.kind, ViolationKind::Clearance);
+    assert_eq!(warning.other, "copper text");
+
+    // The text came after the plan.
+    let merged = merge(&base, &with_text, &[route_a()]);
+    assert_eq!(merged.changes, []);
+    assert!(matches!(
+        &merged.conflicts[0].reason,
+        Reason::Blocked { violation, .. } if violation.kind == ViolationKind::Clearance
+    ));
+
+    for harmless in [
+        text(Layer::Silkscreen(Side::Top), true),
+        text(Layer::BOTTOM_COPPER, true),
+        text(Layer::TOP_COPPER, false),
+    ] {
+        with_text.board.texts = vec![harmless];
+        let merged = merge(&with_text, &with_text, &[route_a()]);
+        assert_eq!((merged.warnings, merged.conflicts), (vec![], vec![]));
+    }
 }
 
 #[test]

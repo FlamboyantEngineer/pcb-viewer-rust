@@ -1564,7 +1564,8 @@ impl Pad {
 impl BoardText {
     /// The estimated board-frame box of the text as drawn: [`text_bbox`], for a text with a
     /// frame at its place inside that frame, together with the plate of a framed knockout.
-    fn estimated_bbox(&self) -> BBox {
+    /// Hidden texts have one too.
+    pub fn estimated_bbox(&self) -> BBox {
         let Some(frame) = self.frame else {
             return text_bbox(&self.text);
         };

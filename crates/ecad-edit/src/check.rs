@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ecad_model::board::{Board, Drill, Graphic, NetId, Pad, Zone};
+use ecad_model::board::{Board, BoardText, Drill, Graphic, NetId, Pad, Zone};
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, arc_steps, flatten_arc_into};
 use ecad_model::layer::Layer;
 #[cfg(feature = "serde")]
@@ -327,6 +327,7 @@ enum Kind {
     Pad,
     Hole,
     Drawing,
+    Text,
     Area,
 }
 
@@ -370,6 +371,7 @@ impl Item {
             Kind::Pad => "pad",
             Kind::Hole => "hole",
             Kind::Drawing => "copper drawing",
+            Kind::Text => "copper text",
             Kind::Area => "filled area",
         };
         self.name.clone().unwrap_or_else(|| name.to_owned())
@@ -444,6 +446,19 @@ fn drawing(g: &Graphic, layers: &[Layer]) -> Option<Item> {
         vec![piece],
         None,
     ))
+}
+
+/// The box around a text: how wide the letters are is only an estimate here.
+fn text(t: &BoardText, layers: &[Layer]) -> Option<Item> {
+    let b = t.estimated_bbox();
+    if !t.text.visible || t.text.text.is_empty() || !layers.contains(&t.layer) || b.is_empty() {
+        return None;
+    }
+    let piece = Piece {
+        layer: t.layer,
+        form: Form::area(&Contour::rect(b.min, b.max), [], 0),
+    };
+    Some(Item::new(Kind::Text, None, t.component, vec![piece], None))
 }
 
 /// A pour makes room when it is filled again. A fixed area does not.
@@ -559,7 +574,9 @@ fn join_drawings(items: &mut [Item], first_pad: usize) {
         let Some(own) = item.component.and_then(|c| pads.get(&c)) else {
             continue;
         };
-        if !item.nets.is_empty() || matches!(item.kind, Kind::Pad | Kind::Via | Kind::Hole) {
+        if !item.nets.is_empty()
+            || matches!(item.kind, Kind::Pad | Kind::Via | Kind::Hole | Kind::Text)
+        {
             continue;
         }
         let touches = |pad: &Item| {
@@ -617,6 +634,7 @@ pub(crate) fn violations(now: &Snapshot, made: &[Made]) -> Vec<Found> {
         Some(Item::new(Kind::Hole, None, None, Vec::new(), Some(form)))
     }));
     items.extend(board.graphics.iter().filter_map(|g| drawing(g, &layers)));
+    items.extend(board.texts.iter().filter_map(|t| text(t, &layers)));
     items.extend(board.zones.iter().filter_map(|z| fixed_area(z, &layers)));
     join_drawings(&mut items, first_pad);
 
@@ -721,7 +739,9 @@ impl Checker<'_> {
                 }
             }
             if let Some((gap, form)) = closest.filter(|(gap, _)| breaks(*gap, clearance)) {
-                let kind = if gap <= 0.0 {
+                // Being in the box of a text proves no contact.
+                let estimated = item.kind == Kind::Text || other.kind == Kind::Text;
+                let kind = if gap <= 0.0 && !estimated {
                     ViolationKind::Short
                 } else {
                     ViolationKind::Clearance
