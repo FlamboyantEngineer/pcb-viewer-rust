@@ -198,9 +198,10 @@ struct Finder<'a> {
     places: HashMap<u64, HashSet<u64>>,
 }
 
-fn by_key(count: usize, key: impl Fn(usize) -> u64) -> HashMap<u64, Vec<usize>> {
+/// The first of equal items is the last in its list.
+fn by_key(items: &[usize], key: impl Fn(usize) -> u64) -> HashMap<u64, Vec<usize>> {
     let mut out: HashMap<_, Vec<_>> = HashMap::new();
-    for i in (0..count).rev() {
+    for &i in items.iter().rev() {
         out.entry(key(i)).or_default().push(i);
     }
     out
@@ -226,12 +227,39 @@ impl<'a> Finder<'a> {
         (base, of_base): (&'a Snapshot, &'a Lookup<'a>),
         (now, of_now): (&'a Snapshot, &'a Lookup<'a>),
     ) -> Self {
+        // With ids that stay, what has the id of an item of the base is that item, and no other one that
+        // came back under a new id.
+        let stable = now.ids.stable && base.ids.stable;
+        let free = |ids: &[Option<ItemId>], known: &dyn Fn(&str) -> bool, count: usize| {
+            let id = |i: usize| ids.get(i).and_then(Option::as_deref);
+            let mut free: Vec<usize> = (0..count)
+                .filter(|&i| !stable || id(i).is_none_or(|id| !known(id)))
+                .collect();
+            // What can be removed is taken before an equal one that is locked.
+            if stable {
+                free.sort_by_key(|&i| id(i).is_none());
+            }
+            free
+        };
+        let known = |found: Result<usize, ChangeError>| {
+            !matches!(found, Err(ChangeError::UnknownItem { .. }))
+        };
+        let tracks = free(
+            &now.ids.tracks,
+            &|id| known(of_base.track(id)),
+            now.board.tracks.len(),
+        );
+        let vias = free(
+            &now.ids.vias,
+            &|id| known(of_base.via(id)),
+            now.board.vias.len(),
+        );
         let mut places: HashMap<_, HashSet<_>> = HashMap::new();
-        for i in 0..now.board.tracks.len() {
+        for &i in &tracks {
             let same = places.entry(track_place(now, i)).or_default();
             same.insert(now.track_key(i));
         }
-        for i in 0..now.board.vias.len() {
+        for &i in &vias {
             let same = places.entry(via_place(now, i)).or_default();
             same.insert(now.via_key(i));
         }
@@ -240,8 +268,8 @@ impl<'a> Finder<'a> {
             now,
             of_base,
             of_now,
-            tracks: by_key(now.board.tracks.len(), |i| now.track_key(i)),
-            vias: by_key(now.board.vias.len(), |i| now.via_key(i)),
+            tracks: by_key(&tracks, |i| now.track_key(i)),
+            vias: by_key(&vias, |i| now.via_key(i)),
             places,
         }
     }
@@ -262,14 +290,16 @@ impl<'a> Finder<'a> {
             } else {
                 self.of_now.track(id).map(|i| now.track_key(i))
             };
-            return match there {
-                Ok(now) if now == key => Ok(Match::At(id.to_owned())),
-                Ok(_) => Ok(Match::Changed),
-                Err(ChangeError::UnknownItem { .. }) => Ok(Match::Gone),
-                Err(error) => Err(error),
-            };
+            match there {
+                Ok(now) if now == key => return Ok(Match::At(id.to_owned())),
+                Ok(_) => return Ok(Match::Changed),
+                // It can be back under another id, after an undo or a burst that was taken back.
+                Err(ChangeError::UnknownItem { .. }) => {}
+                Err(error) => return Err(error),
+            }
         }
-        // Ids name places in a file: any item that is the same will do, and each only once.
+        // Ids name places in a file, or are not known here: any item that is the same will do, and each only
+        // once.
         let (list, ids) = if via {
             (&mut self.vias, &now.ids.vias)
         } else {

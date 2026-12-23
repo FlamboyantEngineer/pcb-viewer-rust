@@ -35,6 +35,8 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
 - **3.1** What has nothing to do with what changed meanwhile is kept.
 - **3.2** A removed item is found again by its id, or by what it is when ids are places in a file. If it is gone already, that
   is no conflict. A part that is already where it should go is none either. An item that somebody made wider is not gone.
+  Nor is one that came back with another id, as after an undo: then that one is removed. One without an id by now is
+  locked, which is a conflict.
 - **3.3** All copper of a net stays together: when one change of it is in conflict, all are. A net is in conflict when any
   pad, track or via of it changed meanwhile, and when its part could not be moved. A change
   that is not possible at all takes its net along too. Each piece of copper without a net stands for itself.

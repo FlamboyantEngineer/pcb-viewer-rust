@@ -260,6 +260,60 @@ fn removed_items_are_found_by_what_they_are() {
 }
 
 #[test]
+fn a_removed_item_that_came_back_has_another_id() {
+    // PV-EDIT-3.2
+    let mut base = board();
+    track(&mut base, "t1", Some(0), at(5.0, 11.0), at(8.0, 11.0));
+    track(&mut base, "t2", Some(0), at(8.0, 11.0), at(12.0, 11.0));
+    let remove = |id: &str| Change::RemoveTrack { id: id.into() };
+
+    // Deleted and drawn again: the same track, under a new id.
+    let mut now = base.clone();
+    now.ids.tracks[0] = Some("t9".into());
+    let merged = merge(&base, &now, &[remove("t1"), remove("t2")]);
+    assert_eq!(merged.changes, [remove("t9"), remove("t2")]);
+    assert_eq!((merged.already, merged.conflicts), (vec![], vec![]));
+
+    // Locked meanwhile: it is still there and cannot be removed.
+    now.ids.tracks[0] = None;
+    let merged = merge(&base, &now, &[remove("t1")]);
+    assert_eq!(merged.changes, []);
+    assert_eq!(merged.conflicts[0].reason, Reason::NetChanged);
+
+    // An equal track that has its own id is not taken for the one that is gone.
+    let mut base = base;
+    track(&mut base, "t3", Some(0), at(5.0, 11.0), at(8.0, 11.0));
+    let now = base.with(&[remove("t1")]).unwrap();
+    let merged = merge(&base, &now, &[remove("t1")]);
+    assert_eq!(merged.changes, []);
+}
+
+#[test]
+fn an_edit_works_again_after_it_was_taken_back() {
+    // PV-EDIT-3.2, PV-EDIT-5.3
+    let mut base = board();
+    track(&mut base, "t1", Some(0), at(5.0, 11.0), at(8.0, 11.0));
+    let mut target = Memory {
+        now: base.clone(),
+        edits: Vec::new(),
+        errors: |s| {
+            let open = s.board.tracks.is_empty();
+            open.then(|| "A is open".to_owned()).into_iter().collect()
+        },
+    };
+    let plan = vec![Change::RemoveTrack { id: "t1".into() }];
+    let options = Options::default();
+    let report = run(&mut target, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert!(report.taken_back);
+    assert_ne!(target.now.ids.tracks, base.ids.tracks);
+
+    target.errors = |_| Vec::new();
+    let report = run(&mut target, &base, plan, &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.applied.len(), 1);
+    assert_eq!(target.now.board.tracks, []);
+}
+
+#[test]
 fn rules_that_the_plan_did_not_keep_are_warnings() {
     // PV-EDIT-4.3
     let base = board();
