@@ -273,6 +273,7 @@ fn parts_loaded_on_threads_keep_the_order_of_the_scene() {
                 && !release.load(Ordering::Acquire)
                 && start.elapsed() < Duration::from_secs(60)
             {
+                // anti-slop: allow(sleep-in-test) -- a slow model, until it is released
                 std::thread::sleep(Duration::from_millis(1));
             }
             OneTriangle.load(m)

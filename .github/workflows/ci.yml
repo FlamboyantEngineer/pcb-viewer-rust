@@ -53,6 +53,14 @@ jobs:
         run: |
           python -B scripts/test_check_slop.py
           python scripts/check-slop.py
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny@0.22.3,cargo-machete@0.10.1
+      - name: Check licenses, advisories and unused dependencies
+        working-directory: pcb-viewer-rust
+        run: |
+          cargo deny --locked check
+          cargo machete
       - name: Verify clean builds and the profiling lease in disposable projects
         working-directory: pcb-viewer-rust
         run: |
