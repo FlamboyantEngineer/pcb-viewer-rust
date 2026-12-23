@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use ecad_draw::board::HOLES_KEY;
 use ecad_draw::{DrawLayer, Drawing, LayerKind};
 use ecad_model::{Board, Layer, Side};
 
@@ -175,19 +176,7 @@ const DIM_KEEP: f32 = 0.35;
 
 fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
     let base = &d.drawing;
-    let wanted: Option<Vec<String>> = spec
-        .layers
-        .as_ref()
-        .map(|ls| ls.iter().map(|l| l.key()).collect());
-    let shown = |l: &DrawLayer| -> bool {
-        if l.key == "holes" {
-            return !spec.hide_holes;
-        }
-        match &wanted {
-            Some(keys) => keys.contains(&l.key),
-            None => l.visible,
-        }
-    };
+    let shown = |l: &DrawLayer| l.is_chosen(spec.layers.as_deref(), !spec.hide_holes);
     let bg = base.background;
     let selected = |it: &ecad_draw::Item| {
         (spec.nets.is_empty() || it.net.is_some_and(|n| spec.nets.contains(&n)))
@@ -199,7 +188,7 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
     let mut layers: Vec<DrawLayer> = Vec::new();
     let mut overlays: Vec<DrawLayer> = Vec::new();
     for l in base.layers.iter().filter(|l| shown(l)) {
-        if l.key == "holes" {
+        if l.key == HOLES_KEY {
             let mut holes = l.clone();
             if let Some(ls) = &spec.layers
                 && !ls.contains(&Layer::Drill)
@@ -220,15 +209,7 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
             continue;
         }
         let copper = l.kind == LayerKind::Copper;
-        let mut dim = DrawLayer {
-            items: Vec::new(),
-            key: l.key.clone(),
-            name: l.name.clone(),
-            kind: l.kind,
-            color: l.color,
-            visible: l.visible,
-            grid_pitch: l.grid_pitch,
-        };
+        let mut dim = l.emptied();
         for it in &l.items {
             if copper && !it.clear && spec.others == Others::Hide && !selected(it) {
                 continue;
@@ -258,7 +239,7 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
     // Holes stay on top of the overlays.
     let holes = layers
         .iter()
-        .position(|l| l.key == "holes")
+        .position(|l| l.key == HOLES_KEY)
         .map(|i| layers.remove(i));
     layers.extend(overlays);
     layers.extend(holes);

@@ -34,7 +34,7 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   (0.8 MB). They have the widths of Arial and Times New Roman.
 - **2.3** Without the feature, renderers use their own font and the width is estimated.
 - **2.4** Bold is drawn by thickening and italic by slanting the regular face.
-- **2.5** No monospaced face is bundled.
+- **2.5** No monospaced face is bundled. `lettering::set_mono` gives the process one (2.10).
 - **2.6** There is no kerning, no ligatures and no right-to-left shaping.
 - **2.7** In the bundled faces a tab is as wide as a space; other control characters have no glyph and
   no width.
@@ -44,6 +44,9 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   0.25.1 gave, which a test pins.
 - **2.9** `lettering::Typeface::parse` reads a font of that kind supplied by the caller, and
   `lettering::text_ink_in` sets monospace text in it.
+- **2.10** `lettering::set_mono` takes such a font once for the whole process. Every picture then sets
+  monospace text in it, unless the call names another. The first font stays; one that cannot be read
+  is refused. `lettering::mono` gives its bytes to a renderer that reads fonts itself.
 
 ## PV-FONT-3 Who draws what
 

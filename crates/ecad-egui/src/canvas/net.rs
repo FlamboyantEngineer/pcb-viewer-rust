@@ -189,13 +189,8 @@ pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tes
 /// of them that can touch them, in drawing order.
 pub(super) fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
     let mut out = DrawLayer {
-        items: Vec::new(),
-        key: layer.key.clone(),
-        name: layer.name.clone(),
-        kind: layer.kind,
-        color: layer.color,
-        visible: layer.visible,
         grid_pitch: None,
+        ..layer.emptied()
     };
     // Merge the net's items with the clear operations in file order. Avoid
     // rescanning every other net's copper once per selected net.

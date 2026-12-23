@@ -38,16 +38,22 @@
 )]
 
 pub mod board;
+#[cfg(feature = "images")]
+mod embedded;
 mod endings;
 pub mod font;
 #[cfg(feature = "liberation-fonts")]
 pub mod lettering;
+mod owner;
 pub mod sheet;
 pub mod tess;
 #[cfg(feature = "liberation-fonts")]
 mod truetype;
 
+#[cfg(feature = "images")]
+pub use embedded::Pixels;
 pub use endings::{body_prims, ending_prims, graphic_prims};
+pub use owner::{OwnerKind, OwnerKinds};
 
 use std::collections::HashMap;
 
@@ -55,6 +61,7 @@ use ecad_model::geometry::{
     Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
     arc_steps, flatten_arc_into,
 };
+use ecad_model::layer::Layer;
 use ecad_model::outline::bezier_steps;
 
 /// A 2D point in millimetres, Y up.
@@ -948,6 +955,8 @@ pub enum LayerKind {
 pub struct DrawLayer {
     /// Stable key, such as `top_copper` or `holes`.
     pub key: String,
+    /// The board layer it shows. `None` for the drill holes, pad labels and sheets.
+    pub layer: Option<Layer>,
     /// Display name, from the source when it has one.
     pub name: String,
     /// What the layer holds.
@@ -973,12 +982,40 @@ impl DrawLayer {
     ) -> Self {
         Self {
             key: key.into(),
+            layer: None,
             name: name.into(),
             kind,
             color,
             visible,
             grid_pitch: None,
             items: Vec::new(),
+        }
+    }
+
+    /// A layer without items that is otherwise as this one.
+    #[must_use]
+    pub fn emptied(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            layer: self.layer,
+            name: self.name.clone(),
+            kind: self.kind,
+            color: self.color,
+            visible: self.visible,
+            grid_pitch: self.grid_pitch,
+            items: Vec::new(),
+        }
+    }
+
+    /// Whether a picture of `layers` shows this layer: one of them, or without a choice those
+    /// that are [visible](Self::visible) when a drawing opens. The drill holes follow `holes`
+    /// alone, and pad labels are shown whenever the drawing has them.
+    pub fn is_chosen(&self, layers: Option<&[Layer]>, holes: bool) -> bool {
+        match (self.key.as_str(), layers, self.layer) {
+            (board::HOLES_KEY, ..) => holes,
+            (board::PAD_LABELS_KEY, ..) | (_, None, _) => self.visible,
+            (_, Some(chosen), Some(layer)) => chosen.contains(&layer),
+            (_, Some(_), None) => false,
         }
     }
 
@@ -1072,6 +1109,11 @@ impl Drawing {
     /// The layer with `key`.
     pub fn layer(&self, key: &str) -> Option<&DrawLayer> {
         self.layers.iter().find(|l| l.key == key)
+    }
+
+    /// The layer that shows board layer `layer`.
+    pub fn layer_of(&self, layer: Layer) -> Option<&DrawLayer> {
+        self.layers.iter().find(|l| l.layer == Some(layer))
     }
 
     /// Bounds of every item, computed once for repeated pointer queries.

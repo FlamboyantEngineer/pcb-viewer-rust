@@ -15,11 +15,15 @@ categories = ["graphics", "rendering"]
 ecad-model = { workspace = true }
 earcut = { workspace = true }
 i_overlay = { workspace = true }
+# Pure-Rust PNG, JPEG and BMP decoders for embedded images (feature `images`).
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp"], optional = true }
 
 [features]
 default = []
 # The two bundled faces and the code that reads them (src/truetype.rs).
 liberation-fonts = []
+# Reads the pixels of embedded images (`Image::pixels`).
+images = ["dep:image"]
 
 [lints]
 workspace = true

@@ -58,12 +58,7 @@ pub fn render_drawing(
                 .flat_map(|it| inked_text(it.clone(), mono.as_ref()))
                 .map(simple_fill)
                 .collect(),
-            key: l.key.clone(),
-            name: l.name.clone(),
-            kind: l.kind,
-            color: l.color,
-            visible: l.visible,
-            grid_pitch: l.grid_pitch,
+            ..l.emptied()
         })
         .collect();
     let shown = Drawing {
@@ -134,18 +129,7 @@ pub fn render_board(
             ..BoardOptions::default()
         },
     );
-    let wanted: Option<Vec<String>> = layers.map(|ls| ls.iter().map(|l| l.key()).collect());
-    render_drawing(
-        &d,
-        &|l| {
-            l.key == "holes"
-                || match &wanted {
-                    Some(keys) => keys.contains(&l.key),
-                    None => l.visible,
-                }
-        },
-        spec,
-    )
+    render_drawing(&d, &|l| l.is_chosen(layers, true), spec)
 }
 
 #[cfg(test)]

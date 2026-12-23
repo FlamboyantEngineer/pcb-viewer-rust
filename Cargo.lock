@@ -286,6 +286,7 @@ dependencies = [
  "earcut",
  "ecad-model",
  "i_overlay",
+ "image",
 ]
 
 [[package]]

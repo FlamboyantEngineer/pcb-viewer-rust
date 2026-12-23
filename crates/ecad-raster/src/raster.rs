@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ecad_draw::board::{BoardOptions, board_area, board_drawing_with_drill_spans};
+use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing_with_drill_spans};
 use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt, TextFont, lettering};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
@@ -525,7 +525,7 @@ pub(crate) fn inked_text(it: Item, mono: Option<&lettering::Typeface<'_>>) -> Ve
 
 /// The drawing layer of `layer`, if the board has anything on it.
 pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
-    d.layer(&layer.key())
+    d.layer_of(layer)
 }
 
 /// Coverage of `layer` on `frame`. With `nets`, only copper of those nets counts (plus,
@@ -605,7 +605,7 @@ fn layer_pixels(
         }
     }
     if (layer.is_copper() || layer == Layer::Drill)
-        && let Some(holes) = d.drawing.layer("holes")
+        && let Some(holes) = d.drawing.layer(HOLES_KEY)
     {
         for (it, span) in holes.items.iter().zip(&d.spans) {
             if layer == Layer::Drill {
