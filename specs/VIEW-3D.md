@@ -50,6 +50,8 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **4.5** `wireframe` draws component models as the edges of their triangles, without faces, in a
   colour that shows on the background. The board stays solid and hides what is behind it. Parts are
   still picked by their faces. Off by default.
+- **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
+  bands of the order of its triangles.
 
 ## Desktop checks
 
