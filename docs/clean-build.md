@@ -2,7 +2,15 @@
 
 Run at the repository root with Python 3.11 or newer. The commands below work in
 PowerShell. In a Linux or WSL shell use `python3` in place of `python`.
-Each wrapper invocation starts a cold build. A command with `:::` between stages
+For local development with PCB Copilot v2, use
+`python ../pcb-dev.py viewer check --workspace ::: test --workspace`.
+In any row below replace `scripts/clean-build.py` with `../pcb-dev.py viewer`
+for incremental work. The launcher pins target and build directories to the
+existing host cache. It reserves that cache through programs and profilers.
+Only PCB Copilot may retire the shared cache. Set `CARGO_PROFILE_DEV_DEBUG=2`
+or `CARGO_PROFILE_TEST_DEBUG=2` to debug.
+
+The following standalone and CI commands each start a cold build. A command with `:::` between stages
 keeps the same lease and the files produced by its earlier stages.
 
 ## Entry points
@@ -37,7 +45,7 @@ editing the expected values. The table is evidence, never a cleanup input.
 ## Workspace ownership
 
 The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-draw`,
-`ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d` and the examples package. Both Cargo target and build
+`ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d` and the examples package. For standalone builds both Cargo target and build
 directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
 The GitHub Actions workflow runs lint, tests and the web build as one invocation.
@@ -55,7 +63,7 @@ font files and licences, reference geometry, baselines, user CAD files and expor
 artifacts stay outside cleanup. Building this library as a path dependency does
 not launch its cleaner.
 
-The file readers (`altium-tools-rust`, `kicad-tools-rust`, `gerbers-tools-rust`) use this script
+The file readers, autorouter, footprint and schematic repositories use this script
 too. Their `scripts/clean-build.py` is a launcher that runs the one here for their own checkout:
 it locks and cleans the reader, never this workspace. Its text is in
 `scripts/test_clean_build.py`, which tests it; change it there and in the readers together.
@@ -75,8 +83,10 @@ its contents are disposable.
 
 The wrapper can move recognized probe evidence under `target/evidence/` before
 cleaning generated outputs. Existing top-level profiling reports, captures and
-other evidence stay separate from Cargo products. Keep future scratch projects
-in private temporary directories. Preserve reports and reference images in a
+other evidence stay separate from Cargo products. Use scoped fixture directories for new scratch.
+The delegated test runner hashes Altium samples, uses marked test directories
+and skips locked or unrecognized leftovers. Run `python -B scripts/test_pcb_test_scratch.py`
+to check recovery in disposable fixtures. Preserve reports and reference images in a
 durable location outside the build output tree.
 
 ## Coordination and checks

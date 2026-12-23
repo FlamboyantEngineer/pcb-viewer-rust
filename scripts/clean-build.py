@@ -9,6 +9,8 @@ import contextlib
 import json
 import os
 import re
+import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -220,14 +222,33 @@ def environment(output):
     return env
 
 
+def require_space(path, stages, *, cold=True):
+    free = shutil.disk_usage(path).free / 2**30
+    if free < 20:
+        print(f"Warning: only {free:.2f} GiB free on {path.anchor}", file=sys.stderr)
+    heavy = any(s[0] not in ("check", "clippy", "c") for s in stages)
+    estimate = (6 if heavy else 3) if cold else (2 if heavy else 1)
+    reserve = float(os.environ.get("PCB_RESERVE_GIB", "1"))
+    check(reserve >= 0 and free >= estimate + reserve,
+          f"{free:.2f} GiB free, need {estimate} GiB estimated build space "
+          f"plus {reserve:g} GiB reserve. Free disk space before compiling.")
+
+
 def command(root, output, args, *, cwd=None, capture=False):
     cmd = ["cargo", *args]
+    env = environment(output)
+    env.pop("PCB_TEST_TMPDIR", None)
     if capture:
         return subprocess.check_output(
-            cmd, cwd=cwd or root, env=environment(output), text=True, encoding="utf8"
+            cmd, cwd=cwd or root, env=env, text=True, encoding="utf8"
         )
     print(f"[{root.name}]", *cmd, flush=True)
-    subprocess.run(cmd, cwd=cwd or root, env=environment(output), check=True)
+    helper = Path(__file__).with_name("pcb_test_scratch.py")
+    context = contextlib.nullcontext(env)
+    if args[0] in {"test", "t", "bench"} and info(helper):
+        context = runpy.run_path(str(helper))["test_fixtures"](root, env, globals())
+    with context as child_env:
+        subprocess.run(cmd, cwd=cwd or root, env=child_env, check=True)
 
 
 def metadata(root, output):
@@ -369,6 +390,32 @@ def probe_lock(path):
             pass
 
 
+def check_consumers(path):
+    """Detect open files before moving any candidate into cleanup staging."""
+    def probe(file):
+        try:
+            if os.name == "nt":
+                import _winapi
+
+                # DELETE access, no sharing, OPEN_EXISTING, OPEN_REPARSE_POINT.
+                # Opening with DELETE access never requests deletion on close.
+                handle = _winapi.CreateFile(str(file), 0x10000, 0, 0, 3, 0x00200000, 0)
+                _winapi.CloseHandle(handle)
+            else:
+                import fcntl
+
+                with file.open("rb") as stream:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise Unsafe(f"busy or inaccessible artifact: {file}") from exc
+
+    if stat.S_ISDIR(info(path).st_mode):
+        for child, _ in scan(path):
+            probe(child)
+    else:
+        probe(path)
+
+
 class Plan:
     def __init__(self, root):
         self.root = root
@@ -499,7 +546,10 @@ class Plan:
         # Check Cargo's effective isolated clean destination before moving even
         # one file. Do not trust configuration, environment or a redirect.
         metadata(self.root, self.stage)
+        if directory(self.stage):
+            check_consumers(self.stage)
         for item in self.items:
+            check_consumers(item)
             print("  clean", item)
         if self.keep:
             print(
@@ -560,7 +610,15 @@ class Plan:
         )
 
 
+def validate_name(value):
+    check(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", value)
+          and ".." not in value and not value.lower().endswith(".json"),
+          f"unsafe target or profile: {value}")
+
+
 def parse(args):
+    if "CARGO_BUILD_TARGET" in os.environ:
+        validate_name(os.environ["CARGO_BUILD_TARGET"])
     preview = False
     while args and args[0] == "--preview":
         args.pop(0)
@@ -588,10 +646,14 @@ def parse(args):
                     ),
                     f"compiler output override is not allowed: {option}",
                 )
-        for flag in flags:
+        for i, flag in enumerate(flags):
+            if flag.split("=", 1)[0] in ("--target", "--profile"):
+                value = flag.split("=", 1)[1] if "=" in flag else (flags + [""])[i + 1]
+                validate_name(value)
             check(
                 not flag.startswith(
                     (
+                        "-C",
                         "--config",
                         "--manifest-path",
                         "--target-dir",
@@ -608,7 +670,7 @@ def parse(args):
     return preview, stages
 
 
-def main():
+def main(*, after=None):
     start = time.monotonic()
     preview, stages = parse(sys.argv[1:])
     check(directory(ROOT) and info(ROOT / "Cargo.toml"), f"missing checkout {ROOT}")
@@ -650,9 +712,12 @@ def main():
             f"in {time.monotonic() - start:.2f}s",
             flush=True,
         )
+        require_space(ROOT, stages)
         # Sibling checkouts used as dependencies are never cleaned.
         for stage in stages:
             command(ROOT, output, stage, cwd=cwd)
+        if after:
+            after(output)
         print(f"Completed in {time.monotonic() - start:.2f}s", flush=True)
 
 
