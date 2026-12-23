@@ -9,6 +9,7 @@
 //! - [`grid`]: values on a flat grid, registered to a place.
 //! - [`scale`]: one colour scale for every view, its bounds and its ticks.
 //! - [`palette`]: the colours of a scale.
+//! - [`frame`]: which frame a field belongs to.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -24,12 +25,14 @@
     )
 )]
 
+pub mod frame;
 pub mod geometry;
 pub mod grid;
 pub mod palette;
 pub mod sample;
 pub mod scale;
 
+pub use frame::{FieldInfo, FrameId};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
 pub use palette::Palette;
