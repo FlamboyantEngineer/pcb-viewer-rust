@@ -7,6 +7,9 @@
 //! - [`sample`]: values with their validity.
 //! - [`geometry`]: planes and placements in the scene, in millimetres.
 //! - [`grid`]: values on a flat grid, registered to a place.
+//! - [`phasor`]: complex amplitudes to magnitudes, phases and the vector at a moment.
+//! - [`arrows`]: vectors at points to arrows to draw.
+//! - [`trace`]: lines that follow a vector field, and paths a host has.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -22,13 +25,19 @@
     )
 )]
 
+pub mod arrows;
 pub mod geometry;
 pub mod grid;
+pub mod phasor;
 pub mod sample;
+pub mod trace;
 
+pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
+pub use phasor::{Component, Phasor, TimeSign};
 pub use sample::{Reading, Samples, Validity, Value, blend};
+pub use trace::{SnapshotKey, StreamLines, Tracing, VectorSource};
 
 /// Why field data was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]

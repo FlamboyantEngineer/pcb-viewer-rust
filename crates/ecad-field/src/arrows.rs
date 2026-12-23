@@ -1,0 +1,543 @@
+//! From vectors at points to the arrows a renderer draws.
+
+use std::collections::HashSet;
+
+use crate::geometry::{V3, add, dot, length, scaled, sub, unit};
+use crate::{FieldError, Grid2, Plane, Reading, Samples, Transform, Value};
+
+/// The axes a vector's components run along.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Basis {
+    /// The axes of the scene.
+    #[default]
+    World,
+    /// The axes of something placed by this transform. It turns directions; the magnitude stays
+    /// the one given, also when the transform scales.
+    Local(Transform),
+}
+
+impl Basis {
+    /// Components along the plane's `u`, its `v` and its normal: the tangent basis of a flat
+    /// surface.
+    ///
+    /// # Errors
+    /// [`FieldError::Transform`] when the plane's axes are not usable.
+    pub fn of_plane(plane: &Plane) -> Result<Self, FieldError> {
+        let [u, v, n] = [plane.u(), plane.v(), plane.normal()];
+        Transform::new([
+            u[0], u[1], u[2], 0.0, v[0], v[1], v[2], 0.0, n[0], n[1], n[2], 0.0, 0.0, 0.0, 0.0, 1.0,
+        ])
+        .map(Self::Local)
+    }
+
+    /// The vector along the axes of the scene.
+    #[must_use]
+    pub fn world(&self, v: [f32; 3]) -> V3 {
+        let v = v.map(f64::from);
+        match self {
+            Self::World => v,
+            Self::Local(t) => unit(t.direction(v)).map_or([0.0; 3], |to| scaled(to, length(v))),
+        }
+    }
+}
+
+/// How long an arrow is for a magnitude.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArrowLength {
+    /// All as long as the longest: only the direction is shown.
+    Direction,
+    /// In proportion, up to the longest.
+    Proportional {
+        /// Millimetres per unit of the field.
+        mm_per_unit: f64,
+    },
+    /// By the logarithm, from [`SHORTEST`] of the longest at `lowest` and below, to the longest
+    /// at `highest` and above.
+    Log {
+        /// The magnitude of the shortest arrows, above 0.
+        lowest: f32,
+        /// The magnitude of the longest arrows.
+        highest: f32,
+    },
+}
+
+/// The shortest arrow of [`ArrowLength::Log`] as a part of the longest. It still shows a
+/// direction.
+pub const SHORTEST: f64 = 0.1;
+
+/// Which arrows are made and how large they are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrowStyle {
+    /// The length for a magnitude.
+    pub length: ArrowLength,
+    /// The longest an arrow gets, in millimetres.
+    pub longest_mm: f64,
+    /// Least distance between arrows in millimetres. 0 gives every sample one.
+    pub spacing_mm: f64,
+    /// The head's part of an arrow's length, from 0 to 1.
+    pub head: f64,
+    /// Most arrows and dots made together.
+    pub most: usize,
+}
+
+impl ArrowStyle {
+    /// A style with a head of 0.3 and at most 20 000 arrows.
+    #[must_use]
+    pub fn new(length: ArrowLength, longest_mm: f64, spacing_mm: f64) -> Self {
+        Self {
+            length,
+            longest_mm,
+            spacing_mm,
+            head: 0.3,
+            most: 20_000,
+        }
+    }
+
+    fn check(&self) -> Result<(), FieldError> {
+        let above_zero = |v: f64| v.is_finite() && v > 0.0;
+        let length = match self.length {
+            ArrowLength::Direction => true,
+            ArrowLength::Proportional { mm_per_unit } => above_zero(mm_per_unit),
+            ArrowLength::Log { lowest, highest } => {
+                above_zero(lowest.into()) && highest.is_finite() && highest > lowest
+            }
+        };
+        let spacing = self.spacing_mm == 0.0 || above_zero(self.spacing_mm);
+        if length && spacing && above_zero(self.longest_mm) && (0.0..=1.0).contains(&self.head) {
+            Ok(())
+        } else {
+            Err(FieldError::Range)
+        }
+    }
+
+    /// The length in millimetres, and whether the longest cut it short.
+    fn millimetres(&self, magnitude: f64) -> (f64, bool) {
+        let part = match self.length {
+            ArrowLength::Direction => return (self.longest_mm, false),
+            ArrowLength::Proportional { mm_per_unit } => magnitude * mm_per_unit / self.longest_mm,
+            ArrowLength::Log { lowest, highest } => {
+                let [m, low, high] = [magnitude, lowest.into(), highest.into()].map(f64::ln);
+                SHORTEST + (1.0 - SHORTEST) * ((m - low) / (high - low)).max(0.0)
+            }
+        };
+        // Reaching the end of the scale is not beyond it, whatever rounding says.
+        (self.longest_mm * part.min(1.0), part > 1.0 + 1e-6)
+    }
+}
+
+/// One arrow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arrow {
+    /// Where its tail is: the place of the sample.
+    pub from: V3,
+    /// From tail to tip, in millimetres of the scene. Never without a direction.
+    pub vector: V3,
+    /// The magnitude of the vector shown, in the field's unit, for its colour.
+    pub magnitude: f32,
+    /// Index of the sample.
+    pub sample: usize,
+}
+
+/// A sample whose vector is 0 and so has no direction. A renderer draws a dot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Still {
+    /// The place of the sample.
+    pub at: V3,
+    /// Index of the sample.
+    pub sample: usize,
+}
+
+/// The arrows of a field.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Arrows {
+    /// The arrows, by sample.
+    pub items: Vec<Arrow>,
+    /// Samples with a vector of 0, by sample.
+    pub zero: Vec<Still>,
+    /// Chosen samples that have no value, or no usable place or normal.
+    pub skipped: usize,
+    /// Arrows that would be longer than the longest allowed.
+    pub shortened: usize,
+    /// Whether arrows lie farther apart than asked, because there would be too many.
+    pub truncated: bool,
+    /// Vectors that lost a greater part than allowed when only their part along the surface was
+    /// kept.
+    pub off_surface: usize,
+    /// The greatest part lost that way: from 0, along the surface, to 1, across it.
+    pub most_removed: f64,
+    /// The head's part of an arrow's length.
+    pub head: f64,
+}
+
+/// Keeps only the part of each vector along a surface, as for a surface current.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Surface<'a> {
+    /// The surface's normal at each point, of any length.
+    pub normals: &'a [V3],
+    /// The part of a vector's length, from 0 to 1, that may point off the surface before
+    /// [`Arrows::off_surface`] counts it.
+    pub allowed: f64,
+}
+
+/// Arrows at the samples of a grid. They stand at every so many samples along each side, the
+/// same ones each time.
+///
+/// With `along`, vectors keep only their part in the grid's plane; its value is
+/// [`Surface::allowed`]. No arrow stands at a sample without a value. The tip of one beside a
+/// boundary can still reach over it, so keep the longest arrow near the spacing.
+///
+/// # Errors
+/// [`FieldError::Range`] when the style or `along` holds a number that is not usable.
+pub fn on_grid(
+    grid: &Grid2<[f32; 3]>,
+    basis: &Basis,
+    style: &ArrowStyle,
+    along: Option<f64>,
+) -> Result<Arrows, FieldError> {
+    let mut maker = Maker::new(basis, style, along)?;
+    let size = grid.size();
+    let mut stride = grid.step().map(|s| {
+        // The cast saturates; no side has that many samples.
+        ((style.spacing_mm / length(s) - 1e-9).ceil() as usize).clamp(1, crate::grid::MAX_SIDE)
+    });
+    let count = |stride: [usize; 2]| size[0].div_ceil(stride[0]) * size[1].div_ceil(stride[1]);
+    if style.most == 0 {
+        maker.out.truncated = true;
+        return Ok(maker.out);
+    }
+    while count(stride) > style.most {
+        maker.out.truncated = true;
+        // The denser side gives way first, so the arrows stay evenly spread.
+        let gap = [0, 1].map(|k| {
+            if stride[k] >= size[k] {
+                f64::INFINITY
+            } else {
+                length(grid.step()[k]) * stride[k] as f64
+            }
+        });
+        stride[usize::from(gap[1] < gap[0])] += 1;
+    }
+    let normal = grid.normal();
+    let first = [0, 1].map(|k| (size[k] - 1) % stride[k] / 2);
+    for j in (first[1]..size[1]).step_by(stride[1]) {
+        for i in (first[0]..size[0]).step_by(stride[0]) {
+            let sample = j * size[0] + i;
+            let reading = grid.samples().get(sample);
+            maker.put(sample, grid.position(i, j), reading, normal);
+        }
+    }
+    Ok(maker.out)
+}
+
+/// Arrows at any points, as on a curved surface or in a volume. Space is divided into cubes as
+/// wide as the spacing, and the first point with a value in each cube gets the arrow.
+///
+/// # Errors
+/// [`FieldError::Length`] when the vectors or normals are not one per point,
+/// [`FieldError::Range`] when a number of the style or the surface is not usable.
+pub fn at_points(
+    points: &[V3],
+    vectors: &Samples<[f32; 3]>,
+    basis: &Basis,
+    style: &ArrowStyle,
+    surface: Option<Surface<'_>>,
+) -> Result<Arrows, FieldError> {
+    let mut maker = Maker::new(basis, style, surface.map(|s| s.allowed))?;
+    let normals = surface.map(|s| s.normals);
+    for got in [Some(vectors.len()), normals.map(<[V3]>::len)] {
+        if let Some(got) = got.filter(|n| *n != points.len()) {
+            return Err(FieldError::Length {
+                expected: points.len(),
+                got,
+            });
+        }
+    }
+    let mut cubes = HashSet::new();
+    let mut chosen = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        if vectors.get(i).value().is_none() || !p.iter().all(|v| v.is_finite()) {
+            maker.out.skipped += 1;
+        } else if style.spacing_mm == 0.0
+            || cubes.insert(p.map(|v| (v / style.spacing_mm).floor() as i64))
+        {
+            chosen.push(i);
+        }
+    }
+    maker.out.truncated = chosen.len() > style.most;
+    let stride = chosen.len().div_ceil(style.most.max(1)).max(1);
+    for &i in chosen.iter().step_by(stride).take(style.most) {
+        let normal = normals.map_or([0.0; 3], |n| n[i]);
+        maker.put(i, points[i], vectors.get(i), normal);
+    }
+    Ok(maker.out)
+}
+
+struct Maker<'a> {
+    basis: &'a Basis,
+    style: &'a ArrowStyle,
+    along: Option<f64>,
+    out: Arrows,
+}
+
+impl<'a> Maker<'a> {
+    fn new(
+        basis: &'a Basis,
+        style: &'a ArrowStyle,
+        along: Option<f64>,
+    ) -> Result<Self, FieldError> {
+        style.check()?;
+        if along.is_some_and(|a| !(0.0..=1.0).contains(&a)) {
+            return Err(FieldError::Range);
+        }
+        Ok(Self {
+            basis,
+            style,
+            along,
+            out: Arrows {
+                head: style.head,
+                ..Arrows::default()
+            },
+        })
+    }
+
+    fn put(&mut self, sample: usize, from: V3, reading: Reading<[f32; 3]>, normal: V3) {
+        let Some(given) = reading.value().filter(Value::is_finite) else {
+            self.out.skipped += 1;
+            return;
+        };
+        let mut v = self.basis.world(given);
+        if let Some(allowed) = self.along {
+            let Some(n) = unit(normal) else {
+                self.out.skipped += 1;
+                return;
+            };
+            let (whole, across) = (length(v), dot(v, n));
+            v = sub(v, scaled(n, across));
+            if whole > 0.0 {
+                let removed = (across.abs() / whole).min(1.0);
+                self.out.most_removed = self.out.most_removed.max(removed);
+                // Rounding tilts a vector in the surface by far less.
+                self.out.off_surface += usize::from(removed > allowed + 1e-6);
+            }
+            // What rounding leaves of a vector across the surface has no direction.
+            if length(v) <= whole * 1e-9 {
+                v = [0.0; 3];
+            }
+        }
+        let magnitude = length(v);
+        let Some(direction) = unit(v) else {
+            self.out.zero.push(Still { at: from, sample });
+            return;
+        };
+        let (mm, cut) = self.style.millimetres(magnitude);
+        self.out.shortened += usize::from(cut);
+        self.out.items.push(Arrow {
+            from,
+            vector: scaled(direction, mm),
+            magnitude: magnitude as f32,
+            sample,
+        });
+    }
+}
+
+impl Arrow {
+    /// Where its tip is.
+    #[must_use]
+    pub fn tip(&self) -> V3 {
+        add(self.from, self.vector)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Validity;
+
+    const STEPS: [V3; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
+    fn near(a: V3, b: V3) -> bool {
+        length(sub(a, b)) < 1e-6
+    }
+
+    fn grid(size: [usize; 2], vectors: Samples<[f32; 3]>) -> Grid2<[f32; 3]> {
+        Grid2::new(size, [0.0; 3], STEPS, vectors).unwrap()
+    }
+
+    fn style(length: ArrowLength) -> ArrowStyle {
+        ArrowStyle::new(length, 2.0, 0.0)
+    }
+
+    #[test]
+    fn lengths_follow_the_style_and_magnitudes_stay() {
+        let row = grid(
+            [4, 1],
+            Samples::new(vec![
+                [1.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [0.0, 0.0, 100.0],
+                [1000.0, 0.0, 0.0],
+            ]),
+        );
+        let lengths = |l| {
+            let a = on_grid(&row, &Basis::World, &style(l), None).unwrap();
+            let m: Vec<f32> = a.items.iter().map(|a| a.magnitude).collect();
+            assert_eq!(m, [1.0, 10.0, 100.0, 1000.0]);
+            let l: Vec<f64> = a.items.iter().map(|a| length(a.vector)).collect();
+            (l, a.shortened)
+        };
+        let close = |(got, cut): (Vec<f64>, usize), want: [f64; 4], n| {
+            assert_eq!(cut, n);
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-6, "{got:?}");
+            }
+        };
+        close(lengths(ArrowLength::Direction), [2.0; 4], 0);
+        let by_size = ArrowLength::Proportional { mm_per_unit: 0.02 };
+        close(lengths(by_size), [0.02, 0.2, 2.0, 2.0], 1);
+        let log = ArrowLength::Log {
+            lowest: 10.0,
+            highest: 1000.0,
+        };
+        close(lengths(log), [0.2, 0.2, 1.1, 2.0], 0);
+    }
+
+    #[test]
+    fn zero_and_masked_vectors_give_no_arrow() {
+        let vectors = Samples::with_validity(
+            vec![
+                [0.0; 3],
+                [1.0, 0.0, 0.0],
+                [f32::NAN, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            vec![
+                Validity::Valid,
+                Validity::Masked,
+                Validity::Valid,
+                Validity::Valid,
+            ],
+        )
+        .unwrap();
+        let log = ArrowLength::Log {
+            lowest: 1.0,
+            highest: 2.0,
+        };
+        let places: Vec<V3> = (0..4).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let s = style(log);
+        for a in [
+            on_grid(&grid([4, 1], vectors.clone()), &Basis::World, &s, None).unwrap(),
+            at_points(&places, &vectors, &Basis::World, &s, None).unwrap(),
+        ] {
+            let at = [0.0; 3];
+            assert_eq!(a.zero, [Still { at, sample: 0 }]);
+            assert_eq!(a.skipped, 2);
+            assert_eq!(a.items.len(), 1);
+            assert_eq!(a.items[0].sample, 3);
+            assert!(near(a.items[0].tip(), [3.0, 0.2, 0.0]));
+        }
+    }
+
+    #[test]
+    fn local_vectors_turn_with_their_basis_and_keep_their_magnitude() {
+        // A quarter turn about Z at three times the size.
+        let t = Transform::new([
+            0.0, 3.0, 0.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 7.0, 0.0, 0.0, 1.0,
+        ])
+        .unwrap();
+        assert!(near(
+            Basis::Local(t).world([5.0, 0.0, 0.0]),
+            [0.0, 5.0, 0.0]
+        ));
+        let below = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap().reversed();
+        let tangent = Basis::of_plane(&below).unwrap();
+        assert!(near(tangent.world([1.0, 2.0, 3.0]), [-1.0, 2.0, -3.0]));
+    }
+
+    #[test]
+    fn spacing_picks_a_regular_subset_and_the_limit_widens_it() {
+        let g = grid([11, 11], Samples::new(vec![[1.0, 0.0, 0.0]; 121]));
+        let mut s = ArrowStyle::new(ArrowLength::Direction, 1.0, 4.0);
+        let made = |s: &ArrowStyle| on_grid(&g, &Basis::World, s, None).unwrap();
+        let a = made(&s);
+        let columns: Vec<usize> = a.items.iter().take(3).map(|a| a.sample).collect();
+        assert_eq!((columns, a.items.len()), (vec![12, 16, 20], 9));
+        assert!(!a.truncated);
+        assert_eq!(a, made(&s));
+        s.spacing_mm = 0.0;
+        s.most = 30;
+        let a = made(&s);
+        assert!(a.truncated && a.items.len() <= 30 && a.items.len() >= 15);
+        s.most = 0;
+        assert_eq!((made(&s).items.len(), made(&s).truncated), (0, true));
+
+        let places: Vec<V3> = (0..100).map(|i| [f64::from(i) * 0.1, 0.0, 0.0]).collect();
+        let v = Samples::new(vec![[0.0, 1.0, 0.0]; 100]);
+        let mut s = ArrowStyle::new(ArrowLength::Direction, 1.0, 2.5);
+        let picked = |s: &ArrowStyle| {
+            let a = at_points(&places, &v, &Basis::World, s, None).unwrap();
+            let samples: Vec<usize> = a.items.iter().map(|a| a.sample).collect();
+            (samples, a.truncated)
+        };
+        assert_eq!(picked(&s), (vec![0, 25, 50, 75], false));
+        s.most = 2;
+        assert_eq!(picked(&s), (vec![0, 50], true));
+    }
+
+    #[test]
+    fn surface_vectors_lose_what_points_off_the_surface_and_say_so() {
+        let v = Samples::new(vec![[3.0, 0.0, 4.0], [3.0, 0.0, 0.03], [0.0, 0.0, 2.0]]);
+        let s = style(ArrowLength::Proportional { mm_per_unit: 0.1 });
+        let a = on_grid(&grid([3, 1], v.clone()), &Basis::World, &s, Some(0.1)).unwrap();
+        assert_eq!((a.items.len(), a.zero.len()), (2, 1));
+        for arrow in &a.items {
+            assert!(near(arrow.vector, [0.3, 0.0, 0.0]));
+            assert!((arrow.magnitude - 3.0).abs() < 1e-6);
+        }
+        assert_eq!(a.off_surface, 2);
+        assert!((a.most_removed - 1.0).abs() < 1e-12);
+
+        let normals = [[0.0, 0.0, 2.0], [0.0; 3], [1.0, 0.0, 0.0]];
+        let places = [[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        let surface = |normals| {
+            let allowed = 0.9;
+            Some(Surface { normals, allowed })
+        };
+        let a = at_points(&places, &v, &Basis::World, &s, surface(&normals)).unwrap();
+        assert_eq!((a.skipped, a.off_surface, a.items.len()), (1, 0, 2));
+        assert!(near(a.items[1].vector, [0.0, 0.0, 0.2]));
+        let short = at_points(&places, &v, &Basis::World, &s, surface(&normals[..2]));
+        assert_eq!(
+            short,
+            Err(FieldError::Length {
+                expected: 3,
+                got: 2
+            })
+        );
+    }
+
+    #[test]
+    fn styles_that_cannot_be_drawn_are_refused() {
+        let g = grid([1, 1], Samples::new(vec![[1.0, 0.0, 0.0]]));
+        let good = style(ArrowLength::Direction);
+        let log = |lowest, highest| style(ArrowLength::Log { lowest, highest });
+        for bad in [
+            log(0.0, 1.0),
+            log(2.0, 1.0),
+            log(1.0, f32::NAN),
+            style(ArrowLength::Proportional { mm_per_unit: -1.0 }),
+            ArrowStyle {
+                longest_mm: f64::INFINITY,
+                ..good
+            },
+            ArrowStyle {
+                spacing_mm: f64::NAN,
+                ..good
+            },
+            ArrowStyle { head: 1.5, ..good },
+        ] {
+            let made = on_grid(&g, &Basis::World, &bad, None);
+            assert_eq!(made, Err(FieldError::Range), "{bad:?}");
+        }
+        assert!(on_grid(&g, &Basis::World, &good, Some(f64::NAN)).is_err());
+    }
+}
