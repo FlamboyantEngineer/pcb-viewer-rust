@@ -1,6 +1,6 @@
 //! Substrate, plated walls and copper apertures share the same drill coordinates.
 
-use ecad_model::board::{Drill, NetId, Via};
+use ecad_model::board::{Drill, Via};
 use ecad_model::geometry::{Contour, Point};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -17,11 +17,10 @@ pub(super) struct Bore {
     /// Finished aperture shared by the copper foils and shaft wall.
     pub ring: Vec<Xy>,
     pub span: LayerSpan,
-    pub plated: bool,
+    /// Unselected holes still cut the surrounding copper and nearby plated walls.
+    draw_plating: bool,
     /// Whether the hole belongs to a via.
     pub(super) via: bool,
-    /// Net of the pad or via that owns the hole.
-    pub(super) net: Option<NetId>,
     /// A plated hole needs a slightly wider opening in the laminate.
     clearance: Option<Vec<Xy>>,
 }
@@ -141,7 +140,7 @@ impl Builder<'_> {
                     .all(|&l| stack.iter().any(|f| f.layer == l))
         };
         let mut add =
-            |drill: Drill, position: Point, rotation: f64, plated: bool, net, span: LayerSpan| {
+            |drill: Drill, position: Point, rotation: f64, plated: bool, show, span: LayerSpan| {
                 if drill.diameter <= 0 {
                     return;
                 }
@@ -175,20 +174,19 @@ impl Builder<'_> {
                 bores.push(Bore {
                     ring,
                     span,
-                    plated,
+                    draw_plating: plated && show,
                     via: false,
-                    net,
                     clearance,
                 });
             };
-        for p in &self.board.pads {
+        for (i, p) in self.board.pads.iter().enumerate() {
             if let Some(d) = p.drill {
                 add(
                     d,
                     p.position,
                     p.rotation,
                     p.has_plated_hole(),
-                    p.net,
+                    self.includes_pad(i, p.net),
                     LayerSpan::THROUGH,
                 );
             }
@@ -221,7 +219,14 @@ impl Builder<'_> {
                 })
                 .unwrap_or(LayerSpan::THROUGH);
             if self.region.is_none() || crosses_section(span) {
-                add(h.drill, h.position, 0.0, h.drill.plated, None, span);
+                add(
+                    h.drill,
+                    h.position,
+                    0.0,
+                    h.drill.plated,
+                    self.overlay.is_none(),
+                    span,
+                );
             }
         }
         for v in &self.board.vias {
@@ -240,9 +245,8 @@ impl Builder<'_> {
                 bores.push(Bore {
                     ring,
                     span: v.span,
-                    plated: true,
+                    draw_plating: self.on_net(v.net),
                     via: true,
-                    net: v.net,
                     clearance: Some(self.via_disc(v, cut)),
                 });
             }
@@ -362,7 +366,7 @@ impl Builder<'_> {
         let mut sorted: Vec<_> = bores
             .iter()
             .zip(&meets_other)
-            .filter(|(b, _)| b.plated && self.on_net(b.net))
+            .filter(|(b, _)| b.draw_plating)
             .collect();
         sorted.sort_by_key(|(b, _)| group(b));
         for batch in sorted.chunk_by(|a, b| group(a.0) == group(b.0)) {

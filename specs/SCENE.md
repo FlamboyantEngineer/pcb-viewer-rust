@@ -50,6 +50,10 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   its drill is 0 or its span gives no depth to drill.
 - **3.11** Pads, vias, holes and artwork wholly outside the outlines are left out. Points farther than
   1 km from the origin are moved to that distance.
+- **3.12** `build_pad_overlay(board, &options, &pads)` takes a set of zero-based indices into
+  `Board::pads`. It shows only the selected lands and plated hole walls, even for unconnected pads
+  or pads on a shared net. The board's drill cuts, mask openings, heights and layer keys still apply.
+  Out-of-range indices are ignored. The overlay is empty when no index is valid.
 
 ## PV-SCN-4 Components
 
