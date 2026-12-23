@@ -38,13 +38,19 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 - **2.6** There is no kerning, no ligatures and no right-to-left shaping.
 - **2.7** In the bundled faces a tab is as wide as a space; other control characters have no glyph and
   no width.
+- **2.8** The bundled faces are read by `crates/ecad-draw/src/truetype.rs`: static TrueType fonts with
+  `glyf` outlines, character maps of formats 4 and 12, composite glyphs. It has no hinting,
+  variations, CFF outlines or collections. Every glyph has the points and advance that `ttf-parser`
+  0.25.1 gave, which a test pins.
+- **2.9** `lettering::Typeface::parse` reads a font of that kind supplied by the caller, and
+  `lettering::text_ink_in` sets monospace text in it.
 
 ## PV-FONT-3 Who draws what
 
 | Output | Stroke text | Outline text with `liberation-fonts` | Without |
 | --- | --- | --- | --- |
 | `ecad-svg` | paths | filled paths for Altium board text, `<text>` for the rest | `<text>` |
-| `ecad-raster` | strokes | filled outlines (always bundled) | does not apply |
+| `ecad-raster` | strokes | filled outlines (always bundled); monospace in the caller's font | does not apply |
 | `ecad-egui` 2D | strokes | filled shapes for Altium board text, bundled fonts for the rest | egui's own font |
 | `pcb-scene3d` | ribbons | outlines | stroke font |
 

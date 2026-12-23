@@ -15,12 +15,11 @@ categories = ["graphics", "rendering"]
 ecad-model = { workspace = true }
 earcut = { workspace = true }
 i_overlay = { workspace = true }
-# The two bundled faces only need static TrueType outlines and advances.
-ttf-parser = { version = "0.25", default-features = false, features = ["std"], optional = true }
 
 [features]
 default = []
-liberation-fonts = ["dep:ttf-parser"]
+# The two bundled faces and the code that reads them (src/truetype.rs).
+liberation-fonts = []
 
 [lints]
 workspace = true

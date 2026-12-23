@@ -7,11 +7,7 @@ all-features = true
 [advisories]
 # A crate with a known vulnerability, or one its authors no longer keep, fails. An entry here
 # names the advisory and says why it does not reach the library.
-ignore = [
-    # Reads the outlines of the text fonts. Unmaintained: the advisory reports no vulnerability.
-    # Moving to `skrifa`, which it suggests, has to keep every glyph where it is.
-    "RUSTSEC-2026-0192",
-]
+ignore = []
 unmaintained = "workspace"
 yanked = "deny"
 

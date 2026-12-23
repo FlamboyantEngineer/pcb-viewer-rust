@@ -44,6 +44,8 @@ pub mod font;
 pub mod lettering;
 pub mod sheet;
 pub mod tess;
+#[cfg(feature = "liberation-fonts")]
+mod truetype;
 
 pub use endings::{body_prims, ending_prims, graphic_prims};
 
@@ -1036,7 +1038,26 @@ pub struct Drawing {
     pub images: Vec<Image>,
 }
 
+/// Smallest side of a picture, millimetres: a picture needs a positive size.
+const MIN_PICTURE_SIDE: f32 = 0.001;
+
 impl Drawing {
+    /// [`Drawing::frame`] with sides a picture can have: a side that is not positive (a margin
+    /// that eats the board, a board that is one hairline) becomes a thousandth of a millimetre
+    /// about its middle, one that is not finite 10 mm.
+    pub fn picture_frame(&self) -> Bounds {
+        let (mut min, mut max) = (self.frame.min, self.frame.max);
+        for (a, b) in min.iter_mut().zip(&mut max) {
+            if !(a.is_finite() && b.is_finite()) {
+                (*a, *b) = (0.0, 10.0);
+            } else if *b - *a < MIN_PICTURE_SIDE {
+                let c = f32::midpoint(*a, *b);
+                (*a, *b) = (c - MIN_PICTURE_SIDE / 2.0, c + MIN_PICTURE_SIDE / 2.0);
+            }
+        }
+        Bounds { min, max }
+    }
+
     /// The colour faded items blend towards: the paper of a schematic laid on a workspace
     /// ([`sheet::SheetTheme::workspace`]), otherwise the background.
     pub fn fade_color(&self) -> Rgba {

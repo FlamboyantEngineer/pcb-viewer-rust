@@ -15,3 +15,19 @@ in and asks for nothing.
 
 The demo design in `examples/` and the pictures in `docs/images/` were made for this repository and
 are under its own license.
+
+## Code written in place of a crate
+
+Where a small part of a crate was all this repository used, that part is written here and the crate
+is no longer a dependency. Each row names the crate, its version and the files and lines the code
+follows, so that a correction made there can be carried over. The file's own comments repeat the
+lines function by function.
+
+| Our code | What it does | Follows | How it was made | License of the source |
+| --- | --- | --- | --- | --- |
+| `crates/ecad-draw/src/truetype.rs` | Reads glyph outlines, advances and line metrics of the bundled TrueType fonts | `ttf-parser` 0.25.1: `src/lib.rs` 469-478 (transform), 1499-1546 (ascender, descender), 1839-1851 (character lookup); `src/tables/head.rs` 32-77; `hhea.rs` 21-42; `maxp.rs` 17-27; `hmtx.rs` 86-99; `loca.rs` 25-103; `os2.rs` 372-395; `post.rs` 334-356; `cmap/mod.rs` 61-85; `cmap/format4.rs` 21-102; `cmap/format12.rs` 36-68; `glyf.rs` 75-137 (contours), 162-206 (components), 239-381 and 484-571 (points), 432-481 (outline) | Rewritten in this repository's style with the same steps, not copied. A test holds a digest of every glyph outline and advance of both fonts, taken from the crate's output | MIT OR Apache-2.0. Copyright (c) 2018 Yevhenii Reizner. [Notice](third-party-licenses/ttf-parser-LICENSE-MIT) |
+
+To bring such code up to date: get the listed version and the newer one of the crate (crates.io
+keeps every version, or the crate's repository at the tag of that version), compare the files and
+lines named above, carry over what changed, then move the version in this table and in the header
+of our file. For `truetype.rs`, take the new digests from the crate's output for the same fonts.
