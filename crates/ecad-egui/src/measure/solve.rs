@@ -395,7 +395,7 @@ impl Ask<'_> {
         }
         let is_axis = |s: &Subject| matches!(s, Subject::Axis(_));
         if is_axis(a) || is_axis(b) {
-            return self.from_axis(a, b);
+            return self.axis_clearance(a, b);
         }
         let ((solid_a, at_a), (solid_b, at_b)) = (self.solid(a)?, self.solid(b)?);
         let found = nearest(
@@ -415,7 +415,7 @@ impl Ask<'_> {
     }
 
     /// From an endless line to a point or to another one.
-    fn from_axis(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+    fn axis_clearance(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
         let (p, q, method, tolerance) = match (a, b) {
             (Subject::Axis(a), Subject::Axis(b)) => {
                 let ((one, tilt), (two, other)) = (self.axis(*a)?, self.axis(*b)?);

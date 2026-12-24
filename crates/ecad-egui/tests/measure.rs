@@ -537,7 +537,7 @@ fn what_was_replaced_or_is_not_there_has_no_value() {
     let face = Subject::Feature(shown.face(LEFT, [1.0, 0.0, 0.0]));
     let (body, point) = (shown.body(RIGHT), shown.point(RIGHT, [0.0; 3]));
     let query = Query::new(Quantity::Clearance, [face, body]);
-    let id = shown.view.annotate(query).unwrap();
+    let id = shown.view.annotate(&query).unwrap();
     shown.view.set_data(Arc::new(bench()));
     shown.frame();
     assert_eq!(shown.view.annotations()[0].id, id);
@@ -581,7 +581,7 @@ fn moving_a_part_keeps_its_own_dimensions_and_changes_those_to_others() {
     let hole = Query::new(Quantity::Radius, [Subject::Feature(shown.wall())]);
     let gap = Query::new(Quantity::Clearance, [shown.body(LEFT), shown.body(RIGHT)]);
     let before = shown.view.measure_now(&hole).unwrap();
-    shown.view.annotate(gap).unwrap();
+    shown.view.annotate(&gap).unwrap();
     let pose = Pose {
         rotation: [12.0, 34.0, 56.0],
         ..Pose::at([7.0, -90.0, 3.0])
@@ -623,13 +623,13 @@ fn picks_give_what_the_same_query_gives_by_a_call() {
         let state = shown.view.measure_state().unwrap();
         assert_eq!(state.prompt, "Pick the second point");
         is(&state.preview.unwrap(), 20.0, 1e-4);
-        assert!(shown.view.annotations().is_empty());
+        assert_eq!(shown.view.annotations(), []);
         let events = shown.click(b);
         let found = measured(&events).unwrap().clone();
         is(&found, 20.0, 1e-4);
         assert_eq!(shown.view.measure_now(&found.query), Ok(found));
         // The next one begins, and the first one stays.
-        assert!(shown.view.measure_state().unwrap().picks.is_empty());
+        assert_eq!(shown.view.measure_state().unwrap().picks, []);
         shown.view.measure.quantity = Quantity::Radius;
         let rim = [38.0 + HOLE, 4.0, 3.0];
         let events = shown.click(rim);
@@ -649,7 +649,7 @@ fn escape_drops_the_picks_and_keeps_the_dimensions() {
     shown.click([-20.0, 0.0, 5.0]);
     assert_eq!(shown.view.measure_state().unwrap().picks.len(), 1);
     assert_eq!(shown.key(Key::Escape).measure, [MeasureEvent::Cancelled]);
-    assert!(shown.view.measure_state().unwrap().picks.is_empty());
+    assert_eq!(shown.view.measure_state().unwrap().picks, []);
     // Nothing is left to cancel, so the key is the host's.
     assert_eq!(shown.key(Key::Escape).measure, []);
     assert_eq!(shown.view.annotations().len(), 1);

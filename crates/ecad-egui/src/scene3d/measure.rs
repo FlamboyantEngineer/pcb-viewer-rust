@@ -203,8 +203,8 @@ impl Scene3dView {
     ///
     /// # Errors
     /// Those of [`Measurer::measure`]. Nothing is added then.
-    pub fn annotate(&mut self, query: Query) -> Result<u64, MeasureError> {
-        let measurement = self.measure_now(&query)?;
+    pub fn annotate(&mut self, query: &Query) -> Result<u64, MeasureError> {
+        let measurement = self.measure_now(query)?;
         Ok(self.keep(measurement))
     }
 
@@ -285,7 +285,7 @@ impl Scene3dView {
             self.push(subject);
             return Ok(None);
         }
-        let id = self.annotate(Query::new(quantity, subjects))?;
+        let id = self.annotate(&Query::new(quantity, subjects))?;
         self.drop_picks();
         Ok(Some(id))
     }
@@ -318,7 +318,7 @@ impl Scene3dView {
         self.sort_out();
         let session = self.measuring.session.as_ref().ok_or(MeasureError::Off)?;
         let query = Query::new(self.measure.quantity, session.picks.iter().copied());
-        let id = self.annotate(query)?;
+        let id = self.annotate(&query)?;
         self.drop_picks();
         Ok(id)
     }
@@ -757,7 +757,7 @@ impl Scene3dView {
             && let Some([x, y, z]) = measurement.components
         {
             let [x, y, z] = [x, y, z].map(|v| unit.number(v));
-            text += &format!("\nX {x}  Y {y}  Z {z}");
+            text = format!("{text}\nX {x}  Y {y}  Z {z}");
         }
         if measurement.is_touching() {
             text += "\ntouching or crossing";

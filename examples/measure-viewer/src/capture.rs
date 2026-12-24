@@ -135,7 +135,11 @@ impl Capture {
         at.ok_or_else(|| format!("{p:?} is behind the camera"))
     }
 
-    fn save(&mut self, name: &str, image: &ColorImage) -> Result<(), Box<dyn std::error::Error>> {
+    fn write_picture(
+        &mut self,
+        name: &str,
+        image: &ColorImage,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let [width, height] = image.resolution();
         let picture = ecad_raster::Image {
             width: width.try_into()?,
@@ -144,7 +148,8 @@ impl Capture {
         };
         let path = self.folder.join(name).with_extension("png");
         std::fs::write(&path, picture.to_png()?)?;
-        self.saved += &format!("{}\n", path.display());
+        self.saved += &path.display().to_string();
+        self.saved.push('\n');
         Ok(())
     }
 
@@ -155,7 +160,7 @@ impl Capture {
         }
         if let Some(name) = self.waiting {
             if let Ok(image) = self.pictures.1.try_recv() {
-                self.save(name, &image)
+                self.write_picture(name, &image)
                     .map_err(|e| format!("{name}: {e}"))?;
                 self.waiting = None;
             }
