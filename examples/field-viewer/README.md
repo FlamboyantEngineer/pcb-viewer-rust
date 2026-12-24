@@ -17,7 +17,8 @@ so what a view shows or a probe reads can be checked.
 | `swirl` | The vector (-y, x, 0) |
 | `rotating` | The phasor (1, -i, 0), which turns from X to Y as the phase grows |
 | `wave` | cos(45°·x - phase)·exp(-(y/6)²), in 24 frames of 15 degrees |
-| `echo` | 0.6 of `wave` 60 degrees later, masked within 1.6 mm of (-3.5, -3) |
+| `heat` | 25 °C and three sources in parts, so that every side of a part differs. Best with `on=all` |
+| `echo` | 0.6 of `wave` 60 degrees later. With `gaps=on` also masked within 1.6 mm of (-3.5, -3) |
 
 Arrows and lines have formulas of their own: `swirl` and `rotating` from above, `current` (a surface
 current about the middle, 0 there and 1 at most), `power` (a beam along x) and `poles` (the inverse square

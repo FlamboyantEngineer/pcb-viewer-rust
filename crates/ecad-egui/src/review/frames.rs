@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ecad_field::{FieldError, FrameCache, FrameId, LoopMode, Playback, Ticket};
-use egui::{ComboBox, Slider, Ui, vec2};
+use egui::{Align2, Color32, ComboBox, FontId, Rect, Slider, Ui, vec2};
 
 /// How much of a sequence is loaded ahead and kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,10 @@ pub struct FrameSequence<T> {
     cache: FrameCache<T>,
     /// Frames that are not asked for again.
     refused: BTreeSet<usize>,
+    /// The characters of the longest name of a frame.
+    widest: usize,
+    /// Since when a view has seen it wait, on the clock of egui.
+    waits_since: Option<f64>,
 }
 
 impl<T> FrameSequence<T> {
@@ -110,6 +114,8 @@ impl<T> FrameSequence<T> {
         }
         Ok(Self {
             playback: Playback::new(frames.len(), rate)?,
+            widest: widest(&frames),
+            waits_since: None,
             frames,
             next: None,
             last: None,
@@ -281,29 +287,65 @@ impl<T> FrameSequence<T> {
         (self.cache.len(), self.cache.bytes())
     }
 
-    /// [`frame_controls`] for this sequence, and beside them whether the frame is still loading.
-    /// Returns whether something changed.
+    /// [`frame_controls`] for this sequence. Returns whether something changed.
     pub fn controls(&mut self, ui: &mut Ui) -> bool {
         let frames = Arc::clone(&self.frames);
-        let changed = self.control(|p| frame_controls(ui, p, &frames));
+        let widest = self.widest;
+        self.control(|p| controls_row(ui, p, &frames, widest))
+    }
+
+    /// Writes in a corner of `view` that the frame is loading, once that takes longer than a moment,
+    /// or that it is not available. It is painted over what is there, without a background, and takes
+    /// no room. Returns where it is.
+    pub fn paint_loading(
+        &mut self,
+        ui: &Ui,
+        view: Rect,
+        corner: Align2,
+        color: Color32,
+    ) -> Option<Rect> {
         let waits = self.is_waiting();
-        match self.state() {
-            FrameState::Ready(_) if !waits => {}
+        let text = match self.state() {
+            FrameState::Unavailable => "Not available",
+            FrameState::Ready(_) if !waits => {
+                self.waits_since = None;
+                return None;
+            }
             FrameState::Ready(_) | FrameState::Loading => {
-                ui.weak("Loading");
+                let now = ui.input(|i| i.time);
+                let left = PATIENCE - (now - *self.waits_since.get_or_insert(now));
+                if left > 0.0 {
+                    (ui.ctx()).request_repaint_after(Duration::from_secs_f64(left));
+                    return None;
+                }
+                "Loading"
             }
-            FrameState::Unavailable => {
-                ui.colored_label(ui.visuals().warn_fg_color, "Not available");
-            }
-        }
-        changed
+        };
+        let at = corner.pos_in_rect(&view.shrink2(vec2(10.0, 8.0)));
+        let font = FontId::proportional(14.0);
+        Some((ui.painter_at(view)).text(at, corner, text, font, color))
     }
 }
 
 /// Controls for a sequence: one frame back, play or pause, one frame on, what follows the last one, a
 /// slider that stops at frames only, and the name of the current frame. Pointing at the name gives it
-/// with every digit. Returns whether something changed. `frames` are the names, in order.
+/// with every digit. Returns whether something changed. `frames` are the names, in order. The row
+/// is as wide in every frame.
 pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) -> bool {
+    controls_row(ui, playback, frames, widest(frames))
+}
+
+/// Seconds that a frame may take before a view says that it is loading. Frames that keep
+/// coming one by one would make the word flicker.
+const PATIENCE: f64 = 0.4;
+
+/// The characters of the longest name.
+fn widest(frames: &[FrameId]) -> usize {
+    let lengths = frames.iter().map(|f| f.label().chars().count());
+    lengths.max().unwrap_or(0)
+}
+
+fn controls_row(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId], widest: usize) -> bool {
     let before = playback.clone();
     let last = playback.frames() - 1;
     ui.horizontal_wrapped(|ui| {
@@ -346,11 +388,10 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
             }
         });
         if let Some(frame) = frames.get(playback.current()) {
-            ui.monospace(frame.label()).on_hover_text(format!(
-                "{}, of {} frames",
-                frame.exact(),
-                last + 1
-            ));
+            // Padded to the longest name, so that the row does not wrap in some frames only.
+            let label = format!("{:<widest$}", frame.label());
+            ui.monospace(label)
+                .on_hover_text(format!("{}, of {} frames", frame.exact(), last + 1));
         }
     });
     *playback != before

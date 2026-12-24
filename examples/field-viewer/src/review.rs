@@ -13,7 +13,7 @@ use ecad_field::{FieldError, FrameMatch, Stated, Ticket};
 use eframe::egui;
 
 use crate::fields::Field;
-use crate::heatmap::{heatmap, limit_of_all_frames};
+use crate::heatmap::{Bodies, heatmap, limit_of_all_frames};
 use crate::state::{Compare, Covered, Cuts, Sampled, State};
 use crate::vectors;
 
@@ -59,8 +59,8 @@ impl Loaded {
 }
 
 /// Makes the layers of one frame. It runs beside the drawing.
-fn load(scene: &Scene3dData, state: &State) -> Result<Loaded, FieldError> {
-    let a = Arc::new(heatmap(scene, state)?.ok_or(FieldError::Size)?);
+fn load(scene: &Scene3dData, state: &State, bodies: &Bodies) -> Result<Loaded, FieldError> {
+    let a = Arc::new(heatmap(scene, state, bodies)?.ok_or(FieldError::Size)?);
     if state.compare == Compare::Off {
         return Ok(Loaded {
             a,
@@ -72,7 +72,7 @@ fn load(scene: &Scene3dData, state: &State) -> Result<Loaded, FieldError> {
         field: Some(Field::Echo),
         ..state.clone()
     };
-    let b = Arc::new(heatmap(scene, &echo)?.ok_or(FieldError::Size)?);
+    let b = Arc::new(heatmap(scene, &echo, bodies)?.ok_or(FieldError::Size)?);
     // The host knows these. A formula of millimetres or degrees is another quantity than the echo.
     let stated = Stated {
         same_quantity: matches!(state.field, Some(Field::Wave | Field::Echo)),
@@ -103,6 +103,7 @@ pub(crate) struct Frames {
     from: Option<From>,
     pub sequence: Option<FrameSequence<Arc<Loaded>>>,
     limit: Option<f32>,
+    pub bodies: Bodies,
     waiting: Vec<FrameRequest>,
     busy: Option<(Ticket, Receiver<Answer>)>,
 }
@@ -114,6 +115,7 @@ impl Frames {
         let Some(field) = state.field.filter(|_| has_frames(state)) else {
             *self = Self {
                 limit: self.limit,
+                bodies: self.bodies.clone(),
                 ..Self::default()
             };
             state.play = false;
@@ -208,11 +210,12 @@ impl Frames {
             },
             ..state.clone()
         };
+        let bodies = self.bodies.clone();
         let (done, answer) = channel();
         let (scene, waiting) = (Arc::clone(scene), ctx.clone());
         let run = Arc::new(move || {
             // The receiver is gone when the field was changed meanwhile.
-            if done.send(load(&scene, &of)).is_ok() {
+            if done.send(load(&scene, &of, &bodies)).is_ok() {
                 waiting.request_repaint();
             }
         });
@@ -231,12 +234,6 @@ impl Frames {
             FrameState::Ready(loaded) => Some(Arc::clone(loaded)),
             FrameState::Loading | FrameState::Unavailable => None,
         }
-    }
-
-    /// Whether the frame shown is still on its way.
-    pub fn is_loading(&mut self) -> bool {
-        let state = self.sequence.as_mut().map(FrameSequence::state);
-        matches!(state, Some(FrameState::Loading))
     }
 }
 

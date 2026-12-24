@@ -48,6 +48,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
   shown and hidden with that mesh.
 - **3.5** `FieldInfo` has the field, its name, its unit and its frame. A frame is matched by every bit of
   its index, time, frequency and phase.
+- **3.6** `FineSurface` divides the large triangles of a body until no edge is longer than a step, so
+  that `on_fine` can give every side values of its own. Triangles beside each other are divided at the
+  same points. It is made once and shared by the layers of all frames.
 
 ## PV-FIELD-4 Drawing
 

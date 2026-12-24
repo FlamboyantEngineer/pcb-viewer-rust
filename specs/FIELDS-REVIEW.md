@@ -18,7 +18,7 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.4** `Playback::step` pauses one frame on or back. Past an end it goes on at the other one, except
   in the mode that plays once.
 - **40.5** The slider of `frame_controls` stops at frames only. Beside it stands the name of the frame,
-  and pointing at that gives the exact one.
+  and pointing at that gives the exact one. The row has one size for all frames.
 - **40.6** `FrameSequence::select` shows only a frame that is in the list with exactly the same parts.
 - **40.7** A repaint is asked for only while playing, at the time the next frame is due. While paused or
   waiting for a frame none is.
@@ -27,6 +27,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.9** Arrows and lines of another frame are left out, as their `SnapshotKey` differs
   (PV-FIELD-33).
 - **40.10** One scale for all frames comes from the union of their `Stats`.
+- **40.11** `FrameSequence::paint_loading` writes in a corner of a view that a frame is loading, once it
+  takes 0.4 s, for which it asks for one repaint. It has no background and moves nothing.
 
 ## PV-FIELD-41 Loading frames
 

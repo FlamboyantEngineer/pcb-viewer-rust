@@ -88,6 +88,7 @@ struct Window {
     ctx: egui::Context,
     now: f64,
     events: Vec<egui::Event>,
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Window {
@@ -104,7 +105,17 @@ impl Window {
         };
         let mut out = self.ctx.run_ui(input, |ui| show(ui));
         out.textures_delta.clear();
+        self.shapes = std::mem::take(&mut out.shapes);
         out.viewport_output.values().next().unwrap().repaint_delay
+    }
+
+    /// The texts of the last frame.
+    fn texts(&self) -> Vec<String> {
+        let texts = self.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        });
+        texts.collect()
     }
 
     fn update<T>(
@@ -329,6 +340,51 @@ fn the_controls_play_step_and_land_on_frames_only() {
         })
     });
     assert_eq!(idle[4], Duration::MAX);
+}
+
+/// PV-FIELD-40.5 and 40.11
+#[test]
+fn nothing_below_the_controls_moves_while_frames_load_and_play() {
+    // Names of several lengths, from "#0, 0°" to "#11, 165°".
+    let mut words = Vec::new();
+    for width in (120..700).step_by(20) {
+        let mut frames = sequence::<u8>(12, Prefetch::default());
+        frames.control(Playback::play);
+        let mut window = Window::default();
+        let mut below = BTreeSet::new();
+        let mut waiting = Vec::new();
+        let mut shown = BTreeSet::new();
+        for step in 0..80 {
+            window.frame(0.1, |ui| {
+                ui.set_max_width(width as f32);
+                waiting.extend(frames.update(ui.ctx()));
+                frames.controls(ui);
+                let view =
+                    egui::Rect::from_min_size(egui::pos2(0.0, 50.0), egui::vec2(400.0, 40.0));
+                let corner = egui::Align2::RIGHT_TOP;
+                let said = frames.paint_loading(ui, view, corner, egui::Color32::WHITE);
+                assert!(said.is_none_or(|at| view.contains_rect(at)));
+                below.insert(ui.next_widget_position().y.to_bits());
+            });
+            shown.insert(frames.current().index);
+            words.extend(window.texts());
+            // Every third frame comes late, and one never does.
+            if step % 7 == 6 {
+                for asked in waiting.drain(..) {
+                    if asked.frame.index == 5 {
+                        frames.fail(asked.ticket);
+                    } else {
+                        frames.accept(asked.ticket, 1, 1);
+                    }
+                }
+            }
+        }
+        assert!(shown.len() > 9, "{shown:?}");
+        assert_eq!(below.len(), 1, "at a width of {width}");
+    }
+    for said in ["Loading", "Not available"] {
+        assert!(words.iter().any(|w| w == said), "{said}");
+    }
 }
 
 #[test]

@@ -31,6 +31,7 @@
 
 pub(crate) mod diagnostics;
 mod edges;
+mod fine;
 pub(crate) mod gpu;
 mod layer;
 mod legend;
@@ -42,6 +43,7 @@ pub(crate) mod profile;
 pub mod vectors;
 
 pub use diagnostics::{Inspect, LayerGap, LayerGaps, MarkChoice, MarkProbe, SampleMarks, gap_list};
+pub use fine::FineSurface;
 pub(crate) use layer::Part;
 pub use layer::{FieldLayer, ResultSurface, SurfaceSamples};
 pub use legend::color_legend;

@@ -148,7 +148,7 @@ pub struct Viewer {
     checked: Checked,
     /// Where the 3D view is, and what lies over it: legends, and the names of a pair.
     area: egui::Rect,
-    over: [egui::Rect; 4],
+    over: [egui::Rect; 5],
     frames: Frames,
     /// The frame given to the views.
     loaded: Option<Arc<Loaded>>,
@@ -210,7 +210,7 @@ impl Viewer {
             pinned: None,
             checked: Checked::default(),
             area: egui::Rect::NOTHING,
-            over: [egui::Rect::NOTHING; 4],
+            over: [egui::Rect::NOTHING; 5],
             frames: Frames::default(),
             loaded: None,
             other,
@@ -260,9 +260,7 @@ impl Viewer {
     }
 
     /// Gives the views what changed. Neither the board nor its buffers are built again.
-    fn build(&mut self, ctx: &egui::Context) {
-        let data = Arc::clone(&self.board.data);
-        self.frames.update(ctx, &data, &mut self.state);
+    fn build(&mut self) {
         let wanted = Built::of(&self.state);
         if self.built.as_ref() != Some(&wanted) {
             self.build_scene(wanted);
@@ -435,7 +433,7 @@ impl Viewer {
             let made = if review::has_frames(&self.state) {
                 Ok(None)
             } else {
-                heatmap(&self.board.data, &self.state)
+                heatmap(&self.board.data, &self.state, &self.frames.bodies)
             };
             debug_assert!(made.is_ok(), "{made:?}");
             self.loaded = None;
@@ -513,8 +511,15 @@ impl Viewer {
         // The same picture whatever theme the system or the browser has.
         ui.ctx().set_theme(egui::Theme::Dark);
         let narrow = ui.available_width() < NARROW;
+        // Before the controls, so that they name the frame that the views show.
+        let data = Arc::clone(&self.board.data);
+        self.frames.update(ui.ctx(), &data, &mut self.state);
         if !self.state.checks.figure {
+            let before = self.state.clone();
             egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
+            if self.state != before {
+                self.frames.update(ui.ctx(), &data, &mut self.state);
+            }
             egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
         }
         if self.checked.has_plot() {
@@ -524,13 +529,14 @@ impl Viewer {
                 self.checked.plot(ui, layer, width);
             });
         }
-        self.build(ui.ctx());
+        self.build();
         self.build_vectors(ui.ctx());
         self.restore(ui.ctx());
         let in_place = !self.place[0];
         let before = (self.hovered.take(), self.vectors.hovered.take());
         self.other_area = egui::Rect::NOTHING;
         self.over[2..].fill(egui::Rect::NOTHING);
+        let views = ui.available_rect_before_wrap();
         match self.state.panes {
             _ if self.state.compare == Compare::Pair => self.show_pair(ui, narrow),
             Panes::Both if !narrow => {
@@ -551,6 +557,11 @@ impl Viewer {
                 self.area = egui::Rect::NOTHING;
                 self.show_section(ui);
             }
+        }
+        if let Some(sequence) = &mut self.frames.sequence {
+            let corner = egui::Align2::RIGHT_TOP;
+            let said = sequence.paint_loading(ui, views, corner, Color32::WHITE);
+            self.over[4] = said.unwrap_or(egui::Rect::NOTHING);
         }
         if (&self.hovered, &self.vectors.hovered) != (&before.0, &before.1) {
             // The line below the views was laid out before them.
@@ -856,10 +867,6 @@ impl Viewer {
 
     /// Why the first view has no field although one was chosen.
     fn missing(&mut self) -> Option<String> {
-        if self.frames.is_loading() {
-            let frame = self.frames.sequence.as_ref()?.current().label();
-            return Some(format!("Loading {frame}"));
-        }
         let made = self.loaded.as_ref()?.difference.as_ref()?;
         let why = made.as_ref().err()?;
         (self.state.compare == Compare::Difference).then(|| format!("No difference: {why}"))
@@ -1147,7 +1154,10 @@ impl Viewer {
                 Some(probe) => {
                     let [x, y, z] = probe.world;
                     let value = match probe.reading {
-                        Reading::Value(v) => format!("{v:.4} {}", field.unit().unwrap_or_default()),
+                        // As wide with a sign as without, as it changes while frames play.
+                        Reading::Value(v) => {
+                            format!("{v:>7.4} {}", field.unit().unwrap_or_default())
+                        }
                         Reading::None(why) if probe.field.is_some() => format!("{why:?}"),
                         Reading::None(_) if probe.cut_face => "cut face, no field".into(),
                         Reading::None(_) => "no field here".into(),
@@ -1163,7 +1173,7 @@ impl Viewer {
                         .and_then(|l| l.difference.as_ref()?.as_ref().ok()?.read(scene, probe));
                     if let Some(both) = both {
                         let [a, b, less] = [both.a, both.b, both.difference].map(|r| match r {
-                            Reading::Value(v) => format!("{v:.4}"),
+                            Reading::Value(v) => format!("{v:>7.4}"),
                             Reading::None(why) => format!("{why:?}"),
                         });
                         ui.monospace(format!("a {a}, b {b}, a − b {less}"));
