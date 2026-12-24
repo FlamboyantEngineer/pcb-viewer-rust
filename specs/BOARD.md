@@ -50,6 +50,8 @@ files.
   its geometry, with an estimate for visible text; hidden text does not count. A board without
   geometry has an empty box. A contour without segments never counts, and a zone counts with its
   outline and its fill.
+- **2.6** `Board::bbox_of` is the box around the copper of some parts and nets, and the positions of
+  the parts, for looking at them. It is empty when the board has none of them.
 
 ## PV-BOARD-3 Nets
 

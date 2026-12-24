@@ -12,9 +12,9 @@ use ecad_egui::{
     ViewPreset,
 };
 use ecad_model::Board;
-use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource};
-use ecad_model::geometry::{Contour, Point, mm};
-use ecad_model::layer::Side;
+use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource, Track};
+use ecad_model::geometry::{Contour, Point, Shape, mm};
+use ecad_model::layer::{Layer, Side};
 use egui::{Color32, Pos2};
 use fixture::Harness;
 use pcb_scene3d::SceneOptions;
@@ -23,6 +23,11 @@ use pcb_scene3d::loaders::NoModels;
 /// A 40 by 40 mm board away from the origin with part 0 on the top, 1 and 2 on the bottom, and
 /// part 3 without a model.
 fn view() -> Scene3dView {
+    let data = Scene3dData::build(&board(), &SceneOptions::default(), &mut NoModels);
+    Scene3dView::new(Arc::new(data))
+}
+
+fn board() -> Board {
     let mut board = Board {
         thickness: mm(1.6),
         outlines: vec![Contour::rect(
@@ -54,8 +59,7 @@ fn view() -> Scene3dView {
         });
     }
     board.components.push(Component::default());
-    let data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
-    Scene3dView::new(Arc::new(data))
+    board
 }
 
 fn frame(h: &mut Harness, v: &mut Scene3dView, overlays: &[Overlay3d]) -> Scene3dEvents {
@@ -247,4 +251,39 @@ fn an_area_of_the_board_is_framed_from_a_side() {
     let framed = v.camera;
     v.focus_board(&Bounds::EMPTY, Some(Side::Bottom));
     assert_eq!(v.camera, framed, "nothing to frame");
+}
+
+/// PV-V3D-6.4: a net without pads is found, and a part selected with it is in the picture too.
+#[test]
+fn a_part_and_a_net_are_framed_together() {
+    let mut h = Harness::new();
+    let mut b = board();
+    let net = b.intern_net("N");
+    b.tracks.push(Track {
+        layer: Layer::BOTTOM_COPPER,
+        width: mm(1.0),
+        net: Some(net),
+        component: None,
+        shape: Shape::Line {
+            start: Point::from_mm(104.0, 6.0),
+            end: Point::from_mm(108.0, 6.0),
+        },
+    });
+    let mut v = view();
+    frame(&mut h, &mut v, &[]);
+    let nets = BTreeSet::from([net]);
+    let target = |v: &Scene3dView| v.data().to_board(v.camera.target);
+    assert!(v.focus_items(&b, &BTreeSet::new(), &nets, Some(Side::Bottom)));
+    let [x, y, _] = target(&v);
+    assert!((x - 106.0).abs() < 1e-3 && (y - 6.0).abs() < 1e-3);
+    assert_eq!(v.viewed_side(), Side::Bottom);
+    assert!(v.focus_items(&b, &BTreeSet::from([0]), &nets, Some(Side::Top)));
+    frame(&mut h, &mut v, &[]);
+    let window = h.ctx.content_rect();
+    for point in [[103.5, 6.0], [110.0, 20.0]] {
+        assert!(window.contains(seen(&v, point)), "{point:?}");
+    }
+    let before = v.camera;
+    assert!(!v.focus_items(&b, &BTreeSet::from([99]), &BTreeSet::from([99]), None));
+    assert_eq!(v.camera, before);
 }

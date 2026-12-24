@@ -1,6 +1,9 @@
 //! Places on the board in the 3D view: markers, the point under the pointer and framing.
 
+use std::collections::BTreeSet;
+
 use ecad_draw::Pt;
+use ecad_model::Board;
 use ecad_model::layer::Side;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke};
 
@@ -243,6 +246,25 @@ impl Scene3dView {
             .fold(2.0, f32::max);
         self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
         true
+    }
+
+    /// Frames parts and nets of `board`, of which this is the scene, together: with their pads and
+    /// copper ([`Board::bbox_of`]), so that a net without pads and a part without a model are found.
+    /// As [`Self::focus_board`] does with a `side`. Returns whether the board has any of them.
+    pub fn focus_items(
+        &mut self,
+        board: &Board,
+        parts: &BTreeSet<usize>,
+        nets: &BTreeSet<usize>,
+        side: Option<Side>,
+    ) -> bool {
+        let b = board.bbox_of(parts, nets);
+        let found = !b.is_empty();
+        if found {
+            let [min, max] = [b.min, b.max].map(ecad_draw::pt);
+            self.focus_board(&ecad_draw::Bounds { min, max }, side);
+        }
+        found
     }
 
     /// Frames an area of the board, given in board millimetres, for something without a model such

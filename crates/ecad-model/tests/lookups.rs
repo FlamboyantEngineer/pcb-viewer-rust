@@ -288,3 +288,48 @@ fn the_board_file_and_test_points_are_saved_and_older_files_still_read() {
     let back: ecad_model::Design = serde_json::from_str(&json).unwrap();
     assert_eq!(back, design);
 }
+
+#[test]
+fn parts_and_nets_have_a_box_around_their_copper() {
+    // PV-BOARD-2.6
+    use ecad_model::board::{Component, Pad, Track};
+    use ecad_model::geometry::{BBox, Shape, Size, mm};
+    let mut b = Board::default();
+    let [lone, other] = ["LONE", "OTHER"].map(|n| b.intern_net(n));
+    let track = |net, y: f64| Track {
+        layer: Layer::TOP_COPPER,
+        width: mm(2.0),
+        net: Some(net),
+        component: None,
+        shape: Shape::Line {
+            start: Point::from_mm(0.0, y),
+            end: Point::from_mm(10.0, y),
+        },
+    };
+    b.tracks = vec![track(lone, 5.0), track(other, 50.0)];
+    b.components = vec![Component {
+        position: Point::from_mm(20.0, 20.0),
+        ..Component::default()
+    }];
+    let boxed = |[x0, y0, x1, y1]: [f64; 4]| BBox {
+        min: Point::from_mm(x0, y0),
+        max: Point::from_mm(x1, y1),
+    };
+    let of = |b: &Board, parts: &[usize], nets: &[usize]| {
+        b.bbox_of(
+            &parts.iter().copied().collect(),
+            &nets.iter().copied().collect(),
+        )
+    };
+    assert_eq!(of(&b, &[], &[lone]), boxed([-1.0, 4.0, 11.0, 6.0]));
+    assert_eq!(of(&b, &[0], &[]), boxed([20.0, 20.0, 20.0, 20.0]));
+    assert_eq!(of(&b, &[0], &[lone]), boxed([-1.0, 4.0, 20.0, 20.0]));
+    b.pads.push(Pad {
+        component: Some(0),
+        position: Point::from_mm(22.0, 20.0),
+        size: Size::new(mm(2.0), mm(2.0)),
+        ..Pad::default()
+    });
+    assert_eq!(of(&b, &[0], &[]), boxed([20.0, 19.0, 23.0, 21.0]));
+    assert!(of(&b, &[7], &[7]).is_empty());
+}

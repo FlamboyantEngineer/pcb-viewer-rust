@@ -5,7 +5,7 @@
 //! transforms and tools can still group by component.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[cfg(feature = "serde")]
@@ -401,40 +401,47 @@ impl Board {
             if let Some(drill) = p.drill {
                 drill.include_bounds(&mut b, p.position, p.rotation);
             }
-            // A top override can be smaller than the default used on the other layers.
-            let base = PadCopper {
-                shape: p.shape.clone(),
-                size: p.size,
-                offset: Point::ZERO,
-            };
-            for copper in std::iter::once(&base).chain(p.layer_overrides.iter().map(|(_, c)| c)) {
-                for poly in p.placed_polygons(copper, 0) {
-                    b.union(&poly.outline.bbox());
-                }
-            }
+            p.include_copper(&mut b);
         }
         for t in &self.tracks {
-            b.union(&grown(t.shape.bbox(), t.width / 2));
+            t.include_bounds(&mut b);
         }
         for v in &self.vias {
-            let widest = v
-                .layer_diameters
-                .iter()
-                .filter(|(layer, _)| v.span.contains(*layer))
-                .map(|(_, d)| *d)
-                .fold(v.diameter.max(v.drill), Coord::max);
-            b.include_circle(v.position, widest.max(0) / 2);
+            v.include_bounds(&mut b);
         }
         for g in &self.graphics {
             b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
         }
         for z in &self.zones {
-            let fills = z.fill.iter().map(|poly| &poly.outline);
-            for c in std::iter::once(&z.outline).chain(fills) {
-                if !c.is_empty() {
-                    b.union(&c.bbox());
-                }
-            }
+            z.include_bounds(&mut b);
+        }
+        b
+    }
+
+    /// The box around the copper of some parts and nets, for looking at them: the pads of both, and the tracks, vias,
+    /// graphics and zones of the nets. A part counts with its position too, so that one without pads is found. Empty
+    /// when the board has none of them.
+    pub fn bbox_of(&self, parts: &BTreeSet<ComponentId>, nets: &BTreeSet<NetId>) -> BBox {
+        let mut b = BBox::EMPTY;
+        let on = |net: Option<NetId>| net.is_some_and(|n| nets.contains(&n));
+        let of = |part: Option<ComponentId>| part.is_some_and(|c| parts.contains(&c));
+        for part in parts.iter().filter_map(|&i| self.components.get(i)) {
+            b.include(part.position);
+        }
+        for p in self.pads.iter().filter(|p| on(p.net) || of(p.component)) {
+            p.include_copper(&mut b);
+        }
+        for t in self.tracks.iter().filter(|t| on(t.net)) {
+            t.include_bounds(&mut b);
+        }
+        for v in self.vias.iter().filter(|v| on(v.net)) {
+            v.include_bounds(&mut b);
+        }
+        for g in self.graphics.iter().filter(|g| on(g.net)) {
+            b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
+        }
+        for z in self.zones.iter().filter(|z| on(z.net)) {
+            z.include_bounds(&mut b);
         }
         b
     }
@@ -1298,6 +1305,54 @@ fn offset_custom(poly: &Polygon, margin: Coord, tolerance: f64) -> Vec<Polygon> 
             (!gone).then_some(Polygon { outline, holes })
         })
         .collect()
+}
+
+impl Pad {
+    /// Adds the placed copper of every layer.
+    fn include_copper(&self, bounds: &mut BBox) {
+        // A top override can be smaller than the default used on the other layers.
+        let base = PadCopper {
+            shape: self.shape.clone(),
+            size: self.size,
+            offset: Point::ZERO,
+        };
+        let others = self.layer_overrides.iter().map(|(_, c)| c);
+        for copper in std::iter::once(&base).chain(others) {
+            for poly in self.placed_polygons(copper, 0) {
+                bounds.union(&poly.outline.bbox());
+            }
+        }
+    }
+}
+
+impl Track {
+    fn include_bounds(&self, bounds: &mut BBox) {
+        bounds.union(&grown(self.shape.bbox(), self.width / 2));
+    }
+}
+
+impl Via {
+    /// Adds the widest land.
+    fn include_bounds(&self, bounds: &mut BBox) {
+        let lands = self.layer_diameters.iter();
+        let widest = lands
+            .filter(|(layer, _)| self.span.contains(*layer))
+            .map(|(_, d)| *d)
+            .fold(self.diameter.max(self.drill), Coord::max);
+        bounds.include_circle(self.position, widest.max(0) / 2);
+    }
+}
+
+impl Zone {
+    /// Adds the outline and the fill.
+    fn include_bounds(&self, bounds: &mut BBox) {
+        let fills = self.fill.iter().map(|poly| &poly.outline);
+        for c in std::iter::once(&self.outline).chain(fills) {
+            if !c.is_empty() {
+                bounds.union(&c.bbox());
+            }
+        }
+    }
 }
 
 impl Drill {

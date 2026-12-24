@@ -103,7 +103,8 @@ and the test modules in those files.
 - **6.3** `Scene3dEvents::context` reports a secondary click with its board point, component and marker, for
   a context menu. A secondary drag that pans is not one.
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
-  the direction the camera has.
+  the direction the camera has. `focus_items` does so for parts and nets together, also for a net
+  without pads and a part without a model (`Board::bbox_of`).
 
 ## Desktop checks
 
