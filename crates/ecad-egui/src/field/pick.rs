@@ -151,6 +151,7 @@ pub(crate) fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Ve
 }
 
 /// A surface that a ray may meet.
+#[derive(Clone)]
 pub(crate) struct Candidate<'a> {
     pub mesh: &'a CpuMesh,
     /// What takes parts of it away.
@@ -197,7 +198,12 @@ impl Picker {
     /// Forgets all surfaces but these.
     pub fn retain<'a>(&mut self, meshes: impl IntoIterator<Item = &'a CpuMesh>) {
         let used: std::collections::HashSet<_> = meshes.into_iter().map(BufferKey::of).collect();
-        self.grids.retain(|key, _| used.contains(key));
+        self.keep(|key| used.contains(key));
+    }
+
+    /// Forgets all surfaces but those whose buffers `is_used` knows.
+    pub fn keep(&mut self, is_used: impl Fn(&BufferKey) -> bool) {
+        self.grids.retain(|key, _| is_used(key));
     }
 
     /// The first place at which the ray meets the mesh where `clip` leaves it.
@@ -261,16 +267,39 @@ impl Picker {
         origin: V3,
         dir: V3,
     ) -> Option<(f64, Probe)> {
-        let mut best: Option<(Hit, Candidate<'a>)> = None;
-        for candidate in candidates {
+        let (_, hit, on) = self.first(candidates, origin, dir)?;
+        let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights);
+        probe.cut_face = on.cut_face;
+        Some((hit.distance, probe))
+    }
+
+    /// The place in the list and the distance of the surface that [`Self::probe`] would read.
+    pub fn nearest<'a>(
+        &mut self,
+        candidates: impl IntoIterator<Item = Candidate<'a>>,
+        origin: V3,
+        dir: V3,
+    ) -> Option<(usize, f64)> {
+        let (place, hit, _) = self.first(candidates, origin, dir)?;
+        Some((place, hit.distance))
+    }
+
+    fn first<'a>(
+        &mut self,
+        candidates: impl IntoIterator<Item = Candidate<'a>>,
+        origin: V3,
+        dir: V3,
+    ) -> Option<(usize, Hit, Candidate<'a>)> {
+        let mut best: Option<(usize, Hit, Candidate<'a>)> = None;
+        for (place, candidate) in candidates.into_iter().enumerate() {
             // Surfaces in one plane are found apart by the more the lower the ray meets them.
-            let limit = best.as_ref().map_or(f64::INFINITY, |(h, _)| {
+            let limit = best.as_ref().map_or(f64::INFINITY, |(_, h, _)| {
                 h.distance + slack(h.distance) / h.steep
             });
             let Some(hit) = self.hit(candidate.mesh, candidate.clip, origin, dir, limit) else {
                 continue;
             };
-            let wins = best.as_ref().is_none_or(|(old, on)| {
+            let wins = best.as_ref().is_none_or(|(_, old, on)| {
                 let gap = hit.distance - old.distance;
                 if gap.abs() * hit.steep.max(old.steep) <= slack(old.distance) {
                     !candidate.parts.is_empty() || on.parts.is_empty()
@@ -279,13 +308,10 @@ impl Picker {
                 }
             });
             if wins {
-                best = Some((hit, candidate));
+                best = Some((place, hit, candidate));
             }
         }
-        let (hit, on) = best?;
-        let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights);
-        probe.cut_face = on.cut_face;
-        Some((hit.distance, probe))
+        best
     }
 }
 

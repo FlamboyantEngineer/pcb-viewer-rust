@@ -13,6 +13,7 @@
 //! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
 //! - [`section`] cuts a scene open with a plane and shows what lies in it.
 //! - [`contact`] lists what touches, nearly touches or overlaps in an assembly, and shows it.
+//! - [`material`] colours a scene by the materials a host gives and shows its interfaces.
 //! - [`review`] plays frames, compares two fields and keeps a view for later.
 //! - [`assembly`] places boards and parts, by hand in the 3D view or by calculation.
 //! - [`measure`] measures distances, clearances, angles, radii and areas in a 3D scene.
@@ -59,6 +60,7 @@ mod glsl;
 pub mod item;
 #[cfg(feature = "legend")]
 pub mod legend;
+pub mod material;
 pub mod measure;
 pub mod navigation;
 pub mod review;
@@ -77,6 +79,7 @@ pub use field::{FieldLayer, FieldPlane, FineSurface, Pin, Probe, Surroundings, c
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
+pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,

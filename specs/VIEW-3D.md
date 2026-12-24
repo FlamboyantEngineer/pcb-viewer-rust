@@ -49,6 +49,7 @@ and the test modules in those files.
   ([ASSEMBLY.md](ASSEMBLY.md)).
 - **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
   gives a scene whose box is that of what was added.
+- **2.11** The materials of its solids and the interfaces between them are in [MATERIALS.md](MATERIALS.md).
 
 ## PV-V3D-3 Camera and input
 

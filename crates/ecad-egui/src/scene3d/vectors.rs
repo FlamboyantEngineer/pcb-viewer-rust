@@ -117,6 +117,8 @@ impl Scene3dView {
             Projection::Perspective => (self.camera.viewpoint(), 1.0),
             Projection::Parallel => (forward.map(|v| -v), 0.0),
         };
+        // They wait with the fields while the scene is coloured by material.
+        let waits = self.shows_materials();
         let layers = Arc::clone(&self.vectors.layers);
         let all = layers.iter().enumerate();
         let sight = Sight {
@@ -129,7 +131,7 @@ impl Scene3dView {
         VectorFrame {
             marks: self.mark_frame(&sight, shown),
             drawn: all
-                .filter(|(_, l)| shows(l, &self.data, shown))
+                .filter(|(_, l)| !waits && shows(l, &self.data, shown))
                 .map(|(i, _)| i)
                 .collect(),
             layers,
@@ -138,7 +140,7 @@ impl Scene3dView {
     }
 
     pub(super) fn vector(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<VectorProbe> {
-        if !self.vectors.any() {
+        if self.shows_materials() || !self.vectors.any() {
             return None;
         }
         let key = PickKey {

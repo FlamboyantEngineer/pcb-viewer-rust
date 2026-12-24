@@ -12,6 +12,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | `solids-*.png` | the 3D view in `examples/analysis-viewer` |
 | `model-edit.png` | `ecad_egui::scene3d::Scene3dView`, before and after `pcb_scene3d::edit` |
 | `field-*.png` | both views in `examples/field-viewer`, with analytic test data |
+| `materials-*.png` | the 3D view in `examples/material-viewer` |
 | `assembly-*.png` | the 3D view in [the assembly viewer](../../examples/assembly-viewer/README.md) |
 
 Make them again from the repository root:
@@ -21,7 +22,8 @@ python3 scripts/clean-build.py run --locked -p pcb-viewer-examples --bin picture
 ```
 
 `solids-*.png` come from [the analysis viewer](../../examples/analysis-viewer/README.md),
-`field-*.png` from [the field viewer](../../examples/field-viewer/README.md), and `contact-area.png` and
-`overlap.png` from [the contact viewer](../../examples/contact-viewer/README.md). `schematic.png`,
-`board-3d.png` and `model-edit.png` need a system EGL with OpenGL ES 3. On Linux Mesa's software renderer will do; no
+`field-*.png` from [the field viewer](../../examples/field-viewer/README.md), `contact-area.png` and
+`overlap.png` from [the contact viewer](../../examples/contact-viewer/README.md), and `materials-*.png` from
+[the material viewer](../../examples/material-viewer/README.md). `schematic.png`, `board-3d.png` and
+`model-edit.png` need a system EGL with OpenGL ES 3. On Linux Mesa's software renderer will do; no
 window or display is needed.
