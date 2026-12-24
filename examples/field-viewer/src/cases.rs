@@ -2,6 +2,7 @@
 //! follow each other in one view, so what stays on the GPU from one to the next is looked at too.
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -92,6 +93,12 @@ fn associations() -> Result<Vec<Step>, Failed> {
         values,
     };
     let (straight, crossed) = (cells(&same)?, cells(&turned)?);
+    let next_frame = {
+        let mut made = layer(&scene)?;
+        let values = Samples::new(vec![30.0, 40.0]);
+        made.on_cells(&scene, id, values, Arc::clone(&turned))?;
+        Arc::new(made)
+    };
     let other_colours = (*crossed)
         .clone()
         .with_scale(ColorScale::linear(0.0, 60.0)?.with_palette(Palette::Magma));
@@ -140,6 +147,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
             [10.0, 50.0],
             None,
         ),
+        step("cells-next-frame", vec![next_frame], [40.0, 30.0], None),
         step("cells-back", vec![straight], [10.0, 50.0], None),
     ];
 
@@ -268,12 +276,13 @@ impl Cases {
         let held = self.view.gpu_memory().fields;
         let places = step.places.len();
         let state = if said.is_empty() { "ok   " } else { "WRONG" };
-        self.out += &format!(
-            "{state} {:<24} {places:>3} places {uploaded:>8} B uploaded {held:>8} B held\n",
+        writeln!(
+            self.out,
+            "{state} {:<24} {places:>3} places {uploaded:>8} B uploaded {held:>8} B held",
             step.name
-        );
+        )?;
         for line in &said {
-            self.out += &format!("      {line}\n");
+            writeln!(self.out, "      {line}")?;
         }
         self.wrong += usize::from(!said.is_empty());
         let path = self.folder.join(step.name).with_extension("png");
@@ -336,7 +345,7 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = associations().unwrap();
-        assert_eq!(steps.len(), 14);
+        assert_eq!(steps.len(), 15);
         for s in &steps {
             assert!(s.places.len() >= 2, "{}", s.name);
             let revision = s.scene.revision();

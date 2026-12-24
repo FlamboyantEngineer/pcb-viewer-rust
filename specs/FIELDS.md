@@ -59,8 +59,10 @@ modules in those files, and `field-viewer --verify` for the pixels.
   clearances and hidden layers stay as they are.
 - **4.3** `Scene3dView::surroundings` shows the rest of the scene solid, see-through or not at all, or
   draws the field through it. Without a field it has no effect.
-- **4.4** Another scale, camera or visibility uploads no samples and no mesh. New samples upload only
-  themselves.
+- **4.4** Another scale, camera or visibility uploads no samples and no mesh, and neither does a grid that
+  only moved. New samples upload only themselves. The same samples under another map of cells, on
+  triangles in place of cells or in rows of another length are uploaded again: what is drawn is always
+  what a probe reads. What is not drawn any more is freed.
 - **4.5** A layer of another revision is not drawn and not probed until its scene is back.
 - **4.6** Meshes that load later or are filtered keep the values given for them.
 - **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of
