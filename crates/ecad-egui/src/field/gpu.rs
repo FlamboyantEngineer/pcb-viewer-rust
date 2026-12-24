@@ -1,0 +1,507 @@
+//! Drawing samples on surfaces with OpenGL. Buffers of samples are apart from those of the scene:
+//! another frame uploads its values only, and another scale nothing.
+#![expect(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    reason = "each block only makes glow calls, with the context egui made current and handles of that context"
+)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+
+use ecad_field::{ColorScale, Grid2, Interpolation, Palette, Samples, Validity};
+use egui_glow::glow::{self, HasContext as _};
+
+use super::layer::SurfaceSamples;
+use crate::glsl::ContextId;
+use crate::scene3d::{BufferKey, CpuMesh, Orphan, abandon};
+
+/// One surface to draw.
+pub(crate) struct FieldDraw<'a> {
+    pub mesh: &'a CpuMesh,
+    pub samples: &'a SurfaceSamples,
+    pub scale: &'a ColorScale,
+    /// Pulled toward the eye, for triangles that are not those of the surface they lie on.
+    pub lifted: bool,
+}
+
+/// Vertices of a mesh with their buffers.
+struct Surface {
+    _vertices: Weak<[f32]>,
+    _indices: Weak<[u32]>,
+    vao: glow::VertexArray,
+    buffers: Vec<glow::Buffer>,
+    count: i32,
+}
+
+/// The names of the uniforms, in the order of their locations.
+const UNIFORMS: [&str; 17] = [
+    "u_vp",
+    "u_model",
+    "u_grid",
+    "u_row",
+    "u_size",
+    "u_reach",
+    "u_values",
+    "u_palette",
+    "u_log",
+    "u_wrap",
+    "u_offset",
+    "u_gain",
+    "u_low",
+    "u_high",
+    "u_isoline_gain",
+    "u_opacity",
+    "u_density",
+];
+
+/// The GL objects of one view's fields.
+#[derive(Default)]
+pub(crate) struct FieldGpu {
+    context: Option<ContextId>,
+    program: Option<glow::Program>,
+    uniforms: HashMap<&'static str, glow::UniformLocation>,
+    /// The shaders do not build here.
+    pub failed: bool,
+    /// Grids larger than a texture may be on this machine, or that the driver refused.
+    pub refused: usize,
+    /// Meshes as they are, for a view that has not uploaded them itself.
+    shared: HashMap<BufferKey, Surface>,
+    /// Meshes with three vertices of their own for each triangle.
+    apart: HashMap<BufferKey, Surface>,
+    /// Values by the version of their samples, and for values of triangles by the mesh.
+    values: HashMap<(u64, Option<BufferKey>), glow::Buffer>,
+    /// `None` for a grid that was refused.
+    grids: HashMap<u64, Option<glow::Texture>>,
+    palettes: HashMap<Palette, glow::Texture>,
+}
+
+// SAFETY: as for the scene's buffers: raw GL handles, touched only on the thread of their context.
+unsafe impl Send for FieldGpu {}
+
+impl Drop for FieldGpu {
+    fn drop(&mut self) {
+        let Some(context) = self.context.take() else {
+            return;
+        };
+        let surfaces = self.shared.drain().chain(self.apart.drain());
+        let mut left: Vec<Orphan> = surfaces.flat_map(|(_, s)| s.orphans()).collect();
+        left.extend(self.values.drain().map(|(_, b)| Orphan::Buffer(b)));
+        let textures = self.grids.drain().filter_map(|(_, t)| t);
+        let textures = textures.chain(self.palettes.drain().map(|(_, t)| t));
+        left.extend(textures.map(Orphan::Texture));
+        left.extend(self.program.take().map(Orphan::Program));
+        abandon(&context, left);
+    }
+}
+
+impl Surface {
+    fn orphans(self) -> impl Iterator<Item = Orphan> {
+        let buffers = self.buffers.into_iter().map(Orphan::Buffer);
+        std::iter::once(Orphan::Array(self.vao)).chain(buffers)
+    }
+
+    /// Uploads positions, three numbers at the start of every `stride` bytes.
+    fn new(
+        gl: &glow::Context,
+        mesh: &CpuMesh,
+        vertices: &[f32],
+        stride: i32,
+        indices: Option<&[u32]>,
+        count: usize,
+    ) -> Option<Self> {
+        unsafe {
+            let vao = gl.create_vertex_array().ok()?;
+            let mut buffers = Vec::new();
+            let lists = [
+                Some((glow::ARRAY_BUFFER, bytemuck::cast_slice(vertices))),
+                indices.map(|i| (glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(i))),
+            ];
+            gl.bind_vertex_array(Some(vao));
+            for (target, bytes) in lists.into_iter().flatten() {
+                let Ok(buffer) = gl.create_buffer() else {
+                    gl.delete_vertex_array(vao);
+                    for b in buffers {
+                        gl.delete_buffer(b);
+                    }
+                    return None;
+                };
+                gl.bind_buffer(target, Some(buffer));
+                gl.buffer_data_u8_slice(target, bytes, glow::STATIC_DRAW);
+                buffers.push(buffer);
+            }
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+            gl.bind_vertex_array(None);
+            Some(Self {
+                _vertices: Arc::downgrade(&mesh.vertices),
+                _indices: Arc::downgrade(&mesh.indices),
+                vao,
+                buffers,
+                count: count as i32,
+            })
+        }
+    }
+
+    fn free(self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_vertex_array(self.vao);
+            for b in self.buffers {
+                gl.delete_buffer(b);
+            }
+        }
+    }
+}
+
+/// A value as the shader takes it: the number, then a flag for each reason to have none.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct Packed {
+    value: f32,
+    none: [u8; 4],
+}
+
+fn packed(samples: &Samples, i: usize) -> Packed {
+    let reading = samples.get(i);
+    let flag = |v: Validity| u8::from(reading.validity() == v) * 255;
+    Packed {
+        value: reading.value().unwrap_or(0.0),
+        none: [
+            flag(Validity::Masked),
+            flag(Validity::Missing),
+            flag(Validity::NotFinite),
+            0,
+        ],
+    }
+}
+
+/// The values of a draw in the order of its vertices.
+fn vertex_values(samples: &SurfaceSamples, triangles: usize) -> Vec<Packed> {
+    let threefold = |s: &Samples, of: &dyn Fn(usize) -> usize| {
+        (0..triangles).flat_map(|t| [packed(s, of(t)); 3]).collect()
+    };
+    match samples {
+        SurfaceSamples::Vertices(s) => (0..s.len()).map(|i| packed(s, i)).collect(),
+        SurfaceSamples::Triangles(s) => threefold(s, &|t| t),
+        SurfaceSamples::Cells {
+            values,
+            of_triangle,
+        } => threefold(values, &|t| {
+            of_triangle.get(t).map_or(usize::MAX, |c| *c as usize)
+        }),
+        SurfaceSamples::Grid { .. } => Vec::new(),
+    }
+}
+
+/// The key under which the values of a draw are kept, when it has any of its own.
+fn value_key(draw: &FieldDraw<'_>) -> (u64, Option<BufferKey>) {
+    let version = draw.samples.samples().version();
+    match draw.samples {
+        SurfaceSamples::Vertices(_) | SurfaceSamples::Grid { .. } => (version, None),
+        SurfaceSamples::Triangles(_) | SurfaceSamples::Cells { .. } => {
+            (version, Some(BufferKey::of(draw.mesh)))
+        }
+    }
+}
+
+impl FieldGpu {
+    fn adopt(&mut self, context: ContextId) {
+        if self.context.as_ref() != Some(&context) {
+            *self = Self::default();
+            self.context = Some(context);
+        }
+    }
+
+    fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
+        if self.program.is_none() && !self.failed {
+            self.program = crate::glsl::compile(
+                gl,
+                "field",
+                include_str!("field.vert"),
+                include_str!("field.frag"),
+                &["a_pos", "a_normal", "a_value", "a_none"],
+            );
+            self.failed = self.program.is_none();
+            if let Some(program) = self.program {
+                let at = |name| unsafe { gl.get_uniform_location(program, name) };
+                self.uniforms = UNIFORMS.iter().filter_map(|n| Some((*n, at(n)?))).collect();
+            }
+        }
+        self.program
+    }
+
+    /// Frees what this frame does not draw.
+    fn sweep(&mut self, gl: &glow::Context, draws: &[FieldDraw<'_>]) {
+        let meshes: std::collections::HashSet<_> =
+            draws.iter().map(|d| BufferKey::of(d.mesh)).collect();
+        for store in [&mut self.shared, &mut self.apart] {
+            for (_, surface) in store.extract_if(|key, _| !meshes.contains(key)) {
+                surface.free(gl);
+            }
+        }
+        let values: std::collections::HashSet<_> = draws.iter().map(value_key).collect();
+        for (_, buffer) in self.values.extract_if(|key, _| !values.contains(key)) {
+            unsafe { gl.delete_buffer(buffer) };
+        }
+        let unused = self.grids.extract_if(|v, _| !values.contains(&(*v, None)));
+        for texture in unused.filter_map(|(_, t)| t) {
+            unsafe { gl.delete_texture(texture) };
+        }
+        self.refused = self.grids.values().filter(|t| t.is_none()).count();
+    }
+
+    fn palette(&mut self, gl: &glow::Context, palette: Palette) -> Option<glow::Texture> {
+        if let Some(t) = self.palettes.get(&palette) {
+            return Some(*t);
+        }
+        let texels = palette.table();
+        let bytes = Some(texels.as_flattened());
+        let format = (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE);
+        let t = texture(gl, [256, 1], format, bytes)?;
+        self.palettes.insert(palette, t);
+        Some(t)
+    }
+
+    fn grid(&mut self, gl: &glow::Context, grid: &Grid2) -> Option<glow::Texture> {
+        let version = grid.samples().version();
+        if let Some(t) = self.grids.get(&version) {
+            return *t;
+        }
+        let largest = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(0) as usize;
+        let t = if grid.size().iter().all(|n| *n <= largest) {
+            let texels: Vec<[f32; 2]> = grid
+                .samples()
+                .iter()
+                .map(|r| {
+                    let v = r.value().unwrap_or(0.0);
+                    [v, f32::from(r.validity() as u8)]
+                })
+                .collect();
+            let bytes = Some(bytemuck::cast_slice(&texels));
+            let format = (glow::RG32F, glow::RG, glow::FLOAT);
+            texture(gl, grid.size().map(|n| n as i32), format, bytes)
+        } else {
+            None
+        };
+        if t.is_none() {
+            log::warn!("a grid of {:?} samples is not drawn", grid.size());
+            self.refused += 1;
+        }
+        self.grids.insert(version, t);
+        t
+    }
+
+    fn values(&mut self, gl: &glow::Context, draw: &FieldDraw<'_>) -> Option<glow::Buffer> {
+        let key = value_key(draw);
+        if let Some(b) = self.values.get(&key) {
+            return Some(*b);
+        }
+        let list = vertex_values(draw.samples, draw.mesh.indices.len() / 3);
+        let buffer = unsafe {
+            let buffer = gl.create_buffer().ok()?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+            let bytes = bytemuck::cast_slice(&list);
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+            buffer
+        };
+        self.values.insert(key, buffer);
+        Some(buffer)
+    }
+
+    fn surface(
+        &mut self,
+        gl: &glow::Context,
+        mesh: &CpuMesh,
+        apart: bool,
+    ) -> Option<(glow::VertexArray, i32)> {
+        let key = BufferKey::of(mesh);
+        let store = if apart {
+            &mut self.apart
+        } else {
+            &mut self.shared
+        };
+        if let Some(s) = store.get(&key) {
+            return Some((s.vao, s.count));
+        }
+        let count = mesh.indices.len();
+        let made = if apart {
+            let vertices = mesh.vertices.as_chunks::<6>().0;
+            let corner = |i: &u32| {
+                let v = vertices.get(*i as usize).copied().unwrap_or_default();
+                [v[0], v[1], v[2]]
+            };
+            let corners: Vec<f32> = mesh.indices.iter().flat_map(corner).collect();
+            Surface::new(gl, mesh, &corners, 12, None, count)?
+        } else {
+            Surface::new(gl, mesh, &mesh.vertices, 24, Some(&mesh.indices), count)?
+        };
+        let found = (made.vao, made.count);
+        store.insert(key, made);
+        Some(found)
+    }
+
+    /// Draws in order, over what is there and by the depth test as it is set. `resident` gives the
+    /// vertex array of a mesh that is already on the GPU, with positions at location 0.
+    pub fn paint(
+        &mut self,
+        gl: &Arc<glow::Context>,
+        draws: &[FieldDraw<'_>],
+        vp: &[f32; 16],
+        density: f32,
+        resident: impl Fn(&CpuMesh) -> Option<(glow::VertexArray, i32)>,
+    ) {
+        self.adopt(ContextId::of(gl));
+        self.sweep(gl, draws);
+        if draws.is_empty() {
+            return;
+        }
+        let Some(program) = self.program(gl) else {
+            return;
+        };
+        unsafe {
+            gl.use_program(Some(program));
+            gl.enable(glow::BLEND);
+            gl.blend_equation(glow::FUNC_ADD);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            gl.disable(glow::CULL_FACE);
+            gl.uniform_matrix_4_f32_slice(self.uniforms.get("u_vp"), false, vp);
+            gl.uniform_1_i32(self.uniforms.get("u_values"), 0);
+            gl.uniform_1_i32(self.uniforms.get("u_palette"), 1);
+            gl.uniform_1_f32(self.uniforms.get("u_density"), density);
+        }
+        for draw in draws {
+            self.draw(gl, draw, &resident);
+        }
+        unsafe {
+            gl.disable(glow::POLYGON_OFFSET_FILL);
+            gl.bind_vertex_array(None);
+            for unit in [glow::TEXTURE1, glow::TEXTURE0] {
+                gl.active_texture(unit);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
+        }
+    }
+
+    /// Draws one surface. What the driver refuses is left out.
+    fn draw(
+        &mut self,
+        gl: &glow::Context,
+        draw: &FieldDraw<'_>,
+        resident: &impl Fn(&CpuMesh) -> Option<(glow::VertexArray, i32)>,
+    ) -> Option<()> {
+        let palette = self.palette(gl, draw.scale.palette())?;
+        let apart = matches!(
+            draw.samples,
+            SurfaceSamples::Triangles(_) | SurfaceSamples::Cells { .. }
+        );
+        let there = if apart { None } else { resident(draw.mesh) };
+        let (vao, count) = match there {
+            Some(found) => found,
+            None => self.surface(gl, draw.mesh, apart)?,
+        };
+        let mut mode = 0;
+        let mut values = None;
+        if let SurfaceSamples::Grid { grid, reach } = draw.samples {
+            let texture = self.grid(gl, grid)?;
+            mode = match grid.interpolation {
+                Interpolation::Nearest => 1,
+                Interpolation::Linear => 2,
+            };
+            let rows = grid.rows().map(|r| r.map(|v| v as f32));
+            let [w, h] = grid.size().map(|n| n as i32);
+            unsafe {
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.uniform_4_f32_slice(self.uniforms.get("u_row"), rows.as_flattened());
+                gl.uniform_2_i32(self.uniforms.get("u_size"), w, h);
+                gl.uniform_1_f32(self.uniforms.get("u_reach"), *reach as f32);
+            }
+        } else {
+            values = Some(self.values(gl, draw)?);
+        }
+        let u = |name: &str| self.uniforms.get(name);
+        let c = draw.scale.coefficients();
+        unsafe {
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(palette));
+            gl.uniform_matrix_4_f32_slice(u("u_model"), false, &draw.mesh.transform);
+            gl.uniform_1_i32(u("u_grid"), mode);
+            gl.uniform_1_i32(u("u_log"), i32::from(c.log));
+            gl.uniform_1_i32(u("u_wrap"), i32::from(c.wrap));
+            for (name, v) in [
+                ("u_offset", c.offset),
+                ("u_gain", c.gain),
+                ("u_low", c.low),
+                ("u_high", c.high),
+                ("u_isoline_gain", c.isoline_gain),
+                ("u_opacity", draw.scale.opacity()),
+            ] {
+                gl.uniform_1_f32(u(name), v);
+            }
+            if draw.lifted {
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(-1.0, -4.0);
+            } else {
+                gl.disable(glow::POLYGON_OFFSET_FILL);
+            }
+            gl.bind_vertex_array(Some(vao));
+            if let Some(values) = values {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(values));
+                // The scene has its normals at location 1.
+                gl.enable_vertex_attrib_array(2);
+                gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, 8, 0);
+                gl.enable_vertex_attrib_array(3);
+                gl.vertex_attrib_pointer_f32(3, 3, glow::UNSIGNED_BYTE, true, 8, 4);
+            }
+            if apart {
+                gl.draw_arrays(glow::TRIANGLES, 0, count);
+            } else {
+                gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
+            }
+            gl.disable_vertex_attrib_array(2);
+            gl.disable_vertex_attrib_array(3);
+        }
+        Some(())
+    }
+}
+
+/// A texture whose texels are read as they are. `None` when the driver refuses it.
+fn texture(
+    gl: &glow::Context,
+    [width, height]: [i32; 2],
+    (internal, format, kind): (u32, u32, u32),
+    bytes: Option<&[u8]>,
+) -> Option<glow::Texture> {
+    unsafe {
+        let t = gl.create_texture().ok()?;
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(t));
+        for (name, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+        }
+        // egui leaves its own row alignment and size behind.
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        while gl.get_error() != glow::NO_ERROR {}
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            internal as i32,
+            width,
+            height,
+            0,
+            format,
+            kind,
+            glow::PixelUnpackData::Slice(bytes),
+        );
+        if gl.get_error() != glow::NO_ERROR {
+            gl.delete_texture(t);
+            return None;
+        }
+        Some(t)
+    }
+}

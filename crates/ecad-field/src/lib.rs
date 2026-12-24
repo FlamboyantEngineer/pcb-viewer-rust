@@ -60,6 +60,8 @@ pub enum FieldError {
     Size,
     /// A transform or an axis is not finite or has no direction or volume.
     Transform,
+    /// The data was made for another revision of the geometry.
+    Revision,
     /// A bound, step or limit that is not a usable number.
     Range,
 }
@@ -71,6 +73,7 @@ impl std::fmt::Display for FieldError {
             Self::Index { index, len } => write!(f, "index {index} is outside {len} entries"),
             Self::Size => write!(f, "a size is zero or too large"),
             Self::Transform => write!(f, "a transform or axis is not usable"),
+            Self::Revision => write!(f, "the data belongs to another revision of the geometry"),
             Self::Range => write!(f, "a bound, step or limit is not usable"),
         }
     }

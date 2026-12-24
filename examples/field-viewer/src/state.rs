@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use ecad_egui::Surroundings;
 use ecad_egui::scene3d::{OrbitCamera, Projection, ViewPreset};
 use ecad_field::V3;
 use ecad_model::layer::Side;
@@ -35,6 +36,17 @@ pub struct Orbit {
     pub projection: Projection,
 }
 
+/// The surfaces that get a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Covered {
+    /// The copper of every layer and the walls of plated holes.
+    Copper,
+    /// The copper of the top layer.
+    Top,
+    /// Everything: board, components and lid.
+    All,
+}
+
 /// Everything the window shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
@@ -57,6 +69,16 @@ pub struct State {
     pub components: bool,
     /// `field=off` or one of [`Field::key`].
     pub field: Option<Field>,
+    /// `on=copper|top|all`: what the field lies on.
+    pub on: Covered,
+    /// `around=solid|hidden|through` or an opacity: how the rest is shown.
+    pub around: Surroundings,
+    /// `isolines=on|off`.
+    pub isolines: bool,
+    /// `gaps=on|off`: takes values away in three places, one for each reason to have none.
+    pub gaps: bool,
+    /// `range=auto` or `lowest,highest`.
+    pub range: Option<[f32; 2]>,
     /// `pad=off` or a pad such as `U1.9`, highlighted in both views.
     pub pad: Option<String>,
     /// `probe=off` or `x,y,z`: the scene point whose value is read.
@@ -82,6 +104,11 @@ impl Default for State {
             lid: false,
             components: true,
             field: None,
+            on: Covered::Copper,
+            around: Surroundings::Solid,
+            isolines: false,
+            gaps: false,
+            range: None,
             pad: None,
             probe: None,
         }
@@ -193,6 +220,28 @@ impl State {
             "components" => self.components = on_off(value)?,
             "field" if value == "off" => self.field = None,
             "field" => self.field = Some(*Field::ALL.iter().find(|f| f.key() == value)?),
+            "on" => {
+                self.on = match value {
+                    "copper" => Covered::Copper,
+                    "top" => Covered::Top,
+                    "all" => Covered::All,
+                    _ => return None,
+                }
+            }
+            "around" => {
+                self.around = match value {
+                    "solid" => Surroundings::Solid,
+                    "hidden" => Surroundings::Hidden,
+                    "through" => Surroundings::Through,
+                    opacity => {
+                        Surroundings::Ghost(number(opacity).filter(|v| (0.0..=1.0).contains(v))?)
+                    }
+                }
+            }
+            "isolines" => self.isolines = on_off(value)?,
+            "gaps" => self.gaps = on_off(value)?,
+            "range" if value == "auto" => self.range = None,
+            "range" => self.range = Some(numbers(value).filter(|[lo, hi]| lo < hi)?),
             "pad" => self.pad = (value != "off").then(|| value.to_owned()),
             "probe" if value == "off" => self.probe = None,
             "probe" => self.probe = Some(numbers(value)?),
@@ -245,6 +294,22 @@ impl std::fmt::Display for State {
         if let Some(field) = self.field {
             write!(f, " field={}", field.key())?;
         }
+        let covered = match self.on {
+            Covered::Copper => "copper",
+            Covered::Top => "top",
+            Covered::All => "all",
+        };
+        write!(f, " on={covered} around=")?;
+        match self.around {
+            Surroundings::Solid => write!(f, "solid")?,
+            Surroundings::Hidden => write!(f, "hidden")?,
+            Surroundings::Through => write!(f, "through")?,
+            Surroundings::Ghost(opacity) => write!(f, "{opacity}")?,
+        }
+        write!(f, " isolines={} gaps={}", on(self.isolines), on(self.gaps))?;
+        if let Some([lo, hi]) = self.range {
+            write!(f, " range={lo},{hi}")?;
+        }
         if let Some(pad) = &self.pad {
             write!(f, " pad={pad}")?;
         }
@@ -269,7 +334,8 @@ mod tests {
     fn a_state_reads_back_from_its_own_text() {
         let words = "view=2d side=bottom yaw=12.5 pitch=-30 distance=41 target=1,-2,0.5 \
                      projection=parallel center=110,-90.25 scale=30 hide=top_copper,vias lid=on \
-                     components=off field=phase pad=U1.9 probe=7.8,-0.75,0.8";
+                     components=off field=phase on=all around=0.25 isolines=on gaps=on \
+                     range=-90,90 pad=U1.9 probe=7.8,-0.75,0.8";
         let state = read(words).unwrap();
         assert_eq!(state.hidden, BTreeSet::from(["top_copper", "vias"]));
         assert_eq!(state.probe, Some([7.8, -0.75, 0.8]));
@@ -286,6 +352,8 @@ mod tests {
             "lid=yes",
             "colour=red",
             "field=heat",
+            "around=2",
+            "range=1,1",
             "distance=0",
             "distance=NaN",
             "target=1,2",

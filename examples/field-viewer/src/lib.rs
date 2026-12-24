@@ -21,10 +21,13 @@ mod board;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 pub mod fields;
+mod heatmap;
 mod lid;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod state;
+#[cfg(not(target_arch = "wasm32"))]
+mod verify;
 mod viewer;
 #[cfg(target_arch = "wasm32")]
 mod web;

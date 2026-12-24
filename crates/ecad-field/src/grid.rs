@@ -1,7 +1,7 @@
 //! Values on a flat grid that lies at a known place.
 
 use crate::geometry::{V3, add, cross, dot, length, scaled, sub};
-use crate::{FieldError, Plane, Reading, Samples, Validity, Value, blend};
+use crate::{FieldError, Plane, Reading, Samples, Transform, Validity, Value, blend};
 
 /// How values between samples are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -91,6 +91,17 @@ impl<T: Value> Grid2<T> {
     /// [`FieldError::Length`] when the samples do not fill the grid.
     pub fn with_samples<U: Value>(&self, samples: Samples<U>) -> Result<Grid2<U>, FieldError> {
         let grid = Grid2::new(self.size, self.origin, self.step, samples)?;
+        Ok(grid.with_interpolation(self.interpolation))
+    }
+
+    /// The grid in another place, as where the frame it was sampled in stands in the scene. The
+    /// values stay as they are.
+    ///
+    /// # Errors
+    /// [`FieldError::Transform`] when the steps span no area there.
+    pub fn placed(&self, by: &Transform) -> Result<Self, FieldError> {
+        let step = self.step.map(|s| by.direction(s));
+        let grid = Self::new(self.size, by.point(self.origin), step, self.samples.clone())?;
         Ok(grid.with_interpolation(self.interpolation))
     }
 

@@ -8,6 +8,7 @@
 //! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
 //!   natively and WebGL 2 on the web.
 //!
+//! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -42,6 +43,7 @@
 
 pub mod camera;
 pub mod canvas;
+pub mod field;
 pub mod fonts;
 mod glsl;
 #[cfg(feature = "legend")]
@@ -53,11 +55,12 @@ pub use canvas::{
     DrawingView, Highlight, LayerStyle, NET_DIM, NavigationScheme, Overlay, OverlayKind,
     SelectionLook, ViewEvents,
 };
+pub use field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use legend::layer_legend;
 pub use scene3d::{
-    ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Projection,
-    Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
+    ComponentBatches, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera,
+    Projection, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
 };
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the

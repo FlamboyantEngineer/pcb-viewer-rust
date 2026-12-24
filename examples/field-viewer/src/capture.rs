@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
 
 use crate::state::State;
+use crate::verify::verify;
 use crate::viewer::Viewer;
 
 /// Frames drawn after everything is in place: text and layers settle over the first few.
@@ -42,13 +43,21 @@ pub struct Capture {
     frames: u32,
     begun: Option<Instant>,
     done: Sender<Outcome>,
+    /// Whether pictures are compared with the probes, and the last one without a field.
+    verify: bool,
+    plain: Option<Arc<ColorImage>>,
     /// The way of a picture from the graphics to the next frame.
     pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
 }
 
 impl Capture {
     /// A capture into `folder`, which has to exist. The outcome is sent as the window closes.
-    pub fn new(viewer: Viewer, folder: PathBuf, shots: Vec<Shot>) -> (Self, Receiver<Outcome>) {
+    pub fn new(
+        viewer: Viewer,
+        folder: PathBuf,
+        shots: Vec<Shot>,
+        verify: bool,
+    ) -> (Self, Receiver<Outcome>) {
         let (done, outcome) = channel();
         let capture = Self {
             viewer,
@@ -58,6 +67,8 @@ impl Capture {
             frames: 0,
             begun: None,
             done,
+            verify,
+            plain: None,
             pictures: channel(),
         };
         (capture, outcome)
@@ -78,6 +89,20 @@ impl Capture {
         let Some(shot) = self.shots.pop_front() else {
             return Ok(());
         };
+        if self.verify && shot.state.field.is_none() {
+            self.plain = Some(Arc::clone(&image));
+        } else if self.verify {
+            let found = verify(
+                &mut self.viewer,
+                &image,
+                shot.density,
+                self.plain.as_deref(),
+            );
+            eprintln!("{}: {found:?}", shot.name);
+            if found.coloured == 0 || found.wrong > 0 {
+                return Err(format!("{}: the picture and the probes differ", shot.name));
+            }
+        }
         let path = self.folder.join(shot.name).with_extension("png");
         write(&path, &image).map_err(|e| format!("{}: {e}", path.display()))?;
         self.saved.push(path);

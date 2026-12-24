@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock};
 
 use super::CpuMesh;
-use super::picking::face;
+use super::picking::placed_face;
 
 type V = [f32; 3];
 
@@ -18,10 +18,10 @@ const ENTRIES_PER_FACE: u64 = 4;
 
 /// A mesh of the scene that hides what is behind it.
 #[derive(Debug, Clone)]
-pub(super) struct Occluder {
+pub(crate) struct Occluder {
     /// Index of the mesh in the scene.
     pub mesh: usize,
-    /// Built by the first pick that needs it. It depends only on the mesh's shared buffers, so
+    /// Built by the first pick that needs it. It depends only on the mesh and its place, so
     /// filtered scenes and progressive snapshots share it as they share those.
     grid: Arc<OnceLock<Grid>>,
 }
@@ -52,11 +52,24 @@ impl Occluder {
         near: f32,
         far: f32,
     ) -> impl Iterator<Item = [u32; 3]> {
-        let grid = self.grid.get_or_init(|| Grid::new(mesh));
         let faces = mesh.indices.as_chunks::<3>().0;
+        self.triangles_along(mesh, origin, dir, near, far)
+            .filter_map(move |i| faces.get(i as usize).copied())
+    }
+
+    /// [`Self::faces_along`] by the index of each triangle.
+    pub fn triangles_along(
+        &self,
+        mesh: &CpuMesh,
+        origin: V,
+        dir: V,
+        near: f32,
+        far: f32,
+    ) -> impl Iterator<Item = u32> {
+        let grid = self.grid.get_or_init(|| Grid::new(mesh));
         grid.cells_along(origin, dir, near, far)
             .flat_map(move |cell| grid.cell(cell))
-            .filter_map(move |&i| faces.get(i as usize).copied())
+            .copied()
     }
 }
 
@@ -90,7 +103,7 @@ impl Grid {
                 .iter()
                 .map(|&f| {
                     // A triangle without its vertices is in no cell.
-                    let span = face(mesh, f).map_or([1, 0, 1, 0], |t| grid.span(t));
+                    let span = placed_face(mesh, f).map_or([1, 0, 1, 0], |t| grid.span(t));
                     let [x0, x1, y0, y1] = span.map(|v| v as u64);
                     entries += (x1 + 1 - x0) * (y1 + 1 - y0);
                     span

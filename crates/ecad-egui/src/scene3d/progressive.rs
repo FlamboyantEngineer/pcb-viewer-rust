@@ -114,6 +114,7 @@ impl Scene3dData {
             thickness: scene.thickness as f32,
             bounds: super::EMPTY_BOX,
             generation: next_generation(),
+            revision: next_generation(),
             ..Self::default()
         };
         for m in &scene.meshes {

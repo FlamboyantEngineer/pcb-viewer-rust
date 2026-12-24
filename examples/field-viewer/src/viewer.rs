@@ -6,13 +6,16 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Drawing, Owner};
 use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
+use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
 use ecad_egui::scene3d::{Scene3dView, ViewPreset};
+use ecad_field::{Reading, Stats};
 use ecad_model::layer::Side;
 use eframe::egui::{self, Color32, RichText, Ui};
 
 use crate::board::{BoardError, BoardScene, LAYERS};
 use crate::fields::{Field, NOTICE};
-use crate::state::{Panes, State};
+use crate::heatmap::heatmap;
+use crate::state::{Covered, Panes, State};
 
 /// A window narrower than this, in points, shows one view at a time.
 const NARROW: f32 = 760.0;
@@ -25,6 +28,10 @@ struct Built {
     lid: bool,
     components: bool,
     pad: Option<String>,
+    around: Surroundings,
+    /// What the values of the field follow from.
+    field: (Option<Field>, Covered, bool),
+    colours: (bool, Option<[f32; 2]>),
 }
 
 impl Built {
@@ -35,6 +42,9 @@ impl Built {
             lid: state.lid,
             components: state.components,
             pad: state.pad.clone(),
+            around: state.around,
+            field: (state.field, state.on, state.gaps),
+            colours: (state.isolines, state.range),
         }
     }
 }
@@ -51,6 +61,13 @@ pub struct Viewer {
     drawings: [Arc<Drawing>; 2],
     state: State,
     built: Option<Built>,
+    heatmap: Option<(Arc<FieldLayer>, Stats)>,
+    /// What the pointer reads, in whichever view it is.
+    hovered: Option<Probe>,
+    pinned: Option<Probe>,
+    /// Where the 3D view is, and the legend over it.
+    area: egui::Rect,
+    over: egui::Rect,
     /// The cameras of the state are still to be given to the 3D and the 2D view.
     place: [bool; 2],
 }
@@ -81,6 +98,11 @@ impl Viewer {
             board,
             state,
             built: None,
+            heatmap: None,
+            hovered: None,
+            pinned: None,
+            area: egui::Rect::NOTHING,
+            over: egui::Rect::NOTHING,
             place: [true; 2],
         })
     }
@@ -130,6 +152,21 @@ impl Viewer {
                 .any(|l| l.drawing == Some(layer.key.as_str()) && wanted.hidden.contains(l.id));
             (self.drawing.visible).insert(layer.key.clone(), layer.visible && !hidden);
         }
+        let before = self.built.as_ref();
+        if before.is_none_or(|b| (b.field, b.colours) != (wanted.field, wanted.colours)) {
+            let made = heatmap(&self.board.data, &self.state);
+            debug_assert!(made.is_ok(), "{made:?}");
+            self.heatmap = made.ok().flatten().map(|layer| {
+                let stats = layer.stats();
+                (Arc::new(layer), stats)
+            });
+            let layers: Vec<_> = self.heatmap.iter().map(|(l, _)| Arc::clone(l)).collect();
+            self.scene.set_fields(layers.clone());
+            self.drawing.set_fields(&self.board.data, layers);
+            // The same places, in the new field.
+            self.pinned = self.pinned.take().and_then(|p| self.scene.read_again(&p));
+        }
+        self.scene.surroundings = wanted.around;
         self.built = Some(wanted);
     }
 
@@ -141,6 +178,7 @@ impl Viewer {
         egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
         egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
         self.build();
+        let before = self.hovered.take();
         match self.state.panes {
             Panes::Both if !narrow => {
                 let half = ui.available_width() / 2.0;
@@ -158,9 +196,14 @@ impl Viewer {
             }
             Panes::Drawing => self.show_drawing(ui),
         }
+        if self.hovered != before {
+            // The line below the views was laid out before them.
+            ui.ctx().request_repaint();
+        }
     }
 
     fn show_scene(&mut self, ui: &mut Ui) {
+        self.area = ui.available_rect_before_wrap();
         let orbit = self.state.orbit;
         let place = std::mem::take(&mut self.place[0]);
         if place {
@@ -169,7 +212,25 @@ impl Viewer {
             self.scene.camera.pitch = orbit.pitch;
             self.scene.camera.projection = orbit.projection;
         }
-        self.scene.show(ui, &BTreeSet::new());
+        self.scene.pins = (self.pinned.iter())
+            .map(|probe| Pin {
+                probe: probe.clone(),
+                label: self.state.pad.clone().unwrap_or_default(),
+            })
+            .collect();
+        let events = self.scene.show(ui, &BTreeSet::new());
+        if events.probe.is_some() {
+            self.hovered = events.probe;
+        }
+        if let Some(probe) = events.probe_clicked {
+            self.state.probe = Some(probe.world);
+            self.pinned = Some(probe);
+            ui.ctx().request_repaint();
+        } else if events.clicked.is_some() {
+            self.state.probe = None;
+            self.pinned = None;
+        }
+        self.legend(ui);
         // The view fits as it is shown, so what the state says itself comes after.
         if place && (orbit.distance, orbit.target) != (None, None) {
             let camera = &mut self.scene.camera;
@@ -192,6 +253,33 @@ impl Viewer {
         }
     }
 
+    /// Whether something lies over the 3D view at a point, or the view is not there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn covered(&self, at: egui::Pos2) -> bool {
+        !self.area.contains(at) || self.over.contains(at)
+    }
+
+    /// The colours of the field over the lower left corner of the 3D view.
+    fn legend(&mut self, ui: &Ui) {
+        self.over = egui::Rect::NOTHING;
+        let Some((layer, stats)) = &self.heatmap else {
+            return;
+        };
+        let height = (self.area.height() * 0.5).min(260.0);
+        let shown = egui::Area::new(ui.scope_id().with("legend"))
+            .fixed_pos(self.area.left_bottom() + egui::vec2(10.0, -10.0))
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let title = self.state.field.map_or("", Field::key);
+                    color_legend(ui, title, layer.scale(), Some(stats), height);
+                });
+            });
+        // Its shadow too.
+        self.over = shown.response.rect.expand(24.0);
+    }
+
     fn show_drawing(&mut self, ui: &mut Ui) {
         let place = std::mem::take(&mut self.place[1]);
         if place {
@@ -208,7 +296,7 @@ impl Viewer {
         let probe = self.state.probe.map(|p| Overlay {
             kind: OverlayKind::Point([p[0] as f32 + origin[0], p[1] as f32 + origin[1]]),
             color: Color32::YELLOW,
-            label: None,
+            label: (self.pinned.as_ref()).and_then(|p| Some(format!("{:.4}", p.reading.value()?))),
             active: true,
         });
         let events = self.drawing.show(ui, &highlight, probe.as_slice());
@@ -221,6 +309,9 @@ impl Viewer {
         }
         self.state.center = Some(self.drawing.camera.center);
         self.state.scale = Some(self.drawing.camera.scale);
+        if events.probe.is_some() {
+            self.hovered = events.probe;
+        }
         let (Some(owners), Some([x, y])) = (events.clicked, events.pointer) else {
             return;
         };
@@ -236,6 +327,10 @@ impl Viewer {
         };
         let at = [x - origin[0], y - origin[1]].map(f64::from);
         self.state.probe = Some([at[0], at[1], z]);
+        self.pinned = events.probe_clicked;
+        if let Some(probe) = &self.pinned {
+            self.state.probe = Some(probe.world);
+        }
         ui.ctx().request_repaint();
     }
 
@@ -295,6 +390,27 @@ impl Viewer {
                         ui.selectable_value(&mut state.field, Some(field), field.label());
                     }
                 });
+            ui.menu_button("Show", |ui| {
+                for (on, name) in [
+                    (Covered::Copper, "On all copper"),
+                    (Covered::Top, "On top copper"),
+                    (Covered::All, "On every surface"),
+                ] {
+                    ui.radio_value(&mut state.on, on, name);
+                }
+                ui.separator();
+                for (around, name) in [
+                    (Surroundings::Solid, "Rest solid"),
+                    (Surroundings::Ghost(0.15), "Rest see-through"),
+                    (Surroundings::Hidden, "Rest hidden"),
+                    (Surroundings::Through, "Through the board"),
+                ] {
+                    ui.radio_value(&mut state.around, around, name);
+                }
+                ui.separator();
+                ui.checkbox(&mut state.isolines, "Isolines");
+                ui.checkbox(&mut state.gaps, "Take values away");
+            });
             if ui.button("Copy state").clicked() {
                 ui.ctx().copy_text(state.to_string());
             }
@@ -311,20 +427,26 @@ impl Viewer {
             ui.separator();
             ui.label(field.label());
             ui.separator();
-            match self.state.probe {
-                Some(p) => {
-                    let [x, y, z] = p;
+            match self.hovered.as_ref().or(self.pinned.as_ref()) {
+                Some(probe) => {
+                    let [x, y, z] = probe.world;
+                    let value = match probe.reading {
+                        Reading::Value(v) => format!("{v:.4} {}", field.unit().unwrap_or_default()),
+                        Reading::None(why) if probe.field.is_some() => format!("{why:?}"),
+                        Reading::None(_) => "no field here".into(),
+                    };
+                    let on = probe.layer.as_deref().unwrap_or(&probe.name);
+                    let how = if probe.interpolated {
+                        "interpolated"
+                    } else {
+                        "sample"
+                    };
                     ui.monospace(format!(
-                        "{}{} at x {x:.3}, y {y:.3}, z {z:.3} mm (scene)",
-                        field.at(p),
-                        field
-                            .unit()
-                            .map(|unit| format!(" {unit}"))
-                            .unwrap_or_default()
+                        "{value} on {on} at x {x:.3}, y {y:.3}, z {z:.3} mm ({how})"
                     ));
                 }
                 None => {
-                    ui.label("Click the 2D view to place the probe.");
+                    ui.label("Point at the copper to read it, click to pin.");
                 }
             }
         });

@@ -31,7 +31,7 @@ fn triangle(origin: V, dir: V, a: V, b: V, c: V) -> Option<f32> {
 }
 
 /// The corners of one of a mesh's triangles, in the mesh's own frame.
-pub(super) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
+pub(crate) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
     let vertex = |index: u32| {
         let i = index as usize * 6;
         mesh.vertices.get(i..i + 3)?.first_chunk().copied()
@@ -42,13 +42,19 @@ pub(super) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
 
 /// Where the ray meets a triangle of `mesh`.
 pub(super) fn hit(mesh: &CpuMesh, indices: [u32; 3], origin: V, dir: V) -> Option<f32> {
-    let mut corners = face(mesh, indices)?;
-    // Board meshes already use scene coordinates.
-    if mesh.component.is_some() {
-        corners = corners.map(|p| apply(&mesh.transform, p));
-    }
-    let [a, b, c] = corners;
+    let [a, b, c] = placed_face(mesh, indices)?;
     triangle(origin, dir, a, b, c)
+}
+
+/// The corners of one of a mesh's triangles in the scene.
+pub(super) fn placed_face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
+    let corners = face(mesh, indices)?;
+    // The meshes of a scene's own board already use scene coordinates.
+    Some(if mesh.is_placed_by_transform() {
+        corners.map(|p| apply(&mesh.transform, p))
+    } else {
+        corners
+    })
 }
 
 /// How far a box may seem to lie behind a hit on its own surface: the two are computed

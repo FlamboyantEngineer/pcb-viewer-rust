@@ -14,16 +14,18 @@ field-viewer [--size WxH] [key=value ...]
 field-viewer --capture DIR [--size WxH] [--density N] [key=value ...]
              --shot NAME [--size WxH] [--density N] [key=value ...] [--shot ...]
     saves DIR/NAME.png for each shot and closes the window; what comes before the first shot
-    holds for all of them
+    holds for all of them; with --verify before it, the colours in the 3D view are compared with
+    what the probes read, and with the last shot that had no field
 
 keys: view side camera yaw pitch distance target projection center scale hide lid components
-      field pad probe";
+      field on around isolines gaps range pad probe";
 
 /// The command line, read.
 #[derive(Debug, PartialEq)]
 struct Options {
     base: Shot,
     capture: Option<PathBuf>,
+    verify: bool,
     shots: Vec<Shot>,
 }
 
@@ -55,6 +57,7 @@ impl Options {
                 state: State::default(),
             },
             capture: None,
+            verify: false,
             shots: Vec::new(),
         };
         while let Some(word) = args.next() {
@@ -63,6 +66,10 @@ impl Options {
             let shot = options.shots.last_mut().unwrap_or(&mut options.base);
             let read = match word.as_str() {
                 "--help" => return Err(USAGE.to_owned()),
+                "--verify" => {
+                    options.verify = true;
+                    Some(())
+                }
                 "--capture" => {
                     options.capture = Some(value()?.into());
                     Some(())
@@ -109,7 +116,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<Vec<PathBuf>, String> {
         return Ok(Vec::new());
     };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let (capture, result) = Capture::new(viewer, folder, options.shots);
+    let (capture, result) = Capture::new(viewer, folder, options.shots, options.verify);
     eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(capture))))
         .map_err(|e| e.to_string())?;
     result

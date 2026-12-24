@@ -6,11 +6,16 @@ use eframe::web_sys;
 use crate::state::State;
 use crate::viewer::Viewer;
 
-/// The state in the page's query, such as `?lid=on&field=bump`.
-fn state(window: &web_sys::Window) -> Result<State, String> {
+/// The state in the page's query, such as `?lid=on&field=bump`. A page that is hosted where it gets
+/// no query can have the same words in the canvas's `data-state`; the query is read after them.
+fn state(window: &web_sys::Window, document: &web_sys::Document) -> Result<State, String> {
+    let written = document
+        .get_element_by_id("board")
+        .and_then(|e| e.get_attribute("data-state"))
+        .unwrap_or_default();
     let query = window.location().search().unwrap_or_default();
     let mut state = State::default();
-    for word in query.trim_start_matches('?').split('&') {
+    for word in (written.split('&')).chain(query.trim_start_matches('?').split('&')) {
         if !word.is_empty() {
             state
                 .set(&word.replace("%2C", ","))
@@ -45,7 +50,7 @@ pub fn start() {
         return;
     };
     wasm_bindgen_futures::spawn_local(async move {
-        let opened = match state(&window) {
+        let opened = match state(&window, &document) {
             Ok(state) => open(&document, state).await,
             Err(error) => Err(error),
         };

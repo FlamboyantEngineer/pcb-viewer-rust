@@ -3,9 +3,10 @@
 //! The app must run eframe with the glow renderer and a depth buffer
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
+mod fields;
 mod net;
-mod occluder;
-mod picking;
+pub(crate) mod occluder;
+pub(crate) mod picking;
 mod progressive;
 mod surface;
 mod wire;
@@ -25,9 +26,27 @@ use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
+use crate::field::{Pin, Probe, Surroundings};
+
+/// Names a mesh of a scene. Filtering, progressive loading and building the same board again with
+/// the same options and models keep it; its place in [`Scene3dData::meshes`] they do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct MeshId {
+    /// Which placement of a scene: 0, or the number given to [`Scene3dData::append`].
+    pub instance: u32,
+    /// The component in its own board, `None` for a mesh of the board or an added body.
+    pub component: Option<usize>,
+    /// Counts the meshes of the component, or of the board, from 0 in the order they were built.
+    pub index: u32,
+}
+
 /// One mesh ready for upload: interleaved position and normal, in its own frame.
 #[derive(Debug, Clone)]
 pub struct CpuMesh {
+    /// Names the mesh within its scene.
+    pub id: MeshId,
+    /// The name it was built with, such as `copper_top`. Models have the names of their files.
+    pub name: Arc<str>,
     /// `x y z nx ny nz` per vertex.
     pub vertices: Arc<[f32]>,
     /// Triangles.
@@ -49,6 +68,58 @@ pub struct CpuMesh {
 }
 
 impl CpuMesh {
+    /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component.
+    pub fn layer_id(&self) -> Option<&str> {
+        (self.id.component.is_none()).then(|| pcb_scene3d::mesh::layer_id(&self.name))
+    }
+
+    /// The foil that must be shown too for this mesh to be shown ([`Mesh::requires_layer`]).
+    pub fn requires_layer(&self) -> Option<&'static str> {
+        let own = self.id.component.is_none();
+        own.then(|| pcb_scene3d::mesh::requires_layer(&self.name))?
+    }
+
+    /// Where the vertices are, in the mesh's own frame and in the order samples are given.
+    pub fn positions(&self) -> impl ExactSizeIterator<Item = [f32; 3]> {
+        let vertices = self.vertices.as_chunks::<6>().0.iter();
+        vertices.map(|&[x, y, z, ..]| [x, y, z])
+    }
+
+    /// Whether the vertices have yet to be moved by [`Self::transform`] to be in the scene.
+    fn is_placed_by_transform(&self) -> bool {
+        self.component.is_some() || self.id.instance != 0
+    }
+
+    /// A mesh that only carries samples: it has a place and no appearance.
+    pub(crate) fn plain(
+        id: MeshId,
+        name: &str,
+        positions: &[[f32; 3]],
+        indices: &[u32],
+        transform: [f32; 16],
+    ) -> Self {
+        let mut bounds = EMPTY_BOX;
+        let mut vertices = Vec::with_capacity(positions.len() * 6);
+        for &p in positions {
+            grow(&mut bounds, apply(&transform, p));
+            vertices.extend_from_slice(&p);
+            vertices.extend_from_slice(&[0.0, 0.0, 1.0]);
+        }
+        Self {
+            id,
+            name: name.into(),
+            vertices: vertices.into(),
+            indices: indices.into(),
+            color: [0.7, 0.7, 0.7, 1.0],
+            surface: Surface::Model,
+            metallic: 0.0,
+            roughness: 0.5,
+            transform,
+            component: None,
+            bounds,
+        }
+    }
+
     fn prepare(m: &Mesh, materials: &[pcb_scene3d::Material], model: bool) -> Self {
         let mut vertices = Vec::with_capacity(m.positions.len() * 6);
         for (p, n) in m.positions.iter().zip(&m.normals) {
@@ -62,6 +133,8 @@ impl CpuMesh {
             material.map_or(Surface::Model, |m| Surface::from_name(&m.name))
         };
         Self {
+            id: MeshId::default(),
+            name: Arc::from(m.name.as_str()),
             surface,
             metallic: material.map_or(0.0, |m| m.metallic),
             roughness: material.map_or(0.5, |m| m.roughness),
@@ -94,6 +167,7 @@ pub struct Scene3dData {
     // The solid board meshes, for occlusion during selection.
     occluders: Vec<occluder::Occluder>,
     generation: u64,
+    revision: u64,
 }
 
 fn to_srgb(c: [f32; 4]) -> [f32; 4] {
@@ -116,14 +190,14 @@ fn m32(m: &Mat4) -> [f32; 16] {
     m.map(|v| v as f32)
 }
 
-fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
+pub(crate) fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
     for i in 0..3 {
         b.0[i] = b.0[i].min(p[i]);
         b.1[i] = b.1[i].max(p[i]);
     }
 }
 
-const EMPTY_BOX: ([f32; 3], [f32; 3]) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+pub(crate) const EMPTY_BOX: ([f32; 3], [f32; 3]) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
 
 fn next_generation() -> u64 {
     static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -141,6 +215,7 @@ impl Scene3dData {
             origin: self.origin,
             thickness: self.thickness,
             generation: next_generation(),
+            revision: self.revision,
             missing_models: self.missing_models.clone(),
             ..Self::default()
         };
@@ -205,7 +280,75 @@ impl Scene3dData {
         mesh.transform = transform;
         mesh.component = component;
         mesh.bounds = b;
+        // The meshes of one component, and those of the board, are pushed together.
+        let same = self.meshes.iter().rev();
+        mesh.id = MeshId {
+            instance: 0,
+            component,
+            index: same.take_while(|m| m.component == component).count() as u32,
+        };
         self.meshes.push(mesh);
+    }
+
+    /// Which geometry this is. Data computed for it names it, and is refused by another
+    /// ([`crate::field::FieldLayer`]). Filtering and loading more components keep it.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Gives the geometry a revision of the host's own, such as one of the document and its
+    /// variant, so that data stays valid when the same scene is built again.
+    #[must_use]
+    pub fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = revision;
+        self
+    }
+
+    /// The mesh with a name.
+    pub fn mesh(&self, id: MeshId) -> Option<&CpuMesh> {
+        self.meshes.iter().find(|m| m.id == id)
+    }
+
+    /// Adds `other` again at another place, for an assembly of boards. Its meshes get `instance`
+    /// in their [`MeshId`], and its components are numbered from `first_component` on, for
+    /// selecting and picking. The scene gets a new revision. Load all components before.
+    ///
+    /// # Errors
+    /// [`FieldError`](ecad_field::FieldError) when the number is 0 or taken, or the transform is
+    /// not usable.
+    pub fn append(
+        &mut self,
+        other: &Self,
+        placement: &ecad_field::Transform,
+        instance: u32,
+        first_component: usize,
+    ) -> Result<(), ecad_field::FieldError> {
+        let taken = self.meshes.iter().any(|m| m.id.instance == instance);
+        if instance == 0 || taken {
+            return Err(ecad_field::FieldError::Index {
+                index: instance as usize,
+                len: self.meshes.len(),
+            });
+        }
+        let first = self.meshes.len();
+        for mesh in &other.meshes {
+            let id = MeshId {
+                instance,
+                ..mesh.id
+            };
+            let world = mul(placement.matrix(), &mesh.transform.map(f64::from));
+            let component = mesh.component.map(|c| c + first_component);
+            self.place(mesh.clone(), m32(&world), component);
+            if let Some(placed) = self.meshes.last_mut() {
+                placed.id = id;
+            }
+        }
+        let occluders = other.occluders.iter();
+        self.occluders
+            .extend(occluders.map(|o| occluder::Occluder::new(first + o.mesh)));
+        self.generation = next_generation();
+        self.revision = next_generation();
+        Ok(())
     }
 
     /// Converts a scene point to board millimetres (X, Y) and height above the board
@@ -441,7 +584,7 @@ impl OrbitCamera {
 }
 
 /// The distances at which a ray enters and leaves a box, if it meets it.
-fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<(f32, f32)> {
+pub(crate) fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Option<(f32, f32)> {
     let (mut t0, mut t1) = (0.0f32, f32::INFINITY);
     for i in 0..3 {
         let inv = 1.0 / d[i];
@@ -469,6 +612,13 @@ pub struct Scene3dEvents {
     pub hovered: Option<usize>,
     /// Shift, Ctrl or Cmd held on the click.
     pub additive: bool,
+    /// The visible surface under the pointer and what the fields say there
+    /// ([`Scene3dView::set_fields`]). Only while there are fields.
+    pub probe: Option<Probe>,
+    /// The same where the view was clicked.
+    pub probe_clicked: Option<Probe>,
+    /// The pin that was clicked, by its place in [`Scene3dView::pins`].
+    pub pin_clicked: Option<usize>,
 }
 
 /// The parts of the scene a view shows.
@@ -527,6 +677,11 @@ pub struct Scene3dView {
     /// 0 leaves it as it is, 1 hides it. [`NET_FADE`] by default; hosts may change it.
     pub dim: f32,
     net: Option<Arc<Scene3dData>>,
+    /// How meshes without a field are shown while a field is.
+    pub surroundings: Surroundings,
+    /// Probes that stay on the picture.
+    pub pins: Vec<Pin>,
+    fields: fields::Fields,
     fitted: bool,
     last: (Rect, [f32; 16]),
     /// The component under a point, so that a resting pointer is picked once.
@@ -563,6 +718,9 @@ impl Scene3dView {
             net_color: NET_COLOR,
             dim: NET_FADE,
             net: None,
+            surroundings: Surroundings::default(),
+            pins: Vec::new(),
+            fields: fields::Fields::default(),
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
             last_pick: None,
@@ -576,6 +734,7 @@ impl Scene3dView {
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         self.data = data;
         self.last_pick = None;
+        self.fields.scene_changed(&self.data);
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
@@ -746,10 +905,12 @@ impl Scene3dView {
             && !response.dragged()
         {
             ev.hovered = self.pick(rect, shown, p);
+            ev.probe = self.probe(rect, shown, p);
         }
         if let Some(p) = response.interact_pointer_pos() {
             if response.clicked() {
                 ev.clicked = Some(self.pick(rect, shown, p));
+                ev.probe_clicked = self.probe(rect, shown, p);
                 ev.additive =
                     ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
             }
@@ -766,6 +927,12 @@ impl Scene3dView {
         let vp = self.camera.view_proj(aspect, near, far);
         self.last = (rect, vp);
         ui.painter().rect_filled(rect, 0.0, self.background);
+        if response.clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            ev.pin_clicked = self.pin_at(p);
+        }
+        let fields = self.field_frame(ui.ctx().pixels_per_point());
         let data = self.data.clone();
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
         let look = self.look();
@@ -777,6 +944,7 @@ impl Scene3dView {
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.failed;
+                let fields_failed = g.fields.failed;
                 g.paint(
                     painter.gl(),
                     &data,
@@ -785,10 +953,11 @@ impl Scene3dView {
                     &vp,
                     &selected,
                     shown,
+                    &fields,
                     eye,
                     fwd,
                 );
-                if g.failed != failed {
+                if g.failed != failed || g.fields.failed != fields_failed {
                     // Let the host see [`Self::unavailable`] on an idle screen too.
                     ctx.request_repaint();
                 }
@@ -798,6 +967,7 @@ impl Scene3dView {
             rect,
             callback: Arc::new(cb),
         });
+        self.paint_pins(&ui.painter_at(rect), rect, shown);
         ev
     }
 }
@@ -970,6 +1140,8 @@ mod selection_tests {
 
     fn mesh(component: Option<usize>, x: f32) -> CpuMesh {
         CpuMesh {
+            id: MeshId::default(),
+            name: "".into(),
             component,
             bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
             color: [0.2, 0.8, 0.1, 1.0],
@@ -1145,10 +1317,10 @@ mod selection_tests {
 /// Identity of a mesh's shared vertex and index buffers: placements of one model have
 /// the same key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct BufferKey(usize, usize);
+pub(crate) struct BufferKey(usize, usize);
 
 impl BufferKey {
-    fn of(m: &CpuMesh) -> Self {
+    pub(crate) fn of(m: &CpuMesh) -> Self {
         Self(
             Arc::as_ptr(&m.vertices).cast::<f32>().addr(),
             Arc::as_ptr(&m.indices).cast::<u32>().addr(),
@@ -1190,7 +1362,7 @@ fn same_buffers(order: &[BufferKey], data: &Scene3dData, net: Option<&Scene3dDat
     meshes.map(BufferKey::of).eq(order.iter().copied())
 }
 
-pub(crate) use gl::free_orphans;
+pub(crate) use gl::{Orphan, abandon, free_orphans};
 
 #[expect(
     unsafe_code,
@@ -1206,6 +1378,8 @@ mod gl {
     use egui_glow::glow::{self, HasContext as _};
 
     use super::{BufferKey, Scene3dData, upload_plan};
+    use crate::field::Surroundings;
+    use crate::field::gpu::FieldGpu;
     use crate::glsl::ContextId;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1292,6 +1466,8 @@ mod gl {
         emissive: Option<glow::UniformLocation>,
         tint: Option<glow::UniformLocation>,
         fade: Option<glow::UniformLocation>,
+        ghost: Option<glow::UniformLocation>,
+        gaps: Option<glow::UniformLocation>,
     }
 
     impl Uniforms {
@@ -1309,6 +1485,8 @@ mod gl {
                 emissive: at("u_emissive"),
                 tint: at("u_tint"),
                 fade: at("u_fade"),
+                ghost: at("u_ghost"),
+                gaps: at("u_gaps"),
             }
         }
     }
@@ -1329,6 +1507,7 @@ mod gl {
         /// The buffers of each mesh of the scene last uploaded, in scene order, then those
         /// of the net overlay.
         order: Vec<BufferKey>,
+        pub(super) fields: FieldGpu,
     }
 
     // SAFETY: raw GL handles are plain integers or JS objects owned by the one GL context; they are
@@ -1337,11 +1516,15 @@ mod gl {
 
     /// A GL object of a dropped view, freed by the next paint on its context.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum Orphan {
+    pub(crate) enum Orphan {
         /// A mesh's vertex array and its vertex and index buffers.
         Mesh(glow::VertexArray, glow::Buffer, glow::Buffer),
-        /// The index buffer of a mesh's edges.
-        Lines(glow::Buffer),
+        /// A buffer of its own, such as the edges of a mesh or the values of a field.
+        Buffer(glow::Buffer),
+        /// A vertex array whose buffers are listed apart.
+        Array(glow::VertexArray),
+        /// A texture.
+        Texture(glow::Texture),
         /// A view's shader program.
         Program(glow::Program),
     }
@@ -1368,6 +1551,13 @@ mod gl {
         out
     }
 
+    /// Leaves objects of `context` to its next paint.
+    pub(crate) fn abandon(context: &ContextId, objects: impl IntoIterator<Item = Orphan>) {
+        if let Ok(mut all) = ORPHANS.lock() {
+            all.extend(objects.into_iter().map(|o| (context.clone(), o)));
+        }
+    }
+
     /// Frees the objects that dropped 3D views left in `gl`.
     pub(crate) fn free_orphans(gl: &Arc<glow::Context>) {
         for o in take_orphans(&ContextId::of(gl)) {
@@ -1378,7 +1568,9 @@ mod gl {
                         gl.delete_buffer(vbo);
                         gl.delete_buffer(ebo);
                     }
-                    Orphan::Lines(buffer) => gl.delete_buffer(buffer),
+                    Orphan::Buffer(buffer) => gl.delete_buffer(buffer),
+                    Orphan::Array(array) => gl.delete_vertex_array(array),
+                    Orphan::Texture(texture) => gl.delete_texture(texture),
                     Orphan::Program(p) => gl.delete_program(p),
                 }
             }
@@ -1393,7 +1585,7 @@ mod gl {
                 .buffers
                 .drain()
                 .flat_map(|(_, up)| {
-                    let lines = up.lines.map(|(buffer, _)| Orphan::Lines(buffer));
+                    let lines = up.lines.map(|(buffer, _)| Orphan::Buffer(buffer));
                     std::iter::once(Orphan::Mesh(up.vao, up.vbo, up.ebo)).chain(lines)
                 })
                 .chain(self.program.take().map(Orphan::Program))
@@ -1401,9 +1593,7 @@ mod gl {
             let Some(context) = self.context.take() else {
                 return;
             };
-            if let Ok(mut all) = ORPHANS.lock() {
-                all.extend(objects.into_iter().map(|o| (context.clone(), o)));
-            }
+            abandon(&context, objects);
         }
     }
 
@@ -1523,6 +1713,7 @@ mod gl {
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
             shown: super::Shown,
+            fields: &super::fields::FieldFrame,
             eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
@@ -1578,12 +1769,20 @@ mod gl {
                     {
                         let (color, emission) = super::material(m, selected);
                         let lines = look.lines(m, color);
+                        let on_net = i >= board;
+                        let ghost = if on_net { 1.0 } else { fields.presence(i) };
                         // Lines are opaque, whatever the faces are.
-                        let own = lines.map_or_else(|| Pass::of(m), |_| Pass::Opaque);
-                        if own != pass || !shown.has(m) {
+                        let own = match lines {
+                            _ if ghost < 1.0 => Pass::Translucent,
+                            Some(_) => Pass::Opaque,
+                            None => Pass::of(m),
+                        };
+                        if own != pass || !shown.has(m) || ghost <= 0.0 {
                             continue;
                         }
-                        let on_net = i >= board;
+                        let gaps = if on_net { fields.gaps() } else { 0.0 };
+                        gl.uniform_1_f32(u.ghost.as_ref(), ghost);
+                        gl.uniform_1_f32(u.gaps.as_ref(), gaps);
                         if on_net != offset {
                             // The net's copper lies on the board's own surfaces: pull it
                             // slightly toward the eye so it wins the depth test.
@@ -1640,6 +1839,29 @@ mod gl {
                             }
                         }
                     }
+                    // A field covers opaque surfaces and lies under see-through ones. When it is
+                    // seen through the board, it is drawn last and hidden by nothing else.
+                    let through = fields.surroundings == Surroundings::Through;
+                    let last = if through {
+                        Pass::Translucent
+                    } else {
+                        Pass::Opaque
+                    };
+                    if pass == last {
+                        if through {
+                            gl.depth_mask(true);
+                            gl.clear(glow::DEPTH_BUFFER_BIT);
+                        }
+                        let buffers = &self.buffers;
+                        let resident = |m: &super::CpuMesh| {
+                            let up = buffers.get(&BufferKey::of(m))?;
+                            Some((up.vao, up.count))
+                        };
+                        let draws = fields.draws(data, shown);
+                        self.fields.paint(gl, &draws, vp, fields.density, resident);
+                        gl.use_program(Some(program));
+                        offset = false;
+                    }
                 }
                 gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.disable(glow::CULL_FACE);
@@ -1673,6 +1895,8 @@ mod gl {
                 (0.0, Pass::Translucent),
             ] {
                 let mesh = CpuMesh {
+                    id: super::super::MeshId::default(),
+                    name: "".into(),
                     vertices: Arc::default(),
                     indices: Arc::default(),
                     color: [0.2, 0.8, 0.1, alpha],
@@ -1785,7 +2009,7 @@ mod gl {
             let mut want = vec![
                 mesh(1),
                 mesh(2),
-                Orphan::Lines(glow::NativeBuffer(id(32))),
+                Orphan::Buffer(glow::NativeBuffer(id(32))),
                 Orphan::Program(glow::NativeProgram(id(9))),
             ];
             want.sort_by_key(|o| format!("{o:?}"));
