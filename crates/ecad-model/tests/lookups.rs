@@ -180,6 +180,14 @@ fn each_signal_has_its_own_length() {
     let pair = rows(&board, RowKind::Pairs).next().unwrap();
     assert!(matches!(pair, Row::Pair(_, None)));
     assert_eq!(pair.nets(&board), [0, 1]);
+    // It has no ends, and is still about the parts on its nets.
+    assert!(!pair.references(|r| r == "U1"));
+    assert!(pair.touches(&board, |r| r == "U1") && !pair.touches(&board, |r| r == "U3"));
+    assert!(paths[0].touches(&board, |r| r == "U2") && !paths[0].touches(&board, |r| r == "U3"));
+    board.lengths.nets[1].skipped = Some(SkipReason::Power);
+    let skipped = rows(&board, RowKind::Paths).last().unwrap();
+    assert!(matches!(skipped, Row::Skipped(_)));
+    assert!(skipped.touches(&board, |r| r == "U1") && !skipped.touches(&board, |r| r == "U3"));
 }
 
 #[test]

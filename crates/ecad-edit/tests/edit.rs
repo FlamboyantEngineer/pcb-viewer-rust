@@ -1046,6 +1046,7 @@ struct Tool {
     /// What happens during the check after a burst.
     meanwhile: Option<fn(&mut Snapshot)>,
     checks: bool,
+    wrote: bool,
     keeps_written: bool,
     reads: usize,
 }
@@ -1060,6 +1061,7 @@ impl Tool {
             },
             meanwhile: None,
             checks: true,
+            wrote: false,
             keeps_written: false,
             reads: 0,
         }
@@ -1092,6 +1094,7 @@ impl Target for Tool {
         changes: &[Change],
     ) -> Result<Applied, ApplyError<String>> {
         assert_eq!(self.unsupported(expected, changes), []);
+        self.wrote = true;
         self.board.apply(title, expected, changes)
     }
 
@@ -1100,7 +1103,7 @@ impl Target for Tool {
     }
 
     fn errors(&mut self) -> Result<Option<Vec<String>>, String> {
-        if self.board.now.board.tracks.is_empty() {
+        if !self.wrote {
             return Ok(self.checks.then(Vec::new));
         }
         if let Some(meanwhile) = self.meanwhile.take() {
@@ -1199,6 +1202,31 @@ fn what_the_user_does_during_the_check_is_named() {
     });
     let report = run(&mut busy, &base, plan, &options, |_, _| vec![]).unwrap();
     assert_eq!(report.changed_after, ["components", "pads", "tracks"]);
+}
+
+#[test]
+fn a_net_that_goes_with_its_last_track_is_no_change_of_someone_else() {
+    // PV-EDIT-5.8
+    let mut base = board();
+    let net = |name: &str| Net {
+        name: name.into(),
+        class: None,
+    };
+    base.board.nets.extend([net("SPARE"), net("LATER")]);
+    let (spare, later) = (Some(2), Some(3));
+    track(&mut base, "t1", spare, at(5.0, 2.0), at(8.0, 2.0));
+    track(&mut base, "t2", later, at(5.0, 3.0), at(8.0, 3.0));
+    let plan = vec![Change::RemoveTrack { id: "t1".into() }];
+    let options = Options::default();
+    let mut tool = Tool::new(base.clone());
+    tool.meanwhile = Some(|s| {
+        s.board.nets.remove(2);
+        s.board.tracks[0].net = Some(2);
+    });
+    let report = run(&mut tool, &base, plan.clone(), &options, |_, _| vec![]).unwrap();
+    assert_eq!(report.applied, plan);
+    assert_eq!(report.board.unwrap().board.nets.len(), 3);
+    assert_eq!(report.changed_after, Vec::<String>::new());
 }
 
 #[test]

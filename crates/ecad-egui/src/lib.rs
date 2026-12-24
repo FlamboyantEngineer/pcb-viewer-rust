@@ -61,12 +61,10 @@ pub use canvas::{
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
 #[cfg(feature = "legend")]
-pub use item::{ItemEvents, ItemView};
+pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
 pub use navigation::{NavigationScheme, ViewKind};
-#[cfg(feature = "legend")]
-pub use scene3d::scene_legend;
 pub use scene3d::{
     ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Projection,
     Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
@@ -75,6 +73,8 @@ pub use scene3d::{
     LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,
     SceneLayer, SceneState, triangles_text,
 };
+#[cfg(feature = "legend")]
+pub use scene3d::{scene_legend, scene_legend_within};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the
 /// keyboard focus do, never what is typed in a text field or meant as a shortcut of the

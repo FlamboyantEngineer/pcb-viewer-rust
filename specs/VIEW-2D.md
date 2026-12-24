@@ -30,8 +30,9 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   A view that was never shown has no camera to restore and fits. With the feature `serde` states, cameras,
   layer styles and navigation schemes can be saved; missing fields have their defaults.
 - **1.11** `set_side` shows the other side of the board in the same view (PV-DRAW-2.14). The camera stays on
-  its place at its zoom, layers that a person switched stay as they are, and the others follow the side. Only
-  the layers whose colour changes, the outer copper, are prepared again.
+  its place at its zoom, layers that a person switched stay as they are, also when the board is turned
+  back, and the others follow the side. Only the layers whose colour changes, the outer copper, are
+  prepared again.
 
 ## PV-V2D-2 Navigation
 
@@ -127,6 +128,9 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **5.4** All pins with a selected number are highlighted. When the selection changes, a unit that has one of
   them comes on screen, unless the one shown does, and its pin comes into view. The view stays where a person
   moved it while the selection is the same.
+- **5.5** `show_with` takes what a host adds: the pads of the selected pins, which are highlighted and come into
+  view with them, controls in the pane of the footprint, and a pane for a 3D model that the host keeps itself.
+  That pane still has the title and the count of triangles of the whole model.
 
 ## Desktop checks
 

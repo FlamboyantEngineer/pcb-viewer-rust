@@ -169,6 +169,33 @@ fn an_assembly_variant_decides_which_models_are_not_fitted() {
     assert_eq!(hovered(&mut h, &mut v), [Some(0), None]);
 }
 
+/// PV-V3D-4.4
+#[test]
+fn a_part_is_seen_as_selected_while_its_model_is_shown() {
+    let mut h = Harness::new();
+    let mut b = board();
+    b.components.push(Component::default());
+    let mut v = view(&b);
+    let mut seen = |v: &mut Scene3dView, selected: &[usize]| {
+        let selected = selected.iter().copied().collect();
+        h.frame_only(|ui| {
+            v.show(ui, &selected);
+        });
+        v.shown_selection().into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(seen(&mut v, &[1]), [1]);
+    assert_eq!(seen(&mut v, &[0, 1, 2]), [0, 1], "2 has no model");
+    v.layers.set(SceneLayer::NotFitted, false);
+    assert_eq!(seen(&mut v, &[0, 1]), [0]);
+    let hidden = v.data().meshes.iter().filter(|m| m.component == Some(1));
+    let shown = v.shown_meshes().count();
+    assert_eq!(shown + hidden.count(), v.data().meshes.len());
+    v.show_components = false;
+    assert_eq!(seen(&mut v, &[0, 1]), [0; 0]);
+    v.show_components = true;
+    assert_eq!(seen(&mut v, &[]), [0; 0]);
+}
+
 /// PV-V3D-4.8
 #[test]
 fn the_copper_of_a_net_has_the_layers_of_the_board() {
@@ -325,4 +352,29 @@ fn a_click_in_the_legend_hides_a_layer_and_an_alt_click_shows_only_it() {
         assert!(changed, "{text}");
         assert_eq!(visible.len(), shown, "{text}: {visible:?}");
     }
+}
+
+/// PV-V3D-4.9: the rows scroll in the height they are given, below the two buttons.
+#[cfg(feature = "legend")]
+#[test]
+fn a_legend_keeps_to_its_height() {
+    let b = board();
+    let mut v = view(&b);
+    let mut h = Harness::new();
+    let mut height = |max: f32| {
+        let mut used = 0.0;
+        for _ in 0..3 {
+            h.frame_only(|ui| {
+                let legend = |ui: &mut egui::Ui| {
+                    ecad_egui::scene_legend_within(ui, &mut v, &b, max);
+                };
+                used = ui.scope(legend).response.rect.height();
+            });
+        }
+        used
+    };
+    let whole = height(f32::INFINITY);
+    let low = height(60.0);
+    assert!(whole > 150.0, "{whole}");
+    assert!(low > 60.0 && low < 110.0, "{low}");
 }
