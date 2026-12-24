@@ -56,7 +56,7 @@ pub mod trace;
 pub mod volume;
 
 pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
-pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Stated};
+pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Registered, Stated};
 pub use contour::{Contour, Contours, contours};
 pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
 pub use frame::{FieldInfo, FrameId};

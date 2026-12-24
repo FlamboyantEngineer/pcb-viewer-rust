@@ -57,8 +57,11 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 
 - **43.1** `Difference::new` needs the host to state that both fields are the same quantity and lie in
   the same places, and which parts of the frames must be equal (`Stated`). Units, frames, numbers of
-  samples and places are checked. Nothing is converted.
-- **43.2** The value is the first field less the second, with its sign.
+  samples and places are checked, on every surface that has both, also where the same samples lie on
+  several instances of a board. Nothing is converted. A grid that both fields share over many meshes
+  is subtracted once, and its places count once in `coverage`. On a second board it is another grid.
+- **43.2** The value is the first field less the second, with its sign. It lies where the first field
+  lies on that surface, and is read between samples only where both are.
 - **43.3** Where either field has no value the difference has none. `coverage` counts those places.
 - **43.4** The scale is symmetric about 0: to the largest difference, or to the limit of `with_limit`.
 - **43.5** A surface that only one field is on has no difference and is listed by `apart`.

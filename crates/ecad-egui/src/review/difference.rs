@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ecad_field::{
-    ColorScale, CompareError, Compatible, Coverage, FieldError, FieldInfo, Mapping, Reading,
-    Samples, Stated, Validity,
+    ColorScale, CompareError, Compatible, Coverage, FieldError, FieldInfo, Grid2, Interpolation,
+    Mapping, Reading, Registered, Samples, Stated, Validity,
 };
 
 use crate::field::{FieldLayer, Part, Probe, SurfaceSamples};
@@ -83,66 +83,115 @@ pub struct Difference {
     apart: usize,
 }
 
-/// Samples of both fields on one surface, less each other.
-type Made = Result<(SurfaceSamples, Coverage), DifferenceError>;
+/// Samples of both fields on one surface, less each other, and where they overlap. The coverage is
+/// `None` when that of the same two grids was given before.
+type Made = Result<(SurfaceSamples, Option<Coverage>), DifferenceError>;
 
-fn less(
-    name: &dyn Fn() -> String,
-    a: (&FieldInfo, &SurfaceSamples),
-    b: (&FieldInfo, &SurfaceSamples),
+/// Where a grid lies and how it is read, by every bit.
+type GridPlace = ([usize; 2], [[u64; 3]; 3], Interpolation);
+
+fn place(grid: &Grid2) -> GridPlace {
+    let [u, v] = grid.step();
+    let bits = [grid.origin(), u, v].map(|p| p.map(f64::to_bits));
+    (grid.size(), bits, grid.interpolation)
+}
+
+/// The samples of both fields.
+type Pair = (u64, u64);
+
+/// The differences made so far. Only what follows from the samples alone is kept by the samples:
+/// where they lie is another matter on every surface.
+struct Subtraction<'a> {
+    infos: [&'a FieldInfo; 2],
     stated: Stated,
     tolerance: f64,
-) -> Made {
-    let samples = |x: &Samples, y: &Samples| {
-        let pair = Compatible::samples((a.0, x), (b.0, y), stated)?;
-        Ok::<_, CompareError>((pair.difference(), pair.coverage()))
-    };
-    Ok(match (a.1, b.1) {
-        (SurfaceSamples::Vertices(x), SurfaceSamples::Vertices(y)) => {
-            let (made, coverage) = samples(x, y)?;
-            (SurfaceSamples::Vertices(made), coverage)
+    values: HashMap<Pair, Result<(Samples, Coverage), CompareError>>,
+    /// One grid lies on many meshes. It counts once, and stays one texture.
+    grids: HashMap<(Pair, [GridPlace; 2]), Arc<Grid2>>,
+}
+
+impl Subtraction<'_> {
+    fn samples(&mut self, x: &Samples, y: &Samples) -> Result<(Samples, Coverage), CompareError> {
+        let [a, b] = self.infos;
+        let stated = self.stated;
+        let made = self.values.entry((x.version(), y.version()));
+        let made = made.or_insert_with(|| {
+            let pair = Compatible::samples((a, x), (b, y), stated)?;
+            Ok((pair.difference(), pair.coverage()))
+        });
+        made.clone()
+    }
+
+    fn grid(
+        &mut self,
+        x: &Grid2,
+        y: &Grid2,
+    ) -> Result<(Arc<Grid2>, Option<Coverage>), CompareError> {
+        let [a, b] = self.infos;
+        let pair = Registered::new((a, x), (b, y), self.stated, self.tolerance)?;
+        let versions = (x.samples().version(), y.samples().version());
+        let key = (versions, [place(x), place(y)]);
+        if let Some(known) = self.grids.get(&key) {
+            return Ok((Arc::clone(known), None));
         }
-        (SurfaceSamples::Triangles(x), SurfaceSamples::Triangles(y)) => {
-            let (made, coverage) = samples(x, y)?;
-            (SurfaceSamples::Triangles(made), coverage)
-        }
-        (
-            SurfaceSamples::Cells {
-                values: x,
-                of_triangle,
-            },
-            SurfaceSamples::Cells {
-                values: y,
-                of_triangle: other,
-            },
-        ) if of_triangle == other => {
-            let (values, coverage) = samples(x, y)?;
-            let of_triangle = Arc::clone(of_triangle);
-            let made = SurfaceSamples::Cells {
-                values,
-                of_triangle,
-            };
-            (made, coverage)
-        }
-        (
-            SurfaceSamples::Grid { grid: x, reach },
-            SurfaceSamples::Grid {
-                grid: y,
-                reach: other,
-            },
-        ) => {
-            let pair = Compatible::grids((a.0, x), (b.0, y), stated, tolerance)?;
-            let coverage = pair.coverage();
-            let grid = pair.difference().map_err(|_| CompareError::Registration)?;
-            let made = SurfaceSamples::Grid {
-                grid: Arc::new(grid),
-                // Beyond the reach of either, that one has no value.
-                reach: reach.min(*other),
-            };
-            (made, coverage)
-        }
-        _ => return Err(DifferenceError::Association(name())),
-    })
+        let (values, coverage) = self.samples(x.samples(), y.samples())?;
+        let made = pair.with_samples(values);
+        let made = Arc::new(made.map_err(|_| CompareError::Registration)?);
+        self.grids.insert(key, Arc::clone(&made));
+        Ok((made, Some(coverage)))
+    }
+
+    fn surface(
+        &mut self,
+        name: &dyn Fn() -> String,
+        a: &SurfaceSamples,
+        b: &SurfaceSamples,
+    ) -> Made {
+        Ok(match (a, b) {
+            (SurfaceSamples::Vertices(x), SurfaceSamples::Vertices(y)) => {
+                let (made, coverage) = self.samples(x, y)?;
+                (SurfaceSamples::Vertices(made), Some(coverage))
+            }
+            (SurfaceSamples::Triangles(x), SurfaceSamples::Triangles(y)) => {
+                let (made, coverage) = self.samples(x, y)?;
+                (SurfaceSamples::Triangles(made), Some(coverage))
+            }
+            (
+                SurfaceSamples::Cells {
+                    values: x,
+                    of_triangle,
+                },
+                SurfaceSamples::Cells {
+                    values: y,
+                    of_triangle: other,
+                },
+            ) if of_triangle == other => {
+                let (values, coverage) = self.samples(x, y)?;
+                let of_triangle = Arc::clone(of_triangle);
+                let made = SurfaceSamples::Cells {
+                    values,
+                    of_triangle,
+                };
+                (made, Some(coverage))
+            }
+            (
+                SurfaceSamples::Grid { grid: x, reach },
+                SurfaceSamples::Grid {
+                    grid: y,
+                    reach: other,
+                },
+            ) => {
+                let (grid, coverage) = self.grid(x, y)?;
+                let made = SurfaceSamples::Grid {
+                    grid,
+                    // Beyond the reach of either, that one has no value.
+                    reach: reach.min(*other),
+                };
+                (made, coverage)
+            }
+            _ => return Err(DifferenceError::Association(name())),
+        })
+    }
 }
 
 fn same_surface(a: Option<&CpuMesh>, b: Option<&CpuMesh>) -> bool {
@@ -182,8 +231,13 @@ impl Difference {
         let mut made: Vec<(usize, SurfaceSamples)> = Vec::new();
         let mut coverage = Coverage::default();
         let mut apart = 0;
-        // One grid lies on many meshes. It is subtracted once, and stays one texture.
-        let mut grids: HashMap<(u64, u64), Option<SurfaceSamples>> = HashMap::new();
+        let mut subtraction = Subtraction {
+            infos: [a.info(), b.info()],
+            stated,
+            tolerance,
+            values: HashMap::new(),
+            grids: HashMap::new(),
+        };
         for (key, i) in places(scene, a)? {
             let Some(j) = of_b.remove(&key) else {
                 apart += 1;
@@ -193,37 +247,18 @@ impl Difference {
             if !same_surface(x.place.own(), y.place.own()) {
                 return Err(DifferenceError::Association(title(scene, &key)));
             }
-            let versions = (x.samples.samples().version(), y.samples.samples().version());
-            let reaches = match (&x.samples, &y.samples) {
-                (SurfaceSamples::Grid { reach: r, .. }, SurfaceSamples::Grid { reach: s, .. }) => {
-                    Some(r.min(*s))
-                }
-                _ => None,
-            };
-            let known = reaches.and_then(|reach| Some((reach, grids.get(&versions)?)));
-            if let Some((reach, known)) = known {
-                if let Some(SurfaceSamples::Grid { grid, .. }) = known {
-                    let grid = Arc::clone(grid);
-                    made.push((i, SurfaceSamples::Grid { grid, reach }));
-                }
-                continue;
-            }
-            let (x, y) = ((a.info(), &x.samples), (b.info(), &y.samples));
-            let found = match less(&|| title(scene, &key), x, y, stated, tolerance) {
+            match subtraction.surface(&|| title(scene, &key), &x.samples, &y.samples) {
                 Ok((samples, some)) => {
+                    let some = some.unwrap_or_default();
                     coverage.both += some.both;
                     coverage.only_a += some.only_a;
                     coverage.only_b += some.only_b;
                     coverage.neither += some.neither;
-                    made.push((i, samples.clone()));
-                    Some(samples)
+                    made.push((i, samples));
                 }
                 // Other surfaces may still have one.
-                Err(DifferenceError::Fields(CompareError::NoOverlap)) => None,
+                Err(DifferenceError::Fields(CompareError::NoOverlap)) => {}
                 Err(e) => return Err(e),
-            };
-            if reaches.is_some() {
-                grids.insert(versions, found);
             }
         }
         if made.is_empty() {
@@ -369,4 +404,54 @@ fn places(
         out.insert(key, i);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reading::Value;
+    use super::*;
+    use ecad_field::{FrameMatch, Transform};
+
+    fn grid(first: f32) -> Grid2 {
+        let values = (0_u8..12).map(|i| Value(first + f32::from(i)));
+        let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        Grid2::new([4, 3], [0.0; 3], step, Samples::from_readings(values)).unwrap()
+    }
+
+    #[test]
+    fn many_meshes_and_boards_cost_one_subtraction() {
+        let info = FieldInfo::default();
+        let mut made = Subtraction {
+            infos: [&info, &info],
+            stated: Stated {
+                same_quantity: true,
+                registered: true,
+                frames: FrameMatch::ANY,
+            },
+            tolerance: 0.0,
+            values: HashMap::new(),
+            grids: HashMap::new(),
+        };
+        let (a, b) = (grid(5.0), grid(2.0));
+        let (first, coverage) = made.grid(&a, &b).unwrap();
+        assert_eq!(coverage.unwrap().both, 12);
+        for _ in 0..1000 {
+            // Each mesh may come with a grid of its own, as long as it is the same one.
+            let (again, coverage) = made.grid(&a.clone(), &b.clone()).unwrap();
+            assert!(Arc::ptr_eq(&first, &again));
+            assert_eq!(coverage, None, "counted once");
+        }
+        for i in 1..=100 {
+            let mut to = *Transform::IDENTITY.matrix();
+            to[12] = 10.0 * f64::from(i);
+            let to = Transform::new(to).unwrap();
+            let (x, y) = (a.placed(&to).unwrap(), b.placed(&to).unwrap());
+            let (there, coverage) = made.grid(&x, &y).unwrap();
+            assert_eq!(there.origin(), x.origin());
+            let version = there.samples().version();
+            assert_eq!(version, first.samples().version(), "one set of numbers");
+            assert_eq!(coverage.unwrap().both, 12, "another grid");
+        }
+        assert_eq!((made.values.len(), made.grids.len()), (1, 101));
+    }
 }
