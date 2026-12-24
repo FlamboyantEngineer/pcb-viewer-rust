@@ -7,8 +7,10 @@
 //! Vectors that oscillate have no direction to follow until a moment is chosen: use
 //! [`crate::phasor::instant`] first.
 
+use std::ops::Deref;
+
 use crate::geometry::{V3, add, dot, length, scaled, sub, unit};
-use crate::{FieldError, FrameId, Grid2, Plane, Reading, Samples, Validity, Value};
+use crate::{FieldError, FrameId, Grid2, Plane, Reading, Samples, Validity, Value, Volume};
 
 /// Vectors that can be asked for anywhere, along the axes of the scene.
 pub trait VectorSource {
@@ -60,6 +62,40 @@ impl<F: Fn(V3) -> Reading<[f32; 3]>> VectorSource for FnSource<F> {
 
     fn spacing(&self, _: V3) -> f64 {
         self.spacing
+    }
+
+    fn bounds(&self) -> (V3, V3) {
+        self.bounds
+    }
+}
+
+/// The vectors of a [`Volume`]. See [`in_volume`].
+#[derive(Debug, Clone, Copy)]
+pub struct InVolume<V> {
+    volume: V,
+    bounds: (V3, V3),
+}
+
+/// The vectors of a volume, such as a [`crate::Grid3`] or a [`crate::PlaneStack`]. `volume` is a
+/// reference, a `Box` or an `Arc`.
+pub fn in_volume<V>(volume: V) -> InVolume<V>
+where
+    V: Deref<Target: Volume<[f32; 3]>>,
+{
+    let [low, high] = volume.bounds();
+    InVolume {
+        volume,
+        bounds: (low, high),
+    }
+}
+
+impl<V: Deref<Target: Volume<[f32; 3]>>> VectorSource for InVolume<V> {
+    fn sample(&self, p: V3) -> Reading<[f32; 3]> {
+        self.volume.sample(p).reading
+    }
+
+    fn spacing(&self, p: V3) -> f64 {
+        self.volume.spacing(p)
     }
 
     fn bounds(&self) -> (V3, V3) {
@@ -628,6 +664,7 @@ mod tests {
     use std::f64::consts::TAU;
 
     use super::*;
+    use crate::{Grid3, Interpolation};
 
     const BOX: (V3, V3) = ([-10.0; 3], [10.0; 3]);
 
@@ -757,6 +794,60 @@ mod tests {
             let inside = run(&slab, [0.03, 0.0, 0.0], how);
             assert_eq!(inside.points.len(), 0);
         }
+    }
+
+    /// Samples 1 mm apart from (0, 0, 0) to (3, 3, 2), those listed masked.
+    fn cells(v: [f32; 3], masked: &[[usize; 3]]) -> Grid3<[f32; 3]> {
+        let size = [4, 4, 3];
+        let readings = (0..48).map(|i| {
+            if masked.contains(&[i % 4, i / 4 % 4, i / 16]) {
+                Reading::None(Validity::Masked)
+            } else {
+                Reading::Value(v)
+            }
+        });
+        let samples = Samples::from_readings(readings);
+        let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let grid = Grid3::new(size, [0.0; 3], step, samples).unwrap();
+        grid.with_interpolation(Interpolation::Nearest)
+    }
+
+    #[test]
+    fn a_line_does_not_cut_the_corner_of_a_masked_cell() {
+        let grid = cells([1.0, -1.0, 0.0], &[[1, 1, 1]]);
+        let seed = [0.485, 0.525, 1.0];
+        let masked = End::Gap(Validity::Masked);
+        let line = run(&in_volume(&grid), seed, forward());
+        assert_eq!(line.ends, Some([End::Seed, masked]), "{:?}", line.points);
+        // It would enter the cell at x = 0.505.
+        assert!(last(&line)[0] < 0.505 && last(&line)[0] > 0.495, "{line:?}");
+        let how = Tracing {
+            direction: Direction::Backward,
+            ..Tracing::default()
+        };
+        let back = cells([-1.0, 1.0, 0.0], &[[1, 1, 1]]);
+        let line = run(&in_volume(&back), seed, how);
+        assert_eq!(line.ends, Some([masked, End::Seed]), "{:?}", line.points);
+        // Beside the corner nothing is in the way.
+        let line = run(&in_volume(&grid), [0.485, 0.505, 1.0], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Boundary]));
+        assert!((last(&line)[1] + 0.5).abs() < 0.01, "{:?}", last(&line));
+    }
+
+    #[test]
+    fn a_line_does_not_cut_a_corner_in_space() {
+        let grid = cells([1.0, -1.0, 0.5], &[[1, 1, 1]]);
+        // Into the cell through its face at z = 0.5 and out again at y = 0.5.
+        let line = run(&in_volume(&grid), [0.7, 0.70, 0.39], forward());
+        let masked = Some([End::Seed, End::Gap(Validity::Masked)]);
+        assert_eq!(
+            line.ends,
+            Some([End::Seed, End::Boundary]),
+            "not at y = 0.5"
+        );
+        let line = run(&in_volume(&grid), [0.7, 0.62, 0.45], forward());
+        assert_eq!(line.ends, masked, "{:?}", line.points);
+        assert!(last(&line)[2] < 0.5, "{:?}", last(&line));
     }
 
     #[test]
