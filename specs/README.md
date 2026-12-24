@@ -30,6 +30,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [MATERIALS.md](MATERIALS.md) | Materials of solids and interfaces between them in the 3D view | `ecad-egui` |
 | [SCENE.md](SCENE.md) | 3D scene and GLB | `pcb-scene3d` |
 | [MODELS.md](MODELS.md) | STEP, VRML and STL loaders | `pcb-scene3d` |
+| [MEASURE.md](MEASURE.md) | Distances, angles, radii, areas and clearances in 3D | `pcb-scene3d`, `ecad-egui` |
 | [LIMITS.md](LIMITS.md) | Limits and what happens at them | all |
 
 ## Numbers
