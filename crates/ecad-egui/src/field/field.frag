@@ -8,6 +8,10 @@ uniform vec4 u_row[3];
 uniform ivec2 u_size;
 uniform float u_reach;
 uniform highp sampler2D u_values;
+// Whether a sample is the value, or the two parts of a number or of a vector that swings, and how
+// much of each part counts now.
+uniform highp int u_form;
+uniform highp vec2 u_turn;
 uniform float u_isoline_gain;
 uniform float u_opacity;
 // Whether values are left out, to see only the places without one.
@@ -15,6 +19,16 @@ uniform int u_only_gaps;
 out vec4 out_color;
 
 const int LINEAR = 2;
+
+// The value of a sample and why there is none.
+vec2 sampleAt(ivec2 at) {
+    vec4 first = texelFetch(u_values, at, 0);
+    if (u_form == 0) return first.rg;
+    // Cycle::at. Of vectors the second parts lie after all rows of the first ones.
+    if (u_form == 1) return vec2(first.r * u_turn.x + first.b * u_turn.y, first.g);
+    vec4 second = texelFetch(u_values, at + ivec2(0, u_size.y), 0);
+    return vec2(length(first.rba * u_turn.x + second.rba * u_turn.y), first.g);
+}
 
 // Grid2::read: the value and why there is none.
 void readGrid(out float value, out int why) {
@@ -28,7 +42,7 @@ void readGrid(out float value, out int why) {
     if (any(lessThan(at, vec2(-reach))) || any(greaterThan(at, far + reach))) return;
     at = clamp(at, vec2(0.0), far);
     if (u_grid != LINEAR) {
-        vec2 texel = texelFetch(u_values, ivec2(floor(at + 0.5)), 0).rg;
+        vec2 texel = sampleAt(ivec2(floor(at + 0.5)));
         value = texel.r;
         why = int(texel.g + 0.5);
         return;
@@ -38,10 +52,10 @@ void readGrid(out float value, out int why) {
     vec2 f = at - vec2(low);
     // On a sample, to within rounding, that sample alone counts.
     f = mix(mix(f, vec2(0.0), lessThan(f, vec2(1e-4))), vec2(1.0), greaterThan(f, vec2(1.0 - 1e-4)));
-    vec2 a = texelFetch(u_values, low, 0).rg;
-    vec2 b = texelFetch(u_values, ivec2(high.x, low.y), 0).rg;
-    vec2 c = texelFetch(u_values, ivec2(low.x, high.y), 0).rg;
-    vec2 d = texelFetch(u_values, high, 0).rg;
+    vec2 a = sampleAt(low);
+    vec2 b = sampleAt(ivec2(high.x, low.y));
+    vec2 c = sampleAt(ivec2(low.x, high.y));
+    vec2 d = sampleAt(high);
     vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
     vec4 values = vec4(a.r, b.r, c.r, d.r);
     // Grid2::sample_cyclic: a phase goes the short way round.

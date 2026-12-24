@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ecad_field::{
-    ColorScale, CompareError, Compatible, Coverage, FieldError, FieldInfo, Grid2, Interpolation,
-    Mapping, Reading, Registered, Samples, Stated, Validity,
+    ColorScale, CompareError, Compatible, Coverage, FieldError, FieldInfo, FrameId, Grid2,
+    Interpolation, Mapping, Reading, Registered, Samples, Stated, Validity,
 };
 
 use crate::field::{FieldLayer, Part, Probe, SurfaceSamples};
@@ -323,6 +323,21 @@ impl Difference {
         let scale = ColorScale::symmetric(limit)?.with_unit(unit);
         self.layer = Arc::new((*self.layer).clone().with_scale(scale));
         Ok(self)
+    }
+
+    /// The two fields and their difference at another moment of the cycles they were made of, as
+    /// [`FieldLayer::turned`] gives it. Nothing is compared or subtracted again.
+    ///
+    /// # Errors
+    /// [`FieldError::Phase`] when `frame` has no phase or the samples are not all of a cycle. The
+    /// difference of two lengths is not. Make it with [`Self::new`] then.
+    pub fn turned(&self, frame: &FrameId) -> Result<Self, FieldError> {
+        let [a, b] = &self.fields;
+        Ok(Self {
+            fields: [Arc::new(a.turned(frame)?), Arc::new(b.turned(frame)?)],
+            layer: Arc::new(self.layer.turned(frame)?),
+            ..*self
+        })
     }
 
     /// The difference, for [`Scene3dView::set_fields`](crate::Scene3dView::set_fields) and the

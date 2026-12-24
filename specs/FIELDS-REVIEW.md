@@ -24,6 +24,7 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
   waiting for a frame none is.
 - **40.8** Another frame uploads the values of the field and no geometry, and a frame that was shown
   before uploads nothing (PV-FIELD-4). `Scene3dView::uploads` counts both.
+  Frames of a `Cycle` upload once for all.
 - **40.9** Arrows and lines of another frame are left out, as their `SnapshotKey` differs
   (PV-FIELD-33).
 - **40.10** One scale for all frames comes from the union of their `Stats`.
@@ -69,6 +70,9 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
   difference is the one drawn there.
 - **43.7** Fields that fail a check have no difference. The text of `DifferenceError` says why.
 - **43.8** Fields with a cyclic scale are refused, as phases differ by a part of a turn.
+- **43.9** The same moment of two `Cycle`s of numbers has a difference that is a moment of a cycle.
+  `Difference::turned` gives it at another phase without subtracting again. The difference of two
+  lengths is made anew for each phase.
 
 ## PV-FIELD-44 Saved views
 
