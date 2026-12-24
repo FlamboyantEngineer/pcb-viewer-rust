@@ -255,9 +255,17 @@ impl Scene3dView {
                 [on(FOOT)?, on(1.0)?]
             };
             let [u, v] = axis.others();
+            // In the quarter nearest to the eye. There the three arcs lie side by side, and elsewhere over
+            // each other.
+            let first = match (dot(u, sight) <= 0.0, dot(v, sight) <= 0.0) {
+                (true, true) => 0.0,
+                (false, true) => 90.0,
+                (false, false) => 180.0,
+                (true, false) => 270.0,
+            };
             let corner = |i: u32| {
                 let part = f64::from(i) / f64::from(PIECES);
-                let angle = (TRIM + (90.0 - 2.0 * TRIM) * part).to_radians();
+                let angle = (first + TRIM + (90.0 - 2.0 * TRIM) * part).to_radians();
                 let out = add(scaled(u, angle.cos()), scaled(v, angle.sin()));
                 seen(add(pivot, scaled(out, reach * ARC)))
             };

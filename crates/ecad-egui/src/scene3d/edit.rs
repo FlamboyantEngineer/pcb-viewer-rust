@@ -196,6 +196,9 @@ pub(super) struct Editing {
     drag: Option<Drag>,
     align: Option<Session>,
     hovered: Option<Feature>,
+    /// Whether a text field had the focus in the frame before. Escape takes it away before the view is
+    /// shown, and is meant for that field.
+    was_typing: bool,
 }
 
 impl Scene3dView {
@@ -935,7 +938,9 @@ impl Scene3dView {
         }
         let is_dragging = self.editing.as_ref().is_some_and(|e| e.drag.is_some());
         let is_typing = ui.ctx().text_edit_focused();
-        if (is_dragging || self.is_aligning() && !is_typing)
+        let was_typing = (self.editing.as_mut())
+            .is_some_and(|e| std::mem::replace(&mut e.was_typing, is_typing));
+        if (is_dragging || self.is_aligning() && !is_typing && !was_typing)
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.cancel_gesture();

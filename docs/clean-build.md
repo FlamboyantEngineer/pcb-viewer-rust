@@ -39,8 +39,10 @@ keeps the same lease and the files produced by its earlier stages.
 | Compile benchmark targets | `python scripts/clean-build.py bench --locked --workspace --no-run` |
 | Run STEP model regressions | `python scripts/clean-build.py test --locked -p pcb-scene3d --features step` |
 | Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- "part.step" "part.glb"` |
+| Repair models from code | `python scripts/clean-build.py run --locked -p pcb-scene3d --features step --example modeledit -- "OUTPUT_DIR"` |
 | Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
 | Run the example on an imported board | `python scripts/clean-build.py run --locked -p field-viewer -- lid=on field=bump` |
+| Run the example of an assembly | `python scripts/clean-build.py run --locked -p assembly-viewer` |
 | Measure bodies of known dimensions, in a window or as a check | `python scripts/clean-build.py run --locked -p measure-viewer`, with `-- --check` for the check |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
 | Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps --all-features` |
@@ -62,7 +64,7 @@ editing the expected values. The table is evidence, never a cleanup input.
 
 The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-field`, `ecad-draw`,
 `ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d`, the examples package and the runnable examples
-`field-viewer` and `measure-viewer`. For standalone builds both Cargo target and build
+`assembly-viewer`, `field-viewer` and `measure-viewer`. For standalone builds both Cargo target and build
 directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
 The GitHub Actions workflow runs lint, tests and the web build as one invocation.

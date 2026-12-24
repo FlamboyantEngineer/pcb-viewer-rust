@@ -33,7 +33,7 @@ pub struct StepPart {
     /// Its surface in millimetres, every instance of it.
     pub mesh: Mesh,
     /// Its `ADVANCED_FACE`s.
-    faces: Vec<u64>,
+    pub(super) faces: Vec<u64>,
 }
 
 /// Lists the parts of a STEP file, or `None` when it does not read.
@@ -45,7 +45,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
     let mut voids: Vec<(u64, Mesh, Vec<u64>)> = Vec::new();
     read_shells(text, TOLERANCE_MM, |index, shell| {
         if shell.faces.is_empty() {
-            return;
+            return Ok(());
         }
         let solid = index.solid_of_shell.get(&shell.id).copied();
         if let Some(solid) = solid
@@ -59,7 +59,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
             }
             let faces = shell.faces.iter().map(|f| f.id).collect();
             voids.push((solid, mesh, faces));
-            return;
+            return Ok(());
         }
         solids += 1;
         bodies.insert(solid.unwrap_or(shell.id), out.len());
@@ -89,6 +89,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
                 faces: group.iter().map(|&i| shell.faces[i].id).collect(),
             });
         }
+        Ok(())
     })
     .ok()?;
     for (solid, wall, faces) in voids {
@@ -513,7 +514,7 @@ impl Index<'_> {
     }
 
     /// The name of the solid a shell belongs to, or of the product it represents.
-    fn name_of_shell(&self, shell: u64) -> String {
+    pub(super) fn name_of_shell(&self, shell: u64) -> String {
         let text = |r: &Record, i: usize| match args(r).get(i) {
             Some(Parameter::String(s)) if !s.trim().is_empty() => Some(decoded(s.trim())),
             _ => None,
@@ -529,9 +530,13 @@ impl Index<'_> {
 
     /// The product whose shape holds an item.
     fn product_of(&self, item: u64) -> Option<&Record> {
+        self.record(self.product_id_of(item)?, "PRODUCT")
+    }
+
+    pub(super) fn product_id_of(&self, item: u64) -> Option<u64> {
         let products = self.products.get_or_init(|| Products::new(self));
         let shapes = products.shapes_of(item)?;
-        self.record(products.of_shapes(self, shapes)?, "PRODUCT")
+        products.of_shapes(self, shapes)
     }
 }
 
@@ -619,7 +624,7 @@ impl Products {
 }
 
 /// The product of a product definition shape.
-fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
+pub(super) fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
     // Definition shape, definition, formation, product.
     let mut at = vec![shape];
     for _ in 0..4 {
@@ -637,7 +642,7 @@ fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
 
 /// The text of a string whose characters outside ASCII are written as control directives of
 /// ISO 10303-21. A directive that is not complete stays as it is written.
-fn decoded(text: &str) -> String {
+pub(super) fn decoded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('\\') {
@@ -700,10 +705,10 @@ fn hex(digits: &str) -> Option<u32> {
 }
 
 /// Where the entities of the first data section stand in the text.
-struct Statements {
-    spans: Vec<(u64, Range<usize>)>,
+pub(super) struct Statements {
+    pub(super) spans: Vec<(u64, Range<usize>)>,
     /// Where the section ends.
-    end: usize,
+    pub(super) end: usize,
 }
 
 impl Statements {
@@ -714,7 +719,7 @@ impl Statements {
 
 /// Finds the statements of the first data section: from `#` to `;`, outside strings and
 /// comments.
-fn statements(text: &str) -> Option<Statements> {
+pub(super) fn statements(text: &str) -> Option<Statements> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut in_data = false;

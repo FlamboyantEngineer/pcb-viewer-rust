@@ -22,6 +22,7 @@ pub(crate) mod occluder;
 pub(crate) mod picking;
 mod profile;
 mod progressive;
+mod replace;
 mod samples;
 mod stream;
 mod surface;

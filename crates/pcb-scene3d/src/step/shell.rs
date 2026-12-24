@@ -22,6 +22,8 @@ use super::{Index, StepSurface};
 pub(super) struct Converted {
     pub shell: CompressedShell<Point3, Curve3D, StepSurface>,
     pub faces: Vec<u64>,
+    /// The `EDGE_CURVE` of each edge.
+    pub edges: Vec<u64>,
 }
 
 /// Converts what the kernel can of shell `id`. `trimmed` are the edges whose curve may go on
@@ -46,9 +48,16 @@ pub(super) fn convert(table: &Table, index: &Index, trimmed: &HashSet<u64>, id: 
             faces.push(id);
         }
     }
+    let mut edges = vec![0; out.made.edges.len()];
+    for (id, place) in out.edges {
+        if let Some(place) = place {
+            edges[place] = id;
+        }
+    }
     Converted {
         shell: out.made,
         faces,
+        edges,
     }
 }
 

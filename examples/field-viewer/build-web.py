@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Builds an example for the web: index.html, field_viewer.js and field_viewer_bg.wasm.
+"""Builds an example for the web: index.html, NAME.js and NAME_bg.wasm.
 
     python3 examples/field-viewer/build-web.py OUT            with scripts/clean-build.py
     python3 examples/field-viewer/build-web.py OUT --cargo    with plain Cargo and its target directory
-    python3 examples/field-viewer/build-web.py OUT --package measure-viewer    the other example
+    python3 examples/field-viewer/build-web.py OUT --example assembly-viewer
 
 OUT has to lie outside the repository. Needs the wasm32-unknown-unknown target and wasm-bindgen-cli
 at the version Cargo.lock has."""
@@ -15,7 +15,8 @@ import shutil
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 TRIPLE = "wasm32-unknown-unknown"
 
 
@@ -23,11 +24,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path)
     parser.add_argument("--cargo", action="store_true")
-    parser.add_argument("--package", choices=("field-viewer", "measure-viewer"), default="field-viewer")
+    parser.add_argument("--example", choices=("field-viewer", "assembly-viewer", "measure-viewer"), default="field-viewer")
     options = parser.parse_args()
-    package = options.package
-    name = package.replace("-", "_")
     out = options.out.resolve()
+    example, module = options.example, options.example.replace("-", "_")
     if out.is_relative_to(ROOT):
         parser.error("OUT has to lie outside the repository")
     lock = (ROOT / "Cargo.lock").read_text(encoding="utf-8")
@@ -37,7 +37,7 @@ def main():
     if version != wanted:
         sys.exit(f"wasm-bindgen {wanted} is needed, found {version}: "
                  f"cargo install wasm-bindgen-cli --locked --version {wanted}")
-    build = ["build", "--locked", "-p", package, "--bin", package, "--profile", "web",
+    build = ["build", "--locked", "-p", example, "--bin", example, "--profile", "web",
              "--target", TRIPLE]
     if options.cargo:
         target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -46,11 +46,11 @@ def main():
         target = ROOT / "target"
         subprocess.run([sys.executable, ROOT / "scripts" / "clean-build.py", *build], cwd=ROOT, check=True)
     out.mkdir(parents=True, exist_ok=True)
-    subprocess.run([found, target / TRIPLE / "web" / f"{package}.wasm", "--target", "web", "--no-typescript",
-                    "--remove-name-section", "--out-dir", out, "--out-name", name], check=True)
-    shutil.copyfile(ROOT / "examples" / package / "web" / "index.html", out / "index.html")
-    for file in ("index.html", f"{name}.js", f"{name}_bg.wasm"):
-        print(out / file, (out / file).stat().st_size)
+    subprocess.run([found, target / TRIPLE / "web" / f"{example}.wasm", "--target", "web", "--no-typescript",
+                    "--remove-name-section", "--out-dir", out, "--out-name", module], check=True)
+    shutil.copyfile(HERE.parent / example / "web" / "index.html", out / "index.html")
+    for name in ("index.html", f"{module}.js", f"{module}_bg.wasm"):
+        print(out / name, (out / name).stat().st_size)
 
 
 if __name__ == "__main__":

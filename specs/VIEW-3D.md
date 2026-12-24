@@ -45,6 +45,10 @@ and the test modules in those files.
   steps. A host that knows two builds to be alike says so with `with_revision`.
 - **2.7** `append` puts another scene beside this one, moved and turned, with its own instance number.
 - **2.8** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
+- **2.9** The instances that `append` adds can be moved, by the host and with handles
+  ([ASSEMBLY.md](ASSEMBLY.md)).
+- **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
+  gives a scene whose box is that of what was added.
 
 ## PV-V3D-3 Camera and input
 
@@ -63,6 +67,9 @@ and the test modules in those files.
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
 - **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and
   `to_board` convert between board and scene.
+
+- **3.6** The handles and the align mode of assembly editing take the pointer before the camera
+  (PV-ASM-3.4). It is off by default, and then no input goes there.
 
 ## PV-V3D-4 Look
 
@@ -103,6 +110,8 @@ and the test modules in those files.
 - **5.5** `ModelCache` keeps decoded models by the content of their file, so that a board that is loaded
   again decodes only what changed. It also remembers files that cannot be read, but not a decoder that was
   stopped. Past its limit it lets go of the models that were not asked for the longest time.
+- **5.6** `Scene3dData::with_model` shows another model in one component
+  ([MODEL-EDIT.md](MODEL-EDIT.md), PV-REPAIR-6).
 
 ## PV-V3D-6 Places on the board
 

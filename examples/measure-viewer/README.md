@@ -23,5 +23,5 @@ shows into a folder that exists.
 As a web page, with the version of `wasm-bindgen` that `Cargo.lock` has:
 
 ```sh
-python3 examples/field-viewer/build-web.py OUT --package measure-viewer
+python3 examples/field-viewer/build-web.py OUT --example measure-viewer
 ```

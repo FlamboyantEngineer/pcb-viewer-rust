@@ -21,8 +21,7 @@ pub(super) struct Part {
 
 /// A scene that was added to another one with [`Scene3dData::append`].
 ///
-/// What replaces the meshes of an instance has to bring `parts` and `bounds` up to date and to give
-/// it a new `revision`.
+/// What replaces the meshes of an instance calls [`Scene3dData::instance_replaced`].
 #[derive(Debug, Clone)]
 pub(super) struct Instance {
     /// Where it is, in double precision: the transforms of the meshes are made from it each time, so
@@ -165,6 +164,35 @@ impl Scene3dData {
     pub fn set_instance_pose(&mut self, instance: u32, pose: Pose) -> Result<(), AssemblyError> {
         let placement = pose.transform().map_err(|_| AssemblyError::Range)?;
         self.place_instance(instance, placement, pose, true)
+    }
+
+    /// Brings the table up to date after other meshes were put in place of some of an instance. `before`
+    /// are the meshes of the scene as it was; each new one is at the place of one of them. Features found
+    /// before are stale then.
+    pub(super) fn instance_replaced(&mut self, instance: u32, before: &[CpuMesh]) {
+        if instance == 0 {
+            self.own_revision = Some(next_generation());
+        }
+        let Some(changed) = self.instances.get_mut(&instance) else {
+            return;
+        };
+        let bits = |m: &CpuMesh| m.transform.map(f32::to_bits);
+        let own = |m: &&CpuMesh| m.id.instance == instance;
+        let places: HashMap<_, _> = (before.iter().filter(own))
+            .filter_map(|m| Some((bits(m), changed.parts.get(&m.id)?.transform)))
+            .collect();
+        let mut parts = HashMap::new();
+        changed.bounds = EMPTY_BOX;
+        for mesh in self.meshes.iter().filter(own) {
+            let Some(transform) = places.get(&bits(mesh)).copied() else {
+                continue;
+            };
+            let bounds = exact(mesh, &transform);
+            join(&mut changed.bounds, &bounds);
+            parts.insert(mesh.id, Part { transform, bounds });
+        }
+        changed.parts = Arc::new(parts);
+        changed.revision = next_generation();
     }
 
     /// Whether an instance can be moved.
