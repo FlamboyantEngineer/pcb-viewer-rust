@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, ViaMask, Zone};
+use ecad_model::board::{
+    Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection, Zone,
+};
 use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use pcb_scene3d::{
@@ -36,6 +38,7 @@ fn board() -> Board {
         net: Some(net),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     Board {
         thickness: mm(1.6),
@@ -433,6 +436,7 @@ fn a_net_that_spans_the_board_costs_its_own_items_not_the_board() {
                     net: Some(net + 1),
                     mask: [ViaMask::Covered; 2],
                     layer_diameters: Vec::new(),
+                    protection: ViaProtection::default(),
                 });
             }
         }

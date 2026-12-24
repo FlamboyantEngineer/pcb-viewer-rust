@@ -4,7 +4,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{Owner, Prim};
 use ecad_model::Board;
-use ecad_model::board::{Component, Pad, PadShape, Track, Via};
+use ecad_model::board::{Component, Pad, PadShape, Track, Via, ViaProtection};
 use ecad_model::geometry::{Contour, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
@@ -56,6 +56,7 @@ fn board() -> Board {
         net: Some(gnd),
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     b
 }

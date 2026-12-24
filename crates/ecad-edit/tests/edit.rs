@@ -5,7 +5,8 @@ use ecad_edit::{
     RunError, Snapshot, Target, ViolationKind, copper, merge, run,
 };
 use ecad_model::board::{
-    Board, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, Track, Via, ViaMask, Zone,
+    Board, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, Track, Via, ViaMask,
+    ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
@@ -143,6 +144,7 @@ fn a_move_takes_the_pads_along() {
         net: Some(1),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     let free = Via {
         position: at(2.0, 2.0),
@@ -299,6 +301,7 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         net: None,
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     assert_eq!(kind(&now, via(10.7, 5.0)), Some(ViolationKind::Clearance));
     assert_eq!(kind(&now, via(10.9, 5.0)), None);
@@ -499,6 +502,7 @@ fn free_via(net: Option<usize>) -> Via {
         net,
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     }
 }
 

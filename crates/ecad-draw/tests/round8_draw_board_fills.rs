@@ -7,7 +7,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{DrawLayer, Item, LayerKind, Owner, Prim, Pt, Rgba, point_in_ring};
 use ecad_model::Board;
-use ecad_model::board::{Graphic, Pad, PadShape, Via, ViaMask, Zone};
+use ecad_model::board::{Graphic, Pad, PadShape, Via, ViaMask, ViaProtection, Zone};
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 
@@ -361,6 +361,7 @@ fn plane_zones_that_cross_themselves_are_drawn_by_the_same_rule() {
                     span: LayerSpan::THROUGH,
                     mask: [ViaMask::Covered; 2],
                     layer_diameters: vec![],
+                    protection: ViaProtection::default(),
                 }];
                 let plane = ecad_draw::board::negative_plane(&b, PLANE).expect("a plane");
                 assert_eq!(plane.antipads.is_empty(), copper, "{name}: via {at:?}");

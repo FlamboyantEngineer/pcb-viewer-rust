@@ -116,6 +116,13 @@ files.
 - **7.3** `Via::mask` is `Covered` or `Open { diameter }` per side.
 - **7.4** A `Hole` is a drill without pad. Its `span` is `None` for a hole through the board.
 - **7.5** A slot has `slot_length` (end to end) and `slot_rotation`; the drill diameter is its width.
+- **7.6** `Via::protection` says what closes the hole besides the mask artwork: `filled`, `capped`,
+  and per side `plugged` and `covered`. Tenting stays in `mask`. For a blind or buried via the sides
+  are the ends of its span. `Hole::protection` is the same for the holes of fabrication files.
+- **7.7** `Via::ipc4761()` names the type of IPC-4761 (`Ia` to `VII`). `None` stands for an open via
+  and for a mix without a type, such as a cap without a fill. Mask over a plugged or filled via does
+  not change its type. `ViaProtection::from_ipc4761` goes the other way; a one-sided type needs the
+  side.
 
 ## PV-BOARD-8 Zones
 
@@ -145,6 +152,7 @@ files.
 
 ## Known gaps
 
-- Teardrops, tented or filled via classes, dimensions and tables have no type of their own. Readers
+- The material of a via fill (resin or conductive paste) is not kept.
+- Teardrops, dimensions and tables have no type of their own. Readers
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.
