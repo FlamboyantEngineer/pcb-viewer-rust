@@ -10,6 +10,9 @@
 //! - [`scale`]: one colour scale for every view, its bounds and its ticks.
 //! - [`palette`]: the colours of a scale.
 //! - [`frame`]: which frame a field belongs to.
+//! - [`phasor`]: complex amplitudes to magnitudes, phases and the vector at a moment.
+//! - [`arrows`]: vectors at points to arrows to draw.
+//! - [`trace`]: lines that follow a vector field, and paths a host has.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -25,19 +28,25 @@
     )
 )]
 
+pub mod arrows;
 pub mod frame;
 pub mod geometry;
 pub mod grid;
 pub mod palette;
+pub mod phasor;
 pub mod sample;
 pub mod scale;
+pub mod trace;
 
+pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
 pub use frame::{FieldInfo, FrameId};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
 pub use palette::Palette;
+pub use phasor::{Component, Phasor, TimeSign};
 pub use sample::{Reading, Samples, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
+pub use trace::{SnapshotKey, StreamLines, Tracing, VectorSource};
 
 /// Why field data was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
