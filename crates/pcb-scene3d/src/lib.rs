@@ -41,6 +41,7 @@
     )
 )]
 
+pub mod contact;
 mod copper;
 mod drills;
 #[cfg(feature = "glb")]

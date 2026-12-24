@@ -30,7 +30,7 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | [`ecad-raster`](crates/ecad-raster/README.md) | PNG captures and pixel checks, without a GPU |
 | [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
 | [`ecad-field`](crates/ecad-field/README.md) | Sampled fields on a board, without a renderer: validity, grids, colour scales |
-| [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, component model loaders, GLB export |
+| [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, component model loaders, GLB export, contacts and clashes of bodies |
 
 ## What is supported
 
@@ -42,6 +42,7 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | Component models | STEP (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
 | Export | SVG, PNG, GLB, JSON | PDF, STEP, fabrication files |
 | Text | Stroke font, two bundled outline fonts | Chinese, Japanese and Korean stroke glyphs, kerning |
+| Assemblies | Contacts, gaps and overlaps of bodies, with areas and depths | Bonds, forces, thermal contact |
 | Views | egui with the `glow` renderer, WebGL 2 | egui with `wgpu`; editing |
 
 ## Install
