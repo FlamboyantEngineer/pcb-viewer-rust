@@ -78,8 +78,8 @@ computes a field quantity.
 - **34.5** `VectorLayer::on_meshes` ties a layer to meshes. It is shown while one of them is.
 - **34.6** Traced lines and arrows have a dark outline, supplied paths a light one. The legend names
   field vectors, surface current, power flow, field lines and supplied paths apart.
-- **34.7** Another phase or frame fills the buffers of arrows and lines only. Another scale uploads
-  nothing. A view that nothing changes asks for no frame.
+- **34.7** Another phase or frame fills the buffers of arrows and lines only, once for each layer that
+  the host keeps. Another scale uploads nothing. A view that nothing changes asks for no frame.
 - **34.8** Without layers the picture is as before. Where instances cannot be drawn (before OpenGL 3.3)
   `vectors_unavailable` is true and probes still work.
 - **34.9** The 2D view shows what lies in the board or within the given reach of its faces, seen from

@@ -22,8 +22,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.6** `FrameSequence::select` shows only a frame that is in the list with exactly the same parts.
 - **40.7** A repaint is asked for only while playing, at the time the next frame is due. While paused or
   waiting for a frame none is.
-- **40.8** Another frame uploads the values of the field and no geometry. `Scene3dView::uploads` counts
-  both.
+- **40.8** Another frame uploads the values of the field and no geometry, and a frame that was shown
+  before uploads nothing (PV-FIELD-4). `Scene3dView::uploads` counts both.
 - **40.9** Arrows and lines of another frame are left out, as their `SnapshotKey` differs
   (PV-FIELD-33).
 - **40.10** One scale for all frames comes from the union of their `Stats`.
@@ -40,7 +40,7 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **41.4** A request for a frame that is no longer wanted is void: `is_open` says so to who loads it, and
   its answer is dropped however late it comes.
 - **41.5** No more frames and bytes are kept than `Prefetch` says. The least recently used go first, the
-  current one never.
+  current one never. As a default 64 frames are kept, so a shorter sequence is loaded once.
 - **41.6** A frame that failed or is larger than all that may be kept is `Unavailable`. Playing passes
   over it, and it is asked for again only after `retry`.
 - **41.7** `invalidate` drops every frame and voids every request.

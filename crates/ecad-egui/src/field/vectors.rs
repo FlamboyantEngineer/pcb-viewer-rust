@@ -32,8 +32,8 @@ pub(crate) mod pick;
 mod work;
 
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 
 use ecad_field::arrows::{Arrow, Still};
 use ecad_field::geometry::{add, length, scaled, sub, unit};
@@ -548,6 +548,11 @@ impl VectorLayer {
 
     pub(crate) fn shape(&self) -> &Shape {
         &self.shape
+    }
+
+    /// Tells whether any layer with this shape is left.
+    pub(crate) fn held(&self) -> Weak<Shape> {
+        Arc::downgrade(&self.shape)
     }
 
     /// Whether it may be shown in a scene of this revision while `now` is what the host shows.

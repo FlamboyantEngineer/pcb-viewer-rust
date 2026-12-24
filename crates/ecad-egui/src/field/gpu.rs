@@ -14,6 +14,7 @@ use egui_glow::glow::{self, HasContext as _};
 
 use super::Inspect;
 use super::edges::EdgeGpu;
+use super::kept::{Kept, ROOM, Source};
 use super::layer::SurfaceSamples;
 use crate::glsl::ContextId;
 use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, Uploads, abandon};
@@ -82,9 +83,9 @@ pub(crate) struct FieldGpu {
     shared: HashMap<BufferKey, Surface>,
     /// Meshes with three vertices of their own for each triangle.
     apart: HashMap<BufferKey, Surface>,
-    values: HashMap<ValueKey, Upload<glow::Buffer>>,
+    values: Kept<ValueKey, glow::Buffer, Numbers>,
     /// `None` for a grid that was refused.
-    grids: HashMap<ValueKey, Option<Upload<glow::Texture>>>,
+    grids: Kept<ValueKey, Option<glow::Texture>, Numbers>,
     palettes: HashMap<Palette, glow::Texture>,
     edges: EdgeGpu,
 }
@@ -99,8 +100,8 @@ impl Drop for FieldGpu {
         };
         let surfaces = self.shared.drain().chain(self.apart.drain());
         let mut left: Vec<Orphan> = surfaces.flat_map(|(_, s)| s.orphans()).collect();
-        left.extend(self.values.drain().map(|(_, v)| Orphan::Buffer(v.object)));
-        let textures = self.grids.drain().filter_map(|(_, t)| Some(t?.object));
+        left.extend(self.values.drain().map(Orphan::Buffer));
+        let textures = self.grids.drain().flatten();
         let textures = textures.chain(self.palettes.drain().map(|(_, t)| t));
         left.extend(textures.map(Orphan::Texture));
         left.extend(self.program.take().map(Orphan::Program));
@@ -234,7 +235,7 @@ enum ValueKey {
     Vertices(u64),
     /// Three for each triangle of a mesh.
     Triangles(u64, BufferKey),
-    /// The same through a map from triangles to cells, by its address. The [`Upload`] holds that
+    /// The same through a map from triangles to cells, by its address. The [`Numbers`] hold that
     /// address for as long as this key is looked for.
     Cells(u64, BufferKey, usize),
     /// Texels in rows of this length. Where the grid lies is not part of them.
@@ -257,13 +258,32 @@ impl ValueKey {
     }
 }
 
-/// Values on the GPU, one after the other or as a texture.
-struct Upload<T> {
-    object: T,
-    /// Bytes uploaded.
-    size: usize,
-    /// Keeps the address of the map in a [`ValueKey`] from being given to another one.
-    _map: Option<Weak<[u32]>>,
+/// What an upload was made of.
+struct Numbers {
+    values: Weak<[f32]>,
+    /// Also keeps the address of the map in a [`ValueKey`] from being given to another one.
+    map: Option<Weak<[u32]>>,
+}
+
+impl Numbers {
+    fn of(samples: &SurfaceSamples) -> Self {
+        let map = match samples {
+            SurfaceSamples::Cells { of_triangle, .. } => Some(Arc::downgrade(of_triangle)),
+            SurfaceSamples::Vertices(_)
+            | SurfaceSamples::Triangles(_)
+            | SurfaceSamples::Grid { .. } => None,
+        };
+        Self {
+            values: Arc::downgrade(samples.samples().values()),
+            map,
+        }
+    }
+}
+
+impl Source for Numbers {
+    fn is_held(&self) -> bool {
+        self.values.is_held() && self.map.as_ref().is_none_or(Source::is_held)
+    }
 }
 
 impl FieldGpu {
@@ -277,10 +297,9 @@ impl FieldGpu {
     /// Bytes of its own vertices, values and textures.
     pub fn size(&self) -> usize {
         let surfaces = self.shared.values().chain(self.apart.values());
-        let grids = self.grids.values().flatten().map(|t| t.size);
         surfaces.map(|s| s.size).sum::<usize>()
-            + self.values.values().map(|v| v.size).sum::<usize>()
-            + grids.sum::<usize>()
+            + self.values.size()
+            + self.grids.size()
             + self.palettes.len() * 1024
             + self.edges.size()
     }
@@ -307,7 +326,7 @@ impl FieldGpu {
         self.program
     }
 
-    /// Frees what this frame does not draw.
+    /// Frees the meshes that this frame does not draw, and values that are not kept.
     fn sweep(&mut self, gl: &glow::Context, draws: &[FieldDraw<'_>]) {
         let meshes: std::collections::HashSet<_> =
             draws.iter().map(|d| BufferKey::of(d.mesh)).collect();
@@ -318,14 +337,16 @@ impl FieldGpu {
         }
         self.edges.sweep(gl, draws);
         let values: std::collections::HashSet<_> = draws.iter().map(ValueKey::of).collect();
-        for (_, unused) in self.values.extract_if(|key, _| !values.contains(key)) {
-            unsafe { gl.delete_buffer(unused.object) };
+        for unused in self.values.turn(&values, ROOM) {
+            unsafe { gl.delete_buffer(unused) };
         }
-        let unused = self.grids.extract_if(|key, _| !values.contains(key));
-        for unused in unused.filter_map(|(_, t)| t) {
-            unsafe { gl.delete_texture(unused.object) };
+        for unused in self.grids.turn(&values, ROOM).into_iter().flatten() {
+            unsafe { gl.delete_texture(unused) };
         }
-        self.refused = self.grids.values().filter(|t| t.is_none()).count();
+        let refused = values
+            .iter()
+            .filter(|key| matches!(self.grids.get(key), Some(None)));
+        self.refused = refused.count();
     }
 
     fn palette(&mut self, gl: &glow::Context, palette: Palette) -> Option<glow::Texture> {
@@ -340,9 +361,15 @@ impl FieldGpu {
         Some(t)
     }
 
-    fn grid(&mut self, gl: &glow::Context, key: ValueKey, grid: &Grid2) -> Option<glow::Texture> {
+    fn grid(
+        &mut self,
+        gl: &glow::Context,
+        draw: &FieldDraw<'_>,
+        grid: &Grid2,
+    ) -> Option<glow::Texture> {
+        let key = ValueKey::of(draw);
         if let Some(t) = self.grids.get(&key) {
-            return t.as_ref().map(|t| t.object);
+            return *t;
         }
         let largest = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(0) as usize;
         let t = if grid.size().iter().all(|n| *n <= largest) {
@@ -365,20 +392,15 @@ impl FieldGpu {
             log::warn!("a grid of {:?} samples is not drawn", grid.size());
             self.refused += 1;
         }
-        let size = size_of_val(&**grid.samples().values()) * 2;
-        let kept = t.map(|object| Upload {
-            object,
-            size,
-            _map: None,
-        });
-        self.grids.insert(key, kept);
+        let size = t.map_or(0, |_| size_of_val(&**grid.samples().values()) * 2);
+        self.grids.insert(key, t, size, Numbers::of(draw.samples));
         t
     }
 
     fn values(&mut self, gl: &glow::Context, draw: &FieldDraw<'_>) -> Option<glow::Buffer> {
         let key = ValueKey::of(draw);
         if let Some(v) = self.values.get(&key) {
-            return Some(v.object);
+            return Some(*v);
         }
         let list = vertex_values(draw.samples, draw.mesh.indices.len() / 3);
         let buffer = unsafe {
@@ -390,18 +412,8 @@ impl FieldGpu {
             buffer
         };
         let size = size_of_val(list.as_slice());
-        let map = match draw.samples {
-            SurfaceSamples::Cells { of_triangle, .. } => Some(Arc::downgrade(of_triangle)),
-            SurfaceSamples::Vertices(_)
-            | SurfaceSamples::Triangles(_)
-            | SurfaceSamples::Grid { .. } => None,
-        };
-        let kept = Upload {
-            object: buffer,
-            size,
-            _map: map,
-        };
-        self.values.insert(key, kept);
+        self.values
+            .insert(key, buffer, size, Numbers::of(draw.samples));
         Some(buffer)
     }
 
@@ -506,7 +518,7 @@ impl FieldGpu {
         let mut mode = 0;
         let mut values = None;
         if let SurfaceSamples::Grid { grid, reach } = draw.samples {
-            let texture = self.grid(gl, ValueKey::of(draw), grid)?;
+            let texture = self.grid(gl, draw, grid)?;
             mode = match grid.interpolation {
                 Interpolation::Nearest => 1,
                 Interpolation::Linear => 2,
@@ -596,20 +608,19 @@ impl FieldGpu {
         made.program = Some(glow::NativeProgram(id));
         made.shared.insert(key, surface());
         made.apart.insert(key, surface());
-        let buffer = Upload {
-            object: glow::NativeBuffer(id),
-            size: 0,
-            _map: None,
+        let numbers = || Numbers {
+            values: Weak::<[f32; 0]>::new(),
+            map: None,
         };
-        made.values.insert(ValueKey::Vertices(1), buffer);
-        let texture = Upload {
-            object: glow::NativeTexture(id),
-            size: 0,
-            _map: None,
-        };
-        made.grids.insert(ValueKey::Grid(1, [1, 1]), Some(texture));
+        let buffer = glow::NativeBuffer(id);
+        made.values
+            .insert(ValueKey::Vertices(1), buffer, 0, numbers());
+        let texture = Some(glow::NativeTexture(id));
+        made.grids
+            .insert(ValueKey::Grid(1, [1, 1]), texture, 0, numbers());
         // A grid that the driver refused has no texture.
-        made.grids.insert(ValueKey::Grid(2, [1, 1]), None);
+        made.grids
+            .insert(ValueKey::Grid(2, [1, 1]), None, 0, numbers());
         let palette = glow::NativeTexture(id);
         made.palettes.insert(Palette::Viridis, palette);
         made

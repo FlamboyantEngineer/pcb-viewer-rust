@@ -7,15 +7,16 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use ecad_field::{Palette, Reading, V3, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
 use super::legend::outline;
 use super::pick::{ABOVE, Sight, head_length};
-use super::{VectorLayer, VectorPaint};
+use super::{Shape, VectorLayer, VectorPaint};
 use crate::field::gpu::texture;
+use crate::field::kept::{Kept, ROOM};
 use crate::glsl::ContextId;
 use crate::scene3d::{Orphan, abandon};
 
@@ -27,6 +28,9 @@ enum Part {
     Pieces,
     Heads,
 }
+
+/// Every part, the heads after the lines they are on.
+const PARTS: [Part; 4] = [Part::Pieces, Part::Dots, Part::Arrows, Part::Heads];
 
 impl Part {
     /// How many numbers each vertex attribute of an instance has.
@@ -51,8 +55,6 @@ struct Instances {
     buffer: glow::Buffer,
     part: Part,
     count: i32,
-    /// Bytes uploaded.
-    size: usize,
 }
 
 struct Program {
@@ -97,7 +99,7 @@ pub(crate) struct VectorGpu {
     meshes: Option<[(glow::Buffer, i32); 2]>,
     /// The shaders do not build here, or instances cannot be drawn.
     pub failed: bool,
-    instances: HashMap<(u64, Part), Instances>,
+    instances: Kept<(u64, Part), Instances, Weak<Shape>>,
     palettes: HashMap<Palette, glow::Texture>,
 }
 
@@ -111,7 +113,7 @@ impl Drop for VectorGpu {
         };
         let instances = self.instances.drain();
         let mut left: Vec<Orphan> = instances
-            .flat_map(|(_, i)| [Orphan::Array(i.vao), Orphan::Buffer(i.buffer)])
+            .flat_map(|i| [Orphan::Array(i.vao), Orphan::Buffer(i.buffer)])
             .collect();
         left.extend(self.palettes.drain().map(|(_, t)| Orphan::Texture(t)));
         let meshes = self.meshes.take().into_iter().flatten();
@@ -246,7 +248,7 @@ impl VectorGpu {
 
     /// Bytes of the arrows, lines and dots.
     pub fn size(&self) -> usize {
-        self.instances.values().map(|i| i.size).sum::<usize>() + self.palettes.len() * 1024
+        self.instances.size() + self.palettes.len() * 1024
     }
 
     /// Builds what all layers share. `None` when it cannot be built here.
@@ -334,21 +336,21 @@ impl VectorGpu {
                 buffer,
                 part,
                 count: 0,
-                size: 0,
             })
         }
     }
 
-    /// Uploads what `layers` have and the GPU has not. Buffers that no layer uses any more are filled
-    /// again before new ones are made, and freed when none is needed.
+    /// Uploads what `layers` have and the GPU has not. Buffers that are not kept are filled again
+    /// before new ones are made, and freed when none is needed.
     fn upload(&mut self, gl: &glow::Context, layers: &[&VectorLayer]) {
-        let wanted: std::collections::HashSet<u64> = layers.iter().map(|l| l.version).collect();
-        let old = self.instances.extract_if(|(v, _), _| !wanted.contains(v));
-        let mut spare: Vec<Instances> = old.map(|(_, i)| i).collect();
+        let keys = layers
+            .iter()
+            .flat_map(|l| PARTS.map(|part| (l.version, part)));
+        let mut spare = self.instances.turn(&keys.collect(), ROOM);
         for layer in layers {
-            for part in [Part::Arrows, Part::Dots, Part::Pieces, Part::Heads] {
+            for part in PARTS {
                 let key = (layer.version, part);
-                if self.instances.contains_key(&key) {
+                if self.instances.get(&key).is_some() {
                     continue;
                 }
                 let list = numbers(layer, part);
@@ -363,12 +365,11 @@ impl VectorGpu {
                 let each = part.attributes().iter().sum::<i32>() as usize;
                 made.count = (list.len() / each) as i32;
                 let bytes: &[u8] = bytemuck::cast_slice(&list);
-                made.size = bytes.len();
                 unsafe {
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(made.buffer));
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
                 }
-                self.instances.insert(key, made);
+                self.instances.insert(key, made, bytes.len(), layer.held());
             }
         }
         for unused in spare {
@@ -487,8 +488,7 @@ impl VectorGpu {
                 Pass::Soft | Pass::Solid => (ink, 0.0),
             };
             unsafe { gl.depth_mask(pass == Pass::Solid) };
-            // Heads last, on their lines.
-            for part in [Part::Pieces, Part::Dots, Part::Arrows, Part::Heads] {
+            for part in PARTS {
                 let Some(i) = self.instances.get(&(layer.version, part)) else {
                     continue;
                 };

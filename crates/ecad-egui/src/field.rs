@@ -33,6 +33,7 @@ pub(crate) mod diagnostics;
 mod edges;
 mod fine;
 pub(crate) mod gpu;
+mod kept;
 mod layer;
 mod legend;
 pub(crate) mod pick;
