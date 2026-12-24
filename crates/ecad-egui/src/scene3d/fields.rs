@@ -21,8 +21,14 @@ pub(super) struct Fields {
     bound: Option<Arc<Vec<Bound>>>,
     picker: Picker,
     last_probe: Option<(PickKey, Setting, Option<Probe>)>,
-    pins: Option<(OrbitCamera, Shown, Setting, Vec<Pin>, Vec<bool>)>,
+    pins: Option<PinsSeen>,
 }
+
+/// Which pins were seen, and what that depends on.
+type PinsSeen = (OrbitCamera, Shown, Setting, Vec<Pin>, Vec<bool>);
+
+/// A pin on a surface seen at a low angle is hit a little beside its place.
+const NEAR: f64 = 0.02;
 
 /// What a probe depends on beside the camera and the scene.
 type Setting = (u64, Surroundings);
@@ -191,13 +197,12 @@ impl Scene3dView {
             let mesh = b.surface(&self.data)?;
             (mesh.name == probe.name && b.mesh == index).then_some((mesh, vec![b]))
         });
-        let (mesh, parts) = match own {
-            Some(found) => found,
-            None => {
-                let mesh = self.data.meshes.get(index?)?;
-                let parts = bound.iter().filter(|b| !b.is_own() && b.mesh == index);
-                (mesh, parts.collect())
-            }
+        let (mesh, parts) = if let Some(found) = own {
+            found
+        } else {
+            let mesh = self.data.meshes.get(index?)?;
+            let parts = bound.iter().filter(|b| !b.is_own() && b.mesh == index);
+            (mesh, parts.collect())
         };
         Some(read(mesh, &parts, probe.primitive, probe.weights))
     }
@@ -269,8 +274,6 @@ impl Scene3dView {
         {
             return seen.clone();
         }
-        /// A pin on a surface seen at a low angle is hit a little beside its place.
-        const NEAR: f64 = 0.02;
         let frame = self.field_frame(1.0);
         let mut seen = Vec::with_capacity(self.pins.len());
         for pin in &self.pins {
