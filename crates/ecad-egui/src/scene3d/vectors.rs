@@ -65,7 +65,7 @@ impl VectorFrame {
 fn shows((layer, now): &vectors::Shown, data: &Scene3dData, shown: &Filter) -> bool {
     let on = layer.meshes();
     layer.visible
-        && layer.is_current(now, data.revision())
+        && layer.is_current(now, data)
         && (on.is_empty()
             || on
                 .iter()
@@ -76,7 +76,7 @@ impl Scene3dView {
     /// Shows arrows and lines, the last on top of those at the same place. Each comes with the
     /// snapshot that its field shows now: a layer made of another field, frame or phase is neither
     /// drawn nor probed ([`Self::outdated_vectors`]), and neither is one for a scene of another
-    /// revision. [`Self::surroundings`] holds for them as for fields. A [`Self::clip`] of all bodies cuts
+    /// revision or whose instances were elsewhere. [`Self::surroundings`] holds for them as for fields. A [`Self::clip`] of all bodies cuts
     /// them too; one of chosen meshes leaves them whole.
     pub fn set_vectors(&mut self, layers: Vec<(Arc<VectorLayer>, SnapshotKey)>) {
         if !vectors::same(&self.vectors.layers, &layers) {
@@ -93,9 +93,8 @@ impl Scene3dView {
     /// The layers left out because they belong to another snapshot or scene than what is shown. Their
     /// places are those in [`Self::vectors`].
     pub fn outdated_vectors(&self) -> impl Iterator<Item = usize> {
-        let revision = self.data.revision();
         let all = self.vectors.layers.iter().enumerate();
-        all.filter(move |(_, (l, now))| !l.is_current(now, revision))
+        all.filter(move |(_, (l, now))| !l.is_current(now, &self.data))
             .map(|(i, _)| i)
     }
 
