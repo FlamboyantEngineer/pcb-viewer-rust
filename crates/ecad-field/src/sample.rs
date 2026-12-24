@@ -1,0 +1,272 @@
+//! Values with what is known about each of them. A value that is not there is never drawn or
+//! reported as a number.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::FieldError;
+
+/// A quantity a field can hold at a point: a scalar, a vector, or a complex vector.
+pub trait Value: Copy + Default + PartialEq + Send + Sync + std::fmt::Debug + 'static {
+    /// Whether every component is a number.
+    fn is_finite(&self) -> bool;
+    /// The sum of values, each times its weight.
+    fn weighted(parts: &[(Self, f32)]) -> Self;
+}
+
+impl Value for f32 {
+    fn is_finite(&self) -> bool {
+        f32::is_finite(*self)
+    }
+
+    fn weighted(parts: &[(Self, f32)]) -> Self {
+        parts.iter().map(|(v, w)| v * w).sum()
+    }
+}
+
+impl<T: Value, const N: usize> Value for [T; N]
+where
+    [T; N]: Default,
+{
+    fn is_finite(&self) -> bool {
+        self.iter().all(Value::is_finite)
+    }
+
+    fn weighted(parts: &[(Self, f32)]) -> Self {
+        // No array here is longer than the eight corners of a cell.
+        std::array::from_fn(|i| {
+            let mut one = [(T::default(), 0.0); 8];
+            let n = parts.len().min(one.len());
+            for (o, (v, w)) in one.iter_mut().zip(parts) {
+                *o = (v[i], *w);
+            }
+            T::weighted(&one[..n])
+        })
+    }
+}
+
+/// Why a sample has no value to show, or that it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[repr(u8)]
+pub enum Validity {
+    /// The value counts, also when it is 0.
+    #[default]
+    Valid = 0,
+    /// The host excluded it: inside a conductor, a hole, another region.
+    Masked = 1,
+    /// Nothing was computed there.
+    Missing = 2,
+    /// The value given is not a number.
+    NotFinite = 3,
+}
+
+/// What a field holds at a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reading<T = f32> {
+    /// The value.
+    Value(T),
+    /// No value, and why. Never [`Validity::Valid`].
+    None(Validity),
+}
+
+impl<T: Copy> Reading<T> {
+    /// The value, when there is one.
+    pub fn value(self) -> Option<T> {
+        match self {
+            Self::Value(v) => Some(v),
+            Self::None(_) => None,
+        }
+    }
+
+    /// [`Validity::Valid`] for a value, else the reason.
+    pub fn validity(self) -> Validity {
+        match self {
+            Self::Value(_) => Validity::Valid,
+            Self::None(why) => why,
+        }
+    }
+}
+
+/// Combines readings by weight. One corner without a value leaves the whole without one: a
+/// value is never spread over a gap. Of several reasons the first in the order masked, missing,
+/// not a number is given. Corners with weight 0 do not count. At most eight corners are read.
+pub fn blend<T: Value>(corners: &[(Reading<T>, f32)]) -> Reading<T> {
+    let mut parts = [(T::default(), 0.0); 8];
+    let mut n = 0;
+    let mut worst: Option<Validity> = None;
+    for &(reading, weight) in corners.iter().filter(|(_, w)| *w > 0.0).take(parts.len()) {
+        match reading {
+            Reading::Value(v) => {
+                parts[n] = (v, weight);
+                n += 1;
+            }
+            Reading::None(why) => {
+                worst = Some(worst.map_or(why, |w| if (why as u8) < w as u8 { why } else { w }));
+            }
+        }
+    }
+    match worst {
+        Some(why) => Reading::None(why),
+        None if n == 0 => Reading::None(Validity::Missing),
+        None => Reading::Value(T::weighted(&parts[..n])),
+    }
+}
+
+/// Values by index, with their validity. Clones share the numbers. Every new set has its own
+/// [`Self::version`], by which a renderer knows what it has already uploaded.
+#[derive(Debug, Clone)]
+pub struct Samples<T = f32> {
+    values: Arc<[T]>,
+    validity: Option<Arc<[Validity]>>,
+    version: u64,
+}
+
+fn next_version() -> u64 {
+    static VERSION: AtomicU64 = AtomicU64::new(1);
+    VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+impl<T: Value> Samples<T> {
+    /// Values that all count, except those that are not numbers.
+    pub fn new(values: impl Into<Arc<[T]>>) -> Self {
+        Self {
+            values: values.into(),
+            validity: None,
+            version: next_version(),
+        }
+    }
+
+    /// Values with one validity each.
+    ///
+    /// # Errors
+    /// [`FieldError::Length`] when the two differ in length.
+    pub fn with_validity(
+        values: impl Into<Arc<[T]>>,
+        validity: impl Into<Arc<[Validity]>>,
+    ) -> Result<Self, FieldError> {
+        let (values, validity) = (values.into(), validity.into());
+        if values.len() != validity.len() {
+            return Err(FieldError::Length {
+                expected: values.len(),
+                got: validity.len(),
+            });
+        }
+        Ok(Self {
+            values,
+            validity: Some(validity),
+            version: next_version(),
+        })
+    }
+
+    /// Values from readings.
+    pub fn from_readings(readings: impl IntoIterator<Item = Reading<T>>) -> Self {
+        let (values, validity): (Vec<T>, Vec<Validity>) = readings
+            .into_iter()
+            .map(|r| (r.value().unwrap_or_default(), r.validity()))
+            .unzip();
+        Self {
+            values: values.into(),
+            validity: validity
+                .iter()
+                .any(|v| *v != Validity::Valid)
+                .then(|| validity.into()),
+            version: next_version(),
+        }
+    }
+
+    /// Number of samples.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// The numbers as given, valid or not.
+    #[must_use]
+    pub fn values(&self) -> &Arc<[T]> {
+        &self.values
+    }
+
+    /// What is known at an index. Outside the samples nothing is: [`Validity::Missing`].
+    #[must_use]
+    pub fn get(&self, i: usize) -> Reading<T> {
+        let Some(&v) = self.values.get(i) else {
+            return Reading::None(Validity::Missing);
+        };
+        match self.validity.as_ref().map_or(Validity::Valid, |m| m[i]) {
+            Validity::Valid if v.is_finite() => Reading::Value(v),
+            Validity::Valid => Reading::None(Validity::NotFinite),
+            why => Reading::None(why),
+        }
+    }
+
+    /// Every reading in order.
+    pub fn iter(&self) -> impl Iterator<Item = Reading<T>> {
+        (0..self.len()).map(|i| self.get(i))
+    }
+
+    /// Differs between any two sets of samples made in this process.
+    #[must_use]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_tells_zero_from_the_three_ways_to_have_no_value() {
+        let s = Samples::with_validity(
+            vec![0.0, 5.0, 6.0, f32::NAN],
+            vec![
+                Validity::Valid,
+                Validity::Masked,
+                Validity::Missing,
+                Validity::Valid,
+            ],
+        )
+        .unwrap();
+        let got: Vec<_> = s.iter().collect();
+        assert_eq!(
+            got,
+            [
+                Reading::Value(0.0),
+                Reading::None(Validity::Masked),
+                Reading::None(Validity::Missing),
+                Reading::None(Validity::NotFinite),
+            ]
+        );
+        assert_eq!(s.get(4), Reading::None(Validity::Missing));
+        assert_ne!(s.version(), Samples::new(vec![0.0_f32]).version());
+        assert_eq!(
+            Samples::with_validity(vec![0.0_f32], vec![]).unwrap_err(),
+            FieldError::Length {
+                expected: 1,
+                got: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_blend_never_spreads_over_a_gap() {
+        let v = Reading::Value;
+        assert_eq!(blend(&[(v(2.0), 0.25), (v(4.0), 0.75)]), v(3.5));
+        let hole = Reading::None(Validity::Missing);
+        let mask = Reading::None(Validity::Masked);
+        assert_eq!(blend(&[(v(2.0), 0.9), (hole, 0.05), (mask, 0.05)]), mask);
+        assert_eq!(blend(&[(v(2.0), 1.0), (hole, 0.0)]), v(2.0));
+        assert_eq!(blend::<f32>(&[]), hole);
+        let vectors = [
+            (Reading::Value([1.0, 0.0, 2.0]), 0.5),
+            (Reading::Value([3.0, 4.0, 0.0]), 0.5),
+        ];
+        assert_eq!(blend(&vectors), Reading::Value([2.0, 2.0, 1.0]));
+    }
+}

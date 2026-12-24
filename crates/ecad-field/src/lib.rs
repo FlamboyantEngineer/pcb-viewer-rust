@@ -1,0 +1,82 @@
+//! Sampled fields on and around a board, without a renderer.
+//!
+//! A host brings numbers that something else computed. This crate says what they mean at a
+//! point: whether there is a value, how it is interpolated and which colour it has. The viewers
+//! of `ecad-egui` draw by the same rules, so what is read and what is seen agree.
+//!
+//! - [`sample`]: values with their validity.
+//! - [`geometry`]: planes and placements in the scene, in millimetres.
+//! - [`grid`]: values on a flat grid, registered to a place.
+//! - [`scale`]: one colour scale for every view, its bounds and its ticks.
+//! - [`palette`]: the colours of a scale.
+//! - [`frame`]: which frame a field belongs to.
+//!
+//! Nothing here computes a field quantity, converts a unit or reads a file.
+//!
+//! Specification: [fields](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/FIELDS.md).
+
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::print_stderr,
+        clippy::print_stdout,
+        clippy::unwrap_in_result,
+        clippy::unwrap_used
+    )
+)]
+
+pub mod frame;
+pub mod geometry;
+pub mod grid;
+pub mod palette;
+pub mod sample;
+pub mod scale;
+
+pub use frame::{FieldInfo, FrameId};
+pub use geometry::{Plane, Transform, V3};
+pub use grid::{Grid2, GridHit, Interpolation};
+pub use palette::Palette;
+pub use sample::{Reading, Samples, Validity, Value, blend};
+pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
+
+/// Why field data was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldError {
+    /// A list has another length than what it belongs to.
+    Length {
+        /// How many there should be.
+        expected: usize,
+        /// How many there are.
+        got: usize,
+    },
+    /// An index points outside what it refers to.
+    Index {
+        /// The index.
+        index: usize,
+        /// How many there are.
+        len: usize,
+    },
+    /// A size is 0, or so large that its product cannot be held.
+    Size,
+    /// A transform or an axis is not finite or has no direction or volume.
+    Transform,
+    /// The data was made for another revision of the geometry.
+    Revision,
+    /// A bound, step or limit that is not a usable number.
+    Range,
+}
+
+impl std::fmt::Display for FieldError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Length { expected, got } => write!(f, "expected {expected} entries, got {got}"),
+            Self::Index { index, len } => write!(f, "index {index} is outside {len} entries"),
+            Self::Size => write!(f, "a size is zero or too large"),
+            Self::Transform => write!(f, "a transform or axis is not usable"),
+            Self::Revision => write!(f, "the data belongs to another revision of the geometry"),
+            Self::Range => write!(f, "a bound, step or limit is not usable"),
+        }
+    }
+}
+
+impl std::error::Error for FieldError {}

@@ -3,6 +3,8 @@ in vec3 a_normal;
 uniform mat4 u_vp;
 uniform mat4 u_model;
 uniform mat3 u_normal;
+// A field on the same surface is drawn at exactly this depth (field.vert).
+invariant gl_Position;
 out vec3 v_normal;
 out vec3 v_position;
 

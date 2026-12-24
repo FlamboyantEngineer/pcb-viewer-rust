@@ -9,6 +9,10 @@ uniform vec3 u_view;
 uniform vec3 u_eye;
 uniform int u_surface;
 uniform vec2 u_finish;
+// How much of a surface around a field is seen, and the width in pixels of the gaps that let a
+// field show through a highlight; 0 without gaps.
+uniform float u_ghost;
+uniform float u_gaps;
 out vec4 out_color;
 
 const int MODEL = 0;
@@ -197,6 +201,7 @@ vec3 boardColor(vec3 n, float pixelsize) {
 }
 
 void main() {
+    if (u_gaps > 0.0 && fract((gl_FragCoord.x + gl_FragCoord.y) / (3.0 * u_gaps)) > 0.34) discard;
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
@@ -209,5 +214,6 @@ void main() {
     // egui's blend function expects premultiplied display colours.
     // Models keep their material alpha (VRML transparency, STEP transparency, model opacity).
     float opacity = (u_surface == FLEX_LAMINATE || u_surface == MODEL) ? u_color.a : 1.0;
+    opacity *= u_ghost;
     out_color = vec4(color * opacity, opacity);
 }

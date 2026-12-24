@@ -1,0 +1,196 @@
+//! Analytic test data, not a simulation result: formulas whose value at any point is known.
+//!
+//! Points are in the scene's frame, millimetres with Z up and the board's midplane at Z = 0.
+
+use ecad_field::V3;
+
+/// Shown wherever one of these fields is.
+pub const NOTICE: &str = "Analytic test data, not a simulation result";
+
+/// The centre of pad U1.9 on the top copper, under the slot of the lid.
+pub const PAD: V3 = [7.8, -0.75, 0.8];
+/// The centre of pad C3.1 on the top copper, beside the lid.
+pub const OTHER_PAD: V3 = [0.85, 2.4, 0.8];
+/// How far a bump reaches: the distance at which it is down to 61 %.
+const REACH: f64 = 2.5;
+/// Degrees the phase turns for each millimetre.
+const TURN: f64 = 45.0;
+
+/// `x + 2y - 3z`. A linear interpolation between samples gives it exactly.
+pub fn linear([x, y, z]: V3) -> f64 {
+    x + 2.0 * y - 3.0 * z
+}
+
+fn hill(p: V3, centre: V3) -> f64 {
+    let r = distance(p, centre);
+    (-r * r / (2.0 * REACH * REACH)).exp()
+}
+
+fn distance(a: V3, b: V3) -> f64 {
+    ecad_field::geometry::length(ecad_field::geometry::sub(a, b))
+}
+
+/// A smooth bump: 1 at [`PAD`], falling to 0 around it.
+pub fn bump(p: V3) -> f64 {
+    hill(p, PAD)
+}
+
+/// Both signs: near 1 at [`PAD`], near -1 at [`OTHER_PAD`], 0 halfway.
+pub fn signed(p: V3) -> f64 {
+    hill(p, PAD) - hill(p, OTHER_PAD)
+}
+
+/// A phase in degrees, from -180 up to 180: 0 at [`PAD`], turning with the distance from it.
+pub fn phase(p: V3) -> f64 {
+    (distance(p, PAD) * TURN + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// `(-y, x, 0)`: field lines are circles about the Z axis.
+pub fn swirl([x, y, _]: V3) -> V3 {
+    [-y, x, 0.0]
+}
+
+/// The phasor `(1, -i, 0)`, as real and imaginary part of each component. With the convention
+/// `Re(v · exp(iθ))` the vector at phase θ is `(cos θ, sin θ, 0)`.
+pub fn rotating(_: V3) -> [[f64; 2]; 3] {
+    [[1.0, 0.0], [0.0, -1.0], [0.0, 0.0]]
+}
+
+/// What a field has at a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FieldValue {
+    /// A number.
+    Scalar(f64),
+    /// A vector in the scene's frame.
+    Vector(V3),
+    /// A phasor: real and imaginary part of each component.
+    Phasor([[f64; 2]; 3]),
+}
+
+/// One of the formulas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// [`linear`].
+    Linear,
+    /// [`bump`].
+    Bump,
+    /// [`signed`].
+    Signed,
+    /// [`phase`].
+    Phase,
+    /// [`swirl`].
+    Swirl,
+    /// [`rotating`].
+    Rotating,
+}
+
+impl Field {
+    /// Every field, in the order of the menu.
+    pub const ALL: [Self; 6] = [
+        Self::Linear,
+        Self::Bump,
+        Self::Signed,
+        Self::Phase,
+        Self::Swirl,
+        Self::Rotating,
+    ];
+
+    /// The name in a [`crate::State`].
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Bump => "bump",
+            Self::Signed => "signed",
+            Self::Phase => "phase",
+            Self::Swirl => "swirl",
+            Self::Rotating => "rotating",
+        }
+    }
+
+    /// The name in the window.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear: x + 2y - 3z",
+            Self::Bump => "Bump at pad U1.9",
+            Self::Signed => "Signed: U1.9 less C3.1",
+            Self::Phase => "Phase around U1.9",
+            Self::Swirl => "Vector (-y, x, 0)",
+            Self::Rotating => "Rotating phasor (1, -i, 0)",
+        }
+    }
+
+    /// The unit of the numbers. Plain numbers have none.
+    pub fn unit(self) -> Option<&'static str> {
+        match self {
+            Self::Linear | Self::Swirl => Some("mm"),
+            Self::Phase => Some("deg"),
+            Self::Bump | Self::Signed | Self::Rotating => None,
+        }
+    }
+
+    /// The value at a scene point.
+    pub fn at(self, p: V3) -> FieldValue {
+        match self {
+            Self::Linear => FieldValue::Scalar(linear(p)),
+            Self::Bump => FieldValue::Scalar(bump(p)),
+            Self::Signed => FieldValue::Scalar(signed(p)),
+            Self::Phase => FieldValue::Scalar(phase(p)),
+            Self::Swirl => FieldValue::Vector(swirl(p)),
+            Self::Rotating => FieldValue::Phasor(rotating(p)),
+        }
+    }
+}
+
+impl std::fmt::Display for FieldValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Scalar(v) => write!(f, "{v:.4}"),
+            Self::Vector([x, y, z]) => write!(f, "({x:.4}, {y:.4}, {z:.4})"),
+            Self::Phasor(v) => {
+                let [x, y, z] = v.map(|[re, im]| format!("{re:.4} {im:+.4}i"));
+                write!(f, "({x}, {y}, {z})")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_formulas_give_their_known_values() {
+        assert_eq!(linear([1.0, 2.0, 3.0]), -4.0);
+        assert_eq!(bump(PAD), 1.0);
+        let beside = [PAD[0] + REACH, PAD[1], PAD[2]];
+        assert!((bump(beside) - (-0.5_f64).exp()).abs() < 1e-12);
+        let middle = std::array::from_fn(|i| f64::midpoint(PAD[i], OTHER_PAD[i]));
+        assert!(signed(middle).abs() < 1e-12);
+        assert!(signed(PAD) > 0.9 && signed(OTHER_PAD) < -0.9);
+        assert_eq!(swirl([3.0, 4.0, 5.0]), [-4.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn the_phase_wraps_at_half_a_turn() {
+        let along = |r: f64| phase([PAD[0] + r, PAD[1], PAD[2]]);
+        assert_eq!(along(0.0), 0.0);
+        assert!((along(2.0) - 90.0).abs() < 1e-9);
+        assert!((along(4.0) + 180.0).abs() < 1e-9);
+        assert!((along(6.0) + 90.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_phasor_turns_from_x_to_y() {
+        for (degrees, expected) in [
+            (0.0, [1.0, 0.0]),
+            (90.0, [0.0, 1.0]),
+            (180.0, [-1.0, 0.0]),
+            (270.0, [0.0, -1.0]),
+        ] {
+            let (sin, cos) = f64::to_radians(degrees).sin_cos();
+            let now = rotating([0.0; 3]).map(|[re, im]| re * cos - im * sin);
+            assert!((now[0] - expected[0]).abs() < 1e-12, "{degrees}");
+            assert!((now[1] - expected[1]).abs() < 1e-12, "{degrees}");
+        }
+    }
+}

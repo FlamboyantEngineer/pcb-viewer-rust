@@ -1,0 +1,148 @@
+//! The formulas put on the surfaces of the scene, as a host puts its results there.
+
+use std::sync::Arc;
+
+use ecad_egui::field::FieldLayer;
+use ecad_egui::scene3d::{CpuMesh, Scene3dData};
+use ecad_field::geometry::add;
+use ecad_field::{
+    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Mapping, Plane, Reading, Samples, V3,
+    Validity,
+};
+
+use crate::fields::{Field, FieldValue};
+use crate::state::{Covered, State};
+
+/// Samples along the longer side of the board.
+const SAMPLES: f64 = 512.0;
+/// How far a surface may lie from the grid of its side: copper and its coating are within it.
+const REACH: f64 = 0.12;
+
+/// The number that colours the surface: the length of a vector, and for a phasor the length of its
+/// real part.
+fn number(value: FieldValue) -> f64 {
+    let length = |v: V3| ecad_field::geometry::length(v);
+    match value {
+        FieldValue::Scalar(v) => v,
+        FieldValue::Vector(v) => length(v),
+        FieldValue::Phasor(v) => length(v.map(|[re, _]| re)),
+    }
+}
+
+/// The value at a point, or none in the three places where `gaps` takes it away.
+fn read(field: Field, gaps: bool, p: V3) -> Reading {
+    let near = |x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1.6;
+    if gaps && near(3.5, -4.0) {
+        Reading::None(Validity::Masked)
+    } else if gaps && near(-1.5, 2.0) {
+        Reading::None(Validity::Missing)
+    } else if gaps && near(-6.5, -1.5) {
+        Reading::None(Validity::NotFinite)
+    } else {
+        Reading::Value(number(field.at(p)) as f32)
+    }
+}
+
+/// The scale of a field over `stats`, or over the bounds the state asks for.
+fn scale(field: Field, state: &State, stats: &ecad_field::Stats) -> Result<ColorScale, FieldError> {
+    let scale = match (field, state.range) {
+        (Field::Phase, _) => ColorScale::cyclic(-180.0, 360.0)?,
+        (Field::Signed, None) => ColorScale::symmetric(1.0)?,
+        (_, Some([lo, hi])) => ColorScale::linear(lo, hi)?,
+        (_, None) => ColorScale::automatic(Mapping::Linear, stats)?.ok_or(FieldError::Range)?,
+    };
+    let (lo, hi) = scale.range();
+    let interval = round_step((hi - lo) / 12.0);
+    scale
+        .with_unit(field.unit().unwrap_or_default())
+        .with_isolines(state.isolines.then_some(interval))
+}
+
+/// 1, 2 or 5 times a power of ten, at least `v`.
+fn round_step(v: f32) -> f32 {
+    let power = 10_f32.powf(v.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .map(|k| k * power)
+        .into_iter()
+        .find(|s| *s >= v)
+        .unwrap_or(10.0 * power)
+}
+
+fn covers(state: &State, mesh: &CpuMesh) -> bool {
+    let layer = mesh.requires_layer().or_else(|| mesh.layer_id());
+    match state.on {
+        // The faces of the laminate are under the mask, and have vertices at the outline and the
+        // holes only: too few for a field that bends.
+        Covered::All => &*mesh.name != "board_faces",
+        Covered::Top => layer == Some("top_copper"),
+        Covered::Copper => layer.is_some_and(|l| l == "vias" || l.ends_with("_copper")),
+    }
+}
+
+/// The field of `state` on the surfaces it asks for. `None` without a field.
+///
+/// What lies flat on a face of the board gets a grid at that height, because a field can bend within one large triangle. The
+/// rest gets a value at every vertex.
+///
+/// # Errors
+/// [`FieldError`] when the samples do not fit the scene, which would be a mistake here.
+pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>, FieldError> {
+    let Some(field) = state.field else {
+        return Ok(None);
+    };
+    let info = FieldInfo {
+        id: field.key().into(),
+        name: field.label().into(),
+        unit: field.unit().unwrap_or_default().into(),
+        frame: FrameId::default(),
+    };
+    let mut layer = FieldLayer::new(scene, info, ColorScale::linear(0.0, 1.0)?);
+    let half = f64::from(scene.thickness) / 2.0;
+    let grids = [half, -half].map(|z| grid(scene, field, state.gaps, z));
+    let [top, bottom] = grids;
+    let grids = [Arc::new(top?), Arc::new(bottom?)];
+    for mesh in scene.meshes.iter().filter(|m| covers(state, m)) {
+        let side = (mesh.id.component.is_none())
+            .then(|| [half, -half].iter().position(|z| lies_at(mesh, *z)))
+            .flatten();
+        if let Some(side) = side {
+            layer.on_grid(scene, mesh.id, &grids[side], REACH)?;
+        } else {
+            let place = mesh.transform.map(f64::from);
+            let place = ecad_field::Transform::new(place)?;
+            let values = mesh
+                .positions()
+                .map(|p| read(field, state.gaps, place.point(p.map(f64::from))));
+            layer.on_vertices(scene, mesh.id, Samples::from_readings(values))?;
+        }
+    }
+    let scale = scale(field, state, &layer.stats())?;
+    Ok(Some(layer.with_scale(scale)))
+}
+
+/// Whether all of a mesh is in reach of a grid at height `z`.
+fn lies_at(mesh: &CpuMesh, z: f64) -> bool {
+    [mesh.bounds.0[2], mesh.bounds.1[2]]
+        .iter()
+        .all(|v| (f64::from(*v) - z).abs() < REACH)
+}
+
+fn grid(scene: &Scene3dData, field: Field, gaps: bool, z: f64) -> Result<Grid2, FieldError> {
+    let board = scene.meshes.iter().filter(|m| m.id.component.is_none());
+    let (lo, hi) = board.map(|m| m.bounds).fold(
+        ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
+        |(lo, hi), (a, b)| {
+            let least = std::array::from_fn(|i| f32::min(lo[i], a[i]));
+            (least, std::array::from_fn(|i| f32::max(hi[i], b[i])))
+        },
+    );
+    let size = [f64::from(hi[0] - lo[0]), f64::from(hi[1] - lo[1])];
+    let step = size[0].max(size[1]) / SAMPLES;
+    let plane = Plane::across([0.0, 0.0, z], [0.0, 0.0, 1.0])?;
+    let from = [f64::from(lo[0]), f64::from(lo[1])];
+    let to = add([from[0], from[1], 0.0], [size[0], size[1], 0.0]);
+    let count = size.map(|s| (s / step).ceil() as usize + 1);
+    Grid2::over(&plane, from, [to[0], to[1]], count, |p| {
+        read(field, gaps, p)
+    })
+}

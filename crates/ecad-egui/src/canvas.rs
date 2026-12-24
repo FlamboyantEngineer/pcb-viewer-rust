@@ -15,6 +15,7 @@ use egui::{
 
 use crate::camera::Camera2d;
 
+mod field;
 pub(crate) mod gpu;
 mod net;
 #[cfg(feature = "images")]
@@ -212,6 +213,10 @@ pub struct ViewEvents {
     pub context: Option<(Pt, Vec<Owner>)>,
     /// Whether Shift, Ctrl or Cmd was held on the click or box release (add to selection).
     pub additive: bool,
+    /// What the fields say under the pointer ([`DrawingView::set_fields`]).
+    pub probe: Option<crate::field::Probe>,
+    /// The same where the view was clicked.
+    pub probe_clicked: Option<crate::field::Probe>,
 }
 
 /// A world-space mesh with its vertex colours converted to egui's once.
@@ -426,6 +431,7 @@ pub struct DrawingView {
     gpu_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Camera.
     pub camera: Camera2d,
+    fields: Option<field::CanvasFields>,
     /// Layer visibility by key.
     pub visible: BTreeMap<String, bool>,
     /// Active layer key: drawn last and at full opacity.
@@ -544,6 +550,7 @@ impl DrawingView {
             gpu_substrate: None,
             net_mask: None,
             gpu_failed: Arc::default(),
+            fields: None,
             camera: Camera2d::default(),
             visible,
             active_layer: None,
@@ -925,6 +932,7 @@ impl DrawingView {
             let w = self.camera.to_world(rect, p);
             ev.pointer = Some(w);
             if !response.dragged() {
+                ev.probe = self.probe_at(w);
                 // The answer only changes with the point, the zoom or the visible layers.
                 let key = ([w[0].to_bits(), w[1].to_bits()], tol.to_bits(), vis_key);
                 ev.hovered = match self.last_hover {
@@ -942,6 +950,7 @@ impl DrawingView {
             response.request_focus();
             if let Some(p) = response.interact_pointer_pos() {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
+                ev.probe_clicked = self.probe_at(self.camera.to_world(rect, p));
                 ev.additive = additive;
             }
         }
@@ -986,6 +995,7 @@ impl DrawingView {
         if let Some((_, shapes)) = &self.screen {
             painter.extend(shapes.iter().cloned());
         }
+        self.paint_fields(&painter, rect);
         self.paint_feedback(&painter, rect, key, highlight, ev.hovered);
         self.paint_origin(&painter, rect);
         for o in overlays {

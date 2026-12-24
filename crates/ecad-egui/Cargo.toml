@@ -14,6 +14,7 @@ categories = ["gui", "visualization"]
 [dependencies]
 ecad-model = { workspace = true }
 ecad-draw = { workspace = true }
+ecad-field = { workspace = true }
 pcb-scene3d = { workspace = true }
 egui = { version = "0.38", default-features = false }
 egui_glow = { version = "0.38", default-features = false }

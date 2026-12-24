@@ -1,0 +1,632 @@
+//! Fields on surfaces: values against formulas, what hides what, and what is refused.
+
+mod fixture;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_egui::field::{FieldLayer, Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
+use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::{DrawingView, Highlight, MeshId, Projection, Surroundings};
+use ecad_field::{
+    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, Reading, Samples, Transform, V3,
+    Validity,
+};
+use ecad_model::Board;
+use ecad_model::board::{Component, Drill, Pad, PadKind, PadShape, Track};
+use ecad_model::geometry::{Contour, Shape, Size, mm};
+use ecad_model::layer::{Layer, LayerSpan, Side};
+use fixture::{Harness, p};
+use pcb_scene3d::loaders::NoModels;
+use pcb_scene3d::{SceneOptions, build_scene};
+
+/// Exact on any flat triangle.
+fn linear([x, y, z]: V3) -> f32 {
+    (x + 2.0 * y - 3.0 * z) as f32
+}
+
+/// How far a value may be from the formula: vertices are kept in single precision.
+const PRECISION: f32 = 2e-5;
+
+/// A board away from the origin, wide copper on both sides, a plated and an unplated hole in it and
+/// one part on each side.
+fn board() -> Board {
+    let mut b = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(p(100.0, -40.0), p(130.0, -20.0))],
+        ..Board::default()
+    };
+    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
+        b.tracks.push(Track {
+            layer,
+            width: mm(8.0),
+            shape: Shape::Line {
+                start: p(104.0, -30.0),
+                end: p(126.0, -30.0),
+            },
+            net: None,
+            component: None,
+        });
+    }
+    for (x, kind) in [(110.0, PadKind::NonPlated), (120.0, PadKind::ThroughHole)] {
+        b.pads.push(Pad {
+            position: p(x, -30.0),
+            shape: PadShape::Circle,
+            size: Size::new(mm(3.0), mm(3.0)),
+            drill: Some(Drill {
+                diameter: mm(2.0),
+                ..Drill::default()
+            }),
+            copper: Some(LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::BOTTOM_COPPER,
+            }),
+            kind,
+            ..Pad::default()
+        });
+    }
+    for (x, side) in [(115.0, Side::Top), (106.0, Side::Bottom)] {
+        let component = Some(b.components.len());
+        b.components.push(Component {
+            designator: format!("U{x}"),
+            position: p(x, -30.0),
+            side,
+            ..Component::default()
+        });
+        let layer = if side == Side::Top {
+            Layer::TOP_COPPER
+        } else {
+            Layer::BOTTOM_COPPER
+        };
+        b.pads.push(Pad {
+            component,
+            position: p(x, -30.0),
+            size: Size::new(mm(2.0), mm(2.0)),
+            copper: Some(LayerSpan {
+                from: layer,
+                to: layer,
+            }),
+            ..Pad::default()
+        });
+    }
+    b
+}
+
+fn scene() -> Scene3dData {
+    let b = board();
+    Scene3dData::from_scene(
+        &build_scene(&b, &SceneOptions::default()),
+        &b,
+        &mut NoModels,
+    )
+}
+
+fn empty(scene: &Scene3dData) -> FieldLayer {
+    let info = FieldInfo {
+        id: "f".into(),
+        name: "linear".into(),
+        unit: "V".into(),
+        frame: FrameId::default(),
+    };
+    FieldLayer::new(scene, info, ColorScale::linear(-60.0, 60.0).unwrap())
+}
+
+fn copper(mesh: &CpuMesh) -> bool {
+    let layer = mesh.requires_layer().or_else(|| mesh.layer_id());
+    layer.is_some_and(|l| l == "vias" || l.ends_with("_copper"))
+}
+
+/// `f` at every vertex of the meshes that `on` picks.
+fn at_vertices(
+    scene: &Scene3dData,
+    on: impl Fn(&CpuMesh) -> bool,
+    f: impl Fn(V3) -> f32,
+) -> FieldLayer {
+    let mut layer = empty(scene);
+    for m in scene.meshes.iter().filter(|m| on(m)) {
+        let place = Transform::new(m.transform.map(f64::from)).unwrap();
+        let values: Vec<f32> = m
+            .positions()
+            .map(|p| f(place.point(p.map(f64::from))))
+            .collect();
+        layer
+            .on_vertices(scene, m.id, Samples::new(values))
+            .unwrap();
+    }
+    layer
+}
+
+struct Shown {
+    harness: Harness,
+    view: Scene3dView,
+}
+
+impl Shown {
+    fn new(scene: Arc<Scene3dData>, layers: Vec<FieldLayer>) -> Self {
+        let mut view = Scene3dView::new(scene);
+        view.camera.preset(ViewPreset::Top);
+        view.set_fields(layers.into_iter().map(Arc::new).collect());
+        let mut shown = Self {
+            harness: Harness::new(),
+            view,
+        };
+        shown.frame();
+        shown
+    }
+
+    fn frame(&mut self) -> ecad_egui::Scene3dEvents {
+        let mut events = ecad_egui::Scene3dEvents::default();
+        let view = &mut self.view;
+        self.harness
+            .frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
+        events
+    }
+
+    /// The probe where a scene point is on the screen.
+    fn at(&mut self, p: [f32; 3]) -> Option<Probe> {
+        self.frame();
+        let at = self.view.project(p).unwrap();
+        self.view.probe_at(at)
+    }
+}
+
+fn is_linear(probe: &Probe) {
+    let v = probe.reading.value().expect("a value");
+    let want = linear(probe.world);
+    assert!((v - want).abs() < PRECISION, "{v} is not {want}: {probe:?}");
+}
+
+#[test]
+fn a_linear_field_is_read_exactly_from_every_side_and_in_both_projections() {
+    let data = Arc::new(scene());
+    let layer = at_vertices(&data, |_| true, linear);
+    let mut shown = Shown::new(Arc::clone(&data), vec![layer]);
+    let mut read = 0;
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        for (yaw, pitch) in [(-90.0, 89.9), (-90.0, -89.9), (30.0, 40.0), (200.0, -25.0)] {
+            shown.view.camera.projection = projection;
+            shown.view.camera.yaw = yaw;
+            shown.view.camera.pitch = pitch;
+            shown.view.fit();
+            shown.frame();
+            for x in 0..30_u8 {
+                for y in 0..20_u8 {
+                    let at = egui::pos2(f32::from(x) * 26.0 + 5.0, f32::from(y) * 29.0 + 5.0);
+                    if let Some(probe) = shown.view.probe_at(at) {
+                        is_linear(&probe);
+                        let on = shown.view.project(probe.world.map(|v| v as f32)).unwrap();
+                        assert!(on.distance(at) < 0.1, "{on:?} is not under {at:?}");
+                        read += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(read > 800, "{read}");
+}
+
+#[test]
+fn a_hole_and_bare_board_have_no_value_of_the_copper_beside_them() {
+    let data = Arc::new(scene());
+    let mut shown = Shown::new(Arc::clone(&data), vec![at_vertices(&data, copper, linear)]);
+    let on_copper = shown.at([-8.0, 2.0, 0.8]).unwrap();
+    is_linear(&on_copper);
+    assert!(on_copper.world[2] > 0.7);
+    assert!(on_copper.interpolated);
+    assert_eq!(on_copper.field.as_ref().unwrap().unit, "V");
+    // The unplated hole at x = 110 and laminate beside the track.
+    let hole = shown.at([-5.0, 0.0, 0.8]);
+    assert!(
+        hole.is_none_or(|h| h.field.is_none()),
+        "seen through the hole"
+    );
+    let laminate = shown.at([0.0, 8.0, 0.8]).unwrap();
+    assert_eq!(laminate.field, None);
+    assert_eq!(laminate.reading, Reading::None(Validity::Missing));
+}
+
+#[test]
+fn what_hides_a_field_follows_the_surroundings_and_the_switches() {
+    let data = Arc::new(scene());
+    let mut shown = Shown::new(Arc::clone(&data), vec![at_vertices(&data, copper, linear)]);
+    let under_part = [0.0, 0.0, 0.8];
+    let body = shown.at(under_part).unwrap();
+    assert_eq!((body.mesh.unwrap().component, body.field), (Some(0), None));
+    for around in [
+        Surroundings::Ghost(0.2),
+        Surroundings::Hidden,
+        Surroundings::Through,
+    ] {
+        shown.view.surroundings = around;
+        let probe = shown.at(under_part).unwrap();
+        is_linear(&probe);
+        assert!(probe.world[2] > 0.7, "{around:?} reads the near side");
+    }
+    shown.view.surroundings = Surroundings::Solid;
+    shown.view.show_components = false;
+    is_linear(&shown.at(under_part).unwrap());
+
+    // With the top copper filtered out the values of the bottom stay those of the bottom.
+    let bottom = data.filtered(|m| {
+        let layer = m.requires_layer().or_else(|| m.layer_id());
+        layer != Some("top_copper") && layer != Some("board") && layer != Some("top_soldermask")
+    });
+    shown.view.set_data(Arc::new(bottom));
+    let below = shown.at([-8.0, 2.0, -0.8]).unwrap();
+    is_linear(&below);
+    assert!(below.world[2] < -0.7, "{below:?}");
+    shown.view.show_copper = false;
+    shown.view.show_board = false;
+    assert_eq!(shown.at([-8.0, 2.0, -0.8]), None, "a hidden layer");
+}
+
+#[test]
+fn each_way_to_give_samples_reads_its_own_sample() {
+    let data = Arc::new(scene());
+    let mesh = (data.meshes.iter())
+        .filter(|m| copper(m) && m.bounds.0[2] > 0.7)
+        .max_by_key(|m| m.indices.len())
+        .unwrap();
+    let triangles = mesh.indices.len() / 3;
+    let by_index: Vec<f32> = (0..triangles).map(|i| i as f32).collect();
+    let mut flat = empty(&data);
+    flat.on_triangles(&data, mesh.id, Samples::new(by_index))
+        .unwrap();
+    let mut cells = empty(&data);
+    let of_triangle: Vec<u32> = (0..triangles as u32).map(|i| i % 3).collect();
+    let values = Samples::new(vec![10.0, 20.0, 30.0]);
+    cells.on_cells(&data, mesh.id, values, of_triangle).unwrap();
+    let place = [-8.0, 2.0, 0.8];
+    let mut shown = Shown::new(Arc::clone(&data), vec![flat]);
+    let first = shown.at(place).unwrap();
+    assert_eq!(first.sample, Some(SampleId::Triangle(first.primitive)));
+    assert_eq!(first.reading, Reading::Value(first.primitive as f32));
+    assert!(!first.interpolated);
+    shown.view.set_fields(vec![Arc::new(cells)]);
+    let second = shown.view.read_again(&first).unwrap();
+    let cell = first.primitive % 3;
+    assert_eq!(second.sample, Some(SampleId::Cell(cell)));
+    assert_eq!(second.reading, Reading::Value((cell + 1) as f32 * 10.0));
+    assert_eq!(second.world, first.world);
+
+    // A grid with a masked half.
+    let plane = Plane::across([0.0, 0.0, 0.8], [0.0, 0.0, 1.0]).unwrap();
+    let grid = Grid2::over(&plane, [-15.0, -10.0], [15.0, 10.0], [61, 41], |p| {
+        if p[1] < -0.2 {
+            Reading::None(Validity::Masked)
+        } else {
+            Reading::Value(linear([p[0], p[1], 0.0]))
+        }
+    });
+    let grid = Arc::new(grid.unwrap());
+    let mut on_grid = empty(&data);
+    for m in data.meshes.iter().filter(|m| copper(m)) {
+        on_grid.on_grid(&data, m.id, &grid, 0.1).unwrap();
+    }
+    shown.view.set_fields(vec![Arc::new(on_grid)]);
+    let probe = shown.at(place).unwrap();
+    let flat = linear([probe.world[0], probe.world[1], 0.0]);
+    assert!((probe.reading.value().unwrap() - flat).abs() < PRECISION);
+    let masked = shown.at([-8.0, -2.0, 0.8]).unwrap();
+    assert_eq!(masked.reading, Reading::None(Validity::Masked));
+    // The bottom copper is out of the grid's reach.
+    shown.view.camera.preset(ViewPreset::Bottom);
+    let far = shown.at([-8.0, 2.0, -0.8]).unwrap();
+    assert_eq!(far.reading, Reading::None(Validity::Missing));
+}
+
+#[test]
+fn a_corner_without_a_value_takes_the_triangle_and_zero_does_not() {
+    let data = Arc::new(scene());
+    let mut layer = empty(&data);
+    for m in data.meshes.iter().filter(|m| copper(m)) {
+        let readings = m.positions().map(|[x, _, _]| {
+            if x > 0.0 {
+                Reading::None(Validity::Missing)
+            } else {
+                Reading::Value(0.0)
+            }
+        });
+        layer
+            .on_vertices(&data, m.id, Samples::from_readings(readings))
+            .unwrap();
+    }
+    let mut shown = Shown::new(data, vec![layer]);
+    let mut seen = BTreeSet::new();
+    for x in [-13.0_f32, -12.0, -11.0, 9.0, 11.0, 12.5] {
+        let Some(probe) = shown.at([x, 0.5, 0.8]) else {
+            continue;
+        };
+        let mesh = shown.view.data().mesh(probe.mesh.unwrap()).unwrap();
+        let corners = mesh.indices.as_chunks::<3>().0[probe.primitive as usize];
+        let missing = (corners.iter()).any(|i| mesh.vertices[*i as usize * 6] > 0.0);
+        let want = if missing {
+            Reading::None(Validity::Missing)
+        } else {
+            Reading::Value(0.0)
+        };
+        assert_eq!(probe.reading, want, "at {x}");
+        seen.insert(missing);
+    }
+    assert_eq!(seen.len(), 2, "both kinds were read");
+}
+
+#[test]
+fn a_result_surface_lies_on_top_and_goes_with_the_mesh_it_belongs_to() {
+    let data = Arc::new(scene());
+    let on = (data.meshes.iter())
+        .find(|m| m.layer_id() == Some("top_copper"))
+        .unwrap()
+        .id;
+    // A square of its own triangles, a quarter turned and moved to the copper's height.
+    let turn = Transform::new([
+        0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -9.0, 1.0, 0.84, 1.0,
+    ])
+    .unwrap();
+    let positions = [
+        [-2.0, -2.0, 0.0],
+        [2.0, -2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [-2.0, 2.0, 0.0],
+    ];
+    let surface = ResultSurface {
+        name: "result",
+        positions: &positions,
+        indices: &[0, 1, 2, 0, 2, 3],
+        transform: turn,
+        on: Some(on),
+    };
+    let values = positions.map(|p| linear(turn.point(p.map(f64::from))));
+    let mut layer = empty(&data);
+    layer
+        .on_surface(
+            &data,
+            &surface,
+            SurfaceSamples::Vertices(Samples::new(values.to_vec())),
+        )
+        .unwrap();
+    let mut shown = Shown::new(Arc::clone(&data), vec![layer]);
+    let probe = shown.at([-8.0, 2.0, 0.84]).unwrap();
+    is_linear(&probe);
+    assert_eq!((probe.mesh, &*probe.name), (Some(on), "result"));
+    let again = shown.view.read_again(&probe).unwrap();
+    assert_eq!(again, probe);
+    let without = data.filtered(|m| m.id != on);
+    shown.view.set_data(Arc::new(without));
+    assert!(
+        shown
+            .at([-8.0, 2.0, 0.84])
+            .is_none_or(|p| p.field.is_none())
+    );
+
+    let mut layer = empty(&data);
+    let broken = ResultSurface {
+        indices: &[0, 1, 4],
+        ..surface
+    };
+    let samples = || SurfaceSamples::Vertices(Samples::new(vec![0.0; 4]));
+    assert_eq!(
+        layer.on_surface(&data, &broken, samples()),
+        Err(FieldError::Index { index: 4, len: 4 })
+    );
+    let nowhere = ResultSurface {
+        on: Some(MeshId { instance: 9, ..on }),
+        ..surface
+    };
+    assert!(layer.on_surface(&data, &nowhere, samples()).is_err());
+}
+
+#[test]
+fn a_second_board_turned_over_has_values_of_its_own() {
+    let one = scene();
+    let mut both = one.clone();
+    // Half a turn about X, then a move: the bottom faces up.
+    let over = Transform::new([
+        1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 5.0, 40.0, 3.0, 1.0,
+    ])
+    .unwrap();
+    both.append(&one, &over, 1, 100).unwrap();
+    assert!(both.append(&one, &over, 1, 200).is_err(), "taken");
+    assert!(both.append(&one, &over, 0, 200).is_err(), "the scene's own");
+    assert_ne!(both.revision(), one.revision());
+    assert_eq!(both.meshes.len(), 2 * one.meshes.len());
+    let both = Arc::new(both);
+    // The second board alone has the field.
+    let layer = at_vertices(&both, |m| m.id.instance == 1 && copper(m), linear);
+    let mut shown = Shown::new(Arc::clone(&both), vec![layer]);
+    let probe = shown.at([-3.0, 38.0, 3.8]).unwrap();
+    is_linear(&probe);
+    assert_eq!(probe.mesh.unwrap().instance, 1);
+    assert_eq!(
+        probe.layer.as_deref().map(|l| l.starts_with("bottom")),
+        Some(true)
+    );
+    let back = over.inverse().point(probe.world);
+    for k in 0..3 {
+        assert!((back[k] - probe.local[k]).abs() < 1e-5, "{probe:?}");
+    }
+    let first = shown.at([-8.0, 2.0, 0.8]).unwrap();
+    assert_eq!((first.mesh.unwrap().instance, first.field), (0, None));
+    // Its parts are picked by their own numbers, and hidden by its own board.
+    let part = shown.view.project([-4.0, 40.0, 3.9]).unwrap();
+    shown.harness.hover(part.x, part.y);
+    assert_eq!(shown.frame().hovered, Some(101));
+    let far = shown.view.project([5.0, 40.0, 2.0]).unwrap();
+    shown.harness.hover(far.x, far.y);
+    assert_eq!(shown.frame().hovered, None);
+}
+
+#[test]
+fn data_that_does_not_fit_the_scene_is_refused() {
+    let data = scene();
+    let id = data.meshes[0].id;
+    let n = data.meshes[0].positions().len();
+    let mut layer = empty(&data);
+    let some = |n| Samples::new(vec![0.0; n]);
+    assert_eq!(
+        layer.on_vertices(&data, id, some(n - 1)),
+        Err(FieldError::Length {
+            expected: n,
+            got: n - 1
+        })
+    );
+    assert!(layer.on_triangles(&data, id, some(1)).is_err());
+    let triangles = data.meshes[0].indices.len() / 3;
+    let mut of = vec![0; triangles];
+    of[triangles - 1] = 2;
+    assert_eq!(
+        layer.on_cells(&data, id, some(2), of),
+        Err(FieldError::Index { index: 2, len: 2 })
+    );
+    let nobody = MeshId {
+        component: Some(77),
+        ..id
+    };
+    assert!(layer.on_vertices(&data, nobody, some(n)).is_err());
+    // The same board built again is another revision, unless the host says otherwise.
+    let again = scene();
+    assert_eq!(
+        layer.on_vertices(&again, id, some(n)),
+        Err(FieldError::Revision)
+    );
+    let (a, b) = (scene().with_revision(7), scene().with_revision(7));
+    let mut named = empty(&a);
+    named.on_vertices(&b, id, some(n)).unwrap();
+    assert!(layer.stats().bounds.is_none(), "nothing refused was kept");
+}
+
+#[test]
+fn a_layer_of_another_revision_is_not_shown() {
+    let data = Arc::new(scene());
+    let layer = at_vertices(&data, copper, linear);
+    let mut shown = Shown::new(Arc::clone(&data), vec![layer]);
+    let probe = shown.at([-8.0, 2.0, 0.8]).unwrap();
+    shown.view.set_data(Arc::new(scene()));
+    assert_eq!(shown.at([-8.0, 2.0, 0.8]), None);
+    let layer = Arc::clone(&shown.view.fields()[0]);
+    assert!(!shown.view.field_is_current(&layer));
+    shown.view.set_data(data);
+    assert_eq!(shown.at([-8.0, 2.0, 0.8]), Some(probe));
+}
+
+#[test]
+fn models_that_load_later_get_the_values_given_for_them() {
+    let b = Arc::new(board());
+    let built = Arc::new(build_scene(&b, &SceneOptions::default()));
+    let first = Arc::new(Scene3dData::board_only(&built));
+    let mut batches = Arc::clone(&first).component_batches(built, b);
+    let mut last = Arc::clone(&first);
+    while let Some((data, _, _)) = batches.next_batch(&mut NoModels, 1) {
+        last = data;
+    }
+    assert_eq!(first.revision(), last.revision());
+    let layer = at_vertices(&last, |_| true, linear);
+    let mut shown = Shown::new(first, vec![layer]);
+    is_linear(&shown.at([-8.0, 2.0, 0.8]).unwrap());
+    shown.view.set_data(last);
+    let body = shown.at([0.0, 0.0, 1.5]).unwrap();
+    assert_eq!(body.mesh.unwrap().component, Some(0));
+    is_linear(&body);
+}
+
+#[test]
+fn the_2d_view_reads_what_the_3d_view_reads() {
+    let data = Arc::new(scene());
+    let layer = Arc::new(at_vertices(&data, copper, linear));
+    let mut shown = Shown::new(Arc::clone(&data), vec![(*layer).clone()]);
+    for (side, preset) in [
+        (Side::Top, ViewPreset::Top),
+        (Side::Bottom, ViewPreset::Bottom),
+    ] {
+        let options = BoardOptions {
+            side,
+            ..BoardOptions::default()
+        };
+        let mut flat = DrawingView::new(Arc::new(board_drawing(&board(), &options)));
+        flat.set_fields(&data, vec![Arc::clone(&layer)]);
+        let mut harness = Harness::new();
+        harness.frame_only(|ui| {
+            flat.show(ui, &Highlight::default(), &[]);
+        });
+        shown.view.camera.preset(preset);
+        for at in [[-8.0_f32, 2.0], [7.0, -3.0]] {
+            let z = if side == Side::Top { 0.8 } else { -0.8 };
+            let deep = shown.at([at[0], at[1], z]).unwrap();
+            let [x, y] = [deep.world[0], deep.world[1]].map(|v| v as f32);
+            let board = data.to_board([x, y, 0.0]);
+            let probe = flat.probe_at([board[0], board[1]]).unwrap();
+            assert_eq!(probe.mesh, deep.mesh, "{side:?}");
+            let (a, b) = (probe.reading.value(), deep.reading.value());
+            assert!((a.unwrap() - b.unwrap()).abs() < 1e-3);
+        }
+        // Through the hole and beside the copper there is nothing.
+        let hole = data.to_board([-5.0, 0.0, 0.0]);
+        assert_eq!(flat.probe_at([hole[0], hole[1]]), None);
+        let near = if side == Side::Top {
+            "top_copper"
+        } else {
+            "bottom_copper"
+        };
+        flat.visible.insert(near.into(), false);
+        let at = data.to_board([-8.0, 2.0, 0.0]);
+        let other = flat.probe_at([at[0], at[1]]).unwrap();
+        assert_eq!(other.world[2] < 0.0, side == Side::Top, "the far side");
+        // Under the pointer the event has the same.
+        let screen = flat.camera.to_screen(harness_rect(), [at[0], at[1]]);
+        harness.hover(screen.x, screen.y);
+        let mut event = None;
+        harness.frame_only(|ui| event = flat.show(ui, &Highlight::default(), &[]).probe);
+        let event = event.unwrap();
+        assert_eq!(event.mesh, other.mesh);
+    }
+}
+
+fn harness_rect() -> egui::Rect {
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))
+}
+
+#[test]
+fn clicks_give_probes_and_pins_and_a_view_with_a_field_is_idle() {
+    let data = Arc::new(scene());
+    let mut shown = Shown::new(Arc::clone(&data), vec![at_vertices(&data, copper, linear)]);
+    let at = shown.view.project([-8.0, 2.0, 0.8]).unwrap();
+    shown.harness.hover(at.x, at.y);
+    let hovered = shown.frame().probe.unwrap();
+    shown.harness.click(at.x, at.y);
+    let events = shown.frame();
+    assert_eq!(events.probe_clicked.as_ref(), Some(&hovered));
+    assert_eq!(events.pin_clicked, None);
+    shown.view.pins.push(Pin {
+        probe: hovered,
+        label: "1".into(),
+    });
+    shown.frame();
+    shown.harness.click(at.x + 2.0, at.y);
+    assert_eq!(shown.frame().pin_clicked, Some(0));
+    let mut delays = Vec::new();
+    for _ in 0..40 {
+        shown.frame();
+        delays.push(shown.harness.ctx.has_requested_repaint());
+    }
+    assert!(!delays[39], "idle frames ask for more: {delays:?}");
+    // Without a field there is nothing to probe.
+    shown.view.set_fields(Vec::new());
+    assert_eq!(shown.frame().probe, None);
+}
+
+#[test]
+fn a_scene_gets_the_same_mesh_names_each_time() {
+    let (a, b) = (scene(), scene());
+    let ids = |s: &Scene3dData| s.meshes.iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(&a), ids(&b));
+    let all: BTreeSet<_> = ids(&a).into_iter().collect();
+    assert_eq!(all.len(), a.meshes.len(), "each its own");
+    let filtered = a.filtered(copper);
+    for m in &filtered.meshes {
+        let was = a.mesh(m.id).unwrap();
+        assert!(Arc::ptr_eq(&was.vertices, &m.vertices));
+        assert_eq!(was.name, m.name);
+    }
+}

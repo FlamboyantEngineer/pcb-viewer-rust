@@ -47,28 +47,12 @@ impl Mesh {
     /// require a second visible layer, see [`Self::requires_layer`].
     /// Components are grouped by their component nodes, outside this list.
     pub fn layer_id(&self) -> &str {
-        match self.name.as_str() {
-            "hole_plating" | "via_barrels" | "via_fill" => "vias",
-            "mask_top" | "mask_relief_top" => "top_soldermask",
-            "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
-            "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
-            "copper_bottom" | "copper_edges_bottom" | "finish_bottom" => "bottom_copper",
-            "paste_top" => "top_paste",
-            "paste_bottom" => "bottom_paste",
-            "silkscreen_top" => "top_silkscreen",
-            "silkscreen_bottom" => "bottom_silkscreen",
-            name if name.starts_with("inner_copper_") => name,
-            _ => "board",
-        }
+        layer_id(&self.name)
     }
 
     /// An additional foil required to show relief above the flat solder mask.
     pub fn requires_layer(&self) -> Option<&'static str> {
-        match self.name.as_str() {
-            "mask_relief_top" => Some("top_copper"),
-            "mask_relief_bottom" => Some("bottom_copper"),
-            _ => None,
-        }
+        requires_layer(&self.name)
     }
 
     /// Whether the mesh has no triangles.
@@ -365,6 +349,32 @@ fn contains(ring: &[Xy], p: Xy) -> bool {
         j = i;
     }
     inside
+}
+
+/// [`Mesh::layer_id`] of a board mesh with this name.
+pub fn layer_id(name: &str) -> &str {
+    match name {
+        "hole_plating" | "via_barrels" | "via_fill" => "vias",
+        "mask_top" | "mask_relief_top" => "top_soldermask",
+        "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
+        "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
+        "copper_bottom" | "copper_edges_bottom" | "finish_bottom" => "bottom_copper",
+        "paste_top" => "top_paste",
+        "paste_bottom" => "bottom_paste",
+        "silkscreen_top" => "top_silkscreen",
+        "silkscreen_bottom" => "bottom_silkscreen",
+        name if name.starts_with("inner_copper_") => name,
+        _ => "board",
+    }
+}
+
+/// [`Mesh::requires_layer`] of a board mesh with this name.
+pub fn requires_layer(name: &str) -> Option<&'static str> {
+    match name {
+        "mask_relief_top" => Some("top_copper"),
+        "mask_relief_bottom" => Some("bottom_copper"),
+        _ => None,
+    }
 }
 
 /// Signed area of a ring, positive when counter-clockwise.

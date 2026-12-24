@@ -8,6 +8,7 @@ their licenses.
 | Liberation Sans Regular and Liberation Serif Regular, 2.1.5 | `crates/ecad-draw/fonts/` | The Liberation Fonts project. Copyright Google 2010, Red Hat 2012 | [SIL Open Font License 1.1](crates/ecad-draw/fonts/OFL.txt) |
 | Newstroke glyph table | `crates/ecad-draw/src/font/newstroke.txt` | Vladimir Uryvaev, made from the font's sources in KiCad's `tools/newstroke` | CC0 1.0, see the [notice](crates/ecad-draw/src/font/NOTICE.md) |
 | Default colours of schematics and boards | `SheetTheme::kicad` in `crates/ecad-draw/src/sheet.rs`; `layer_color` and the background in `crates/ecad-draw/src/board.rs` | The values of KiCad's default theme ("KiCad Default"), used so that a design looks as it does there | Colour values only; no code or file of KiCad's |
+| Colour maps Viridis, Magma and Twilight, 33 colours of each | `crates/ecad-field/src/palette.rs` | Viridis and Magma by Nathaniel J. Smith, Stéfan van der Walt and Eric Firing; Twilight by Bastian Bechtold. Sampled in equal steps from the tables in Matplotlib 3.11.2, `lib/matplotlib/_cm_listed.py` | CC0 1.0 |
 
 The Liberation fonts are compiled in only with the feature `liberation-fonts`, which `ecad-raster`
 always enables. A program that ships them passes the font license on. Newstroke is always compiled

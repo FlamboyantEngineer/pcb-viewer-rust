@@ -1,0 +1,389 @@
+//! Values on a flat grid that lies at a known place.
+
+use crate::geometry::{V3, add, cross, dot, length, scaled, sub};
+use crate::{FieldError, Plane, Reading, Samples, Transform, Validity, Value, blend};
+
+/// How values between samples are found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Interpolation {
+    /// The value of the nearest sample, so each sample colours a cell around itself.
+    Nearest,
+    /// Between the four samples around the point. All that count must have a value.
+    #[default]
+    Linear,
+}
+
+/// Samples at `origin + i * step_u + j * step_v`, `i` running first. The steps need not be
+/// perpendicular or equal.
+#[derive(Debug, Clone)]
+pub struct Grid2<T = f32> {
+    size: [usize; 2],
+    origin: V3,
+    step: [V3; 2],
+    samples: Samples<T>,
+    /// How values between samples are found.
+    pub interpolation: Interpolation,
+}
+
+/// What a grid says about a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridHit<T = f32> {
+    /// The value there, or why there is none.
+    pub reading: Reading<T>,
+    /// Index of the nearest sample.
+    pub sample: usize,
+    /// Whether the value is mixed from several samples, not one of the values given.
+    pub interpolated: bool,
+}
+
+/// Most samples along one side: what every WebGL 2 and OpenGL 3 driver takes as a texture is
+/// 2048, and most take this.
+pub const MAX_SIDE: usize = 16_384;
+
+impl<T: Value> Grid2<T> {
+    /// A grid of `size[0]` by `size[1]` samples.
+    ///
+    /// # Errors
+    /// [`FieldError::Size`] for a side of 0 or above [`MAX_SIDE`], [`FieldError::Length`] when the
+    /// samples do not fill the grid, [`FieldError::Transform`] when the steps span no area.
+    pub fn new(
+        size: [usize; 2],
+        origin: V3,
+        step: [V3; 2],
+        samples: Samples<T>,
+    ) -> Result<Self, FieldError> {
+        if size.iter().any(|n| *n == 0 || *n > MAX_SIDE) {
+            return Err(FieldError::Size);
+        }
+        let expected = size[0] * size[1];
+        if samples.len() != expected {
+            return Err(FieldError::Length {
+                expected,
+                got: samples.len(),
+            });
+        }
+        let area = length(cross(step[0], step[1]));
+        let sides = length(step[0]) * length(step[1]);
+        // Written so that a NaN is refused too.
+        let spans = area > sides * 1e-9 && sides > 0.0 && sides.is_finite();
+        if !spans || !origin.iter().all(|v| v.is_finite()) {
+            return Err(FieldError::Transform);
+        }
+        Ok(Self {
+            size,
+            origin,
+            step,
+            samples,
+            interpolation: Interpolation::default(),
+        })
+    }
+
+    /// The grid with its values found another way between samples.
+    #[must_use]
+    pub fn with_interpolation(mut self, interpolation: Interpolation) -> Self {
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// The same places with other values, as for another frame.
+    ///
+    /// # Errors
+    /// [`FieldError::Length`] when the samples do not fill the grid.
+    pub fn with_samples<U: Value>(&self, samples: Samples<U>) -> Result<Grid2<U>, FieldError> {
+        let grid = Grid2::new(self.size, self.origin, self.step, samples)?;
+        Ok(grid.with_interpolation(self.interpolation))
+    }
+
+    /// The grid in another place, as where the frame it was sampled in stands in the scene. The
+    /// values stay as they are.
+    ///
+    /// # Errors
+    /// [`FieldError::Transform`] when the steps span no area there.
+    pub fn placed(&self, by: &Transform) -> Result<Self, FieldError> {
+        let step = self.step.map(|s| by.direction(s));
+        let grid = Self::new(self.size, by.point(self.origin), step, self.samples.clone())?;
+        Ok(grid.with_interpolation(self.interpolation))
+    }
+
+    /// Samples along each side.
+    #[must_use]
+    pub fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    /// Where the first sample lies.
+    #[must_use]
+    pub fn origin(&self) -> V3 {
+        self.origin
+    }
+
+    /// From one sample to the next along each side.
+    #[must_use]
+    pub fn step(&self) -> [V3; 2] {
+        self.step
+    }
+
+    /// The values.
+    #[must_use]
+    pub fn samples(&self) -> &Samples<T> {
+        &self.samples
+    }
+
+    /// Where sample `i`, `j` lies.
+    #[must_use]
+    pub fn position(&self, i: usize, j: usize) -> V3 {
+        self.at([i as f64, j as f64])
+    }
+
+    /// The point at grid coordinates, whole numbers being samples.
+    #[must_use]
+    pub fn at(&self, [a, b]: [f64; 2]) -> V3 {
+        add(
+            self.origin,
+            add(scaled(self.step[0], a), scaled(self.step[1], b)),
+        )
+    }
+
+    /// The direction the grid faces: `step_u` × `step_v`.
+    #[must_use]
+    pub fn normal(&self) -> V3 {
+        let n = cross(self.step[0], self.step[1]);
+        scaled(n, 1.0 / length(n))
+    }
+
+    /// The rows that turn a point into grid coordinates and its height above the grid,
+    /// each `[x, y, z, 1]`.
+    #[must_use]
+    pub fn rows(&self) -> [[f64; 4]; 3] {
+        let [u, v] = self.step;
+        let n = self.normal();
+        let k = 1.0 / dot(cross(u, v), n);
+        [scaled(cross(v, n), k), scaled(cross(n, u), k), n]
+            .map(|r| [r[0], r[1], r[2], -dot(r, self.origin)])
+    }
+
+    /// Grid coordinates of the point of the grid's plane nearest to `p`, and the height of `p`
+    /// above it.
+    #[must_use]
+    pub fn locate(&self, p: V3) -> ([f64; 2], f64) {
+        let [a, b, h] = self.rows().map(|r| dot([r[0], r[1], r[2]], p) + r[3]);
+        ([a, b], h)
+    }
+
+    /// What the grid says at grid coordinates. Outside the outermost samples there is nothing,
+    /// except that with [`Interpolation::Nearest`] the outer cells are whole.
+    #[must_use]
+    pub fn read(&self, at: [f64; 2]) -> GridHit<T> {
+        let far = self.size.map(|n| (n - 1) as f64);
+        let (reach, slack) = match self.interpolation {
+            Interpolation::Nearest => (0.5, 0.0),
+            // What rounding moves a point on the edge by.
+            Interpolation::Linear => (0.0, 1e-6),
+        };
+        let near = [0, 1].map(|k| at[k].clamp(0.0, far[k]).round() as usize);
+        let sample = near[1] * self.size[0] + near[0];
+        let inside = (0..2).all(|k| at[k] >= -reach - slack && at[k] <= far[k] + reach + slack);
+        if !inside {
+            return GridHit {
+                reading: Reading::None(Validity::Missing),
+                sample,
+                interpolated: false,
+            };
+        }
+        if self.interpolation == Interpolation::Nearest {
+            return GridHit {
+                reading: self.samples.get(sample),
+                sample,
+                interpolated: false,
+            };
+        }
+        let [(i, i1, s), (j, j1, t)] = [0, 1].map(|k| {
+            let v = at[k].clamp(0.0, far[k]);
+            // On a sample, to within rounding, that sample alone counts.
+            let v = if (v - v.round()).abs() < 1e-6 {
+                v.round()
+            } else {
+                v
+            };
+            let low = v.floor() as usize;
+            (low, (low + 1).min(self.size[k] - 1), (v - v.floor()) as f32)
+        });
+        let read = |i: usize, j: usize| self.samples.get(j * self.size[0] + i);
+        GridHit {
+            reading: blend(&[
+                (read(i, j), (1.0 - s) * (1.0 - t)),
+                (read(i1, j), s * (1.0 - t)),
+                (read(i, j1), (1.0 - s) * t),
+                (read(i1, j1), s * t),
+            ]),
+            sample,
+            interpolated: s > 0.0 || t > 0.0,
+        }
+    }
+
+    /// What the grid says at a point no farther than `reach` from its plane.
+    #[must_use]
+    pub fn sample(&self, p: V3, reach: f64) -> GridHit<T> {
+        let (at, height) = self.locate(p);
+        if height.abs() <= reach {
+            self.read(at)
+        } else {
+            GridHit {
+                reading: Reading::None(Validity::Missing),
+                ..self.read(at)
+            }
+        }
+    }
+}
+
+impl<T: Value> Grid2<T> {
+    /// A grid on `plane` that covers the box `from` to `to` of its coordinates, evaluated by
+    /// `value` at each sample's place.
+    ///
+    /// # Errors
+    /// As [`Self::new`], and [`FieldError::Range`] when the box is empty.
+    pub fn over(
+        plane: &Plane,
+        from: [f64; 2],
+        to: [f64; 2],
+        size: [usize; 2],
+        mut value: impl FnMut(V3) -> Reading<T>,
+    ) -> Result<Self, FieldError> {
+        if !(to[0] > from[0] && to[1] > from[1]) {
+            return Err(FieldError::Range);
+        }
+        if size.iter().any(|n| *n < 2 || *n > MAX_SIDE) {
+            return Err(FieldError::Size);
+        }
+        let step = [
+            scaled(plane.u(), (to[0] - from[0]) / (size[0] - 1) as f64),
+            scaled(plane.v(), (to[1] - from[1]) / (size[1] - 1) as f64),
+        ];
+        let origin = plane.point(from);
+        let mut readings = Vec::with_capacity(size[0] * size[1]);
+        for j in 0..size[1] {
+            for i in 0..size[0] {
+                let offset = add(scaled(step[0], i as f64), scaled(step[1], j as f64));
+                readings.push(value(add(origin, offset)));
+            }
+        }
+        Self::new(size, origin, step, Samples::from_readings(readings))
+    }
+
+    /// The plane the grid lies in, through its first sample with `u` along its first side.
+    #[must_use]
+    pub fn plane(&self) -> Option<Plane> {
+        Plane::with_u(self.origin, self.normal(), self.step[0]).ok()
+    }
+
+    /// The four outer samples' places, in turning order.
+    #[must_use]
+    pub fn corners(&self) -> [V3; 4] {
+        let [w, h] = self.size.map(|n| (n - 1) as f64);
+        [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|c| self.at(c))
+    }
+
+    /// The farthest a point of the grid lies from its first sample.
+    #[must_use]
+    pub fn extent(&self) -> f64 {
+        let [o, a, b, c] = self.corners();
+        [a, b, c]
+            .into_iter()
+            .map(|p| length(sub(p, o)))
+            .fold(0.0, f64::max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear(p: V3) -> f32 {
+        (p[0] + 2.0 * p[1] - 3.0 * p[2]) as f32
+    }
+
+    #[test]
+    fn a_linear_field_is_read_exactly_on_a_slanted_grid() {
+        let plane = Plane::across([3.0, -1.0, 0.5], [0.2, 0.4, 0.9]).unwrap();
+        let grid = Grid2::over(&plane, [-4.0, -2.0], [4.0, 2.0], [9, 5], |p| {
+            Reading::Value(linear(p))
+        })
+        .unwrap();
+        for at in [[-4.0, -2.0], [0.0, 0.0], [1.3, -0.7], [3.99, 1.99]] {
+            let p = plane.point(at);
+            let hit = grid.sample(p, 0.01);
+            let v = hit.reading.value().unwrap();
+            assert!((v - linear(p)).abs() < 1e-5, "{at:?}: {v}");
+            assert!((plane.distance(p)).abs() < 1e-12);
+        }
+        assert!(!grid.sample(plane.point([1.0, 1.0]), 0.01).interpolated);
+        let above = add(plane.point([0.0, 0.0]), scaled(plane.normal(), 0.02));
+        assert_eq!(
+            grid.sample(above, 0.01).reading,
+            Reading::None(Validity::Missing)
+        );
+        let beside = plane.point([4.1, 0.0]);
+        assert_eq!(
+            grid.sample(beside, 0.01).reading,
+            Reading::None(Validity::Missing)
+        );
+    }
+
+    #[test]
+    fn a_masked_sample_takes_the_cells_around_it_and_no_more() {
+        let samples = Samples::with_validity(
+            vec![1.0; 16],
+            (0..16)
+                .map(|i| {
+                    if i == 5 {
+                        Validity::Masked
+                    } else {
+                        Validity::Valid
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let steps = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let grid = Grid2::new([4, 4], [0.0; 3], steps, samples).unwrap();
+        let masked = Reading::None(Validity::Masked);
+        for at in [[0.5, 0.5], [1.5, 1.5], [1.0, 1.0], [1.9, 1.0]] {
+            assert_eq!(grid.read(at).reading, masked, "{at:?}");
+        }
+        for at in [[2.0, 1.0], [2.0, 1.5], [2.5, 0.5], [0.0, 1.0]] {
+            assert_eq!(grid.read(at).reading, Reading::Value(1.0), "{at:?}");
+        }
+        let cells = grid.with_interpolation(Interpolation::Nearest);
+        assert_eq!(cells.read([1.4, 0.6]).reading, masked);
+        assert_eq!(cells.read([1.6, 1.0]).reading, Reading::Value(1.0));
+        assert_eq!(cells.read([-0.4, 3.4]).sample, 12);
+        assert_eq!(cells.read([-0.4, 3.4]).reading, Reading::Value(1.0));
+        assert_eq!(
+            cells.read([-0.6, 0.0]).reading,
+            Reading::None(Validity::Missing)
+        );
+    }
+
+    #[test]
+    fn grids_that_do_not_fit_their_samples_or_span_nothing_are_refused() {
+        let steps = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let new = |size, step, n: usize| {
+            Grid2::new(size, [0.0; 3], step, Samples::new(vec![0.0_f32; n])).err()
+        };
+        assert_eq!(new([2, 2], steps, 4), None);
+        assert_eq!(new([0, 2], steps, 0), Some(FieldError::Size));
+        assert_eq!(new([usize::MAX, 2], steps, 4), Some(FieldError::Size));
+        assert_eq!(
+            new([2, 2], steps, 5),
+            Some(FieldError::Length {
+                expected: 4,
+                got: 5
+            })
+        );
+        let line = [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        let nan = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        for step in [line, nan] {
+            assert_eq!(new([2, 2], step, 4), Some(FieldError::Transform));
+        }
+    }
+}
