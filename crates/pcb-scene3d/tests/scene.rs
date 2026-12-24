@@ -479,7 +479,7 @@ fn bodies_of_one_colour_share_one_material() {
     assert_eq!(scene.materials.len(), plain + 2);
 }
 
-/// PV-SCN-3.12: every mesh of a board belongs to a layer by its type, and relief of the mask also
+/// PV-SCN-3.16: every mesh of a board belongs to a layer by its type, and relief of the mask also
 /// needs its foil.
 #[test]
 fn meshes_name_their_layer_and_the_one_they_lie_on() {

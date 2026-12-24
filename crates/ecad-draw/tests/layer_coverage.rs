@@ -259,7 +259,7 @@ fn substrate_covers_every_outline_and_islands_in_cutouts() {
 /// antipads of vias on another net; no via land is drawn.
 #[test]
 fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
-    use ecad_model::board::Via;
+    use ecad_model::board::{Via, ViaProtection};
     let mut board = Board {
         copper_layer_count: 4,
         ..Board::default()
@@ -292,6 +292,7 @@ fn negative_plane_layers_draw_the_plane_minus_items_and_antipads() {
             net,
             mask: [ecad_model::board::ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     // A split line drawn on the plane removes copper.
@@ -560,7 +561,7 @@ fn keepout_graphics_are_outlined_not_copper() {
 /// larger than the drill), and paste openings grow per axis with the paste ratio.
 #[test]
 fn via_lands_per_layer_and_paste_per_axis() {
-    use ecad_model::board::{Via, ViaMask};
+    use ecad_model::board::{Via, ViaMask, ViaProtection};
     use ecad_model::layer::Side;
     let mut board = Board {
         copper_layer_count: 4,
@@ -574,6 +575,7 @@ fn via_lands_per_layer_and_paste_per_axis() {
         net: None,
         mask: [ViaMask::Covered; 2],
         layer_diameters: vec![(Layer::Copper(1), mm(0.9)), (Layer::Copper(2), mm(0.3))],
+        protection: ViaProtection::default(),
     });
     board.pads.push(Pad {
         shape: PadShape::Rect,
@@ -621,7 +623,7 @@ fn via_lands_per_layer_and_paste_per_axis() {
 /// not connected to the zone's net.
 #[test]
 fn negative_plane_zones_keep_their_holes() {
-    use ecad_model::board::{Via, ViaMask};
+    use ecad_model::board::{Via, ViaMask, ViaProtection};
     let mut board = Board {
         copper_layer_count: 4,
         negative_planes: vec![Layer::Copper(1)],
@@ -654,6 +656,7 @@ fn negative_plane_zones_keep_their_holes() {
             net: Some(0),
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     let plane = ecad_draw::board::negative_plane(&board, Layer::Copper(1)).unwrap();

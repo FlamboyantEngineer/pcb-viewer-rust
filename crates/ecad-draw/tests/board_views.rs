@@ -7,7 +7,9 @@ use ecad_draw::board::{
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{Bounds, Owner, OwnerKind, OwnerKinds, Prim, Pt};
 use ecad_model::Board;
-use ecad_model::board::{Component, Drill, Graphic, Net, Pad, PadShape, Track, Via, Zone};
+use ecad_model::board::{
+    Component, Drill, Graphic, Net, Pad, PadShape, Track, Via, ViaProtection, Zone,
+};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerInfo, LayerSpan, Side, StackEntry};
 use ecad_model::schematic::Sheet;
@@ -92,6 +94,10 @@ fn board() -> Board {
             net: Some(0),
             mask: Default::default(),
             layer_diameters: Vec::new(),
+            protection: ViaProtection {
+                filled: true,
+                ..ViaProtection::default()
+            },
         }],
         zones: vec![Zone {
             layer: Layer::BOTTOM_COPPER,
@@ -121,7 +127,7 @@ fn from(side: Side) -> BoardOptions {
     }
 }
 
-/// PV-DRAW-2.13: turning a drawing over gives the drawing of the other side, with the items of
+/// PV-DRAW-2.14: turning a drawing over gives the drawing of the other side, with the items of
 /// every layer where they were.
 #[test]
 fn a_drawing_turned_over_is_that_of_the_other_side_and_keeps_its_items() {
@@ -148,7 +154,7 @@ fn a_drawing_turned_over_is_that_of_the_other_side_and_keeps_its_items() {
     }
 }
 
-/// PV-DRAW-2.14: every layer says which board layer it shows.
+/// PV-DRAW-2.15: every layer says which board layer it shows.
 #[test]
 fn a_layer_says_which_board_layer_it_shows() {
     let b = board();
@@ -167,7 +173,7 @@ fn a_layer_says_which_board_layer_it_shows() {
     assert!(sheet.layers.iter().all(|l| l.layer.is_none()));
 }
 
-/// PV-DRAW-2.14: a layer has the name that the layer list or the stack-up gives it.
+/// PV-DRAW-2.15: a layer has the name that the layer list or the stack-up gives it.
 #[test]
 fn a_layer_is_named_as_in_the_source() {
     let mut b = board();
@@ -185,7 +191,7 @@ fn a_layer_is_named_as_in_the_source() {
     assert_eq!(name(&b), "GND plane");
 }
 
-/// PV-DRAW-2.14: a choice of layers takes the holes only when asked for.
+/// PV-DRAW-2.15: a choice of layers takes the holes only when asked for.
 #[test]
 fn a_choice_of_layers_leaves_the_holes_to_their_own_switch() {
     let d = board_drawing(&board(), &BoardOptions::default());
@@ -203,7 +209,7 @@ fn a_choice_of_layers_leaves_the_holes_to_their_own_switch() {
     assert!(open.contains(&"top_copper") && !open.contains(&"mechanical3"));
 }
 
-/// PV-DRAW-2.15: the physical order is the same from both sides.
+/// PV-DRAW-2.16: the physical order is the same from both sides.
 #[test]
 fn the_physical_order_does_not_depend_on_the_side() {
     let mut b = board();

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use ecad_model::board::{Board, Net, Pad, PadKind, PadShape, Track, Via, ViaMask};
+use ecad_model::board::{Board, Net, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Coord, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use ecad_model::length::{Lengths, compute};
@@ -73,6 +73,7 @@ fn a_stitched_net_is_measured_in_linear_time() {
             net: Some(0),
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     let lengths = timed(&b);

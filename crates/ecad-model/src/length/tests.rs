@@ -1,6 +1,6 @@
 use super::*;
 use crate::board::{Board, DiffPair, Pad, PinLength, PinRef, Track, ValueSource, XSignal};
-use crate::board::{Component, Net, PadKind, PadShape, Via, ViaMask};
+use crate::board::{Component, Net, PadKind, PadShape, Via, ViaMask, ViaProtection};
 use crate::geometry::{Point, Shape};
 use crate::geometry::{Size, mm};
 use crate::layer::{Layer, LayerSpan};
@@ -76,6 +76,7 @@ fn stacked_microvias_share_only_their_common_copper_layer() {
         net: Some(0),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     b.vias = vec![via(top, Layer::Copper(1)), via(Layer::Copper(2), bottom)];
     assert_eq!(compute(&b).nets[0].unrouted.len(), 1);
@@ -126,6 +127,7 @@ fn a_via_overlapping_the_side_of_a_trace_connects() {
         net: Some(0),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     assert_eq!(compute(&b).nets[0].pairs.len(), 1);
     b.vias[0].layer_diameters.push((top, mm(0.4)));
@@ -255,6 +257,7 @@ fn via_adds_vertical_travel_and_stub_is_reported() {
         net: Some(0),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     line(
         &mut b,
@@ -323,6 +326,7 @@ fn unused_via_barrel_is_a_stub_and_die_length_counts() {
             net: Some(0),
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     let nets = compute(&b).nets;
@@ -817,6 +821,7 @@ fn vias_meet_only_the_track_ends_around_them() {
             net: Some(0),
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     near::TESTED.with(|n| n.set(0));

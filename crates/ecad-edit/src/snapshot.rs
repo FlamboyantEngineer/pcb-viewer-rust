@@ -189,6 +189,7 @@ impl Snapshot {
     pub(crate) fn via_key(&self, index: usize) -> u64 {
         let v = &self.board.vias[index];
         let sizes = (v.diameter, v.drill, v.span, v.mask, &v.layer_diameters);
+        let sizes = (sizes, v.protection);
         hashed(&(v.position, sizes, self.net(v.net)))
     }
 

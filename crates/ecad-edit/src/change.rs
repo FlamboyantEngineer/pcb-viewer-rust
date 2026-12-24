@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_model::board::{Board, ModelSource, Track, Via, ViaMask};
+use ecad_model::board::{Board, ModelSource, Track, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Contour, Coord, PathSegment, Point, Shape, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan};
 #[cfg(feature = "serde")]
@@ -83,7 +83,7 @@ fn pieces(shape: &Shape) -> Vec<Shape> {
 }
 
 /// Tracks and vias of a board, such as the ones a router made for it, as changes that add them. The mask openings of a
-/// via and lands of other sizes on some layers are lost: [`Change::AddVia`] has none.
+/// via, what fills or closes its hole and lands of other sizes on some layers are lost: [`Change::AddVia`] has none.
 pub fn copper(board: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Change> {
     let name = |net: Option<usize>| Some(board.nets.get(net?)?.name.clone());
     let tracks = tracks.iter().flat_map(|t| {
@@ -372,6 +372,7 @@ impl Snapshot {
                         net: lookup.net(net.as_deref())?,
                         mask: [ViaMask::Covered; 2],
                         layer_diameters: Vec::new(),
+                        protection: ViaProtection::default(),
                     });
                     Made::Via(vias.len() - 1)
                 }
@@ -415,8 +416,8 @@ impl Snapshot {
     /// The changes that take `changes` back, for the board they were applied to. `added` has the ids that the
     /// new tracks and vias got, in the order of the changes that add them.
     ///
-    /// A via that was removed comes back as [`Change::AddVia`] can describe it: covered by the mask, and with one land for all
-    /// layers.
+    /// A via that was removed comes back as [`Change::AddVia`] can describe it: covered by the mask, with an open hole and
+    /// one land for all layers.
     ///
     /// # Errors
     /// When a change does not go with this board, or an id is missing.

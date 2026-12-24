@@ -50,7 +50,18 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   its drill is 0 or its span gives no depth to drill.
 - **3.11** Pads, vias, holes and artwork wholly outside the outlines are left out. Points farther than
   1 km from the origin are moved to that distance.
-- **3.12** `Mesh::layer` and `Mesh::requires` give the same groups as a `SceneLayer`, which also has
+- **3.12** `build_pad_overlay(board, &options, &pads)` takes a set of zero-based indices into
+  `Board::pads`. It shows only the selected lands and plated hole walls, even for unconnected pads
+  or pads on a shared net. The board's drill cuts, mask openings, heights and layer keys still apply.
+  Out-of-range indices are ignored. The overlay is empty when no index is valid.
+- **3.13** A filled hole has the resin faces `via_fill` (layer `vias`) at both ends, flush with the
+  outer copper and 0.01 mm inside an inner foil. A plugged end has one a third of the way into the
+  hole as well. A net or pad overlay has none.
+- **3.14** A cap closes the two outermost foils of a hole's span: their copper, finish and mask run on
+  over it. The fill then stays 0.01 mm below them.
+- **3.15** A covered side (`ViaProtection::covered`) has no mask opening of the via's own. A hole with a
+  protection and no via opens the mask only where the mask artwork does.
+- **3.16** `Mesh::layer` and `Mesh::requires` give the same groups as a `SceneLayer`, which also has
   layers for the models of parts that are fitted and that are not. It has a stable `id`, a `label` for
   a legend (an inner foil has the name the board gives it) and the `Layer` that the 2D views show. Its
   order is that of a legend, from the component side to the solder side.
@@ -92,4 +103,4 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 ## Known gaps
 
 - KiCad knockout text with an outline font is drawn with the stroke font.
-- Edge plating, castellated edges and via fills are not modelled.
+- Edge plating, and castellated edges are not modelled.

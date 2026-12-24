@@ -64,6 +64,8 @@ pub mod vrml;
 
 pub use layer::SceneLayer;
 
+use std::collections::BTreeSet;
+
 use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
@@ -184,6 +186,8 @@ pub mod mat {
     pub const BOTTOM_SILK: usize = 11;
     /// Flexible insulating film visible between the exposed conductors.
     pub const FLEX: usize = 12;
+    /// Resin in a filled or plugged hole.
+    pub const VIA_FILL: usize = 13;
 }
 
 /// What to put in the scene and how it looks.
@@ -336,19 +340,38 @@ impl NetFilter {
 /// The cost grows with the net's own items, not with the board: drill holes, mask openings
 /// and clear artwork are taken from the whole board only where they meet the net.
 pub fn build_net_overlay(board: &Board, options: &SceneOptions, filter: &NetFilter) -> Scene {
-    let mut b = Builder::new(board, options);
-    b.net = Some(filter);
-    b.build_stack_regions();
-    let mut scene = b.scene;
-    scene.meshes.retain(|m| !m.is_empty());
-    scene
+    build(board, options, Some(Overlay::Net(filter)))
+}
+
+/// Builds the copper lands and plated holes of the selected indices in [`Board::pads`].
+/// Pads need no net. Other pads, tracks, zones and vias on the same net stay out of
+/// the overlay. Holes and mask openings from the whole board still cut the selected
+/// copper, with the same layer keys and surface heights as [`build_net_overlay`].
+/// Out-of-range indices are ignored. An empty selection produces no meshes.
+pub fn build_pad_overlay(board: &Board, options: &SceneOptions, pads: &BTreeSet<usize>) -> Scene {
+    build(board, options, Some(Overlay::Pads(pads)))
 }
 
 /// Builds the scene for a board.
 pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
-    let mut b = Builder::new(board, options);
+    build(board, options, None)
+}
+
+#[derive(Clone, Copy)]
+enum Overlay<'a> {
+    Net(&'a NetFilter),
+    Pads(&'a BTreeSet<usize>),
+}
+
+fn build(board: &Board, options: &SceneOptions, overlay: Option<Overlay<'_>>) -> Scene {
+    let mut b = Builder::new(board, options, overlay);
+    if let Some(Overlay::Pads(pads)) = overlay
+        && pads.first().is_none_or(|&i| i >= board.pads.len())
+    {
+        return b.scene;
+    }
     b.build_stack_regions();
-    if options.components {
+    if overlay.is_none() && options.components {
         b.components();
     }
     let mut scene = b.scene;
@@ -369,12 +392,11 @@ struct Builder<'a> {
     /// The outline's bounds; surface shapes entirely outside it (notes and drawings that
     /// fabrication files often carry) are left out.
     limit: Option<BBox>,
-    /// Build only this net's copper ([`build_net_overlay`]).
-    net: Option<&'a NetFilter>,
+    overlay: Option<Overlay<'a>>,
 }
 
 impl<'a> Builder<'a> {
-    fn new(board: &'a Board, options: &'a SceneOptions) -> Self {
+    fn new(board: &'a Board, options: &'a SceneOptions, overlay: Option<Overlay<'a>>) -> Self {
         let thickness = if board.thickness > 0 {
             board.thickness
         } else {
@@ -403,7 +425,7 @@ impl<'a> Builder<'a> {
                 }
                 (!b.is_empty()).then_some(b)
             },
-            net: None,
+            overlay,
         }
     }
 
@@ -422,10 +444,19 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Whether an item on `net` belongs in what is being built: always for a whole board,
-    /// only the filter's own net for a net overlay.
     fn on_net(&self, net: Option<NetId>) -> bool {
-        self.net.is_none_or(|f| net == Some(f.net))
+        match self.overlay {
+            None => true,
+            Some(Overlay::Net(filter)) => net == Some(filter.net),
+            Some(Overlay::Pads(_)) => false,
+        }
+    }
+
+    fn includes_pad(&self, index: usize, net: Option<NetId>) -> bool {
+        match self.overlay {
+            Some(Overlay::Pads(pads)) => pads.contains(&index),
+            _ => self.on_net(net),
+        }
     }
 
     fn xy(&self, p: Point) -> Xy {

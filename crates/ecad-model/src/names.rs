@@ -106,6 +106,7 @@ impl PadShape {
 #[cfg(all(test, feature = "serde"))]
 mod tests {
     use super::*;
+    use crate::board::Ipc4761;
     use crate::geometry::Size;
 
     fn name(value: &impl serde::Serialize) -> String {
@@ -147,6 +148,9 @@ mod tests {
         }
         for v in [SkipReason::Power, SkipReason::TooManyPads] {
             assert_eq!(v.as_str(), name(&v));
+        }
+        for v in Ipc4761::ALL {
+            assert_eq!(v.name(), name(&v));
         }
         for v in [TraceStructure::Microstrip, TraceStructure::Stripline] {
             assert_eq!(v.as_str(), name(&v));

@@ -2,7 +2,7 @@
 
 use ecad_model::board::{
     Board, BoardText, Component, Drill, Graphic, Hole, Model3d, ModelFormat, ModelSource,
-    NetInterner, Pad, PadKind, PadShape, TextRole, Track, Via, ViaMask, Zone,
+    NetInterner, Pad, PadKind, PadShape, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, VAlign, mm,
@@ -421,6 +421,7 @@ pub fn board() -> Board {
                 ..Drill::default()
             },
             span: None,
+            protection: ViaProtection::default(),
         });
     }
     silk_text(&mut board, "SENSOR NODE", [14.4, 3.0], 1.5, None);
@@ -454,6 +455,7 @@ pub fn board() -> Board {
             span: LayerSpan::THROUGH,
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     for (layer, net) in [

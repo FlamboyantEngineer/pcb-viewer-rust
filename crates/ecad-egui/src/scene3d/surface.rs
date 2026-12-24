@@ -24,6 +24,8 @@ pub enum Surface {
     SolderPaste = 8,
     /// Flexible dielectric film, composited over the far-side conductors.
     FlexLaminate = 9,
+    /// Resin in a filled or plugged via.
+    ViaFill = 10,
 }
 
 impl Surface {
@@ -42,6 +44,7 @@ impl Surface {
             "tin" | "finish" => Self::Tin,
             "silkscreen" => Self::Silkscreen,
             "solder_paste" => Self::SolderPaste,
+            "via_fill" => Self::ViaFill,
             _ => Self::Model,
         }
     }
@@ -82,6 +85,7 @@ mod tests {
             ("tin", Surface::Tin),
             ("silkscreen", Surface::Silkscreen),
             ("solder_paste", Surface::SolderPaste),
+            ("via_fill", Surface::ViaFill),
         ] {
             let declaration = format!("const int {} = {};", name.to_uppercase(), surface as i32);
             assert!(source.contains(&declaration), "{declaration}");

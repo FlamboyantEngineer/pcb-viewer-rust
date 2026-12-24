@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Drill, Pad, PadCopper};
+use ecad_model::board::{BoardText, Drill, Pad, PadCopper, ViaProtection};
 use ecad_model::geometry::{BBox, Contour, Dash, HAlign, Point, VAlign, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::outline::{board_regions, point_in_polygon};
@@ -54,6 +54,30 @@ pub fn layer_color(layer: Layer) -> Rgba {
         Layer::KeepOut => 0xff_4040,
         Layer::Drill => 0xe3_b72e,
     })
+}
+
+/// Colour of an open hole.
+const HOLE: u32 = 0x1a_1a1a;
+/// Colour of a hole filled with resin.
+const FILLED: u32 = 0xb9_b4a6;
+/// Colour of a filled hole with copper plated over it.
+const CAPPED: u32 = 0xd8_a657;
+/// Colour of a hole that only a plug closes.
+const PLUGGED: u32 = 0x6f_6b63;
+
+/// Display colour of a hole by what closes it, `None` for an open one. Solder mask over a
+/// hole does not change it: the mask layers show that.
+pub fn hole_color(protection: &ViaProtection) -> Option<Rgba> {
+    if protection.capped {
+        Some(CAPPED)
+    } else if protection.filled {
+        Some(FILLED)
+    } else if protection.plugged != [false; 2] {
+        Some(PLUGGED)
+    } else {
+        None
+    }
+    .map(Rgba::hex)
 }
 
 /// A readable default name for a layer.
@@ -301,7 +325,7 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
         HOLES_KEY,
         "Drill holes",
         LayerKind::Drill,
-        Rgba::hex(0x1a_1a1a),
+        Rgba::hex(HOLE),
         true,
     );
     for (i, p) in board.pads.iter().enumerate() {
@@ -325,14 +349,18 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
                 radius: len(v.drill) / 2.0,
                 width: 0.0,
             })
+            .color(hole_color(&v.protection))
             .owner(Some(Owner::Via(i))),
         );
     }
     for h in board.holes.iter().filter(|h| h.drill.diameter > 0) {
         drill(h.span.unwrap_or_default());
-        holes.items.push(Item::new(Prim::Fill {
-            rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
-        }));
+        holes.items.push(
+            Item::new(Prim::Fill {
+                rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
+            })
+            .color(hole_color(&h.protection)),
+        );
     }
     if !holes.items.is_empty() {
         layers.push(holes);

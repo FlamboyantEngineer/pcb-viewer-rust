@@ -17,7 +17,8 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **1.5** Many optional fields are left out when empty, and read back as their default.
 - **1.6** Numbers are written in full. A program that compares designs after loading must enable
   `float_roundtrip` of `serde_json`; without it some numbers read back off by one in the last place.
-- **1.7** Enumerations that tools print have `as_str`, which is the name in this form. `PadShape::label` is a word for people.
+- **1.7** Enumerations that tools print have `as_str`, which is the name in this form; for the
+  types of IPC-4761 it is `Ipc4761::name`. `PadShape::label` is a word for people.
 
 ## PV-JSON-2 Repeated 3D models
 

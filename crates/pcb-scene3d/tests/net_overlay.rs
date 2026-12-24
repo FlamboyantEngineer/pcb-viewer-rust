@@ -1,9 +1,15 @@
-//! One net's copper, built to lie exactly on the board's own copper.
+//! Selected copper built at the same heights as the board's own surfaces.
 
-use ecad_model::board::{Board, Graphic, Pad, PadShape, Track, Via, ViaMask, Zone};
+use std::collections::BTreeSet;
+
+use ecad_model::board::{
+    Board, Drill, Graphic, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection, Zone,
+};
 use ecad_model::geometry::{Contour, Point, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use pcb_scene3d::{NetFilter, Scene, SceneOptions, build_net_overlay, build_scene};
+use pcb_scene3d::{
+    NetFilter, Scene, SceneOptions, build_net_overlay, build_pad_overlay, build_scene,
+};
 
 fn board() -> Board {
     let track = |net, x0: f64, x1: f64| Track {
@@ -32,6 +38,7 @@ fn board() -> Board {
         net: Some(net),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     Board {
         thickness: mm(1.6),
@@ -64,6 +71,95 @@ fn covers(scene: &Scene, name: &str, [x, y]: [f32; 2]) -> bool {
 
 fn names(scene: &Scene) -> Vec<&str> {
     scene.meshes.iter().map(|m| m.name.as_str()).collect()
+}
+
+#[test]
+fn pad_selection_follows_rotated_lands_without_following_the_net() {
+    let mut b = board();
+    b.pads[1].net = Some(0);
+    b.pads[0].size = Size::new(mm(2.0), mm(0.6));
+    b.pads[0].rotation = 90.0;
+    // A wider mask opening leaves the entire rotated land exposed, including its edges.
+    b.pads[0].mask_margin = Some(mm(0.05));
+    b.pads[0].copper = Some(LayerSpan {
+        from: Layer::TOP_COPPER,
+        to: Layer::TOP_COPPER,
+    });
+    let options = SceneOptions::default();
+    let selected = build_pad_overlay(&b, &options, &BTreeSet::from([0, usize::MAX]));
+    assert_eq!(selected.origin, build_scene(&b, &options).origin);
+    assert!(covers(&selected, "finish_top", [-3.0, 2.8]));
+    assert!(!covers(&selected, "copper_top", [-2.2, 2.0]));
+    assert!(!covers(&selected, "copper_top", [3.0, 2.0]));
+    assert!(!covers(&selected, "copper_top", [-5.0, 0.0]));
+    assert!(!covers(&selected, "copper_top", [-6.35, -2.0]));
+    assert!(
+        selected.meshes.iter().all(|m| m.layer_id() == "top_copper"),
+        "{:?}",
+        names(&selected)
+    );
+    assert_eq!(selected.components, [] as [pcb_scene3d::ComponentNode; 0]);
+}
+
+#[test]
+fn unconnected_pads_keep_only_the_selected_plated_holes() {
+    let mut b = board();
+    for pad in &mut b.pads {
+        pad.net = None;
+        pad.kind = PadKind::ThroughHole;
+        pad.drill = Some(Drill {
+            diameter: mm(0.4),
+            plated: true,
+            ..Drill::default()
+        });
+    }
+    b.pads[1].mask = [false; 2];
+    let options = SceneOptions::default();
+    let selected = build_pad_overlay(&b, &options, &BTreeSet::from([1]));
+    for face in ["copper_top", "copper_bottom"] {
+        assert!(!covers(&selected, face, [3.0, 2.0]));
+        assert!(covers(&selected, face, [3.4, 2.0]));
+        assert!(!covers(&selected, face, [-3.4, 2.0]));
+    }
+    let mesh = |name| selected.meshes.iter().find(|m| m.name == name).unwrap();
+    let plating = mesh("hole_plating");
+    assert_eq!(plating.layer_id(), "vias");
+    assert!(plating.positions.iter().all(|p| p[0] > 2.0));
+    assert_eq!(mesh("mask_relief_top").requires_layer(), Some("top_copper"));
+    assert!(!names(&selected).contains(&"via_barrels"));
+    let both = build_pad_overlay(&b, &options, &BTreeSet::from([0, 1]));
+    assert!(covers(&both, "finish_top", [-3.4, 2.0]));
+    assert!(covers(&both, "mask_relief_top", [3.4, 2.0]));
+}
+
+#[test]
+fn rotated_mask_opening_exposes_a_nearby_selected_pad() {
+    let mut b = board();
+    b.pads[0].position = Point::from_mm(0.0, 2.0);
+    b.pads[0].rotation = 45.0;
+    b.pads[0].mask_margin = Some(mm(1.0));
+    b.pads[1].position = Point::from_mm(1.9, 2.0);
+    b.pads[1].size = Size::new(mm(0.1), mm(0.1));
+    b.pads[1].mask = [false; 2];
+
+    let options = SceneOptions::default();
+    let full = build_scene(&b, &options);
+    let selected = build_pad_overlay(&b, &options, &BTreeSet::from([1]));
+    for scene in [&full, &selected] {
+        assert!(covers(scene, "finish_top", [1.9, 2.0]));
+        assert!(!covers(scene, "mask_relief_top", [1.9, 2.0]));
+    }
+}
+
+#[test]
+fn no_valid_pad_indices_produce_an_empty_overlay() {
+    let b = board();
+    let options = SceneOptions::default();
+    for pads in [BTreeSet::new(), BTreeSet::from([b.pads.len(), usize::MAX])] {
+        let selected = build_pad_overlay(&b, &options, &pads);
+        assert_eq!(selected.meshes, [] as [pcb_scene3d::mesh::Mesh; 0]);
+        assert_eq!(selected.components, [] as [pcb_scene3d::ComponentNode; 0]);
+    }
 }
 
 #[test]
@@ -340,6 +436,7 @@ fn a_net_that_spans_the_board_costs_its_own_items_not_the_board() {
                     net: Some(net + 1),
                     mask: [ViaMask::Covered; 2],
                     layer_diameters: Vec::new(),
+                    protection: ViaProtection::default(),
                 });
             }
         }

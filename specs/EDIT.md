@@ -18,8 +18,8 @@ Sources: `crates/ecad-edit/src`. Tests: `crates/ecad-edit/tests/edit.rs`. Target
   halves of a ring.
 - **1.6** With the feature `serde`, changes are JSON objects with the kind in `do`, such as
   `{"do": "remove_via", "id": "…"}`.
-- **1.7** `Snapshot::inverse` gives the changes that take a burst back. A removed via comes back covered by the mask and with one
-  land for all layers, since `AddVia` has no more.
+- **1.7** `Snapshot::inverse` gives the changes that take a burst back. A removed via comes back covered by the mask, with
+  nothing in its hole and one land for all layers, since `AddVia` has no more.
 - **1.8** `Snapshot::check` gives the error that `Snapshot::with` would, without a copy of the board.
 - **1.9** `Snapshot::part` finds a part by designator, and by id when several share theirs or have none. A designator that
   several parts have is an error, which lists their ids.

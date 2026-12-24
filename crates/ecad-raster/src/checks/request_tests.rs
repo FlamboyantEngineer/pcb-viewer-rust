@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Component, Graphic, KeepOut, Net, Track, Via, Zone};
+use ecad_model::board::{Component, Graphic, KeepOut, Net, Track, Via, ViaProtection, Zone};
 use ecad_model::geometry::{Contour, Point, Shape, Stroke, mm};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
@@ -40,6 +40,7 @@ fn busy_board() -> Board {
         net: Some(net),
         mask: Default::default(),
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     b.vias.extend([via(35.0, 10.0, 1), via(37.0, 11.0, 0)]);
     b.components.push(Component {

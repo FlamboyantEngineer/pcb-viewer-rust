@@ -1,7 +1,7 @@
 //! What the SVG documents must hold whatever draws them.
 
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
+use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via, ViaProtection};
 use ecad_model::geometry::{
     Contour, HAlign, Point, Shape, Size, Text, TextMetrics, TextStyle, VAlign, mm,
 };
@@ -71,6 +71,7 @@ fn board() -> Board {
         net: Some(gnd),
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     b.texts.push(BoardText {
         layer: Layer::Silkscreen(Side::Top),

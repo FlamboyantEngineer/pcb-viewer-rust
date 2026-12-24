@@ -7,7 +7,7 @@ use ecad_edit::{
 };
 use ecad_model::board::{
     Board, BoardText, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, TextRole, Track,
-    Via, ViaMask, Zone,
+    Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
@@ -145,6 +145,7 @@ fn a_move_takes_the_pads_along() {
         net: Some(1),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     let free = Via {
         position: at(2.0, 2.0),
@@ -357,6 +358,7 @@ fn vias_keep_away_from_holes_edges_and_keepouts() {
         net: None,
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     assert_eq!(kind(&now, via(10.7, 5.0)), Some(ViolationKind::Clearance));
     assert_eq!(kind(&now, via(10.9, 5.0)), None);
@@ -557,6 +559,7 @@ fn free_via(net: Option<usize>) -> Via {
         net,
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     }
 }
 
@@ -1313,25 +1316,35 @@ fn errors_of_someone_else_do_not_count() {
 #[test]
 fn what_comes_back_differently_is_said() {
     // PV-EDIT-1.7, PV-EDIT-5.3
-    let mut base = bare();
-    base.board.vias = vec![Via {
+    let open = Via {
         mask: [ViaMask::Open { diameter: mm(0.7) }; 2],
         ..free_via(Some(0))
-    }];
-    base.ids.vias = vec![Some("v".into())];
-    let mut target = Memory {
-        now: base.clone(),
-        edits: Vec::new(),
-        errors: |s| {
-            let gone = s.board.vias.is_empty();
-            gone.then(|| "open".to_owned()).into_iter().collect()
-        },
     };
-    let plan = vec![Change::RemoveVia { id: "v".into() }; 2];
-    let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
-    assert!(report.taken_back);
-    assert_eq!(target.now.board.vias.len(), 1);
-    assert_eq!(report.notes, ["taken back, but not all is as before: vias"]);
+    let filled = Via {
+        protection: ViaProtection {
+            filled: true,
+            ..ViaProtection::default()
+        },
+        ..free_via(Some(0))
+    };
+    for via in [open, filled] {
+        let mut base = bare();
+        base.board.vias = vec![via];
+        base.ids.vias = vec![Some("v".into())];
+        let mut target = Memory {
+            now: base.clone(),
+            edits: Vec::new(),
+            errors: |s| {
+                let gone = s.board.vias.is_empty();
+                gone.then(|| "open".to_owned()).into_iter().collect()
+            },
+        };
+        let plan = vec![Change::RemoveVia { id: "v".into() }; 2];
+        let report = run(&mut target, &base, plan, &Options::default(), |_, _| vec![]).unwrap();
+        assert!(report.taken_back);
+        assert_eq!(target.now.board.vias.len(), 1);
+        assert_eq!(report.notes, ["taken back, but not all is as before: vias"]);
+    }
 
     // What is removed twice comes back once.
     let mut base = bare();

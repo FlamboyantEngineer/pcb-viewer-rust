@@ -38,7 +38,7 @@ pub enum SceneLayer {
     BottomSilkscreen,
     /// Solder paste on the bottom.
     BottomPaste,
-    /// The plated walls of vias and pad holes.
+    /// The plated walls of vias and pad holes, and what fills or plugs holes.
     Vias,
 }
 
@@ -83,7 +83,7 @@ impl SceneLayer {
     }
 
     /// The board layer it shows, whose [`Layer::key`] the 2D views use. `None` for the models,
-    /// the laminate and the plated walls.
+    /// the laminate and the holes.
     pub fn layer(self) -> Option<Layer> {
         Some(match self {
             Self::Models | Self::NotFitted | Self::Board | Self::Vias => return None,
@@ -159,7 +159,7 @@ mod tests {
         SceneLayer::Vias,
     ];
 
-    /// PV-SCN-3.12
+    /// PV-SCN-3.16
     #[test]
     fn every_layer_is_found_again_by_its_id() {
         for layer in FIXED
@@ -180,7 +180,7 @@ mod tests {
         );
     }
 
-    /// PV-SCN-3.12
+    /// PV-SCN-3.16
     #[test]
     fn an_inner_foil_has_the_name_the_board_gives_it() {
         let mut board = Board::default();

@@ -561,7 +561,7 @@ impl Board {
 /// reading, and drop it when done:
 ///
 /// ```
-/// use ecad_model::board::{Board, NetInterner};
+/// use ecad_model::board::{Board, NetInterner, ViaProtection};
 /// let mut board = Board::default();
 /// let mut nets = NetInterner::new(&board);
 /// let gnd = nets.intern(&mut board, "GND");
@@ -1943,6 +1943,12 @@ pub struct Via {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub layer_diameters: Vec<(Layer, Coord)>,
+    /// What closes the hole besides the solder mask artwork: fill, cap, plugs, covers.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "ViaProtection::is_none")
+    )]
+    pub protection: ViaProtection,
 }
 
 impl Via {
@@ -1980,6 +1986,247 @@ impl Via {
     /// Whether the solder mask covers the via on `side` (it is tented).
     pub fn tented(&self, side: Side) -> bool {
         self.mask_opening(side).is_none()
+    }
+
+    /// The IPC-4761 type of the via, from its [`Via::protection`] and the mask over it.
+    /// `None` for an open via and for a mix the standard has no type for.
+    pub fn ipc4761(&self) -> Option<Ipc4761> {
+        // A side the via does not reach is `Covered` too, but nothing tents it there.
+        let tented = [Side::Top, Side::Bottom].map(|side| {
+            let outer = match side {
+                Side::Top => Layer::TOP_COPPER,
+                Side::Bottom => Layer::BOTTOM_COPPER,
+            };
+            self.span.contains(outer) && self.tented(side)
+        });
+        self.protection.ipc4761(tented)
+    }
+}
+
+/// How the hole of a via is closed when the board is made, in the terms of IPC-4761. Tenting,
+/// the plain solder mask over a via, is [`Via::mask`] instead.
+///
+/// Pairs are [top, bottom], indexed with `side as usize`. For a blind or buried via they are
+/// the upper and the lower end of its span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct ViaProtection {
+    /// The hole is filled over its whole depth (resin, or a conductive paste).
+    pub filled: bool,
+    /// Copper is plated over both ends of the hole, so that a part can be soldered on it.
+    pub capped: bool,
+    /// Material pushed into one end of the hole closes it there without filling it.
+    pub plugged: [bool; 2],
+    /// A second layer of mask material lies over the via.
+    pub covered: [bool; 2],
+}
+
+impl ViaProtection {
+    /// Whether nothing closes the hole.
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The protection of an IPC-4761 type. The one-sided types (`a`) do not say which side is
+    /// meant; `side` does. Tenting is not part of it, see [`Ipc4761::tents`].
+    pub fn from_ipc4761(kind: Ipc4761, side: Side) -> Self {
+        let one = [side == Side::Top, side == Side::Bottom];
+        let both = [true; 2];
+        let none = Self::default();
+        match kind {
+            Ipc4761::Ia | Ipc4761::Ib => none,
+            Ipc4761::IIa => Self {
+                covered: one,
+                ..none
+            },
+            Ipc4761::IIb => Self {
+                covered: both,
+                ..none
+            },
+            Ipc4761::IIIa => Self {
+                plugged: one,
+                ..none
+            },
+            Ipc4761::IIIb => Self {
+                plugged: both,
+                ..none
+            },
+            Ipc4761::IVa => Self {
+                plugged: one,
+                covered: one,
+                ..none
+            },
+            Ipc4761::IVb => Self {
+                plugged: both,
+                covered: both,
+                ..none
+            },
+            Ipc4761::V => Self {
+                filled: true,
+                ..none
+            },
+            Ipc4761::VIa => Self {
+                filled: true,
+                covered: one,
+                ..none
+            },
+            Ipc4761::VIb => Self {
+                filled: true,
+                covered: both,
+                ..none
+            },
+            Ipc4761::VII => Self {
+                filled: true,
+                capped: true,
+                ..none
+            },
+        }
+    }
+
+    /// The IPC-4761 type of a via with this protection that solder mask covers on the
+    /// `tented` sides. `None` without any protection, and for a mix that has no type. Mask
+    /// over a plugged or filled via does not change its type.
+    pub fn ipc4761(&self, tented: [bool; 2]) -> Option<Ipc4761> {
+        let sides = |pair: [bool; 2]| pair.into_iter().filter(|&set| set).count();
+        let (plugged, covered) = (sides(self.plugged), sides(self.covered));
+        match (self.filled, self.capped) {
+            (true, true) => (covered == 0).then_some(Ipc4761::VII),
+            (true, false) => Some(match covered {
+                0 => Ipc4761::V,
+                1 => Ipc4761::VIa,
+                _ => Ipc4761::VIb,
+            }),
+            // A cap needs a fill to be plated on.
+            (false, true) => None,
+            (false, false) if plugged > 0 => match (plugged, covered) {
+                (1, 0) => Some(Ipc4761::IIIa),
+                (_, 0) => Some(Ipc4761::IIIb),
+                _ if self.plugged != self.covered => None,
+                (1, _) => Some(Ipc4761::IVa),
+                _ => Some(Ipc4761::IVb),
+            },
+            (false, false) => match (covered, sides(tented)) {
+                (0, 0) => None,
+                (0, 1) => Some(Ipc4761::Ia),
+                (0, _) => Some(Ipc4761::Ib),
+                (1, _) => Some(Ipc4761::IIa),
+                _ => Some(Ipc4761::IIb),
+            },
+        }
+    }
+}
+
+/// The via protection types of IPC-4761. `a` is one-sided, `b` two-sided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum Ipc4761 {
+    /// Tented on one side.
+    Ia,
+    /// Tented on both sides.
+    Ib,
+    /// Tented and covered on one side.
+    IIa,
+    /// Tented and covered on both sides.
+    IIb,
+    /// Plugged from one side.
+    IIIa,
+    /// Plugged from both sides.
+    IIIb,
+    /// Plugged and covered on one side.
+    IVa,
+    /// Plugged and covered on both sides.
+    IVb,
+    /// Filled.
+    V,
+    /// Filled, and covered on one side.
+    VIa,
+    /// Filled, and covered on both sides.
+    VIb,
+    /// Filled and capped.
+    VII,
+}
+
+impl Ipc4761 {
+    /// Every type, in the order of the standard.
+    pub const ALL: [Self; 12] = [
+        Self::Ia,
+        Self::Ib,
+        Self::IIa,
+        Self::IIb,
+        Self::IIIa,
+        Self::IIIb,
+        Self::IVa,
+        Self::IVb,
+        Self::V,
+        Self::VIa,
+        Self::VIb,
+        Self::VII,
+    ];
+
+    /// The name in the standard, such as `VIb`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ia => "Ia",
+            Self::Ib => "Ib",
+            Self::IIa => "IIa",
+            Self::IIb => "IIb",
+            Self::IIIa => "IIIa",
+            Self::IIIb => "IIIb",
+            Self::IVa => "IVa",
+            Self::IVb => "IVb",
+            Self::V => "V",
+            Self::VIa => "VIa",
+            Self::VIb => "VIb",
+            Self::VII => "VII",
+        }
+    }
+
+    /// What the type stands for, such as `Filled and capped`.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Ia => "Tented on one side",
+            Self::Ib => "Tented on both sides",
+            Self::IIa => "Tented and covered on one side",
+            Self::IIb => "Tented and covered on both sides",
+            Self::IIIa => "Plugged from one side",
+            Self::IIIb => "Plugged from both sides",
+            Self::IVa => "Plugged and covered on one side",
+            Self::IVb => "Plugged and covered on both sides",
+            Self::V => "Filled",
+            Self::VIa => "Filled, covered on one side",
+            Self::VIb => "Filled, covered on both sides",
+            Self::VII => "Filled and capped",
+        }
+    }
+
+    /// The type of a name, in any case. `VI` alone, as the Gerber format writes it, is
+    /// [`Ipc4761::VIb`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("VI") {
+            return Some(Self::VIb);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The sides, [top, bottom], that solder mask tents in this type, with `side` the one a
+    /// one-sided type means.
+    pub fn tents(self, side: Side) -> [bool; 2] {
+        match self {
+            Self::Ia | Self::IIa => [side == Side::Top, side == Side::Bottom],
+            Self::Ib | Self::IIb => [true; 2],
+            Self::IIIa
+            | Self::IIIb
+            | Self::IVa
+            | Self::IVb
+            | Self::V
+            | Self::VIa
+            | Self::VIb
+            | Self::VII => [false; 2],
+        }
     }
 }
 
@@ -2199,6 +2446,13 @@ pub struct Hole {
     /// Blind and buried drill files fill it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub span: Option<LayerSpan>,
+    /// How the hole is closed, where the source says so: the holes of fabrication files are
+    /// the vias of the board, without lands or nets.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "ViaProtection::is_none")
+    )]
+    pub protection: ViaProtection,
 }
 
 #[cfg(test)]
@@ -2208,6 +2462,60 @@ mod model_tests {
 
     fn corners(pad: &PadCopper) -> Vec<Point> {
         pad.polygons()[0].outline.flatten(1.0)
+    }
+
+    #[test]
+    fn every_ipc_4761_type_survives_the_round_trip() {
+        for side in [Side::Top, Side::Bottom] {
+            for kind in Ipc4761::ALL {
+                let protection = ViaProtection::from_ipc4761(kind, side);
+                assert_eq!(protection.ipc4761(kind.tents(side)), Some(kind), "{kind:?}");
+                assert_eq!(Ipc4761::from_name(kind.name()), Some(kind));
+                assert!(!kind.description().is_empty(), "{kind:?}");
+            }
+        }
+        assert_eq!(Ipc4761::from_name(" vi "), Some(Ipc4761::VIb));
+        assert_eq!(Ipc4761::from_name("None"), None);
+    }
+
+    #[test]
+    fn protection_without_an_ipc_4761_type_has_none() {
+        assert_eq!(ViaProtection::default().ipc4761([false; 2]), None);
+        let capped = ViaProtection {
+            capped: true,
+            ..ViaProtection::default()
+        };
+        assert_eq!(capped.ipc4761([false; 2]), None);
+        let crossed = ViaProtection {
+            plugged: [true, false],
+            covered: [false, true],
+            ..ViaProtection::default()
+        };
+        assert_eq!(crossed.ipc4761([false; 2]), None);
+        // Mask over a filled via leaves it filled.
+        let filled = ViaProtection {
+            filled: true,
+            ..ViaProtection::default()
+        };
+        assert_eq!(filled.ipc4761([true; 2]), Some(Ipc4761::V));
+    }
+
+    #[test]
+    fn a_blind_via_is_not_tented_on_the_side_it_does_not_reach() {
+        let via = Via {
+            position: Point::ZERO,
+            diameter: 600_000,
+            drill: 300_000,
+            span: LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::Copper(1),
+            },
+            net: None,
+            mask: [ViaMask::Covered; 2],
+            layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
+        };
+        assert_eq!(via.ipc4761(), Some(Ipc4761::Ia));
     }
 
     #[test]
@@ -2353,6 +2661,7 @@ mod model_tests {
             net: None,
             mask: [ViaMask::Covered; 2],
             layer_diameters: vec![(Layer::Copper(1), mm(1.4))],
+            protection: ViaProtection::default(),
         });
         assert_eq!(board.bbox().max.x, mm(10.7));
     }
@@ -2491,6 +2800,7 @@ mod model_tests {
                 ViaMask::Covered,
             ],
             layer_diameters: vec![(Layer::Copper(1), mm(0.3))],
+            protection: ViaProtection::default(),
         };
         assert_eq!(v.diameter_on(Layer::TOP_COPPER), Some(mm(0.6)));
         assert_eq!(v.diameter_on(Layer::Copper(1)), Some(mm(0.3)));
@@ -3015,10 +3325,15 @@ mod tests {
             v.mask,
             [ViaMask::Covered, ViaMask::Open { diameter: 600_000 }]
         );
-        assert_eq!(
-            serde_json::from_str::<Via>(&serde_json::to_string(&v).unwrap()).unwrap(),
-            v
-        );
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains("protection"), "{json}");
+        assert_eq!(serde_json::from_str::<Via>(&json).unwrap(), v);
+        let filled = Via {
+            protection: ViaProtection::from_ipc4761(Ipc4761::VII, Side::Top),
+            ..v
+        };
+        let json = serde_json::to_string(&filled).unwrap();
+        assert_eq!(serde_json::from_str::<Via>(&json).unwrap(), filled);
 
         let hole = r#"{"position":{"x":0,"y":0},"rotation":30.0,
             "drill":{"diameter":1,"slot_length":5,"slot_rotation":15.0,"offset":{"x":0,"y":0},"plated":false}}"#;

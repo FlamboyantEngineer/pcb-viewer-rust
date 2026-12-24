@@ -7,10 +7,10 @@ use ecad_model::layer::StackMaterial;
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
-use crate::Builder;
 use crate::copper::{self, Foil};
 use crate::levels::Levels;
 use crate::mesh::{Xy, ring_area};
+use crate::{Builder, Overlay};
 use ecad_model::layer::Side;
 
 type Area = Vec<Vec<Vec<Xy>>>;
@@ -47,7 +47,7 @@ impl Builder<'_> {
 
     fn build_section(&mut self, stack: &[Foil], area: &Area) {
         let bores = self.drills(stack);
-        let Some(filter) = self.net else {
+        let Some(filter) = self.overlay else {
             // The body, each foil's surface and the barrels only read the board and push
             // their own meshes, so they are built side by side (on native targets) and
             // appended in the order a single thread would have produced them.
@@ -58,7 +58,7 @@ impl Builder<'_> {
             }
             if self.options.surface {
                 jobs.extend((0..stack.len()).map(Job::Surface));
-                jobs.push(Job::Barrels);
+                jobs.extend([Job::Barrels, Job::Fills]);
             }
             let made = run_jobs(jobs.len(), |i| {
                 let mut b = self.fork();
@@ -66,6 +66,7 @@ impl Builder<'_> {
                     Job::Body => b.body(stack, &bores, area),
                     Job::Surface(f) => b.surface(&stack[f], &bores, area),
                     Job::Barrels => b.barrels(stack, &bores, area),
+                    Job::Fills => b.fills(stack, &bores, area),
                 }
                 b.scene.meshes
             });
@@ -74,17 +75,16 @@ impl Builder<'_> {
             }
             return;
         };
-        // One net's copper (`build_net_overlay`): no substrate, and only the layers asked for.
+        let (layers, barrels) = match filter {
+            Overlay::Net(net) => (net.layers.as_deref(), net.barrels),
+            Overlay::Pads(_) => (None, true),
+        };
         for foil in stack {
-            if filter
-                .layers
-                .as_ref()
-                .is_none_or(|l| l.contains(&foil.layer))
-            {
+            if layers.is_none_or(|l| l.contains(&foil.layer)) {
                 self.surface(foil, &bores, area);
             }
         }
-        if filter.barrels {
+        if barrels {
             self.barrels(stack, &bores, area);
         }
     }
@@ -140,6 +140,8 @@ enum Job {
     /// The surface of the foil at this index of the stack.
     Surface(usize),
     Barrels,
+    /// What fills or plugs holes.
+    Fills,
 }
 
 /// Most threads a board section is built on; more would only wait for its slowest part.
