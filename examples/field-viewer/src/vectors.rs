@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use ecad_egui::field::vectors::{LineStyle, Quantity, VectorLayer, VectorPaint};
+use ecad_egui::review;
 use ecad_egui::scene3d::Scene3dData;
 use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points, on_grid};
 use ecad_field::geometry::{add, cross, length, scaled, sub, unit};
@@ -368,6 +369,47 @@ pub fn arrows(
 /// The vectors that lines follow. Another thread can have them.
 type Source = FnSource<Box<dyn Fn(V3) -> Reading<[f32; 3]> + Send>>;
 
+/// How many seeds lie on [`seed_line`].
+const LINE: usize = 24;
+/// The box of the seeds in a plane 2 mm above the middle of the board, and how many.
+const PLANE: ([f64; 2], [f64; 2], [usize; 2]) = ([-12.0, -8.0], [12.0, 8.0], [9, 7]);
+/// Samples of the copper from one seed to the next.
+const EVERY: [usize; 2] = [30; 2];
+
+/// From before one pad to behind the other, a little above both.
+fn seed_line() -> [V3; 2] {
+    let along = sub(PAD, OTHER_PAD);
+    [-0.6, 1.6].map(|t| {
+        let on = add(OTHER_PAD, scaled(along, t));
+        add(on, [0.0, 0.0, 0.8])
+    })
+}
+
+/// The seeds of the state as a view keeps them. None for a click that did not happen yet.
+pub fn saved_seeds(state: &State) -> Option<review::Seeds> {
+    Some(match state.seeds {
+        Seeds::Click => review::Seeds::Points(vec![state.probe?]),
+        Seeds::Line => {
+            let [from, to] = seed_line();
+            let count = LINE;
+            review::Seeds::Line { from, to, count }
+        }
+        Seeds::Plane => {
+            let (from, to, count) = PLANE;
+            review::Seeds::Plane {
+                plane: Plane::across([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).ok()?,
+                from,
+                to,
+                count,
+            }
+        }
+        Seeds::Copper => review::Seeds::Grid {
+            id: "copper".into(),
+            every: EVERY,
+        },
+    })
+}
+
 /// The lines the state asks for, still to be traced. `None` when there is nothing to trace.
 ///
 /// # Errors
@@ -408,16 +450,14 @@ pub fn job(copper: &Copper, state: &State) -> Result<Option<TraceJob<Source>>, F
             plane_seeds(&plane, [-0.6; 2], [0.6; 2], [3, 3])?
         }
         Seeds::Line => {
-            let along = scaled(sub(PAD, OTHER_PAD), 1.0);
-            let from = add(OTHER_PAD, scaled(along, -0.6));
-            let to = add(OTHER_PAD, scaled(along, 1.6));
-            line_seeds(add(from, [0.0, 0.0, 0.8]), add(to, [0.0, 0.0, 0.8]), 24)?
+            let [from, to] = seed_line();
+            line_seeds(from, to, LINE)?
         }
         Seeds::Plane => {
             let plane = Plane::across([0.0, 0.0, 2.0], [0.0, 0.0, 1.0])?;
-            plane_seeds(&plane, [-12.0, -8.0], [12.0, 8.0], [9, 7])?
+            plane_seeds(&plane, PLANE.0, PLANE.1, PLANE.2)?
         }
-        Seeds::Copper => grid_seeds(&sheet, [30, 30])?,
+        Seeds::Copper => grid_seeds(&sheet, EVERY)?,
     };
     let seeds = seeds.into_iter().map(above).collect();
     let how = Tracing {

@@ -17,15 +17,19 @@
     )
 )]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod bench;
 mod board;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
+mod diagnostics;
 pub mod fields;
 mod heatmap;
 mod lid;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod planes;
+mod review;
 mod state;
 mod vectors;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,10 +39,11 @@ mod viewer;
 mod web;
 
 pub use board::{BoardError, BoardScene, LAYERS, LayerInfo};
+pub use diagnostics::{Along, Checks, Marked};
 pub use lid::{Lid, lid};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;
-pub use state::{Covered, Cuts, Orbit, Panes, Sampled, Source, State, StateError};
+pub use state::{Compare, Covered, Cuts, Orbit, Panes, Sampled, Source, State, StateError};
 pub use vectors::{Copper, Length, Seeds, VectorField};
 pub use viewer::Viewer;
 #[cfg(target_arch = "wasm32")]

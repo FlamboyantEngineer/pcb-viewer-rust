@@ -39,6 +39,32 @@ pub struct SectionPlane {
 }
 
 impl SectionPlane {
+    /// The section that lies in `plane` and is seen from its front, as for one that was saved. Its
+    /// turn in its own plane is that of [`Self::plane`].
+    pub fn of(plane: &Plane) -> Self {
+        let n = plane.normal();
+        let exact = |axis: V3| dot(n, axis).abs() > 1.0 - 1e-12;
+        let (facing, toward) = if exact([0.0, 0.0, 1.0]) {
+            (Facing::Xy, 1.0)
+        } else if exact([0.0, 1.0, 0.0]) {
+            (Facing::Xz, -1.0)
+        } else if exact([1.0, 0.0, 0.0]) {
+            (Facing::Yz, 1.0)
+        } else {
+            let tilt = n[0].hypot(n[1]).atan2(n[2]).to_degrees();
+            let turn = n[1].atan2(n[0]).to_degrees();
+            (Facing::Tilted { tilt, turn }, 1.0)
+        };
+        let mut section = Self {
+            facing,
+            ..Self::default()
+        };
+        let axis = section.axis();
+        section.offset = dot(plane.origin(), axis);
+        section.reversed = dot(n, axis) * toward < 0.0;
+        section
+    }
+
     /// The direction in which [`Self::offset`] grows.
     pub fn axis(&self) -> V3 {
         match self.facing {
@@ -257,6 +283,24 @@ mod tests {
             ..SectionPlane::default()
         };
         assert_eq!(nowhere.plane(), Err(FieldError::Transform));
+    }
+
+    #[test]
+    fn a_section_is_found_again_from_its_plane() {
+        let tilted = |tilt, turn| Facing::Tilted { tilt, turn };
+        for facing in [Facing::Xy, Facing::Xz, Facing::Yz, tilted(30.0, -75.0)] {
+            for reversed in [false, true] {
+                let plane = at(facing, -1.25, reversed);
+                let found = SectionPlane::of(&plane);
+                let again = found.plane().unwrap();
+                assert!(dot(again.normal(), plane.normal()) > 1.0 - 1e-12);
+                assert!(again.distance(plane.origin()).abs() < 1e-9, "{found:?}");
+                if !matches!(facing, Facing::Tilted { .. }) {
+                    assert_eq!((found.facing, found.reversed), (facing, reversed));
+                    assert_eq!(found.offset, -1.25);
+                }
+            }
+        }
     }
 
     #[test]

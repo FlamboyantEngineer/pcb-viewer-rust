@@ -10,6 +10,7 @@
 //!
 //! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
 //! - [`section`] cuts a scene open with a plane and shows what lies in it.
+//! - [`review`] plays frames, compares two fields and keeps a view for later.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -49,6 +50,7 @@ pub mod fonts;
 mod glsl;
 #[cfg(feature = "legend")]
 pub mod legend;
+pub mod review;
 pub mod scene3d;
 pub mod section;
 
@@ -61,8 +63,9 @@ pub use field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use legend::layer_legend;
 pub use scene3d::{
-    Clip, ComponentBatches, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
-    OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
+    Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
+    OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads,
+    ViewPreset,
 };
 pub use section::{Section, SectionEvents, SectionPlane, SectionView, section_controls};
 

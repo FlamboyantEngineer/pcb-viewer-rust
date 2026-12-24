@@ -8,6 +8,7 @@ use ecad_field::{
     Stats, Transform, V3, Validity, Volume, contours, plane_box, slice,
 };
 
+use super::Inspect;
 use super::layer::{FieldLayer, ResultSurface, SurfaceSamples};
 use crate::scene3d::Scene3dData;
 
@@ -184,6 +185,20 @@ impl FieldPlane {
     pub fn clipped(mut self) -> Self {
         self.is_clipped = true;
         self
+    }
+
+    /// The same values, shown in this way.
+    #[must_use]
+    pub fn inspected(mut self, inspect: Inspect) -> Self {
+        let mut layer = (*self.layer).clone();
+        layer.inspect = inspect;
+        self.layer = Arc::new(layer);
+        self
+    }
+
+    /// Whether the samples drawn are places where a volume was asked, and not samples it has.
+    pub fn is_resampled(&self) -> bool {
+        self.volume.is_some()
     }
 
     /// The same values in other colours.

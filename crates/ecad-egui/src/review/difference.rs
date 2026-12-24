@@ -1,0 +1,372 @@
+//! One field on surfaces less another.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use ecad_field::{
+    ColorScale, CompareError, Compatible, Coverage, FieldError, FieldInfo, Mapping, Reading,
+    Samples, Stated, Validity,
+};
+
+use crate::field::{FieldLayer, Part, Probe, SurfaceSamples};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
+
+/// Why two layers have no difference. Its text can be shown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DifferenceError {
+    /// The fields failed a check of [`Compatible`].
+    Fields(CompareError),
+    /// A field has a cyclic scale. Phases differ by a part of a turn, not by their numbers: take the
+    /// difference of the phasors.
+    Phase,
+    /// A layer was made for another revision of the scene.
+    Revision,
+    /// The samples belong to this mesh in different ways, such as to its vertices and to its
+    /// triangles, or to different cells or surfaces.
+    Association(String),
+    /// A layer has several sets of samples on this mesh, so that it is not told which one counts.
+    Several(String),
+}
+
+impl std::fmt::Display for DifferenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fields(e) => e.fmt(f),
+            Self::Phase => write!(f, "phases are not compared by subtraction"),
+            Self::Revision => write!(f, "the fields are not both of the geometry shown"),
+            Self::Association(mesh) => {
+                write!(f, "the samples on '{mesh}' belong to it in different ways")
+            }
+            Self::Several(mesh) => write!(f, "a field has several sets of samples on '{mesh}'"),
+        }
+    }
+}
+
+impl std::error::Error for DifferenceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Fields(e) => Some(e),
+            Self::Phase | Self::Revision | Self::Association(_) | Self::Several(_) => None,
+        }
+    }
+}
+
+impl From<CompareError> for DifferenceError {
+    fn from(e: CompareError) -> Self {
+        Self::Fields(e)
+    }
+}
+
+/// Both fields and their difference at one place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Compared {
+    /// The first field.
+    pub a: Reading,
+    /// The second field.
+    pub b: Reading,
+    /// The first less the second, as it is drawn. Without a value where either has none.
+    pub difference: Reading,
+}
+
+/// A field less another, on the surfaces that both are on. Making one passes over all samples and
+/// can be done on another thread.
+///
+/// The colours are symmetric about 0. A place where either field has no value has none.
+///
+/// For values on planes, give [`Compatible::grids`] the samples of both and
+/// [`FieldPlane::grid`](crate::FieldPlane::grid) the difference.
+#[derive(Debug, Clone)]
+pub struct Difference {
+    fields: [Arc<FieldLayer>; 2],
+    layer: Arc<FieldLayer>,
+    coverage: Coverage,
+    apart: usize,
+}
+
+/// Samples of both fields on one surface, less each other.
+type Made = Result<(SurfaceSamples, Coverage), DifferenceError>;
+
+fn less(
+    name: &dyn Fn() -> String,
+    a: (&FieldInfo, &SurfaceSamples),
+    b: (&FieldInfo, &SurfaceSamples),
+    stated: Stated,
+    tolerance: f64,
+) -> Made {
+    let samples = |x: &Samples, y: &Samples| {
+        let pair = Compatible::samples((a.0, x), (b.0, y), stated)?;
+        Ok::<_, CompareError>((pair.difference(), pair.coverage()))
+    };
+    Ok(match (a.1, b.1) {
+        (SurfaceSamples::Vertices(x), SurfaceSamples::Vertices(y)) => {
+            let (made, coverage) = samples(x, y)?;
+            (SurfaceSamples::Vertices(made), coverage)
+        }
+        (SurfaceSamples::Triangles(x), SurfaceSamples::Triangles(y)) => {
+            let (made, coverage) = samples(x, y)?;
+            (SurfaceSamples::Triangles(made), coverage)
+        }
+        (
+            SurfaceSamples::Cells {
+                values: x,
+                of_triangle,
+            },
+            SurfaceSamples::Cells {
+                values: y,
+                of_triangle: other,
+            },
+        ) if of_triangle == other => {
+            let (values, coverage) = samples(x, y)?;
+            let of_triangle = Arc::clone(of_triangle);
+            let made = SurfaceSamples::Cells {
+                values,
+                of_triangle,
+            };
+            (made, coverage)
+        }
+        (
+            SurfaceSamples::Grid { grid: x, reach },
+            SurfaceSamples::Grid {
+                grid: y,
+                reach: other,
+            },
+        ) => {
+            let pair = Compatible::grids((a.0, x), (b.0, y), stated, tolerance)?;
+            let coverage = pair.coverage();
+            let grid = pair.difference().map_err(|_| CompareError::Registration)?;
+            let made = SurfaceSamples::Grid {
+                grid: Arc::new(grid),
+                // Beyond the reach of either, that one has no value.
+                reach: reach.min(*other),
+            };
+            (made, coverage)
+        }
+        _ => return Err(DifferenceError::Association(name())),
+    })
+}
+
+fn same_surface(a: Option<&CpuMesh>, b: Option<&CpuMesh>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let place = |m: &CpuMesh| m.transform.map(f32::to_bits);
+            a.vertices == b.vertices && a.indices == b.indices && place(a) == place(b)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl Difference {
+    /// The first field less the second. The host states what no number shows ([`Stated`]); units,
+    /// frames, sizes and places are checked. Grids may lie `tolerance` millimetres apart.
+    ///
+    /// Samples are paired by the mesh they were put on, and those on surfaces of their own by equal
+    /// triangles. A surface that only one field is on has no difference ([`Self::apart`]).
+    ///
+    /// # Errors
+    /// [`DifferenceError`], whose text says which check failed.
+    pub fn new(
+        scene: &Scene3dData,
+        a: &Arc<FieldLayer>,
+        b: &Arc<FieldLayer>,
+        stated: Stated,
+        tolerance: f64,
+    ) -> Result<Self, DifferenceError> {
+        if [a, b].iter().any(|l| l.revision() != scene.revision()) {
+            return Err(DifferenceError::Revision);
+        }
+        if [a, b].iter().any(|l| l.scale().coefficients().wrap) {
+            return Err(DifferenceError::Phase);
+        }
+        let mut of_b = places(scene, b)?;
+        let mut made: Vec<(usize, SurfaceSamples)> = Vec::new();
+        let mut coverage = Coverage::default();
+        let mut apart = 0;
+        // One grid lies on many meshes. It is subtracted once, and stays one texture.
+        let mut grids: HashMap<(u64, u64), Option<SurfaceSamples>> = HashMap::new();
+        for (key, i) in places(scene, a)? {
+            let Some(j) = of_b.remove(&key) else {
+                apart += 1;
+                continue;
+            };
+            let (x, y) = (&a.parts[i], &b.parts[j]);
+            if !same_surface(x.place.own(), y.place.own()) {
+                return Err(DifferenceError::Association(title(scene, &key)));
+            }
+            let versions = (x.samples.samples().version(), y.samples.samples().version());
+            let reaches = match (&x.samples, &y.samples) {
+                (SurfaceSamples::Grid { reach: r, .. }, SurfaceSamples::Grid { reach: s, .. }) => {
+                    Some(r.min(*s))
+                }
+                _ => None,
+            };
+            let known = reaches.and_then(|reach| Some((reach, grids.get(&versions)?)));
+            if let Some((reach, known)) = known {
+                if let Some(SurfaceSamples::Grid { grid, .. }) = known {
+                    let grid = Arc::clone(grid);
+                    made.push((i, SurfaceSamples::Grid { grid, reach }));
+                }
+                continue;
+            }
+            let (x, y) = ((a.info(), &x.samples), (b.info(), &y.samples));
+            let found = match less(&|| title(scene, &key), x, y, stated, tolerance) {
+                Ok((samples, some)) => {
+                    coverage.both += some.both;
+                    coverage.only_a += some.only_a;
+                    coverage.only_b += some.only_b;
+                    coverage.neither += some.neither;
+                    made.push((i, samples.clone()));
+                    Some(samples)
+                }
+                // Other surfaces may still have one.
+                Err(DifferenceError::Fields(CompareError::NoOverlap)) => None,
+                Err(e) => return Err(e),
+            };
+            if reaches.is_some() {
+                grids.insert(versions, found);
+            }
+        }
+        if made.is_empty() {
+            return Err(CompareError::NoOverlap.into());
+        }
+        apart += of_b.len();
+        // In the order of the first field, whose later surfaces lie on top.
+        made.sort_by_key(|(i, _)| *i);
+        let layer = Self::layer_of(scene, a, b, made)?;
+        Ok(Self {
+            fields: [Arc::clone(a), Arc::clone(b)],
+            layer: Arc::new(layer),
+            coverage,
+            apart,
+        })
+    }
+
+    fn layer_of(
+        scene: &Scene3dData,
+        a: &FieldLayer,
+        b: &FieldLayer,
+        made: Vec<(usize, SurfaceSamples)>,
+    ) -> Result<FieldLayer, DifferenceError> {
+        let (x, y) = (a.info(), b.info());
+        let name = |of: &FieldInfo| {
+            if x.frame == y.frame {
+                of.name.clone()
+            } else {
+                format!("{} ({})", of.name, of.frame.label())
+            }
+        };
+        let info = FieldInfo {
+            id: format!("{} − {}", x.id, y.id),
+            name: format!("{} − {}", name(x), name(y)),
+            unit: x.unit.clone(),
+            frame: x.frame,
+        };
+        let usable = |e: FieldError| match e {
+            FieldError::Revision => DifferenceError::Revision,
+            _ => DifferenceError::Association(info.name.clone()),
+        };
+        let scale = |limit| ColorScale::symmetric(limit).map(|s| s.with_unit(x.unit.as_str()));
+        let mut layer = FieldLayer::new(scene, info.clone(), scale(1.0).map_err(usable)?);
+        for (i, samples) in made {
+            let place = a.parts[i].place.clone();
+            layer.parts.push(Part { place, samples });
+        }
+        let range = layer.stats().range(Mapping::Symmetric);
+        if let Some((_, limit)) = range {
+            layer = layer.with_scale(scale(limit).map_err(usable)?);
+        }
+        Ok(layer)
+    }
+
+    /// With bounds of `-limit` and `limit`, such as those of all frames. Without this they hold the
+    /// largest difference there is.
+    ///
+    /// # Errors
+    /// [`FieldError::Range`] when the limit is not a usable number above 0.
+    pub fn with_limit(mut self, limit: f32) -> Result<Self, FieldError> {
+        let unit = self.layer.scale().unit();
+        let scale = ColorScale::symmetric(limit)?.with_unit(unit);
+        self.layer = Arc::new((*self.layer).clone().with_scale(scale));
+        Ok(self)
+    }
+
+    /// The difference, for [`Scene3dView::set_fields`](crate::Scene3dView::set_fields) and the
+    /// [2D view](crate::DrawingView::set_fields).
+    pub fn layer(&self) -> &Arc<FieldLayer> {
+        &self.layer
+    }
+
+    /// The two fields.
+    pub fn fields(&self) -> &[Arc<FieldLayer>; 2] {
+        &self.fields
+    }
+
+    /// At how many samples both fields have a value, one of them or none, on the surfaces that have
+    /// a difference.
+    pub fn coverage(&self) -> Coverage {
+        self.coverage
+    }
+
+    /// Surfaces that only one of the fields is on.
+    pub fn apart(&self) -> usize {
+        self.apart
+    }
+
+    /// Both fields and the difference at the place of a probe. `None` when the probe is not on a
+    /// surface that has a difference.
+    pub fn read(&self, scene: &Scene3dData, probe: &Probe) -> Option<Compared> {
+        if probe.cut_face || scene.revision() != self.layer.revision() {
+            return None;
+        }
+        let read = |layer: &FieldLayer| {
+            let own = |p: &&Part| {
+                p.place.own().is_some_and(|m| m.name == probe.name) && p.place.on() == probe.mesh
+            };
+            let on = |p: &&Part| p.place.own().is_none() && p.place.on() == probe.mesh;
+            let parts = || layer.parts.iter();
+            let part = parts().find(own).or_else(|| parts().find(on))?;
+            let mesh = match part.place.own() {
+                Some(mesh) => mesh,
+                None => scene.mesh(probe.mesh?)?,
+            };
+            let primitive = probe.primitive as usize;
+            let (weights, at, scale) = (probe.weights, probe.world, layer.scale());
+            Some(part.samples.read(mesh, primitive, weights, at, scale).0)
+        };
+        let [a, b] = &self.fields;
+        let difference = read(&self.layer)?;
+        let none = Reading::None(Validity::Missing);
+        Some(Compared {
+            a: read(a).unwrap_or(none),
+            b: read(b).unwrap_or(none),
+            difference,
+        })
+    }
+}
+
+/// What names a surface in both layers: its mesh, and its own name when a layer brought it.
+type PlaceKey = (Option<MeshId>, Option<Arc<str>>);
+
+/// The name of a surface in a message.
+fn title(scene: &Scene3dData, (on, own): &PlaceKey) -> String {
+    let mesh = || scene.mesh((*on)?).map(|m| Arc::clone(&m.name));
+    let name = own.clone().or_else(mesh);
+    name.map_or_else(String::new, |n| (*n).to_owned())
+}
+
+/// The parts of a layer by where they are.
+fn places(
+    scene: &Scene3dData,
+    layer: &FieldLayer,
+) -> Result<BTreeMap<PlaceKey, usize>, DifferenceError> {
+    let mut out = BTreeMap::new();
+    for (i, part) in layer.parts.iter().enumerate() {
+        let own = part.place.own().map(|m| Arc::clone(&m.name));
+        let key = (part.place.on(), own);
+        if out.contains_key(&key) {
+            return Err(DifferenceError::Several(title(scene, &key)));
+        }
+        out.insert(key, i);
+    }
+    Ok(out)
+}

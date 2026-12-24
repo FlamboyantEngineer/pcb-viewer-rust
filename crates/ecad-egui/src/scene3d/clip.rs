@@ -84,6 +84,11 @@ impl Clip {
         self.only.as_ref().is_none_or(|set| set.contains(&mesh))
     }
 
+    /// The meshes that are cut. `None` when all are.
+    pub fn only_meshes(&self) -> Option<impl Iterator<Item = &MeshId>> {
+        self.only.as_ref().map(|set| set.iter())
+    }
+
     /// Whether what belongs to no mesh, such as a line in the air, is cut: when everything is.
     pub fn cuts_everything(&self) -> bool {
         self.only.is_none()

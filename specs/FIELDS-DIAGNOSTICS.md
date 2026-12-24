@@ -1,0 +1,85 @@
+# Looking at the data of a field
+
+The triangles and samples behind a picture, the places without a value, the samples that stand out,
+the values along a line and pictures that can be taken again. The calculations are in `ecad-field` or
+need no view, so they can run on another thread. `ecad-egui` draws the results in
+[the 3D view](VIEW-3D.md).
+
+Sources: `crates/ecad-field/src/` (`gaps.rs`, `hotspot.rs`, `profile.rs`) and
+`crates/ecad-egui/src/` (`field/diagnostics.rs`, `field/edges.rs`, `field/places.rs`,
+`field/profile.rs`, `scene3d/marks.rs`, `scene3d/profile.rs`). Tests: the test modules in those files
+and `crates/ecad-egui/tests/diagnostics.rs`.
+
+A sample is a number the host gave: at a vertex, for a triangle, for a cell or at a point of a grid.
+Places are in the scene, in millimetres with Z up.
+
+## PV-FIELD-45 Edges of the triangles
+
+- **45.1** `Inspect::edges` draws the edges of the triangles that carry the values. An edge is as wide
+  near as far, and has a dark rim so that it is seen on every colour.
+- **45.2** An edge is hidden where its surface is, ends at the clip and is drawn in 3D, in 2D and in the
+  section view.
+- **45.3** Where triangles are only a few pixels large, their edges fade instead of covering the
+  colours.
+- **45.4** Neither edges nor `Inspect::only_gaps` change what a probe reads.
+- **45.5** `Scene3dView::wireframe` is something else: the lines of the parts, seen through everything.
+
+## PV-FIELD-46 Marks of samples
+
+- **46.1** `SampleMarks` has a mark at the place of each sample of a layer or a plane: a vertex, the
+  middle of a triangle or a cell, a point of a grid.
+- **46.2** There are at most `MarkChoice::most` marks. `left_out` and `note` say how many samples have
+  none. Of a grid every so many rows and columns are left. Where very few marks are allowed, there can be
+  none.
+- **46.3** Of a grid only the samples that count on a surface have a mark there: those whose cell the
+  surface touches.
+- **46.4** A mark goes with its mesh when that is hidden, and with a clip that cuts it. Marks of another
+  field or frame than the view has are not shown.
+- **46.5** `MarkChoice` picks samples without a value, or those near a place.
+- **46.6** A mark has the colour of its value or the sign of the reason to have none. `mark_at` and
+  `Scene3dEvents::mark` name the sample and give its value as the host gave it.
+- **46.7** Marks that do not change are uploaded once and ask for no frame.
+
+## PV-FIELD-47 Places without a value
+
+- **47.1** `Inspect::only_gaps` leaves out the values and shows each place without one by its reason.
+  Missing data, which is otherwise not drawn, is striped blue.
+- **47.2** `FieldLayer::gaps` and `FieldPlane::gaps` list regions: samples side by side without a value
+  for the same reason. The largest come first.
+- **47.3** A region has its number of samples, its box, and as its place the sample nearest to its
+  middle.
+- **47.4** The list has at most as many regions as asked for and says how many more there are.
+
+## PV-FIELD-48 Samples that stand out
+
+- **48.1** `FieldLayer::hotspots` and `FieldPlane::hotspots` give the highest, the lowest or the largest
+  samples with their exact value, place, unit and number. Two are at least the separation apart.
+- **48.2** A sample of a grid counts only where the surface is. Given the scene shown, samples on hidden
+  layers do not count.
+- **48.3** `Scene3dView::hotspots` marks them with a diamond. One that something hides is an empty
+  outline. One on a hidden layer or in front of the clip is not shown.
+
+## PV-FIELD-49 The profile along a line
+
+- **49.1** `FieldLayer::profile`, `FieldPlane::profile` and `Profile::of_volume` give plain data: at each
+  place the distance, the point, the value or the reason to have none, and the mesh.
+- **49.2** On surfaces the nearest one within `reach` is read, by the rules of the probes. A place over a
+  hole or bare board has no value.
+- **49.3** What the clip takes away and meshes that the scene given lacks are not read.
+- **49.4** No value is made up between two places that have one.
+- **49.5** For a plane the line is moved into it.
+- **49.6** `profile_plot` draws the values over the distance with their unit. The curve ends at a gap,
+  whose reason is written on the background. It gives the place under the pointer.
+- **49.7** `Scene3dView::profile` draws the line, dotted where it has no value, and marks one place.
+- **49.8** `Scene3dView::scale_bar` draws a length in a parallel projection. In perspective there is no one
+  scale and no bar.
+- **49.9** The example `field-viewer` saves beside every picture the words that take it again: the cameras,
+  the field and its phase, the planes, what is shown and the size of the window.
+
+## Known gaps
+
+- Marks, hotspots and the line of a profile are drawn in the 3D view only.
+- A surface that reaches out of its grid has no samples there. `only_gaps` shows the place, the list of
+  regions does not have it.
+- An edge at the rim of a surface seen from the side can be half as wide.
+- A gap narrower than the spacing of a profile can fall between two places.

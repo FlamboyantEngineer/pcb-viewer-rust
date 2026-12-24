@@ -13,7 +13,7 @@ use ecad_field::{Palette, Reading, V3, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
 use super::legend::outline;
-use super::pick::{ABOVE, DOT, Sight, head_length};
+use super::pick::{ABOVE, Sight, head_length};
 use super::{VectorLayer, VectorPaint};
 use crate::field::gpu::texture;
 use crate::glsl::ContextId;
@@ -51,6 +51,8 @@ struct Instances {
     buffer: glow::Buffer,
     part: Part,
     count: i32,
+    /// Bytes uploaded.
+    size: usize,
 }
 
 struct Program {
@@ -162,6 +164,9 @@ fn near(p: V3) -> [f32; 3] {
     p.map(|v| v as f32)
 }
 
+/// `NO_DATA` of colors.glsl: a sample whose value is missing has the sign of the list of gaps.
+const NO_DATA: f32 = 4.0;
+
 /// The value and why there is none, as the shaders take them.
 fn told(reading: Reading) -> [f32; 2] {
     let why = reading.validity();
@@ -191,7 +196,11 @@ fn numbers(layer: &VectorLayer, part: Part) -> Vec<f32> {
         }
         Part::Dots => {
             for s in shape.dots() {
-                let (at, value) = (near(s.at), [0.0; 2]);
+                let at = near(s.at);
+                let mut value = told(s.reading);
+                if s.reading == Reading::None(Validity::Missing) {
+                    value[1] = NO_DATA;
+                }
                 put([&at, &value, &at, &value]);
             }
         }
@@ -233,6 +242,11 @@ impl VectorGpu {
             *self = Self::default();
             self.context = Some(context);
         }
+    }
+
+    /// Bytes of the arrows, lines and dots.
+    pub fn size(&self) -> usize {
+        self.instances.values().map(|i| i.size).sum::<usize>() + self.palettes.len() * 1024
     }
 
     /// Builds what all layers share. `None` when it cannot be built here.
@@ -320,6 +334,7 @@ impl VectorGpu {
                 buffer,
                 part,
                 count: 0,
+                size: 0,
             })
         }
     }
@@ -348,6 +363,7 @@ impl VectorGpu {
                 let each = part.attributes().iter().sum::<i32>() as usize;
                 made.count = (list.len() / each) as i32;
                 let bytes: &[u8] = bytemuck::cast_slice(&list);
+                made.size = bytes.len();
                 unsafe {
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(made.buffer));
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
@@ -486,7 +502,7 @@ impl VectorGpu {
                 }
                 let p = &programs[usize::from(line)];
                 let u = |name: &str| p.uniforms.get(name);
-                let half = if part == Part::Dots { DOT } else { width };
+                let half = if part == Part::Dots { layer.dot } else { width };
                 let fixed = if part == Part::Heads {
                     head_length(width) * density
                 } else {

@@ -8,7 +8,8 @@ the `truck` crates), `images` (PNG, JPEG and BMP pictures on sheets), `legend` (
 
 - Specification: [VIEW-2D](../../specs/VIEW-2D.md), [VIEW-3D](../../specs/VIEW-3D.md),
   [FIELDS](../../specs/FIELDS.md),
-  [FIELDS-SECTIONS](../../specs/FIELDS-SECTIONS.md)
+  [FIELDS-SECTIONS](../../specs/FIELDS-SECTIONS.md),
+  [FIELDS-REVIEW](../../specs/FIELDS-REVIEW.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
 Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.

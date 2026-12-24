@@ -14,6 +14,8 @@ const int VALID = 0;
 const int MASKED = 1;
 const int MISSING = 2;
 const int NOT_FINITE = 3;
+// MISSING where the places without a value are what is looked at.
+const int NO_DATA = 4;
 
 // Stripes in screen space tell what no colour of the scale can.
 float stripe(vec2 across, float period) {
@@ -43,6 +45,9 @@ vec3 scaleColor(float value) {
 }
 
 vec3 noValueColor(int why) {
+    if (why == NO_DATA) {
+        return mix(vec3(0.15, 0.38, 0.78), vec3(0.56, 0.72, 1.0), stripe(vec2(0.7071, -0.7071), 5.0));
+    }
     if (why == MASKED) {
         return mix(vec3(0.30), vec3(0.42), stripe(vec2(0.7071, 0.7071), 6.0) * stripe(vec2(0.7071, -0.7071), 6.0));
     }

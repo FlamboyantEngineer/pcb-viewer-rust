@@ -16,6 +16,8 @@ so what a view shows or a probe reads can be checked.
 | `phase` | 45 degrees for each millimetre from U1.9, from -180 up to 180 |
 | `swirl` | The vector (-y, x, 0) |
 | `rotating` | The phasor (1, -i, 0), which turns from X to Y as the phase grows |
+| `wave` | cos(45°·x - phase)·exp(-(y/6)²), in 24 frames of 15 degrees |
+| `echo` | 0.6 of `wave` 60 degrees later, masked within 1.6 mm of (-3.5, -3) |
 
 Arrows and lines have formulas of their own: `swirl` and `rotating` from above, `current` (a surface
 current about the middle, 0 there and 1 at most), `power` (a beam along x) and `poles` (the inverse square
@@ -29,8 +31,9 @@ The scene has its origin in the middle of the board, at half its thickness, with
 python3 scripts/clean-build.py run --locked -p field-viewer -- lid=on field=bump
 ```
 
-A click in the 2D view selects a pad in both views and places the probe. "Copy state" copies the
-words that show the same again.
+A click in the 2D view selects a pad in both views and places the probe. "Copy state" in the menu
+"Keep" copies the words that show the same again. "Save 3D view" keeps what that view
+shows as text, and "Restore 3D view" goes back to it.
 
 ## State
 
@@ -67,7 +70,18 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `length` | Of arrows: `direction`, `proportional` or `log` |
 | `spacing` | Millimetres between arrows, from 0.25 to 10 |
 | `ontop` | `on` draws arrows and lines over everything |
-| `probe` | `off` or a scene point `x,y,z`. In the plane of the section it is pinned |
+| `probe` | `off` or a scene point `x,y,z`. In the plane of the section and on `wave` and `echo` it is pinned |
+| `frame` | From 0 to 23, for `wave` and `echo` |
+| `play` | `on` plays them |
+| `compare` | `off`, `pair` for the field beside `echo`, or `difference` for the field less `echo`. The frames of the two are stated to be comparable; other fields are refused |
+| `restore` | `on` saves the 3D view as text, changes it and restores it. The picture is the same as with `off` |
+| `edges` | `on` draws the edges of the triangles that carry the values |
+| `onlygaps` | `on` leaves the values out and shows only the places without one, with a list of them |
+| `marks` | `off`, `all`, `gaps` or `near` (1 mm around the probe): marks at the places of the samples, at most 20 000. `gaps` lists the places without a value too |
+| `hotspots` | `off`, `high`, `low` or `size`: the five values that stand out, at least 1 mm apart |
+| `profile` | `off` or the points `x,y,z,x,y,z` and so on of a line. The menu "Data" takes it from two clicks |
+| `along` | What the profile reads: `surface`, `plane` or `volume` |
+| `figure` | `on` shows the views alone, with a caption and, in a parallel projection, a scale bar |
 
 ## Pictures without a screen
 
@@ -92,13 +106,43 @@ The lid cut open, then a plane with values moved through the opening:
     --shot across view=section lid=on cut=xz cutat=-0.75 field=linear on=none plane=yz planeat=7.8
 ```
 
+A figure for a document, with its legend, unit, scale bar and caption:
+
+```sh
+    --shot figure --density 2 figure=on view=3d projection=parallel camera=top field=bump lid=off
+```
+
+Beside `NAME.png` lies `NAME.txt` with the words that take the same picture again, also when the camera
+was not given: `field-viewer --capture DIR $(cat NAME.txt)`.
+
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same
-camera, cut and rows of controls, and `handle=off` to both.
+camera, cut and rows of controls, and `handle=off` to both. For frames that is `field=off
+compare=difference`, and for two views side by side `field=off compare=pair`. With a pair both views are
+checked. When only the frame differs from the picture before, no geometry may be uploaded:
+
+```sh
+    --verify view=3d on=all distance=26 --shot plain field=off compare=difference \
+    --shot middle field=wave frame=7 --shot less field=wave frame=8 compare=difference
+```
 
 The virtual screen has to be larger than size times density. The names of the files are printed.
 The command fails when a picture is not taken. With `--verify` it also fails when the pixels of a
 field, of arrows or of lines do not have the colours of what is probed there. Pictures without any
 of them come first: later ones must equal them wherever nothing is probed.
+
+## Times
+
+`--bench` builds a board of about 400 000 triangles with a field of a million samples in each frame and
+prints a table: what building took, and for every step the time of a frame, of the change itself and
+the bytes held on the GPU and by the process. The steps are the board alone, a field, 240 frame
+switches, other ranges, palettes and phases, a moving clip and plane, the data tools, and 40 times
+closing and opening. It takes a minute or two on a software renderer, whose times say
+nothing about a graphics card. The table names it when `LIBGL_ALWAYS_SOFTWARE` is set.
+
+```sh
+xvfb-run -a -s "-screen 0 1600x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 \
+    python3 scripts/clean-build.py run --locked --release -p field-viewer -- --bench
+```
 
 ## Web page
 

@@ -34,6 +34,19 @@ impl FrameId {
         ];
         parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
     }
+
+    /// The same with every digit, such as `#3, time 1.5e-9 s, phase 90.0°`. Two frames that differ
+    /// have another text, except for kinds of NaN.
+    #[must_use]
+    pub fn exact(&self) -> String {
+        let parts = [
+            Some(format!("#{}", self.index)),
+            self.time.map(|v| format!("time {v:?} s")),
+            self.frequency.map(|v| format!("frequency {v:?} Hz")),
+            self.phase.map(|v| format!("phase {v:?}°")),
+        ];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
 }
 
 impl PartialEq for FrameId {
@@ -116,6 +129,16 @@ mod tests {
         };
         assert_eq!(frame.label(), "#3, 1.5 ns, 2.4 GHz, -90°");
         assert_eq!(FrameId::default().label(), "#0");
+        let close = FrameId {
+            time: Some(1.5e-9_f64.next_up()),
+            ..frame
+        };
+        assert_eq!(close.label(), frame.label());
+        assert_ne!(close.exact(), frame.exact());
+        assert_eq!(
+            frame.exact(),
+            "#3, time 1.5e-9 s, frequency 2400000000.0 Hz, phase -90.0°"
+        );
         for (v, text) in [
             (0.0, "0 s"),
             (0.0012, "1.2 ms"),

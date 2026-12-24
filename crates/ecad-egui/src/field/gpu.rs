@@ -12,9 +12,11 @@ use std::sync::{Arc, Weak};
 use ecad_field::{ColorScale, Grid2, Interpolation, Palette, Samples, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
+use super::Inspect;
+use super::edges::EdgeGpu;
 use super::layer::SurfaceSamples;
 use crate::glsl::ContextId;
-use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, abandon};
+use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, Uploads, abandon};
 
 /// One surface to draw.
 pub(crate) struct FieldDraw<'a> {
@@ -28,19 +30,22 @@ pub(crate) struct FieldDraw<'a> {
     pub first: bool,
     /// What takes parts of it away.
     pub clip: Option<&'a Clip>,
+    pub inspect: Inspect,
 }
 
 /// Vertices of a mesh with their buffers.
-struct Surface {
+pub(super) struct Surface {
     _vertices: Weak<[f32]>,
     _indices: Weak<[u32]>,
-    vao: glow::VertexArray,
-    buffers: Vec<glow::Buffer>,
-    count: i32,
+    pub vao: glow::VertexArray,
+    pub buffers: Vec<glow::Buffer>,
+    pub count: i32,
+    /// Bytes uploaded.
+    pub size: usize,
 }
 
 /// The names of the uniforms, in the order of their locations.
-const UNIFORMS: [&str; 18] = [
+const UNIFORMS: [&str; 19] = [
     "u_vp",
     "u_model",
     "u_grid",
@@ -59,6 +64,7 @@ const UNIFORMS: [&str; 18] = [
     "u_opacity",
     "u_density",
     "u_clip",
+    "u_only_gaps",
 ];
 
 /// The GL objects of one view's fields.
@@ -71,15 +77,17 @@ pub(crate) struct FieldGpu {
     pub failed: bool,
     /// Grids larger than a texture may be on this machine, or that the driver refused.
     pub refused: usize,
+    pub uploaded: Uploads,
     /// Meshes as they are, for a view that has not uploaded them itself.
     shared: HashMap<BufferKey, Surface>,
     /// Meshes with three vertices of their own for each triangle.
     apart: HashMap<BufferKey, Surface>,
     /// Values by the version of their samples, and for values of triangles by the mesh.
-    values: HashMap<(u64, Option<BufferKey>), glow::Buffer>,
+    values: HashMap<(u64, Option<BufferKey>), (glow::Buffer, usize)>,
     /// `None` for a grid that was refused.
-    grids: HashMap<u64, Option<glow::Texture>>,
+    grids: HashMap<u64, Option<(glow::Texture, usize)>>,
     palettes: HashMap<Palette, glow::Texture>,
+    edges: EdgeGpu,
 }
 
 // SAFETY: as for the scene's buffers: raw GL handles, touched only on the thread of their context.
@@ -92,23 +100,43 @@ impl Drop for FieldGpu {
         };
         let surfaces = self.shared.drain().chain(self.apart.drain());
         let mut left: Vec<Orphan> = surfaces.flat_map(|(_, s)| s.orphans()).collect();
-        left.extend(self.values.drain().map(|(_, b)| Orphan::Buffer(b)));
-        let textures = self.grids.drain().filter_map(|(_, t)| t);
+        left.extend(self.values.drain().map(|(_, (b, _))| Orphan::Buffer(b)));
+        let textures = self.grids.drain().filter_map(|(_, t)| Some(t?.0));
         let textures = textures.chain(self.palettes.drain().map(|(_, t)| t));
         left.extend(textures.map(Orphan::Texture));
         left.extend(self.program.take().map(Orphan::Program));
+        left.extend(self.edges.take());
         abandon(&context, left);
     }
 }
 
+impl FieldDraw<'_> {
+    /// Sets how it is compared with what is there, and how far it is pulled toward the eye.
+    pub fn set_depth(&self, gl: &glow::Context) {
+        unsafe {
+            gl.depth_func(if self.first {
+                glow::ALWAYS
+            } else {
+                glow::LEQUAL
+            });
+            if self.lift == (0.0, 0.0) {
+                gl.disable(glow::POLYGON_OFFSET_FILL);
+            } else {
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(self.lift.0, self.lift.1);
+            }
+        }
+    }
+}
+
 impl Surface {
-    fn orphans(self) -> impl Iterator<Item = Orphan> {
+    pub fn orphans(self) -> impl Iterator<Item = Orphan> {
         let buffers = self.buffers.into_iter().map(Orphan::Buffer);
         std::iter::once(Orphan::Array(self.vao)).chain(buffers)
     }
 
     /// Uploads positions, three numbers at the start of every `stride` bytes.
-    fn new(
+    pub fn new(
         gl: &glow::Context,
         mesh: &CpuMesh,
         vertices: &[f32],
@@ -145,11 +173,12 @@ impl Surface {
                 vao,
                 buffers,
                 count: count as i32,
+                size: size_of_val(vertices) + indices.map_or(0, size_of_val),
             })
         }
     }
 
-    fn free(self, gl: &glow::Context) {
+    pub fn free(self, gl: &glow::Context) {
         unsafe {
             gl.delete_vertex_array(self.vao);
             for b in self.buffers {
@@ -218,6 +247,17 @@ impl FieldGpu {
         }
     }
 
+    /// Bytes of its own vertices, values and textures.
+    pub fn size(&self) -> usize {
+        let surfaces = self.shared.values().chain(self.apart.values());
+        let grids = self.grids.values().flatten().map(|(_, size)| size);
+        surfaces.map(|s| s.size).sum::<usize>()
+            + self.values.values().map(|(_, size)| size).sum::<usize>()
+            + grids.sum::<usize>()
+            + self.palettes.len() * 1024
+            + self.edges.size()
+    }
+
     fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
         if self.program.is_none() && !self.failed {
             self.program = crate::glsl::compile(
@@ -249,12 +289,13 @@ impl FieldGpu {
                 surface.free(gl);
             }
         }
+        self.edges.sweep(gl, draws);
         let values: std::collections::HashSet<_> = draws.iter().map(value_key).collect();
-        for (_, buffer) in self.values.extract_if(|key, _| !values.contains(key)) {
+        for (_, (buffer, _)) in self.values.extract_if(|key, _| !values.contains(key)) {
             unsafe { gl.delete_buffer(buffer) };
         }
         let unused = self.grids.extract_if(|v, _| !values.contains(&(*v, None)));
-        for texture in unused.filter_map(|(_, t)| t) {
+        for (texture, _) in unused.filter_map(|(_, t)| t) {
             unsafe { gl.delete_texture(texture) };
         }
         self.refused = self.grids.values().filter(|t| t.is_none()).count();
@@ -275,7 +316,7 @@ impl FieldGpu {
     fn grid(&mut self, gl: &glow::Context, grid: &Grid2) -> Option<glow::Texture> {
         let version = grid.samples().version();
         if let Some(t) = self.grids.get(&version) {
-            return *t;
+            return t.map(|(t, _)| t);
         }
         let largest = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(0) as usize;
         let t = if grid.size().iter().all(|n| *n <= largest) {
@@ -287,6 +328,7 @@ impl FieldGpu {
                     [v, f32::from(r.validity() as u8)]
                 })
                 .collect();
+            self.uploaded.values += size_of_val(texels.as_slice()) as u64;
             let bytes = Some(bytemuck::cast_slice(&texels));
             let format = (glow::RG32F, glow::RG, glow::FLOAT);
             texture(gl, grid.size().map(|n| n as i32), format, bytes)
@@ -297,24 +339,27 @@ impl FieldGpu {
             log::warn!("a grid of {:?} samples is not drawn", grid.size());
             self.refused += 1;
         }
-        self.grids.insert(version, t);
+        let size = size_of_val(&**grid.samples().values()) * 2;
+        self.grids.insert(version, t.map(|t| (t, size)));
         t
     }
 
     fn values(&mut self, gl: &glow::Context, draw: &FieldDraw<'_>) -> Option<glow::Buffer> {
         let key = value_key(draw);
-        if let Some(b) = self.values.get(&key) {
+        if let Some((b, _)) = self.values.get(&key) {
             return Some(*b);
         }
         let list = vertex_values(draw.samples, draw.mesh.indices.len() / 3);
         let buffer = unsafe {
             let buffer = gl.create_buffer().ok()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            let bytes = bytemuck::cast_slice(&list);
+            let bytes: &[u8] = bytemuck::cast_slice(&list);
+            self.uploaded.values += bytes.len() as u64;
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
             buffer
         };
-        self.values.insert(key, buffer);
+        let size = size_of_val(list.as_slice());
+        self.values.insert(key, (buffer, size));
         Some(buffer)
     }
 
@@ -341,8 +386,11 @@ impl FieldGpu {
                 [v[0], v[1], v[2]]
             };
             let corners: Vec<f32> = mesh.indices.iter().flat_map(corner).collect();
+            self.uploaded.geometry += size_of_val(corners.as_slice()) as u64;
             Surface::new(gl, mesh, &corners, 12, None, count)?
         } else {
+            let bytes = size_of_val(&*mesh.vertices) + size_of_val(&*mesh.indices);
+            self.uploaded.geometry += bytes as u64;
             Surface::new(gl, mesh, &mesh.vertices, 24, Some(&mesh.indices), count)?
         };
         let found = (made.vao, made.count);
@@ -381,6 +429,10 @@ impl FieldGpu {
         }
         for draw in draws {
             self.draw(gl, draw, &resident);
+            if draw.inspect.edges {
+                self.edges.draw(gl, draw, vp, density);
+                unsafe { gl.use_program(Some(program)) };
+            }
         }
         unsafe {
             gl.disable(glow::POLYGON_OFFSET_FILL);
@@ -436,6 +488,7 @@ impl FieldGpu {
             gl.bind_texture(glow::TEXTURE_2D, Some(palette));
             gl.uniform_matrix_4_f32_slice(u("u_model"), false, &draw.mesh.transform);
             gl.uniform_1_i32(u("u_grid"), mode);
+            gl.uniform_1_i32(u("u_only_gaps"), i32::from(draw.inspect.only_gaps));
             gl.uniform_1_i32(u("u_log"), i32::from(c.log));
             gl.uniform_1_i32(u("u_wrap"), i32::from(c.wrap));
             for (name, v) in [
@@ -450,17 +503,7 @@ impl FieldGpu {
             }
             let planes = Clip::equations(draw.clip);
             gl.uniform_4_f32_slice(u("u_clip"), planes.as_flattened());
-            gl.depth_func(if draw.first {
-                glow::ALWAYS
-            } else {
-                glow::LEQUAL
-            });
-            if draw.lift == (0.0, 0.0) {
-                gl.disable(glow::POLYGON_OFFSET_FILL);
-            } else {
-                gl.enable(glow::POLYGON_OFFSET_FILL);
-                gl.polygon_offset(draw.lift.0, draw.lift.1);
-            }
+            draw.set_depth(gl);
             gl.bind_vertex_array(Some(vao));
             if let Some(values) = values {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(values));
@@ -480,6 +523,44 @@ impl FieldGpu {
             gl.depth_func(glow::LEQUAL);
         }
         Some(())
+    }
+}
+
+/// Made-up objects, for a test of what is left when a view is dropped.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl FieldGpu {
+    /// How many [`Self::pretend`] makes.
+    pub const PRETENDED: usize = 8;
+
+    /// One object of each kind, under the same number.
+    pub fn pretend(context: &ContextId, id: std::num::NonZeroU32) -> Self {
+        let surface = || Surface {
+            _vertices: Weak::<[f32; 0]>::new(),
+            _indices: Weak::<[u32; 0]>::new(),
+            vao: glow::NativeVertexArray(id),
+            buffers: vec![glow::NativeBuffer(id)],
+            count: 0,
+            size: 0,
+        };
+        let key = BufferKey::of(&CpuMesh::plain(
+            crate::MeshId::default(),
+            "",
+            &[],
+            &[],
+            [0.0; 16],
+        ));
+        let mut made = Self::default();
+        made.context = Some(context.clone());
+        made.program = Some(glow::NativeProgram(id));
+        made.shared.insert(key, surface());
+        made.apart.insert(key, surface());
+        made.values.insert((1, None), (glow::NativeBuffer(id), 0));
+        made.grids.insert(1, Some((glow::NativeTexture(id), 0)));
+        // A grid that the driver refused has no texture.
+        made.grids.insert(2, None);
+        let palette = glow::NativeTexture(id);
+        made.palettes.insert(Palette::Viridis, palette);
+        made
     }
 }
 

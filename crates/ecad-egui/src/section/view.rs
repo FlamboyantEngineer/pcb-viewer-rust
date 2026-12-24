@@ -287,7 +287,7 @@ impl SectionView {
             let scale = (self.field.as_ref())
                 .filter(|(f, _)| Some(f.info()) == pin.probe.field.as_ref())
                 .map(|(f, _)| f.scale());
-            pins::paint(&painter, rect, at, pin, scale, true);
+            pins::paint(&painter, rect, at, pin, scale, true, pins::Look::Pin);
         }
         paint_axes(&painter, rect, section.plane);
         paint_bar(&painter, rect, self.camera.scale);
@@ -462,6 +462,7 @@ impl SectionView {
                         lift: (0.0, 0.0),
                         first: false,
                         clip: None,
+                        inspect: b.layer.inspect,
                     })
                 })
                 .collect();
@@ -552,7 +553,7 @@ fn paint_axes(painter: &Painter, rect: Rect, plane: &Plane) {
 }
 
 /// A bar of a round length.
-fn paint_bar(painter: &Painter, rect: Rect, scale: f32) {
+pub(crate) fn paint_bar(painter: &Painter, rect: Rect, scale: f32) {
     let most = (rect.width() * 0.3).min(140.0) / scale;
     if !(most.is_finite() && most > 0.0) {
         return;

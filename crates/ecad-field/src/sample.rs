@@ -121,7 +121,8 @@ pub struct Samples<T = f32> {
     version: u64,
 }
 
-fn next_version() -> u64 {
+/// A number never given before in this process.
+pub(crate) fn next_version() -> u64 {
     static VERSION: AtomicU64 = AtomicU64::new(1);
     VERSION.fetch_add(1, Ordering::Relaxed)
 }
