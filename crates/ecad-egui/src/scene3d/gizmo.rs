@@ -116,6 +116,8 @@ pub(super) struct Gizmo {
     pivot: V3,
     /// Millimetres that an arrow is long.
     reach: f64,
+    /// The arrow that points farthest away from the eye first.
+    order: [Axis; 3],
     /// Where each arrow begins and ends on the screen.
     arrows: [[Pos2; 2]; 3],
     arcs: [Vec<Pos2>; 3],
@@ -202,7 +204,7 @@ impl Gizmo {
             painter.line(arc.clone(), Stroke::new(width + 2.0, DARK));
             painter.line(arc.clone(), Stroke::new(width, color));
         }
-        for axis in Axis::ALL {
+        for axis in self.order {
             let (color, width) = ink(Handle::Move(axis), axis);
             let [foot, tip] = self.arrows[axis.index()];
             painter.line_segment([foot, tip], Stroke::new(width + 2.0, DARK));
@@ -240,20 +242,13 @@ impl Scene3dView {
         let size = ARROW.min(rect.size().min_elem() * SHARE);
         let reach = grain * f64::from(size);
         let seen = |p: V3| self.project(p.map(|v| v as f32));
-        let middle = seen(pivot)?;
-        let mut arrows = [[middle; 2]; 3];
+        let mut arrows = [[Pos2::ZERO; 2]; 3];
         let mut arcs: [Vec<Pos2>; 3] = Default::default();
         for axis in Axis::ALL {
             let way = axis.direction();
-            let slant = dot(way, sight);
-            arrows[axis.index()] = if 1.0 - slant * slant < END_ON {
-                // It points at the eye, so it is drawn beside the others.
-                let aside = vec2(-0.6, 0.6) * size;
-                [middle + aside * FOOT as f32, middle + aside]
-            } else {
-                let on = |part: f64| seen(add(pivot, scaled(way, reach * part)));
-                [on(FOOT)?, on(1.0)?]
-            };
+            // One that points at the eye is only its tip, over the pivot.
+            let on = |part: f64| seen(add(pivot, scaled(way, reach * part)));
+            arrows[axis.index()] = [on(FOOT)?, on(1.0)?];
             let [u, v] = axis.others();
             // In the quarter nearest to the eye. There the three arcs lie side by side, and elsewhere over
             // each other.
@@ -271,9 +266,13 @@ impl Scene3dView {
             };
             arcs[axis.index()] = (0..=PIECES).map(corner).collect::<Option<_>>()?;
         }
+        let mut order = Axis::ALL;
+        let depth = |axis: &Axis| dot(axis.direction(), sight);
+        order.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
         Some(Gizmo {
             pivot,
             reach,
+            order,
             arrows,
             arcs,
         })

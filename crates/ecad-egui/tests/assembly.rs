@@ -530,6 +530,52 @@ fn a_press_on_a_handle_that_moves_nothing_is_no_step_of_an_undo_history() {
     assert_eq!(shown.view.selected_instance(), Some(TRAY));
 }
 
+/// PV-ASM-3.3
+#[test]
+fn an_arrow_that_points_at_the_eye_stays_on_its_axis() {
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        for (yaw, pitch, axis) in [
+            (-90.0, 89.9, Axis::Z),
+            (-90.0, -89.9, Axis::Z),
+            (-90.0, 0.0, Axis::Y),
+            (90.0, 4.0, Axis::Y),
+            (0.0, 0.0, Axis::X),
+            (4.0, 3.0, Axis::X),
+        ] {
+            let mut shown = Shown::editing(projection);
+            shown.view.camera.yaw = yaw;
+            shown.view.camera.pitch = pitch;
+            shown.select(TRAY);
+            shown.frame();
+            let at = shown.handle(Handle::Move(axis));
+            let pivot = shown.view.pivot(TRAY).unwrap();
+            // Where the axis is on the screen, at any length.
+            let mut on = pivot;
+            on[axis.index()] += 1.0;
+            let way = shown.seen(on) - shown.seen(pivot);
+            let out = at - shown.seen(pivot);
+            assert!(out.length() < 25.0, "{axis:?} from {yaw}, {pitch}: {out:?}");
+            let aside = (way.x * out.y - way.y * out.x) / way.length().max(1.0);
+            assert!(
+                aside.abs() < 0.5,
+                "{axis:?} from {yaw}, {pitch}: {aside} beside its axis"
+            );
+            // It is still dragged, and only along its axis.
+            shown.press(at);
+            shown.move_to(at - vec2(0.0, 30.0));
+            let pose = shown.pose(TRAY);
+            shown.release(at - vec2(0.0, 30.0));
+            for (i, (now, before)) in pose.position.iter().zip(pivot).enumerate() {
+                assert_eq!(
+                    i == axis.index(),
+                    (now - before).abs() > 0.1,
+                    "{axis:?} from {yaw}, {pitch}"
+                );
+            }
+        }
+    }
+}
+
 /// PV-ASM-3.4
 #[test]
 fn a_handle_comes_before_the_part_behind_it_and_before_the_camera() {

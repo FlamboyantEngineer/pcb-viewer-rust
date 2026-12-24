@@ -38,7 +38,7 @@ pub enum SceneLayer {
     BottomSilkscreen,
     /// Solder paste on the bottom.
     BottomPaste,
-    /// The plated walls of vias and pad holes, and what fills or plugs holes.
+    /// The plated walls of vias and pad holes, plated edges, and what fills or plugs holes.
     Vias,
 }
 

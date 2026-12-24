@@ -11,8 +11,8 @@ Features, all off by default: `step` (STEP models, pulls in the `truck` crates),
 `liberation-fonts` (outline board text, 0.8 MB), `kicad` (finds the model files a KiCad board names),
 `picture` (pictures of models without a graphics card), `serde` (saves layer names).
 
-- Specification: [SCENE](../../specs/SCENE.md), [MODELS](../../specs/MODELS.md),
-  [MODEL-EDIT](../../specs/MODEL-EDIT.md)
+- Specification: [SCENE](../../specs/SCENE.md), [ANALYSIS-GEOMETRY](../../specs/ANALYSIS-GEOMETRY.md),
+  [MODELS](../../specs/MODELS.md), [MODEL-EDIT](../../specs/MODEL-EDIT.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
 Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.

@@ -13,8 +13,8 @@ python3 scripts/clean-build.py run --locked -p assembly-viewer
 ```
 
 - Click a part, or its name, to select it. Drag an arrow to move it and an arc to turn it. Escape puts it back.
-- The panel on the right shows the pose of the selected part. A number that is typed is taken with Enter,
-  exactly as typed. "Own" and "Off" change the steps of a drag.
+- The panel on the right shows the pose of the selected part. A number that is typed is taken when Enter is
+  pressed or the field is left, exactly as typed. Escape keeps the old one. "Own" and "Off" change the steps of a drag.
 - "Align…" asks for a face or an edge of the selected part, then for one of another part. Both can be
   changed until "Apply".
 
