@@ -1,6 +1,6 @@
 //! The window's contents, without the window: the controls, the two views and the readout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
@@ -9,7 +9,7 @@ use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
 use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
 use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
 use ecad_egui::review::{CameraLink, ReviewState, same_place};
-use ecad_egui::scene3d::{Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::section::{
     Facing, Section, SectionPlane, SectionView, layer_heights, section_controls,
 };
@@ -20,7 +20,7 @@ use eframe::egui::{self, Color32, RichText, Ui};
 
 use crate::board::{BoardError, BoardScene, LAYERS};
 use crate::diagnostics::{self, Checked, Data};
-use crate::fields::{Field, NOTICE};
+use crate::fields::{FRAMES, Field, NOTICE};
 use crate::heatmap::heatmap;
 use crate::planes;
 use crate::review::{self, Frames, Loaded};
@@ -72,6 +72,26 @@ type LinesFrom = (
     Option<f32>,
 );
 
+/// Layers of the last phases, so that a phase that comes round again is neither made nor uploaded
+/// again: the view keeps what it uploaded while the layer is there.
+#[derive(Debug)]
+struct Recent<K>(VecDeque<(K, Arc<VectorLayer>)>);
+
+impl<K: PartialEq> Recent<K> {
+    /// More than the phases of a turn.
+    const MOST: usize = 2 * FRAMES;
+
+    fn get(&self, from: &K) -> Option<Arc<VectorLayer>> {
+        let (_, layer) = self.0.iter().find(|(k, _)| k == from)?;
+        Some(Arc::clone(layer))
+    }
+
+    fn put(&mut self, from: K, layer: &Arc<VectorLayer>) {
+        self.0.truncate(Self::MOST - 1);
+        self.0.push_front((from, Arc::clone(layer)));
+    }
+}
+
 /// The arrows and lines of the window, and the lines on their way.
 #[derive(Debug)]
 struct Vectors {
@@ -79,12 +99,85 @@ struct Vectors {
     copper: [Copper; 2],
     arrows: Option<Arc<VectorLayer>>,
     arrows_from: Option<ArrowsFrom>,
+    arrows_before: Recent<ArrowsFrom>,
     lines: Option<Arc<VectorLayer>>,
     lines_from: Option<LinesFrom>,
+    lines_before: Recent<LinesFrom>,
     work: TraceWork,
+    /// What the lines on their way are made from, and the state then.
+    tracing: Option<(LinesFrom, State)>,
     /// What the pointer reads, and what a click has left.
     hovered: Option<VectorProbe>,
     clicked: Option<VectorProbe>,
+}
+
+impl Vectors {
+    /// Shows the lines that the state asks for, or has them traced. While playing, a trace of a phase
+    /// gone by is finished and kept for the next turn: where one takes longer than a frame is shown,
+    /// no line would ever arrive otherwise.
+    fn follow_lines(&mut self, ctx: &egui::Context, data: &Scene3dData, state: &State) {
+        let Some(field) = state.lines else {
+            self.work.cancel();
+            (self.lines, self.lines_from) = (None, None);
+            return;
+        };
+        let turning = field == VectorField::Rotating && state.retrace;
+        let click = state.probe.filter(|_| state.seeds == Seeds::Click);
+        let phase = turning.then_some(state.phase);
+        let from = (field, state.side, state.seeds, click, state.on_top, phase);
+        let copper = &self.copper[usize::from(state.side == Side::Bottom)];
+
+        if let Some(made) = self.work.poll(ctx)
+            && let Some((of, then)) = self.tracing.take()
+        {
+            // The side of the state is that of the trace, or it would have been given up.
+            let made = vectors::lines(data, copper, &then, of.0, made);
+            debug_assert!(made.is_ok(), "{made:?}");
+            let made = made.ok().map(Arc::new);
+            // Without a phase, what they are made from does not tell which phase they are of.
+            if let Some(made) = made.as_ref().filter(|_| of.5.is_some()) {
+                self.lines_before.put(of, made);
+            }
+            if of == from {
+                self.lines = made;
+            }
+        }
+        if self.lines_from == Some(from) {
+            return;
+        }
+        // Lines of the same moment stay until the new ones are there.
+        self.lines = self.lines.take().filter(|l| l.info().id == field.key());
+        let passing = self.work.is_running()
+            && state.play
+            && (self.tracing.as_ref()).is_some_and(|(of, _)| {
+                (of.0, of.1, of.2, of.3, of.4) == (from.0, from.1, from.2, from.3, from.4)
+            });
+        if !passing {
+            self.work.cancel();
+        }
+        let before = phase.and_then(|_| self.lines_before.get(&from));
+        if before.is_some() {
+            self.lines = before;
+        } else if field == VectorField::Path {
+            let made = vectors::supplied(state)
+                .and_then(|made| vectors::lines(data, copper, state, field, made));
+            self.lines = made.ok().map(Arc::new);
+        } else if passing {
+            // Asked again in the next frame.
+            self.lines_from = None;
+            return;
+        } else {
+            let job = vectors::job(copper, state);
+            debug_assert!(job.is_ok(), "{:?}", job.err());
+            if let Ok(Some(job)) = job {
+                self.tracing = Some((from, state.clone()));
+                self.work.start(ctx, job);
+            } else {
+                self.lines = None;
+            }
+        }
+        self.lines_from = Some(from);
+    }
 }
 
 /// What the planes were last made for. They are made again as they move, and nothing else is.
@@ -189,9 +282,12 @@ impl Viewer {
                 copper,
                 arrows: None,
                 arrows_from: None,
+                arrows_before: Recent(VecDeque::new()),
                 lines: None,
                 lines_from: None,
+                lines_before: Recent(VecDeque::new()),
                 work: TraceWork::default(),
+                tracing: None,
                 hovered: None,
                 clicked: None,
             },
@@ -461,41 +557,16 @@ impl Viewer {
             state.arrows.and_then(phase).unwrap_or_default(),
         );
         if v.arrows_from != Some(from) {
-            let made = vectors::arrows(data, copper, state);
-            debug_assert!(made.is_ok(), "{made:?}");
-            v.arrows = made.ok().flatten().map(Arc::new);
+            v.arrows = v.arrows_before.get(&from).or_else(|| {
+                let made = vectors::arrows(data, copper, state);
+                debug_assert!(made.is_ok(), "{made:?}");
+                let made = Arc::new(made.ok().flatten()?);
+                v.arrows_before.put(from, &made);
+                Some(made)
+            });
             v.arrows_from = Some(from);
         }
-        let from = state.lines.map(|field| {
-            let click = state.probe.filter(|_| state.seeds == Seeds::Click);
-            let phase = phase(field).filter(|_| state.retrace);
-            (field, state.side, state.seeds, click, state.on_top, phase)
-        });
-        if v.lines_from != from {
-            v.work.cancel();
-            let job = vectors::job(copper, state);
-            debug_assert!(job.is_ok(), "{:?}", job.err());
-            match (state.lines, job) {
-                (Some(field), Ok(Some(job))) => {
-                    // Lines of the same moment stay until the new ones are there.
-                    v.lines = v.lines.take().filter(|l| l.info().id == field.key());
-                    v.work.start(ctx, job);
-                }
-                (Some(VectorField::Path), _) => {
-                    let made = vectors::supplied(state).and_then(|made| {
-                        vectors::lines(data, copper, state, VectorField::Path, made)
-                    });
-                    v.lines = made.ok().map(Arc::new);
-                }
-                _ => v.lines = None,
-            }
-            v.lines_from = from;
-        }
-        if let (Some(made), Some(field)) = (v.work.poll(ctx), state.lines) {
-            let made = vectors::lines(data, copper, state, field, made);
-            debug_assert!(made.is_ok(), "{made:?}");
-            v.lines = made.ok().map(Arc::new);
-        }
+        v.follow_lines(ctx, data, state);
         let mut shown = Vec::new();
         for (layer, field) in [(&v.arrows, state.arrows), (&v.lines, state.lines)] {
             if let (Some(layer), Some(field)) = (layer, field) {
@@ -1376,6 +1447,41 @@ mod tests {
             frame(&mut v, width);
             assert_eq!(v.area, without, "at a width of {width}");
             v.pinned = None;
+        }
+    }
+
+    #[test]
+    fn lines_that_take_longer_than_a_frame_are_there_the_next_time_round() {
+        let mut v = viewer("view=3d arrows=rotating lines=rotating retrace=on play=on");
+        let data = Arc::clone(&v.board.data);
+        let mut state = v.state.clone();
+        assert!(state.play);
+        let ctx = egui::Context::default();
+        let lines = &mut v.vectors;
+        let phases = [0.0, 15.0, 30.0];
+        // Every phase is gone before its lines can be there.
+        let begun = std::time::Instant::now();
+        while lines.lines_before.0.len() < phases.len() {
+            assert!(begun.elapsed().as_secs() < 100, "no line is ever ready");
+            for phase in phases {
+                state.phase = phase;
+                lines.follow_lines(&ctx, &data, &state);
+            }
+            std::thread::yield_now();
+        }
+        let mut turn = || {
+            phases.map(|phase| {
+                state.phase = phase;
+                lines.follow_lines(&ctx, &data, &state);
+                assert!(!lines.work.is_running(), "nothing is traced again");
+                let shown = lines.lines.clone().unwrap();
+                assert_eq!(shown.info().frame, VectorField::Rotating.now(&state).frame);
+                shown
+            })
+        };
+        let (first, second) = (turn(), turn());
+        for (a, b) in first.iter().zip(&second) {
+            assert!(Arc::ptr_eq(a, b), "the uploads of the first turn serve");
         }
     }
 
