@@ -118,3 +118,11 @@ points to.
   fitted.
 - **27.5** Pins farther than 0.02 mm from the plane are not shown.
 - **27.6** Without a change it asks for no frame.
+
+## Known gaps
+
+- What fills or plugs a via is in the scene as its end faces only, so a cut through it has no face
+  there.
+- A phase given at the vertices of a mesh, or mixed between the planes of a volume, still jumps at ±180°.
+  A volume of phasors does not.
+- A contour line in the 3D view can be broken where the field is flat.

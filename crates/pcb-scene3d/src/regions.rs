@@ -58,7 +58,7 @@ impl Builder<'_> {
             }
             if self.options.surface {
                 jobs.extend((0..stack.len()).map(Job::Surface));
-                jobs.push(Job::Barrels);
+                jobs.extend([Job::Barrels, Job::Fills]);
             }
             let made = run_jobs(jobs.len(), |i| {
                 let mut b = self.fork();
@@ -66,6 +66,7 @@ impl Builder<'_> {
                     Job::Body => b.body(stack, &bores, area),
                     Job::Surface(f) => b.surface(&stack[f], &bores, area),
                     Job::Barrels => b.barrels(stack, &bores, area),
+                    Job::Fills => b.fills(stack, &bores, area),
                 }
                 b.scene.meshes
             });
@@ -139,6 +140,8 @@ enum Job {
     /// The surface of the foil at this index of the stack.
     Surface(usize),
     Barrels,
+    /// What fills or plugs holes.
+    Fills,
 }
 
 /// Most threads a board section is built on; more would only wait for its slowest part.

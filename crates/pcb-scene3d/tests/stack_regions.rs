@@ -257,7 +257,7 @@ fn shaft_at(scene: &pcb_scene3d::Scene, name: &str, x: f32) -> Option<(f32, f32)
 /// its laminate.
 #[test]
 fn through_drills_reach_sections_that_lack_some_of_their_layers() {
-    use ecad_model::board::{Drill, Pad, PadKind, PadShape, Via, ViaMask};
+    use ecad_model::board::{Drill, Pad, PadKind, PadShape, Via, ViaMask, ViaProtection};
     use ecad_model::geometry::Size;
     use ecad_model::layer::LayerSpan;
     let mut board = sample();
@@ -280,6 +280,7 @@ fn through_drills_reach_sections_that_lack_some_of_their_layers() {
         net: None,
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     };
     let pad = |x: f64| Pad {
         position: Point::from_mm(x, 0.0),
@@ -368,6 +369,7 @@ fn blind_drills_do_not_become_through_holes_when_a_foil_ends_at_a_step() {
                 ..Drill::default()
             },
             span: Some(span),
+            ..Hole::default()
         });
     }
     let scene = build_scene(&board, &SceneOptions::default());
@@ -436,7 +438,7 @@ fn a_through_hole_pierces_a_stiffener_above_the_top_foil() {
                     diameter: mm(1.0),
                     ..Drill::default()
                 },
-                span: None,
+                ..Hole::default()
             }],
             ..Board::default()
         };

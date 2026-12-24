@@ -1,6 +1,8 @@
 //! Copper stack, drilling and layer visibility checks on synthetic boards in millimetres.
 
-use ecad_model::board::{Board, Drill, Graphic, Hole, Pad, PadKind, PadShape, Track, Via, Zone};
+use ecad_model::board::{
+    Board, Drill, Graphic, Hole, Pad, PadKind, PadShape, Track, Via, ViaProtection, Zone,
+};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use pcb_scene3d::mesh::Mesh;
@@ -37,6 +39,7 @@ fn via(x: f64, from: Layer, to: Layer) -> Via {
         net: None,
         mask: [ecad_model::board::ViaMask::Open { diameter: mm(1.2) }; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     }
 }
 
@@ -943,6 +946,7 @@ fn a_blind_hole_from_a_drill_file_stops_at_the_end_of_its_span() {
             ..Default::default()
         },
         span: Some(LayerSpan { from: TOP, to: IN1 }),
+        ..Hole::default()
     });
     // Some In1 copper away from the hole, to read the foil's height.
     b.tracks.push(Track {

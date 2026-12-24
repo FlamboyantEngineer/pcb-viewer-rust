@@ -552,7 +552,7 @@ fn fan(points: &mut [[f64; 2]], out: &mut Vec<[[f64; 2]; 3]>) {
 }
 
 /// `CUT` in `scene.frag`, beside the numbers of [`super::Surface`].
-pub(crate) const SHADING: i32 = 10;
+pub(crate) const SHADING: i32 = 11;
 
 /// The colour of a cut face: that of its body, half way to grey, so that it is not taken for the
 /// surface of the body or for a value of a field.

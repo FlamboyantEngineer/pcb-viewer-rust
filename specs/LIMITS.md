@@ -34,6 +34,9 @@ panics. Constants named here are in the code of the crate given.
 | Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |
 | Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
+| Field grids (`ecad-field`) | 4096 samples per side | refused, `FieldError::Size` |
+| Isolines (`ecad-field`) | 1000 lines on one scale | refused, `FieldError::Range` |
+| Bounds of a colour scale (`ecad-field`) | ±4e37 | refused, `FieldError::Range` |
 
 - **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles and sizes count as 0,
   scales as 1, and a 3D model with such coordinates is not drawn. Coordinates stop at the ends of the

@@ -29,6 +29,7 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | [`ecad-svg`](crates/ecad-svg/README.md) | Boards and sheets as SVG |
 | [`ecad-raster`](crates/ecad-raster/README.md) | PNG captures and pixel checks, without a GPU |
 | [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
+| [`ecad-field`](crates/ecad-field/README.md) | Sampled fields on a board, without a renderer: validity, grids, colour scales |
 | [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, component model loaders, GLB export |
 
 ## What is supported
@@ -36,7 +37,7 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | Area | Supported | Not supported |
 | --- | --- | --- |
 | Input | The model in memory, or as JSON | Design files: use a reader crate |
-| Boards | Any layer count, blind vias, slots, negative planes, flexible regions, knockout text | Pouring copper, design rule checks |
+| Boards | Any layer count, blind vias, filled, capped and plugged vias, slots, negative planes, flexible regions, knockout text | Pouring copper, design rule checks |
 | Schematics | Hierarchy, repeated sheets, multi-unit parts, buses, harnesses, variants | Electrical rule checks, simulation |
 | Component models | STEP (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
 | Export | SVG, PNG, GLB, JSON | PDF, STEP, fabrication files |

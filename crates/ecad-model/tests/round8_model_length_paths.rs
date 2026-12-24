@@ -1,7 +1,7 @@
 //! Round 8: which copper joins, which route is measured and what is listed beside it.
 
 use ecad_model::board::{
-    Board, Component, Drill, Net, Pad, PadKind, PadShape, Track, Via, ViaMask,
+    Board, Component, Drill, Net, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection,
 };
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
@@ -76,6 +76,7 @@ fn via(b: &mut Board, at: Point, diameter: f64, from: Layer, to: Layer) {
         net: Some(0),
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
 }
 

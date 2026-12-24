@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::board::{Drill, Hole, KeepOut, Via, ViaMask};
+use crate::board::{Drill, Hole, KeepOut, Via, ViaMask, ViaProtection};
 use crate::geometry::{Coord, Point};
 use crate::layer::{Layer, LayerSpan};
 use crate::{Variant, VariantPart};
@@ -326,6 +326,8 @@ pub(crate) struct HoleRepr {
     rotation: f64,
     #[serde(default)]
     span: Option<LayerSpan>,
+    #[serde(default)]
+    protection: ViaProtection,
 }
 
 impl From<HoleRepr> for Hole {
@@ -336,6 +338,7 @@ impl From<HoleRepr> for Hole {
             position: r.position,
             drill,
             span: r.span,
+            protection: r.protection,
         }
     }
 }
@@ -356,6 +359,8 @@ pub(crate) struct ViaRepr {
     tented: Option<[bool; 2]>,
     #[serde(default)]
     layer_diameters: Vec<(Layer, Coord)>,
+    #[serde(default)]
+    protection: ViaProtection,
 }
 
 impl From<ViaRepr> for Via {
@@ -379,6 +384,7 @@ impl From<ViaRepr> for Via {
             net: r.net,
             mask,
             layer_diameters: r.layer_diameters,
+            protection: r.protection,
         }
     }
 }

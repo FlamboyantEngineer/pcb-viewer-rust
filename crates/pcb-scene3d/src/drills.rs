@@ -1,6 +1,8 @@
 //! Substrate, plated walls and copper apertures share the same drill coordinates.
 
-use ecad_model::board::{Drill, Via};
+use std::collections::BTreeMap;
+
+use ecad_model::board::{Drill, Via, ViaProtection};
 use ecad_model::geometry::{Contour, Point};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -10,7 +12,7 @@ use i_overlay::string::clip::ClipRule;
 use crate::copper::Foil;
 use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
-use crate::surface::{around, bounds};
+use crate::surface::{Region, around, bounds, clipped, face};
 use crate::{Builder, mat};
 
 pub(super) struct Bore {
@@ -23,9 +25,18 @@ pub(super) struct Bore {
     pub(super) via: bool,
     /// A plated hole needs a slightly wider opening in the laminate.
     clearance: Option<Vec<Xy>>,
+    /// What closes the hole.
+    pub(super) protection: ViaProtection,
+    /// The foils at the two ends of a capped hole, which the cap closes.
+    caps: Option<[Layer; 2]>,
 }
 
 impl Bore {
+    /// Whether the hole leaves the copper of `layer` whole: a cap is plated over it there.
+    pub(super) fn capped_on(&self, layer: Layer) -> bool {
+        self.caps.is_some_and(|ends| ends.contains(&layer))
+    }
+
     /// The plated depth: between the outermost foils the span crosses. A section with a
     /// single foil (a one-sided flexible tail) is drilled from that foil through its
     /// laminate.
@@ -58,6 +69,10 @@ impl Bore {
         (bottom < top).then_some((bottom, top))
     }
 }
+
+/// How far fill stays below a cap or an inner foil, millimetres, so that their faces do not
+/// share a plane.
+const FILL_GAP: f64 = 0.01;
 
 // Limit the radial separation to 12 micrometres, or a quarter of a tiny hole's
 // radius. The laminate wall must never coincide with the plated wall.
@@ -139,46 +154,53 @@ impl Builder<'_> {
                     .iter()
                     .all(|&l| stack.iter().any(|f| f.layer == l))
         };
-        let mut add =
-            |drill: Drill, position: Point, rotation: f64, plated: bool, show, span: LayerSpan| {
-                if drill.diameter <= 0 {
-                    return;
-                }
-                let reach = drill.slot_length.unwrap_or(0).max(drill.diameter) as f64 / 2.0
-                    + (drill.offset.x as f64).hypot(drill.offset.y as f64);
-                if self.off_board(&around(self.xy(position), reach / 1e6)) {
-                    return;
-                }
-                let ring = ccw(self.ring(&drill.contour(position, rotation)));
-                if ring.len() < 3 {
-                    return;
-                }
-                let clearance = plated.then(|| {
-                    // Grow both dimensions of a slot equally. This leaves the two
-                    // arc centres and the straight section in their original places.
-                    let extra = 2 * clearance(drill.diameter);
-                    let cut = Drill {
-                        diameter: drill.diameter.saturating_add(extra),
-                        slot_length: drill.slot_length.map(|n| n.saturating_add(extra)),
-                        ..drill
-                    };
-                    // Use the same angular subdivision for both concentric contours.
-                    let tol = self.tol_nm * cut.diameter as f64 / drill.diameter as f64;
-                    ccw(cut
-                        .contour(position, rotation)
-                        .flatten(tol)
-                        .into_iter()
-                        .map(|p| self.xy(p))
-                        .collect())
-                });
-                bores.push(Bore {
-                    ring,
-                    span,
-                    draw_plating: plated && show,
-                    via: false,
-                    clearance,
-                });
-            };
+        let mut add = |drill: Drill,
+                       position: Point,
+                       rotation: f64,
+                       plated: bool,
+                       show,
+                       span: LayerSpan,
+                       protection| {
+            if drill.diameter <= 0 {
+                return;
+            }
+            let reach = drill.slot_length.unwrap_or(0).max(drill.diameter) as f64 / 2.0
+                + (drill.offset.x as f64).hypot(drill.offset.y as f64);
+            if self.off_board(&around(self.xy(position), reach / 1e6)) {
+                return;
+            }
+            let ring = ccw(self.ring(&drill.contour(position, rotation)));
+            if ring.len() < 3 {
+                return;
+            }
+            let clearance = plated.then(|| {
+                // Grow both dimensions of a slot equally. This leaves the two
+                // arc centres and the straight section in their original places.
+                let extra = 2 * clearance(drill.diameter);
+                let cut = Drill {
+                    diameter: drill.diameter.saturating_add(extra),
+                    slot_length: drill.slot_length.map(|n| n.saturating_add(extra)),
+                    ..drill
+                };
+                // Use the same angular subdivision for both concentric contours.
+                let tol = self.tol_nm * cut.diameter as f64 / drill.diameter as f64;
+                ccw(cut
+                    .contour(position, rotation)
+                    .flatten(tol)
+                    .into_iter()
+                    .map(|p| self.xy(p))
+                    .collect())
+            });
+            bores.push(Bore {
+                ring,
+                span,
+                draw_plating: plated && show,
+                via: false,
+                clearance,
+                protection,
+                caps: None,
+            });
+        };
         for (i, p) in self.board.pads.iter().enumerate() {
             if let Some(d) = p.drill {
                 add(
@@ -188,6 +210,7 @@ impl Builder<'_> {
                     p.has_plated_hole(),
                     self.includes_pad(i, p.net),
                     LayerSpan::THROUGH,
+                    ViaProtection::default(),
                 );
             }
         }
@@ -226,6 +249,7 @@ impl Builder<'_> {
                     h.drill.plated,
                     self.overlay.is_none(),
                     span,
+                    h.protection,
                 );
             }
         }
@@ -248,8 +272,17 @@ impl Builder<'_> {
                     draw_plating: self.on_net(v.net),
                     via: true,
                     clearance: Some(self.via_disc(v, cut)),
+                    protection: v.protection,
+                    caps: None,
                 });
             }
+        }
+        for bore in bores.iter_mut().filter(|b| b.protection.capped) {
+            let mut crossed = stack.iter().filter(|f| bore.span.contains(f.layer));
+            bore.caps = crossed.next().map(|first| {
+                let last = crossed.next_back().unwrap_or(first);
+                [first.layer, last.layer]
+            });
         }
         bores
     }
@@ -414,6 +447,66 @@ impl Builder<'_> {
             }
         }
         self.scene.meshes.extend([plated, barrels]);
+    }
+}
+
+impl Builder<'_> {
+    /// The faces of what fills or plugs holes. Its sides lie on the plated walls and are not
+    /// drawn. A plug reaches a third of the way into its hole.
+    pub(super) fn fills(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
+        // Faces at one height, in one direction, are clipped together. Heights are finite, and
+        // whole nanometres order them.
+        let mut faces: BTreeMap<(i64, bool), (f64, Region)> = BTreeMap::new();
+        for bore in bores {
+            let ViaProtection {
+                filled,
+                capped,
+                plugged,
+                ..
+            } = bore.protection;
+            if !filled && plugged == [false; 2] {
+                continue;
+            }
+            let Some((bottom, top)) = bore.depths(stack, &self.levels) else {
+                continue;
+            };
+            let depth = top - bottom;
+            let gap = FILL_GAP.min(depth / 10.0);
+            let mut crossed = stack.iter().filter(|f| bore.span.contains(f.layer));
+            let first = crossed.next();
+            let last = crossed.next_back().or(first);
+            // At an open face of the board the fill is ground flush with the copper.
+            let inset = |foil: Option<&Foil>| {
+                let flush = !capped && foil.is_some_and(|f| f.face.is_some());
+                if flush { 0.0 } else { gap }
+            };
+            let (upper, lower) = (top - inset(first), bottom + inset(last));
+            let mut add = |z: f64, up: bool| {
+                let at = faces.entry(((z * 1e6).round() as i64, up));
+                at.or_insert_with(|| (z, Vec::new()))
+                    .1
+                    .push(vec![bore.ring.clone()]);
+            };
+            if filled {
+                add(upper, true);
+                add(lower, false);
+                continue;
+            }
+            if plugged[Side::Top as usize] {
+                add(upper, true);
+                add(top - depth / 3.0, false);
+            }
+            if plugged[Side::Bottom as usize] {
+                add(lower, false);
+                add(bottom + depth / 3.0, true);
+            }
+        }
+        let mut fill = Mesh::new("via_fill", mat::VIA_FILL);
+        let area = area.to_vec();
+        for ((_, up), (z, discs)) in faces {
+            face(&mut fill, &clipped(discs, &area, &Vec::new()), z, up);
+        }
+        self.scene.meshes.push(fill);
     }
 }
 
