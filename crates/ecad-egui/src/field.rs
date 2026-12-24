@@ -34,6 +34,7 @@ pub(crate) mod pins;
 pub(crate) mod plane;
 pub mod vectors;
 
+pub(crate) use layer::Part;
 pub use layer::{FieldLayer, ResultSurface, SurfaceSamples};
 pub use legend::color_legend;
 pub use pick::{Probe, SampleId};

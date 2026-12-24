@@ -14,7 +14,7 @@ use egui_glow::glow::{self, HasContext as _};
 
 use super::layer::SurfaceSamples;
 use crate::glsl::ContextId;
-use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, abandon};
+use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, Uploads, abandon};
 
 /// One surface to draw.
 pub(crate) struct FieldDraw<'a> {
@@ -71,6 +71,7 @@ pub(crate) struct FieldGpu {
     pub failed: bool,
     /// Grids larger than a texture may be on this machine, or that the driver refused.
     pub refused: usize,
+    pub uploaded: Uploads,
     /// Meshes as they are, for a view that has not uploaded them itself.
     shared: HashMap<BufferKey, Surface>,
     /// Meshes with three vertices of their own for each triangle.
@@ -287,6 +288,7 @@ impl FieldGpu {
                     [v, f32::from(r.validity() as u8)]
                 })
                 .collect();
+            self.uploaded.values += size_of_val(texels.as_slice()) as u64;
             let bytes = Some(bytemuck::cast_slice(&texels));
             let format = (glow::RG32F, glow::RG, glow::FLOAT);
             texture(gl, grid.size().map(|n| n as i32), format, bytes)
@@ -310,7 +312,8 @@ impl FieldGpu {
         let buffer = unsafe {
             let buffer = gl.create_buffer().ok()?;
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            let bytes = bytemuck::cast_slice(&list);
+            let bytes: &[u8] = bytemuck::cast_slice(&list);
+            self.uploaded.values += bytes.len() as u64;
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
             buffer
         };
@@ -341,8 +344,11 @@ impl FieldGpu {
                 [v[0], v[1], v[2]]
             };
             let corners: Vec<f32> = mesh.indices.iter().flat_map(corner).collect();
+            self.uploaded.geometry += size_of_val(corners.as_slice()) as u64;
             Surface::new(gl, mesh, &corners, 12, None, count)?
         } else {
+            let bytes = size_of_val(&*mesh.vertices) + size_of_val(&*mesh.indices);
+            self.uploaded.geometry += bytes as u64;
             Surface::new(gl, mesh, &mesh.vertices, 24, Some(&mesh.indices), count)?
         };
         let found = (made.vao, made.count);
@@ -480,6 +486,43 @@ impl FieldGpu {
             gl.depth_func(glow::LEQUAL);
         }
         Some(())
+    }
+}
+
+/// Made-up objects, for a test of what is left when a view is dropped.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl FieldGpu {
+    /// How many [`Self::pretend`] makes.
+    pub const PRETENDED: usize = 8;
+
+    /// One object of each kind, under the same number.
+    pub fn pretend(context: &ContextId, id: std::num::NonZeroU32) -> Self {
+        let surface = || Surface {
+            _vertices: Weak::<[f32; 0]>::new(),
+            _indices: Weak::<[u32; 0]>::new(),
+            vao: glow::NativeVertexArray(id),
+            buffers: vec![glow::NativeBuffer(id)],
+            count: 0,
+        };
+        let key = BufferKey::of(&CpuMesh::plain(
+            crate::MeshId::default(),
+            "",
+            &[],
+            &[],
+            [0.0; 16],
+        ));
+        let mut made = Self::default();
+        made.context = Some(context.clone());
+        made.program = Some(glow::NativeProgram(id));
+        made.shared.insert(key, surface());
+        made.apart.insert(key, surface());
+        made.values.insert((1, None), glow::NativeBuffer(id));
+        made.grids.insert(1, Some(glow::NativeTexture(id)));
+        // A grid that the driver refused has no texture.
+        made.grids.insert(2, None);
+        let palette = glow::NativeTexture(id);
+        made.palettes.insert(Palette::Viridis, palette);
+        made
     }
 }
 

@@ -119,6 +119,40 @@ impl Playback {
         self.playing = false;
     }
 
+    /// Pauses at the frame after this one, or before it. Past an end it goes on at the other one, and
+    /// stays there with [`LoopMode::Once`].
+    pub fn step(&mut self, forward: bool) {
+        let last = self.frames - 1;
+        let around = self.mode != LoopMode::Once;
+        self.current = match (forward, self.current) {
+            (true, i) if i < last => i + 1,
+            (true, i) => {
+                if around {
+                    0
+                } else {
+                    i
+                }
+            }
+            (false, 0) => {
+                if around {
+                    last
+                } else {
+                    0
+                }
+            }
+            (false, i) => i - 1,
+        };
+        self.elapsed = 0.0;
+        self.playing = false;
+    }
+
+    /// The seconds that the current frame has left. `None` when nothing follows by itself, so a host
+    /// has no reason to wake up.
+    #[must_use]
+    pub fn until_next(&self) -> Option<f64> {
+        (self.playing && self.frames > 1).then(|| (1.0 - self.elapsed) / self.rate)
+    }
+
     /// Lets time pass and gives the new frame when it is another one. A long time skips frames, so
     /// the speed holds when painting is slow. A time that is not a number above 0 does nothing.
     pub fn advance(&mut self, seconds: f64) -> Option<usize> {
@@ -379,6 +413,12 @@ impl<T> FrameCache<T> {
             .fold(0, |sum, e| sum.saturating_add(e.bytes))
     }
 
+    /// The most bytes of all frames together.
+    #[must_use]
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     /// Drops every frame and voids every ticket, as when the field changes.
     pub fn invalidate(&mut self) {
         self.entries.clear();
@@ -441,6 +481,38 @@ mod tests {
         let mut p = playing(10, 1.0, LoopMode::Repeat);
         let moves: Vec<_> = (0..120).filter_map(|_| p.advance(1.0 / 60.0)).collect();
         assert_eq!(moves, [1, 2]);
+    }
+
+    #[test]
+    fn a_step_pauses_and_goes_round_unless_played_once() {
+        for (mode, back) in [
+            (LoopMode::Repeat, 2),
+            (LoopMode::Bounce, 2),
+            (LoopMode::Once, 0),
+        ] {
+            let mut p = playing(3, 1.0, mode);
+            p.step(false);
+            assert_eq!((p.current(), p.is_playing()), (back, false), "{mode:?}");
+            p.select(2).unwrap();
+            p.step(false);
+            assert_eq!(p.current(), 1);
+            p.step(true);
+            p.step(true);
+            let end = if mode == LoopMode::Once { 2 } else { 0 };
+            assert_eq!(p.current(), end, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_time_left_is_that_of_the_current_frame() {
+        let mut p = playing(3, 4.0, LoopMode::Repeat);
+        assert_eq!(p.until_next(), Some(0.25));
+        p.advance(0.0625);
+        assert_eq!(p.until_next(), Some(0.1875));
+        assert_eq!(p.advance(0.1875), Some(1));
+        p.pause();
+        assert_eq!(p.until_next(), None);
+        assert_eq!(playing(1, 4.0, LoopMode::Repeat).until_next(), None);
     }
 
     #[test]

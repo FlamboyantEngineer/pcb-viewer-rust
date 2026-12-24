@@ -657,6 +657,16 @@ impl Shown {
     }
 }
 
+/// Bytes that a [`Scene3dView`] has uploaded since it was opened, to see that a change costs what it
+/// should. Arrows and lines are not counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Uploads {
+    /// Positions and triangles: of the scene, of cut faces and of the surfaces of fields.
+    pub geometry: u64,
+    /// Samples of fields.
+    pub values: u64,
+}
+
 /// The last pick and all that it depends on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct PickKey {
@@ -807,6 +817,22 @@ impl Scene3dView {
     pub fn restore_camera(&mut self, camera: OrbitCamera) {
         self.camera = camera;
         self.fitted = true;
+    }
+
+    /// Whether the camera is where it is to stay, not about to be fitted.
+    pub(crate) fn is_fitted(&self) -> bool {
+        self.fitted
+    }
+
+    /// What the paints of this view have given to the graphics memory so far.
+    pub fn uploads(&self) -> Uploads {
+        self.gpu.lock().map_or_else(
+            |_| Uploads::default(),
+            |g| Uploads {
+                geometry: g.uploaded + g.fields.uploaded.geometry,
+                values: g.fields.uploaded.values,
+            },
+        )
     }
 
     /// Centres on a component.
@@ -1577,6 +1603,8 @@ mod gl {
         /// The buffers of each mesh of the scene last uploaded, in scene order, then those
         /// of the net overlay.
         order: Vec<BufferKey>,
+        /// Bytes of positions and triangles given to the driver.
+        pub(super) uploaded: u64,
         pub(super) fields: FieldGpu,
         pub(super) vectors: VectorGpu,
     }
@@ -1753,6 +1781,8 @@ mod gl {
                         bytemuck::cast_slice(&m.indices),
                         glow::STATIC_DRAW,
                     );
+                    let numbers = m.vertices.len() + m.indices.len();
+                    self.uploaded += 4 * numbers as u64;
                     gl.enable_vertex_attrib_array(0);
                     gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 24, 0);
                     gl.enable_vertex_attrib_array(1);
@@ -2079,6 +2109,23 @@ mod gl {
                 take_orphans(&gone).is_empty(),
                 "forgotten with their context"
             );
+        }
+
+        #[test]
+        fn views_opened_and_closed_over_and_over_leave_all_to_the_next_paint() {
+            let here = Arc::new(3_u8);
+            let context = ContextId::of(&here);
+            for round in 0..100_u32 {
+                let mut gpu = Gpu::default();
+                gpu.adopt(context.clone());
+                gpu.program = Some(glow::NativeProgram(id(1)));
+                gpu.fields = super::FieldGpu::pretend(&context, id(round + 2));
+                drop(gpu);
+                // What `free_orphans` takes at the start of the paint of another view.
+                let left = take_orphans(&context);
+                assert_eq!(left.len(), 1 + super::FieldGpu::PRETENDED, "{round}");
+                assert_eq!(take_orphans(&context), []);
+            }
         }
 
         #[test]

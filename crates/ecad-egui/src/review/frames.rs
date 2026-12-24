@@ -1,0 +1,354 @@
+//! A sequence of frames: which one is shown, which are loaded, and the controls for it.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ecad_field::{FieldError, FrameCache, FrameId, LoopMode, Playback, Ticket};
+use egui::{ComboBox, Slider, Ui, vec2};
+
+/// How much of a sequence is loaded ahead and kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Prefetch {
+    /// Frames asked for after the current one, in the order playing reaches them.
+    pub ahead: usize,
+    /// Most frames kept. More than `ahead + 1` also keeps some that were shown before.
+    pub frames: usize,
+    /// Most bytes kept, as the host counts them.
+    pub bytes: usize,
+}
+
+impl Default for Prefetch {
+    /// 4 frames ahead, 12 frames and 256 MiB at most.
+    fn default() -> Self {
+        Self {
+            ahead: 4,
+            frames: 12,
+            bytes: 256 << 20,
+        }
+    }
+}
+
+/// A frame to load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRequest {
+    /// Goes back with the answer.
+    pub ticket: Ticket,
+    /// The frame.
+    pub frame: FrameId,
+}
+
+/// What there is of the current frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameState<'a, T> {
+    /// It is here.
+    Ready(&'a T),
+    /// It is on its way. There is nothing to show under its name yet.
+    Loading,
+    /// It could not be loaded or is larger than all that may be kept.
+    Unavailable,
+}
+
+/// The frames of a field, or of several that go together, played and loaded around the current one.
+/// `T` is what the host shows for one frame, such as an `Arc<FieldLayer>`.
+///
+/// The name of the current frame and its values always go together. While playing, a frame stays
+/// until the next is here. One that is chosen by hand is current at once, and
+/// [`FrameState::Loading`] until it is here.
+///
+/// ```
+/// use ecad_egui::review::{FrameSequence, FrameState, Prefetch};
+/// use ecad_field::FrameId;
+///
+/// let ctx = egui::Context::default();
+/// let frames: Vec<_> = (0..8)
+///     .map(|index| FrameId { index, phase: Some(index as f64 * 45.0), ..FrameId::default() })
+///     .collect();
+/// let mut sequence = FrameSequence::new(frames, 10.0, Prefetch::default())?;
+/// // In every frame of the window, with the loading on a thread:
+/// for wanted in sequence.update(&ctx) {
+///     let values = vec![wanted.frame.index as f32; 100];
+///     sequence.accept(wanted.ticket, values, 400);
+/// }
+/// assert!(matches!(sequence.state(), FrameState::Ready(v) if v[0] == 0.0));
+/// sequence.select(&FrameId { index: 6, phase: Some(270.0), ..FrameId::default() })?;
+/// assert_eq!(sequence.state(), FrameState::Loading);
+/// # Ok::<(), ecad_field::FieldError>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct FrameSequence<T> {
+    frames: Arc<[FrameId]>,
+    playback: Playback,
+    /// Where playing goes as soon as that frame is here.
+    next: Option<Playback>,
+    /// When time last passed, on the clock of egui.
+    last: Option<f64>,
+    ahead: usize,
+    cache: FrameCache<T>,
+    /// Frames that are not asked for again.
+    refused: BTreeSet<usize>,
+}
+
+impl<T> FrameSequence<T> {
+    /// Paused at the first of `frames`, at `rate` frames per second.
+    ///
+    /// # Errors
+    /// [`FieldError::Size`] without a frame or without room for one, [`FieldError::Index`] when the
+    /// index of a frame is not its place in the list, [`FieldError::Range`] for a rate that is not a
+    /// number above 0.
+    pub fn new(
+        frames: impl Into<Arc<[FrameId]>>,
+        rate: f64,
+        prefetch: Prefetch,
+    ) -> Result<Self, FieldError> {
+        let frames = frames.into();
+        if let Some((_, wrong)) = frames.iter().enumerate().find(|(i, f)| f.index != *i) {
+            return Err(FieldError::Index {
+                index: wrong.index,
+                len: frames.len(),
+            });
+        }
+        Ok(Self {
+            playback: Playback::new(frames.len(), rate)?,
+            frames,
+            next: None,
+            last: None,
+            ahead: prefetch.ahead,
+            cache: FrameCache::new(prefetch.frames, prefetch.bytes)?,
+            refused: BTreeSet::new(),
+        })
+    }
+
+    /// Every frame.
+    pub fn frames(&self) -> &[FrameId] {
+        &self.frames
+    }
+
+    /// The frame shown. It belongs in the [`SnapshotKey`](ecad_field::SnapshotKey) that arrows and
+    /// lines are given to a view with, so that those of another frame are left out.
+    pub fn current(&self) -> FrameId {
+        self.frames
+            .get(self.playback.current())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// What there is of [`Self::current`].
+    pub fn state(&mut self) -> FrameState<'_, T> {
+        let index = self.playback.current();
+        let refused = self.refused.contains(&index);
+        match self.cache.get(index) {
+            Some(value) => FrameState::Ready(value),
+            None if refused => FrameState::Unavailable,
+            None => FrameState::Loading,
+        }
+    }
+
+    /// The speed, the loop mode and whether it plays.
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    /// Changes the frame, the speed, the loop mode or whether it plays.
+    pub fn control<R>(&mut self, change: impl FnOnce(&mut Playback) -> R) -> R {
+        let before = self.playback.clone();
+        let result = change(&mut self.playback);
+        if self.playback != before {
+            // Where it was going follows from what it was.
+            self.next = None;
+        }
+        result
+    }
+
+    /// Shows the frame with exactly these parts.
+    ///
+    /// # Errors
+    /// [`FieldError::Index`] when the sequence has no such frame.
+    pub fn select(&mut self, frame: &FrameId) -> Result<(), FieldError> {
+        if self.frames.get(frame.index) != Some(frame) {
+            return Err(FieldError::Index {
+                index: frame.index,
+                len: self.frames.len(),
+            });
+        }
+        self.control(|p| p.select(frame.index))
+    }
+
+    /// Lets time pass while playing and says what to load now, the most urgent first. Call it in
+    /// every frame of the window. Only while playing it asks for another one, at the time the next
+    /// frame is due; while playing waits for a frame it asks for none.
+    pub fn update(&mut self, ctx: &egui::Context) -> Vec<FrameRequest> {
+        self.pass(ctx.input(|i| i.time));
+        if self.last.is_some()
+            && let Some(left) = self.playback.until_next()
+        {
+            ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX));
+        }
+        let current = self.playback.current();
+        let aim = self.next.as_ref().unwrap_or(&self.playback);
+        let mut wanted = aim.wanted(self.ahead.saturating_add(1));
+        if self.next.is_some() {
+            // Still shown.
+            wanted.retain(|i| *i != current);
+            wanted.insert(1.min(wanted.len()), current);
+        }
+        wanted.retain(|i| !self.refused.contains(i));
+        let frames = &self.frames;
+        let tickets = self.cache.plan(&wanted).into_iter();
+        let requests = tickets.filter_map(|ticket| {
+            Some(FrameRequest {
+                ticket,
+                frame: *frames.get(ticket.index())?,
+            })
+        });
+        requests.collect()
+    }
+
+    fn is_answered(&self, index: usize) -> bool {
+        self.cache.contains(index) || self.refused.contains(&index)
+    }
+
+    fn pass(&mut self, now: f64) {
+        let last = self.last.take();
+        if !self.playback.is_playing() {
+            self.next = None;
+            return;
+        }
+        let next = match self.next.take() {
+            Some(waiting) => waiting,
+            // A frame that is still loading has not been seen, so its time has not begun.
+            None if !self.is_answered(self.playback.current()) => return,
+            None => {
+                let mut next = self.playback.clone();
+                next.advance(now - last.unwrap_or(now));
+                next
+            }
+        };
+        if self.is_answered(next.current()) {
+            self.playback = next;
+            self.last = Some(now);
+        } else {
+            self.next = Some(next);
+        }
+    }
+
+    /// Whether playing stands still until a frame is here.
+    pub fn is_waiting(&self) -> bool {
+        let current = self.playback.current();
+        self.next.is_some() || self.playback.is_playing() && !self.is_answered(current)
+    }
+
+    /// Whether the answer to a request would still be used. Ask before the loading starts, and while
+    /// it takes long: requests for frames that playing or a choice has left behind are void.
+    pub fn is_open(&self, ticket: Ticket) -> bool {
+        self.cache.is_open(ticket)
+    }
+
+    /// Takes what was loaded, `bytes` large. Gives `false` when it was dropped: it came too late, or
+    /// there is no room for it. Then ask for a repaint, as nothing here watches the loading.
+    pub fn accept(&mut self, ticket: Ticket, value: T, bytes: usize) -> bool {
+        let open = self.cache.is_open(ticket);
+        let kept = self.cache.accept(ticket, value, bytes);
+        if open && !kept && bytes > self.cache.max_bytes() {
+            self.refused.insert(ticket.index());
+        }
+        kept
+    }
+
+    /// Says that a request cannot be answered. Its frame is [`FrameState::Unavailable`], playing
+    /// passes over it, and it is not asked for again until [`Self::retry`].
+    pub fn fail(&mut self, ticket: Ticket) {
+        if self.cache.is_open(ticket) {
+            self.cache.cancel(ticket.index());
+            self.refused.insert(ticket.index());
+        }
+    }
+
+    /// Asks again for the frames that could not be loaded.
+    pub fn retry(&mut self) {
+        self.refused.clear();
+    }
+
+    /// Drops every value and voids every request, as when the field is another one.
+    pub fn invalidate(&mut self) {
+        self.cache.invalidate();
+        self.refused.clear();
+        self.next = None;
+    }
+
+    /// The frames kept and their size, never more than [`Prefetch`] says.
+    pub fn kept(&self) -> (usize, usize) {
+        (self.cache.len(), self.cache.bytes())
+    }
+
+    /// [`frame_controls`] for this sequence, and beside them whether the frame is still loading.
+    /// Returns whether something changed.
+    pub fn controls(&mut self, ui: &mut Ui) -> bool {
+        let frames = Arc::clone(&self.frames);
+        let changed = self.control(|p| frame_controls(ui, p, &frames));
+        let waits = self.is_waiting();
+        match self.state() {
+            FrameState::Ready(_) if !waits => {}
+            FrameState::Ready(_) | FrameState::Loading => {
+                ui.weak("Loading");
+            }
+            FrameState::Unavailable => {
+                ui.colored_label(ui.visuals().warn_fg_color, "Not available");
+            }
+        }
+        changed
+    }
+}
+
+/// Controls for a sequence: one frame back, play or pause, one frame on, what follows the last one, a
+/// slider that stops at frames only, and the name of the current frame. Pointing at the name gives it
+/// with every digit. Returns whether something changed. `frames` are the names, in order.
+pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) -> bool {
+    let before = playback.clone();
+    let last = playback.frames() - 1;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(last > 0, |ui| {
+            if ui.button("<").on_hover_text("One frame back").clicked() {
+                playback.step(false);
+            }
+            let playing = playback.is_playing();
+            let text = if playing { "Pause" } else { "Play" };
+            // As wide as the longer word, so that nothing moves.
+            let button = egui::Button::new(text).min_size(vec2(48.0, 0.0));
+            if ui.add(button).clicked() {
+                if playing {
+                    playback.pause();
+                } else {
+                    playback.play();
+                }
+            }
+            if ui.button(">").on_hover_text("One frame on").clicked() {
+                playback.step(true);
+            }
+            let name = |mode| match mode {
+                LoopMode::Once => "Once",
+                LoopMode::Repeat => "Repeat",
+                LoopMode::Bounce => "Back and forth",
+            };
+            ComboBox::from_id_salt("loop")
+                .selected_text(name(playback.mode))
+                .width(60.0)
+                .show_ui(ui, |ui| {
+                    for mode in [LoopMode::Once, LoopMode::Repeat, LoopMode::Bounce] {
+                        ui.selectable_value(&mut playback.mode, mode, name(mode));
+                    }
+                });
+            let mut index = playback.current();
+            let slider = Slider::new(&mut index, 0..=last).show_value(false);
+            if ui.add(slider).changed() {
+                // The range of the slider holds frames only.
+                playback.select(index).unwrap_or_default();
+            }
+        });
+        if let Some(frame) = frames.get(playback.current()) {
+            ui.monospace(format!("{} of {}", frame.label(), last + 1))
+                .on_hover_text(frame.exact());
+        }
+    });
+    *playback != before
+}

@@ -143,6 +143,14 @@ impl Place {
             Self::Mesh(_) => None,
         }
     }
+
+    /// The mesh of the scene it is on or belongs to.
+    pub fn on(&self) -> Option<MeshId> {
+        match self {
+            Self::Mesh(id) => Some(*id),
+            Self::Own { on, .. } => *on,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
