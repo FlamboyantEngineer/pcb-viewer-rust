@@ -1,7 +1,8 @@
 //! Synthetic boards for coating, plating and artwork geometry.
 
 use ecad_model::board::{
-    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, TextRole, Track, Via, Zone,
+    Board, BoardText, Graphic, Pad, PadKind, PadShape, TextFrame, TextRole, Track, Via,
+    ViaProtection, Zone,
 };
 use ecad_model::geometry::{
     Color, Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
@@ -286,6 +287,7 @@ fn bare_board_has_only_drilled_laminate() {
         net: None,
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     let scene = build_scene(
         &b,
@@ -310,6 +312,7 @@ fn tenting_suppresses_the_via_window_but_keeps_independent_pad_openings() {
         net: None,
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     b.pads.push(Pad {
         mask: [true, false],
@@ -565,6 +568,7 @@ fn vias_open_the_mask_by_their_opening_and_have_per_layer_lands() {
             (Layer::TOP_COPPER, mm(1.6)),
             (Layer::BOTTOM_COPPER, mm(0.6)),
         ],
+        protection: ViaProtection::default(),
     });
     let scene = build_scene(&b, &SceneOptions::default());
     // Top: copper out to r = 0.8, mask open out to r = 1.0.
@@ -658,6 +662,7 @@ fn every_exposed_copper_gets_the_finish() {
         net: None,
         mask: [ViaMask::Open { diameter: mm(1.1) }; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     let scene = build_scene(&b, &SceneOptions::default());
     let hit = |name: &str, p| covers_xy(&scene, name, p);

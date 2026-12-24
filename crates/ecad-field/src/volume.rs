@@ -1,0 +1,824 @@
+//! Values in space, and what a plane through them shows.
+
+use crate::geometry::{V3, add, cross, dot, length, scaled, sub};
+use crate::grid::{Cell, frame};
+use crate::{
+    FieldError, Grid2, Interpolation, Plane, Reading, Samples, Transform, Validity, Value, blend,
+};
+
+/// Most samples in one volume: 1 GiB of scalars.
+pub const MAX_SAMPLES: usize = 1 << 28;
+
+/// Most samples [`slice()`] takes: a square of 4096.
+pub const MAX_SLICE: usize = 1 << 24;
+
+/// What a volume says about a point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolumeHit<T = f32> {
+    /// The value there, or why there is none.
+    pub reading: Reading<T>,
+    /// Index of the nearest sample. `None` outside what the volume covers.
+    pub sample: Option<usize>,
+    /// Whether the value is mixed from several samples, not one of the values given.
+    pub interpolated: bool,
+}
+
+impl<T> VolumeHit<T> {
+    /// The answer where the volume says nothing.
+    pub const OUTSIDE: Self = Self {
+        reading: Reading::None(Validity::Missing),
+        sample: None,
+        interpolated: false,
+    };
+}
+
+/// Values that can be asked for at any point. A host implements this for its own layout, so a
+/// plane can move through data that is not in memory as a whole. It is asked from worker threads.
+pub trait Volume<T: Value>: Send + Sync {
+    /// The lowest and the highest corner of a scene box outside which nothing is known.
+    fn bounds(&self) -> [V3; 2];
+
+    /// What is known at a point of the scene.
+    fn sample(&self, p: V3) -> VolumeHit<T>;
+
+    /// The smallest distance between samples near `p`, above 0 also outside the bounds. Smaller
+    /// steps than this find nothing new.
+    fn spacing(&self, p: V3) -> f64;
+
+    /// The samples given that lie in `plane`, when there are such. They are shown as they are, and
+    /// no slice is taken.
+    fn given_on(&self, _plane: &Plane) -> Option<&Grid2<T>> {
+        None
+    }
+
+    /// How a slice of this volume is to be read between its places. [`Interpolation::Nearest`]
+    /// for values that jump from one cell to the next.
+    fn interpolation(&self) -> Interpolation {
+        Interpolation::Linear
+    }
+}
+
+impl<T: Value> std::fmt::Debug for dyn Volume<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Volume")
+            .field("bounds", &self.bounds())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The box around points.
+fn hull(points: impl IntoIterator<Item = V3>) -> [V3; 2] {
+    let none = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+    points.into_iter().fold(none, |[low, high], p| {
+        [
+            std::array::from_fn(|k| low[k].min(p[k])),
+            std::array::from_fn(|k| high[k].max(p[k])),
+        ]
+    })
+}
+
+/// How far the outermost cells reach past their samples, in steps.
+fn margin(interpolation: Interpolation) -> f64 {
+    match interpolation {
+        Interpolation::Nearest => 0.5,
+        Interpolation::Linear => 0.0,
+    }
+}
+
+/// Samples at `origin + i * step[0] + j * step[1] + k * step[2]`, `i` running first and `k`
+/// last. The steps need not be perpendicular or equal.
+#[derive(Debug, Clone)]
+pub struct Grid3<T = f32> {
+    size: [usize; 3],
+    /// From sample numbers to the scene.
+    place: Transform,
+    back: Transform,
+    spacing: f64,
+    samples: Samples<T>,
+    /// How values between samples are found.
+    pub interpolation: Interpolation,
+}
+
+impl<T: Value> Grid3<T> {
+    /// A grid of `size[0]` by `size[1]` by `size[2]` samples.
+    ///
+    /// # Errors
+    /// [`FieldError::Size`] for a side of 0 or more than [`MAX_SAMPLES`] in all,
+    /// [`FieldError::Length`] when the samples do not fill the grid, [`FieldError::Transform`]
+    /// when the steps span no volume.
+    pub fn new(
+        size: [usize; 3],
+        origin: V3,
+        step: [V3; 3],
+        samples: Samples<T>,
+    ) -> Result<Self, FieldError> {
+        let expected = size
+            .iter()
+            .try_fold(1_usize, |n, side| n.checked_mul(*side))
+            .filter(|n| (1..=MAX_SAMPLES).contains(n))
+            .ok_or(FieldError::Size)?;
+        if samples.len() != expected {
+            return Err(FieldError::Length {
+                expected,
+                got: samples.len(),
+            });
+        }
+        let [a, b, c] = step;
+        let place = Transform::new([
+            a[0], a[1], a[2], 0.0, b[0], b[1], b[2], 0.0, c[0], c[1], c[2], 0.0, origin[0],
+            origin[1], origin[2], 1.0,
+        ])?;
+        let volume = dot(a, cross(b, c)).abs();
+        let spans = volume > length(a) * length(b) * length(c) * 1e-9;
+        // From one plane of samples to the next, which in a slanted grid is less than a step.
+        let spacing = [cross(b, c), cross(c, a), cross(a, b)]
+            .map(|n| volume / length(n))
+            .into_iter()
+            .fold(f64::INFINITY, f64::min);
+        if !(spans && spacing.is_finite() && spacing > 0.0) {
+            return Err(FieldError::Transform);
+        }
+        Ok(Self {
+            size,
+            place,
+            back: place.inverse(),
+            spacing,
+            samples,
+            interpolation: Interpolation::default(),
+        })
+    }
+
+    /// The grid with its values found another way between samples.
+    #[must_use]
+    pub fn with_interpolation(mut self, interpolation: Interpolation) -> Self {
+        self.interpolation = interpolation;
+        self
+    }
+
+    /// The same places with other values, as for another frame.
+    ///
+    /// # Errors
+    /// [`FieldError::Length`] when the samples do not fill the grid.
+    pub fn with_samples<U: Value>(&self, samples: Samples<U>) -> Result<Grid3<U>, FieldError> {
+        let grid = Grid3::new(self.size, self.origin(), self.step(), samples)?;
+        Ok(grid.with_interpolation(self.interpolation))
+    }
+
+    /// The grid moved as a whole. The numbers are shared. A vector keeps the axes it is given in.
+    ///
+    /// # Errors
+    /// [`FieldError::Transform`] when the grid would span no volume or leave the finite numbers.
+    pub fn placed(&self, by: &Transform) -> Result<Self, FieldError> {
+        let step = self.step().map(|s| by.direction(s));
+        let grid = Self::new(
+            self.size,
+            by.point(self.origin()),
+            step,
+            self.samples.clone(),
+        )?;
+        Ok(grid.with_interpolation(self.interpolation))
+    }
+
+    /// Samples along each side.
+    #[must_use]
+    pub fn size(&self) -> [usize; 3] {
+        self.size
+    }
+
+    /// Where the first sample lies.
+    #[must_use]
+    pub fn origin(&self) -> V3 {
+        self.place.point([0.0; 3])
+    }
+
+    /// From one sample to the next along each side.
+    #[must_use]
+    pub fn step(&self) -> [V3; 3] {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| self.place.direction(e))
+    }
+
+    /// The values.
+    #[must_use]
+    pub fn samples(&self) -> &Samples<T> {
+        &self.samples
+    }
+
+    /// Where the sample of an index lies.
+    #[must_use]
+    pub fn position(&self, sample: usize) -> Option<V3> {
+        let [w, h, _] = self.size;
+        (sample < self.samples.len()).then(|| {
+            let at = [sample % w, sample / w % h, sample / (w * h)];
+            self.place.point(at.map(|v| v as f64))
+        })
+    }
+}
+
+impl<T: Value> Volume<T> for Grid3<T> {
+    fn bounds(&self) -> [V3; 2] {
+        let m = margin(self.interpolation);
+        hull((0..8_u8).map(|corner| {
+            self.place.point(std::array::from_fn(|k| {
+                if corner >> k & 1 == 0 {
+                    -m
+                } else {
+                    (self.size[k] - 1) as f64 + m
+                }
+            }))
+        }))
+    }
+
+    fn sample(&self, p: V3) -> VolumeHit<T> {
+        let cell = Cell::at(self.back.point(p), self.size, self.interpolation);
+        if !cell.inside {
+            return VolumeHit::OUTSIDE;
+        }
+        let index = |[i, j, k]: [usize; 3]| (k * self.size[1] + j) * self.size[0] + i;
+        let sample = index(cell.nearest);
+        if self.interpolation == Interpolation::Nearest {
+            return VolumeHit {
+                reading: self.samples.get(sample),
+                sample: Some(sample),
+                interpolated: false,
+            };
+        }
+        let corners: [_; 8] = std::array::from_fn(|corner| {
+            let mut weight = 1.0;
+            let at = std::array::from_fn(|k| {
+                let (low, high, t) = cell.between[k];
+                let after = corner >> k & 1 == 1;
+                weight *= if after { t } else { 1.0 - t };
+                if after { high } else { low }
+            });
+            (self.samples.get(index(at)), weight)
+        });
+        VolumeHit {
+            reading: blend(&corners),
+            sample: Some(sample),
+            interpolated: cell.between.iter().any(|(_, _, t)| *t > 0.0),
+        }
+    }
+
+    fn spacing(&self, _: V3) -> f64 {
+        self.spacing
+    }
+
+    fn interpolation(&self) -> Interpolation {
+        self.interpolation
+    }
+}
+
+/// Parallel grids one above the other, each at its own place, such as one per board layer.
+/// Between them nothing is known unless the host says that it may be interpolated.
+#[derive(Debug, Clone)]
+pub struct PlaneStack<T = f32> {
+    planes: Vec<Grid2<T>>,
+    /// Heights along `normal`, above the first plane.
+    offsets: Vec<f64>,
+    /// Index of the first sample of each plane.
+    starts: Vec<usize>,
+    normal: V3,
+    tolerance: f64,
+    max_gap: Option<f64>,
+}
+
+impl<T: Value> PlaneStack<T> {
+    /// Grids in the order of their normal. A point no farther than `tolerance` millimetres from
+    /// a plane reads that plane. The nearest plane counts. Samples are numbered through all
+    /// planes in order.
+    ///
+    /// # Errors
+    /// [`FieldError::Size`] without a plane or with more than [`MAX_SAMPLES`] in all,
+    /// [`FieldError::Transform`] when a grid is not parallel to the first or faces the other way,
+    /// [`FieldError::Range`] when the heights do not rise or `tolerance` is not above 0.
+    pub fn new(planes: Vec<Grid2<T>>, tolerance: f64) -> Result<Self, FieldError> {
+        let first = planes.first().ok_or(FieldError::Size)?;
+        let (origin, normal) = (first.origin(), first.normal());
+        if !(tolerance.is_finite() && tolerance > 0.0) {
+            return Err(FieldError::Range);
+        }
+        let mut offsets: Vec<f64> = Vec::with_capacity(planes.len());
+        let mut starts = Vec::with_capacity(planes.len());
+        let mut count = 0_usize;
+        for grid in &planes {
+            let n = grid.normal();
+            if dot(n, normal) <= 0.0 || length(cross(n, normal)) > 1e-6 {
+                return Err(FieldError::Transform);
+            }
+            let offset = dot(sub(grid.origin(), origin), normal);
+            if !offset.is_finite() || offsets.last().is_some_and(|below| offset <= *below) {
+                return Err(FieldError::Range);
+            }
+            offsets.push(offset);
+            starts.push(count);
+            count = count
+                .checked_add(grid.samples().len())
+                .filter(|n| *n <= MAX_SAMPLES)
+                .ok_or(FieldError::Size)?;
+        }
+        Ok(Self {
+            planes,
+            offsets,
+            starts,
+            normal,
+            tolerance,
+            max_gap: None,
+        })
+    }
+
+    /// Permits values between two neighbouring planes that are at most `gap` millimetres apart,
+    /// in proportion to the height. Both planes must have a value there.
+    ///
+    /// # Errors
+    /// [`FieldError::Range`] when `gap` is not above 0.
+    pub fn with_max_gap(mut self, gap: f64) -> Result<Self, FieldError> {
+        if !(gap.is_finite() && gap > 0.0) {
+            return Err(FieldError::Range);
+        }
+        self.max_gap = Some(gap);
+        Ok(self)
+    }
+
+    /// The widest gap that is interpolated. `None` when none is.
+    #[must_use]
+    pub fn max_gap(&self) -> Option<f64> {
+        self.max_gap
+    }
+
+    /// How far from a plane its values still count.
+    #[must_use]
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    /// The planes as given.
+    #[must_use]
+    pub fn planes(&self) -> &[Grid2<T>] {
+        &self.planes
+    }
+
+    /// The exact height of each plane above the first.
+    #[must_use]
+    pub fn offsets(&self) -> &[f64] {
+        &self.offsets
+    }
+
+    /// The grid that lies in `plane`, with the values and places as given. A slice through it
+    /// needs no new samples. Which way `plane` faces does not count.
+    #[must_use]
+    pub fn plane_at(&self, plane: &Plane) -> Option<&Grid2<T>> {
+        let away = |g: &Grid2<T>| {
+            let far = g.corners().map(|c| plane.distance(c).abs());
+            far.into_iter().fold(0.0, f64::max)
+        };
+        self.planes
+            .iter()
+            .map(|g| (away(g), g))
+            .filter(|(d, _)| *d <= self.tolerance)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, g)| g)
+    }
+
+    /// Where the sample of an index lies.
+    #[must_use]
+    pub fn position(&self, sample: usize) -> Option<V3> {
+        let k = self
+            .starts
+            .partition_point(|s| *s <= sample)
+            .checked_sub(1)?;
+        let grid = self.planes.get(k)?;
+        let i = sample - self.starts[k];
+        let width = grid.size()[0];
+        (i < grid.samples().len()).then(|| grid.position(i % width, i / width))
+    }
+
+    fn height(&self, p: V3) -> f64 {
+        self.planes
+            .first()
+            .map_or(f64::NAN, |g| dot(sub(p, g.origin()), self.normal))
+    }
+
+    /// The planes just below and just above a height. At a plane that plane is below.
+    fn around(&self, height: f64) -> (Option<usize>, Option<usize>) {
+        let above = self.offsets.partition_point(|o| *o <= height);
+        (
+            above.checked_sub(1),
+            (above < self.offsets.len()).then_some(above),
+        )
+    }
+
+    fn read(&self, k: usize, p: V3) -> VolumeHit<T> {
+        let grid = &self.planes[k];
+        let (at, _) = grid.locate(p);
+        if !grid.covers(at) {
+            return VolumeHit::OUTSIDE;
+        }
+        let hit = grid.read(at);
+        VolumeHit {
+            reading: hit.reading,
+            sample: Some(self.starts[k] + hit.sample),
+            interpolated: hit.interpolated,
+        }
+    }
+}
+
+impl<T: Value> Volume<T> for PlaneStack<T> {
+    fn bounds(&self) -> [V3; 2] {
+        let corners = self.planes.iter().flat_map(|g| {
+            let m = margin(g.interpolation);
+            let [w, h] = g.size().map(|n| (n - 1) as f64 + m);
+            [[-m, -m], [w, -m], [w, h], [-m, h]].map(|c| g.at(c))
+        });
+        let [low, high] = hull(corners);
+        [
+            low.map(|v| v - self.tolerance),
+            high.map(|v| v + self.tolerance),
+        ]
+    }
+
+    fn sample(&self, p: V3) -> VolumeHit<T> {
+        let height = self.height(p);
+        let (below, above) = self.around(height);
+        let far = |k: usize| (height - self.offsets[k]).abs();
+        if let (Some(a), Some(b), Some(most)) = (below, above, self.max_gap) {
+            let gap = self.offsets[b] - self.offsets[a];
+            let t = far(a) / gap;
+            // At a plane, to within rounding, that plane alone counts.
+            if gap <= most && t > 1e-6 && t < 1.0 - 1e-6 {
+                let (low, high) = (self.read(a, p), self.read(b, p));
+                let near = if t < 0.5 { low } else { high };
+                return VolumeHit {
+                    reading: blend(&[(low.reading, (1.0 - t) as f32), (high.reading, t as f32)]),
+                    sample: near.sample,
+                    interpolated: true,
+                };
+            }
+        }
+        [below, above]
+            .into_iter()
+            .flatten()
+            .filter(|k| far(*k) <= self.tolerance)
+            .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+            .map_or(VolumeHit::OUTSIDE, |k| self.read(k, p))
+    }
+
+    fn spacing(&self, p: V3) -> f64 {
+        let (below, above) = self.around(self.height(p));
+        let gap = match (below, above) {
+            (Some(a), Some(b)) => self.offsets[b] - self.offsets[a],
+            _ => f64::INFINITY,
+        };
+        [below, above]
+            .into_iter()
+            .flatten()
+            .map(|k| {
+                let [u, v] = self.planes[k].step();
+                // From one row of samples to the next, less than a step in a slanted grid.
+                length(cross(u, v)) / length(u).max(length(v))
+            })
+            .fold(gap, f64::min)
+    }
+
+    fn given_on(&self, plane: &Plane) -> Option<&Grid2<T>> {
+        self.plane_at(plane)
+    }
+
+    fn interpolation(&self) -> Interpolation {
+        let cells = |g: &Grid2<T>| g.interpolation == Interpolation::Nearest;
+        if self.planes.iter().all(cells) {
+            Interpolation::Nearest
+        } else {
+            Interpolation::Linear
+        }
+    }
+}
+
+/// The values of a volume on the box `from` to `to` of a plane, at `size` places. `keep_going`
+/// is asked before each row. When it says no, the work ends and the answer is `None`.
+///
+/// A gap narrower than the distance between two places can fall between them, so choose `size`
+/// by [`Volume::spacing`]. A plane of a [`PlaneStack`] needs no slice, see
+/// [`PlaneStack::plane_at`].
+///
+/// # Errors
+/// [`FieldError::Range`] when the box is empty or not finite, [`FieldError::Size`] when a side of
+/// `size` is below 2 or above [`crate::grid::MAX_SIDE`] or there are more than [`MAX_SLICE`]
+/// places, [`FieldError::Transform`] when the places are too close to tell apart.
+pub fn slice<T: Value, S: Volume<T> + ?Sized>(
+    volume: &S,
+    plane: &Plane,
+    from: [f64; 2],
+    to: [f64; 2],
+    size: [usize; 2],
+    keep_going: &dyn Fn() -> bool,
+) -> Result<Option<Grid2<T>>, FieldError> {
+    let (origin, step) = frame(plane, from, to, size)?;
+    let count = size[0] * size[1];
+    if count > MAX_SLICE {
+        return Err(FieldError::Size);
+    }
+    let mut readings = Vec::with_capacity(count);
+    for j in 0..size[1] {
+        if !keep_going() {
+            return Ok(None);
+        }
+        let row = add(origin, scaled(step[1], j as f64));
+        readings.extend((0..size[0]).map(|i| {
+            let p = add(row, scaled(step[0], i as f64));
+            volume.sample(p).reading
+        }));
+    }
+    let grid = Grid2::new(size, origin, step, Samples::from_readings(readings))?;
+    Ok(Some(grid.with_interpolation(volume.interpolation())))
+}
+
+/// The lowest and the highest plane coordinates of the part of `plane` inside a scene box, as
+/// [`slice()`] takes them. `None` when the plane misses the box or only touches it.
+#[must_use]
+pub fn plane_box([low, high]: [V3; 2], plane: &Plane) -> Option<([f64; 2], [f64; 2])> {
+    let corner = |i: usize| -> V3 {
+        std::array::from_fn(|k| if i >> k & 1 == 0 { low[k] } else { high[k] })
+    };
+    // A plane on a face of the box is not to miss it by rounding.
+    let distance = |p: V3| {
+        Some(plane.distance(p))
+            .filter(|d| d.abs() > 1e-9)
+            .unwrap_or(0.0)
+    };
+    let mut from = [f64::INFINITY; 2];
+    let mut to = [f64::NEG_INFINITY; 2];
+    let edges = (0..8).flat_map(|i| (0..3).map(move |k| (i, i | 1 << k)));
+    for (a, b) in edges.filter(|(i, j)| i != j) {
+        let (p, q) = (corner(a), corner(b));
+        let (dp, dq) = (distance(p), distance(q));
+        let ends = if dp == 0.0 && dq == 0.0 {
+            [p, q]
+        } else if (dp <= 0.0) != (dq <= 0.0) || dp == 0.0 || dq == 0.0 {
+            [add(p, scaled(sub(q, p), dp / (dp - dq))); 2]
+        } else {
+            continue;
+        };
+        for at in ends.map(|e| plane.project(e)) {
+            from = [from[0].min(at[0]), from[1].min(at[1])];
+            to = [to[0].max(at[0]), to[1].max(at[1])];
+        }
+    }
+    let real = from.iter().chain(&to).all(|v| v.is_finite());
+    (real && to[0] - from[0] > 1e-9 && to[1] - from[1] > 1e-9).then_some((from, to))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell as Count;
+
+    use super::*;
+
+    fn linear(p: V3) -> f32 {
+        (p[0] + 2.0 * p[1] - 3.0 * p[2]) as f32
+    }
+
+    /// 9 by 7 by 5 samples, turned 30° about Z and 20° about X, stretched and moved. The values
+    /// are those of `linear` in the scene.
+    fn turned() -> Grid3 {
+        let (s, c) = 30_f64.to_radians().sin_cos();
+        let (t, d) = 20_f64.to_radians().sin_cos();
+        let turn = Transform::new([
+            c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 12.0, -7.0, 3.0, 1.0,
+        ])
+        .unwrap()
+        .after(
+            &Transform::new([
+                1.0, 0.0, 0.0, 0.0, 0.0, d, t, 0.0, 0.0, -t, d, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ])
+            .unwrap(),
+        );
+        let flat = Grid3::new(
+            [9, 7, 5],
+            [-4.0, -4.5, -1.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.5, 0.0], [0.0, 0.0, 0.5]],
+            Samples::new(vec![0.0_f32; 315]),
+        )
+        .unwrap()
+        .placed(&turn)
+        .unwrap();
+        let values: Vec<f32> = (0..315)
+            .map(|i| linear(flat.position(i).unwrap()))
+            .collect();
+        flat.with_samples(Samples::new(values)).unwrap()
+    }
+
+    #[test]
+    fn a_linear_field_is_exact_on_sections_through_a_turned_grid() {
+        let grid = turned();
+        assert!((grid.spacing([0.0; 3]) - 0.5).abs() < 1e-12);
+        let middle = [12.0, -7.0, 3.0];
+        for normal in [
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.4, -0.7, 0.5],
+        ] {
+            let plane = Plane::across(middle, normal).unwrap();
+            let (from, to) = plane_box(grid.bounds(), &plane).unwrap();
+            let cut = slice(&grid, &plane, from, to, [41, 37], &|| true)
+                .unwrap()
+                .unwrap();
+            let mut inside = 0;
+            for (k, reading) in cut.samples().iter().enumerate() {
+                let p = cut.position(k % 41, k / 41);
+                assert!(plane.distance(p).abs() < 1e-9);
+                let at = grid.back.point(p);
+                let covered = (0..3).all(|k| at[k] >= 0.0 && at[k] <= (grid.size[k] - 1) as f64);
+                match reading {
+                    Reading::Value(v) => {
+                        inside += 1;
+                        assert!((v - linear(p)).abs() < 2e-5, "{normal:?} {p:?}: {v}");
+                    }
+                    Reading::None(why) => {
+                        assert!(!covered, "{normal:?} {p:?}");
+                        assert_eq!(why, Validity::Missing);
+                    }
+                }
+            }
+            assert!(inside > 200, "{normal:?}: {inside}");
+        }
+        // The samples themselves are given back as they are.
+        for i in [0, 100, 314] {
+            let hit = grid.sample(grid.position(i).unwrap());
+            assert_eq!(hit.sample, Some(i));
+            assert!(!hit.interpolated);
+            assert_eq!(hit.reading, grid.samples().get(i));
+        }
+        assert_eq!(grid.position(315), None);
+        assert_eq!(grid.sample([f64::NAN; 3]), VolumeHit::OUTSIDE);
+    }
+
+    #[test]
+    fn a_masked_block_takes_the_cells_that_touch_it() {
+        let n = 6_usize;
+        let blocked = |i: usize| {
+            [i % n, i / n % n, i / (n * n)]
+                .iter()
+                .all(|v| (2..4).contains(v))
+        };
+        let validity: Vec<Validity> = (0..n * n * n)
+            .map(|i| {
+                if blocked(i) {
+                    Validity::Masked
+                } else {
+                    Validity::Valid
+                }
+            })
+            .collect();
+        let samples = Samples::with_validity(vec![1.0_f32; n * n * n], validity).unwrap();
+        let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let grid = Grid3::new([n; 3], [0.0; 3], step, samples).unwrap();
+        let masked = Reading::None(Validity::Masked);
+        for p in [[2.5; 3], [1.5; 3], [3.9, 2.0, 2.0], [4.5, 3.0, 3.0]] {
+            let expected = if p[0] > 4.0 {
+                Reading::Value(1.0)
+            } else {
+                masked
+            };
+            assert_eq!(grid.sample(p).reading, expected, "{p:?}");
+        }
+        assert_eq!(grid.sample([1.0, 2.5, 2.5]).reading, Reading::Value(1.0));
+        assert_eq!(grid.sample([5.1, 0.0, 0.0]), VolumeHit::OUTSIDE);
+
+        let cells = grid.with_interpolation(Interpolation::Nearest);
+        assert_eq!(cells.sample([1.51, 2.0, 2.0]).reading, masked);
+        assert_eq!(cells.sample([1.49, 2.0, 2.0]).reading, Reading::Value(1.0));
+        assert_eq!(cells.sample([5.4, 0.0, 0.0]).sample, Some(5));
+        assert_eq!(cells.bounds(), [[-0.5; 3], [5.5; 3]]);
+    }
+
+    fn layer(z: f64, value: impl Fn(V3) -> f32) -> Grid2 {
+        let plane = Plane::across([0.0, 0.0, z], [0.0, 0.0, 1.0]).unwrap();
+        Grid2::over(&plane, [0.0; 2], [4.0, 3.0], [5, 4], |p| {
+            Reading::Value(value(p))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_stack_reads_its_planes_and_between_them_only_when_allowed() {
+        let heights = [-0.8, -0.1, 0.1, 0.8];
+        let planes: Vec<_> = heights.iter().map(|z| layer(*z, linear)).collect();
+        let stack = PlaneStack::new(planes, 0.001).unwrap();
+        for (offset, z) in stack.offsets().iter().zip(heights) {
+            assert!((offset - (z + 0.8)).abs() < 1e-12);
+        }
+        let hit = stack.sample([1.5, 2.0, 0.1005]);
+        assert_eq!(hit.reading, Reading::Value(linear([1.5, 2.0, 0.1])));
+        assert_eq!(
+            hit.sample.and_then(|s| stack.position(s)),
+            Some([2.0, 2.0, 0.1])
+        );
+        assert_eq!(stack.sample([1.5, 2.0, 0.0]), VolumeHit::OUTSIDE);
+        assert_eq!(stack.sample([4.5, 2.0, 0.1]), VolumeHit::OUTSIDE);
+        assert_eq!(stack.position(80), None);
+        assert!((stack.spacing([1.0, 1.0, 0.0]) - 0.2).abs() < 1e-12);
+        assert!((stack.spacing([1.0, 1.0, 9.0]) - 1.0).abs() < 1e-12);
+
+        let joined = stack.with_max_gap(0.3).unwrap();
+        let p = [1.5, 2.25, 0.03];
+        let hit = joined.sample(p);
+        assert!(hit.interpolated);
+        assert!((hit.reading.value().unwrap() - linear(p)).abs() < 1e-5);
+        assert_eq!(joined.sample([1.5, 2.0, 0.4]), VolumeHit::OUTSIDE);
+        assert!(!joined.sample([1.0, 2.0, 0.1]).interpolated);
+        assert_eq!(joined.sample([1.0, 2.0, 0.81]), VolumeHit::OUTSIDE);
+    }
+
+    #[test]
+    fn a_plane_of_a_stack_is_given_as_it_is() {
+        let stack = PlaneStack::new(vec![layer(0.0, linear), layer(0.5, linear)], 0.01).unwrap();
+        let facing_down = Plane::across([9.0, 9.0, 0.5], [0.0, 0.0, -1.0]).unwrap();
+        let own = stack.plane_at(&facing_down).unwrap();
+        assert_eq!(
+            own.samples().version(),
+            stack.planes()[1].samples().version()
+        );
+        assert!(stack.plane_at(&facing_down.moved(0.1)).is_none());
+        let slanted = Plane::across([0.0, 0.0, 0.5], [0.1, 0.0, 1.0]).unwrap();
+        assert!(stack.plane_at(&slanted).is_none());
+    }
+
+    #[test]
+    fn a_slice_stops_when_it_is_told_to() {
+        let grid = turned();
+        let plane = Plane::across([12.0, -7.0, 3.0], [0.0, 0.0, 1.0]).unwrap();
+        let asked = Count::new(0);
+        let go = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 4
+        };
+        let got = slice(&grid, &plane, [-1.0; 2], [1.0; 2], [8, 100], &go).unwrap();
+        assert!(got.is_none());
+        assert_eq!(asked.get(), 4);
+    }
+
+    #[test]
+    fn sizes_and_places_that_cannot_be_are_refused() {
+        let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let new = |size, step, n: usize| {
+            Grid3::new(size, [0.0; 3], step, Samples::new(vec![0.0_f32; n])).err()
+        };
+        assert_eq!(new([2; 3], step, 8), None);
+        for size in [[0, 2, 2], [usize::MAX, 2, 2], [MAX_SAMPLES, 2, 1]] {
+            assert_eq!(new(size, step, 8), Some(FieldError::Size));
+        }
+        let short = FieldError::Length {
+            expected: 8,
+            got: 7,
+        };
+        assert_eq!(new([2; 3], step, 7), Some(short));
+        let flat = [step[0], step[1], [1.0, 1.0, 0.0]];
+        let nan = [step[0], step[1], [0.0, 0.0, f64::NAN]];
+        for step in [flat, nan] {
+            assert_eq!(new([2; 3], step, 8), Some(FieldError::Transform));
+        }
+
+        let (low, high) = (layer(0.0, linear), layer(1.0, linear));
+        let stack = |planes, tolerance| PlaneStack::new(planes, tolerance).err();
+        assert_eq!(stack(vec![], 0.1), Some(FieldError::Size));
+        for planes in [vec![high, low.clone()], vec![low.clone(), low.clone()]] {
+            assert_eq!(stack(planes, 0.1), Some(FieldError::Range));
+        }
+        assert_eq!(stack(vec![low.clone()], f64::NAN), Some(FieldError::Range));
+        let across = Plane::across([0.0, 0.0, 2.0], [1.0, 0.0, 0.0]).unwrap();
+        let wall =
+            Grid2::over(&across, [0.0; 2], [1.0; 2], [2, 2], |_| Reading::Value(0.0)).unwrap();
+        assert_eq!(stack(vec![low, wall], 0.1), Some(FieldError::Transform));
+
+        let grid = turned();
+        let err = |from, to, size| slice(&grid, &across, from, to, size, &|| true).err();
+        assert_eq!(err([0.0; 2], [0.0, 1.0], [4, 4]), Some(FieldError::Range));
+        let endless = [f64::INFINITY, 1.0];
+        assert_eq!(err([0.0; 2], endless, [4, 4]), Some(FieldError::Range));
+        assert_eq!(err([0.0; 2], [1.0; 2], [1, 4]), Some(FieldError::Size));
+        assert_eq!(err([0.0; 2], [1.0; 2], [8192; 2]), Some(FieldError::Size));
+    }
+
+    #[test]
+    fn the_part_of_a_plane_in_a_box_is_as_large_as_the_box_there() {
+        let bounds = [[0.0; 3], [4.0, 3.0, 2.0]];
+        for z in [0.0, 1.0, 2.0] {
+            let plane = Plane::across([1.0, 1.0, z], [0.0, 0.0, 1.0]).unwrap();
+            assert_eq!(
+                plane_box(bounds, &plane),
+                Some(([-1.0, -1.0], [3.0, 2.0])),
+                "{z}"
+            );
+        }
+        // The diagonal plane through a cube, along two edges and two face diagonals.
+        let slanted = Plane::across([0.0; 3], [0.0, -1.0, 1.0]).unwrap();
+        let (from, to) = plane_box([[0.0; 3], [1.0; 3]], &slanted).unwrap();
+        assert!((to[0] - from[0] - 1.0).abs() < 1e-9);
+        assert!((to[1] - from[1] - 2_f64.sqrt()).abs() < 1e-9);
+        let beside = Plane::across([0.0, 0.0, 2.1], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(plane_box(bounds, &beside), None);
+        let corner = Plane::across([0.0; 3], [1.0, 1.0, 1.0]).unwrap();
+        assert_eq!(plane_box(bounds, &corner), None);
+    }
+}

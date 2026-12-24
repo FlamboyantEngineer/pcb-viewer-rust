@@ -2,6 +2,7 @@
 
 use pcb_scene3d::math::{apply, cross, dot, sub};
 
+use super::cut::CutFrame;
 use super::{CpuMesh, Scene3dData, Shown, Surface, ray_box};
 
 type V = [f32; 3];
@@ -65,11 +66,32 @@ fn slack(distance: f32) -> f32 {
 
 impl Scene3dData {
     /// The nearest component on the ray that is not behind a part of the board that is `shown`.
-    /// Of parts at the same place it is the last one, whose pixels are the ones seen.
-    pub(super) fn pick_component(&self, origin: V, dir: V, shown: Shown) -> Option<usize> {
+    /// Of parts at the same place it is the last one, whose pixels are the ones seen. What `cut`
+    /// takes away is not there, and its cut faces are.
+    pub(super) fn pick_component(
+        &self,
+        origin: V,
+        dir: V,
+        shown: Shown,
+        cut: &CutFrame,
+    ) -> Option<usize> {
+        let caps = || {
+            cut.caps
+                .iter()
+                .filter(|c| !c.on_net)
+                .filter_map(|c| c.mesh())
+        };
+        // Whether a mesh is still there at a distance along the ray.
+        let there = |mesh: &CpuMesh| {
+            let clip = cut.of(mesh);
+            move |hit: f32| {
+                let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
+                clip.is_none_or(|c| !c.removes_along(origin, dir, hit.into()))
+            }
+        };
         let mut closest = f32::INFINITY;
         let mut selected = None;
-        for mesh in &self.meshes {
+        for mesh in caps().chain(&self.meshes) {
             let Some(id) = mesh.component else {
                 continue;
             };
@@ -81,9 +103,11 @@ impl Scene3dData {
             if ray_box(origin, dir, &mesh.bounds)
                 .is_some_and(|(near, _)| near <= closest + slack(closest))
             {
+                let there = there(mesh);
                 for &face in mesh.indices.as_chunks::<3>().0 {
                     if let Some(hit) = hit(mesh, face, origin, dir)
                         && hit <= closest
+                        && there(hit)
                     {
                         selected = Some(id);
                         closest = hit;
@@ -94,6 +118,15 @@ impl Scene3dData {
         // Avoid testing the substrate at all when the ray misses every model.
         let id = selected?;
         let limit = closest - 1e-5;
+        let cut_board = caps().filter(|m| m.component.is_none() && shown.has(m));
+        for face in cut_board {
+            let mut corners = face.indices.as_chunks::<3>().0.iter();
+            if ray_box(origin, dir, &face.bounds).is_some_and(|(near, _)| near < limit)
+                && corners.any(|&f| hit(face, f, origin, dir).is_some_and(|hit| hit < limit))
+            {
+                return None;
+            }
+        }
         let boards = || {
             self.occluders.iter().filter_map(|o| {
                 let board = self.meshes.get(o.mesh).filter(|m| shown.has(m))?;
@@ -107,11 +140,15 @@ impl Scene3dData {
             if laminate && board.surface.is_copper() {
                 continue;
             }
+            let there = there(board);
             if let Some((near, far)) = ray_box(origin, dir, &board.bounds)
                 && near < limit
                 && occluder
                     .faces_along(board, origin, dir, near, far.min(limit))
-                    .any(|face| hit(board, face, origin, dir).is_some_and(|hit| hit < limit))
+                    .any(|face| {
+                        let hit = hit(board, face, origin, dir);
+                        hit.is_some_and(|hit| hit < limit && there(hit))
+                    })
             {
                 return None;
             }
@@ -143,6 +180,7 @@ mod tests {
     #[test]
     fn visible_substrate_blocks_far_models_except_through_openings_and_overhangs() {
         let mut d = Scene3dData::default();
+        let whole = CutFrame::default();
         let identity = m32(&IDENTITY);
         d.push(
             &rectangle("silkscreen_top", -6.0, 6.0, 0.1),
@@ -159,27 +197,48 @@ mod tests {
         d.push(&rectangle("near", -3.0, -2.0, 1.0), &[], identity, Some(2));
         let down = [0.0, 0.0, -1.0];
         let up = [0.0, 0.0, 1.0];
-        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, ALL), None);
-        assert_eq!(d.pick_component([1.0, 0.0, -5.0], up, ALL), Some(1));
-        assert_eq!(d.pick_component([-2.5, 0.0, -5.0], up, ALL), None);
-        assert_eq!(d.pick_component([-2.5, 0.0, 5.0], down, ALL), Some(2));
-        assert_eq!(d.pick_component([0.0, 0.0, 5.0], down, ALL), Some(1));
-        assert_eq!(d.pick_component([5.5, 0.0, 5.0], down, ALL), Some(1));
+        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, ALL, &whole), None);
+        assert_eq!(d.pick_component([1.0, 0.0, -5.0], up, ALL, &whole), Some(1));
+        assert_eq!(d.pick_component([-2.5, 0.0, -5.0], up, ALL, &whole), None);
         assert_eq!(
-            d.pick_component([5.5, 0.0, 5.0], [-0.5, 0.0, -1.0], ALL),
+            d.pick_component([-2.5, 0.0, 5.0], down, ALL, &whole),
+            Some(2)
+        );
+        assert_eq!(
+            d.pick_component([0.0, 0.0, 5.0], down, ALL, &whole),
+            Some(1)
+        );
+        assert_eq!(
+            d.pick_component([5.5, 0.0, 5.0], down, ALL, &whole),
+            Some(1)
+        );
+        assert_eq!(
+            d.pick_component([5.5, 0.0, 5.0], [-0.5, 0.0, -1.0], ALL, &whole),
             None
         );
         let no_board = Shown {
             board: false,
             ..ALL
         };
-        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, no_board), Some(1));
+        assert_eq!(
+            d.pick_component([1.0, 0.0, 5.0], down, no_board, &whole),
+            Some(1)
+        );
         let bare = d.filtered(|m| m.bounds.0[2] < 0.05);
-        assert_eq!(bare.pick_component([1.0, 0.0, 5.0], down, ALL), None);
+        assert_eq!(
+            bare.pick_component([1.0, 0.0, 5.0], down, ALL, &whole),
+            None
+        );
         let hidden = d.filtered(|m| m.component.is_some() || m.bounds.0[2] > 0.05);
-        assert_eq!(hidden.pick_component([1.0, 0.0, 5.0], down, ALL), Some(1));
+        assert_eq!(
+            hidden.pick_component([1.0, 0.0, 5.0], down, ALL, &whole),
+            Some(1)
+        );
         let models_off = d.filtered(|m| m.component.is_none());
-        assert_eq!(models_off.pick_component([0.0, 0.0, 5.0], down, ALL), None);
+        assert_eq!(
+            models_off.pick_component([0.0, 0.0, 5.0], down, ALL, &whole),
+            None
+        );
     }
 
     #[test]
@@ -188,6 +247,7 @@ mod tests {
         use pcb_scene3d::Material;
         for name in ["mask", "mask_bottom", "covered_copper_top"] {
             let mut d = Scene3dData::default();
+            let whole = CutFrame::default();
             let identity = m32(&IDENTITY);
             let mask = Material::srgb(name, Color::rgb(40, 110, 40), 0.0, 0.40);
             d.push(
@@ -198,39 +258,50 @@ mod tests {
             );
             d.push(&rectangle("model", -1.0, 1.0, -1.0), &[], identity, Some(1));
             let down = [0.0, 0.0, -1.0];
-            assert_eq!(d.pick_component([0.5, 0.0, 2.0], down, ALL), None);
-            assert_eq!(d.pick_component([-0.5, 0.0, 2.0], down, ALL), Some(1));
+            assert_eq!(d.pick_component([0.5, 0.0, 2.0], down, ALL, &whole), None);
+            assert_eq!(
+                d.pick_component([-0.5, 0.0, 2.0], down, ALL, &whole),
+                Some(1)
+            );
             let bare = d.filtered(|m| m.component.is_some());
-            assert_eq!(bare.pick_component([0.5, 0.0, 2.0], down, ALL), Some(1));
+            assert_eq!(
+                bare.pick_component([0.5, 0.0, 2.0], down, ALL, &whole),
+                Some(1)
+            );
         }
     }
 
     #[test]
     fn transparent_model_surfaces_do_not_block_the_visible_part() {
         let mut d = Scene3dData::default();
+        let whole = CutFrame::default();
         let identity = m32(&IDENTITY);
         d.push(&rectangle("back", -1.0, 1.0, 0.0), &[], identity, Some(1));
         d.push(&rectangle("front", -1.0, 1.0, 1.0), &[], identity, Some(2));
         let origin = [0.2, 0.0, 4.0];
         let down = [0.0, 0.0, -1.0];
         d.meshes[1].color[3] = 0.5;
-        assert_eq!(d.pick_component(origin, down, ALL), Some(2));
+        assert_eq!(d.pick_component(origin, down, ALL, &whole), Some(2));
         d.meshes[1].color[3] = 0.0;
-        assert_eq!(d.pick_component(origin, down, ALL), Some(1));
+        assert_eq!(d.pick_component(origin, down, ALL, &whole), Some(1));
         d.meshes[0].color[3] = 0.0;
-        assert_eq!(d.pick_component(origin, down, ALL), None);
+        assert_eq!(d.pick_component(origin, down, ALL, &whole), None);
     }
 
     #[test]
     fn empty_space_inside_a_model_box_is_not_a_hit() {
         let mut d = Scene3dData::default();
+        let whole = CutFrame::default();
         let mut mesh = rectangle("package", -1.0, 1.0, 0.0);
         mesh.indices.truncate(3);
         let mut transform = m32(&IDENTITY);
         transform[12] = 10.0;
         d.push(&mesh, &[], transform, Some(3));
         let down = [0.0, 0.0, -1.0];
-        assert_eq!(d.pick_component([10.5, -0.5, 2.0], down, ALL), None);
-        assert_eq!(d.pick_component([9.5, 0.5, 2.0], down, ALL), Some(3));
+        assert_eq!(d.pick_component([10.5, -0.5, 2.0], down, ALL, &whole), None);
+        assert_eq!(
+            d.pick_component([9.5, 0.5, 2.0], down, ALL, &whole),
+            Some(3)
+        );
     }
 }

@@ -13,6 +13,8 @@ uniform vec2 u_finish;
 // field show through a highlight; 0 without gaps.
 uniform float u_ghost;
 uniform float u_gaps;
+// Physical pixels for each point, for the hatch of cut faces.
+uniform float u_density;
 out vec4 out_color;
 
 const int MODEL = 0;
@@ -25,6 +27,8 @@ const int TIN = 6;
 const int SILKSCREEN = 7;
 const int SOLDER_PASTE = 8;
 const int FLEX_LAMINATE = 9;
+const int VIA_FILL = 10;
+const int CUT = 11;
 
 const float TAU = 6.28318530718;
 
@@ -171,6 +175,11 @@ vec3 boardColor(vec3 n, float pixelsize) {
             roughness = max(0.62, roughness);
             slope = 0.15 * grit.yz;
             base *= 1.0 + 0.21 * grit.x;
+        } else if (u_surface == VIA_FILL) {
+            // Ground flat, so smoother than paste but without a gloss.
+            roughness = max(0.65, roughness);
+            slope = 0.04 * grit.yz;
+            base *= 1.0 + 0.05 * grit.x;
         }
     }
 
@@ -194,11 +203,18 @@ vec3 boardColor(vec3 n, float pixelsize) {
     return displayRGB(color);
 }
 
+// A cut face is flat, without light, and hatched as in a section drawing.
+vec3 cutColor() {
+    float across = (gl_FragCoord.x - gl_FragCoord.y) / (8.0 * max(u_density, 0.1));
+    return u_color.rgb * (1.0 - 0.28 * step(0.86, fract(across)));
+}
+
 void main() {
     if (u_gaps > 0.0 && fract((gl_FragCoord.x + gl_FragCoord.y) / (3.0 * u_gaps)) > 0.34) discard;
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
-    vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
+    if (clipped(v_position)) discard;
+    vec3 color = u_surface == MODEL ? modelColor(n) : u_surface == CUT ? cutColor() : boardColor(n, pixelsize);
     if (u_tint.a > 0.0) {
         // Keep the surface's light and shade under the net's colour.
         float shade = dot(color, vec3(0.2126, 0.7152, 0.0722));

@@ -694,7 +694,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::FrameSpec;
     use ecad_draw::Bounds;
-    use ecad_model::board::{BoardText, Net, TextFrame, TextRole, Track, Zone};
+    use ecad_model::board::{BoardText, Net, TextFrame, TextRole, Track, ViaProtection, Zone};
     use ecad_model::geometry::{
         Contour, HAlign, Point, Polygon, Shape as MShape, Size, Text, TextMetrics, TextStyle,
         VAlign, mm,
@@ -816,6 +816,7 @@ pub(crate) mod tests {
             net: Some(0),
             mask: Default::default(),
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
         b.holes.push(Hole {
             position: Point::from_mm(12.0, 10.0),
@@ -824,6 +825,7 @@ pub(crate) mod tests {
                 to: Layer::Copper(1),
             }),
             drill,
+            protection: ViaProtection::default(),
         });
         for layer in b.copper_layers() {
             let mask = layer_mask(&b, &f, layer, None, None);

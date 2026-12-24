@@ -13,14 +13,14 @@ use ecad_egui::field::vectors::{
     LineStyle, Quantity, TraceWork, VectorItem, VectorKind, VectorLayer, VectorPaint, VectorProbe,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
-use ecad_egui::{DrawingView, Highlight, Projection, Surroundings};
+use ecad_egui::{Clip, DrawingView, Highlight, Projection, Surroundings};
 use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points};
 use ecad_field::geometry::{length, sub};
 use ecad_field::phasor::{Phasor, TimeSign, instant};
 use ecad_field::trace::{TraceJob, from_fn, trace};
 use ecad_field::{
-    Basis, ColorScale, FieldInfo, FrameId, Reading, Samples, SnapshotKey, StreamLines, Tracing, V3,
-    Validity,
+    Basis, ColorScale, FieldInfo, FrameId, Plane, Reading, Samples, SnapshotKey, StreamLines,
+    Tracing, V3, Validity,
 };
 use ecad_model::Board;
 use ecad_model::board::{Component, Pad, Track};
@@ -567,4 +567,36 @@ fn styles_that_cannot_be_drawn_are_refused() {
     let mut wrong = made();
     wrong.lines[0].magnitudes = Some(Samples::new(vec![1.0]));
     assert!(VectorLayer::lines(&data, info(), wrong, LineStyle::default(), colours()).is_err());
+}
+
+/// A line under the board that the clip opens the way to, and what it takes of a line itself.
+#[test]
+fn a_clip_takes_lines_away_and_shows_those_behind_what_it_opens() {
+    let data = scene();
+    let along_x = |_: V3| Reading::Value([5.0, 0.0, 0.0]);
+    let above = traced(along_x, &[[-9.0, 2.0, 3.0]]);
+    let below = traced(along_x, &[[-9.0, -2.0, -3.0]]);
+    let mut shown = Shown::new(&data, vec![lines(&data, above), lines(&data, below)]);
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        shown.view.camera.projection = projection;
+        shown.view.clip = None;
+        assert_eq!(shown.at([-6.0, 2.0, 3.0]).map(|p| p.layer), Some(0));
+        assert_eq!(shown.at([-6.0, -2.0, -3.0]), None, "the board hides it");
+
+        let half = Plane::across([-3.0, 0.0, 0.0], [-1.0, 0.0, 0.0]).unwrap();
+        shown.view.clip = Some(Clip::new(half));
+        assert_eq!(shown.at([-6.0, 2.0, 3.0]), None, "in front of the plane");
+        assert_eq!(shown.at([4.0, 2.0, 3.0]).map(|p| p.layer), Some(0));
+
+        let level = Plane::across([0.0, 0.0, -2.0], [0.0, 0.0, 1.0]).unwrap();
+        shown.view.clip = Some(Clip::new(level));
+        assert_eq!(shown.at([-6.0, 2.0, 3.0]), None);
+        assert_eq!(shown.at([-6.0, -2.0, -3.0]).map(|p| p.layer), Some(1));
+
+        // A clip of chosen meshes is not one of the lines.
+        let lid = data.meshes.iter().map(|m| m.id);
+        shown.view.clip = Some(Clip::new(level).only(lid));
+        assert_eq!(shown.at([-6.0, 2.0, 3.0]).map(|p| p.layer), Some(0));
+        assert_eq!(shown.at([-6.0, -2.0, -3.0]).map(|p| p.layer), Some(1));
+    }
 }

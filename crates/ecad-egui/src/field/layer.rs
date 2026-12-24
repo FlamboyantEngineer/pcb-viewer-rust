@@ -80,6 +80,7 @@ impl SurfaceSamples {
         primitive: usize,
         weights: [f64; 3],
         at: V3,
+        scale: &ColorScale,
     ) -> (Reading, SampleId, bool) {
         match self {
             Self::Vertices(s) => {
@@ -111,7 +112,11 @@ impl SurfaceSamples {
                 (values.get(cell as usize), SampleId::Cell(cell), false)
             }
             Self::Grid { grid, reach } => {
-                let hit = grid.sample(at, *reach);
+                let hit = if scale.coefficients().wrap {
+                    grid.sample_cyclic(at, *reach, scale.range().into())
+                } else {
+                    grid.sample(at, *reach)
+                };
                 (hit.reading, SampleId::Grid(hit.sample), hit.interpolated)
             }
         }
@@ -128,6 +133,16 @@ pub(crate) enum Place {
         mesh: Arc<CpuMesh>,
         on: Option<MeshId>,
     },
+}
+
+impl Place {
+    /// The surface that a layer brings.
+    pub fn own(&self) -> Option<&CpuMesh> {
+        match self {
+            Self::Own { mesh, .. } => Some(mesh),
+            Self::Mesh(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +194,11 @@ impl FieldLayer {
     pub fn with_scale(mut self, scale: ColorScale) -> Self {
         self.scale = scale;
         self
+    }
+
+    /// The surfaces it brings itself.
+    pub(crate) fn own_surfaces(&self) -> impl Iterator<Item = &CpuMesh> {
+        self.parts.iter().filter_map(|p| p.place.own())
     }
 
     /// The scene it was made for.

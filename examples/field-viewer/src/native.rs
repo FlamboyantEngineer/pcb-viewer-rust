@@ -19,7 +19,8 @@ field-viewer --capture DIR [--size WxH] [--density N] [key=value ...]
 
 keys: view side camera yaw pitch distance target projection center scale hide lid components
       field on around isolines gaps range pad probe arrows lines phase retrace seeds
-      length spacing ontop";
+      length spacing ontop cut cutat cutflip cuts slab plane planeat planeflip source
+      handle seccenter secscale";
 
 /// The command line, read.
 #[derive(Debug, PartialEq)]

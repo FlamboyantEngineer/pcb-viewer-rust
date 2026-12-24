@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ecad_model::board::{Board, ModelSource, Track, Via, ViaMask};
+use ecad_model::board::{Board, ModelSource, Track, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Contour, Coord, PathSegment, Point, Shape, normalize_degrees};
 use ecad_model::layer::{Layer, LayerSpan};
 #[cfg(feature = "serde")]
@@ -363,6 +363,7 @@ impl Snapshot {
                         net: lookup.net(net.as_deref())?,
                         mask: [ViaMask::Covered; 2],
                         layer_diameters: Vec::new(),
+                        protection: ViaProtection::default(),
                     });
                     Made::Via(vias.len() - 1)
                 }

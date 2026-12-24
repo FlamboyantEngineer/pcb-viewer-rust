@@ -72,9 +72,6 @@ pub(crate) struct Sight {
     pub clip: [[f32; 4]; 2],
 }
 
-/// A half-space with everything in it.
-pub(crate) const ALL: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-
 /// Millimetres by which an arrowhead lies nearer to the eye than the line it stands on.
 pub(crate) const ABOVE: f32 = 0.02;
 

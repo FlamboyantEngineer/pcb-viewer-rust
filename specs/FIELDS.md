@@ -1,0 +1,89 @@
+# Fields
+
+Numbers that something else computed, shown on the surfaces of a board and read back. `ecad-field` says
+what a sample means and has no renderer; `ecad-egui` draws and probes in the [3D view](VIEW-3D.md) and
+the [2D view](VIEW-2D.md).
+
+Nothing here computes a field quantity, converts a unit or reads a file.
+
+Sources: `crates/ecad-field/src/`, `crates/ecad-egui/src/field/`, `scene3d/fields.rs` and
+`canvas/field.rs`. Tests: `crates/ecad-field/tests/`, `crates/ecad-egui/tests/fields.rs`, the test
+modules in those files, and `field-viewer --verify` for the pixels.
+
+## PV-FIELD-1 Values
+
+- **1.1** Places are in the scene of PV-SCN-1: millimetres, right-handed, Z up. Values are `f32`.
+- **1.2** Each sample has a value or a reason for having none: masked by the host, missing, or not a
+  number. 0 is a value.
+- **1.3** Between samples a value is mixed only when every corner that counts has one. A gap is never
+  filled.
+- **1.4** `Samples::version` differs between any two sets of samples. Views upload a set once.
+- **1.5** `Grid2` has samples at equal steps in two directions, which need not be perpendicular.
+  `Interpolation::Nearest` shows a cell around each sample.
+
+## PV-FIELD-2 Colour scale
+
+- **2.1** One `ColorScale` colours the 3D view, the 2D view and the legend. Its bounds do not follow
+  the data, so views that share it can be compared.
+- **2.2** The mapping is linear, logarithmic, symmetric about 0 or cyclic. The bounds lie at exactly 0
+  and 1; those of a cyclic scale are the same colour.
+- **2.3** `ColorScale::automatic` holds every value of a `Stats`. A constant field gets a range around
+  its value. Without a value there is no scale. `Stats::union` joins layers and frames.
+- **2.4** A value out of range has the colour of the end it passed, with a pattern. Not positive on a
+  logarithmic scale, masked and not a number have patterns of their own. A missing value is not drawn.
+- **2.5** Isolines are counted from 0, or as lines for each decade.
+- **2.6** Viridis, a diverging and a cyclic palette are built in.
+- **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has.
+
+## PV-FIELD-3 Layers
+
+- **3.1** A `FieldLayer` is made for one revision of a scene. Data for another revision, a mesh that is
+  not in the scene, a wrong number of samples and an index outside are refused, and nothing of the
+  refused data is kept.
+- **3.2** Samples belong to a mesh by its `MeshId`, never by its place in a list, its size or its
+  position.
+- **3.3** `on_vertices` mixes over each triangle, `on_triangles` and `on_cells` give flat colours,
+  `on_grid` reads a grid at each point no farther than `reach` from it.
+- **3.4** `on_surface` takes a mesh of the host with its own triangles and a transform. With `on` it is
+  shown and hidden with that mesh.
+- **3.5** `FieldInfo` has the field, its name, its unit and its frame. A frame is matched by every bit of
+  its index, time, frequency and phase.
+
+## PV-FIELD-4 Drawing
+
+- **4.1** The colours are those of the legend, without light and shade.
+- **4.2** A field is drawn with the triangles of the surface it is on, at the same depth. Holes, slots,
+  clearances and hidden layers stay as they are.
+- **4.3** `Scene3dView::surroundings` shows the rest of the scene solid, see-through or not at all, or
+  draws the field through it. Without a field it has no effect.
+- **4.4** Another scale, camera or visibility uploads no samples and no mesh. New samples upload only
+  themselves.
+- **4.5** A layer of another revision is not drawn and not probed until its scene is back.
+- **4.6** Meshes that load later or are filtered keep the values given for them.
+- **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of
+  the board to the near one with the active layer last, under the selection. Its own layer switches
+  apply.
+- **4.8** Without fields both views draw what they drew before. With one, an idle view asks for no
+  frame.
+- **4.9** `fields_unavailable` is true when fields cannot be drawn. The views and the probes still work.
+
+## PV-FIELD-5 Probes
+
+- **5.1** `Scene3dEvents::probe` and `ViewEvents::probe` say what is under the pointer, `probe_clicked`
+  what was clicked. `probe_at` asks without the pointer.
+- **5.2** A probe has the instance, mesh, layer, triangle, sample, place in the scene and in the mesh,
+  field, unit, frame, value or reason for none, and whether the value was mixed.
+- **5.3** The value comes from the samples by the rules of the shader, never from a colour.
+- **5.4** Only what is seen is probed: a solid surface in front has the probe, without a value when no
+  field is on it. See-through and hidden surroundings let it pass.
+- **5.5** A linear field is read to within 2e-5 at coordinates of a small board: vertices are kept in
+  single precision.
+- **5.6** A `Pin` marks a probe in the view while its place is seen. `read_again` reads the same place
+  after the samples changed.
+
+## Known gaps
+
+- With `on_vertices` a field that bends within one large triangle is drawn and read as if it did not.
+  Use a grid there.
+- Where many surfaces of one height overlap in the 2D view, the last one drawn is seen; the 3D view
+  has them at their own depths.

@@ -6,8 +6,8 @@ use ecad_field::{SnapshotKey, V3};
 use egui::{Pos2, Rect};
 
 use super::fields::Setting;
-use super::{PickKey, Projection, Scene3dData, Scene3dView, Shown};
-use crate::field::vectors::pick::{ALL, Sight, pick};
+use super::{Clip, PickKey, Projection, Scene3dData, Scene3dView, Shown};
+use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{self, VectorLayer, VectorProbe};
 
 /// Millimetres by which arrows and lines are drawn nearer to the eye than they are, so that those
@@ -71,7 +71,8 @@ impl Scene3dView {
     /// Shows arrows and lines, the last on top of those at the same place. Each comes with the
     /// snapshot that its field shows now: a layer made of another field, frame or phase is neither
     /// drawn nor probed ([`Self::outdated_vectors`]), and neither is one for a scene of another
-    /// revision. [`Self::surroundings`] holds for them as for fields.
+    /// revision. [`Self::surroundings`] holds for them as for fields. A [`Self::clip`] of all bodies cuts
+    /// them too; one of chosen meshes leaves them whole.
     pub fn set_vectors(&mut self, layers: Vec<(Arc<VectorLayer>, SnapshotKey)>) {
         if !vectors::same(&self.vectors.layers, &layers) {
             self.vectors.layers = Arc::new(layers);
@@ -125,7 +126,7 @@ impl Scene3dView {
                 rect,
                 eye: [eye.0[0], eye.0[1], eye.0[2], eye.1],
                 lift: LIFT,
-                clip: [ALL; 2],
+                clip: Clip::kept(self.clip.as_ref().filter(|c| c.cuts_everything())),
             },
         }
     }
@@ -140,6 +141,7 @@ impl Scene3dView {
             camera: self.camera,
             shown,
             generation: self.data.generation,
+            cut: self.cuts.serial,
         };
         let setting = self.setting();
         if let Some((last, with, probe)) = &self.vectors.last

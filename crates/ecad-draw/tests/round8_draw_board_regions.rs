@@ -3,7 +3,7 @@
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Item, Owner, Prim, Pt, point_in_ring};
 use ecad_model::Board;
-use ecad_model::board::{Graphic, StackRegion, Track, Via, ViaMask};
+use ecad_model::board::{Graphic, StackRegion, Track, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Contour, Coord, Point, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 
@@ -172,6 +172,7 @@ fn via_lands_go_by_their_centre() {
             net: None,
             mask: [ViaMask::Covered; 2],
             layer_diameters: vec![],
+            protection: ViaProtection::default(),
         });
         let items = top_items(&b);
         let vias = items

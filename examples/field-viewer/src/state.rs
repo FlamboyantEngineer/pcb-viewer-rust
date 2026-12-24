@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use ecad_egui::Surroundings;
 use ecad_egui::scene3d::{OrbitCamera, Projection, ViewPreset};
+use ecad_egui::section::{Facing, SectionPlane};
 use ecad_field::V3;
 use ecad_model::layer::Side;
 
@@ -20,6 +21,38 @@ pub enum Panes {
     Scene,
     /// The 2D view alone.
     Drawing,
+    /// 3D beside the section. In a narrow window the section alone.
+    Section,
+}
+
+/// What the cut takes a part away of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cuts {
+    /// Everything.
+    All,
+    /// The lid. The board stays whole.
+    Lid,
+}
+
+/// Where the plane with values lies.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sampled {
+    /// There is none.
+    Off,
+    /// In the cut, and moving with it.
+    Linked,
+    /// Somewhere of its own.
+    Own(SectionPlane),
+}
+
+/// What the plane with values is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The formula, at every point.
+    Formula,
+    /// Level layers of samples at a few heights, as some solvers give them. Between two layers the
+    /// values are interpolated.
+    Layers,
 }
 
 /// The camera of the 3D view. What is `None` follows from fitting the scene to the view.
@@ -46,12 +79,14 @@ pub enum Covered {
     Top,
     /// Everything: board, components and lid.
     All,
+    /// No surface: only the plane has values.
+    Nothing,
 }
 
 /// Everything the window shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
-    /// `view=both|3d|2d`.
+    /// `view=both|3d|2d|section`.
     pub panes: Panes,
     /// `side=top|bottom`: the side the 2D view looks at.
     pub side: Side,
@@ -70,7 +105,7 @@ pub struct State {
     pub components: bool,
     /// `field=off` or one of [`Field::key`].
     pub field: Option<Field>,
-    /// `on=copper|top|all`: what the field lies on.
+    /// `on=copper|top|all|none`: what the field lies on.
     pub on: Covered,
     /// `around=solid|hidden|through` or an opacity: how the rest is shown.
     pub around: Surroundings,
@@ -100,6 +135,25 @@ pub struct State {
     pub spacing: f32,
     /// `ontop=on|off`: arrows and lines over everything.
     pub on_top: bool,
+    /// `cut=off|xy|xz|yz` or `tilt,turn` in degrees, `cutat` in millimetres and `cutflip=on|off`:
+    /// where the scene is cut open.
+    pub cut: Option<SectionPlane>,
+    /// `cuts=all|lid`.
+    pub cuts: Cuts,
+    /// `slab=off` or the millimetres that are kept behind the cut.
+    pub slab: Option<f64>,
+    /// `plane=off|linked` or a direction as in `cut`, with `planeat` and `planeflip`: the plane
+    /// with values of the field.
+    pub plane: Sampled,
+    /// `source=formula|layers`.
+    pub source: Source,
+    /// `handle=on|off`: the handle in the 3D view that moves the plane, or else the cut.
+    pub handle: bool,
+    /// `seccenter=u,v` and `secscale`: the place in the plane that is in the middle of the section
+    /// view, millimetres, and its points for each millimetre. What is left out fits the scene.
+    pub sec_center: Option<[f32; 2]>,
+    /// See `sec_center`.
+    pub sec_scale: Option<f32>,
 }
 
 impl Default for State {
@@ -136,6 +190,14 @@ impl Default for State {
             length: Length::Direction,
             spacing: 1.0,
             on_top: false,
+            cut: None,
+            cuts: Cuts::All,
+            slab: None,
+            plane: Sampled::Off,
+            source: Source::Formula,
+            handle: true,
+            sec_center: None,
+            sec_scale: None,
         }
     }
 }
@@ -183,7 +245,59 @@ fn positive(value: &str) -> Option<f32> {
     number(value).filter(|v| *v > 0.0)
 }
 
+/// A direction of a section: `xy`, `xz`, `yz` or `tilt,turn`.
+fn facing(value: &str) -> Option<Facing> {
+    Some(match value {
+        "xy" => Facing::Xy,
+        "xz" => Facing::Xz,
+        "yz" => Facing::Yz,
+        angles => {
+            let [tilt, turn] = numbers(angles)?;
+            Facing::Tilted { tilt, turn }
+        }
+    })
+}
+
+fn turned(section: SectionPlane, value: &str) -> Option<SectionPlane> {
+    let facing = facing(value)?;
+    Some(SectionPlane { facing, ..section })
+}
+
+/// The words of a section, with `key` before each.
+fn write_section(
+    f: &mut std::fmt::Formatter<'_>,
+    key: &str,
+    section: &SectionPlane,
+) -> std::fmt::Result {
+    match section.facing {
+        Facing::Xy => write!(f, " {key}=xy")?,
+        Facing::Xz => write!(f, " {key}=xz")?,
+        Facing::Yz => write!(f, " {key}=yz")?,
+        Facing::Tilted { tilt, turn } => write!(f, " {key}={tilt},{turn}")?,
+    }
+    write!(f, " {key}at={}", section.offset)?;
+    if section.reversed {
+        write!(f, " {key}flip=on")?;
+    }
+    Ok(())
+}
+
 impl State {
+    /// The section the 2D view of it shows: the plane with values, or else the cut.
+    pub fn section(&self) -> Option<SectionPlane> {
+        match self.plane {
+            Sampled::Own(section) => Some(section),
+            Sampled::Linked | Sampled::Off => self.cut,
+        }
+    }
+
+    fn own_plane(&mut self) -> Option<&mut SectionPlane> {
+        match &mut self.plane {
+            Sampled::Own(section) => Some(section),
+            Sampled::Linked | Sampled::Off => None,
+        }
+    }
+
     /// Changes one setting, given as `key=value`.
     ///
     /// # Errors
@@ -204,6 +318,7 @@ impl State {
                     "both" => Panes::Both,
                     "3d" => Panes::Scene,
                     "2d" => Panes::Drawing,
+                    "section" => Panes::Section,
                     _ => return None,
                 }
             }
@@ -254,6 +369,7 @@ impl State {
                     "copper" => Covered::Copper,
                     "top" => Covered::Top,
                     "all" => Covered::All,
+                    "none" => Covered::Nothing,
                     _ => return None,
                 }
             }
@@ -301,6 +417,37 @@ impl State {
             }
             "spacing" => self.spacing = number(value).filter(|v| (0.25..=10.0).contains(v))?,
             "ontop" => self.on_top = on_off(value)?,
+            "cut" if value == "off" => self.cut = None,
+            "cut" => self.cut = Some(turned(self.cut.unwrap_or_default(), value)?),
+            "cutat" => self.cut.as_mut()?.offset = numbers::<f64, 1>(value)?[0],
+            "cutflip" => self.cut.as_mut()?.reversed = on_off(value)?,
+            "cuts" => {
+                self.cuts = match value {
+                    "all" => Cuts::All,
+                    "lid" => Cuts::Lid,
+                    _ => return None,
+                }
+            }
+            "slab" if value == "off" => self.slab = None,
+            "slab" => self.slab = Some(numbers::<f64, 1>(value).filter(|[v]| *v > 0.0)?[0]),
+            "plane" if value == "off" => self.plane = Sampled::Off,
+            "plane" if value == "linked" => self.plane = Sampled::Linked,
+            "plane" => {
+                let own = self.own_plane().copied().unwrap_or_default();
+                self.plane = Sampled::Own(turned(own, value)?);
+            }
+            "planeat" => self.own_plane()?.offset = numbers::<f64, 1>(value)?[0],
+            "planeflip" => self.own_plane()?.reversed = on_off(value)?,
+            "source" => {
+                self.source = match value {
+                    "formula" => Source::Formula,
+                    "layers" => Source::Layers,
+                    _ => return None,
+                }
+            }
+            "seccenter" => self.sec_center = Some(numbers(value)?),
+            "secscale" => self.sec_scale = Some(positive(value)?),
+            "handle" => self.handle = on_off(value)?,
             _ => return None,
         }
         Some(())
@@ -315,6 +462,7 @@ impl std::fmt::Display for State {
             Panes::Both => "both",
             Panes::Scene => "3d",
             Panes::Drawing => "2d",
+            Panes::Section => "section",
         };
         let side = match self.side {
             Side::Top => "top",
@@ -354,6 +502,7 @@ impl std::fmt::Display for State {
             Covered::Copper => "copper",
             Covered::Top => "top",
             Covered::All => "all",
+            Covered::Nothing => "none",
         };
         write!(f, " on={covered} around=")?;
         match self.around {
@@ -392,6 +541,32 @@ impl std::fmt::Display for State {
         write!(f, " phase={} retrace={}", self.phase, on(self.retrace))?;
         write!(f, " seeds={seeds} length={length} spacing={}", self.spacing)?;
         write!(f, " ontop={}", on(self.on_top))?;
+        if let Some(cut) = &self.cut {
+            write_section(f, "cut", cut)?;
+        }
+        if self.cuts == Cuts::Lid {
+            write!(f, " cuts=lid")?;
+        }
+        if let Some(slab) = self.slab {
+            write!(f, " slab={slab}")?;
+        }
+        match &self.plane {
+            Sampled::Off => {}
+            Sampled::Linked => write!(f, " plane=linked")?,
+            Sampled::Own(section) => write_section(f, "plane", section)?,
+        }
+        if self.source == Source::Layers {
+            write!(f, " source=layers")?;
+        }
+        if !self.handle {
+            write!(f, " handle=off")?;
+        }
+        if let Some([u, v]) = self.sec_center {
+            write!(f, " seccenter={u},{v}")?;
+        }
+        if let Some(scale) = self.sec_scale {
+            write!(f, " secscale={scale}")?;
+        }
         Ok(())
     }
 }
@@ -420,6 +595,34 @@ mod tests {
         assert_eq!(read(&state.to_string()).unwrap(), state);
         let plain = State::default();
         assert_eq!(read(&plain.to_string()).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_section_reads_back_and_its_place_needs_a_direction_first() {
+        let words = "view=section on=none cut=xz cutat=-0.75 cutflip=on cuts=lid slab=2.5 \
+                     plane=40,-120 planeat=1.25 source=layers handle=off seccenter=1,-2.5 secscale=80";
+        let state = read(words).unwrap();
+        let own = SectionPlane {
+            facing: Facing::Tilted {
+                tilt: 40.0,
+                turn: -120.0,
+            },
+            offset: 1.25,
+            reversed: false,
+        };
+        assert_eq!(state.section(), Some(own));
+        assert_eq!(read(&state.to_string()).unwrap(), state);
+        let linked = read("cut=yz cutat=2 plane=linked").unwrap();
+        assert_eq!(linked.section(), linked.cut);
+        assert_eq!(read(&linked.to_string()).unwrap(), linked);
+        // Another direction keeps the place.
+        assert_eq!(
+            read("cut=yz cutat=2 cut=xy").unwrap().cut.unwrap().offset,
+            2.0
+        );
+        for word in ["cutat=1", "planeat=1", "slab=0", "cut=xx", "plane=1"] {
+            assert!(read(word).is_err(), "{word}");
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //!   natively and WebGL 2 on the web.
 //!
 //! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
+//! - [`section`] cuts a scene open with a plane and shows what lies in it.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -49,19 +50,21 @@ mod glsl;
 #[cfg(feature = "legend")]
 pub mod legend;
 pub mod scene3d;
+pub mod section;
 
 pub use camera::Camera2d;
 pub use canvas::{
     DrawingView, Highlight, LayerStyle, NET_DIM, NavigationScheme, Overlay, OverlayKind,
     SelectionLook, ViewEvents,
 };
-pub use field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
+pub use field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use legend::layer_legend;
 pub use scene3d::{
-    ComponentBatches, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera,
-    Projection, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
+    Clip, ComponentBatches, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
+    OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
 };
+pub use section::{Section, SectionEvents, SectionPlane, SectionView, section_controls};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the
 /// keyboard focus do, never what is typed in a text field or meant as a shortcut of the

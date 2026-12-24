@@ -9,14 +9,19 @@ use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
 use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
 use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
 use ecad_egui::scene3d::{Scene3dView, ViewPreset};
-use ecad_field::{Reading, Stats};
+use ecad_egui::section::{
+    Facing, Section, SectionPlane, SectionView, layer_heights, section_controls,
+};
+use ecad_egui::{FieldPlane, PlaneDrag};
+use ecad_field::{Reading, Stats, Volume};
 use ecad_model::layer::Side;
 use eframe::egui::{self, Color32, RichText, Ui};
 
 use crate::board::{BoardError, BoardScene, LAYERS};
 use crate::fields::{Field, NOTICE};
 use crate::heatmap::heatmap;
-use crate::state::{Covered, Panes, State};
+use crate::planes;
+use crate::state::{Covered, Cuts, Panes, Sampled, Source, State};
 use crate::vectors::{self, Copper, Length, Seeds, VectorField};
 
 /// A window narrower than this, in points, shows one view at a time.
@@ -79,6 +84,28 @@ struct Vectors {
     clicked: Option<VectorProbe>,
 }
 
+/// What the planes were last made for. They are made again as they move, and nothing else is.
+#[derive(Debug, Clone, PartialEq)]
+struct Laid {
+    cut: Option<SectionPlane>,
+    cuts: Cuts,
+    slab: Option<f64>,
+    plane: Sampled,
+    source: Source,
+}
+
+impl Laid {
+    fn of(state: &State) -> Self {
+        Self {
+            cut: state.cut,
+            cuts: state.cuts,
+            slab: state.slab,
+            plane: state.plane,
+            source: state.source,
+        }
+    }
+}
+
 /// The example without its window. Keep it between frames.
 #[derive(Debug)]
 pub struct Viewer {
@@ -92,6 +119,11 @@ pub struct Viewer {
     state: State,
     built: Option<Built>,
     heatmap: Option<(Arc<FieldLayer>, Stats)>,
+    /// The view of the section.
+    pub section: SectionView,
+    laid: Option<Laid>,
+    volume: Option<Arc<dyn Volume<f32>>>,
+    plane: Option<Arc<FieldPlane>>,
     /// What the pointer reads, in whichever view it is.
     hovered: Option<Probe>,
     pinned: Option<Probe>,
@@ -99,8 +131,8 @@ pub struct Viewer {
     /// Where the 3D view is, and the legend over it.
     area: egui::Rect,
     over: [egui::Rect; 2],
-    /// The cameras of the state are still to be given to the 3D and the 2D view.
-    place: [bool; 2],
+    /// The cameras of the state are still to be given to the 3D view, the 2D view and the section.
+    place: [bool; 3],
 }
 
 impl Viewer {
@@ -141,11 +173,15 @@ impl Viewer {
             state,
             built: None,
             heatmap: None,
+            section: SectionView::default(),
+            laid: None,
+            volume: None,
+            plane: None,
             hovered: None,
             pinned: None,
             area: egui::Rect::NOTHING,
             over: [egui::Rect::NOTHING; 2],
-            place: [true; 2],
+            place: [true; 3],
         })
     }
 
@@ -157,18 +193,21 @@ impl Viewer {
     /// Shows something else, with the cameras of `state`.
     pub fn set_state(&mut self, state: State) {
         self.state = state;
-        self.place = [true; 2];
+        self.place = [true; 3];
+        self.pinned = None;
     }
 
     /// Whether the last frame showed the state with its cameras in every open view, and no lines are
     /// on their way.
     pub fn settled(&self) -> bool {
-        let [scene, drawing] = self.place;
+        let [scene, drawing, section] = self.place;
         !self.vectors.work.is_running()
             && self.built.as_ref() == Some(&Built::of(&self.state))
             && !match self.state.panes {
                 Panes::Both => scene || drawing,
                 Panes::Scene => scene,
+                // A narrow window shows no scene beside it.
+                Panes::Section => section,
                 Panes::Drawing => drawing,
             }
     }
@@ -176,9 +215,44 @@ impl Viewer {
     /// Gives the views what changed. Neither the board nor its buffers are built again.
     fn build(&mut self) {
         let wanted = Built::of(&self.state);
-        if self.built.as_ref() == Some(&wanted) {
-            return;
+        if self.built.as_ref() != Some(&wanted) {
+            self.build_scene(wanted);
         }
+        let wanted = Laid::of(&self.state);
+        if self.laid.as_ref() != Some(&wanted) {
+            self.lay(wanted);
+        }
+    }
+
+    /// Puts the cut and the plane with values where they belong.
+    fn lay(&mut self, wanted: Laid) {
+        let data = &self.board.data;
+        let clip = planes::clip(data, &self.state);
+        debug_assert!(clip.is_ok(), "{clip:?}");
+        self.scene.clip = clip.ok().flatten();
+        let source = |l: &Laid| (l.source, l.plane != Sampled::Off);
+        if self.laid.as_ref().map(source) != Some(source(&wanted)) {
+            let volume = planes::volume(data, &self.state);
+            debug_assert!(volume.is_ok(), "{volume:?}");
+            self.volume = volume.ok().flatten();
+        }
+        let made = match (&self.volume, &self.heatmap) {
+            (Some(volume), Some((layer, _))) => {
+                planes::plane(data, &self.state, volume, layer.scale())
+            }
+            _ => Ok(None),
+        };
+        debug_assert!(made.is_ok(), "{made:?}");
+        self.plane = made.ok().flatten().map(Arc::new);
+        self.scene
+            .set_field_planes(self.plane.iter().map(Arc::clone).collect());
+        if self.laid.replace(wanted).is_none() {
+            // The same place, in the new field.
+            self.pinned = self.pinned.take().and_then(|p| self.scene.read_again(&p));
+        }
+    }
+
+    fn build_scene(&mut self, wanted: Built) {
         self.scene.set_data(self.board.visible(&self.state));
         self.scene
             .set_net_overlay(self.board.pad_overlay(&self.state));
@@ -207,8 +281,7 @@ impl Viewer {
             let layers: Vec<_> = self.heatmap.iter().map(|(l, _)| Arc::clone(l)).collect();
             self.scene.set_fields(layers.clone());
             self.drawing.set_fields(&self.board.data, layers);
-            // The same places, in the new field.
-            self.pinned = self.pinned.take().and_then(|p| self.scene.read_again(&p));
+            self.laid = None;
         }
         self.scene.surroundings = wanted.around;
         self.built = Some(wanted);
@@ -289,12 +362,7 @@ impl Viewer {
         let before = (self.hovered.take(), self.vectors.hovered.take());
         match self.state.panes {
             Panes::Both if !narrow => {
-                let half = ui.available_width() / 2.0;
-                egui::Panel::left("scene")
-                    .exact_size(half)
-                    .resizable(false)
-                    .frame(egui::Frame::NONE)
-                    .show(ui, |ui| self.show_scene(ui));
+                self.beside(ui);
                 self.show_drawing(ui);
             }
             Panes::Both | Panes::Scene => {
@@ -303,9 +371,93 @@ impl Viewer {
                 self.place[1] &= self.state.panes != Panes::Both;
             }
             Panes::Drawing => self.show_drawing(ui),
+            Panes::Section if !narrow => {
+                self.beside(ui);
+                self.show_section(ui);
+            }
+            Panes::Section => {
+                self.area = egui::Rect::NOTHING;
+                self.show_section(ui);
+            }
         }
         if (&self.hovered, &self.vectors.hovered) != (&before.0, &before.1) {
             // The line below the views was laid out before them.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The 3D view in the left half.
+    fn beside(&mut self, ui: &mut Ui) {
+        let half = ui.available_width() / 2.0;
+        egui::Panel::left("scene")
+            .exact_size(half)
+            .resizable(false)
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.show_scene(ui));
+    }
+
+    fn pins(&self) -> Vec<Pin> {
+        let label = self.state.pad.clone().unwrap_or_default();
+        let pin = |probe: &Probe| Pin {
+            probe: probe.clone(),
+            label: label.clone(),
+        };
+        self.pinned.iter().map(pin).collect()
+    }
+
+    /// Takes the plane in the hand to where it is dragged.
+    fn drag(&mut self, drag: &PlaneDrag) {
+        let heights = layer_heights(&self.board.data);
+        let moved = match &mut self.state.plane {
+            Sampled::Own(own) => Some(own),
+            Sampled::Linked | Sampled::Off => self.state.cut.as_mut(),
+        };
+        if let Some(section) = moved {
+            section.follow(drag, &heights);
+        }
+    }
+
+    fn show_section(&mut self, ui: &mut Ui) {
+        let plane = self.state.section().and_then(|s| s.plane().ok());
+        let Some(plane) = plane else {
+            self.place[2] = false;
+            ui.centered_and_justified(|ui| ui.label("Switch a cut or a plane on in \"Section\"."));
+            return;
+        };
+        let scene = Arc::clone(self.scene.data());
+        let pins = self.pins();
+        let content = Section {
+            scene: &scene,
+            plane: &plane,
+            field: self.plane.as_ref(),
+            pins: &pins,
+        };
+        let place = std::mem::take(&mut self.place[2]);
+        if place {
+            self.section.fit();
+        }
+        let events = self.section.show(ui, &content);
+        if place && (self.state.sec_center, self.state.sec_scale) != (None, None) {
+            let mut camera = self.section.camera;
+            camera.center = self.state.sec_center.unwrap_or(camera.center);
+            camera.scale = self.state.sec_scale.unwrap_or(camera.scale);
+            self.section.restore_camera(camera, &plane);
+            ui.ctx().request_repaint();
+        }
+        if let Some(at) = self.state.probe.filter(|_| place && self.pinned.is_none())
+            && plane.distance(at).abs() < 1e-3
+        {
+            self.pinned = self.section.probe_at(&content, plane.project(at));
+            ui.ctx().request_repaint();
+        }
+        self.state.sec_center = Some(self.section.camera.center);
+        self.state.sec_scale = Some(self.section.camera.scale);
+        if events.probe.is_some() {
+            self.hovered = events.probe;
+        }
+        if events.clicked {
+            self.state.probe = events.probe_clicked.as_ref().map(|p| p.world);
+            self.pinned = events.probe_clicked;
             ui.ctx().request_repaint();
         }
     }
@@ -320,13 +472,14 @@ impl Viewer {
             self.scene.camera.pitch = orbit.pitch;
             self.scene.camera.projection = orbit.projection;
         }
-        self.scene.pins = (self.pinned.iter())
-            .map(|probe| Pin {
-                probe: probe.clone(),
-                label: self.state.pad.clone().unwrap_or_default(),
-            })
-            .collect();
+        self.scene.pins = self.pins();
+        self.scene.plane_handle = (self.state.section().filter(|_| self.state.handle))
+            .and_then(|section| section.plane().ok());
         let events = self.scene.show(ui, &BTreeSet::new());
+        if let Some(drag) = events.plane_dragged {
+            self.drag(&drag);
+            ui.ctx().request_repaint();
+        }
         if events.probe.is_some() {
             self.hovered = events.probe;
         }
@@ -380,7 +533,7 @@ impl Viewer {
     /// The colours of the field over the lower left corner of the 3D view.
     fn legend(&mut self, ui: &Ui) {
         self.over[0] = egui::Rect::NOTHING;
-        let Some((layer, stats)) = &self.heatmap else {
+        let Some((layer, all)) = &self.heatmap else {
             return;
         };
         let height = (self.area.height() * 0.5).min(260.0);
@@ -391,6 +544,9 @@ impl Viewer {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     let title = self.state.field.map_or("", Field::key);
+                    let on_plane = self.plane.as_ref().map(|p| p.stats());
+                    let stats = on_plane.filter(|_| self.state.on == Covered::Nothing);
+                    let stats = stats.as_ref().unwrap_or(all);
                     color_legend(ui, title, layer.scale(), Some(stats), height);
                 });
             });
@@ -496,9 +652,13 @@ impl Viewer {
                 }
             } else {
                 ui.selectable_value(&mut panes, Panes::Both, "3D and 2D");
+                ui.selectable_value(&mut panes, Panes::Section, "3D and section");
             }
             ui.selectable_value(&mut panes, Panes::Scene, "3D");
             ui.selectable_value(&mut panes, Panes::Drawing, "2D");
+            if narrow {
+                ui.selectable_value(&mut panes, Panes::Section, "Section");
+            }
             // A narrow window leaves `view=both` as it is until a tab is pressed.
             if !(narrow && state.panes == Panes::Both && panes == Panes::Scene) {
                 state.panes = panes;
@@ -547,6 +707,7 @@ impl Viewer {
                     (Covered::Copper, "On all copper"),
                     (Covered::Top, "On top copper"),
                     (Covered::All, "On every surface"),
+                    (Covered::Nothing, "On no surface"),
                 ] {
                     ui.radio_value(&mut state.on, on, name);
                 }
@@ -568,10 +729,28 @@ impl Viewer {
                 let slider = egui::Slider::new(&mut state.phase, 0.0..=359.0);
                 ui.add(slider.integer().suffix("°").text("phase"));
             }
+            section_menu(ui, state);
             if ui.button("Copy state").clicked() {
                 ui.ctx().copy_text(state.to_string());
             }
         });
+        let scene = &self.board.data;
+        if let Some(cut) = &mut state.cut {
+            ui.push_id("cut", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Cut");
+                    section_controls(ui, cut, scene);
+                });
+            });
+        }
+        if let Sampled::Own(own) = &mut state.plane {
+            ui.push_id("plane", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Values");
+                    section_controls(ui, own, scene);
+                });
+            });
+        }
     }
 
     fn readout(&self, ui: &mut Ui) {
@@ -608,6 +787,7 @@ impl Viewer {
                     let value = match probe.reading {
                         Reading::Value(v) => format!("{v:.4} {}", field.unit().unwrap_or_default()),
                         Reading::None(why) if probe.field.is_some() => format!("{why:?}"),
+                        Reading::None(_) if probe.cut_face => "cut face, no field".into(),
                         Reading::None(_) => "no field here".into(),
                     };
                     let on = probe.layer.as_deref().unwrap_or(&probe.name);
@@ -621,7 +801,7 @@ impl Viewer {
                     ));
                 }
                 None => {
-                    ui.label("Point at the copper to read it, click to pin.");
+                    ui.label("Point at a value to read it, click to pin.");
                 }
             }
         });
@@ -685,6 +865,43 @@ fn vector_menu(ui: &mut Ui, state: &mut State) {
     ui.checkbox(&mut state.on_top, "Over everything");
 }
 
+/// Upright through pad U1.9, where the lid has its slot.
+const FIRST_CUT: SectionPlane = SectionPlane {
+    facing: Facing::Xz,
+    offset: -0.75,
+    reversed: false,
+};
+
+/// What is cut and where values are shown between the surfaces.
+fn section_menu(ui: &mut Ui, state: &mut State) {
+    ui.menu_button("Section", |ui| {
+        let mut cut = state.cut.is_some();
+        if ui.checkbox(&mut cut, "Cut open").changed() {
+            state.cut = cut.then_some(FIRST_CUT);
+        }
+        ui.add_enabled_ui(cut, |ui| {
+            ui.radio_value(&mut state.cuts, Cuts::All, "Through everything");
+            ui.radio_value(&mut state.cuts, Cuts::Lid, "Through the lid");
+            let mut slab = state.slab.is_some();
+            if ui.checkbox(&mut slab, "Keep 2 mm only").changed() {
+                state.slab = slab.then_some(2.0);
+            }
+        });
+        ui.separator();
+        ui.radio_value(&mut state.plane, Sampled::Off, "No plane with values");
+        ui.radio_value(&mut state.plane, Sampled::Linked, "Values in the cut");
+        let own = matches!(state.plane, Sampled::Own(_));
+        if ui.radio(own, "Values in a plane of their own").clicked() && !own {
+            state.plane = Sampled::Own(state.cut.unwrap_or(FIRST_CUT));
+        }
+        ui.separator();
+        ui.radio_value(&mut state.source, Source::Formula, "From the formula");
+        ui.radio_value(&mut state.source, Source::Layers, "From six level layers");
+        ui.separator();
+        ui.checkbox(&mut state.handle, "Handle in 3D");
+    });
+}
+
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
@@ -707,6 +924,46 @@ mod tests {
         // The painted shapes need a GPU; the state after the frame does not.
         let mut output = ctx.run_ui(input, |ui| viewer.show(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_pin_in_the_plane_is_read_again_in_another_field() {
+        let mut v = viewer(
+            "view=section lid=on cut=xz cutat=-0.75 plane=linked on=none field=linear \
+             probe=7.8,-0.75,1.4",
+        );
+        frame(&mut v, 1000.0);
+        let read = |v: &Viewer| v.pinned.as_ref().and_then(|p| p.reading.value()).unwrap();
+        assert!((read(&v) - 2.1).abs() < 1e-4);
+        v.state.field = Some(Field::Bump);
+        frame(&mut v, 1000.0);
+        let expected = crate::fields::bump([7.8, -0.75, 1.4]) as f32;
+        assert!((read(&v) - expected).abs() < 1e-5);
+        // A plane that moves on leaves it where it is.
+        v.state.cut.as_mut().unwrap().offset = 1.0;
+        let scene = Arc::clone(v.scene.data());
+        frame(&mut v, 1000.0);
+        assert!((read(&v) - expected).abs() < 1e-5);
+        assert!(
+            Arc::ptr_eq(v.scene.data(), &scene),
+            "the scene is not built again"
+        );
+        v.set_state(State::default());
+        assert!(v.pinned.is_none());
+    }
+
+    #[test]
+    fn a_cut_of_the_lid_leaves_the_board_whole() {
+        let mut v = viewer("lid=on cut=xy cutat=0 cuts=lid slab=0.5");
+        frame(&mut v, 1000.0);
+        let clip = v.scene.clip.clone().unwrap();
+        assert_eq!(clip.planes().count(), 2);
+        for mesh in &v.scene.data().meshes {
+            assert_eq!(clip.cuts(mesh.id), &*mesh.name == "lid", "{}", mesh.name);
+        }
+        v.state.cut = None;
+        frame(&mut v, 1000.0);
+        assert!(v.scene.clip.is_none());
     }
 
     fn viewer(words: &str) -> Viewer {
