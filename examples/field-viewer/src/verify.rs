@@ -65,9 +65,15 @@ fn item_at(viewer: &mut Viewer, p: Pos2) -> Option<(usize, bool, usize)> {
     })
 }
 
-/// Compares arrows and lines in `image` with what is picked: the middle of a line has the colour of
-/// the magnitude read there, and where nothing is picked the picture is that without them. Points
-/// where one meets another or an edge that hides it are left out.
+/// Whether the pixels around one have its colour, so that it is inside something.
+fn is_flat(image: &ColorImage, p: Pos2, density: f32) -> bool {
+    let here = pixel(image, p, density);
+    (AROUND.iter()).all(|d| pixel(image, p + *d / (1.5 * density), density) == here)
+}
+
+/// Compares arrows and lines in `image` with what is picked: the inside of an arrow and the middle of
+/// a line have the colour of the magnitude read there, and where nothing is picked the picture is
+/// that without them. Points where one meets another or an edge that hides it are left out.
 pub fn verify_vectors(
     viewer: &mut Viewer,
     image: &ColorImage,
@@ -86,7 +92,15 @@ pub fn verify_vectors(
         let agrees = if let Some(probe) = &probe {
             let world = probe.world.map(|v| v as f32);
             let at = viewer.scene.project(world);
-            let on = at.is_some_and(|at| at.distance(p) * density < 0.5);
+            let on = match probe.item {
+                // The place of an arrow is that of its sample, so any point inside it will do.
+                VectorItem::Arrow { .. } => {
+                    let plain = before.is_some_and(|b| close(pixel(b, p, density), got));
+                    let beside = plain || close(got, OUTLINE);
+                    !beside && is_flat(image, p, density)
+                }
+                VectorItem::Line { .. } => at.is_some_and(|at| at.distance(p) * density < 0.5),
+            };
             let scale = viewer.scene.vectors()[probe.layer].0.paint().scale();
             match scale.filter(|_| on).map(|s| s.paint(probe.magnitude)) {
                 Some(Ink::Color(c)) => close(c, got),
