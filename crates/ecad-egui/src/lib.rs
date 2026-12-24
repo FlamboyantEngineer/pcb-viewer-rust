@@ -5,6 +5,8 @@
 //!   highlighting and review-marker overlays.
 //! - `legend::layer_legend` (feature `legend`) lists a view's layers with visibility toggles, in
 //!   the `rusty-components` design system.
+//! - `item::ItemView` (feature `legend`) shows the symbol, footprint and 3D model of a library part
+//!   beside each other.
 //! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
 //!   natively and WebGL 2 on the web.
 //!
@@ -45,6 +47,8 @@ pub mod canvas;
 pub mod fonts;
 mod glsl;
 #[cfg(feature = "legend")]
+pub mod item;
+#[cfg(feature = "legend")]
 pub mod legend;
 pub mod navigation;
 pub mod scene3d;
@@ -56,6 +60,8 @@ pub use canvas::{
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
+#[cfg(feature = "legend")]
+pub use item::{ItemEvents, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
 pub use navigation::{NavigationScheme, ViewKind};

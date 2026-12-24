@@ -20,8 +20,8 @@ egui_glow = { version = "0.38", default-features = false }
 bytemuck = "1"
 log = "0.4"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
-# from a sibling checkout (CI clones it next to this repository). Only the layer legend uses it
-# (feature `legend`), and only the widgets, so none of its optional parts are asked for here.
+# from a sibling checkout (CI clones it next to this repository). Only the feature `legend` uses
+# it, and only the widgets, so none of its optional parts are asked for here.
 rusty-components = { path = "../../../rusty-components/crates/components", version = "0.1.0", default-features = false, optional = true }
 # Saved view states and settings (feature `serde`).
 serde = { workspace = true, optional = true }
@@ -44,7 +44,8 @@ step = ["pcb-scene3d/step"]
 ## Decodes embedded PNG, JPEG and BMP images on the 2D canvas (pure Rust, also on the web).
 ## Without it each image is drawn as a framed placeholder naming its type.
 images = ["ecad-draw/images"]
-## The layer legend (`legend::layer_legend`), built with the rusty-components design system.
+## The layer legends (`legend`) and the view of library parts (`item`), built with the
+## rusty-components design system.
 legend = ["dep:rusty-components"]
 ## Saves and reads the state of the views: cameras, layers, layer styles and mouse schemes.
 serde = ["dep:serde", "pcb-scene3d/serde"]
@@ -131,4 +132,8 @@ required-features = ["liberation-fonts"]
 
 [[test]]
 name = "legend"
+required-features = ["legend"]
+
+[[test]]
+name = "item"
 required-features = ["legend"]

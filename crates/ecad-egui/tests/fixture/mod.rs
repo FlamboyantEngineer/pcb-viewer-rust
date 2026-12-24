@@ -1,6 +1,8 @@
 //! Drawings and a headless egui harness shared by the view tests.
 #![allow(dead_code, missing_docs, reason = "each test file uses its own part")]
 
+pub mod host;
+
 use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};

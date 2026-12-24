@@ -4,7 +4,7 @@ Interactive egui viewers: a 2D view for boards and sheets, and a 3D board view w
 
 Features, all off by default: `liberation-fonts` (bundled fonts, 0.8 MB), `step` (STEP models, pulls in
 the `truck` crates), `images` (PNG, JPEG and BMP pictures on sheets), `legend` (layer lists for
-both views, needs the `rusty-components` checkout), `serde` (saves the camera and the layers).
+both views and the view of library parts, needs the `rusty-components` checkout), `serde` (saves the camera and the layers).
 
 - Specification: [VIEW-2D](../../specs/VIEW-2D.md), [VIEW-3D](../../specs/VIEW-3D.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.

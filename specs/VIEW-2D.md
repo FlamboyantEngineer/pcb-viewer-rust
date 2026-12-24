@@ -3,8 +3,8 @@
 `ecad_egui::DrawingView` shows a `Drawing` ([DRAWING.md](DRAWING.md)), a board or a sheet, in an egui
 application.
 
-Sources: `crates/ecad-egui/src/{canvas,camera,fonts,legend,navigation}.rs` and `crates/ecad-egui/src/canvas/`.
-Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,view_api,navigation,legend}.rs`.
+Sources: `crates/ecad-egui/src/{canvas,camera,fonts,item,legend,navigation}.rs` and `crates/ecad-egui/src/canvas/`.
+Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,view_api,navigation,legend,item}.rs`.
 
 ## PV-V2D-1 The view
 
@@ -112,6 +112,21 @@ The same schemes in the 3D view (PV-V3D-3.2):
   When a view changes size, switches to CPU layers or closes, the next layer target request,
   or the next paint of a 3D view, frees any sizes that no view still uses. `free_dropped` does so
   for the buffers and targets of both kinds of view when no view is left to paint.
+
+## PV-V2D-5 Library parts
+
+`item::ItemView` (feature `legend`) shows what a library has of one part.
+
+- **5.1** The symbol, the footprint with its pad numbers and the 3D model are in panes beside each other, and
+  a pane without content takes no space. The origins of symbol and footprint are marked.
+- **5.2** Every pane has a title that a screen reader says. A symbol of several units shows one of them, named
+  `Symbol, unit 1 of 2`, with the buttons `Previous unit` and `Next unit`. A model that could not be loaded is
+  named an outline; of any other the triangles are told.
+- **5.3** `ItemEvents::pin` is a click in the symbol: the number of the pin, or none beside the pins. The host
+  decides what is selected.
+- **5.4** All pins with a selected number are highlighted. When the selection changes, a unit that has one of
+  them comes on screen, unless the one shown does, and its pin comes into view. The view stays where a person
+  moved it while the selection is the same.
 
 ## Desktop checks
 

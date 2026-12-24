@@ -6,80 +6,10 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::legend::{LegendOptions, layer_legend_with};
 use ecad_egui::{DrawingView, NavigationScheme, ViewKind, navigation_legend};
 use ecad_model::layer::{Layer, Side};
-use egui::accesskit::{Node, Role};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
-use fixture::{Harness, arc, board};
-
-struct Host {
-    h: Harness,
-    nodes: Vec<(egui::accesskit::NodeId, Node)>,
-    focus: Option<egui::accesskit::NodeId>,
-}
-
-impl Host {
-    fn new() -> Self {
-        let h = Harness::new();
-        h.ctx.enable_accesskit();
-        Self {
-            h,
-            nodes: Vec::new(),
-            focus: None,
-        }
-    }
-
-    fn frame(&mut self, ui_fn: impl FnMut(&mut egui::Ui)) {
-        let out = self.h.output(ui_fn);
-        if let Some(update) = out.platform_output.accesskit_update {
-            self.focus = Some(update.focus);
-            self.nodes = update.nodes;
-        }
-    }
-
-    fn named(&self, role: Role, name: &str) -> &Node {
-        let found = |n: &&(_, Node)| n.1.role() == role && n.1.label() == Some(name);
-        let node = self.nodes.iter().find(found);
-        &node.unwrap_or_else(|| panic!("no {role:?} {name:?}")).1
-    }
-
-    fn centre(&self, role: Role, name: &str) -> Pos2 {
-        let r = self.named(role, name).bounds().expect("bounds");
-        pos2(
-            f64::midpoint(r.x0, r.x1) as f32,
-            f64::midpoint(r.y0, r.y1) as f32,
-        )
-    }
-
-    fn focused(&self) -> Option<&str> {
-        let node = self.nodes.iter().find(|(id, _)| Some(*id) == self.focus)?;
-        node.1.label()
-    }
-
-    fn press(&mut self, at: Pos2, button: PointerButton, modifiers: Modifiers) {
-        self.h.event(Event::ModifiersChanged(modifiers));
-        self.h.event(Event::PointerMoved(at));
-        for pressed in [true, false] {
-            self.h.event(Event::PointerButton {
-                pos: at,
-                button,
-                pressed,
-                modifiers,
-            });
-        }
-    }
-
-    fn key(&mut self, key: Key, modifiers: Modifiers) {
-        self.h.event(Event::ModifiersChanged(modifiers));
-        for pressed in [true, false] {
-            self.h.event(Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers,
-            });
-        }
-    }
-}
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, PointerButton};
+use fixture::host::Host;
+use fixture::{arc, board};
 
 fn view(side: Side) -> DrawingView {
     let options = BoardOptions {
