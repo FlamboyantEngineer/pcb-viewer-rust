@@ -63,6 +63,29 @@ pub struct ItemEvents {
     pub model: Scene3dEvents,
 }
 
+/// Draws the controls of a host in the pane of a footprint, see [`ItemPanes::footprint`].
+pub type FootprintControls<'a> = dyn FnMut(&mut Ui, &mut DrawingView) + 'a;
+
+/// What a host adds to the panes of an [`ItemView`] in one frame, for [`ItemView::show_with`].
+#[derive(Default)]
+pub struct ItemPanes<'a> {
+    /// The pads that the selected pins connect to, as indices into the pads of the footprint's board. They are
+    /// highlighted in the footprint, and come into view with a new selection.
+    pub pads: BTreeSet<usize>,
+    /// Called in the pane of the footprint before the footprint is drawn, for controls such as a list of its layers.
+    pub footprint: Option<&'a mut FootprintControls<'a>>,
+    /// A 3D model that the host keeps and draws itself, in place of that of [`ItemView::with_model`].
+    pub model: Option<ItemModel<'a>>,
+}
+
+/// The pane of a 3D model that a host draws itself. Its title and the count of triangles are still the item view's.
+pub struct ItemModel<'a> {
+    /// The whole model, also when the host shows only some of its layers.
+    pub data: &'a Scene3dData,
+    /// Draws the pane, and returns the part of it that is free for the count of triangles; `None` leaves it out.
+    pub show: &'a mut dyn FnMut(&mut Ui) -> Option<Rect>,
+}
+
 impl ItemView {
     /// A view of nothing yet, with the colours and the selection of the tool the item is from.
     pub fn new(format: SourceFormat) -> Self {
@@ -169,6 +192,16 @@ impl ItemView {
     /// numbers. When the choice changes, the unit that has such a pin comes on screen and the
     /// pin comes into view.
     pub fn show(&mut self, ui: &mut Ui, selected: &BTreeSet<String>) -> ItemEvents {
+        self.show_with(ui, selected, ItemPanes::default())
+    }
+
+    /// [`show`](Self::show) with what a host adds to the panes.
+    pub fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        selected: &BTreeSet<String>,
+        mut panes: ItemPanes<'_>,
+    ) -> ItemEvents {
         let mut events = ItemEvents::default();
         let (area, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
         let line = Stroke::new(1.0, Theme::of(ui).border());
@@ -184,30 +217,35 @@ impl ItemView {
             }
         };
         let has_symbol = !self.units.is_empty();
-        let has_board = self.footprint.is_some() || self.scene.is_some();
+        let has_model = self.scene.is_some() || panes.model.is_some();
+        let has_board = self.footprint.is_some() || has_model;
         let (left, right) = halves(ui, area, has_symbol && has_board, true);
-        let both = self.footprint.is_some() && self.scene.is_some();
+        let both = self.footprint.is_some() && has_model;
         let (first, second) = halves(ui, right, both, !has_symbol);
+        let chosen = *selected != self.selected;
         self.show_symbol(ui, left, selected, &mut events);
         if let Some((name, view)) = &mut self.footprint {
+            let highlight = Highlight {
+                selected: panes.pads.iter().copied().map(Owner::Pad).collect(),
+                ..Highlight::default()
+            };
+            if chosen {
+                view.reveal_owners(&highlight.selected);
+            }
             pane(ui, first, "footprint", name, |ui| {
-                events.footprint = view.show(ui, &Highlight::default(), &[]);
+                if let Some(add) = &mut panes.footprint {
+                    add(ui, view);
+                }
+                events.footprint = view.show(ui, &highlight, &[]);
             });
         }
-        if let Some(scene) = &mut self.scene {
-            let outline = !scene.data().missing_models.is_empty();
-            let title = if outline {
-                "3D outline (model file not loaded)"
-            } else {
-                "3D model"
-            };
-            let count = scene.data().model_triangle_count();
-            pane(ui, second, "model", title, |ui| {
+        if let Some(ItemModel { data, show }) = panes.model {
+            show_model(ui, second, data, show);
+        } else if let Some(scene) = &mut self.scene {
+            let data = scene.data().clone();
+            show_model(ui, second, &data, &mut |ui| {
                 events.model = scene.show(ui, &BTreeSet::new());
-                // An outline stands in for a model, so its triangles say nothing about it.
-                if count > 0 && !outline {
-                    note(ui, second, true, &triangles_text(count));
-                }
+                Some(second)
             });
         }
         events
@@ -270,6 +308,28 @@ impl ItemView {
             });
         }
     }
+}
+
+fn show_model(
+    ui: &mut Ui,
+    area: Rect,
+    data: &Scene3dData,
+    show: &mut dyn FnMut(&mut Ui) -> Option<Rect>,
+) {
+    let outline = !data.missing_models.is_empty();
+    let title = if outline {
+        "3D outline (model file not loaded)"
+    } else {
+        "3D model"
+    };
+    let count = data.model_triangle_count();
+    pane(ui, area, "model", title, |ui| {
+        let free = show(ui);
+        // An outline stands in for a model, so its triangles say nothing about it.
+        if let Some(free) = free.filter(|_| count > 0 && !outline) {
+            note(ui, free, true, &triangles_text(count));
+        }
+    });
 }
 
 /// A view with its title in the corner. The title is a label, so that a screen reader says it.

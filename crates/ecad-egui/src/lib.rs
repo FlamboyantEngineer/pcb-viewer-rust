@@ -61,7 +61,7 @@ pub use canvas::{
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
 #[cfg(feature = "legend")]
-pub use item::{ItemEvents, ItemView};
+pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
 pub use navigation::{NavigationScheme, ViewKind};
