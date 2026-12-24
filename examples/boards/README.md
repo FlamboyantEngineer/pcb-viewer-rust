@@ -1,8 +1,13 @@
 # Imported boards
 
-Boards read from files of other tools and saved as `ecad-model` designs in JSON
+Boards, most read from files of other tools, saved as `ecad-model` designs in JSON
 ([specs/JSON.md](../../specs/JSON.md)), so that examples and tests can show a real import without
 depending on a file reader.
+
+## plated-edges.json
+
+A synthetic board for [the analysis viewer](../analysis-viewer/README.md), not read from a file: the board of
+`crates/pcb-scene3d/tests/common/mod.rs`, whose comments give its dimensions.
 
 ## sensor-module.json
 

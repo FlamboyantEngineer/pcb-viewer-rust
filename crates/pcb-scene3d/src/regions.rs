@@ -8,17 +8,47 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::copper::{self, Foil};
+use crate::edges::Band;
 use crate::levels::Levels;
 use crate::mesh::{Xy, ring_area};
 use crate::{Builder, Overlay};
 use ecad_model::layer::Side;
 
-type Area = Vec<Vec<Vec<Xy>>>;
+pub(super) type Area = Vec<Vec<Vec<Xy>>>;
 
-impl Builder<'_> {
+/// A part of the board with one stack.
+pub(super) struct Section<'a> {
+    /// The stack region, `None` for the board's own stack.
+    pub region: Option<&'a StackRegion>,
+    /// Its index in `Board::stack_regions`.
+    pub index: Option<usize>,
+    pub levels: Levels,
+    pub stack: Vec<Foil>,
+    pub area: Area,
+}
+
+impl<'a> Builder<'a> {
     pub(super) fn build_stack_regions(&mut self) {
-        let mut remaining = self.board_area();
-        for region in &self.board.stack_regions {
+        let whole = self.board_area();
+        let (bands, _) = self.bands(&whole);
+        for section in self.sections(whole) {
+            self.enter(&section);
+            self.build_section(&section.stack, &bands, &section.area);
+        }
+        self.region = None;
+        self.levels = self.board_levels;
+    }
+
+    /// Builds what follows with the stack of a section.
+    pub(super) fn enter(&mut self, section: &Section<'a>) {
+        self.region = section.region;
+        self.levels = section.levels;
+    }
+
+    /// The board area `remaining`, divided among the stack regions and the board's own stack.
+    pub(super) fn sections(&self, mut remaining: Area) -> Vec<Section<'a>> {
+        let mut sections = Vec::new();
+        for (index, region) in self.board.stack_regions.iter().enumerate() {
             if !is_built(region) {
                 continue;
             }
@@ -27,25 +57,34 @@ impl Builder<'_> {
             if area.is_empty() {
                 continue;
             }
-            self.levels = Levels::region(region, &self.board_levels);
-            let stack = self.regional_foils(region);
-            self.region = Some(region);
-            self.build_section(&stack, &area);
+            let levels = Levels::region(region, &self.board_levels);
+            sections.push(Section {
+                region: Some(region),
+                index: Some(index),
+                stack: self.regional_foils(region, &levels),
+                levels,
+                area,
+            });
             remaining = remaining.overlay(&rings, OverlayRule::Difference, FillRule::NonZero);
         }
-        self.region = None;
-        self.levels = self.board_levels;
         if !self.board.stack_regions.is_empty() {
             // Rounded intersections along shared arcs can leave sub-micron
             // fragments. Do not extrude these into full-height mask walls.
             remaining.retain(|shape| shape.first().is_some_and(|r| ring_area(r).abs() > 1e-6));
         }
         if !remaining.is_empty() {
-            self.build_section(&copper::stack(self.board, &self.levels), &remaining);
+            sections.push(Section {
+                region: None,
+                index: None,
+                levels: self.board_levels,
+                stack: copper::stack(self.board, &self.board_levels),
+                area: remaining,
+            });
         }
+        sections
     }
 
-    fn build_section(&mut self, stack: &[Foil], area: &Area) {
+    fn build_section(&mut self, stack: &[Foil], bands: &[Band], area: &Area) {
         let bores = self.drills(stack);
         let Some(filter) = self.overlay else {
             // The body, each foil's surface and the barrels only read the board and push
@@ -58,14 +97,15 @@ impl Builder<'_> {
             }
             if self.options.surface {
                 jobs.extend((0..stack.len()).map(Job::Surface));
-                jobs.extend([Job::Barrels, Job::Fills]);
+                jobs.extend([Job::Barrels, Job::EdgePlating, Job::Fills]);
             }
             let made = run_jobs(jobs.len(), |i| {
                 let mut b = self.fork();
                 match jobs[i] {
-                    Job::Body => b.body(stack, &bores, area),
-                    Job::Surface(f) => b.surface(&stack[f], &bores, area),
+                    Job::Body => b.body(stack, &bores, bands, area),
+                    Job::Surface(f) => b.surface(&stack[f], &bores, bands, area),
                     Job::Barrels => b.barrels(stack, &bores, area),
+                    Job::EdgePlating => b.edge_plating(stack, &bores, bands, area),
                     Job::Fills => b.fills(stack, &bores, area),
                 }
                 b.scene.meshes
@@ -77,19 +117,20 @@ impl Builder<'_> {
         };
         let (layers, barrels) = match filter {
             Overlay::Net(net) => (net.layers.as_deref(), net.barrels),
-            Overlay::Pads(_) => (None, true),
+            Overlay::Conductor(_) | Overlay::Pads(_) => (None, true),
         };
         for foil in stack {
             if layers.is_none_or(|l| l.contains(&foil.layer)) {
-                self.surface(foil, &bores, area);
+                self.surface(foil, &bores, bands, area);
             }
         }
         if barrels {
             self.barrels(stack, &bores, area);
+            self.edge_plating(stack, &bores, bands, area);
         }
     }
 
-    fn regional_foils(&self, region: &StackRegion) -> Vec<Foil> {
+    fn regional_foils(&self, region: &StackRegion, levels: &Levels) -> Vec<Foil> {
         let mut stack = Vec::new();
         let mut height = region.top;
         for entry in region.layers.iter().filter(|l| l.material.structural()) {
@@ -107,7 +148,7 @@ impl Builder<'_> {
                     None
                 };
                 let z = face.map_or((height as f64).midpoint(bottom as f64) / 1e6, |s| {
-                    self.levels.copper(s)
+                    levels.copper(s)
                 });
                 stack.push(Foil {
                     layer,
@@ -140,6 +181,8 @@ enum Job {
     /// The surface of the foil at this index of the stack.
     Surface(usize),
     Barrels,
+    /// The copper on plated edges.
+    EdgePlating,
     /// What fills or plugs holes.
     Fills,
 }
@@ -149,7 +192,7 @@ const SECTION_THREADS: usize = 8;
 
 /// `make(0..count)`, in index order, on up to [`SECTION_THREADS`] threads, so a section takes
 /// about as long as its slowest part (usually a plane layer) instead of the sum of its parts.
-fn run_jobs<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub(super) fn run_jobs<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(SECTION_THREADS);

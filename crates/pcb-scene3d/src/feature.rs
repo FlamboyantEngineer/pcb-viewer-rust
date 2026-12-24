@@ -4,7 +4,8 @@
 use std::fmt;
 
 /// Which contents a model file has: a hash of its bytes, the same in every run and on every machine.
-/// A reference to a feature carries it, so that one made for other contents is told apart.
+/// A reference to a feature carries it, so that one made for other contents is told apart. The solids
+/// of [`crate::analysis`] have one of their geometry.
 ///
 /// It finds stale references, not forged ones: the hash is not a cryptographic one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
