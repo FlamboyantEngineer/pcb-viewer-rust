@@ -190,6 +190,19 @@ pub struct Board {
     pub silkscreen_color: Option<Color>,
     /// Surface finish name, such as `ENIG`.
     pub finish: Option<String>,
+    /// Edges with copper plated on them. Only what the source says is plated: copper that is
+    /// drawn up to an edge plates nothing.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub plated_edges: Vec<PlatedEdge>,
+    /// Thickness of plated copper and the material in filled holes, where the source has them.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Plating::is_unknown")
+    )]
+    pub plating: Plating,
     /// Differential pairs: explicit in the source (Altium) or inferred from net names (KiCad).
     #[cfg_attr(
         feature = "serde",
@@ -216,6 +229,81 @@ pub struct Board {
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
     )]
     pub lengths: crate::length::Lengths,
+}
+
+/// A contour of the board that an edge belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(tag = "kind", content = "index", rename_all = "snake_case")
+)]
+pub enum EdgeContour {
+    /// By index in [`Board::outlines`].
+    Outline(usize),
+    /// By index in [`Board::cutouts`].
+    Cutout(usize),
+}
+
+/// Copper plated on the routed edge of the board, over a contour or a part of it.
+///
+/// The contour is the finished edge, as the diameter of a [`Drill`] is the finished hole: the
+/// copper lies inside the outline and takes the place of laminate and foil there.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PlatedEdge {
+    /// The contour.
+    pub contour: EdgeContour,
+    /// The plated part, from the first point to the second in the direction the contour is
+    /// drawn. Both lie on the contour. `None` for the whole contour.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub part: Option<[Point; 2]>,
+    /// Net, when the source gives one. It is not derived from the copper that meets the edge.
+    pub net: Option<NetId>,
+    /// The copper layers between which the edge is plated.
+    pub span: LayerSpan,
+    /// Thickness of the copper. `None` leaves it to [`Plating::edge`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub thickness: Option<Coord>,
+}
+
+/// What a filled hole is filled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum HoleFill {
+    /// Resin or another insulator.
+    Insulating,
+    /// Conductive paste or plated copper.
+    Conductive,
+}
+
+/// Fabrication data of plated copper that holds for the whole board. `None` is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct Plating {
+    /// Thickness of the copper on the walls of plated holes.
+    pub hole_wall: Option<Coord>,
+    /// Thickness of the copper that closes a capped hole.
+    pub cap: Option<Coord>,
+    /// Thickness of the copper on plated edges that give none of their own.
+    pub edge: Option<Coord>,
+    /// The material in filled and plugged holes.
+    pub fill: Option<HoleFill>,
+}
+
+impl Plating {
+    /// Whether the source gives none of it.
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A pin that the source knows only as a place to test, without the pad: a record of an IPC-D-356 netlist.
@@ -3475,5 +3563,31 @@ mod tests {
         board.negative_planes.push(Layer::Copper(2));
         let stored = serde_json::to_value(&board).unwrap();
         assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
+    }
+
+    /// PV-BOARD-11.1, PV-BOARD-11.4, PV-JSON-1.5
+    #[cfg(feature = "serde")]
+    #[test]
+    fn plating_is_saved_and_missing_plating_stays_unknown() {
+        let mut board = Board::default();
+        let plain = serde_json::to_string(&board).unwrap();
+        assert!(!plain.contains("plat"), "{plain}");
+        let read: Board = serde_json::from_str(&plain).unwrap();
+        assert!(read.plated_edges.is_empty() && read.plating.is_unknown());
+
+        board.plated_edges.push(PlatedEdge {
+            contour: EdgeContour::Cutout(1),
+            part: Some([Point::ZERO, Point::from_mm(1.0, 0.0)]),
+            net: Some(2),
+            span: LayerSpan::THROUGH,
+            thickness: None,
+        });
+        board.plating.fill = Some(HoleFill::Conductive);
+        let text = serde_json::to_string(&board).unwrap();
+        assert!(
+            text.contains(r#""contour":{"kind":"cutout","index":1}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), board);
     }
 }

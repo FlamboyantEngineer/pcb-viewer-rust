@@ -44,7 +44,7 @@ impl Mesh {
     /// Visibility group for a board mesh from [`crate::Scene::meshes`].
     ///
     /// Inner copper uses one-based `inner_copper_N` IDs in stack order. Annular lands
-    /// belong to their foil; plated walls and via fill belong to `vias`. A coating can also
+    /// belong to their foil; plated walls, plated edges and via fill belong to `vias`. A coating can also
     /// require a second visible layer, see [`Self::requires_layer`].
     /// Components are grouped by their component nodes, outside this list.
     pub fn layer_id(&self) -> &str {
@@ -221,6 +221,14 @@ impl Mesh {
         }
     }
 
+    /// Adds the triangles of `other`.
+    pub fn append(&mut self, other: &Self) {
+        let first = self.positions.len() as u32;
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.indices.extend(other.indices.iter().map(|i| first + i));
+    }
+
     /// Transforms positions and normals in place, retaining outward winding.
     pub fn transform(&mut self, m: &Mat4) {
         let (normal, reversed) = crate::math::normal_transform(m);
@@ -346,7 +354,7 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
 
 /// Whether `p` lies inside `ring` (even-odd rule).
 // anti-slop: allow(copied-block) -- in f64 for cutting meshes; ecad-draw has it in f32 for picking
-fn contains(ring: &[Xy], p: Xy) -> bool {
+pub(crate) fn contains(ring: &[Xy], p: Xy) -> bool {
     let mut inside = false;
     let n = ring.len();
     let mut j = n.wrapping_sub(1);
@@ -365,7 +373,7 @@ fn contains(ring: &[Xy], p: Xy) -> bool {
 /// [`Mesh::layer_id`] of a board mesh with this name.
 pub fn layer_id(name: &str) -> &str {
     match name {
-        "hole_plating" | "via_barrels" | "via_fill" => "vias",
+        "hole_plating" | "via_barrels" | "via_fill" | "edge_plating" => "vias",
         "mask_top" | "mask_relief_top" => "top_soldermask",
         "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
         "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
