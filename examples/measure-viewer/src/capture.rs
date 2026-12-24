@@ -79,6 +79,8 @@ fn steps() -> VecDeque<Step> {
         Click(front(0.0)),
         Click(front(-18.0)),
         Click([-20.0, 0.0, 14.0]),
+        Click([0.0, 16.0, -1.0]),
+        Click(front(3.0)),
         Set(|v| v.scene.measure.filter = PickFilter::Auto),
         Set(|v| v.scene.measure.quantity = Quantity::Radius),
         Click(rim),
@@ -100,9 +102,11 @@ fn steps() -> VecDeque<Step> {
         Set(|v| v.scene.measure.quantity = Quantity::Radius),
         Click([-20.0, 20.0, 1.0]),
         Shot("7-unsupported"),
+        Hover([-18.94, 17.44, -2.0]),
+        Shot("8-ambiguous"),
         Set(|v| v.hide(PLATE, false)),
         Set(Viewer::replace),
-        Shot("8-stale"),
+        Shot("9-stale"),
     ])
 }
 

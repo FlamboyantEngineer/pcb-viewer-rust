@@ -627,9 +627,12 @@ impl Scene3dView {
             return;
         };
         let (picks, hovered) = (session.picks.clone(), session.hovered);
+        // Right after the last pick the pointer is still there and would give the same once more.
+        let is_drawn = |q: &Query| self.measuring.annotations.iter().any(|a| a.query == *q);
         let preview = session
             .preview
             .as_ref()
+            .filter(|(query, _, _)| !is_drawn(query))
             .and_then(|(_, _, r)| r.clone().ok());
         for pick in &picks {
             self.paint_subject(painter, pick, PICKED);

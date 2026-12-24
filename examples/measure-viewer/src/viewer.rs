@@ -69,6 +69,8 @@ impl Viewer {
     }
 
     fn refresh(&mut self) {
+        // Gone from the scene of the view, so its dimensions there have no value until it is back.
+        // A call with the whole scene still gives one.
         let shown = self.all.filtered(|m| !self.hidden.contains(&m.id.instance));
         self.scene.set_data(Arc::new(shown));
     }
@@ -219,10 +221,10 @@ impl Viewer {
                     Ok(m) => ui.label(format!("{} {}", m.text(unit), m.tolerance_text(unit))),
                     Err(e) => ui.colored_label(ui.visuals().warn_fg_color, e.to_string()),
                 };
-                ui.weak(if call == annotation.result {
-                    "same"
-                } else {
-                    "differs"
+                ui.weak(match call {
+                    call if call == annotation.result => "same".to_owned(),
+                    Ok(m) => format!("by a call {}", m.text(unit)),
+                    Err(e) => format!("by a call: {e}"),
                 });
             });
         }

@@ -347,7 +347,7 @@ fn bodies_that_touch_or_cross_have_no_clearance() {
     }
 }
 
-/// PV-MEAS-4.1, PV-MEAS-4.2
+/// PV-MEAS-2.5, PV-MEAS-4.1, PV-MEAS-4.2
 #[test]
 fn a_hole_is_as_wide_as_it_was_drilled_and_says_that_it_was_fitted() {
     let mut shown = Shown::new(bench());
