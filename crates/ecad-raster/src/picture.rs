@@ -18,7 +18,8 @@ pub struct PictureSpec<'a> {
     /// Length of the longer side, pixels. The other side follows from the drawing's frame.
     pub max_px: u32,
     /// A static TrueType font for monospace text, which has no bundled face. `None`, or bytes
-    /// that are not such a font, sets it in the bundled sans face.
+    /// that are not such a font, sets it in the font of the process
+    /// ([`ecad_draw::lettering::set_mono`]), or without one in the bundled sans face.
     pub mono_font: Option<&'a [u8]>,
 }
 
@@ -34,7 +35,8 @@ impl Default for PictureSpec<'_> {
 /// The layers of `drawing` for which `visible` holds, back to front, over its background and
 /// substrate and framed by [`Drawing::frame`]: the picture `ecad_svg::render_drawing`
 /// describes, without writing and reading an SVG document. Outline-font text is filled ink
-/// in the bundled faces. Embedded pictures are not drawn.
+/// in the bundled faces. An embedded picture is drawn with the feature `images`; without it, or
+/// when it cannot be read, a crossed frame with its type stands in its place.
 ///
 /// # Errors
 ///
@@ -71,7 +73,8 @@ pub fn render_drawing(
         mirrored: drawing.mirrored,
         images: Vec::new(),
     };
-    direct::render(&shown, &frame).ok_or_else(|| Error::new("render_failed", "empty image"))
+    direct::render(&shown, &drawing.images, &frame)
+        .ok_or_else(|| Error::new("render_failed", "empty image"))
 }
 
 /// A fill whose rings cross or overlap as the shapes it covers, which the painter's even-odd
@@ -122,13 +125,26 @@ pub fn render_board(
     layers: Option<&[Layer]>,
     spec: &PictureSpec<'_>,
 ) -> Result<Image> {
-    let d = board_drawing(
-        board,
-        &BoardOptions {
-            side,
-            ..BoardOptions::default()
-        },
-    );
+    let options = BoardOptions {
+        side,
+        ..BoardOptions::default()
+    };
+    render_board_with(board, &options, layers, spec)
+}
+
+/// [`render_board`] with its colours, margin and labels on pads
+/// ([`BoardOptions::pad_labels`]) as `options` say.
+///
+/// # Errors
+///
+/// Fails when the picture would have no pixels.
+pub fn render_board_with(
+    board: &Board,
+    options: &BoardOptions,
+    layers: Option<&[Layer]>,
+    spec: &PictureSpec<'_>,
+) -> Result<Image> {
+    let d = board_drawing(board, options);
     render_drawing(&d, &|l| l.is_chosen(layers, true), spec)
 }
 
@@ -269,5 +285,122 @@ mod tests {
         assert_ne!(below, all);
         let empty = render_board(&Board::default(), Side::Top, None, &spec);
         assert!(empty.is_ok(), "a board without anything still has a frame");
+    }
+
+    /// PV-RAST-6.5: pad numbers are written when asked, on the pads of the side in view only.
+    #[test]
+    fn pad_numbers_are_written_on_the_side_in_view() {
+        use ecad_draw::board::PadLabels;
+        use ecad_model::board::{Pad, PadShape};
+        use ecad_model::geometry::Size;
+        use ecad_model::layer::LayerSpan;
+        let mut board = crate::raster::tests::slot_board();
+        board.pads.push(Pad {
+            number: "7".into(),
+            shape: PadShape::Rect,
+            size: Size::new(mm(4.0), mm(4.0)),
+            position: Point::from_mm(10.0, 10.0),
+            copper: Some(LayerSpan {
+                from: Layer::TOP_COPPER,
+                to: Layer::TOP_COPPER,
+            }),
+            ..Pad::default()
+        });
+        let spec = PictureSpec::default();
+        let picture = |side, pad_labels| {
+            let options = BoardOptions {
+                side,
+                pad_labels,
+                ..BoardOptions::default()
+            };
+            render_board_with(&board, &options, None, &spec).unwrap()
+        };
+        let white = |i: &Image| {
+            let (pixels, _) = i.rgba.as_chunks::<4>();
+            pixels.iter().filter(|p| **p == [255; 4]).count()
+        };
+        assert!(white(&picture(Side::Top, PadLabels::Numbers)) > 20);
+        for (side, labels) in [
+            (Side::Top, PadLabels::None),
+            (Side::Bottom, PadLabels::Numbers),
+        ] {
+            assert_eq!(
+                picture(side, labels),
+                render_board(&board, side, None, &spec).unwrap()
+            );
+        }
+    }
+
+    /// A sheet with a picture of 80 x 50 mm in its middle, red with a see-through right half.
+    fn sheet_with_picture(rotation: f32, opacity: f32) -> Drawing {
+        let mut d = sheet_drawing(&Sheet::default(), &SheetTheme::kicad());
+        let mut data = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut data, 2, 2);
+            e.set_color(png::ColorType::Rgba);
+            let (red, clear) = ([255, 0, 0, 255], [0, 255, 0, 0]);
+            e.write_header()
+                .unwrap()
+                .write_image_data(&[red, clear, red, clear].concat())
+                .unwrap();
+        }
+        d.images = vec![ecad_draw::Image {
+            mime: "image/png".into(),
+            data,
+        }];
+        d.layers[0].items = vec![Item::new(Prim::Image {
+            min: [60.0, 75.0],
+            max: [140.0, 125.0],
+            image: 0,
+            rotation,
+            opacity,
+        })];
+        d
+    }
+
+    /// The colour at a point of the sheet.
+    fn at(d: &Drawing, p: [f32; 2]) -> [u8; 4] {
+        let image = render_drawing(d, &|_| true, &PictureSpec::default()).unwrap();
+        let frame = Frame::fit(d.picture_frame(), 1568, 1568).unwrap();
+        let (x, y) = frame.pixel_of(p).unwrap();
+        image.pixel(x, y)
+    }
+
+    /// PV-RAST-6.6: an embedded picture is drawn at its place, turned and see-through.
+    #[cfg(feature = "images")]
+    #[test]
+    fn an_embedded_picture_is_drawn() {
+        let red = |p: [u8; 4]| p[0] > 250 && p[1] < 5 && p[2] < 5;
+        let d = sheet_with_picture(0.0, 1.0);
+        let paper = at(&d, [70.0, 130.0]);
+        assert!(red(at(&d, [70.0, 100.0])), "{:?}", at(&d, [70.0, 100.0]));
+        assert_eq!(at(&d, [135.0, 100.0]), paper);
+        // Half a turn puts the red half on the right.
+        let d = sheet_with_picture(180.0, 1.0);
+        assert!(red(at(&d, [130.0, 100.0])));
+        assert_eq!(at(&d, [65.0, 100.0]), paper);
+        let faint = at(&sheet_with_picture(0.0, 0.5), [70.0, 100.0]);
+        assert!(
+            faint[0] > 200 && (100..200).contains(&faint[1]),
+            "{faint:?}"
+        );
+        assert_eq!(at(&sheet_with_picture(0.0, 0.0), [70.0, 100.0]), paper);
+    }
+
+    /// PV-RAST-6.6: where a picture cannot be read, a crossed frame says that one is there.
+    #[test]
+    fn a_picture_that_is_not_read_leaves_a_crossed_frame() {
+        let mut d = sheet_with_picture(0.0, 1.0);
+        d.images[0].data.truncate(20);
+        let paper = at(&d, [70.0, 130.0]);
+        for on_line in [[60.0, 100.0], [140.0, 110.0], [100.0, 75.0], [100.0, 100.0]] {
+            assert_ne!(at(&d, on_line), paper, "{on_line:?}");
+        }
+        assert_eq!(at(&d, [100.0, 85.0]), paper);
+        // The type stands in the upper left corner.
+        let with_type = render_drawing(&d, &|_| true, &PictureSpec::default()).unwrap();
+        d.images[0].mime.clear();
+        let without = render_drawing(&d, &|_| true, &PictureSpec::default()).unwrap();
+        assert!(ink(&with_type) > ink(&without) + 50);
     }
 }

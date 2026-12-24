@@ -8,7 +8,9 @@ use ecad_model::{Board, Layer, Side};
 
 use crate::color::fade;
 use crate::direct;
-use crate::raster::{BoardDrawing, ItemKind, drawing, layer_mask_in};
+use crate::frame::check_count;
+use crate::raster::{BoardDrawing, ItemKind, layer_mask_in};
+use crate::renderer::BoardRenderer;
 use crate::{Error, Frame, FrameSpec, Image, Mask, Result};
 
 /// Most images one request may ask for: each costs the agent context.
@@ -27,6 +29,11 @@ pub enum Look {
     Mask,
 }
 
+impl Look {
+    /// Every look, the default first.
+    pub const ALL: [Look; 2] = [Look::Styled, Look::Mask];
+}
+
 /// What happens to objects outside the requested nets and kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -41,16 +48,25 @@ pub enum Others {
     Show,
 }
 
+impl Others {
+    /// Every choice, the default first.
+    pub const ALL: [Others; 3] = [Others::Dim, Others::Hide, Others::Show];
+}
+
 /// One image of a request.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct ImageSpec {
     /// Styled or mask.
     pub look: Look,
     /// Layers to draw. `None` draws what the viewer shows when a board opens (copper,
     /// silkscreen, outline) for a styled image, and every copper layer for a mask.
     /// `Layer::Drill` draws the drill holes.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub layers: Option<Vec<Layer>>,
     /// Nets to highlight (styled) or to keep (mask), by index in `Board::nets`. Empty
     /// highlights nothing and keeps everything.
@@ -70,7 +86,10 @@ pub struct ImageSpec {
 /// Images that share a frame.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct CaptureRequest {
     /// The shared frame.
     pub frame: FrameSpec,
@@ -91,9 +110,14 @@ pub struct Captured {
 ///
 /// # Errors
 ///
-/// Fails with no images or more than [`MAX_IMAGES`], an unknown net, or a frame that
-/// cannot be made ([`Frame::for_board`]).
+/// Fails with no images or more than [`MAX_IMAGES`], an unknown net, an empty list of layers or
+/// kinds (`invalid_request`), a frame that cannot be made ([`Frame::for_board`]), or images with
+/// more than [`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS) together.
 pub fn capture(board: &Board, request: &CaptureRequest) -> Result<Captured> {
+    BoardRenderer::new(board).capture(request)
+}
+
+pub(crate) fn capture_in(on: &BoardRenderer<'_>, request: &CaptureRequest) -> Result<Captured> {
     if request.images.is_empty() {
         return Err(Error::new("no_images", "Ask for at least one image"));
     }
@@ -105,32 +129,70 @@ pub fn capture(board: &Board, request: &CaptureRequest) -> Result<Captured> {
             ),
         ));
     }
-    let frame = Frame::for_board(board, &request.frame)?;
-    let mut top: Option<BoardDrawing> = None;
-    let mut bottom: Option<BoardDrawing> = None;
-    let mut images = Vec::new();
+    let frame = Frame::for_board(on.board, &request.frame)?;
+    check_count(&frame, request.images.len(), true)?;
     for spec in &request.images {
-        check_nets(board, &spec.nets)?;
-        let slot = if spec.side == Side::Top {
-            &mut top
-        } else {
-            &mut bottom
-        };
-        let d = slot.get_or_insert_with(|| drawing(board, spec.side));
-        images.push(match spec.look {
-            Look::Styled => styled_in(d, &frame, spec)?,
-            Look::Mask => mask_in(board, d, &frame, spec).to_image(),
-        });
+        check_nets(on.board, "nets", &spec.nets)?;
+        check_choice("layers", spec.layers.as_deref())?;
+        check_choice("kinds", spec.kinds.as_deref())?;
     }
-    Ok(Captured { frame, images })
+    let images = request.images.iter().map(|spec| match spec.look {
+        Look::Styled => on.styled(&frame, spec),
+        Look::Mask => Ok(on.mask(&frame, spec).to_image()),
+    });
+    Ok(Captured {
+        frame,
+        images: images.collect::<Result<_>>()?,
+    })
 }
 
-pub(crate) fn check_nets(board: &Board, nets: &BTreeSet<usize>) -> Result<()> {
+/// Refuses a filter that is there and lets nothing through: a caller that leaves a filter open
+/// leaves it out.
+pub(crate) fn check_choice<T>(field: &str, chosen: Option<&[T]>) -> Result<()> {
+    if chosen.is_some_and(<[T]>::is_empty) {
+        return Err(Error::invalid(
+            field,
+            "is empty; name at least one or leave it out",
+        ));
+    }
+    Ok(())
+}
+
+/// [`check_choice`] and [`check_nets`] of an optional choice of nets.
+pub(crate) fn check_net_choice(
+    board: &Board,
+    field: &str,
+    nets: Option<&BTreeSet<usize>>,
+) -> Result<()> {
+    let Some(nets) = nets else { return Ok(()) };
+    if nets.is_empty() {
+        return check_choice::<usize>(field, Some(&[]));
+    }
+    check_nets(board, field, nets)
+}
+
+/// Refuses a length that is not finite and positive, or with `zero` not negative.
+pub(crate) fn check_length(field: &str, mm: Option<f32>, zero: bool) -> Result<()> {
+    match mm {
+        Some(v) if !(v.is_finite() && (v > 0.0 || (zero && v == 0.0))) => Err(Error::invalid(
+            field,
+            if zero {
+                "must be a length of 0 or more"
+            } else {
+                "must be a length over 0"
+            },
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a net the board does not have.
+pub(crate) fn check_nets(board: &Board, field: &str, nets: &BTreeSet<usize>) -> Result<()> {
     match nets.iter().find(|n| **n >= board.nets.len()) {
         Some(n) => Err(Error::new(
             "unknown_net",
             format!(
-                "Net {n} does not exist; the board has {} nets",
+                "{field}: net {n} does not exist; the board has {} nets",
                 board.nets.len()
             ),
         )),
@@ -144,24 +206,17 @@ pub(crate) fn check_nets(board: &Board, nets: &BTreeSet<usize>) -> Result<()> {
 ///
 /// Fails on an unknown net, or a frame that is not valid ([`Frame::is_valid`]).
 pub fn render_styled(board: &Board, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
-    check_nets(board, &spec.nets)?;
-    if !frame.is_valid() {
-        return Err(Error::new(
-            "invalid_frame",
-            "The frame has no pixels, too many, or no scale",
-        ));
-    }
-    styled_in(&drawing(board, spec.side), frame, spec)
+    BoardRenderer::new(board).styled(frame, spec)
 }
 
 /// The mask `spec` asks for on `frame`: the union of its layers, only its nets when it
 /// names any, with drill holes cut out of copper. It has no pixels when the frame is not
 /// valid ([`Frame::is_valid`]).
 pub fn render_mask(board: &Board, frame: &Frame, spec: &ImageSpec) -> Mask {
-    mask_in(board, &drawing(board, Side::Top), frame, spec)
+    BoardRenderer::new(board).mask(frame, spec)
 }
 
-fn mask_in(board: &Board, d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Mask {
+pub(crate) fn mask_in(board: &Board, d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Mask {
     let layers = spec.layers.clone().unwrap_or_else(|| board.copper_layers());
     let nets = (!spec.nets.is_empty()).then_some(&spec.nets);
     let mut m = Mask::new(frame);
@@ -174,7 +229,7 @@ fn mask_in(board: &Board, d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> 
 /// Share of a colour that stays when it is dimmed.
 const DIM_KEEP: f32 = 0.35;
 
-fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
+pub(crate) fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image> {
     let base = &d.drawing;
     let shown = |l: &DrawLayer| l.is_chosen(spec.layers.as_deref(), !spec.hide_holes);
     let bg = base.background;
@@ -251,14 +306,16 @@ fn styled_in(d: &BoardDrawing, frame: &Frame, spec: &ImageSpec) -> Result<Image>
         substrate: base.substrate.clone(),
         substrate_regions: base.substrate_regions.clone(),
         mirrored: frame.mirrored,
-        images: base.images.clone(),
+        images: Vec::new(),
     };
-    direct::render(&d, frame).ok_or_else(|| Error::new("render_failed", "empty image"))
+    direct::render(&d, &base.images, frame)
+        .ok_or_else(|| Error::new("render_failed", "empty image"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::raster::drawing;
     use crate::raster::tests::slot_board;
 
     fn req(images: Vec<ImageSpec>) -> CaptureRequest {
@@ -270,6 +327,26 @@ mod tests {
             },
             images,
         }
+    }
+
+    /// PV-RAST-2.8: a filter that lets nothing through is refused by its name.
+    #[test]
+    fn an_empty_filter_is_an_error() {
+        let refused = |spec| {
+            let e = capture(&slot_board(), &req(vec![spec])).unwrap_err();
+            assert_eq!(e.code, "invalid_request");
+            e.message
+        };
+        let layers = refused(ImageSpec {
+            layers: Some(vec![]),
+            ..ImageSpec::default()
+        });
+        assert!(layers.starts_with("layers "), "{layers}");
+        let kinds = refused(ImageSpec {
+            kinds: Some(vec![]),
+            ..ImageSpec::default()
+        });
+        assert!(kinds.starts_with("kinds "), "{kinds}");
     }
 
     #[test]

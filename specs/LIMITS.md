@@ -19,8 +19,11 @@ panics. Constants named here are in the code of the crate given.
 | Nested groups (`ecad-svg`) | `log2(n) + 2` for `n` runs of clear items in a layer | masks repeat items instead |
 | Fill check (`ecad-draw`) | 32 strip entries and 256 comparisons per point | the polygon is resolved by a boolean operation |
 | Captures (`ecad-raster`) | 6 images, 16 384 pixels per side, default 1568 | error `too_many_images`, `image_too_large` |
+| Size of captures (`ecad-raster`) | 16 megapixels each, 64 megapixels for one request, fixed scale 4096 px/mm | error `image_too_large` |
+| 3D pictures (`ecad-raster`) | 16 megapixels, 10 million triangles | error `image_too_large`, `scene_too_large` |
 | Courtyard outlines (`ecad-raster`) | 8192 pixels per side at the frame's scale | filled on a coarser picture of 4096 pixels |
 | Report lists (`ecad-raster`) | 50 entries by default | cut, the total is given |
+| Embedded pictures (`ecad-draw`) | 8192 pixels per side, 64 MiB decoded | no pixels; `ecad-raster` draws a crossed frame |
 | Pictures on sheets (`ecad-egui`) | 8192 pixels per side, 64 MiB decoded | placeholder frame |
 | Coordinates in 3D (`pcb-scene3d`) | 1 km from the scene's origin | moved to that distance |
 | Compressed models (`pcb-scene3d`) | 256 MiB unpacked | model not loaded |

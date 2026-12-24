@@ -53,7 +53,7 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
 | Output | Stroke text | Outline text with `liberation-fonts` | Without |
 | --- | --- | --- | --- |
 | `ecad-svg` | paths | filled paths for Altium board text, `<text>` for the rest | `<text>` |
-| `ecad-raster` | strokes | filled outlines (always bundled); monospace in the caller's font | does not apply |
+| `ecad-raster` | strokes | filled outlines (always bundled); monospace in the font of the caller or the process | does not apply |
 | `ecad-egui` 2D | strokes | filled shapes for Altium board text, bundled fonts for the rest | egui's own font |
 | `pcb-scene3d` | ribbons | outlines | stroke font |
 
