@@ -47,6 +47,7 @@ keeps the same lease and the files produced by its earlier stages.
 | Run the example of the solids for analysis | `python scripts/clean-build.py run --locked -p analysis-viewer -- --report` |
 | Look at the contacts of an example assembly | `python scripts/clean-build.py run --locked -p contact-viewer` |
 | Measure contact checks of large assemblies | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --example contacts` |
+| Measure bodies of known dimensions, in a window or as a check | `python scripts/clean-build.py run --locked -p measure-viewer`, with `-- --check` for the check |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
 | Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps --all-features` |
 
@@ -67,8 +68,8 @@ editing the expected values. The table is evidence, never a cleanup input.
 
 The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-field`, `ecad-draw`,
 `ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d`, the examples package and the runnable examples
-`analysis-viewer`, `assembly-viewer`, `contact-viewer`, `field-viewer` and `material-viewer`. For standalone builds both
-Cargo target and build directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
+`analysis-viewer`, `assembly-viewer`, `contact-viewer`, `field-viewer`, `material-viewer` and
+`measure-viewer`. For standalone builds both Cargo target and build directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
 The GitHub Actions workflow runs lint, tests and the web build as one invocation.
 It restores no target cache. Formatting with `cargo fmt --all --check` does not

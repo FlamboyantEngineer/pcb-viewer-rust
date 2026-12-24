@@ -63,7 +63,7 @@ fn middle(a: V3, b: V3) -> V3 {
 }
 
 impl Scene3dView {
-    fn seen(&self, p: V3) -> Option<Pos2> {
+    pub(super) fn seen(&self, p: V3) -> Option<Pos2> {
         self.project(p.map(|v| v as f32))
     }
 
