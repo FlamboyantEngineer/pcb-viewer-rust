@@ -1,7 +1,7 @@
 //! Looking at the data of a field itself: where its samples lie, where it has none and which stand
 //! out.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ecad_field::geometry::{length, sub};
@@ -369,18 +369,19 @@ fn extremes(
         .collect();
     let (mut from, mut points, mut readings) = (Vec::new(), Vec::new(), Vec::new());
     // Of a grid on several surfaces each sample counts once.
-    let mut seen = HashSet::new();
-    let mut versions = HashSet::new();
+    let mut taken: HashMap<u64, Vec<bool>> = HashMap::new();
     for (k, (b, places)) in parts.iter().enumerate() {
         let samples = b.part().samples.samples();
-        let is_grid = matches!(b.part().samples, SurfaceSamples::Grid { .. });
-        let shared = is_grid && !versions.insert(samples.version());
+        let mut seen = matches!(b.part().samples, SurfaceSamples::Grid { .. }).then(|| {
+            let seen = taken.entry(samples.version());
+            seen.or_insert_with(|| vec![false; samples.len()])
+        });
         for (i, reading) in samples.iter().enumerate() {
             if reading.value().is_none() || places.on_surface(i).is_none() {
                 continue;
             }
-            let key = (samples.version(), i);
-            if is_grid && !seen.insert(key) && shared {
+            let before = seen.as_mut().and_then(|s| s.get_mut(i));
+            if before.is_some_and(|before| std::mem::replace(before, true)) {
                 continue;
             }
             if let Some(p) = places.place(i) {
