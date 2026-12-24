@@ -8,6 +8,7 @@ use egui::{Painter, Pos2, Rect};
 
 use super::clip::Clip;
 use super::cut::CutFrame;
+use super::materials::MaterialFrame;
 use super::{Filter, OrbitCamera, PARALLEL_BACK, PickKey, Projection, Scene3dData, Scene3dView};
 use crate::field::gpu::FieldDraw;
 use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, read};
@@ -85,6 +86,8 @@ pub(super) struct FieldFrame {
     pub cut: CutFrame,
     /// Physical pixels for each point.
     pub density: f32,
+    /// The materials that are shown in place of the fields.
+    pub materials: Option<Arc<MaterialFrame>>,
 }
 
 impl FieldFrame {
@@ -106,6 +109,7 @@ impl FieldFrame {
             bound,
             cut,
             density,
+            materials: None,
         }
     }
 
@@ -183,15 +187,23 @@ impl FieldFrame {
     /// The surfaces a ray can meet: those that hide what is behind them, and those with a field.
     pub fn candidates<'a>(&'a self, data: &'a Scene3dData, shown: &Filter) -> Vec<Candidate<'a>> {
         let own = self.surroundings == Surroundings::Solid;
+        // What the materials show see-through hides nothing either.
+        let materials = self.materials.as_ref();
+        let solid = |mesh: usize| materials.is_none_or(|m| m.is_solid(mesh));
         let mut parts: Vec<Vec<&Bound>> = vec![Vec::new(); data.meshes.len()];
         for b in self.bound.iter().filter(|b| !b.is_own()) {
             if let Some(list) = b.mesh.and_then(|i| parts.get_mut(i)) {
                 list.push(b);
             }
         }
-        let scene = data.meshes.iter().zip(parts);
+        let scene = data.meshes.iter().zip(parts).enumerate();
+        let scene = scene.filter(|(i, _)| solid(*i)).map(|(_, m)| m);
         // Before the scene, whose own surfaces win where they lie in the plane.
-        let faces = self.cut.caps.iter().filter(|c| own && !c.on_net);
+        let faces = self
+            .cut
+            .caps
+            .iter()
+            .filter(|c| own && !c.on_net && solid(c.of));
         let faces = faces.filter_map(|c| c.mesh()).filter(|m| shown.has(m));
         let faces = faces.map(|mesh| Candidate {
             mesh,
@@ -344,14 +356,21 @@ impl Scene3dView {
     }
 
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
-        let bound = self.fields.bound(&self.data);
         let cut = self.cuts.frame.clone();
+        if let Some(materials) = self.material_frame() {
+            let none = Arc::default();
+            return FieldFrame {
+                materials: Some(materials),
+                ..FieldFrame::new(none, Surroundings::Solid, false, cut, density)
+            };
+        }
+        let bound = self.fields.bound(&self.data);
         FieldFrame::new(bound, self.surroundings, self.vectors.any(), cut, density)
     }
 
     /// What is seen at a point of the view, while there are fields.
     pub(super) fn probe(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
-        if self.fields.bound(&self.data).is_empty() {
+        if self.shows_materials() || self.fields.bound(&self.data).is_empty() {
             return None;
         }
         self.surface(rect, shown, at)
@@ -370,6 +389,7 @@ impl Scene3dView {
         let setting = self.setting();
         if let Some((last, with, probe)) = &self.fields.last_probe
             && (last, with) == (&key, &setting)
+            && !self.shows_materials()
         {
             return probe.clone();
         }
@@ -378,7 +398,9 @@ impl Scene3dView {
         let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
         let hit = picker.probe(candidates, o.map(f64::from), d.map(f64::from));
         let probe = hit.map(|(_, probe)| probe);
-        self.fields.last_probe = Some((key, setting, probe.clone()));
+        if frame.materials.is_none() {
+            self.fields.last_probe = Some((key, setting, probe.clone()));
+        }
         probe
     }
 
@@ -442,7 +464,7 @@ impl Scene3dView {
     }
 
     pub(super) fn paint_pins(&mut self, painter: &Painter, rect: Rect, shown: &Filter) {
-        if self.pins.is_empty() && self.hotspots.is_empty() {
+        if self.shows_materials() || self.pins.is_empty() && self.hotspots.is_empty() {
             return;
         }
         let seen = self.pins_seen(shown);

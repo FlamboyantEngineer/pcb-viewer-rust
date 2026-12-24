@@ -12,6 +12,7 @@
 //!
 //! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
 //! - [`section`] cuts a scene open with a plane and shows what lies in it.
+//! - [`material`] colours a scene by the materials a host gives and shows its interfaces.
 //! - [`review`] plays frames, compares two fields and keeps a view for later.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
@@ -54,6 +55,7 @@ mod glsl;
 pub mod item;
 #[cfg(feature = "legend")]
 pub mod legend;
+pub mod material;
 pub mod navigation;
 pub mod review;
 pub mod scene3d;
@@ -71,6 +73,7 @@ pub use field::{FieldLayer, FieldPlane, FineSurface, Pin, Probe, Surroundings, c
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
+pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,

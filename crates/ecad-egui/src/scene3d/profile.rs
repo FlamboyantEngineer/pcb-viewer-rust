@@ -26,7 +26,7 @@ impl Scene3dView {
 
     /// Draws the line over everything: solid where it has values, dotted where it has none.
     pub(super) fn paint_profile(&mut self, painter: &Painter, shown: &Filter) {
-        let Some(mark) = self.profile.clone() else {
+        let Some(mark) = self.profile.clone().filter(|_| !self.shows_materials()) else {
             return;
         };
         let points = &mark.profile.points;

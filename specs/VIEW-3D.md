@@ -45,6 +45,7 @@ and the test modules in those files.
   steps. A host that knows two builds to be alike says so with `with_revision`.
 - **2.7** `append` puts another scene beside this one, moved and turned, with its own instance number.
 - **2.8** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
+- **2.9** The materials of its solids and the interfaces between them are in [MATERIALS.md](MATERIALS.md).
 
 ## PV-V3D-3 Camera and input
 

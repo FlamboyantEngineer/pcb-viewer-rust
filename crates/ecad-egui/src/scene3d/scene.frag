@@ -15,6 +15,8 @@ uniform float u_ghost;
 uniform float u_gaps;
 // Physical pixels for each point, for the hatch of cut faces.
 uniform float u_density;
+// What is known of the material (Sign in material/look.rs); 0 for a plain colour.
+uniform int u_pattern;
 out vec4 out_color;
 
 const int MODEL = 0;
@@ -209,12 +211,49 @@ vec3 cutColor() {
     return u_color.rgb * (1.0 - 0.28 * step(0.86, fract(across)));
 }
 
+const int ESTIMATED = 1;
+const int MISSING = 2;
+const int CONFLICTING = 3;
+const int STALE = 4;
+const int FIRST_SIDE = 5;
+const int SECOND_SIDE = 6;
+
+// Signs of a fixed size on the screen, lit as the surface below them is.
+vec3 signed(vec3 color, vec3 n) {
+    vec2 at = gl_FragCoord.xy / max(u_density, 0.1);
+    float light = dot(u_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float shade = 0.6 + 0.4 * abs(dot(n, u_view));
+    if (u_pattern == ESTIMATED) {
+        vec3 ink = vec3(light > 0.45 ? 0.08 : 0.92);
+        return length(fract(at / 7.0) * 7.0 - 3.5) < 1.6 ? ink * shade : color;
+    }
+    if (u_pattern == MISSING) {
+        return fract((at.x - at.y) / 9.0) < 0.3 ? vec3(0.26) * shade : color;
+    }
+    if (u_pattern == CONFLICTING) {
+        bool line = fract((at.x - at.y) / 11.0) < 0.22 || fract((at.x + at.y) / 11.0) < 0.22;
+        return line ? vec3(0.82, 0.10, 0.18) * shade : color;
+    }
+    if (u_pattern == STALE) {
+        float row = floor(at.y / 5.0);
+        bool dash = fract(at.y / 5.0) < 0.36 && fract(at.x / 10.0 + 0.5 * mod(row, 2.0)) < 0.6;
+        return dash ? vec3(1.0, 0.74, 0.18) * shade : color;
+    }
+    return color;
+}
+
 void main() {
+    // The two sides of an interface lie on each other: each leaves every other stripe to the other.
+    if (u_pattern >= FIRST_SIDE) {
+        float stripe = fract((gl_FragCoord.x + gl_FragCoord.y) / (12.0 * max(u_density, 0.1)));
+        if ((stripe < 0.5) != (u_pattern == FIRST_SIDE)) discard;
+    }
     if (u_gaps > 0.0 && fract((gl_FragCoord.x + gl_FragCoord.y) / (3.0 * u_gaps)) > 0.34) discard;
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     if (clipped(v_position)) discard;
     vec3 color = u_surface == MODEL ? modelColor(n) : u_surface == CUT ? cutColor() : boardColor(n, pixelsize);
+    if (u_pattern > 0 && u_surface == MODEL) color = signed(color, n);
     if (u_tint.a > 0.0) {
         // Keep the surface's light and shade under the net's colour.
         float shade = dot(color, vec3(0.2126, 0.7152, 0.0722));

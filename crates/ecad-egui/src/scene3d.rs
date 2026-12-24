@@ -12,6 +12,7 @@ mod layers;
 #[cfg(feature = "legend")]
 mod legend;
 mod marks;
+mod materials;
 mod motion;
 mod net;
 pub(crate) mod occluder;
@@ -725,6 +726,16 @@ pub struct Scene3dEvents {
     /// [`Scene3dView::show_with`]: the last one there, which is on top. A click on a marker is
     /// reported as [`Self::clicked`] too, with the component behind it.
     pub overlay: Option<usize>,
+    /// The region under the pointer, while materials are shown ([`Scene3dView::material_view`]).
+    pub region_hovered: Option<crate::material::RegionId>,
+    /// The region clicked, `Some(None)` for a click beside them all. [`Self::clicked`] has its
+    /// component.
+    pub region_clicked: Option<Option<crate::material::RegionId>>,
+    /// The number of the interface whose contact patch is under the pointer. There is no
+    /// [`Self::region_hovered`] then.
+    pub interface_hovered: Option<u64>,
+    /// The same where the view was clicked.
+    pub interface_clicked: Option<u64>,
     /// The board point under the pointer, see [`Scene3dView::board_point_at`].
     pub pointer: Option<(ecad_draw::Pt, Side)>,
     /// A secondary click, for a context menu.
@@ -840,6 +851,9 @@ pub struct Scene3dView {
     /// Shows a bar of a round length in the lower right corner. Only a parallel view has one length
     /// for all depths, so in perspective there is none.
     pub scale_bar: bool,
+    /// Whether and how the materials given to [`Self::set_materials`] are shown.
+    pub material_view: crate::material::MaterialView,
+    materials: materials::Materials,
     fields: fields::Fields,
     vectors: vectors::Vectors,
     not_fitted: Option<Arc<BTreeSet<usize>>>,
@@ -893,6 +907,8 @@ impl Scene3dView {
             hotspots: Vec::new(),
             profile: None,
             scale_bar: false,
+            material_view: crate::material::MaterialView::default(),
+            materials: materials::Materials::default(),
             fields: fields::Fields::default(),
             vectors: vectors::Vectors::default(),
             not_fitted: None,
@@ -912,6 +928,7 @@ impl Scene3dView {
         self.last_pick = None;
         self.cuts.scene_changed();
         self.fields.scene_changed();
+        self.materials.scene_changed();
         self.vectors.changed();
     }
 
@@ -1049,6 +1066,9 @@ impl Scene3dView {
         if !filter.shown.components {
             return None;
         }
+        if self.shows_materials() {
+            return self.part_of_region(rect, filter, at);
+        }
         let key = PickKey {
             at,
             rect,
@@ -1139,19 +1159,22 @@ impl Scene3dView {
 
         let vp = self.view_proj(aspect);
         self.last = (rect, vp);
+        let pointer = response.hover_pos().filter(|_| !response.dragged());
+        let click = (response.interact_pointer_pos()).filter(|_| response.clicked());
+        self.material_events(rect, &filter, pointer, click, &mut ev);
         ui.painter().rect_filled(rect, 0.0, self.background);
         if response.clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
             ev.pin_clicked = self.pin_at(p);
         }
+        self.selected = Arc::new(selected.clone());
         let fields = self.field_frame(ui.ctx().pixels_per_point());
         let vectors = self.vector_frame(rect, &filter);
         let data = self.data.clone();
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
         let look = self.look();
         let gpu = self.gpu.clone();
-        self.selected = Arc::new(selected.clone());
         let selected = Arc::clone(&self.selected);
         let (_, fwd, _, _) = self.camera.basis();
         let eye = self.camera.viewpoint();
@@ -1187,6 +1210,7 @@ impl Scene3dView {
         self.paint_handle(&ui.painter_at(rect), rect);
         self.paint_profile(&ui.painter_at(rect), &filter);
         self.paint_pins(&ui.painter_at(rect), rect, &filter);
+        self.paint_interfaces(&ui.painter_at(rect), &filter);
         self.paint_scale_bar(&ui.painter_at(rect), rect);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {
@@ -1676,6 +1700,7 @@ mod gl {
 
     use egui_glow::glow::{self, HasContext as _};
 
+    use super::materials::Piece;
     use super::{BufferKey, Scene3dData, upload_plan};
     use crate::field::Surroundings;
     use crate::field::gpu::FieldGpu;
@@ -1726,7 +1751,42 @@ mod gl {
         lines: Option<(glow::Buffer, i32)>,
     }
 
+    /// Some of the triangles of an uploaded mesh.
+    struct Slice {
+        // Keeps the address from being that of another list.
+        list: Weak<[u32]>,
+        ebo: glow::Buffer,
+        count: i32,
+    }
+
+    /// Which triangles are drawn: all, or those of a slice.
+    #[derive(Clone, Copy)]
+    struct Range {
+        ebo: Option<glow::Buffer>,
+        count: i32,
+    }
+
     impl Uploaded {
+        /// Draws triangles, once for each side that is left out.
+        fn draw(&self, gl: &glow::Context, range: Range, hidden: &[Option<u32>]) {
+            unsafe {
+                gl.bind_vertex_array(Some(self.vao));
+                if range.ebo.is_some() {
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, range.ebo);
+                }
+                for side in hidden {
+                    if let Some(side) = side {
+                        gl.cull_face(*side);
+                    }
+                    gl.draw_elements(glow::TRIANGLES, range.count, glow::UNSIGNED_INT, 0);
+                }
+                if range.ebo.is_some() {
+                    // The vertex array remembers its index buffer: give it all triangles back.
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.ebo));
+                }
+            }
+        }
+
         /// Draws the edges of `m`'s triangles.
         fn draw_lines(&mut self, gl: &glow::Context, m: &super::CpuMesh) {
             unsafe {
@@ -1755,7 +1815,7 @@ mod gl {
 
     /// Where the program keeps its uniforms, looked up once: each lookup is a string
     /// comparison in the driver, or a call out of WebAssembly.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct Uniforms {
         vp: Option<glow::UniformLocation>,
         view: Option<glow::UniformLocation>,
@@ -1772,6 +1832,7 @@ mod gl {
         gaps: Option<glow::UniformLocation>,
         clip: Option<glow::UniformLocation>,
         density: Option<glow::UniformLocation>,
+        pattern: Option<glow::UniformLocation>,
     }
 
     impl Uniforms {
@@ -1793,6 +1854,7 @@ mod gl {
                 gaps: at("u_gaps"),
                 clip: at("u_clip"),
                 density: at("u_density"),
+                pattern: at("u_pattern"),
             }
         }
     }
@@ -1815,6 +1877,8 @@ mod gl {
         order: Vec<BufferKey>,
         /// Bytes of positions and triangles given to the driver.
         pub(super) uploaded: u64,
+        /// The triangles of the parts of divided meshes, by the address of the list.
+        slices: HashMap<usize, Slice>,
         pub(super) fields: FieldGpu,
         pub(super) vectors: VectorGpu,
     }
@@ -1897,6 +1961,7 @@ mod gl {
                     let lines = up.lines.map(|(buffer, _)| Orphan::Buffer(buffer));
                     std::iter::once(Orphan::Mesh(up.vao, up.vbo, up.ebo)).chain(lines)
                 })
+                .chain(self.slices.drain().map(|(_, s)| Orphan::Buffer(s.ebo)))
                 .chain(self.program.take().map(Orphan::Program))
                 .collect();
             let Some(context) = self.context.take() else {
@@ -1916,7 +1981,108 @@ mod gl {
         /// Bytes of the vertices and indices.
         pub(super) fn scene_size(&self) -> usize {
             let size = |up: &Uploaded| up.size + up.lines.map_or(0, |(_, n)| n as usize * 4);
-            self.buffers.values().map(size).sum()
+            let slices = self.slices.values().map(|s| s.count as usize * 4);
+            self.buffers.values().map(size).chain(slices).sum()
+        }
+
+        /// The triangles to draw of a mesh with `count` indices. `None` when the driver has no room
+        /// for a slice.
+        fn range(
+            &mut self,
+            gl: &glow::Context,
+            list: Option<&Arc<[u32]>>,
+            count: i32,
+        ) -> Option<Range> {
+            let Some(list) = list else {
+                return Some(Range { ebo: None, count });
+            };
+            let key = Arc::as_ptr(list).cast::<u32>().addr();
+            if !self.slices.contains_key(&key) {
+                let ebo = unsafe {
+                    // Not into the vertex array that is bound.
+                    gl.bind_vertex_array(None);
+                    let ebo = gl.create_buffer().ok()?;
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+                    let bytes = bytemuck::cast_slice(list);
+                    gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+                    ebo
+                };
+                self.uploaded += 4 * list.len() as u64;
+                let slice = Slice {
+                    list: Arc::downgrade(list),
+                    ebo,
+                    count: list.len() as i32,
+                };
+                self.slices.insert(key, slice);
+            }
+            let slice = self.slices.get(&key)?;
+            Some(Range {
+                ebo: Some(slice.ebo),
+                count: slice.count,
+            })
+        }
+
+        /// Frees the slices of maps that are gone. Those of a map that is only switched off stay.
+        fn sweep_slices(&mut self, gl: &glow::Context) {
+            self.slices.retain(|_, slice| {
+                let used = slice.list.strong_count() > 0;
+                if !used {
+                    unsafe { gl.delete_buffer(slice.ebo) };
+                }
+                used
+            });
+        }
+
+        /// Draws the surfaces of the interface looked at over everything, in stripes that leave each
+        /// other to be seen.
+        fn paint_marked(
+            &mut self,
+            gl: &glow::Context,
+            data: &Scene3dData,
+            filter: &super::Filter,
+            fields: &super::fields::FieldFrame,
+        ) {
+            let marked = fields.materials.iter().flat_map(|m| &m.marked);
+            let marked: Vec<_> = marked.collect();
+            if marked.is_empty() {
+                return;
+            }
+            unsafe {
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+                gl.uniform_1_f32(self.uniforms.ghost.as_ref(), 1.0);
+                gl.uniform_1_f32(self.uniforms.gaps.as_ref(), 0.0);
+                gl.uniform_1_i32(self.uniforms.surface.as_ref(), super::Surface::Model as i32);
+                gl.uniform_4_f32_slice(self.uniforms.tint.as_ref(), &[0.0; 4]);
+                gl.uniform_4_f32_slice(self.uniforms.fade.as_ref(), &[0.0; 4]);
+                gl.uniform_3_f32(self.uniforms.emissive.as_ref(), 0.0, 0.0, 0.0);
+            }
+            for mark in marked {
+                let (Some(m), Some(key)) = (
+                    data.meshes.get(mark.mesh),
+                    self.order.get(mark.mesh).copied(),
+                ) else {
+                    continue;
+                };
+                let count = m.indices.len() as i32;
+                let Some(range) = self.range(gl, mark.indices.as_ref(), count) else {
+                    continue;
+                };
+                let Some(up) = self.buffers.get(&key).filter(|_| filter.has(m)) else {
+                    continue;
+                };
+                let u = &self.uniforms;
+                let [r, g, b, a] = mark.sign.base(None).to_normalized_gamma_f32();
+                let planes = super::Clip::equations(fields.cut.of(m));
+                unsafe {
+                    gl.uniform_1_i32(u.pattern.as_ref(), mark.sign as i32);
+                    gl.uniform_4_f32(u.color.as_ref(), r, g, b, a);
+                    gl.uniform_4_f32_slice(u.clip.as_ref(), planes.as_flattened());
+                    gl.uniform_matrix_4_f32_slice(u.model.as_ref(), false, &m.transform);
+                    let normal = super::normal_matrix(&m.transform);
+                    gl.uniform_matrix_3_f32_slice(u.normal.as_ref(), false, &normal);
+                }
+                up.draw(gl, range, &[None]);
+            }
         }
 
         /// Starts afresh on another context: the objects made so far mean nothing there. They
@@ -2053,7 +2219,12 @@ mod gl {
             {
                 self.upload(gl, data, net, caps);
             }
-            self.vectors.begin(gl, &vectors.all());
+            self.sweep_slices(gl);
+            // While the scene is coloured by material the buffers of the fields wait as they are.
+            let materials = fields.materials.as_deref();
+            if materials.is_none() {
+                self.vectors.begin(gl, &vectors.all());
+            }
             unsafe {
                 gl.enable(glow::DEPTH_TEST);
                 gl.depth_func(glow::LEQUAL);
@@ -2063,7 +2234,7 @@ mod gl {
                 gl.disable(glow::BLEND);
                 gl.disable(glow::CULL_FACE);
                 gl.use_program(Some(program));
-                let u = &self.uniforms;
+                let u = self.uniforms.clone();
                 gl.uniform_matrix_4_f32_slice(u.vp.as_ref(), false, vp);
                 gl.uniform_3_f32(u.view.as_ref(), view_dir[0], view_dir[1], view_dir[2]);
                 gl.uniform_3_f32(u.eye.as_ref(), eye[0], eye[1], eye[2]);
@@ -2071,7 +2242,29 @@ mod gl {
                 let board = data.meshes.len();
                 let bodies = board + net.map_or(0, |n| n.meshes.len());
                 let mut offset = (0.0, 0.0);
-                let meshes = super::drawn(data, net, caps, filter, vp);
+                // Each mesh with its material; one with several comes once for each.
+                let pieces = super::drawn(data, net, caps, filter, vp).into_iter();
+                let meshes: Vec<_> = pieces
+                    .flat_map(|(i, m)| {
+                        let cap = i.checked_sub(bodies).and_then(|k| caps.get(k));
+                        let on_net = cap.map_or(i >= board, |c| c.on_net);
+                        let pieces = match (materials.filter(|_| !on_net), cap) {
+                            (None, _) => vec![None],
+                            (Some(all), None) => all.pieces(i).into_iter().map(Some).collect(),
+                            (Some(all), Some(cap)) => {
+                                let look = all.cut_face(cap.of).into_iter();
+                                look.map(|look| {
+                                    Some(Piece {
+                                        look,
+                                        indices: None,
+                                    })
+                                })
+                                .collect()
+                            }
+                        };
+                        pieces.into_iter().map(move |piece| (i, m, piece))
+                    })
+                    .collect();
                 // Resolve all opaque copper first. A thin laminate is one optical
                 // film, so blend only its near face over the far-side conductors.
                 // Translucent models come last, blended without writing depth.
@@ -2088,28 +2281,36 @@ mod gl {
                             gl.depth_mask(false);
                         }
                     }
-                    for &(i, m) in &meshes {
-                        let Some(key) = self.order.get(i) else {
+                    for (i, m, piece) in &meshes {
+                        let (i, m) = (*i, *m);
+                        let Some(key) = self.order.get(i).copied() else {
                             continue;
                         };
                         let cap = i.checked_sub(bodies).and_then(|k| caps.get(k));
-                        let (color, emission) = super::material(m, selected);
-                        let lines = look.lines(m, color);
+                        let painted = piece.as_ref().map(|p| p.look);
+                        let (color, emission) = match painted {
+                            Some(look) => (look.color, [0.0; 3]),
+                            None => super::material(m, selected),
+                        };
+                        let lines = match painted {
+                            Some(_) => None,
+                            None => look.lines(m, color),
+                        };
                         if cap.is_some() && lines.is_some() {
                             // A model drawn as lines has no inside to see.
                             continue;
                         }
                         let on_net = cap.map_or(i >= board, |c| c.on_net);
-                        let ghost = if on_net {
-                            1.0
-                        } else {
-                            fields.presence(cap.map_or(i, |c| c.of))
+                        let ghost = match painted {
+                            Some(look) => look.presence,
+                            None if on_net => 1.0,
+                            None => fields.presence(cap.map_or(i, |c| c.of)),
                         };
                         // Lines are opaque, whatever the faces are.
                         let own = match lines {
                             _ if ghost < 1.0 => Pass::Translucent,
                             Some(_) => Pass::Opaque,
-                            None if cap.is_some() => Pass::Opaque,
+                            None if cap.is_some() || painted.is_some() => Pass::Opaque,
                             None => Pass::of(m),
                         };
                         if own != pass || ghost <= 0.0 {
@@ -2150,13 +2351,26 @@ mod gl {
                             // Faded all the way to the line's colour: no light and shade.
                             fade = [r, g, b, 1.0];
                         }
+                        if let Some(look) = painted {
+                            fade[3] = look.fade;
+                        }
                         gl.uniform_4_f32_slice(u.tint.as_ref(), &tint);
                         gl.uniform_4_f32_slice(u.fade.as_ref(), &fade);
-                        let Some(up) = self.buffers.get_mut(key) else {
+                        let part = piece.as_ref().and_then(|p| p.indices.as_ref());
+                        let count = m.indices.len() as i32;
+                        let Some(range) = self.range(gl, part, count) else {
                             continue;
                         };
+                        let Some(up) = self.buffers.get_mut(&key) else {
+                            continue;
+                        };
+                        let pattern = painted.map_or(0, |look| look.pattern);
+                        gl.uniform_1_i32(u.pattern.as_ref(), pattern);
                         let (surface, finish, color) = if on_net {
                             super::Look::surface(m, true)
+                        } else if painted.is_some() {
+                            // No weave, grain or gloss that could be taken for a material.
+                            (super::Surface::Model, [0.0, 1.0], color)
                         } else {
                             (m.surface, [m.metallic, m.roughness], color)
                         };
@@ -2186,13 +2400,7 @@ mod gl {
                         if lines.is_some() {
                             up.draw_lines(gl, m);
                         } else {
-                            gl.bind_vertex_array(Some(up.vao));
-                            for side in own.hidden() {
-                                if let Some(side) = side {
-                                    gl.cull_face(*side);
-                                }
-                                gl.draw_elements(glow::TRIANGLES, up.count, glow::UNSIGNED_INT, 0);
-                            }
+                            up.draw(gl, range, own.hidden());
                         }
                     }
                     // A field covers opaque surfaces and lies under see-through ones. When it is
@@ -2203,7 +2411,7 @@ mod gl {
                     } else {
                         Pass::Opaque
                     };
-                    if pass == last {
+                    if pass == last && materials.is_none() {
                         if through {
                             gl.depth_mask(true);
                             gl.clear(glow::DEPTH_BUFFER_BIT);
@@ -2229,6 +2437,7 @@ mod gl {
                 gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.disable(glow::CULL_FACE);
                 gl.depth_mask(true);
+                self.paint_marked(gl, data, filter, fields);
                 let above = vectors.layers(true);
                 if !above.is_empty() {
                     gl.clear(glow::DEPTH_BUFFER_BIT);
