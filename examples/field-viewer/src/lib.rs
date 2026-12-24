@@ -4,7 +4,7 @@
 //! The fields are formulas in [`fields`]. They are test data with a known answer, never the
 //! result of a simulation, and the window says so.
 //!
-//! Beside the board there are small scenes of [`physics`]: a coil, a trace, capacitors and each of
+//! Beside the board there are small scenes, each a [`Case`]: a coil, a trace, capacitors and each of
 //! Maxwell's equations, computed from the laws themselves.
 //!
 //! Everything the window shows is a [`State`]. It is set from the command line, from the query
