@@ -604,3 +604,77 @@ pub(crate) fn texture(
         Some(t)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two triangles.
+    fn mesh() -> CpuMesh {
+        let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let id = crate::MeshId::default();
+        CpuMesh::plain(id, "", &corners, &[0, 1, 2, 0, 2, 3], [0.0; 16])
+    }
+
+    fn cells(values: &Samples, of_triangle: &Arc<[u32]>) -> SurfaceSamples {
+        SurfaceSamples::Cells {
+            values: values.clone(),
+            of_triangle: Arc::clone(of_triangle),
+        }
+    }
+
+    fn grid(values: &Samples, size: [usize; 2], x: f64) -> SurfaceSamples {
+        let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let grid = Grid2::new(size, [x, 0.0, 0.0], step, values.clone()).unwrap();
+        SurfaceSamples::Grid {
+            grid: Arc::new(grid),
+            reach: 0.1,
+        }
+    }
+
+    /// The same upload may serve both only when every vertex or texel of it is the same.
+    fn shares(a: &SurfaceSamples, b: &SurfaceSamples) -> bool {
+        let mesh = mesh();
+        let scale = ColorScale::linear(0.0, 1.0).unwrap();
+        let [a, b] = [a, b].map(|samples| {
+            value_key(&FieldDraw {
+                mesh: &mesh,
+                samples,
+                scale: &scale,
+                lift: (0.0, 0.0),
+                first: false,
+                clip: None,
+                inspect: Inspect::default(),
+            })
+        });
+        a == b
+    }
+
+    #[test]
+    fn an_upload_is_for_one_way_to_give_the_samples() {
+        let two = Samples::new(vec![10.0, 20.0]);
+        let (straight, crossed): (Arc<[u32]>, Arc<[u32]>) = ([0, 1].into(), [1, 0].into());
+        let (a, b) = (cells(&two, &straight), cells(&two, &crossed));
+        let triangles = SurfaceSamples::Triangles(two);
+        assert!(!shares(&a, &b), "cells of other triangles");
+        assert!(!shares(&a, &triangles) && !shares(&b, &triangles));
+        let first = |s| vertex_values(s, 2).first().map(|v| v.value);
+        assert_eq!(
+            [&a, &b, &triangles].map(first),
+            [10.0, 20.0, 10.0].map(Some)
+        );
+        assert!(shares(&a, &a.clone()), "the same cells again");
+
+        let six = Samples::new(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let wide = grid(&six, [3, 2], 0.0);
+        assert!(
+            !shares(&wide, &grid(&six, [2, 3], 0.0)),
+            "rows of other lengths"
+        );
+        assert!(
+            shares(&wide, &grid(&six, [3, 2], 7.0)),
+            "only its place differs"
+        );
+        assert!(!shares(&wide, &SurfaceSamples::Vertices(six)));
+    }
+}

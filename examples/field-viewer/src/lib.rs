@@ -22,6 +22,8 @@ mod bench;
 mod board;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
+#[cfg(not(target_arch = "wasm32"))]
+mod cases;
 mod diagnostics;
 pub mod fields;
 mod heatmap;
