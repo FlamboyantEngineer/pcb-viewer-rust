@@ -404,6 +404,24 @@ impl Scene3dView {
         probe
     }
 
+    /// The scene as if all of it were solid, also where a field lets it be seen through.
+    pub(super) fn solid_frame(&mut self) -> FieldFrame {
+        FieldFrame {
+            surroundings: Surroundings::Solid,
+            ..self.field_frame(1.0)
+        }
+    }
+
+    /// The surface that is seen first at a point of the view when all of the scene is solid.
+    pub(super) fn solid(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
+        let frame = self.solid_frame();
+        let (o, d) = self.ray_at(rect, at);
+        let candidates = frame.candidates(&self.data, shown);
+        let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
+        let hit = picker.probe(candidates, o.map(f64::from), d.map(f64::from));
+        hit.map(|(_, probe)| probe)
+    }
+
     pub(super) fn setting(&self) -> Setting {
         let vectors = self.vectors.any();
         (

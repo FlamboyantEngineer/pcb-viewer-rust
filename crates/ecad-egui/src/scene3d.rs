@@ -6,8 +6,11 @@
 mod cache;
 mod clip;
 pub(crate) mod cut;
+mod edit;
 mod fields;
+mod gizmo;
 mod handle;
+mod instance;
 mod layers;
 #[cfg(feature = "legend")]
 mod legend;
@@ -28,6 +31,8 @@ pub(crate) mod wire;
 
 pub use cache::{ModelCache, PreparedModel};
 pub use clip::Clip;
+pub use edit::{AlignState, AlignStep, AssemblyEvent, AssemblySettings, DragState, FeatureFilter};
+pub use gizmo::{Axis, Handle};
 pub use handle::PlaneDrag;
 pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
@@ -40,7 +45,7 @@ pub use surface::Surface;
 
 pub use pcb_scene3d::SceneLayer;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use layers::Filter;
@@ -210,6 +215,12 @@ pub struct Scene3dData {
     occluders: Vec<occluder::Occluder>,
     generation: u64,
     revision: u64,
+    /// The revision that the scene's own board had before others were added.
+    own_revision: Option<u64>,
+    /// The scenes that were added, by their number.
+    instances: BTreeMap<u32, instance::Instance>,
+    /// Names where the instances are.
+    arrangement: u64,
 }
 
 fn to_srgb(c: [f32; 4]) -> [f32; 4] {
@@ -258,6 +269,9 @@ impl Scene3dData {
             thickness: self.thickness,
             generation: next_generation(),
             revision: self.revision,
+            own_revision: self.own_revision,
+            instances: self.instances.clone(),
+            arrangement: self.arrangement,
             missing_models: self.missing_models.clone(),
             reasons: self.reasons.clone(),
             sides: self.sides.clone(),
@@ -313,10 +327,7 @@ impl Scene3dData {
     }
 
     fn place(&mut self, mut mesh: CpuMesh, transform: [f32; 16], component: Option<usize>) {
-        let mut b = EMPTY_BOX;
-        for &[x, y, z, ..] in mesh.vertices.as_chunks::<6>().0 {
-            grow(&mut b, apply(&transform, [x, y, z]));
-        }
+        let b = instance::exact(&mesh, &transform);
         grow(&mut self.bounds, b.0);
         grow(&mut self.bounds, b.1);
         if let Some(c) = component {
@@ -358,7 +369,9 @@ impl Scene3dData {
 
     /// Adds `other` again at another place, for an assembly of boards. Its meshes get `instance`
     /// in their [`MeshId`], and its components are numbered from `first_component` on, for
-    /// selecting and picking. The scene gets a new revision. Load all components before.
+    /// selecting and picking. The scene gets a new revision. Load all components before. The instance
+    /// can be moved with [`Self::set_instance_pose`]; the meshes that the scene had before are instance
+    /// 0 and stay in place, so start from an empty scene to move every board.
     ///
     /// # Errors
     /// [`FieldError`](ecad_field::FieldError) when the number is 0 or taken, or the transform is
@@ -370,7 +383,8 @@ impl Scene3dData {
         instance: u32,
         first_component: usize,
     ) -> Result<(), ecad_field::FieldError> {
-        let taken = self.meshes.iter().any(|m| m.id.instance == instance);
+        let taken = self.meshes.iter().any(|m| m.id.instance == instance)
+            || self.instances.contains_key(&instance);
         if instance == 0 || taken {
             return Err(ecad_field::FieldError::Index {
                 index: instance as usize,
@@ -378,11 +392,30 @@ impl Scene3dData {
             });
         }
         let first = self.meshes.len();
+        if first == 0 && !other.meshes.is_empty() {
+            self.bounds = EMPTY_BOX;
+        } else if self.own_revision.is_none() {
+            self.own_revision = Some(self.revision);
+        }
+        let mut parts = HashMap::new();
+        // The meshes of a scene that was put together itself can have the same names in several of its
+        // instances. They are counted on, so that each name stays the name of one mesh.
+        let mut counts: HashMap<Option<usize>, u32> = HashMap::new();
         for mesh in &other.meshes {
-            let id = MeshId {
+            let mut id = MeshId {
                 instance,
                 ..mesh.id
             };
+            let next = counts.entry(id.component).or_default();
+            if parts.contains_key(&id) {
+                id.index = *next;
+            }
+            *next = (*next).max(id.index + 1);
+            let part = instance::Part {
+                transform: mesh.transform,
+                bounds: mesh.bounds,
+            };
+            parts.insert(id, part);
             let world = mul(placement.matrix(), &mesh.transform.map(f64::from));
             let component = mesh.component.map(|c| c + first_component);
             self.place(mesh.clone(), m32(&world), component);
@@ -390,19 +423,30 @@ impl Scene3dData {
                 placed.id = id;
             }
         }
-        // Turned over, what was on top is seen from below.
-        let is_turned = placement.matrix()[10] < 0.0;
-        for (component, side) in &other.sides {
-            let side = match (side, is_turned) {
-                (Side::Top, true) => Side::Bottom,
-                (Side::Bottom, true) => Side::Top,
-                (side, false) => *side,
-            };
-            self.sides.insert(component + first_component, side);
+        let sides = (other.sides.iter()).map(|(c, side)| (c + first_component, *side));
+        let sides: HashMap<usize, Side> = sides.collect();
+        for (component, side) in &sides {
+            let seen = instance::seen_side(*side, placement);
+            self.sides.insert(*component, seen);
         }
         let occluders = other.occluders.iter();
         self.occluders
-            .extend(occluders.map(|o| occluder::Occluder::new(first + o.mesh)));
+            .extend(occluders.map(|o| o.moved(first + o.mesh)));
+        let added = instance::Instance {
+            placement: *placement,
+            pose: crate::assembly::Pose::from_transform(placement),
+            // One made by hand has none yet.
+            revision: if other.revision == 0 {
+                next_generation()
+            } else {
+                other.revision
+            },
+            parts: Arc::new(parts),
+            sides: Arc::new(sides),
+            bounds: other.bounds,
+        };
+        self.instances.insert(instance, added);
+        self.arrangement = instance::arrangement(&self.instances);
         self.generation = next_generation();
         self.revision = next_generation();
         Ok(())
@@ -723,6 +767,9 @@ pub struct Scene3dEvents {
     pub mark: Option<MarkProbe>,
     /// Where the handle of [`Scene3dView::plane_handle`] is dragged to.
     pub plane_dragged: Option<PlaneDrag>,
+    /// What was selected and moved in assembly editing, in order
+    /// ([`Scene3dView::set_assembly_editing`]).
+    pub assembly: Vec<AssemblyEvent>,
     /// The marker under the pointer, by its index in the list given to
     /// [`Scene3dView::show_with`]: the last one there, which is on top. A click on a marker is
     /// reported as [`Self::clicked`] too, with the component behind it.
@@ -839,6 +886,12 @@ pub struct Scene3dView {
     pub plane_handle: Option<ecad_field::Plane>,
     grab: Option<handle::Grab>,
     handle_hot: bool,
+    /// Units, steps and locks of assembly editing.
+    pub assembly: AssemblySettings,
+    editing: Option<Box<edit::Editing>>,
+    finder: edit::Finder,
+    /// What [`Scene3dEvents::assembly`] of the next frame tells.
+    assembly_events: Vec<AssemblyEvent>,
     /// How meshes without a field are shown while a field is.
     pub surroundings: Surroundings,
     /// Probes that stay on the picture.
@@ -903,6 +956,10 @@ impl Scene3dView {
             plane_handle: None,
             grab: None,
             handle_hot: false,
+            assembly: AssemblySettings::default(),
+            editing: None,
+            finder: edit::Finder::default(),
+            assembly_events: Vec::new(),
             surroundings: Surroundings::default(),
             pins: Vec::new(),
             hotspots: Vec::new(),
@@ -924,8 +981,19 @@ impl Scene3dView {
 
     /// Replaces the scene while retaining the current fit, camera and GL resources.
     /// Use [`Self::layers`] for a layer change and [`Self::fit`] to reframe.
+    /// Instances are where `data` has them: a host that moved some starts from [`Self::data`]. A drag
+    /// ends as cancelled ([`AssemblyEvent::Cancelled`]).
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
+        let is_other = !Arc::ptr_eq(&self.data, &data);
         self.data = data;
+        self.scene_changed();
+        if is_other {
+            self.scene_replaced();
+        }
+    }
+
+    /// Forgets what was worked out for the scene as it was.
+    fn scene_changed(&mut self) {
         self.last_pick = None;
         self.cuts.scene_changed();
         self.fields.scene_changed();
@@ -1035,6 +1103,7 @@ impl Scene3dView {
         let dim = self.net.is_some().then_some(self.dim);
         Look {
             wireframe: self.wireframe,
+            instance: self.tinted_instance(),
             ..Look::new(self.net_color, self.background, dim)
         }
     }
@@ -1130,7 +1199,12 @@ impl Scene3dView {
         if response.clicked() {
             response.request_focus();
         }
-        self.navigate(rect, &response);
+        let is_captured = self.edit_input(ui, rect, &response);
+        if !is_captured {
+            self.navigate(rect, &response);
+        }
+        // Faces and edges are chosen then, and no components.
+        let is_aligning = self.is_aligning();
         if (self.cuts).update(self.clip.as_ref(), &self.data, self.net.as_deref()) {
             // The rest of a large scene is cut in the next frames.
             ui.ctx().request_repaint();
@@ -1139,13 +1213,18 @@ impl Scene3dView {
         // Not while the view turns or moves under the pointer, as in the 2D view.
         if let Some(p) = response.hover_pos()
             && !response.dragged()
+            && !is_captured
+            && !is_aligning
         {
             ev.hovered = self.pick(rect, &filter, p);
             ev.probe = self.probe(rect, &filter, p);
             ev.vector = self.vector(rect, &filter, p);
             ev.mark = self.mark(rect, &filter, p);
         }
-        if let Some(p) = response.interact_pointer_pos() {
+        if let Some(p) = response.interact_pointer_pos()
+            && !is_captured
+            && !is_aligning
+        {
             if response.clicked() {
                 ev.clicked = Some(self.pick(rect, &filter, p));
                 ev.probe_clicked = self.probe(rect, &filter, p);
@@ -1160,11 +1239,18 @@ impl Scene3dView {
 
         let vp = self.view_proj(aspect);
         self.last = (rect, vp);
-        let pointer = response.hover_pos().filter(|_| !response.dragged());
-        let click = (response.interact_pointer_pos()).filter(|_| response.clicked());
-        self.material_events(rect, &filter, pointer, click, &mut ev);
+        if !is_captured && !is_aligning {
+            let pointer = response.hover_pos().filter(|_| !response.dragged());
+            let click = (response.interact_pointer_pos()).filter(|_| response.clicked());
+            self.material_events(rect, &filter, pointer, click, &mut ev);
+        }
+        if !is_captured {
+            self.edit_pointer(rect, &filter, &response);
+        }
         ui.painter().rect_filled(rect, 0.0, self.background);
         if response.clicked()
+            && !is_captured
+            && !is_aligning
             && let Some(p) = response.interact_pointer_pos()
         {
             ev.pin_clicked = self.pin_at(p);
@@ -1213,6 +1299,8 @@ impl Scene3dView {
         self.paint_pins(&ui.painter_at(rect), rect, &filter);
         self.paint_interfaces(&ui.painter_at(rect), &filter);
         self.paint_scale_bar(&ui.painter_at(rect), rect);
+        self.paint_editing(&ui.painter_at(rect), rect);
+        ev.assembly = std::mem::take(&mut self.assembly_events);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {
             let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));
@@ -1263,7 +1351,13 @@ struct Look {
     fade: [f32; 4],
     /// Component models are drawn as lines.
     wireframe: bool,
+    /// The instance that is selected in assembly editing.
+    instance: Option<u32>,
 }
+
+/// Colour of a selected instance and how much of it replaces its own colours: enough to tell it from
+/// a copy beside it, and its parts can still be told apart.
+const INSTANCE_TINT: [f32; 4] = [0.30, 0.76, 1.0, 0.30];
 
 impl Look {
     fn new(net: Color32, background: Color32, dim: Option<f32>) -> Self {
@@ -1274,6 +1368,7 @@ impl Look {
             tint: [r, g, b, 0.8],
             fade: [br, bg, bb, dim.map_or(0.0, |d| d.clamp(0.0, 1.0))],
             wireframe: false,
+            instance: None,
         }
     }
 
@@ -1283,6 +1378,15 @@ impl Look {
             (self.tint, [0.0; 4])
         } else {
             ([0.0; 4], self.fade)
+        }
+    }
+
+    /// The tint of a mesh of the scene.
+    fn instance_tint(&self, m: &CpuMesh) -> [f32; 4] {
+        if self.instance == Some(m.id.instance) {
+            INSTANCE_TINT
+        } else {
+            [0.0; 4]
         }
     }
 
@@ -2347,7 +2451,10 @@ mod gl {
                         };
                         let planes = super::Clip::equations(clip);
                         gl.uniform_4_f32_slice(u.clip.as_ref(), planes.as_flattened());
-                        let (tint, mut fade) = look.of(on_net);
+                        let (mut tint, mut fade) = look.of(on_net);
+                        if !on_net && cap.is_none() {
+                            tint = look.instance_tint(m);
+                        }
                         if let Some([r, g, b]) = lines {
                             // Faded all the way to the line's colour: no light and shade.
                             fade = [r, g, b, 1.0];

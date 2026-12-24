@@ -65,6 +65,24 @@ fn slack(distance: f32) -> f32 {
     distance * 1e-5 + 1e-5
 }
 
+impl CpuMesh {
+    /// A ray of the scene in the frame of the mesh, with the same distances along it.
+    pub(super) fn own_ray(&self, origin: V, dir: V) -> (V, V) {
+        if !self.is_placed_by_transform() {
+            return (origin, dir);
+        }
+        // Without an inverse the mesh is flat and no triangle of it is hit either way.
+        let Ok(place) = ecad_field::Transform::new(self.transform.map(f64::from)) else {
+            return (origin, dir);
+        };
+        let back = place.inverse();
+        (
+            back.point(origin.map(f64::from)).map(|v| v as f32),
+            back.direction(dir.map(f64::from)).map(|v| v as f32),
+        )
+    }
+}
+
 impl Scene3dData {
     /// The nearest component on the ray that is not behind a part of the board that is `shown`.
     /// Of parts at the same place it is the last one, whose pixels are the ones seen. What `cut`

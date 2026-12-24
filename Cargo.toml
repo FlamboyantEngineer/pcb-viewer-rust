@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ecad-model", "crates/ecad-project", "crates/ecad-edit", "crates/ecad-field", "crates/ecad-svg", "crates/ecad-draw", "crates/ecad-raster", "crates/ecad-egui", "crates/pcb-scene3d", "examples", "examples/field-viewer", "examples/analysis-viewer", "examples/contact-viewer", "examples/material-viewer"]
+members = ["crates/ecad-model", "crates/ecad-project", "crates/ecad-edit", "crates/ecad-field", "crates/ecad-svg", "crates/ecad-draw", "crates/ecad-raster", "crates/ecad-egui", "crates/pcb-scene3d", "examples", "examples/analysis-viewer", "examples/assembly-viewer", "examples/contact-viewer", "examples/field-viewer", "examples/material-viewer"]
 
 [workspace.package]
 version = "0.1.0"
@@ -106,7 +106,7 @@ many_single_char_names = "allow"
 too_many_lines = "allow"
 struct_excessive_bools = "allow"
 
-# The web page of `examples/field-viewer`: small code, no unwinding. A profile of this workspace
+# The web pages of the examples: small code, no unwinding. A profile of this workspace
 # does not reach applications that use the crates.
 [profile.web]
 inherits = "release"

@@ -15,6 +15,7 @@
 //! - [`contact`] lists what touches, nearly touches or overlaps in an assembly, and shows it.
 //! - [`material`] colours a scene by the materials a host gives and shows its interfaces.
 //! - [`review`] plays frames, compares two fields and keeps a view for later.
+//! - [`assembly`] places boards and parts, by hand in the 3D view or by calculation.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -47,6 +48,7 @@
     )
 )]
 
+pub mod assembly;
 pub mod camera;
 pub mod canvas;
 pub mod contact;

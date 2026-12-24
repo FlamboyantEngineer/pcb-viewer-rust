@@ -6,6 +6,7 @@ mod fixture;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ecad_egui::assembly::Pose;
 use ecad_egui::field::{FieldLayer, Probe};
 use ecad_egui::material::{
     Assignment, Basis, Channel, Checked, Coloring, ContactPatch, Feature, GeometryRevision, Group,
@@ -419,6 +420,27 @@ fn a_moved_solid_keeps_its_material_and_loses_its_contact() {
     assert_eq!(checked.problems(), [Problem::PatchStale(7)]);
     let interface = checked.interfaces()[0];
     assert!(interface.is_current() && !interface.patch);
+}
+
+/// PV-MAT-1.4: a board that is moved in the view takes its materials along.
+#[test]
+fn an_instance_moved_in_the_view_keeps_its_materials() {
+    let scene = scene(1.0);
+    let map = map(&scene);
+    let leads = own(&scene, 1, "leads").id;
+    let mut shown = Shown::new(scene, map);
+    let at = shown.at(5.0 + COPY as f32, 0.0, 0.3);
+    assert_eq!(shown.view.region_at(at), Some(leads));
+    let mut aside = *Transform::IDENTITY.matrix();
+    aside[13] = 30.0;
+    aside[12] = COPY;
+    let pose = Pose::from_transform(&Transform::new(aside).unwrap());
+    shown.view.set_instance_pose(1, pose.unwrap()).unwrap();
+    assert_eq!(shown.view.region_at(at), None);
+    assert_eq!(shown.region(5.0 + COPY as f32, 30.0, 0.3), Some(leads));
+    let checked = shown.view.checked_materials().unwrap();
+    assert_eq!(state(&checked, leads), RegionState::Assigned);
+    assert_eq!(checked.problems(), []);
 }
 
 /// PV-MAT-1.5: what a map gets wrong about regions is listed and not applied.
