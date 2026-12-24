@@ -149,7 +149,11 @@ fn indices(wanted: &[FrameRequest]) -> Vec<usize> {
 fn a_frame_on_its_way_is_never_shown_with_the_values_of_another() {
     let scene = scene();
     let mut view = Scene3dView::new(Arc::clone(&scene));
-    let mut frames = sequence(24, Prefetch::default());
+    let few = Prefetch {
+        frames: 12,
+        ..Prefetch::default()
+    };
+    let mut frames = sequence(24, few);
     let mut window = Window::default();
     let mut waiting: Vec<FrameRequest> = Vec::new();
     let (mut dropped, mut shown, mut loading) = (0, 0, 0);
@@ -1153,4 +1157,20 @@ fn boards_whose_fields_nowhere_meet_have_no_difference() {
     let e = Difference::new(&apart.scene, &a, &moved, STATED, 1e-9).unwrap_err();
     let placement = matches!(e, DifferenceError::Fields(CompareError::Placement { .. }));
     assert!(placement, "{e}");
+}
+
+#[test]
+fn a_sequence_that_fits_is_loaded_once_however_often_it_plays() {
+    let mut frames = sequence::<usize>(24, Prefetch::default());
+    frames.control(Playback::play);
+    let mut window = Window::default();
+    let mut asked = Vec::new();
+    for _ in 0..200 {
+        for wanted in window.update(0.05, &mut frames).0 {
+            asked.push(wanted.frame.index);
+            assert!(frames.accept(wanted.ticket, wanted.frame.index, 1000));
+        }
+    }
+    asked.sort_unstable();
+    assert_eq!(asked, (0..24).collect::<Vec<_>>());
 }

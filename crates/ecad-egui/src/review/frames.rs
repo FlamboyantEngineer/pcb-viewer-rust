@@ -19,11 +19,11 @@ pub struct Prefetch {
 }
 
 impl Default for Prefetch {
-    /// 4 frames ahead, 12 frames and 256 MiB at most.
+    /// 4 frames ahead, 64 frames and 256 MiB at most, so that a short sequence is loaded once.
     fn default() -> Self {
         Self {
             ahead: 4,
-            frames: 12,
+            frames: 64,
             bytes: 256 << 20,
         }
     }

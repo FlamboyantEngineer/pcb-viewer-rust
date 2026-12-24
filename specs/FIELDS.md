@@ -62,7 +62,11 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **4.4** Another scale, camera or visibility uploads no samples and no mesh, and neither does a grid that
   only moved. New samples upload only themselves. The same samples under another map of cells, on
   triangles in place of cells or in rows of another length are uploaded again: what is drawn is always
-  what a probe reads. What is not drawn any more is freed.
+  what a probe reads.
+- **4.10** Values that are not drawn stay on the GPU while the host holds their `Samples`, so a frame
+  that comes round again uploads nothing. A view keeps at most 128 MiB each of values in buffers, of
+  grids and of arrows and lines that it does not draw, the least recently drawn go first. Meshes that
+  are not drawn are freed.
 - **4.5** A layer of another revision is not drawn and not probed until its scene is back.
 - **4.6** Meshes that load later or are filtered keep the values given for them.
 - **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of

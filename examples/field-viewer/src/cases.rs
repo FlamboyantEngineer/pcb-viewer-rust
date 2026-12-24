@@ -142,13 +142,13 @@ fn associations() -> Result<Vec<Step>, Failed> {
             "cells-crossed-again",
             vec![Arc::clone(&crossed)],
             [50.0, 10.0],
-            None,
+            Some(0),
         ),
         step(
             "triangles-under-cells",
             vec![Arc::clone(&triangles), Arc::clone(&crossed)],
             [50.0, 10.0],
-            None,
+            Some(0),
         ),
         step(
             "cells-under-triangles",
@@ -160,10 +160,10 @@ fn associations() -> Result<Vec<Step>, Failed> {
             "two-maps",
             vec![Arc::clone(&crossed), Arc::clone(&straight)],
             [10.0, 50.0],
-            None,
+            Some(0),
         ),
         step("cells-next-frame", vec![next_frame], [40.0, 30.0], None),
-        step("cells-back", vec![straight], [10.0, 50.0], None),
+        step("cells-back", vec![straight], [10.0, 50.0], Some(0)),
     ];
 
     // Six values, one of them masked, as rows of two and as rows of three.
@@ -194,7 +194,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
         ("grid-2x3", [2, 3], 0.0, None),
         ("grid-3x2", [3, 2], 0.0, None),
         ("grid-moved", [3, 2], 0.75, Some(0)),
-        ("grid-back", [2, 3], 0.0, None),
+        ("grid-back", [2, 3], 0.0, Some(0)),
     ] {
         let (layers, places) = grid(size, along)?;
         steps.push(Step {
