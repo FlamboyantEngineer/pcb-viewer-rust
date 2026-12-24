@@ -1,0 +1,250 @@
+//! Places on the board in the 3D view: points, markers and framing (PV-V3D-6).
+#![allow(missing_docs, reason = "a test file has no public items to document")]
+
+mod fixture;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use ecad_draw::Bounds;
+use ecad_egui::{
+    OrbitCamera, Overlay3d, OverlayKind, Projection, Scene3dData, Scene3dEvents, Scene3dView,
+    ViewPreset,
+};
+use ecad_model::Board;
+use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource};
+use ecad_model::geometry::{Contour, Point, mm};
+use ecad_model::layer::Side;
+use egui::{Color32, Pos2};
+use fixture::Harness;
+use pcb_scene3d::SceneOptions;
+use pcb_scene3d::loaders::NoModels;
+
+/// A 40 by 40 mm board away from the origin with part 0 on the top, 1 and 2 on the bottom, and
+/// part 3 without a model.
+fn view() -> Scene3dView {
+    let mut board = Board {
+        thickness: mm(1.6),
+        outlines: vec![Contour::rect(
+            Point::from_mm(100.0, 0.0),
+            Point::from_mm(140.0, 40.0),
+        )],
+        ..Board::default()
+    };
+    for (x, side) in [
+        (110.0, Side::Top),
+        (120.0, Side::Bottom),
+        (130.0, Side::Bottom),
+    ] {
+        let at = |d: f64| Point::from_mm(x + d, 20.0 + d);
+        board.components.push(Component {
+            position: at(0.0),
+            side,
+            models: vec![Model3d {
+                source: ModelSource::Extruded {
+                    outline: Contour::rect(at(-1.0), at(1.0)),
+                    standoff: 0,
+                    height: mm(6.0),
+                    color: None,
+                },
+                format: ModelFormat::Extruded,
+                ..Model3d::from_path("")
+            }],
+            ..Component::default()
+        });
+    }
+    board.components.push(Component::default());
+    let data = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    Scene3dView::new(Arc::new(data))
+}
+
+fn frame(h: &mut Harness, v: &mut Scene3dView, overlays: &[Overlay3d]) -> Scene3dEvents {
+    let mut events = Scene3dEvents::default();
+    h.frame_only(|ui| events = v.show_with(ui, &BTreeSet::new(), overlays));
+    events
+}
+
+/// Where a point of the viewed face is on the screen.
+fn seen(v: &Scene3dView, [x, y]: [f32; 2]) -> Pos2 {
+    let half = v.data().thickness / 2.0;
+    let z = if v.viewed_side() == Side::Top {
+        half
+    } else {
+        -half
+    };
+    v.project(v.data().from_board([x, y, z])).unwrap()
+}
+
+/// PV-V3D-6.1
+#[test]
+fn a_point_of_the_view_is_the_board_point_drawn_there() {
+    let mut h = Harness::new();
+    let mut v = view();
+    frame(&mut h, &mut v, &[]);
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        for (pitch, side) in [(50.0, Side::Top), (-35.0, Side::Bottom), (89.9, Side::Top)] {
+            v.camera.projection = projection;
+            v.camera.pitch = pitch;
+            frame(&mut h, &mut v, &[]);
+            assert_eq!(v.viewed_side(), side);
+            // The first one lies under a tall part.
+            for point in [[110.0, 20.0], [103.0, 38.5], [135.0, 2.0]] {
+                let ([x, y], on) = v.board_point_at(seen(&v, point)).unwrap();
+                assert_eq!(on, side);
+                assert!(
+                    (x - point[0]).abs() < 1e-3 && (y - point[1]).abs() < 1e-3,
+                    "{projection:?} {pitch}: {point:?} came back as {x}, {y}"
+                );
+            }
+        }
+    }
+    assert_eq!(v.board_point_at(egui::pos2(-5.0, 10.0)), None, "outside");
+    v.camera.projection = Projection::Perspective;
+    v.camera.pitch = 3.0;
+    frame(&mut h, &mut v, &[]);
+    assert_eq!(v.board_point_at(egui::pos2(400.0, 2.0)), None, "the sky");
+    assert_eq!(view().board_point_at(Pos2::ZERO), None, "never shown");
+}
+
+/// PV-V3D-6.2
+#[test]
+fn a_marker_is_found_under_the_pointer_and_only_from_its_side() {
+    let mut h = Harness::new();
+    let mut v = view();
+    let zone = OverlayKind::Zone(Bounds {
+        min: [102.0, 2.0],
+        max: [118.0, 12.0],
+    });
+    let marks = [
+        Overlay3d::new(zone, Color32::RED),
+        Overlay3d {
+            side: Some(Side::Top),
+            label: Some("12".into()),
+            active: true,
+            ..Overlay3d::new(OverlayKind::Point([115.0, 8.0]), Color32::GREEN)
+        },
+        Overlay3d {
+            side: Some(Side::Bottom),
+            ..Overlay3d::new(OverlayKind::Point([130.0, 20.0]), Color32::BLUE)
+        },
+        Overlay3d::new(OverlayKind::Point([f32::NAN, 0.0]), Color32::BLUE),
+        Overlay3d::new(OverlayKind::Zone(Bounds::EMPTY), Color32::BLUE),
+    ];
+    let mut at = |v: &mut Scene3dView, point: [f32; 2]| {
+        frame(&mut h, v, &marks);
+        let pos = seen(v, point);
+        h.hover(pos.x, pos.y);
+        frame(&mut h, v, &marks)
+    };
+    v.camera.yaw = -45.0;
+    let events = at(&mut v, [103.0, 3.0]);
+    assert_eq!(events.overlay, Some(0));
+    let ([x, y], side) = events.pointer.unwrap();
+    assert!((x - 103.0).abs() < 0.1 && (y - 3.0).abs() < 0.1 && side == Side::Top);
+    assert_eq!(at(&mut v, [115.0, 8.0]).overlay, Some(1), "the upper one");
+    assert_eq!(at(&mut v, [130.0, 20.0]).overlay, None, "on the other side");
+    // In the box around the slanted zone, but not in it.
+    assert_eq!(at(&mut v, [103.0, 16.0]).overlay, None);
+    v.camera.pitch = -45.0;
+    assert_eq!(at(&mut v, [130.0, 20.0]).overlay, Some(2));
+    assert_eq!(at(&mut v, [103.0, 3.0]).overlay, Some(0), "of both sides");
+    assert_eq!(at(&mut v, [115.0, 8.0]).overlay, Some(0));
+}
+
+/// PV-V3D-6.3
+#[test]
+fn a_secondary_click_tells_what_a_menu_is_for() {
+    let mut h = Harness::new();
+    let mut v = view();
+    v.camera.preset(ViewPreset::Top);
+    let mark = [Overlay3d::new(
+        OverlayKind::Point([110.0, 20.0]),
+        Color32::RED,
+    )];
+    frame(&mut h, &mut v, &mark);
+    let pos = v.project(v.data().from_board([110.2, 20.3, 6.8])).unwrap();
+    h.hover(pos.x, pos.y);
+    frame(&mut h, &mut v, &mark);
+    let ctx = h.ctx.clone();
+    let mut events = Scene3dEvents::default();
+    let press = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let input = egui::RawInput {
+        screen_rect: Some(ctx.content_rect()),
+        events: vec![press(true), press(false)],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        events = v.show_with(ui, &BTreeSet::new(), &mark);
+    });
+    out.textures_delta.clear();
+    let context = events.context.expect("a menu");
+    assert_eq!(context.component, Some(0));
+    assert_eq!(context.overlay, Some(0));
+    assert_eq!(context.point.unwrap().1, Side::Top);
+    assert_eq!(events.clicked, None);
+}
+
+/// PV-V3D-3.3
+#[test]
+fn a_focused_part_is_looked_at_from_its_side() {
+    let mut h = Harness::new();
+    let mut v = view();
+    frame(&mut h, &mut v, &[]);
+    v.camera.pitch = 45.0;
+    v.focus_component(1);
+    assert!((v.camera.pitch + 45.0).abs() < 1e-4, "{}", v.camera.pitch);
+    frame(&mut h, &mut v, &[]);
+    let pos = v.project(v.camera.target).unwrap();
+    h.hover(pos.x, pos.y);
+    assert_eq!(frame(&mut h, &mut v, &[]).hovered, Some(1), "it is seen");
+    v.focus_component(2);
+    assert!(v.camera.pitch < 0.0, "already there");
+    v.focus_component(0);
+    assert!((v.camera.pitch - 45.0).abs() < 1e-4);
+    // Parts of both sides: neither view shows all, so the camera stays.
+    v.camera.pitch = -20.0;
+    assert!(v.focus_components([0, 1]));
+    assert!((v.camera.pitch + 20.0).abs() < 1e-4);
+    let x = v.data().to_board(v.camera.target)[0];
+    assert!((x - 115.0).abs() < 1e-3, "between them: {x}");
+    let before = v.camera;
+    assert!(!v.focus_components([3, 99]), "no model");
+    assert_eq!(v.camera, before);
+}
+
+/// PV-V3D-6.4
+#[test]
+fn an_area_of_the_board_is_framed_from_a_side() {
+    let mut h = Harness::new();
+    let mut v = view();
+    frame(&mut h, &mut v, &[]);
+    let area = Bounds {
+        min: [104.0, 30.0],
+        max: [110.0, 34.0],
+    };
+    for (side, face) in [(Side::Bottom, -0.8), (Side::Top, 0.8)] {
+        v.focus_board(&area, Some(side));
+        frame(&mut h, &mut v, &[]);
+        assert_eq!(v.viewed_side(), side);
+        let [x, y, z] = v.data().to_board(v.camera.target);
+        assert!((x - 107.0).abs() < 1e-3 && (y - 32.0).abs() < 1e-3);
+        assert!((z - face).abs() < 0.05, "{z}");
+        // The area is inside the view and takes a good part of it.
+        let (a, b) = (seen(&v, area.min), seen(&v, area.max));
+        let across = (a.x - b.x).abs();
+        assert!((150.0..800.0).contains(&across), "{across}");
+    }
+    let direction = |c: &OrbitCamera| (c.yaw.to_bits(), c.pitch.to_bits());
+    v.camera.pitch = 33.0;
+    let before = v.camera;
+    v.focus_board(&area, None);
+    assert_eq!(direction(&v.camera), direction(&before));
+    let framed = v.camera;
+    v.focus_board(&Bounds::EMPTY, Some(Side::Bottom));
+    assert_eq!(v.camera, framed, "nothing to frame");
+}
