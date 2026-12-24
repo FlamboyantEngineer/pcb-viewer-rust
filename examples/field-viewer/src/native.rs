@@ -1,11 +1,13 @@
 //! The native window and its command line.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 
 use crate::bench::Bench;
 use crate::capture::{Capture, Shot};
+use crate::cases::Cases;
 use crate::state::State;
 use crate::viewer::Viewer;
 
@@ -20,6 +22,9 @@ field-viewer --capture DIR [--size WxH] [--density N] [key=value ...]
     what the probes read, and with the last shot that had no field, arrows or lines
 field-viewer --bench
     prints the times and the memory of a large generated board
+field-viewer --cases DIR
+    draws small scenes with a known answer, compares every place with what is drawn and read
+    there, and saves the pictures
 
 keys: view side camera yaw pitch distance target projection center scale hide lid components
       field on around isolines gaps range pad probe arrows lines phase retrace seeds
@@ -34,6 +39,7 @@ struct Options {
     capture: Option<PathBuf>,
     verify: bool,
     bench: bool,
+    cases: Option<PathBuf>,
     shots: Vec<Shot>,
 }
 
@@ -67,6 +73,7 @@ impl Options {
             capture: None,
             verify: false,
             bench: false,
+            cases: None,
             shots: Vec::new(),
         };
         while let Some(word) = args.next() {
@@ -81,6 +88,10 @@ impl Options {
                 }
                 "--bench" => {
                     options.bench = true;
+                    Some(())
+                }
+                "--cases" => {
+                    options.cases = Some(value()?.into());
                     Some(())
                 }
                 "--capture" => {
@@ -114,7 +125,13 @@ impl Options {
 pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
     let options = Options::read(args)?;
     if options.bench {
-        return measure();
+        let (bench, table) = Bench::new()?;
+        return tell(bench, [1280.0, 760.0], &table);
+    }
+    if let Some(folder) = options.cases {
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let (cases, table) = Cases::new(folder)?;
+        return tell(cases, [600.0, 420.0], &table);
     }
     let first = options.shots.first().unwrap_or(&options.base).clone();
     let viewer = Viewer::new(first.state).map_err(|e| e.to_string())?;
@@ -142,11 +159,15 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
     Ok(lines.collect())
 }
 
-/// Runs the measurements, without waiting for the screen between frames.
-fn measure() -> Result<String, String> {
-    let (bench, table) = Bench::new()?;
+/// Runs a program that closes its window by itself, without waiting for the screen between frames.
+/// Gives the table it sends.
+fn tell(
+    app: impl eframe::App + 'static,
+    size: [f32; 2],
+    table: &Receiver<Result<String, String>>,
+) -> Result<String, String> {
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size(size),
         depth_buffer: 24,
         renderer: eframe::Renderer::Glow,
         glow_options: eframe::egui_glow::GlowConfiguration {
@@ -155,7 +176,7 @@ fn measure() -> Result<String, String> {
         },
         ..eframe::NativeOptions::default()
     };
-    eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(bench))))
+    eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(app))))
         .map_err(|e| e.to_string())?;
     table
         .try_recv()

@@ -214,7 +214,7 @@ fn again(name: &str, [width, height]: [f32; 2], density: f32, state: &State) -> 
     format!("--shot {name} --size {width}x{height} --density {density} {state}\n")
 }
 
-fn write(path: &Path, image: &ColorImage) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn write(path: &Path, image: &ColorImage) -> Result<(), Box<dyn std::error::Error>> {
     let [width, height] = image.resolution();
     let picture = ecad_raster::Image {
         width: width.try_into()?,

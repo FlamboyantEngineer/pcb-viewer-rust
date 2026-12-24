@@ -116,6 +116,10 @@ A figure for a document, with its legend, unit, scale bar and caption:
 Beside `NAME.png` lies `NAME.txt` with the words that take the same picture again, also when the camera
 was not given: `field-viewer --capture DIR $(cat NAME.txt)`.
 
+`--cases DIR` draws small scenes whose answer is known at each place: the same samples as cells, as
+triangles and as grids of other shapes, one after the other in one view. Each place is compared with
+the pixel and the probe there. It names what differs and then fails.
+
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same
 camera, cut and rows of controls, and `handle=off` to both. For frames that is `field=off
 compare=difference`, and for two views side by side `field=off compare=pair`. With a pair both views are

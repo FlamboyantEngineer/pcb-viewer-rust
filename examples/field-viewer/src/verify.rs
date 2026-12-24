@@ -32,11 +32,11 @@ fn same_place(a: &Probe, b: &Probe) -> bool {
     a.mesh == b.mesh && a.cut_face == b.cut_face && a.reading.validity() == b.reading.validity()
 }
 
-fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+pub(crate) fn close(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= CLOSE)
 }
 
-fn pixel(image: &ColorImage, p: Pos2, density: f32) -> [u8; 3] {
+pub(crate) fn pixel(image: &ColorImage, p: Pos2, density: f32) -> [u8; 3] {
     let [width, height] = image.resolution();
     let [x, y] = [p.x * density, p.y * density].map(|v| v as usize);
     let c = image.pixels()[y.min(height - 1) * width + x.min(width - 1)];

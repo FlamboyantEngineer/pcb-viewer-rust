@@ -1,0 +1,359 @@
+//! Pictures of small scenes with a known answer at each place, compared pixel by pixel. The states
+//! follow each other in one view, so what stays on the GPU from one to the next is looked at too.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use ecad_egui::FieldLayer;
+use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
+use ecad_field::{
+    ColorScale, FieldError, FieldInfo, Grid2, Ink, Interpolation, Palette, Reading, Samples, V3,
+    Validity,
+};
+use ecad_model::Board;
+use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
+use pcb_scene3d::loaders::NoModels;
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{SceneOptions, build_scene};
+
+use crate::capture::write;
+use crate::verify::{close, pixel};
+
+/// Frames before a picture is taken: the first one fits the camera.
+const FRAMES: u32 = 4;
+/// The two colours of the pattern for a masked place.
+const MASKED: [[u8; 3]; 2] = [[77; 3], [107; 3]];
+
+type Failed = Box<dyn std::error::Error>;
+
+/// What a view shows and what has to be seen.
+struct Step {
+    name: &'static str,
+    scene: Arc<Scene3dData>,
+    layers: Vec<Arc<FieldLayer>>,
+    /// Places with what was put there.
+    places: Vec<(V3, Reading)>,
+    /// Bytes of values that may be uploaded, where that matters.
+    values: Option<u64>,
+}
+
+/// The corners of the plate, millimetres. It has one triangle below its diagonal and one above.
+const PLATE: [f32; 2] = [3.0, 2.0];
+
+/// A plate of two triangles and nothing else.
+fn plate() -> (Arc<Scene3dData>, MeshId) {
+    let board = Board::default();
+    let mut scene = build_scene(&board, &SceneOptions::default());
+    let [x, y] = PLATE;
+    let mut mesh = Mesh::new("plate", 0);
+    mesh.positions = vec![[-x, -y, 0.0], [x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]];
+    mesh.normals = vec![[0.0, 0.0, 1.0]; 4];
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+    scene.meshes = vec![mesh];
+    let data = Scene3dData::from_scene(&scene, &board, &mut NoModels);
+    let id = data.meshes.first().map_or_else(MeshId::default, |m| m.id);
+    (Arc::new(data), id)
+}
+
+fn layer(scene: &Scene3dData) -> Result<FieldLayer, FieldError> {
+    let info = FieldInfo {
+        id: "case".into(),
+        name: "case".into(),
+        ..FieldInfo::default()
+    };
+    Ok(FieldLayer::new(scene, info, ColorScale::linear(0.0, 60.0)?))
+}
+
+/// The same samples in other cells, other triangles and grids of another shape.
+fn associations() -> Result<Vec<Step>, Failed> {
+    let (scene, id) = plate();
+    // One place in each triangle, off the diagonal.
+    let inside = [[1.5, -1.0, 0.0], [-1.5, 1.0, 0.0]];
+    let two = Samples::new(vec![10.0, 50.0]);
+    let same: Arc<[u32]> = vec![0, 1].into();
+    let turned: Arc<[u32]> = vec![1, 0].into();
+    let cells = |map: &Arc<[u32]>| -> Result<_, FieldError> {
+        let mut made = layer(&scene)?;
+        made.on_cells(&scene, id, two.clone(), Arc::clone(map))?;
+        Ok(Arc::new(made))
+    };
+    let triangles = {
+        let mut made = layer(&scene)?;
+        made.on_triangles(&scene, id, two.clone())?;
+        Arc::new(made)
+    };
+    let step = |name, layers: Vec<Arc<FieldLayer>>, seen: [f32; 2], values| Step {
+        name,
+        scene: Arc::clone(&scene),
+        layers,
+        places: inside.into_iter().zip(seen.map(Reading::Value)).collect(),
+        values,
+    };
+    let (straight, crossed) = (cells(&same)?, cells(&turned)?);
+    let next_frame = {
+        let mut made = layer(&scene)?;
+        let values = Samples::new(vec![30.0, 40.0]);
+        made.on_cells(&scene, id, values, Arc::clone(&turned))?;
+        Arc::new(made)
+    };
+    let other_colours = (*crossed)
+        .clone()
+        .with_scale(ColorScale::linear(0.0, 60.0)?.with_palette(Palette::Magma));
+    let mut steps = vec![
+        step("cells", vec![Arc::clone(&straight)], [10.0, 50.0], None),
+        step(
+            "cells-crossed",
+            vec![Arc::clone(&crossed)],
+            [50.0, 10.0],
+            None,
+        ),
+        step("cells-kept", vec![cells(&turned)?], [50.0, 10.0], Some(0)),
+        step(
+            "cells-palette",
+            vec![Arc::new(other_colours)],
+            [50.0, 10.0],
+            Some(0),
+        ),
+        step(
+            "triangles",
+            vec![Arc::clone(&triangles)],
+            [10.0, 50.0],
+            None,
+        ),
+        step(
+            "cells-crossed-again",
+            vec![Arc::clone(&crossed)],
+            [50.0, 10.0],
+            None,
+        ),
+        step(
+            "triangles-under-cells",
+            vec![Arc::clone(&triangles), Arc::clone(&crossed)],
+            [50.0, 10.0],
+            None,
+        ),
+        step(
+            "cells-under-triangles",
+            vec![Arc::clone(&crossed), triangles],
+            [10.0, 50.0],
+            Some(0),
+        ),
+        step(
+            "two-maps",
+            vec![Arc::clone(&crossed), Arc::clone(&straight)],
+            [10.0, 50.0],
+            None,
+        ),
+        step("cells-next-frame", vec![next_frame], [40.0, 30.0], None),
+        step("cells-back", vec![straight], [10.0, 50.0], None),
+    ];
+
+    // Six values, one of them masked, as rows of two and as rows of three.
+    let numbers = vec![5.0, 15.0, 25.0, 35.0, 45.0, 55.0];
+    let mut validity = vec![Validity::Valid; 6];
+    if let Some(v) = validity.get_mut(3) {
+        *v = Validity::Masked;
+    }
+    let six = Samples::with_validity(numbers, validity)?;
+    let grid = |size: [usize; 2], along: f64| -> Result<_, FieldError> {
+        let step = [0, 1].map(|k| 2.0 * f64::from(PLATE[k]) / size[k] as f64);
+        let first = [0, 1].map(|k| -f64::from(PLATE[k]) + step[k] / 2.0);
+        let steps = [[step[0], 0.0, 0.0], [0.0, step[1], 0.0]];
+        let origin = [first[0] + along, first[1], 0.0];
+        let grid = Grid2::new(size, origin, steps, six.clone())?
+            .with_interpolation(Interpolation::Nearest);
+        let mut made = layer(&scene)?;
+        made.on_grid(&scene, id, &Arc::new(grid.clone()), 0.1)?;
+        let places = (0..size[1])
+            .flat_map(|j| (0..size[0]).map(move |i| (i, j)))
+            .map(|(i, j)| (grid.position(i, j), six.get(j * size[0] + i)))
+            // The plate ends before the last ones of a grid that was moved.
+            .filter(|(p, _)| p[0].abs() < f64::from(PLATE[0]))
+            .collect();
+        Ok((vec![Arc::new(made)], places))
+    };
+    for (name, size, along, values) in [
+        ("grid-2x3", [2, 3], 0.0, None),
+        ("grid-3x2", [3, 2], 0.0, None),
+        ("grid-moved", [3, 2], 0.75, Some(0)),
+        ("grid-back", [2, 3], 0.0, None),
+    ] {
+        let (layers, places) = grid(size, along)?;
+        steps.push(Step {
+            name,
+            scene: Arc::clone(&scene),
+            layers,
+            places,
+            values,
+        });
+    }
+    Ok(steps)
+}
+
+/// Shows the steps one after the other and closes the window.
+pub struct Cases {
+    steps: std::vec::IntoIter<Step>,
+    now: Option<Step>,
+    view: Scene3dView,
+    folder: PathBuf,
+    frames: u32,
+    /// Bytes of values uploaded before this step.
+    before: u64,
+    out: String,
+    wrong: usize,
+    done: Sender<Result<String, String>>,
+    pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
+}
+
+/// Whether a place of a picture has the colour of a reading.
+fn has(got: [u8; 3], scale: &ColorScale, reading: Reading) -> bool {
+    match scale.paint(reading) {
+        Ink::Color(want) => close(want, got),
+        Ink::Masked => MASKED.into_iter().any(|m| close(m, got)),
+        // No case has these.
+        Ink::Missing | Ink::Below(_) | Ink::Above(_) | Ink::NotPositive | Ink::NotFinite => false,
+    }
+}
+
+impl Cases {
+    /// All cases, whose pictures go to `folder`. The table is sent as the window closes.
+    pub fn new(folder: PathBuf) -> Result<(Self, Receiver<Result<String, String>>), String> {
+        let steps = associations().map_err(|e| e.to_string())?;
+        let (done, table) = channel();
+        let made = Self {
+            steps: steps.into_iter(),
+            now: None,
+            view: Scene3dView::new(plate().0),
+            folder,
+            frames: 0,
+            before: 0,
+            out: String::new(),
+            wrong: 0,
+            done,
+            pictures: channel(),
+        };
+        Ok((made, table))
+    }
+
+    fn begin(&mut self) {
+        let Some(step) = &self.now else {
+            return;
+        };
+        if !Arc::ptr_eq(self.view.data(), &step.scene) {
+            self.view.set_data(Arc::clone(&step.scene));
+        }
+        self.view.camera.preset(ViewPreset::Top);
+        self.view.set_fields(step.layers.clone());
+        self.frames = 0;
+        self.before = self.view.uploads().values;
+    }
+
+    fn check(&mut self, step: &Step, image: &ColorImage, density: f32) -> Result<(), Failed> {
+        let mut said = Vec::new();
+        let scale = step.layers.last().map(|l| l.scale().clone());
+        for (place, want) in &step.places {
+            let at = self.view.project(place.map(|v| v as f32));
+            let (Some(at), Some(scale)) = (at, &scale) else {
+                said.push(format!("{place:?} is not seen"));
+                continue;
+            };
+            let probe = self.view.probe_at(at).map(|p| p.reading);
+            if probe != Some(*want) {
+                said.push(format!("{place:?} reads {probe:?}, not {want:?}"));
+            }
+            let got = pixel(image, at, density);
+            if !has(got, scale, *want) {
+                said.push(format!("{place:?} is drawn {got:?}, not as {want:?}"));
+            }
+        }
+        let uploaded = self.view.uploads().values - self.before;
+        if step.values.is_some_and(|most| uploaded > most) {
+            said.push(format!("{uploaded} bytes of values uploaded"));
+        }
+        let held = self.view.gpu_memory().fields;
+        let places = step.places.len();
+        let state = if said.is_empty() { "ok   " } else { "WRONG" };
+        writeln!(
+            self.out,
+            "{state} {:<24} {places:>3} places {uploaded:>8} B uploaded {held:>8} B held",
+            step.name
+        )?;
+        for line in &said {
+            writeln!(self.out, "      {line}")?;
+        }
+        self.wrong += usize::from(!said.is_empty());
+        let path = self.folder.join(step.name).with_extension("png");
+        write(Path::new(&path), image)
+    }
+
+    fn advance(&mut self, ctx: &egui::Context) -> Result<bool, Failed> {
+        if let Ok(image) = self.pictures.1.try_recv()
+            && let Some(step) = self.now.take()
+        {
+            self.check(&step, &image, ctx.pixels_per_point())?;
+        }
+        if self.now.is_none() {
+            self.now = self.steps.next();
+            self.begin();
+        }
+        self.frames += 1;
+        if self.frames == FRAMES {
+            let taken = self.pictures.0.clone();
+            ctx.request_screenshot(move |image| {
+                // The window was closed meanwhile.
+                let _ = taken.send(image);
+            });
+        }
+        Ok(self.now.is_some())
+    }
+}
+
+impl eframe::App for Cases {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        use eframe::glow::HasContext as _;
+        if self.out.is_empty()
+            && let Some(gl) = frame.gl()
+        {
+            let software = std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some();
+            let name = &gl.version().vendor_info;
+            self.out = format!("OpenGL {name}, software renderer: {software}\n");
+        }
+        let ctx = ui.ctx().clone();
+        let outcome = match self.advance(&ctx) {
+            Ok(true) => {
+                self.view.show(ui, &BTreeSet::new());
+                ctx.request_repaint();
+                return;
+            }
+            Ok(false) if self.wrong == 0 => Ok(std::mem::take(&mut self.out)),
+            Ok(false) => Err(std::mem::take(&mut self.out)),
+            Err(e) => Err(e.to_string()),
+        };
+        // Without a receiver nobody waits for the table.
+        let _ = self.done.send(outcome);
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_case_has_places_and_layers_of_its_scene() {
+        let steps = associations().unwrap();
+        assert_eq!(steps.len(), 15);
+        for s in &steps {
+            assert!(s.places.len() >= 2, "{}", s.name);
+            let revision = s.scene.revision();
+            assert!(
+                s.layers.iter().all(|l| l.revision() == revision),
+                "{}",
+                s.name
+            );
+        }
+    }
+}
