@@ -7,13 +7,15 @@ mod clip;
 pub(crate) mod cut;
 mod fields;
 mod handle;
+mod marks;
 mod net;
 pub(crate) mod occluder;
 pub(crate) mod picking;
+mod profile;
 mod progressive;
 mod surface;
 mod vectors;
-mod wire;
+pub(crate) mod wire;
 
 pub use clip::Clip;
 pub use handle::PlaneDrag;
@@ -33,7 +35,7 @@ use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
 use crate::field::vectors::VectorProbe;
-use crate::field::{Pin, Probe, Surroundings};
+use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
 
 /// Names a mesh of a scene. Filtering, progressive loading and building the same board again with
 /// the same options and models keep it; its place in [`Scene3dData::meshes`] they do not.
@@ -633,8 +635,21 @@ pub struct Scene3dEvents {
     pub vector: Option<VectorProbe>,
     /// The same where the view was clicked.
     pub vector_clicked: Option<VectorProbe>,
+    /// The mark of a sample under the pointer ([`Scene3dView::set_sample_marks`]).
+    pub mark: Option<MarkProbe>,
     /// Where the handle of [`Scene3dView::plane_handle`] is dragged to.
     pub plane_dragged: Option<PlaneDrag>,
+}
+
+/// Bytes of buffers and textures, as they were given to the driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GpuMemory {
+    /// The meshes of the scene, of a highlighted net and of cut faces.
+    pub scene: usize,
+    /// The samples of fields and planes, and triangles kept apart for them.
+    pub fields: usize,
+    /// Arrows, lines and marks.
+    pub vectors: usize,
 }
 
 /// The parts of the scene a view shows.
@@ -708,6 +723,15 @@ pub struct Scene3dView {
     pub surroundings: Surroundings,
     /// Probes that stay on the picture.
     pub pins: Vec<Pin>,
+    /// The samples that stand out ([`FieldLayer::hotspots`](crate::FieldLayer::hotspots)), marked
+    /// with a diamond. As with pins, one that something hides is an empty outline, and one on a
+    /// hidden layer or in front of the clip is not shown.
+    pub hotspots: Vec<Pin>,
+    /// A line along which values were read, with the place looked at.
+    pub profile: Option<ProfileMark>,
+    /// Shows a bar of a round length in the lower right corner. Only a parallel view has one length
+    /// for all depths, so in perspective there is none.
+    pub scale_bar: bool,
     fields: fields::Fields,
     vectors: vectors::Vectors,
     fitted: bool,
@@ -753,6 +777,9 @@ impl Scene3dView {
             handle_hot: false,
             surroundings: Surroundings::default(),
             pins: Vec::new(),
+            hotspots: Vec::new(),
+            profile: None,
+            scale_bar: false,
             fields: fields::Fields::default(),
             vectors: vectors::Vectors::default(),
             fitted: false,
@@ -789,6 +816,19 @@ impl Scene3dView {
     /// The scene shown.
     pub fn data(&self) -> &Arc<Scene3dData> {
         &self.data
+    }
+
+    /// Bytes that the view holds on the GPU. All of it is let go when the view is dropped, by the next
+    /// view painted in the same context.
+    pub fn gpu_memory(&self) -> GpuMemory {
+        self.gpu.lock().map_or_else(
+            |_| GpuMemory::default(),
+            |g| GpuMemory {
+                scene: g.scene_size(),
+                fields: g.fields.size(),
+                vectors: g.vectors.size(),
+            },
+        )
     }
 
     /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.30 or ES 3.00
@@ -954,6 +994,7 @@ impl Scene3dView {
             ev.hovered = self.pick(rect, shown, p);
             ev.probe = self.probe(rect, shown, p);
             ev.vector = self.vector(rect, shown, p);
+            ev.mark = self.mark(rect, shown, p);
         }
         if let Some(p) = response.interact_pointer_pos() {
             if response.clicked() {
@@ -1014,7 +1055,9 @@ impl Scene3dView {
             callback: Arc::new(cb),
         });
         self.paint_handle(&ui.painter_at(rect), rect);
+        self.paint_profile(&ui.painter_at(rect), shown);
         self.paint_pins(&ui.painter_at(rect), rect, shown);
+        self.paint_scale_bar(&ui.painter_at(rect), rect);
         ev
     }
 }
@@ -1486,6 +1529,8 @@ mod gl {
         vbo: glow::Buffer,
         ebo: glow::Buffer,
         count: i32,
+        /// Bytes of both buffers.
+        size: usize,
         /// The index buffer of the triangles' edges and its length, made when first drawn.
         lines: Option<(glow::Buffer, i32)>,
     }
@@ -1675,6 +1720,12 @@ mod gl {
     );
 
     impl Gpu {
+        /// Bytes of the vertices and indices.
+        pub(super) fn scene_size(&self) -> usize {
+            let size = |up: &Uploaded| up.size + up.lines.map_or(0, |(_, n)| n as usize * 4);
+            self.buffers.values().map(size).sum()
+        }
+
         /// Starts afresh on another context: the objects made so far mean nothing there. They
         /// are left to their own context.
         fn adopt(&mut self, context: ContextId) {
@@ -1767,6 +1818,7 @@ mod gl {
                             vbo,
                             ebo,
                             count: m.indices.len() as i32,
+                            size: size_of_val(&*m.vertices) + size_of_val(&*m.indices),
                             lines: None,
                         },
                     );
@@ -1969,6 +2021,9 @@ mod gl {
                         let below = vectors.layers(false);
                         self.vectors
                             .paint(gl, &below, &vectors.sight, fields.density);
+                        for (marks, sight) in vectors.marks.parts() {
+                            self.vectors.paint(gl, &marks, sight, fields.density);
+                        }
                         gl.use_program(Some(program));
                         offset = (0.0, 0.0);
                     }
@@ -2101,6 +2156,7 @@ mod gl {
                         vbo: glow::NativeBuffer(id(10 + k)),
                         ebo: glow::NativeBuffer(id(20 + k)),
                         count: 3,
+                        size: 0,
                         // Only the second was drawn as a wireframe.
                         lines: (k == 2).then(|| (glow::NativeBuffer(id(30 + k)), 6)),
                     },

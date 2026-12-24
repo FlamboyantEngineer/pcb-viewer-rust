@@ -1,7 +1,7 @@
 //! Probes that stay on the picture.
 
-use ecad_field::{ColorScale, Ink, number};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, vec2};
+use ecad_field::{ColorScale, Ink, Reading, Validity, number};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, vec2};
 
 use super::Probe;
 
@@ -16,16 +16,31 @@ pub struct Pin {
 
 /// The value of a probe with its unit, or why there is none.
 pub(crate) fn reading_text(probe: &Probe) -> String {
-    use ecad_field::{Reading, Validity};
     match (&probe.reading, &probe.field) {
         (Reading::Value(v), Some(info)) if info.unit.is_empty() => number(*v),
         (Reading::Value(v), Some(info)) => format!("{} {}", number(*v), info.unit),
         (Reading::Value(v), None) => number(*v),
         (Reading::None(_), None) => "no field here".into(),
-        (Reading::None(Validity::Masked), _) => "masked".into(),
-        (Reading::None(Validity::NotFinite), _) => "not a number".into(),
-        (Reading::None(Validity::Missing | Validity::Valid), _) => "no data".into(),
+        (Reading::None(why), _) => reason(*why).into(),
     }
+}
+
+/// Why there is no value.
+pub(crate) fn reason(why: Validity) -> &'static str {
+    match why {
+        Validity::Masked => "masked",
+        Validity::NotFinite => "not a number",
+        Validity::Missing | Validity::Valid => "no data",
+    }
+}
+
+/// The shape of a marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// A disc.
+    Pin,
+    /// A diamond.
+    Hotspot,
 }
 
 /// Draws a pin at `at`. One that is hidden from the eye is a ring without text.
@@ -36,10 +51,19 @@ pub(crate) fn paint(
     pin: &Pin,
     scale: Option<&ColorScale>,
     visible: bool,
+    look: Look,
 ) {
+    let corners = |r: f32| {
+        let around = [vec2(0.0, -r), vec2(r, 0.0), vec2(0.0, r), vec2(-r, 0.0)];
+        around.map(|v| at + v).to_vec()
+    };
+    let ring = |r: f32, stroke: Stroke| match look {
+        Look::Pin => painter.circle_stroke(at, r, stroke),
+        Look::Hotspot => painter.add(Shape::closed_line(corners(r * 1.3), stroke)),
+    };
     let edge = Stroke::new(1.5, Color32::WHITE);
     if !visible {
-        painter.circle_stroke(at, 4.0, Stroke::new(1.0, Color32::from_white_alpha(120)));
+        ring(4.0, Stroke::new(1.0, Color32::from_white_alpha(120)));
         return;
     }
     let fill = match scale.map(|s| s.paint(pin.probe.reading)) {
@@ -48,8 +72,12 @@ pub(crate) fn paint(
         }
         _ => Color32::from_gray(90),
     };
-    painter.circle(at, 5.0, fill, edge);
-    painter.circle_stroke(at, 6.5, Stroke::new(1.0, Color32::BLACK));
+    match look {
+        Look::Pin => painter.circle_filled(at, 5.0, fill),
+        Look::Hotspot => painter.add(Shape::convex_polygon(corners(6.5), fill, Stroke::NONE)),
+    };
+    ring(5.0, edge);
+    ring(6.5, Stroke::new(1.0, Color32::BLACK));
     let text = [pin.label.as_str(), &reading_text(&pin.probe)]
         .into_iter()
         .filter(|t| !t.is_empty())

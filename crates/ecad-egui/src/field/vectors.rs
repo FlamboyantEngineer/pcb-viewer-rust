@@ -151,9 +151,19 @@ pub(crate) struct Segment {
     pub readings: [Reading; 2],
 }
 
+/// A dot with a value: a vector of 0, or the mark of a sample.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Dot {
+    pub at: V3,
+    pub reading: Reading,
+    pub sample: usize,
+}
+
 #[derive(Debug)]
 pub(crate) enum Shape {
     Arrows(Arrows),
+    /// The marks of samples, with no vectors to them.
+    Dots(Vec<Dot>),
     Lines {
         made: StreamLines,
         style: LineStyle,
@@ -207,7 +217,7 @@ impl Shape {
     pub fn arrows(&self) -> impl Iterator<Item = &Arrow> {
         let items = match self {
             Self::Arrows(a) => a.items.as_slice(),
-            Self::Lines { .. } => &[],
+            Self::Dots(_) | Self::Lines { .. } => &[],
         };
         let drawn = |a: &&Arrow| {
             usable(a.from)
@@ -217,13 +227,19 @@ impl Shape {
         items.iter().filter(drawn)
     }
 
-    /// The vectors of 0, which are dots.
-    pub fn dots(&self) -> impl Iterator<Item = &Still> {
-        let zero = match self {
-            Self::Arrows(a) => a.zero.as_slice(),
-            Self::Lines { .. } => &[],
+    /// The dots, among them the vectors of 0.
+    pub fn dots(&self) -> impl Iterator<Item = Dot> {
+        let (zero, dots): (&[Still], &[Dot]) = match self {
+            Self::Arrows(a) => (&a.zero, &[]),
+            Self::Dots(dots) => (&[], dots),
+            Self::Lines { .. } => (&[], &[]),
         };
-        zero.iter().filter(|s| usable(s.at))
+        let zero = zero.iter().map(|s| Dot {
+            at: s.at,
+            reading: Reading::Value(0.0),
+            sample: s.sample,
+        });
+        zero.chain(dots.iter().copied()).filter(|s| usable(s.at))
     }
 
     pub fn segments(&self) -> impl Iterator<Item = Segment> {
@@ -233,7 +249,7 @@ impl Shape {
 
     fn lines(&self) -> &[FieldLine] {
         match self {
-            Self::Arrows(_) => &[],
+            Self::Arrows(_) | Self::Dots(_) => &[],
             Self::Lines { made, .. } => &made.lines,
         }
     }
@@ -261,14 +277,14 @@ impl Shape {
     /// Runs of pieces with a ball around each, to pass over most of a line at once.
     pub fn runs(&self) -> &[Run] {
         match self {
-            Self::Arrows(_) => &[],
+            Self::Arrows(_) | Self::Dots(_) => &[],
             Self::Lines { runs, .. } => runs,
         }
     }
 
     pub fn heads(&self) -> &[Head] {
         match self {
-            Self::Arrows(_) => &[],
+            Self::Arrows(_) | Self::Dots(_) => &[],
             Self::Lines { heads, .. } => heads,
         }
     }
@@ -277,14 +293,14 @@ impl Shape {
     pub fn head(&self) -> f32 {
         match self {
             Self::Arrows(a) => (a.head as f32).clamp(0.0, 1.0),
-            Self::Lines { .. } => 1.0,
+            Self::Dots(_) | Self::Lines { .. } => 1.0,
         }
     }
 
     /// The width of lines in points.
     pub fn width(&self) -> f32 {
         match self {
-            Self::Arrows(_) => 0.0,
+            Self::Arrows(_) | Self::Dots(_) => 0.0,
             Self::Lines { style, .. } => style.width,
         }
     }
@@ -354,6 +370,8 @@ pub struct VectorLayer {
     shape: Arc<Shape>,
     /// Names the shape for the buffers made of it.
     pub(crate) version: u64,
+    /// Half the width of a dot, points.
+    pub(crate) dot: f32,
     /// Whether it is drawn and probed.
     pub visible: bool,
     /// Drawn over everything and probed through everything, to look for what is hidden.
@@ -381,6 +399,7 @@ impl VectorLayer {
             on: Arc::default(),
             shape: Arc::new(shape),
             version: VERSIONS.fetch_add(1, Ordering::Relaxed),
+            dot: pick::DOT,
             visible: true,
             on_top: false,
         }
@@ -438,6 +457,21 @@ impl VectorLayer {
         Ok(Self::new(scene, info, snapshot, shape, paint))
     }
 
+    /// The marks of samples, for [`super::SampleMarks`].
+    pub(crate) fn dots(
+        scene: &Scene3dData,
+        info: FieldInfo,
+        dots: Vec<Dot>,
+        scale: ColorScale,
+    ) -> Self {
+        let snapshot = SnapshotKey {
+            frame: info.frame,
+            ..SnapshotKey::default()
+        };
+        let paint = VectorPaint::Magnitude(scale);
+        Self::new(scene, info, snapshot, Shape::Dots(dots), paint)
+    }
+
     /// The same, named as this kind of quantity. Supplied paths stay supplied paths.
     #[must_use]
     pub fn with_quantity(mut self, quantity: Quantity) -> Self {
@@ -488,7 +522,7 @@ impl VectorLayer {
     /// What it shows.
     pub fn kind(&self) -> VectorKind {
         match &*self.shape {
-            Shape::Arrows(_) => VectorKind::Arrows(self.quantity),
+            Shape::Arrows(_) | Shape::Dots(_) => VectorKind::Arrows(self.quantity),
             Shape::Lines { made, .. } => match made.origin {
                 Origin::Traced => VectorKind::Lines(self.quantity),
                 Origin::Supplied => VectorKind::SuppliedPaths,
@@ -504,6 +538,7 @@ impl VectorLayer {
                 let all = a.items.iter().map(|a| a.magnitude).chain(zero);
                 Stats::of(all.map(Reading::Value))
             }
+            Shape::Dots(dots) => Stats::of(dots.iter().map(|d| d.reading)),
             Shape::Lines { made, .. } => {
                 let lines = made.lines.iter().filter_map(|l| l.magnitudes.as_ref());
                 Stats::of(lines.flat_map(Samples::iter))

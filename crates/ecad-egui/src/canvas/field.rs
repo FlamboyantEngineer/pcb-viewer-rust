@@ -167,6 +167,7 @@ impl DrawingView {
                         lift: (0.0, 0.0),
                         first: false,
                         clip: None,
+                        inspect: b.layer.inspect,
                     })
                 })
                 .collect();

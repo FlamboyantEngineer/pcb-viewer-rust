@@ -105,11 +105,13 @@ fn levels(scale: &ColorScale) -> Vec<f32> {
 
 /// How a value that has no colour of its own is drawn, as field.frag does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sign {
+pub(crate) enum Sign {
     Below([u8; 3]),
     Above([u8; 3]),
     NotPositive,
     Masked,
+    /// Drawn only where the values are left out.
+    Missing,
     NotFinite,
 }
 
@@ -147,7 +149,7 @@ fn notes(scale: &ColorScale, stats: Option<&Stats>) -> Vec<(Sign, String)> {
 }
 
 impl Sign {
-    fn paint(self, painter: &egui::Painter, r: Rect) {
+    pub(crate) fn paint(self, painter: &egui::Painter, r: Rect) {
         let gray = |v: f32| Color32::from_gray((v * 255.0) as u8);
         let slanted = |up: bool, every: f32, stroke: Stroke| {
             let mut x = r.left() - r.height();
@@ -184,6 +186,14 @@ impl Sign {
             Self::Masked => {
                 painter.rect_filled(r, 0.0, gray(0.30));
                 slanted(true, 6.0, Stroke::new(1.5, gray(0.42)));
+            }
+            Self::Missing => {
+                painter.rect_filled(r, 0.0, Color32::from_rgb(38, 97, 199));
+                slanted(
+                    false,
+                    5.0,
+                    Stroke::new(2.0, Color32::from_rgb(143, 184, 255)),
+                );
             }
             Self::NotFinite => {
                 painter.rect_filled(r, 0.0, Color32::from_rgb(255, 0, 191));
