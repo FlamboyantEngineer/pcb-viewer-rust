@@ -6,12 +6,12 @@ use std::sync::Arc;
 use ecad_egui::field::color_legend;
 use ecad_egui::review::frame_controls;
 use ecad_egui::scene3d::{Projection, Scene3dData, Scene3dView};
-use ecad_field::{Playback, Reading};
+use ecad_field::{FrameId, Playback, Reading};
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui, vec2};
 
 use super::Case;
 use super::cases::lesson;
-use super::lesson::{Lesson, Row};
+use super::lesson::{Lesson, Moment, Row};
 use crate::state::{Orbit, State};
 
 /// Moments for each second.
@@ -28,6 +28,10 @@ pub struct Stage {
     view: Scene3dView,
     made: Option<(Case, Result<Arc<Lesson>, String>)>,
     playback: Option<Playback>,
+    /// When time last passed, on the clock of egui.
+    last: Option<f64>,
+    /// The instant shown, made once however long it stands still.
+    now: Option<(FrameId, Moment)>,
     /// Whether the camera of the state is yet to be taken.
     place: bool,
     /// What the colours say under the pointer.
@@ -42,6 +46,8 @@ impl Default for Stage {
             view,
             made: None,
             playback: None,
+            last: None,
+            now: None,
             place: true,
             read: None,
         }
@@ -100,6 +106,12 @@ impl Stage {
         !self.place && self.made.as_ref().map(|(case, _)| *case) == state.case
     }
 
+    /// The arrows and lines of the last picture.
+    #[cfg(test)]
+    pub fn vectors(&self) -> &[super::lesson::Vectors] {
+        self.view.vectors()
+    }
+
     /// Computes the case unless it is there, and lets its time pass.
     fn update(&mut self, ctx: &egui::Context, case: Case, state: &mut State) {
         if self.made.as_ref().is_none_or(|(made, _)| *made != case) {
@@ -108,6 +120,10 @@ impl Stage {
                 self.view.set_data(Arc::clone(&made.scene));
                 self.playback = Playback::new(made.frames.len(), RATE).ok();
             }
+            if let Some(playback) = &mut self.playback {
+                playback.smooth = true;
+            }
+            (self.last, self.now) = (None, None);
             self.made = Some((case, made));
             self.place = true;
         }
@@ -120,17 +136,28 @@ impl Stage {
             debug_assert!(there.is_ok(), "{there:?}");
         }
         state.play &= playback.frames() > 1;
-        if !state.play {
-            playback.pause();
-        } else if playback.is_playing() {
-            playback.advance(ctx.input(|i| f64::from(i.stable_dt)));
-        } else {
+        let now = ctx.input(|i| i.time);
+        let last = self.last.take();
+        if state.play {
             playback.play();
+            // By the clock, whose time also passes when the window is painted seldom.
+            playback.advance(now - last.unwrap_or(now));
+            self.last = Some(now);
+        } else {
+            playback.pause();
         }
         if let Some(wait) = playback.until_next() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
         }
         state.frame = playback.current();
+        if let Some((_, Ok(lesson))) = &self.made {
+            let frame = playback.moment(&lesson.frames);
+            if self.now.as_ref().is_none_or(|(made, _)| *made != frame) {
+                let made = lesson.moments.at(&frame);
+                debug_assert!(made.is_ok(), "{made:?}");
+                self.now = made.ok().map(|made| (frame, made));
+            }
+        }
     }
 
     /// Shows the case of the state in the whole of `ui`.
@@ -144,11 +171,13 @@ impl Stage {
             }
             None => return,
         };
+        let moment = self.now.as_ref().map(|(_, m)| m.clone());
+        let moment = moment.unwrap_or_default();
         if !state.checks.figure {
-            egui::Panel::top("case controls").show(ui, |ui| self.controls(ui, &lesson, state));
+            egui::Panel::top("case controls")
+                .show(ui, |ui| self.controls(ui, &lesson, &moment, state));
         }
-        let rows = lesson.moments.get(state.frame).map(|m| m.rows.as_slice());
-        let rows = rows.unwrap_or_default();
+        let rows = moment.rows.as_slice();
         if narrow {
             let height = ui.available_height() * 0.4;
             egui::Panel::bottom("case words")
@@ -167,10 +196,10 @@ impl Stage {
                     egui::ScrollArea::vertical().show(ui, |ui| text(ui, case, &lesson, rows));
                 });
         }
-        self.picture(ui, &lesson, state);
+        self.picture(ui, &lesson, &moment, state);
     }
 
-    fn controls(&mut self, ui: &mut Ui, lesson: &Lesson, state: &mut State) {
+    fn controls(&mut self, ui: &mut Ui, lesson: &Lesson, moment: &Moment, state: &mut State) {
         ui.horizontal_wrapped(|ui| {
             if picker(ui, state) {
                 ui.ctx().request_repaint();
@@ -180,7 +209,7 @@ impl Stage {
             if !lesson.lines.is_empty() {
                 ui.checkbox(&mut state.parts.lines, "Lines");
             }
-            if lesson.moments.iter().any(|m| !m.arrows.is_empty()) {
+            if !moment.arrows.is_empty() {
                 ui.checkbox(&mut state.parts.arrows, "Arrows");
             }
             if ui.button("Reset view").clicked() {
@@ -204,7 +233,7 @@ impl Stage {
         }
     }
 
-    fn picture(&mut self, ui: &mut Ui, lesson: &Lesson, state: &mut State) {
+    fn picture(&mut self, ui: &mut Ui, lesson: &Lesson, moment: &Moment, state: &mut State) {
         let area = ui.available_rect_before_wrap();
         let place = std::mem::take(&mut self.place);
         let orbit = state.orbit;
@@ -216,19 +245,16 @@ impl Stage {
             view.camera.pitch = orbit.pitch;
             view.camera.projection = orbit.projection;
         }
-        let moment = lesson.moments.get(state.frame);
         let (mut planes, mut surfaces, mut vectors) = (Vec::new(), Vec::new(), Vec::new());
-        if let Some(moment) = moment {
-            if state.parts.colors {
-                planes.clone_from(&moment.planes);
-                surfaces.clone_from(&moment.surfaces);
-            }
-            if state.parts.lines {
-                vectors.extend(lesson.lines.iter().cloned());
-            }
-            if state.parts.arrows {
-                vectors.extend(moment.arrows.iter().cloned());
-            }
+        if state.parts.colors {
+            planes.clone_from(&moment.planes);
+            surfaces.clone_from(&moment.surfaces);
+        }
+        if state.parts.lines {
+            vectors.extend(lesson.lines.iter().cloned());
+        }
+        if state.parts.arrows {
+            vectors.extend(moment.arrows.iter().cloned());
         }
         view.set_field_planes(planes);
         view.set_fields(surfaces);

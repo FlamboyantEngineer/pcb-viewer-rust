@@ -1,8 +1,8 @@
 //! Stepping through frames and keeping the ones near the current one. Nothing here has a clock, a
 //! timer or a thread: the host says how much time went by, loads frames and brings them.
 
-use crate::FieldError;
 use crate::sample::next_version;
+use crate::{FieldError, FrameId};
 
 /// What follows the last frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -24,10 +24,14 @@ pub struct Playback {
     backward: bool,
     playing: bool,
     rate: f64,
+    speed: f64,
     /// The part of the current frame's time that has gone by, in 0..1.
     elapsed: f64,
     /// What follows the last frame.
     pub mode: LoopMode,
+    /// Whether the host can show any instant between two frames, which [`Self::moment`] then names.
+    /// Without it a frame stands still until the next.
+    pub smooth: bool,
 }
 
 impl Playback {
@@ -46,8 +50,10 @@ impl Playback {
             backward: false,
             playing: false,
             rate: 1.0,
+            speed: 1.0,
             elapsed: 0.0,
             mode: LoopMode::default(),
+            smooth: false,
         };
         playback.set_rate(rate)?;
         Ok(playback)
@@ -71,7 +77,7 @@ impl Playback {
         self.playing
     }
 
-    /// Frames per second.
+    /// Frames per second at a [`Self::speed`] of 1.
     #[must_use]
     pub fn rate(&self) -> f64 {
         self.rate
@@ -87,6 +93,69 @@ impl Playback {
         }
         self.rate = rate;
         Ok(())
+    }
+
+    /// How fast time passes: 1 as it does, 0.1 for slow motion.
+    #[must_use]
+    pub fn speed(&self) -> f64 {
+        self.speed
+    }
+
+    /// Slows time down or speeds it up. The frame shown stays, and so does what has gone by of it.
+    ///
+    /// # Errors
+    /// [`FieldError::Range`] for a speed that is not a number above 0.
+    pub fn set_speed(&mut self, speed: f64) -> Result<(), FieldError> {
+        if !(speed.is_finite() && speed > 0.0) {
+            return Err(FieldError::Range);
+        }
+        self.speed = speed;
+        Ok(())
+    }
+
+    /// The name of what to show now: the current one of `frames`, or while [`Self::smooth`] the
+    /// instant that is as far on the way to the next frame as its time has gone by. That has the index
+    /// and the frequency of the current frame, and its own time and phase. A phase goes the shorter
+    /// way round, so the last frame of a turn leads into the first; a time never runs back to the
+    /// first frame.
+    #[must_use]
+    pub fn moment(&self, frames: &[FrameId]) -> FrameId {
+        let now = frames.get(self.current).copied().unwrap_or_default();
+        if !self.smooth || self.elapsed <= 0.0 {
+            return now;
+        }
+        let next = self.wanted(2).get(1).and_then(|i| frames.get(*i));
+        let Some(next) = next.filter(|n| n.frequency == now.frequency) else {
+            return now;
+        };
+        let back = self.mode == LoopMode::Repeat && next.index < now.index;
+        let time = match (now.time, next.time) {
+            (Some(a), Some(b)) if !back => Some(a + (b - a) * self.elapsed),
+            (time, _) => time,
+        };
+        let phase = match (now.phase, next.phase) {
+            (Some(a), Some(b)) => {
+                let way = (b - a + 180.0).rem_euclid(360.0) - 180.0;
+                Some((a + way * self.elapsed).rem_euclid(360.0))
+            }
+            (phase, _) => phase,
+        };
+        FrameId { time, phase, ..now }
+    }
+
+    /// The [`FrameId::label`] of [`Self::moment`], with tenths of a degree while [`Self::smooth`].
+    #[must_use]
+    pub fn moment_label(&self, frames: &[FrameId]) -> String {
+        let moment = self.moment(frames);
+        if !self.smooth {
+            return moment.label();
+        }
+        let tenths = |v: f64| (v * 10.0).round() / 10.0;
+        FrameId {
+            phase: moment.phase.map(tenths),
+            ..moment
+        }
+        .label()
     }
 
     /// Shows a frame, playing or not. It gets its full time.
@@ -146,17 +215,23 @@ impl Playback {
         self.playing = false;
     }
 
-    /// The seconds that the current frame has left. `None` when nothing follows by itself, so a host
-    /// has no reason to wake up.
+    /// The seconds until there is something else to show: what the current frame has left, or 0 while
+    /// [`Self::smooth`], when every picture is another one. `None` when nothing follows by itself, so
+    /// a host has no reason to wake up.
     #[must_use]
     pub fn until_next(&self) -> Option<f64> {
-        (self.playing && self.frames > 1).then(|| (1.0 - self.elapsed) / self.rate)
+        let left = if self.smooth {
+            0.0
+        } else {
+            (1.0 - self.elapsed) / (self.rate * self.speed)
+        };
+        (self.playing && self.frames > 1).then_some(left)
     }
 
     /// Lets time pass and gives the new frame when it is another one. A long time skips frames, so
     /// the speed holds when painting is slow. A time that is not a number above 0 does nothing.
     pub fn advance(&mut self, seconds: f64) -> Option<usize> {
-        let total = self.elapsed + seconds * self.rate;
+        let total = self.elapsed + seconds * self.rate * self.speed;
         if !(self.playing && seconds > 0.0 && total.is_finite()) {
             return None;
         }
@@ -513,6 +588,80 @@ mod tests {
         p.pause();
         assert_eq!(p.until_next(), None);
         assert_eq!(playing(1, 4.0, LoopMode::Repeat).until_next(), None);
+    }
+
+    /// PV-FIELD-40.12
+    #[test]
+    fn a_smooth_playback_names_every_instant_between_two_frames() {
+        let frames: Vec<_> = (0..24)
+            .map(|index| FrameId {
+                index,
+                frequency: Some(1e3),
+                phase: Some(index as f64 * 15.0),
+                ..FrameId::default()
+            })
+            .collect();
+        let mut p = playing(24, 12.0, LoopMode::Repeat);
+        p.advance(0.6 / 12.0);
+        assert_eq!(p.moment(&frames), frames[0], "a frame stands still");
+        p.smooth = true;
+        assert_eq!(p.until_next(), Some(0.0));
+        let mut before = p.moment(&frames).phase.unwrap();
+        assert!((before - 9.0).abs() < 1e-9);
+        // Two turns, in pictures that no frame is a multiple of.
+        for _ in 0..290 {
+            p.advance(1.0 / 144.0);
+            let now = p.moment(&frames);
+            let phase = now.phase.unwrap();
+            assert_eq!(now.index, (phase / 15.0 + 1e-9).floor() as usize % 24);
+            let way = (phase - before).rem_euclid(360.0);
+            assert!((way - 1.25).abs() < 1e-6, "{before} to {phase}");
+            before = phase;
+        }
+        p.pause();
+        assert_eq!(p.moment(&frames).phase, Some(before), "it stays there");
+        assert_eq!(p.until_next(), None);
+        p.step(true);
+        assert_eq!(p.moment(&frames), frames[p.current()]);
+
+        let mut p = playing(3, 1.0, LoopMode::Bounce);
+        p.smooth = true;
+        p.advance(3.25);
+        assert_eq!(p.moment(&frames).phase, Some(11.25), "on the way back");
+        assert_eq!(p.moment_label(&frames), "#1, 1 kHz, 11.3°");
+    }
+
+    /// PV-FIELD-40.12
+    #[test]
+    fn a_time_runs_between_frames_but_not_back_to_the_first() {
+        let frames = [0.0, 2.0].map(|time| FrameId {
+            index: usize::from(time > 0.0),
+            time: Some(time),
+            ..FrameId::default()
+        });
+        let mut p = playing(2, 1.0, LoopMode::Repeat);
+        p.smooth = true;
+        p.advance(0.5);
+        assert_eq!(p.moment(&frames).time, Some(1.0));
+        p.advance(1.0);
+        assert_eq!(p.moment(&frames), frames[1]);
+        assert_eq!(p.moment(&[]), FrameId::default());
+    }
+
+    /// PV-FIELD-40.13
+    #[test]
+    fn slow_motion_takes_longer_for_the_same_frames() {
+        let mut p = playing(10, 10.0, LoopMode::Repeat);
+        p.advance(0.05);
+        p.set_speed(0.1).unwrap();
+        assert_eq!((p.current(), p.speed(), p.rate()), (0, 0.1, 10.0));
+        assert!((p.until_next().unwrap() - 0.5).abs() < 1e-9);
+        assert_eq!(p.advance(0.4), None);
+        assert_eq!(p.advance(0.2), Some(1));
+        for speed in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(p.set_speed(speed), Err(FieldError::Range));
+        }
+        assert_eq!(p.speed(), 0.1);
     }
 
     #[test]

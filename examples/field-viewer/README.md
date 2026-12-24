@@ -97,7 +97,7 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `ontop` | `on` draws arrows and lines over everything |
 | `probe` | `off` or a scene point `x,y,z`. In the plane of the section and on `wave` and `echo` it is pinned |
 | `frame` | From 0 to 23, for `wave` and `echo` |
-| `play` | `on` plays them |
+| `play` | `on` plays them, with every instant between two frames in its own picture |
 | `compare` | `off`, `pair` for the field beside `echo`, or `difference` for the field less `echo`. The frames of the two are stated to be comparable; other fields are refused |
 | `restore` | `on` saves the 3D view as text, changes it and restores it. The picture is the same as with `off` |
 | `edges` | `on` draws the edges of the triangles that carry the values |
