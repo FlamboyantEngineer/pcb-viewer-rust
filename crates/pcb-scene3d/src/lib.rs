@@ -44,6 +44,9 @@
 pub mod contact;
 mod copper;
 mod drills;
+#[cfg(feature = "step")]
+pub mod edit;
+pub mod feature;
 #[cfg(feature = "glb")]
 pub mod glb;
 pub mod gzip;

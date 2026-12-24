@@ -9,6 +9,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | `schematic.png` | `ecad_egui::DrawingView` |
 | `board-3d.png` | `ecad_egui::scene3d::Scene3dView` |
 | `contact-area.png`, `overlap.png` | `ecad_egui::contact` in `examples/contact-viewer` |
+| `model-edit.png` | `ecad_egui::scene3d::Scene3dView`, before and after `pcb_scene3d::edit` |
 | `field-*.png` | both views in `examples/field-viewer`, with analytic test data |
 
 Make them again from the repository root:
@@ -18,6 +19,6 @@ python3 scripts/clean-build.py run --locked -p pcb-viewer-examples --bin picture
 ```
 
 `field-*.png` come from [the field viewer](../../examples/field-viewer/README.md), and the two of contacts from
-[the contact viewer](../../examples/contact-viewer/README.md). `schematic.png` and
-`board-3d.png` need a system EGL with OpenGL ES 3. On Linux Mesa's software renderer will do; no
+[the contact viewer](../../examples/contact-viewer/README.md). `schematic.png`,
+`board-3d.png` and `model-edit.png` need a system EGL with OpenGL ES 3. On Linux Mesa's software renderer will do; no
 window or display is needed.
