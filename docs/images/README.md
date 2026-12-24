@@ -9,6 +9,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | `schematic.png` | `ecad_egui::DrawingView` |
 | `board-3d.png` | `ecad_egui::scene3d::Scene3dView` |
 | `field-*.png` | both views in `examples/field-viewer`, with analytic test data |
+| `assembly-*.png` | the 3D view in [the assembly viewer](../../examples/assembly-viewer/README.md) |
 
 Make them again from the repository root:
 

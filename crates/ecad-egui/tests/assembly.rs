@@ -872,6 +872,38 @@ fn escape_leaves_align_mode_at_every_step() {
     }
 }
 
+/// PV-ASM-7.4
+#[test]
+fn escape_in_a_text_field_belongs_to_the_field() {
+    let mut shown = Shown::editing(Projection::Perspective);
+    shown.select(LEFT);
+    shown.view.begin_align().unwrap();
+    let mut text = String::from("12");
+    let mut frame = |shown: &mut Shown, focus: bool| {
+        let view = &mut shown.view;
+        shown.harness.frame_only(|ui| {
+            let field = ui.text_edit_singleline(&mut text);
+            if focus {
+                field.request_focus();
+            }
+            view.show(ui, &BTreeSet::new());
+        });
+    };
+    frame(&mut shown, true);
+    frame(&mut shown, false);
+    for is_open in [true, false] {
+        shown.harness.event(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        frame(&mut shown, false);
+        assert_eq!(shown.view.align_state().is_some(), is_open);
+    }
+}
+
 /// PV-ASM-7.3
 #[test]
 fn the_camera_moves_while_faces_are_chosen() {

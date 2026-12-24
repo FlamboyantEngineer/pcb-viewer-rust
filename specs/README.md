@@ -22,6 +22,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [RASTER.md](RASTER.md) | Captures and pixel checks | `ecad-raster` |
 | [VIEW-2D.md](VIEW-2D.md) | 2D view, selection looks | `ecad-egui` |
 | [VIEW-3D.md](VIEW-3D.md) | 3D view | `ecad-egui` |
+| [ASSEMBLY.md](ASSEMBLY.md) | Moving and aligning boards and parts in the 3D view | `ecad-egui` |
 | [FIELDS.md](FIELDS.md) | Sampled fields: values, colour scales, heatmaps and probes | `ecad-field`, `ecad-egui` |
 | [FIELDS-SECTIONS.md](FIELDS-SECTIONS.md) | Cuts, values on planes, lines of equal value, section view | `ecad-field`, `ecad-egui` |
 | [FIELDS-VECTORS.md](FIELDS-VECTORS.md) | Arrows, surface currents and field lines | `ecad-field`, `ecad-egui` |

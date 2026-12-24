@@ -70,7 +70,7 @@ struct Work {
 impl Work {
     fn new(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
         let heights = || mesh.positions().map(|p| place.point(p.map(f64::from))[2]);
-        let (low, high) = if coats == [0.0; 2] {
+        let (low, high) = if coats.iter().all(|c| *c <= 0.0) {
             (0.0, 0.0)
         } else {
             let none = (f64::INFINITY, f64::NEG_INFINITY);
