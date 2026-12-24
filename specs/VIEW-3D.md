@@ -26,7 +26,9 @@ and the test modules in those files.
 - **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer`).
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
   with a variable is also looked up by the part after it, then by file name alone. As with files on
-  disk, `.` and `..` are resolved and the extension matches in lower and in upper case.
+  disk, `.` and `..` are resolved and the extension matches in lower and in upper case. `try_load_with`
+  finds the bytes for a decoder of the host, which can take the model from a `ModelCache`, and says why
+  there is none.
 - **2.5** `CpuMesh::layer` is the layer of each mesh (PV-SCN-6), also after filtering, sorting and
   loading. Never find a mesh by its place in the list: loading models moves them.
 - **2.6** `model_triangle_count` counts the triangles of the component models without the board.
@@ -62,7 +64,8 @@ and the test modules in those files.
   fades the rest by `dim` (0.5), also when the net has no copper to show. Only `None` ends it.
 - **4.3** `NetHighlighter` builds that copper in steps between frames and keeps the last 8 nets. Call
   `update` every frame while it answers `Building`.
-- **4.4** Selected components are tinted and keep their transparency.
+- **4.4** Selected components are tinted and keep their transparency. `shown_selection` tells which are
+  seen so: a part without a model or on a hidden layer is not.
 - **4.5** `wireframe` draws component models as the edges of their triangles, without faces, in a
   colour that shows on the background. The board stays solid and hides what is behind it. Parts are
   still picked by their faces. Off by default.
@@ -70,12 +73,13 @@ and the test modules in those files.
   bands of the order of its triangles.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
   drawn nor picked, and switching it uploads nothing. All are shown by default. A choice also holds for a
-  layer whose meshes come later.
+  layer whose meshes come later. `shown_meshes` lists the meshes that are left.
 - **4.8** The copper of a highlighted net follows the switches of the layers it is on. The barrels
   of vias are on their own layer.
 - **4.9** `layer_rows` lists the layers the scene has, with their colour and whether they are shown.
   `scene_legend` (feature `legend`) draws them as the list of the 2D view (PV-V2D-4.4), for pointer,
-  keyboard and screen reader; a click on a name shows or hides its layer.
+  keyboard and screen reader; a click on a name shows or hides its layer. `scene_legend_within` scrolls
+  the rows past a height.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
 
 ## PV-V3D-5 Models in the background
@@ -99,7 +103,7 @@ and the test modules in those files.
   seen, also where a part or nothing is drawn. `Scene3dEvents::pointer` is that point under the pointer.
 - **6.2** `show_with` draws markers (`Overlay3d`) over the scene, at a point or around a zone. A marker of
   one side is drawn and found only while that side is seen. `Scene3dEvents::overlay` is the one on
-  top under the pointer.
+  top under the pointer, or under a finger that has tapped.
 - **6.3** `Scene3dEvents::context` reports a secondary click with its board point, component and marker, for
   a context menu. A secondary drag that pans is not one.
 - **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
