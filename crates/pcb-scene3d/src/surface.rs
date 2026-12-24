@@ -1,7 +1,7 @@
 //! Physical surface artwork. Polygon operations happen in board millimetres
 //! before triangulation so an aperture removes material even in isolation.
 
-use ecad_model::board::{Board, PadShape};
+use ecad_model::board::{Board, Pad, PadCopper, PadShape};
 use ecad_model::geometry::{Color, Dash, Point, Shape};
 use ecad_model::layer::{Layer, Side};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
@@ -10,6 +10,7 @@ use i_overlay::string::clip::ClipRule;
 
 use crate::copper::Foil;
 use crate::drills::{Bore, widest_disc};
+use crate::edges::Band;
 use crate::mesh::{Mesh, Xy, ring_area};
 use crate::{Builder, Material, Overlay, SceneOptions, mat};
 
@@ -101,7 +102,7 @@ pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> 
 
 // Every exterior has positive winding, every hole negative. Non-zero fill
 // merges overlapping pads and traces without cancelling their intersections.
-fn wind(region: &mut Region) {
+pub(super) fn wind(region: &mut Region) {
     for shape in region {
         for (index, ring) in shape.iter_mut().enumerate() {
             if (ring_area(ring) < 0.0) == (index == 0) {
@@ -155,7 +156,7 @@ pub(super) fn around([x, y]: Xy, r: f64) -> [f64; 4] {
     [x - r, y - r, x + r, y + r]
 }
 
-fn combine(a: &Region, b: &Region, op: OverlayRule) -> Region {
+pub(super) fn combine(a: &Region, b: &Region, op: OverlayRule) -> Region {
     a.overlay(b, op, FillRule::NonZero)
 }
 
@@ -238,7 +239,7 @@ fn foil_edges(mesh: &mut Mesh, artwork: &Region, holes: &Region, a: f64, b: f64)
 impl Builder<'_> {
     /// Compose runs of positive and negative artwork before combining them
     /// with pads. Clear areas are empty even when the substrate is hidden.
-    fn artwork(&self, layer: Layer) -> Region {
+    pub(super) fn artwork(&self, layer: Layer) -> Region {
         self.drawn(layer, true, false)
     }
 
@@ -314,7 +315,7 @@ impl Builder<'_> {
         }
         // Board text belongs to no net, so a net overlay draws none. Knockout text still
         // erases the net's copper, as clear artwork does.
-        let erase_only = !every_net && self.overlay.is_some() && layer.is_copper();
+        let erase_only = !every_net && !self.on_net(None) && layer.is_copper();
         for t in self
             .board
             .texts
@@ -392,7 +393,7 @@ impl Builder<'_> {
     /// The area a graphic covers. A plain one is [`Builder::shape_polygons`]; one with line
     /// endings or a dashed outline is drawn as the 2D drawing draws it: its body
     /// shortened under the endings and split into dashes, then the ending figures.
-    fn graphic_polygons(&self, g: &ecad_model::board::Graphic) -> Region {
+    pub(super) fn graphic_polygons(&self, g: &ecad_model::board::Graphic) -> Region {
         if !g.stroke.has_endings() && g.stroke.dash == Dash::Solid {
             return self.shape_polygons(&g.shape, g.filled, g.stroke.width);
         }
@@ -477,7 +478,7 @@ impl Builder<'_> {
     /// when there are none, minus everything drawn on the layer and minus the antipads that
     /// function returns, the same ones the 2D drawing clears. A net overlay keeps only the
     /// part of the plane whose net is the filter's net.
-    fn negative_plane(&self, layer: Layer, area: &Region) -> Region {
+    pub(super) fn negative_plane(&self, layer: Layer, area: &Region) -> Region {
         let Some(shared) = ecad_draw::board::negative_plane(self.board, layer) else {
             return self.artwork(layer);
         };
@@ -491,25 +492,21 @@ impl Builder<'_> {
         };
         let mut plane = if shared.zones.is_empty() {
             // A plane with no zones has no net to match.
-            if self.overlay.is_some() {
+            if !self.on_net(None) {
                 return Region::new();
             }
             area.clone()
-        } else if let Some(Overlay::Net(filter)) = self.overlay {
+        } else if self.overlay.is_some() {
             // Use the same winner as the 2D net highlight and via antipads.
             let zones = &self.board.zones;
             let mut ours = Region::new();
-            for &i in shared
-                .zones
-                .iter()
-                .filter(|&&i| zones[i].net == Some(filter.net))
-            {
+            for &i in shared.zones.iter().filter(|&&i| self.on_net(zones[i].net)) {
                 let mut part = area_of(i);
                 let winners: Region = shared
                     .zones
                     .iter()
                     .filter(|&&j| {
-                        zones[j].net != Some(filter.net)
+                        !self.on_net(zones[j].net)
                             && ecad_draw::board::plane_zone_beats(self.board, j, i)
                     })
                     .flat_map(|&j| area_of(j))
@@ -542,8 +539,8 @@ impl Builder<'_> {
 
     /// A box around everything a pad can draw on any layer, in scene millimetres: its
     /// largest copper, offset and mask margin.
-    fn pad_bounds(&self, pad: &ecad_model::board::Pad) -> [f64; 4] {
-        let reach = |c: &ecad_model::board::PadCopper| {
+    pub(super) fn pad_bounds(&self, pad: &Pad) -> [f64; 4] {
+        let reach = |c: &PadCopper| {
             let shape = match &c.shape {
                 PadShape::Custom { polygons } => polygons
                     .iter()
@@ -578,7 +575,7 @@ impl Builder<'_> {
     }
 
     /// A box around a via's hole, lands and mask openings.
-    fn via_bounds(&self, via: &ecad_model::board::Via) -> [f64; 4] {
+    pub(super) fn via_bounds(&self, via: &ecad_model::board::Via) -> [f64; 4] {
         around(self.xy(via.position), widest_disc(via) as f64 / 2e6)
     }
 
@@ -599,7 +596,22 @@ impl Builder<'_> {
         boxes
     }
 
-    pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore], area: &Region) {
+    /// The land of a pad on `layer`, `None` where only its barrel crosses the layer. Two
+    /// approximations of the same circle would leave slivers of metal there.
+    pub(super) fn pad_land(&self, pad: &Pad, layer: Layer) -> Option<Region> {
+        let copper = pad.copper_on(layer)?;
+        let is_barrel = pad.has_plated_hole() && pad.drill.is_some_and(|d| copper.within_hole(&d));
+        (!is_barrel).then(|| self.placed(pad, &copper, 0))
+    }
+
+    fn placed(&self, pad: &Pad, geometry: &PadCopper, margin: i64) -> Region {
+        pad.placed_polygons(geometry, margin)
+            .iter()
+            .flat_map(|p| self.polygon_region(p))
+            .collect()
+    }
+
+    pub(super) fn surface(&mut self, foil: &Foil, bores: &[Bore], bands: &[Band], area: &Region) {
         let layer = foil.layer;
         let Layer::Copper(index) = layer else { return };
         // A continuous internal foil can become either outer surface when the
@@ -614,6 +626,11 @@ impl Builder<'_> {
         } else {
             self.artwork(layer)
         };
+        // Edge plating runs over the outer foils it reaches.
+        if side.is_some() {
+            let reaching = bands.iter().filter(|b| b.span.contains(layer));
+            metal.extend(reaching.flat_map(|b| b.region.clone()));
+        }
         let near = match self.overlay {
             Some(_) => {
                 let boxes = self.overlay_boxes(layer, &metal);
@@ -639,24 +656,14 @@ impl Builder<'_> {
             } {
                 continue;
             }
-            let placed = |geometry: &ecad_model::board::PadCopper, margin| {
-                pad.placed_polygons(geometry, margin)
-                    .iter()
-                    .flat_map(|p| self.polygon_region(p))
-                    .collect::<Region>()
-            };
-            // Negative planes have no lands. Skip a barrel-only pad before tessellating
-            // it, so the two approximations of the same circle cannot leave metal slivers.
-            if !foil.negative_plane
-                && self.includes_pad(i, pad.net)
-                && let Some(c) = pad.copper_on(layer)
-                && !(pad.has_plated_hole() && pad.drill.is_some_and(|d| c.within_hole(&d)))
-            {
-                metal.extend(placed(&c, 0));
+            // Negative planes have no lands.
+            if !foil.negative_plane && self.includes_pad(i, pad.net) {
+                metal.extend(self.pad_land(pad, layer).unwrap_or_default());
             }
             if let Some(s) = side {
                 if pad.mask_open(s) {
-                    windows.extend(placed(&pad.mask_geometry(s), pad.mask_margin.unwrap_or(0)));
+                    let margin = pad.mask_margin.unwrap_or(0);
+                    windows.extend(self.placed(pad, &pad.mask_geometry(s), margin));
                 }
                 // Each pad axis grows by its own paste margin (KP18, R5), as in 2D.
                 if self.overlay.is_none() {
