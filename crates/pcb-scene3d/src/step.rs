@@ -9,7 +9,10 @@ mod exchange;
 mod parts;
 mod repair;
 mod shell;
+pub mod source;
+pub(crate) mod surgery;
 mod tessellation;
+pub(crate) mod text;
 
 use parts::Products;
 pub use parts::{StepPart, parts, recolor};
@@ -22,7 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
 use truck_stepio::r#in::alias::Surface as StepSurface;
-use truck_stepio::r#in::ruststep::ast::{EntityInstance, Name, Parameter, Record};
+use truck_stepio::r#in::ruststep::ast::{DataSection, EntityInstance, Name, Parameter, Record};
 
 use crate::Material;
 use crate::loaders::{LoadedModel, ModelError};
@@ -37,7 +40,7 @@ pub const TOLERANCE_MM: f64 = 0.01;
 const MAX_TRIANGLES: usize = 10_000_000;
 
 /// sRGB, like the colours the file carries.
-const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
+pub(crate) const DEFAULT_COLOR: [f32; 4] = [0.55, 0.55, 0.57, 1.0];
 
 /// Reads a STEP file into meshes in millimetres, one mesh per colour.
 pub fn parse(text: &str) -> Option<LoadedModel> {
@@ -54,7 +57,7 @@ pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelEr
     let mut out = LoadedModel::default();
     let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
     read_shells(text, tolerance_mm, |_, shell| {
-        for face in shell.faces {
+        for face in &shell.faces {
             let color = face.color.unwrap_or(DEFAULT_COLOR);
             let key = color.map(|v| (v * 1000.0) as u32);
             let mi = *by_color.entry(key).or_insert_with(|| {
@@ -79,6 +82,7 @@ pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelEr
                 );
             }
         }
+        Ok(())
     })?;
     (!out.is_empty()).then_some(out).ok_or(ModelError::Empty)
 }
@@ -97,18 +101,14 @@ struct FaceMesh<'a> {
 struct ShellMesh<'a> {
     id: u64,
     faces: Vec<FaceMesh<'a>>,
+    /// The `EDGE_CURVE`s of the faces as chords, in the file's units.
+    edges: Vec<(u64, &'a [Point3])>,
     instances: &'a [Instance],
 }
 
-/// Reads and tessellates every shell of a STEP file, in the order of their ids.
-fn read_shells(
-    text: &str,
-    tolerance_mm: f64,
-    mut each: impl FnMut(&Index, ShellMesh),
-) -> Result<(), ModelError> {
-    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
-        return Err(ModelError::Unknown);
-    }
+/// The records of a STEP file in the form the geometry kernel reads, and the edges whose curve may
+/// go on beyond their vertices.
+fn sound_records(text: &str) -> Result<(DataSection, HashSet<u64>), ModelError> {
     let mut data = exchange::read(text).ok_or(ModelError::Damaged)?;
     let trimmed = repair::simplify_curves(&mut data.entities);
     if !exchange::geometry_is_sound(&data.entities) {
@@ -116,6 +116,20 @@ fn read_shells(
     }
     repair::normalize_cone_angles(&mut data.entities);
     repair::normalize_directions(&mut data.entities);
+    Ok((data, trimmed))
+}
+
+/// Reads and tessellates every shell of a STEP file, in the order of their ids. An error of `each`
+/// ends it.
+fn read_shells(
+    text: &str,
+    tolerance_mm: f64,
+    mut each: impl FnMut(&Index, ShellMesh) -> Result<(), ModelError>,
+) -> Result<(), ModelError> {
+    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
+        return Err(ModelError::Unknown);
+    }
+    let (data, trimmed) = sound_records(text)?;
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
     // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
@@ -177,14 +191,14 @@ fn read_shells(
                 return Err(ModelError::TooLarge("triangles"));
             }
         }
-        each(
-            &index,
-            ShellMesh {
-                id,
-                faces,
-                instances,
-            },
-        );
+        let edges = converted.edges.iter().zip(&meshed.edges);
+        let shell = ShellMesh {
+            id,
+            faces,
+            edges: edges.map(|(id, e)| (*id, e.curve.as_slice())).collect(),
+            instances,
+        };
+        each(&index, shell)?;
     }
     Ok(())
 }
@@ -604,6 +618,11 @@ impl<'a> Index<'a> {
         (v.len() >= 3).then(|| [v[0], v[1], v[2]])
     }
 
+    /// The coordinates of a `CARTESIAN_POINT` or `DIRECTION` in space.
+    fn triple(&self, id: u64) -> Option<[f64; 3]> {
+        self.direction(Some(&Parameter::Ref(Name::Entity(id))))
+    }
+
     fn axis(&self, id: u64, mm_per_unit: f64) -> Mat4 {
         let Some(r) = self.record(id, "AXIS2_PLACEMENT_3D") else {
             return IDENTITY;
@@ -714,18 +733,7 @@ impl<'a> Index<'a> {
                 .iter()
                 .find(|r| r.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION");
             if let Some(t) = with_t.and_then(|r| args(r).first().and_then(as_ref)) {
-                let m = self
-                    .record(t, "ITEM_DEFINED_TRANSFORMATION")
-                    .map_or(IDENTITY, |idt| {
-                        let a = args(idt);
-                        // The source and destination origins can use different units.
-                        let axis = |i, rep| {
-                            a.get(i).and_then(as_ref).map_or(IDENTITY, |id| {
-                                self.axis(id, self.representation_scale(rep).unwrap_or(fallback))
-                            })
-                        };
-                        mul(&axis(3, r2), &rigid_inverse(&axis(2, r1)))
-                    });
+                let m = self.defined_transform(t, [r1, r2], fallback);
                 if parent_first.contains(&id) {
                     up.entry(r2)
                         .or_default()
@@ -771,6 +779,22 @@ impl<'a> Index<'a> {
             out.insert(shell, found.instances);
         }
         Some(out)
+    }
+
+    /// The placement that an `ITEM_DEFINED_TRANSFORMATION` gives the first of two related
+    /// representations in the second.
+    fn defined_transform(&self, id: u64, [r1, r2]: [u64; 2], fallback: f64) -> Mat4 {
+        let Some(given) = self.record(id, "ITEM_DEFINED_TRANSFORMATION") else {
+            return IDENTITY;
+        };
+        let a = args(given);
+        // The source and destination origins can use different units.
+        let axis = |i, rep| {
+            a.get(i).and_then(as_ref).map_or(IDENTITY, |id| {
+                self.axis(id, self.representation_scale(rep).unwrap_or(fallback))
+            })
+        };
+        mul(&axis(3, r2), &rigid_inverse(&axis(2, r1)))
     }
 
     /// The representation a `MAPPED_ITEM` in the items of representation `whole` places there,

@@ -39,6 +39,7 @@ keeps the same lease and the files produced by its earlier stages.
 | Compile benchmark targets | `python scripts/clean-build.py bench --locked --workspace --no-run` |
 | Run STEP model regressions | `python scripts/clean-build.py test --locked -p pcb-scene3d --features step` |
 | Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- "part.step" "part.glb"` |
+| Repair models from code | `python scripts/clean-build.py run --locked -p pcb-scene3d --features step --example modeledit -- "OUTPUT_DIR"` |
 | Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
 | Run the example on an imported board | `python scripts/clean-build.py run --locked -p field-viewer -- lid=on field=bump` |
 | Run the example of the solids for analysis | `python scripts/clean-build.py run --locked -p analysis-viewer -- --report` |

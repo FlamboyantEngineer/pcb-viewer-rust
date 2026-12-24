@@ -54,6 +54,10 @@ name = "model2glb"
 required-features = ["step", "glb"]
 
 [[example]]
+name = "modeledit"
+required-features = ["step"]
+
+[[example]]
 name = "stepparts"
 required-features = ["step"]
 

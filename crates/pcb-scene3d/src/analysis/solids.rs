@@ -20,6 +20,7 @@ use super::{
 use crate::copper::Foil;
 use crate::drills::{Bore, is_through};
 use crate::edges::{Band, SAME_LINE, segments};
+use crate::feature::Revision;
 use crate::mesh::{Xy, contains};
 use crate::regions::{Section, is_built, run_jobs};
 use crate::surface::{Region, bounds, clipped, combine, overlaps, wind};
@@ -1077,28 +1078,25 @@ impl Collector<'_> {
     }
 }
 
-/// FNV-1a over what the solids are, the same on every machine.
-fn revision(solids: &[Solid]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut add = |bytes: &[u8]| {
-        for byte in bytes {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    };
+/// The revision of the bytes that say what the solids are.
+fn revision(solids: &[Solid]) -> Revision {
+    let mut bytes = Vec::new();
     for solid in solids {
-        add(solid.id.to_string().as_bytes());
+        bytes.extend(solid.id.to_string().bytes());
         for prism in &solid.prisms {
-            add(&prism.bottom.to_bits().to_le_bytes());
-            add(&prism.top.to_bits().to_le_bytes());
+            bytes.extend(prism.bottom.to_bits().to_le_bytes());
+            bytes.extend(prism.top.to_bits().to_le_bytes());
             for ring in prism.region.iter().flatten() {
-                add(&(ring.len() as u64).to_le_bytes());
-                for v in ring.iter().flatten() {
-                    add(&v.to_bits().to_le_bytes());
-                }
+                bytes.extend((ring.len() as u64).to_le_bytes());
+                bytes.extend(
+                    ring.iter()
+                        .flatten()
+                        .flat_map(|v| v.to_bits().to_le_bytes()),
+                );
             }
         }
     }
-    hash
+    Revision::of(&bytes)
 }
 
 pub(super) fn analyse(board: &Board, options: &AnalysisOptions) -> Analysis {

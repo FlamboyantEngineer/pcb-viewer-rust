@@ -45,6 +45,9 @@ pub mod analysis;
 mod copper;
 mod drills;
 mod edges;
+#[cfg(feature = "step")]
+pub mod edit;
+pub mod feature;
 #[cfg(feature = "glb")]
 pub mod glb;
 pub mod gzip;

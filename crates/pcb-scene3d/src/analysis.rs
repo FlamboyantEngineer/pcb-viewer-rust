@@ -51,6 +51,7 @@ use ecad_model::layer::{Layer, Side};
 pub use finding::{EdgeProblem, Finding, Severity, Thickness};
 pub use view::AnalysisView;
 
+use crate::feature::Revision;
 use crate::mesh::{Mesh, ring_area};
 use crate::surface::Region;
 use crate::{drills, edges, levels};
@@ -337,7 +338,7 @@ pub struct Conductor {
 }
 
 /// The physical parts of one board.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Analysis {
     /// The board point at the origin of the coordinates, as in [`crate::Scene::origin`].
     pub origin: Point,
@@ -345,7 +346,7 @@ pub struct Analysis {
     pub thickness: f64,
     /// Tells this geometry from another. It follows from the solids alone, so the same board and
     /// options give the same number in every run.
-    pub revision: u64,
+    pub revision: Revision,
     /// The bodies, sorted by id.
     pub solids: Vec<Solid>,
     /// Which conductors and fills touch each other. Dielectrics are left out.

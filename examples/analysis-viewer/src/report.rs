@@ -72,7 +72,7 @@ fn write_report(
 ) -> std::fmt::Result {
     writeln!(
         out,
-        "{name}: {} solids, {} contacts, {:.4} mm thick, revision {:016x}\n",
+        "{name}: {} solids, {} contacts, {:.4} mm thick, revision {}\n",
         analysis.solids.len(),
         analysis.contacts.len(),
         analysis.thickness,

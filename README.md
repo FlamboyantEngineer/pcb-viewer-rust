@@ -16,6 +16,11 @@ and Gerber live in sibling repositories and fill the same model.
 
 ![Schematic sheet with power supply, microcontroller, memory, LEDs and a header](docs/images/schematic.png)
 
+![Board before and after a model edit: a housing lacks a side, then is closed, and a seal is split from its plate](docs/images/model-edit.png)
+
+Left, two housings lack a side, and a plate is one solid with its seal. Right, one housing was closed and the seal is
+a body of its own, both through [the model editing API](specs/MODEL-EDIT.md).
+
 All pictures come from the demo design in `examples/`; see [how to make them](docs/images/README.md).
 
 ## Crates
@@ -40,7 +45,8 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | Boards | Any layer count, blind vias, filled, capped and plugged vias, slots, negative planes, flexible regions, knockout text | Pouring copper, design rule checks |
 | Schematics | Hierarchy, repeated sheets, multi-unit parts, buses, harnesses, variants | Electrical rule checks, simulation |
 | Component models | STEP (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
-| Export | SVG, PNG, GLB, JSON | PDF, STEP, fabrication files |
+| Model repair | STEP in parts: fetch, close, sew, split, replace; any format whole | Curved faces without a CAD program |
+| Export | SVG, PNG, GLB, JSON, repaired STEP models | PDF, STEP of boards, fabrication files |
 | Text | Stroke font, two bundled outline fonts | Chinese, Japanese and Korean stroke glyphs, kerning |
 | Views | egui with the `glow` renderer, WebGL 2 | egui with `wgpu`; editing |
 
