@@ -85,7 +85,8 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
   flat faces. Curved surfaces of other kinds are `Freeform`. Neither can be aligned.
 - **4.5** A `FeatureId` names the mesh, its instance and the revision of the instance's geometry. It stays
   through moves, layer changes and `filtered`. When the scene of the instance is built anew it is
-  refused as `Stale`, unless the host gave the new scene the old revision (`with_revision`).
+  refused as `Stale`, unless the host gave the new scene the old revision (`with_revision`). A model
+  that is replaced in one component (PV-REPAIR-6.1) makes the names of its instance stale.
 
 ## PV-ASM-5 Features that the host supplies
 
