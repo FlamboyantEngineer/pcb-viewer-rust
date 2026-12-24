@@ -281,6 +281,42 @@ impl<T: Value> Grid2<T> {
     }
 }
 
+impl Grid2<f32> {
+    /// What [`Self::sample`] says for values that go round, such as a phase: from the end of a
+    /// `turn` to its start is no distance. Between samples the shorter way round is taken, where
+    /// numbers alone would run back through the whole turn. An interpolated value lies in `turn`.
+    #[must_use]
+    pub fn sample_cyclic(&self, p: V3, reach: f64, turn: [f32; 2]) -> GridHit<f32> {
+        let hit = self.sample(p, reach);
+        let period = turn[1] - turn[0];
+        if !hit.interpolated || hit.reading.value().is_none() || period.is_nan() || period <= 0.0 {
+            return hit;
+        }
+        let cell = Cell::at(self.locate(p).0, self.size, self.interpolation);
+        let [(i, i1, s), (j, j1, t)] = cell.between;
+        let mut first = None;
+        let mut read = |i: usize, j: usize, weight: f32| {
+            let reading = self.samples.get(j * self.size[0] + i);
+            let reading = reading.value().map_or(reading, |v| {
+                let start = *first.get_or_insert(v);
+                Reading::Value(v - period * ((v - start) / period).round())
+            });
+            (reading, weight)
+        };
+        let corners = [
+            read(i, j, (1.0 - s) * (1.0 - t)),
+            read(i1, j, s * (1.0 - t)),
+            read(i, j1, (1.0 - s) * t),
+            read(i1, j1, s * t),
+        ];
+        let reading = match blend(&corners) {
+            Reading::Value(v) => Reading::Value(turn[0] + (v - turn[0]).rem_euclid(period)),
+            none @ Reading::None(_) => none,
+        };
+        GridHit { reading, ..hit }
+    }
+}
+
 impl<T: Value> Grid2<T> {
     /// A grid on `plane` that covers the box `from` to `to` of its coordinates, evaluated by
     /// `value` at each sample's place.
@@ -332,6 +368,30 @@ impl<T: Value> Grid2<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phase_goes_the_short_way_round_between_samples() {
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        // 170 degrees, then 20 more for each millimetre.
+        let phase = |x: f64| ((170.0 + 20.0 * x + 180.0).rem_euclid(360.0) - 180.0) as f32;
+        let grid = Grid2::over(&plane, [0.0; 2], [3.0, 1.0], [4, 2], |p| {
+            Reading::Value(phase(p[0]))
+        });
+        let grid = grid.unwrap();
+        for k in 0..30 {
+            let x = f64::from(k) * 0.1;
+            let hit = grid.sample_cyclic([x, 0.3, 0.0], 0.1, [-180.0, 180.0]);
+            let off = (hit.reading.value().unwrap() - phase(x)).abs();
+            assert!(off < 1e-3 || (off - 360.0).abs() < 1e-3, "{x}: {hit:?}");
+        }
+        let plain = grid.sample([0.5, 0.3, 0.0], 0.1).reading.value().unwrap();
+        assert!(
+            plain.abs() < 20.0,
+            "numbers alone run back through zero: {plain}"
+        );
+        let beside = grid.sample_cyclic([0.5, 0.3, 1.0], 0.1, [-180.0, 180.0]);
+        assert_eq!(beside.reading, Reading::None(Validity::Missing));
+    }
 
     fn linear(p: V3) -> f32 {
         (p[0] + 2.0 * p[1] - 3.0 * p[2]) as f32

@@ -44,6 +44,26 @@ pub trait Volume<T: Value>: Send + Sync {
     /// The smallest distance between samples near `p`, above 0 also outside the bounds. Smaller
     /// steps than this find nothing new.
     fn spacing(&self, p: V3) -> f64;
+
+    /// The samples given that lie in `plane`, when there are such. They are shown as they are, and
+    /// no slice is taken.
+    fn given_on(&self, _plane: &Plane) -> Option<&Grid2<T>> {
+        None
+    }
+
+    /// How a slice of this volume is to be read between its places. [`Interpolation::Nearest`]
+    /// for values that jump from one cell to the next.
+    fn interpolation(&self) -> Interpolation {
+        Interpolation::Linear
+    }
+}
+
+impl<T: Value> std::fmt::Debug for dyn Volume<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Volume")
+            .field("bounds", &self.bounds())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The box around points.
@@ -241,6 +261,10 @@ impl<T: Value> Volume<T> for Grid3<T> {
 
     fn spacing(&self, _: V3) -> f64 {
         self.spacing
+    }
+
+    fn interpolation(&self) -> Interpolation {
+        self.interpolation
     }
 }
 
@@ -454,6 +478,19 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
             })
             .fold(gap, f64::min)
     }
+
+    fn given_on(&self, plane: &Plane) -> Option<&Grid2<T>> {
+        self.plane_at(plane)
+    }
+
+    fn interpolation(&self) -> Interpolation {
+        let cells = |g: &Grid2<T>| g.interpolation == Interpolation::Nearest;
+        if self.planes.iter().all(cells) {
+            Interpolation::Nearest
+        } else {
+            Interpolation::Linear
+        }
+    }
 }
 
 /// The values of a volume on the box `from` to `to` of a plane, at `size` places. `keep_going`
@@ -491,7 +528,8 @@ pub fn slice<T: Value, S: Volume<T> + ?Sized>(
             volume.sample(p).reading
         }));
     }
-    Grid2::new(size, origin, step, Samples::from_readings(readings)).map(Some)
+    let grid = Grid2::new(size, origin, step, Samples::from_readings(readings))?;
+    Ok(Some(grid.with_interpolation(volume.interpolation())))
 }
 
 /// The lowest and the highest plane coordinates of the part of `plane` inside a scene box, as

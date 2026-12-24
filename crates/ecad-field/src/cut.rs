@@ -39,16 +39,20 @@ type Corner = [u32; 3];
 /// and its edge is a line only when the body lies behind the plane. Triangles with a corner that
 /// is not a number are left out.
 ///
+/// A position is the first three numbers of an entry, so vertices with a normal behind it can be
+/// given as they are.
+///
 /// # Errors
 /// [`FieldError::Length`] when `indices` do not come in threes, [`FieldError::Index`] when one
 /// points past the positions.
-pub fn cut_lines(
-    positions: &[[f32; 3]],
+pub fn cut_lines<const N: usize>(
+    positions: &[[f32; N]],
     indices: &[u32],
     placement: &Transform,
     plane: &Plane,
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<Vec<CutLine>>, FieldError> {
+    const { assert!(N >= 3, "a position has three coordinates") };
     let (triangles, rest) = indices.as_chunks::<3>();
     if !rest.is_empty() {
         return Err(FieldError::Length {
@@ -73,10 +77,11 @@ pub fn cut_lines(
         for triangle in batch {
             let mut corners = [[0.0; 3]; 3];
             for (corner, &i) in corners.iter_mut().zip(triangle) {
-                *corner = *positions.get(i as usize).ok_or(FieldError::Index {
+                let vertex = positions.get(i as usize).ok_or(FieldError::Index {
                     index: i as usize,
                     len: positions.len(),
                 })?;
+                *corner = [vertex[0], vertex[1], vertex[2]];
             }
             let far = corners.map(distance);
             let front = far.map(|d| d >= -ON_PLANE);
@@ -113,6 +118,46 @@ pub fn cut_lines(
         })
     });
     Ok(Some(lines.collect()))
+}
+
+/// Joins the open ones of `lines` where their ends meet, for a body whose surface comes in several
+/// meshes. Closed lines stay as they are and come first.
+#[must_use]
+pub fn join_lines(lines: impl IntoIterator<Item = CutLine>) -> Vec<CutLine> {
+    let (mut joined, open): (Vec<_>, Vec<_>) = lines.into_iter().partition(|l| l.closed);
+    let ends: Vec<[f64; 2]> = (open.iter())
+        .filter_map(|l| Some([*l.points.first()?, *l.points.last()?]))
+        .flatten()
+        .collect();
+    if ends.len() != 2 * open.len() {
+        // A line without a point has no end to join.
+        joined.extend(open);
+        return joined;
+    }
+    let mut mates = vec![None; ends.len()];
+    join_near(&ends, JOIN, &mut mates);
+    for (line, closed) in walk(&mates) {
+        let mut points: Vec<[f64; 2]> = Vec::new();
+        // An open line names its last end too, which belongs to the piece before.
+        let pieces = line.len() - usize::from(!closed);
+        for &end in line.iter().take(pieces) {
+            let piece = &open[end / 2].points;
+            if end % 2 == 0 {
+                points.extend(piece);
+            } else {
+                points.extend(piece.iter().rev());
+            }
+        }
+        points.dedup();
+        if closed && points.len() > 1 && points.first() == points.last() {
+            points.pop();
+        }
+        joined.push(CutLine {
+            closed: closed && points.len() > 2,
+            points,
+        });
+    }
+    joined
 }
 
 /// Where an edge meets the plane, and a key that is the same from both of its triangles. So is
@@ -594,5 +639,49 @@ mod tests {
         let broken = [[f32::NAN, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
         let got = cut_lines(&broken, &[0, 1, 2], &Transform::IDENTITY, &level, &|| true);
         assert_eq!(got, Ok(Some(vec![])));
+    }
+
+    #[test]
+    fn a_body_in_several_meshes_has_the_faces_of_one() {
+        // A tube with its walls in one mesh and its lids in another, as a board comes.
+        let square = |r: f32| [[-r, -r], [r, -r], [r, r], [-r, r]];
+        let whole = Mesh::ring(square(2.0), square(1.0), 0.0, 1.0);
+        let (mut walls, mut lids) = (Mesh::default(), Mesh::default());
+        walls.walls(&square(2.0), 0.0, 1.0);
+        walls.walls(&square(1.0), 0.0, 1.0);
+        for z in [0.0, 1.0] {
+            for k in 0..4 {
+                let l = (k + 1) % 4;
+                let (outer, inner) = (square(2.0), square(1.0));
+                let corners = [outer[k], outer[l], inner[l], inner[k]];
+                lids.quad(corners.map(|p| [p[0], p[1], z]));
+            }
+        }
+        let area = |lines: &[CutLine]| -> f64 {
+            let faces = cut_faces(lines, &|| true).unwrap();
+            let size = |[a, b, c]: [[f64; 2]; 3]| {
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+            };
+            faces.into_iter().map(size).sum()
+        };
+        for normal in [[0.0, 1.0, 0.0], [0.3, 1.0, 0.0], [0.1, 0.2, 1.0]] {
+            let plane = Plane::across([0.0, 0.2, 0.5], normal).unwrap();
+            let cut = |m: &Mesh| {
+                let place = Transform::IDENTITY;
+                let lines = cut_lines(&m.positions, &m.indices, &place, &plane, &|| true);
+                lines.unwrap().unwrap()
+            };
+            let parts = join_lines([cut(&walls), cut(&lids)].concat());
+            assert!(parts.iter().all(|l| l.closed), "{normal:?}: {parts:?}");
+            let expected = area(&cut(&whole));
+            assert!(expected > 1.0);
+            assert!((area(&parts) - expected).abs() < 1e-5, "{normal:?}");
+        }
+        let loose = CutLine {
+            points: vec![[0.0, 0.0], [1.0, 0.0]],
+            closed: false,
+        };
+        assert_eq!(join_lines([loose.clone()]), [loose]);
+        assert_eq!(join_lines([]), []);
     }
 }

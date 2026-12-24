@@ -42,7 +42,7 @@ pub mod scale;
 pub mod volume;
 
 pub use contour::{Contour, Contours, contours};
-pub use cut::{CutLine, cut_faces, cut_lines};
+pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
 pub use frame::{FieldInfo, FrameId};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
