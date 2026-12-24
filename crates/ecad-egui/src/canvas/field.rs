@@ -165,6 +165,7 @@ impl DrawingView {
                         samples: &b.part().samples,
                         scale: b.layer.scale(),
                         lift: (0.0, 0.0),
+                        first: false,
                         clip: None,
                     })
                 })

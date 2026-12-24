@@ -24,6 +24,8 @@ pub(crate) struct FieldDraw<'a> {
     /// How far it is pulled toward the eye, as factor and units of `glPolygonOffset`, for
     /// triangles that are not those of the surface they lie on.
     pub lift: (f32, f32),
+    /// Whether nothing drawn so far can be before it, so that it is not to be compared.
+    pub first: bool,
     /// What takes parts of it away.
     pub clip: Option<&'a Clip>,
 }
@@ -347,7 +349,7 @@ impl FieldGpu {
         Some(found)
     }
 
-    /// Draws in order, over what is there and by the depth test as it is set. `resident` gives the
+    /// Draws in order, over what is there. A depth test compares with `LEQUAL`. `resident` gives the
     /// vertex array of a mesh that is already on the GPU, with positions at location 0.
     pub fn paint(
         &mut self,
@@ -447,6 +449,11 @@ impl FieldGpu {
             }
             let planes = Clip::equations(draw.clip);
             gl.uniform_4_f32_slice(u("u_clip"), planes.as_flattened());
+            gl.depth_func(if draw.first {
+                glow::ALWAYS
+            } else {
+                glow::LEQUAL
+            });
             if draw.lift == (0.0, 0.0) {
                 gl.disable(glow::POLYGON_OFFSET_FILL);
             } else {
@@ -469,6 +476,7 @@ impl FieldGpu {
             }
             gl.disable_vertex_attrib_array(2);
             gl.disable_vertex_attrib_array(3);
+            gl.depth_func(glow::LEQUAL);
         }
         Some(())
     }

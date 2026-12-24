@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ecad_field::V3;
 use egui::{Painter, Pos2, Rect};
 
+use super::clip::Clip;
 use super::cut::CutFrame;
 use super::{OrbitCamera, PARALLEL_BACK, PickKey, Projection, Scene3dData, Scene3dView, Shown};
 use crate::field::gpu::FieldDraw;
@@ -134,8 +135,25 @@ impl FieldFrame {
             .is_none_or(|i| data.meshes.get(i).is_some_and(|m| shown.has(m)))
     }
 
-    pub fn draws<'a>(&'a self, data: &'a Scene3dData, shown: Shown) -> Vec<FieldDraw<'a>> {
-        (self.bound.iter())
+    /// Whether a part is a plane with values in the opening of a clip that cuts everything, seen
+    /// from outside. All that is left is behind it then. It is not compared with that by depth:
+    /// with several samples in a pixel, those of a face that ends in the plane can lie before it.
+    fn closes(&self, bound: &Bound, eye: V3) -> bool {
+        let clip = self.cut.clip.as_ref().filter(|c| c.cuts_everything());
+        let mut planes = clip.into_iter().flat_map(Clip::planes);
+        bound.plane.as_ref().is_some_and(|field| {
+            planes.any(|plane| plane.distance(eye) > 0.0 && field.lies_in(plane))
+        })
+    }
+
+    pub fn draws<'a>(
+        &'a self,
+        data: &'a Scene3dData,
+        shown: Shown,
+        eye: [f32; 3],
+    ) -> Vec<FieldDraw<'a>> {
+        let eye = eye.map(f64::from);
+        let mut draws: Vec<_> = (self.bound.iter())
             .filter(|b| Self::shows(b, data, shown))
             .filter_map(|b| {
                 Some(FieldDraw {
@@ -151,10 +169,13 @@ impl FieldFrame {
                     } else {
                         (0.0, 0.0)
                     },
+                    first: self.closes(b, eye),
                     clip: b.clip(data, self.cut.clip.as_ref()),
                 })
             })
-            .collect()
+            .collect();
+        draws.sort_by_key(|d| !d.first);
+        draws
     }
 
     /// The surfaces a ray can meet: those that hide what is behind them, and those with a field.
@@ -259,12 +280,20 @@ impl Scene3dView {
 
     /// Reads the place of a probe again, as after the fields changed to another frame. `None` when
     /// its mesh is not in the scene shown. A probe on a plane reads the same point of the scene, also
-    /// when the plane has moved on, as long as there is a plane with that name.
+    /// when the plane has moved on, as long as there is a plane with that name. Without one it is
+    /// read on a plane through that point.
     pub fn read_again(&mut self, probe: &Probe) -> Option<Probe> {
         let bound = self.fields.bound(&self.data);
         if probe.mesh.is_none() {
-            let mut planes = bound.iter().filter(|b| b.plane.is_some());
-            if let Some(plane) = planes.find(|b| *b.layer.info().name == *probe.name) {
+            let planes = || bound.iter().filter(|b| b.plane.is_some());
+            let same = planes().find(|b| *b.layer.info().name == *probe.name);
+            let through = || {
+                planes().find(|b| {
+                    let plane = b.plane.as_ref().map(|p| p.plane());
+                    plane.is_some_and(|p| p.distance(probe.world).abs() < 1e-3)
+                })
+            };
+            if let Some(plane) = same.or_else(through) {
                 return plane.read_at(probe);
             }
         }

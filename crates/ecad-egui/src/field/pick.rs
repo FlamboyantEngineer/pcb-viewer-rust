@@ -362,6 +362,7 @@ impl Bound {
     pub fn read_at(&self, probe: &Probe) -> Option<Probe> {
         let plane = self.plane.as_ref()?;
         let mut again = Probe {
+            name: self.layer.info().name.as_str().into(),
             field: Some(self.layer.info().clone()),
             reading: NOTHING,
             sample: None,

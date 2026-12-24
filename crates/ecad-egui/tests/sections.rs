@@ -963,6 +963,76 @@ fn a_cut_changes_no_scene_and_is_idle_when_it_is_done() {
 }
 
 #[test]
+fn an_idle_section_view_asks_for_no_frame() {
+    let data = Arc::new(scene());
+    let plane = Plane::across([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+    let field = Arc::new(formula_on(&data, &plane));
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    let mut waits = true;
+    for _ in 0..40 {
+        harness.frame_only(|ui| {
+            let content = Section {
+                scene: &data,
+                plane: &plane,
+                field: Some(&field),
+                pins: &[],
+            };
+            flat.show(ui, &content);
+        });
+        waits = harness.ctx.has_requested_repaint();
+    }
+    assert!(!waits);
+}
+
+#[test]
+fn large_bodies_are_cut_over_several_frames() {
+    // Three columns of thin rings, 200 000 triangles each.
+    let mut built = pcb_scene3d::Scene::default();
+    for i in 0..3_u8 {
+        let mut mesh = Mesh::new(format!("column_{i}"), 0);
+        let round = (0..50_u8).map(|k| {
+            let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / 50.0).sin_cos();
+            [f64::from(i) * 5.0 + 2.0 * cos, 2.0 * sin]
+        });
+        let round: Vec<_> = round.collect();
+        for k in 0..2000_u16 {
+            let z = f64::from(k) * 0.002;
+            mesh.wall(&round, z, z + 0.002, true);
+        }
+        built.meshes.push(mesh);
+    }
+    let gray = [0.7, 0.7, 0.7, 1.0];
+    (built.materials).push(Material::from_srgb_f32("metal", gray, 0.9, 0.3));
+    let data = Scene3dData::from_scene(&built, &Board::default(), &mut NoModels);
+    let mut shown = Shown {
+        harness: Harness::new(),
+        view: Scene3dView::new(Arc::new(data)),
+        cursor: egui::CursorIcon::Default,
+    };
+    let level = Plane::across([0.0, 0.0, 2.001], [0.0, 0.0, 1.0]).unwrap();
+    shown.view.clip = Some(Clip::new(level));
+    shown.view.camera.preset(ViewPreset::Top);
+    let aside = Plane::across([0.0, 0.0, 40.0], [0.0, 0.0, 1.0]).unwrap();
+    let grid = Grid2::over(&aside, [40.0; 2], [41.0; 2], [2, 2], |_| {
+        Reading::Value(0.0)
+    });
+    let far = FieldPlane::grid(shown.view.data(), info(), scale(), &Arc::new(grid.unwrap()));
+    shown.view.set_field_planes(vec![Arc::new(far.unwrap())]);
+    let mut faces = Vec::new();
+    for _ in 0..3 {
+        shown.frame();
+        let seen = [0.0, 5.0, 10.0].map(|x| {
+            let at = shown.view.project([x, 0.0, 2.001]).unwrap();
+            shown.view.probe_at(at).is_some_and(|p| p.cut_face)
+        });
+        let more = shown.harness.ctx.has_requested_repaint();
+        faces.push((seen.iter().filter(|s| **s).count(), more));
+    }
+    assert_eq!(faces[0], (2, true), "{faces:?}");
+    assert_eq!(faces[2].0, 3, "{faces:?}");
+}
+
+#[test]
 fn what_surrounds_a_plane_is_seen_through_when_asked() {
     let data = Arc::new(scene());
     let mut shown = Shown::new(Arc::clone(&data));

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ecad_field::geometry::sub;
+use ecad_field::geometry::{add, scaled, sub};
 use ecad_field::{
     ColorScale, Contours, FieldError, FieldInfo, Grid2, Interpolation, Plane, Reading, Samples,
     Stats, Transform, V3, Validity, Volume, contours, plane_box, slice,
@@ -259,6 +259,15 @@ impl FieldPlane {
 
     pub(crate) fn is_clipped(&self) -> bool {
         self.is_clipped
+    }
+
+    /// Whether the values lie in `plane`, whichever way that faces.
+    pub(crate) fn lies_in(&self, plane: &Plane) -> bool {
+        let away = |p: V3| plane.distance(p).abs();
+        let own = &self.plane;
+        // A metre along either axis finds a turn of a thousandth of a millimetre.
+        let along = |v: V3| away(add(own.origin(), scaled(v, 1e3)));
+        away(own.origin()) < 1e-3 && along(own.u()) < 2e-3 && along(own.v()) < 2e-3
     }
 
     /// What the volume says at a point, when the samples drawn were taken from one.

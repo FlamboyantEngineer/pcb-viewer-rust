@@ -1947,7 +1947,7 @@ mod gl {
                             let up = buffers.get(&BufferKey::of(m))?;
                             Some((up.vao, up.count))
                         };
-                        let draws = fields.draws(data, shown);
+                        let draws = fields.draws(data, shown, eye);
                         self.fields.paint(gl, &draws, vp, fields.density, resident);
                         gl.use_program(Some(program));
                         offset = (0.0, 0.0);

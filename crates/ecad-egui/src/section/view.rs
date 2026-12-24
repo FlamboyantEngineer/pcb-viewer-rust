@@ -57,6 +57,9 @@ struct Picture {
     made_for: Option<(Plane, Camera2d, Rect, u64)>,
     faces: Vec<Shape>,
     lines: Vec<Shape>,
+    /// The values of lines and where they stand. They are laid out in every frame: what egui lays
+    /// out is good only until it builds its fonts again.
+    labels: Vec<(Rect, String)>,
 }
 
 /// A 2D view of a section in millimetres, with pan and zoom. Keep it between frames. Moving the
@@ -170,7 +173,7 @@ impl SectionView {
     /// Cuts and binds what is new. Returns whether there is more to do in the next frame.
     fn update(&mut self, section: &Section<'_>) -> bool {
         let scene = identity(section.scene);
-        let field = section.field.filter(|f| lies_in(f, section.plane));
+        let field = section.field.filter(|f| f.lies_in(section.plane));
         let same = match (&self.field, field) {
             (Some((a, _)), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -276,6 +279,9 @@ impl SectionView {
         painter.extend(self.picture.faces.iter().cloned());
         self.paint_field(&painter, rect, section);
         painter.extend(self.picture.lines.iter().cloned());
+        for (place, text) in &self.picture.labels {
+            painter.extend(label(*place, small(&painter, text.clone()), 170));
+        }
         for (i, at) in pins {
             let pin = &section.pins[i];
             let scale = (self.field.as_ref())
@@ -363,7 +369,7 @@ impl SectionView {
             }
         }
         if let Some((field, _)) = &self.field {
-            self.draw_contours(ui, rect, field, &mut picture.lines);
+            self.draw_contours(ui, rect, field, &mut picture);
         }
         self.picture = picture;
     }
@@ -387,13 +393,10 @@ impl SectionView {
         }
     }
 
-    fn draw_contours(&self, ui: &Ui, rect: Rect, field: &FieldPlane, out: &mut Vec<Shape>) {
+    fn draw_contours(&self, ui: &Ui, rect: Rect, field: &FieldPlane, out: &mut Picture) {
         let Some(contours) = field.contours() else {
             return;
         };
-        let font = FontId::proportional(10.0);
-        let mut taken: Vec<Rect> = Vec::new();
-        let mut texts = Vec::new();
         for line in &contours.lines {
             let flat = CutLine {
                 points: line.flat.clone(),
@@ -419,23 +422,20 @@ impl SectionView {
             if long > 70.0
                 && let Some(at) = halfway(&points, long)
             {
-                let text = (ui.painter()).layout_no_wrap(number(line.level), font.clone(), INK);
-                let place = Rect::from_center_size(at, text.size() + vec2(4.0, 1.0));
+                let text = number(line.level);
+                let size = small(ui.painter(), text.clone()).size();
+                let place = Rect::from_center_size(at, size + vec2(4.0, 1.0));
                 if rect.shrink(4.0).contains_rect(place)
-                    && taken.iter().all(|r| !r.expand(6.0).intersects(place))
+                    && (out.labels.iter()).all(|(r, _)| !r.expand(6.0).intersects(place))
                 {
-                    taken.push(place);
-                    texts.push((place, text));
+                    out.labels.push((place, text));
                 }
             }
-            out.push(if line.closed {
+            out.lines.push(if line.closed {
                 Shape::closed_line(points, Stroke::new(1.0, ink))
             } else {
                 Shape::line(points, Stroke::new(1.0, ink))
             });
-        }
-        for (place, text) in texts {
-            out.extend(label(place, text, 170));
         }
     }
 
@@ -460,6 +460,7 @@ impl SectionView {
                         samples: &b.part().samples,
                         scale: &scale,
                         lift: (0.0, 0.0),
+                        first: false,
                         clip: None,
                     })
                 })
@@ -484,15 +485,6 @@ fn rgb([r, g, b, _]: [f32; 4]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Whether values lie in a plane, whichever way that faces.
-fn lies_in(field: &FieldPlane, plane: &Plane) -> bool {
-    let away = |p: V3| plane.distance(p).abs();
-    let own = field.plane();
-    // A metre along either axis finds a turn of a thousandth of a millimetre.
-    let along = |v: V3| away(add(own.origin(), scaled(v, 1e3)));
-    away(own.origin()) < 1e-3 && along(own.u()) < 2e-3 && along(own.v()) < 2e-3
-}
-
 /// The point half the way along a line of this length.
 fn halfway(points: &[Pos2], long: f32) -> Option<Pos2> {
     let mut left = long / 2.0;
@@ -504,6 +496,11 @@ fn halfway(points: &[Pos2], long: f32) -> Option<Pos2> {
         left -= step;
     }
     None
+}
+
+/// The value of a line, laid out.
+fn small(painter: &Painter, text: String) -> Arc<Galley> {
+    painter.layout_no_wrap(text, FontId::proportional(10.0), INK)
 }
 
 fn label(place: Rect, text: Arc<Galley>, dark: u8) -> [Shape; 2] {

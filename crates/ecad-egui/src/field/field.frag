@@ -59,7 +59,10 @@ void readGrid(out float value, out int why) {
     vec4 values = vec4(a.r, b.r, c.r, d.r);
     // Grid2::sample_cyclic: a phase goes the short way round.
     if (u_wrap == 1) values -= floor((values - a.r) * u_gain + 0.5) / u_gain;
-    value = dot(w, values);
+    // Rounding must not take it past the samples, and with them past the end of the scale.
+    vec2 least = min(values.xy, values.zw);
+    vec2 most = max(values.xy, values.zw);
+    value = clamp(dot(w, values), min(least.x, least.y), max(most.x, most.y));
     // A corner with no weight has no say.
     vec4 none = vec4(a.g, b.g, c.g, d.g) * vec4(greaterThan(w, vec4(0.0)));
     why = VALID;
@@ -92,6 +95,9 @@ void main() {
     // Neighbouring pixels are asked before any of them leaves.
     float level = (u_log == 1 ? log(max(value, 1e-38)) : value) * u_isoline_gain;
     float width = fwidth(level);
+    // A phase jumps where a turn ends, half a turn from where this one does.
+    float turned = fract((value - u_offset) * u_gain + 0.5) / u_gain * u_isoline_gain;
+    if (u_wrap == 1) width = min(width, fwidth(turned));
     if (why == MISSING || clipped(v_position)) discard;
 
     vec3 color;
