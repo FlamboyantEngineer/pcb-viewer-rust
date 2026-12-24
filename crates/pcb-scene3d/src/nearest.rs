@@ -143,7 +143,9 @@ impl Soup {
         let (mut around, mut middles) = (EMPTY, EMPTY);
         let middle = |t: &[V3; 3], i: usize| t[0][i] + t[1][i] + t[2][i];
         for (t, _) in &self.triangles[from..to] {
-            t.iter().for_each(|p| grow(&mut around, *p));
+            for p in t {
+                grow(&mut around, *p);
+            }
             grow(&mut middles, [0, 1, 2].map(|i| middle(t, i)));
         }
         let at = self.nodes.len();
@@ -295,12 +297,11 @@ fn walk<B>(
                 }
                 continue;
             }
-            (Inside::Boxes(l, h), Inside::Triangles(..)) => [(l, k), (h, k)],
-            (Inside::Triangles(..), Inside::Boxes(l, h)) => [(i, l), (i, h)],
             (Inside::Boxes(l, h), Inside::Boxes(..)) if size(&boxes_a[i]) > size(&boxes_b[k]) => {
                 [(l, k), (h, k)]
             }
-            (Inside::Boxes(..), Inside::Boxes(l, h)) => [(i, l), (i, h)],
+            (_, Inside::Boxes(l, h)) => [(i, l), (i, h)],
+            (Inside::Boxes(l, h), Inside::Triangles(..)) => [(l, k), (h, k)],
         };
         let mut halves = halves.map(|(i, k)| (apart(&boxes_a[i], &boxes_b[k]), i, k));
         // The last one put on the stack is the next one looked at.
