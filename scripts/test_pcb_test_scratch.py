@@ -1,4 +1,4 @@
-"""Isolated tests for the parser and router fixture manager."""
+"""Isolated tests for the PCB workspace fixture manager."""
 
 import contextlib
 import os
@@ -43,6 +43,8 @@ class Fixtures(unittest.TestCase):
         with self.job() as (folder, output):
             (output.parent / "Sheets").mkdir()
             (output.parent / "Sheets/a.SCHDOC").touch()
+            (output.parent / "board.PcbDoc.2.bak").touch()
+            (output.parent / "É.SchDoc").write_bytes(b"x")
         self.assertFalse(folder.exists())
         for failure in (KeyboardInterrupt, AssertionError):
             with self.assertRaises(failure), self.job() as (folder, _):
@@ -92,6 +94,42 @@ class Fixtures(unittest.TestCase):
                 self.sample.write_bytes(b"new")
                 raise AssertionError("simulated failure")
 
+    def check_fixture_scope(self, repo, known, unknown):
+        root = self.base / repo
+        subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=10)
+        for keep in (False, True):
+            with scratch.test_fixtures(root, {}, API) as env:
+                folder = Path(env[scratch.ENV])
+                job = folder / "job-27-1"
+                job.mkdir()
+                for name in scratch.FILES[root.name]:
+                    item = job / name
+                    item.parent.mkdir(parents=True, exist_ok=True)
+                    item.touch()
+                if keep:
+                    (job / unknown).write_bytes(b"personal")
+            self.assertEqual(folder.exists(), keep)
+            if keep:
+                self.assertEqual((job / unknown).read_bytes(), b"personal")
+                self.assertTrue((job / known).exists())
+
+    def test_schematic_cli_keeps_unrecognized_libraries(self):
+        self.check_fixture_scope("schematic-tools-rust", "locked.lib", "mine.lib")
+
+    def test_scene_keeps_unrecognized_models(self):
+        self.check_fixture_scope("pcb-viewer-rust", "shared/item.step", "shared/mine.step")
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_open_backup_keeps_entire_job(self):
+        with contextlib.ExitStack() as locks:
+            with self.job() as (folder, output):
+                backup = output.parent / "board.PcbDoc.bak"
+                backup.touch()
+                locks.enter_context(backup.open("rb"))
+            self.assertTrue(output.exists() and backup.exists())
+        scratch.recover(self.root, API)
+        self.assertFalse(folder.exists())
+
     def test_runner_scopes_test_environment_only(self):
         with patch.dict(os.environ, PCB_TEST_TMPDIR="untrusted"), patch("subprocess.run") as run:
             API["command"](self.root, self.root / "target", ["check"])
@@ -121,8 +159,11 @@ with scratch.test_fixtures(Path(sys.argv[1]), {}, api) as env:
         )
         self.assertEqual(result.returncode, 7)
         old, = self.root.glob(".pcb-test-*")
-        with self.job():
-            self.assertFalse(old.exists())
+        with patch.dict(API["command"].__globals__, git=lambda *_: ""), patch("subprocess.run"):
+            API["command"](self.root, self.root / "target", ["metadata"])
+            self.assertTrue(old.exists())
+            API["command"](self.root, self.root / "target", ["check"])
+        self.assertFalse(old.exists())
 
 
 if __name__ == "__main__":

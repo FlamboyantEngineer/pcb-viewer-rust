@@ -2,13 +2,26 @@
 
 Run at the repository root with Python 3.11 or newer. The commands below work in
 PowerShell. In a Linux or WSL shell use `python3` in place of `python`.
-For local development with PCB Copilot v2, use
+For local development, check `python -B ../pcb-dev.py --help` for v2.1 and use
 `python ../pcb-dev.py viewer check --workspace ::: test --workspace`.
 In any row below replace `scripts/clean-build.py` with `../pcb-dev.py viewer`
 for incremental work. The launcher pins target and build directories to the
 existing host cache. It reserves that cache through programs and profilers.
 Only PCB Copilot may retire the shared cache. Set `CARGO_PROFILE_DEV_DEBUG=2`
 or `CARGO_PROFILE_TEST_DEBUG=2` to debug.
+The default development profile keeps incremental compilation. The test
+profile disables it. Both omit debug info. Keep the existing release profile.
+Use `python ../pcb-dev.py viewer --preview check` to inspect a local build.
+If the launcher is missing, explicitly choose the cold runner below.
+On a busy lease, insufficient space or an unsafe path, resolve the problem
+before retrying. A cold build does not bypass a safety check.
+
+After two successful shared runs with no new private outputs, use
+`python ../pcb-dev.py retire viewer` to inspect old private files. Review
+the paths, then use `python ../pcb-dev.py retire viewer --apply` for
+confirmed disposable output only. Compare reported logical bytes with
+the volume's free-space change separately. Hard links and other builds
+can make those numbers differ.
 
 The following standalone and CI commands each start a cold build. A command with `:::` between stages
 keeps the same lease and the files produced by its earlier stages.
@@ -17,7 +30,7 @@ keeps the same lease and the files produced by its earlier stages.
 
 | Task | Command |
 | --- | --- |
-| Check all workspace crates | `python scripts/clean-build.py check --locked --workspace` |
+| Check all crates and examples | `python scripts/clean-build.py check --locked --workspace --all-targets --all-features` |
 | Lint both feature sets | `python scripts/clean-build.py clippy --locked --workspace --all-targets -- -D warnings ::: clippy --locked --workspace --all-targets --all-features -- -D warnings` |
 | Test both feature sets | `python scripts/clean-build.py test --locked --workspace ::: test --locked --workspace --all-features` |
 | Test the drawing without the bundled fonts | `python scripts/clean-build.py test --locked -p ecad-draw -p ecad-svg` |
@@ -44,7 +57,7 @@ editing the expected values. The table is evidence, never a cleanup input.
 
 ## Workspace ownership
 
-The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-draw`,
+The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-draw`,
 `ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d` and the examples package. For standalone builds both Cargo target and build
 directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
@@ -81,13 +94,26 @@ its contents are disposable.
 | `viewer-altium-profile-*` | A temporary Cargo diagnostic for embedded STEP models. Its timings, mesh bounds, diagnostics and source explain a model loading failure. |
 | `viewer-step-profile-*` | A temporary STEP diagnostic for assembly placement and spline evaluation. Preserve its records and source. |
 
-The wrapper can move recognized probe evidence under `target/evidence/` before
-cleaning generated outputs. Existing top-level profiling reports, captures and
-other evidence stay separate from Cargo products. Use scoped fixture directories for new scratch.
-The delegated test runner hashes Altium samples, uses marked test directories
-and skips locked or unrecognized leftovers. Run `python -B scripts/test_pcb_test_scratch.py`
-to check recovery in disposable fixtures. Preserve reports and reference images in a
-durable location outside the build output tree.
+The cold runner moves recognized probe sources, logs, captures, timing tables
+and raw coverage measurements into a unique batch under `target/evidence/`
+before cleaning generated outputs. Existing top-level reports and captures
+stay in place. Keep new reports and reference images outside Cargo outputs.
+
+### Test scratch
+
+Each managed test or benchmark in the viewer, Altium, KiCad, schematic and
+autorouter workspaces gets a marked `.pcb-test-<id>` directory in that
+checkout. The launcher discards inherited `PCB_TEST_TMPDIR` settings.
+Each test creates its own job folder and holds a shared file lock while
+using it. The scene tests write synthetic models there. The raster test
+uses a read-only SVG fixture. The runner hashes original Altium samples
+before and after tests, including failed tests.
+
+The runner checks for abandoned jobs before the next build or test.
+It requires a matching owner record, an exclusive lock, no tracked content
+and only the exact fixture paths listed in `scripts/pcb_test_scratch.py`.
+It leaves ambiguous, redirected or busy jobs for inspection. Preview and
+metadata commands never recover or create test jobs.
 
 ## Coordination and checks
 
@@ -101,11 +127,13 @@ when ownership is unclear.
 ```powershell
 python -B scripts/test_clean_build.py
 python -B scripts/test_viewer_cleanup.py
+python -B scripts/test_pcb_test_scratch.py
 ```
 
 ```sh
 python3 -B scripts/test_clean_build.py
 python3 -B scripts/test_viewer_cleanup.py
+python3 -B scripts/test_pcb_test_scratch.py
 ```
 
 The viewer-specific check creates a temporary Git repository with spaces in its

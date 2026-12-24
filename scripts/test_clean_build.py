@@ -24,13 +24,22 @@ LAUNCHER = '''\
 """Run the clean build of the pcb-viewer-rust checkout beside this one, for this checkout."""
 
 import runpy
+import stat
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).absolute()
+# Windows short names expand on resolution. Check for actual redirects first.
+for part in reversed((HERE, *HERE.parents)):
+    entry = part.lstat()
+    if stat.S_ISLNK(entry.st_mode) or getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        sys.exit(f"Build stopped: redirected workspace or viewer runner at {part}.")
+ROOT = HERE.resolve(strict=True).parents[1]
 SCRIPT = ROOT.parent / "pcb-viewer-rust" / "scripts" / "clean-build.py"
 if not SCRIPT.is_file():
     sys.exit(f"Build stopped: {SCRIPT} is missing. Clone pcb-viewer-rust next to {ROOT.name}.")
+if SCRIPT.resolve(strict=True) != SCRIPT:
+    sys.exit(f"Build stopped: redirected workspace or viewer runner at {HERE} or {SCRIPT}.")
 # In this process, so that arguments, signals and the exit code need no forwarding.
 runpy.run_path(str(SCRIPT), init_globals={"WORKSPACE": ROOT}, run_name="__main__")
 '''
@@ -318,6 +327,41 @@ fn main() {
         self.invoke("check", "--offline")
         self.assertFalse((self.target / ".pcb-clean").exists())
 
+    def test_compiler_incremental_redirects_are_rejected_before_cleanup(self):
+        for command in ("rustc", "rustdoc"):
+            for flags in (["-C", "incremental=../outside"],
+                          ["--codegen", "incremental=../outside"],
+                          ["--codegen=incremental=../outside"],
+                          ["-Cincremental=../outside"],
+                          ["-C=incremental=../outside"]):
+                with self.subTest(command=command, flags=flags):
+                    with self.assertRaisesRegex(api["Unsafe"], "compiler output override"):
+                        api["parse"]([command, "--", *flags])
+        args = ["run", "--", "-C", "incremental=./input"]
+        self.assertEqual(api["parse"](args), (False, [args]))
+
+    def test_profile_data_and_captures_survive_cold_cleanup(self):
+        saved = [
+            put(self.target / rel, "measurement")
+            for rel in (
+                "opacity-perf-ff/frames.csv",
+                "viewer-altium-profile-ff/bounds.json",
+                "viewer-step-profile-ff/model.png",
+                "verify-merge-ff/compare.svg",
+                "debug/coverage.profraw",
+            )
+        ]
+        top = put(self.target / "results.profraw", "top")
+        binary = put(self.target / "viewer-step-profile-ff/target/debug/probe.exe")
+        self.invoke("--preview", "check", "--offline")
+        self.assertTrue(all(p.exists() for p in [*saved, top, binary]))
+        self.invoke("check", "--offline")
+        self.assertFalse(binary.exists())
+        self.assertEqual(top.read_text(), "top")
+        for path in saved:
+            result, = (self.target / "evidence").glob("*/" + path.relative_to(self.target).as_posix())
+            self.assertEqual(result.read_text(), "measurement")
+
     def test_cargo_1_97_build_script_output(self):
         path = "debug/build/demo-0123456789abcdef/output"
         printed = put(self.target / path)
@@ -404,6 +448,31 @@ fn main() {
         self.assertIn("Clone pcb-viewer-rust next to reader", out)
         self.assertNotIn("Traceback", out)
         self.assertTrue(stale.exists())
+
+    def test_launcher_refuses_redirected_library(self):
+        reader, library = self.reader_beside_library()
+        elsewhere = self.parent / "other-viewer"
+        library.rename(elsewhere)
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(elsewhere), str(library))
+        else:
+            library.symlink_to(elsewhere, target_is_directory=True)
+        stale = put(reader / "target/debug/stale.o")
+        out, code = self.launched("check", "--offline")
+        self.assertEqual(code, 1, out)
+        self.assertIn("redirected workspace or viewer runner", out)
+        self.assertTrue(stale.exists())
+        # A direct invocation through the same link must also stop before cleanup.
+        other = put(elsewhere / "target/debug/stale.o")
+        direct = subprocess.run(
+            [sys.executable, library / "scripts/clean-build.py", "check", "--offline"],
+            cwd=elsewhere, capture_output=True, text=True, timeout=20,
+        )
+        self.assertNotEqual(direct.returncode, 0)
+        self.assertIn("redirect or special file", direct.stderr)
+        self.assertTrue(other.exists())
 
     @unittest.skipIf(os.name == "nt", "POSIX signals")
     def test_launcher_interrupt_releases_the_workspace(self):
