@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
 use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::{FieldLayer, Projection};
+use ecad_field::trace::{in_volume, trace};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, FrameMatch, Grid2, Ink, Interpolation, Palette, Plane,
-    Reading, Samples, Stated, Transform, V3, Validity,
+    PlaneStack, Reading, Samples, SnapshotKey, Stated, Tracing, Transform, V3, Validity,
 };
 use ecad_model::Board;
 use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
@@ -40,6 +42,16 @@ struct Step {
     places: Vec<(V3, Reading)>,
     /// Bytes of values that may be uploaded, where that matters.
     values: Option<u64>,
+    lines: Option<Lines>,
+}
+
+/// Yellow lines over a scene, seen from close by.
+struct Lines {
+    layer: Arc<VectorLayer>,
+    /// Places with whether a line is drawn there.
+    places: Vec<(V3, bool)>,
+    /// The middle of the picture.
+    around: V3,
 }
 
 /// The corners of the plate, millimetres. It has one triangle below its diagonal and one above.
@@ -93,6 +105,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
         layers,
         places: inside.into_iter().zip(seen.map(Reading::Value)).collect(),
         values,
+        lines: None,
     };
     let (straight, crossed) = (cells(&same)?, cells(&turned)?);
     let next_frame = {
@@ -190,6 +203,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
             layers,
             places,
             values,
+            lines: None,
         });
     }
     Ok(steps)
@@ -280,6 +294,7 @@ fn two_boards() -> Result<Vec<Step>, Failed> {
             layers: vec![Arc::clone(made.with_limit(50.0)?.layer())],
             places: places.clone(),
             values: Some(values),
+            lines: None,
         })
     };
     // One texture serves every mesh of both boards.
@@ -288,6 +303,73 @@ fn two_boards() -> Result<Vec<Step>, Failed> {
         step("difference-two-boards", [0, 1], texture)?,
         step("difference-reversed", [1, 0], texture)?,
     ])
+}
+
+/// Parallel lines that cut the corner of a masked cell, seen from close by.
+fn lines_at_a_masked_corner() -> Result<Step, Failed> {
+    let (scene, id) = plate();
+    let level = Plane::across([0.0; 3], [0.0, 0.0, 1.0])?;
+    let [x, y] = PLATE.map(f64::from);
+    // Cells of 2 mm. The masked one reaches from (0, -1) to (2, 1).
+    let has = |p: V3| p[0] < 0.0 || p[0] > 2.0 || p[1] < -1.0 || p[1] > 1.0;
+    let reading = |p: V3, v| {
+        if has(p) {
+            Reading::Value(v)
+        } else {
+            Reading::None(Validity::Masked)
+        }
+    };
+    let cells = Grid2::over(&level, [-x, -y], [x, y], [4, 3], |p| reading(p, 6.0))?;
+    let cells = Arc::new(cells.with_interpolation(Interpolation::Nearest));
+    let mut heat = layer(&scene)?;
+    heat.on_grid(&scene, id, &cells, 0.1)?;
+    let along = cells.samples().iter().map(|r| match r {
+        Reading::Value(_) => Reading::Value([1.0, -1.0, 0.0]),
+        Reading::None(why) => Reading::None(why),
+    });
+    let along = cells.with_samples(Samples::from_readings(along))?;
+    let vectors = PlaneStack::new(vec![along], 0.1)?;
+    // Just above the plate, so that its surface does not hide them.
+    let z = 0.02;
+    let seeds = (-8..16).map(|i| {
+        // Beside the corner, and not all at the same distance before it.
+        let off = 0.011 * f64::from(i) + 0.005;
+        let before = 0.3 + 0.013 * f64::from((i + 8) % 5);
+        [off - before, off - 1.0 + before, z]
+    });
+    let seeds: Vec<_> = seeds.collect();
+    let how = Tracing {
+        longest_mm: 0.7,
+        ..Tracing::default()
+    };
+    let now = SnapshotKey::default();
+    let made = trace(&in_volume(&vectors), &seeds, &how, now, &|| true)?;
+    // Each line that is in the picture there passes 0.05 mm before the cell.
+    let before = seeds.iter().map(|p| [-0.05, p[1] + p[0] + 0.05, z]);
+    let mut places: Vec<_> = before.filter(|p| p[1] < -0.75).map(|p| (p, true)).collect();
+    // Farther inside the cell than half the width of a line.
+    places.extend((0..1600).map(|k| {
+        let [a, b] = [k % 40, k / 40].map(|v| 0.008 + 0.005 * f64::from(v));
+        ([a, b - 1.0, z], false)
+    }));
+    let info = FieldInfo {
+        name: "Lines".into(),
+        ..FieldInfo::default()
+    };
+    let paint = VectorPaint::Flat([255, 220, 0]);
+    let drawn = VectorLayer::lines(&scene, info, made, LineStyle::default(), paint)?;
+    Ok(Step {
+        name: "lines-at-a-masked-corner",
+        scene,
+        layers: vec![Arc::new(heat)],
+        places: Vec::new(),
+        values: None,
+        lines: Some(Lines {
+            layer: Arc::new(drawn),
+            places,
+            around: [0.0, -1.0, 0.0],
+        }),
+    })
 }
 
 /// Shows the steps one after the other and closes the window.
@@ -306,10 +388,10 @@ pub struct Cases {
 }
 
 fn all() -> Result<Vec<Step>, Failed> {
-    Ok([associations()?, two_boards()?]
-        .into_iter()
-        .flatten()
-        .collect())
+    let mut steps = associations()?;
+    steps.extend(two_boards()?);
+    steps.push(lines_at_a_masked_corner()?);
+    Ok(steps)
 }
 
 /// Whether two readings are the same but for the rounding of places.
@@ -360,7 +442,17 @@ impl Cases {
         }
         self.view.camera.preset(ViewPreset::Top);
         self.view.camera.projection = Projection::Parallel;
+        if let Some(lines) = &step.lines {
+            let mut near = self.view.camera;
+            near.fit(step.scene.bounds);
+            near.target = lines.around.map(|v| v as f32);
+            near.distance /= 14.0;
+            self.view.restore_camera(near);
+        }
         self.view.set_fields(step.layers.clone());
+        let lines = step.lines.iter();
+        let lines = lines.map(|l| (Arc::clone(&l.layer), l.layer.snapshot()));
+        self.view.set_vectors(lines.collect());
         self.frames = 0;
         self.before = self.view.uploads().values;
     }
@@ -383,12 +475,28 @@ impl Cases {
                 said.push(format!("{place:?} is drawn {got:?}, not as {want:?}"));
             }
         }
+        for (place, want) in step.lines.iter().flat_map(|l| &l.places) {
+            let at = self.view.project(place.map(|v| v as f32));
+            // A line is thin, so it may run just beside the pixel of its middle.
+            let around = if *want { -1..=1 } else { 0..=0 };
+            let mut near = around
+                .clone()
+                .flat_map(|i| around.clone().map(move |j| egui::vec2(i as f32, j as f32)));
+            let yellow = |[r, _, b]: [u8; 3]| r > 150 && b < 40;
+            let is_drawn = at.map(|at| near.any(|by| yellow(pixel(image, at + by, density))));
+            if is_drawn != Some(*want) {
+                said.push(format!(
+                    "{place:?}: a line is drawn {is_drawn:?}, not {want}"
+                ));
+            }
+        }
         let uploaded = self.view.uploads().values - self.before;
         if step.values.is_some_and(|most| uploaded > most) {
             said.push(format!("{uploaded} bytes of values uploaded"));
         }
         let held = self.view.gpu_memory().fields;
-        let places = step.places.len();
+        let lines = step.lines.as_ref().map_or(0, |l| l.places.len());
+        let places = step.places.len() + lines;
         let state = if said.is_empty() { "ok   " } else { "WRONG" };
         writeln!(
             self.out,
@@ -459,9 +567,10 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 17);
+        assert_eq!(steps.len(), 18);
         for s in &steps {
-            assert!(s.places.len() >= 2, "{}", s.name);
+            let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
+            assert!(s.places.len() + lines >= 2, "{}", s.name);
             let revision = s.scene.revision();
             assert!(
                 s.layers.iter().all(|l| l.revision() == revision),

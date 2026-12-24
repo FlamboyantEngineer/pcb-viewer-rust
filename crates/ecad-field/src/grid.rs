@@ -77,6 +77,128 @@ impl<const N: usize> Cell<N> {
     }
 }
 
+/// What is known of the values along a straight stretch between two points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stretch {
+    /// Only points can be asked for.
+    Unknown,
+    /// Every point has a value.
+    Valid,
+    /// There is a point without a value. The first one lies the part `at` of the way, from 0 to 1.
+    Gap {
+        /// The part of the way before it.
+        at: f64,
+        /// Why there is no value.
+        why: Validity,
+    },
+    /// The samples end the part `at` of the way, from 0 to 1.
+    Ends {
+        /// The part of the way before that.
+        at: f64,
+    },
+}
+
+/// A point on the border of two cells belongs to the one after it, also when rounding put it this
+/// far before the border.
+const TIE: f64 = 1e-9;
+
+/// The samples along one side that count between `from` and `to`, no border of the cell `cell`
+/// lying between them. `None` where the grid says nothing.
+fn stencil(
+    [from, to]: [f64; 2],
+    cell: f64,
+    size: usize,
+    interpolation: Interpolation,
+) -> Option<[usize; 2]> {
+    let far = (size - 1) as f64;
+    let [low, high] = match interpolation {
+        // The upper edge of the last cell is still in it.
+        Interpolation::Nearest if from.max(to) <= far + 1.0 + 2.0 * TIE => [cell.min(far); 2],
+        Interpolation::Nearest => [cell; 2],
+        Interpolation::Linear => {
+            let on = from.round();
+            // As in `Cell::at`.
+            if (from - on).abs() < 1e-6 && (to - on).abs() < 1e-6 {
+                [on; 2]
+            } else {
+                [cell, cell + 1.0]
+            }
+        }
+    };
+    (low >= 0.0 && high <= far).then_some([low as usize, high as usize])
+}
+
+/// The straight stretch between two places in grid coordinates, cell by cell. Every sample that a
+/// point on it is read from has to be valid. No side of `size` is 0. There is one step for each
+/// border that is crossed, so at most as many as `size` has in sum, and no list is made.
+pub(crate) fn stretch<const N: usize>(
+    from: [f64; N],
+    to: [f64; N],
+    size: [usize; N],
+    interpolation: Interpolation,
+    validity: impl Fn([usize; N]) -> Validity,
+) -> Stretch {
+    let shift = match interpolation {
+        Interpolation::Nearest => 0.5 + TIE,
+        Interpolation::Linear => 0.0,
+    };
+    // Borders are whole numbers from here on.
+    let start = from.map(|v| v + shift);
+    let along: [f64; N] = std::array::from_fn(|k| to[k] - from[k]);
+    if !start.iter().chain(&along).all(|v| v.is_finite()) {
+        return Stretch::Ends { at: 0.0 };
+    }
+    let mut cell: [f64; N] = std::array::from_fn(|k| {
+        if along[k] < 0.0 {
+            start[k].ceil() - 1.0
+        } else {
+            start[k].floor()
+        }
+    });
+    let mut at = 0.0;
+    loop {
+        let mut next = 1.0;
+        let mut crossed = None;
+        for k in 0..N {
+            let border = if along[k] > 0.0 {
+                cell[k] + 1.0
+            } else {
+                cell[k]
+            };
+            let there = (border - start[k]) / along[k];
+            // Not a number, or endless, along a side that the stretch does not follow.
+            if along[k] != 0.0 && there < next {
+                (next, crossed) = (there, Some(k));
+            }
+        }
+        let next = next.max(at);
+        let mut samples = [[0; 2]; N];
+        for k in 0..N {
+            let ends = [at, next].map(|t| start[k] + along[k] * t);
+            let Some(some) = stencil(ends, cell[k], size[k], interpolation) else {
+                return Stretch::Ends { at };
+            };
+            samples[k] = some;
+        }
+        let corners = (0..1_usize << N).map(|corner| {
+            let index = std::array::from_fn(|k| samples[k][corner >> k & 1]);
+            validity(index)
+        });
+        // In the order of `blend`.
+        let gap = corners
+            .filter(|v| *v != Validity::Valid)
+            .min_by_key(|v| *v as u8);
+        if let Some(why) = gap {
+            return Stretch::Gap { at, why };
+        }
+        let Some(k) = crossed else {
+            return Stretch::Valid;
+        };
+        cell[k] += along[k].signum();
+        at = next;
+    }
+}
+
 /// Where the samples of a grid go that covers the box `from` to `to` of a plane: the first
 /// sample and the steps.
 pub(crate) fn frame(
@@ -258,6 +380,16 @@ impl<T: Value> Grid2<T> {
             sample,
             interpolated: s > 0.0 || t > 0.0,
         }
+    }
+
+    /// What the grid says of the straight stretch between two places in grid coordinates. It looks
+    /// at each cell on the way, not at points, with the samples that [`Self::read`] takes there. On
+    /// the border of two cells that is the one after it.
+    #[must_use]
+    pub fn stretch(&self, from: [f64; 2], to: [f64; 2]) -> Stretch {
+        stretch(from, to, self.size, self.interpolation, |[i, j]| {
+            self.samples.get(j * self.size[0] + i).validity()
+        })
     }
 
     /// Whether grid coordinates lie within the grid, on a value or on a gap.

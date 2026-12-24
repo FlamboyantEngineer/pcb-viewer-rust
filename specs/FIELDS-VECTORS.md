@@ -43,7 +43,14 @@ computes a field quantity.
 - **32.3** A line ends at the end of the box, at a place without a value, where the magnitude is no
   greater than `near_zero`, where the field turns against itself, at its own seed, and at the limits
   of steps, length and points. `FieldLine::ends` says which.
-- **32.4** A gap at least 1/16 of the local spacing wide is never crossed.
+- **32.4** For samples whose cells are known, no piece of a line passes over a place without a value.
+  `VectorSource::stretch` looks at each cell that a straight piece crosses, with the samples that a
+  probe there reads: the nearest one, or all that are mixed. `in_volume` does it for a `Grid3`, a
+  `PlaneStack` and any `Volume` that says so. A place on the border of two cells belongs to the one
+  after it. The line ends before the gap, at most 1/64 of its longest step away, or where the samples
+  end.
+- **32.9** Of a source that answers for points only, such as `from_fn`, a line can pass through less
+  than 1/16 of the local spacing without a value, as at the corner of a cell.
 - **32.5** Seeds come from the host, as from a click, or from a line, a plane or a grid
   (`line_seeds`, `plane_seeds`, `grid_seeds`). How close lines lie follows from the seeds only.
 - **32.6** `TraceJob` traces one line for each step. Done in steps it gives the lines of `trace`.

@@ -7,8 +7,12 @@
 //! Vectors that oscillate have no direction to follow until a moment is chosen: use
 //! [`crate::phasor::instant`] first.
 
+use std::ops::Deref;
+
 use crate::geometry::{V3, add, dot, length, scaled, sub, unit};
-use crate::{FieldError, FrameId, Grid2, Plane, Reading, Samples, Validity, Value};
+use crate::{
+    FieldError, FrameId, Grid2, Plane, Reading, Samples, Stretch, Validity, Value, Volume,
+};
 
 /// Vectors that can be asked for anywhere, along the axes of the scene.
 pub trait VectorSource {
@@ -20,21 +24,39 @@ pub trait VectorSource {
     fn spacing(&self, p: V3) -> f64;
     /// The least and the greatest corner of the box that holds the samples.
     fn bounds(&self) -> (V3, V3);
-}
-
-impl<S: VectorSource + ?Sized> VectorSource for &S {
-    fn sample(&self, p: V3) -> Reading<[f32; 3]> {
-        (**self).sample(p)
-    }
-
-    fn spacing(&self, p: V3) -> f64 {
-        (**self).spacing(p)
-    }
-
-    fn bounds(&self) -> (V3, V3) {
-        (**self).bounds()
+    /// What is known of the straight stretch between two points. Implement it for samples whose
+    /// cells are known: a line then never passes over a place without a value, however small. For
+    /// one point, given twice, it says whether the samples end there. See
+    /// [`Volume::stretch`].
+    fn stretch(&self, _from: V3, _to: V3) -> Stretch {
+        Stretch::Unknown
     }
 }
+
+/// What points at a source is one too.
+macro_rules! forward {
+    ($($pointer:ty),*) => {$(
+        impl<S: VectorSource + ?Sized> VectorSource for $pointer {
+            fn sample(&self, p: V3) -> Reading<[f32; 3]> {
+                (**self).sample(p)
+            }
+
+            fn spacing(&self, p: V3) -> f64 {
+                (**self).spacing(p)
+            }
+
+            fn bounds(&self) -> (V3, V3) {
+                (**self).bounds()
+            }
+
+            fn stretch(&self, from: V3, to: V3) -> Stretch {
+                (**self).stretch(from, to)
+            }
+        }
+    )*};
+}
+
+forward!(&S, Box<S>);
 
 /// A [`VectorSource`] from a function. See [`from_fn`].
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +66,9 @@ pub struct FnSource<F> {
     f: F,
 }
 
-/// A source that asks `f` within the box `bounds`, as if sampled every `spacing` millimetres.
+/// A source that asks `f` within the box `bounds`, as if sampled every `spacing` millimetres. Only
+/// points can be asked for, so a line may cut a corner of a gap, see [`trace`]. For samples on a
+/// grid use [`in_volume`].
 pub fn from_fn<F: Fn(V3) -> Reading<[f32; 3]>>(
     bounds: (V3, V3),
     spacing: f64,
@@ -67,6 +91,44 @@ impl<F: Fn(V3) -> Reading<[f32; 3]>> VectorSource for FnSource<F> {
     }
 }
 
+/// The vectors of a [`Volume`]. See [`in_volume`].
+#[derive(Debug, Clone, Copy)]
+pub struct InVolume<V> {
+    volume: V,
+    bounds: (V3, V3),
+}
+
+/// The vectors of a volume, such as a [`crate::Grid3`] or a [`crate::PlaneStack`]. `volume` is a
+/// reference, a `Box` or an `Arc`.
+pub fn in_volume<V>(volume: V) -> InVolume<V>
+where
+    V: Deref<Target: Volume<[f32; 3]>>,
+{
+    let [low, high] = volume.bounds();
+    InVolume {
+        volume,
+        bounds: (low, high),
+    }
+}
+
+impl<V: Deref<Target: Volume<[f32; 3]>>> VectorSource for InVolume<V> {
+    fn sample(&self, p: V3) -> Reading<[f32; 3]> {
+        self.volume.sample(p).reading
+    }
+
+    fn spacing(&self, p: V3) -> f64 {
+        self.volume.spacing(p)
+    }
+
+    fn bounds(&self) -> (V3, V3) {
+        self.bounds
+    }
+
+    fn stretch(&self, from: V3, to: V3) -> Stretch {
+        self.volume.stretch(from, to)
+    }
+}
+
 /// Which way lines run from their seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Direction {
@@ -84,7 +146,7 @@ pub enum Direction {
 pub enum End {
     /// It starts at its seed and was traced the other way only.
     Seed,
-    /// The box that holds the field ends.
+    /// The box that holds the field ends, or the samples do.
     Boundary,
     /// There is no value, or no usable spacing, beyond.
     Gap(Validity),
@@ -302,9 +364,13 @@ pub fn grid_seeds<T: Value>(grid: &Grid2<T>, every: [usize; 2]) -> Result<Vec<V3
 ///
 /// Each step is one of RK4 along the direction of the vectors, so steps are lengths and a weak
 /// field is followed as well as a strong one. The step halves, down to 1/64, where the line
-/// bends or something ends it. A line ends at the first place without a value: the field is
-/// asked at every stage of a step and along it every 1/16 of the local spacing, so a gap at
-/// least that thick is never crossed.
+/// bends or something ends it.
+///
+/// A line ends before the first place without a value. A source that knows its cells is asked for
+/// each straight piece of the line ([`VectorSource::stretch`]), so no piece passes over such a
+/// place. Any other source is asked for points only, at every stage of a step and along it every
+/// 1/16 of the local spacing. A line may then pass through less than that of a gap, as at the
+/// corner of a cell.
 ///
 /// A line is a loop when it has turned round and passes its seed again, within 1/100 of the
 /// local spacing beside it. A spiral whose turns lie farther apart than that is none.
@@ -483,6 +549,19 @@ struct Walk<'a, S: ?Sized> {
 }
 
 impl<S: VectorSource + ?Sized> Walk<'_, S> {
+    fn held(&self, p: V3) -> V3 {
+        std::array::from_fn(|k| p[k].clamp(self.low[k], self.high[k]))
+    }
+
+    /// Whether a straight piece of a line may be drawn, as far as the source knows.
+    fn passes(&self, from: V3, to: V3) -> Result<(), End> {
+        match self.source.stretch(self.held(from), self.held(to)) {
+            Stretch::Unknown | Stretch::Valid => Ok(()),
+            Stretch::Gap { why, .. } => Err(End::Gap(why)),
+            Stretch::Ends { .. } => Err(End::Boundary),
+        }
+    }
+
     fn look(&self, p: V3) -> Result<Spot, End> {
         // Rounding may carry a line that runs in a face of the box just outside it.
         let slack = length(sub(self.high, self.low)) * 1e-12;
@@ -490,10 +569,15 @@ impl<S: VectorSource + ?Sized> Walk<'_, S> {
         if !inside {
             return Err(End::Boundary);
         }
-        let held = std::array::from_fn(|k| p[k].clamp(self.low[k], self.high[k]));
+        let held = self.held(p);
         let v = match self.source.sample(held) {
             Reading::Value(v) => v.map(f64::from),
-            Reading::None(why) => return Err(End::Gap(why)),
+            Reading::None(why) => {
+                return Err(match self.source.stretch(held, held) {
+                    Stretch::Ends { .. } => End::Boundary,
+                    Stretch::Unknown | Stretch::Valid | Stretch::Gap { .. } => End::Gap(why),
+                });
+            }
         };
         let size = length(v);
         if !size.is_finite() {
@@ -534,6 +618,7 @@ impl<S: VectorSource + ?Sized> Walk<'_, S> {
             last = self.look(add(scaled(s.at, 1.0 - t), scaled(to, t)))?;
             turn = turn.min(dot(s.along, last.along));
         }
+        self.passes(s.at, to)?;
         if turn < least {
             Err(End::Reversal)
         } else {
@@ -607,6 +692,10 @@ impl<S: VectorSource + ?Sized> Walk<'_, S> {
                 }
             };
             if turned && self.closes(seed, &spot, &next, h, spacing) {
+                // The last piece runs to the seed, not to where the step went.
+                if let Err(end) = self.passes(spot.at, seed.at) {
+                    return end;
+                }
                 path.push((seed.at, seed.magnitude));
                 return End::Loop;
             }
@@ -628,6 +717,7 @@ mod tests {
     use std::f64::consts::TAU;
 
     use super::*;
+    use crate::{Grid3, Interpolation, PlaneStack};
 
     const BOX: (V3, V3) = ([-10.0; 3], [10.0; 3]);
 
@@ -757,6 +847,197 @@ mod tests {
             let inside = run(&slab, [0.03, 0.0, 0.0], how);
             assert_eq!(inside.points.len(), 0);
         }
+    }
+
+    /// Samples 1 mm apart from (0, 0, 0) to (3, 3, 2), those listed masked.
+    fn cells(v: [f32; 3], masked: &[[usize; 3]]) -> Grid3<[f32; 3]> {
+        let size = [4, 4, 3];
+        let readings = (0..48).map(|i| {
+            if masked.contains(&[i % 4, i / 4 % 4, i / 16]) {
+                Reading::None(Validity::Masked)
+            } else {
+                Reading::Value(v)
+            }
+        });
+        let samples = Samples::from_readings(readings);
+        let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let grid = Grid3::new(size, [0.0; 3], step, samples).unwrap();
+        grid.with_interpolation(Interpolation::Nearest)
+    }
+
+    #[test]
+    fn a_line_does_not_cut_the_corner_of_a_masked_cell() {
+        let grid = cells([1.0, -1.0, 0.0], &[[1, 1, 1]]);
+        let seed = [0.485, 0.525, 1.0];
+        let masked = End::Gap(Validity::Masked);
+        let line = run(&in_volume(&grid), seed, forward());
+        assert_eq!(line.ends, Some([End::Seed, masked]), "{:?}", line.points);
+        // It would enter the cell at x = 0.505.
+        assert!(last(&line)[0] < 0.505 && last(&line)[0] > 0.495, "{line:?}");
+        let how = Tracing {
+            direction: Direction::Backward,
+            ..Tracing::default()
+        };
+        let back = cells([-1.0, 1.0, 0.0], &[[1, 1, 1]]);
+        let line = run(&in_volume(&back), seed, how);
+        assert_eq!(line.ends, Some([masked, End::Seed]), "{:?}", line.points);
+        // Beside the corner nothing is in the way.
+        let line = run(&in_volume(&grid), [0.485, 0.505, 1.0], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Boundary]));
+        assert!((last(&line)[1] + 0.5).abs() < 0.01, "{:?}", last(&line));
+    }
+
+    #[test]
+    fn a_line_does_not_cut_a_corner_in_space() {
+        let grid = cells([1.0, -1.0, 0.5], &[[1, 1, 1]]);
+        // Into the cell through its face at z = 0.5 and out again at y = 0.5.
+        let line = run(&in_volume(&grid), [0.7, 0.70, 0.39], forward());
+        let masked = Some([End::Seed, End::Gap(Validity::Masked)]);
+        assert_eq!(
+            line.ends,
+            Some([End::Seed, End::Boundary]),
+            "not at y = 0.5"
+        );
+        let line = run(&in_volume(&grid), [0.7, 0.62, 0.45], forward());
+        assert_eq!(line.ends, masked, "{:?}", line.points);
+        assert!(last(&line)[2] < 0.5, "{:?}", last(&line));
+    }
+
+    /// Fails when a point on a line, not only one that was looked at, has no value.
+    fn stays_in(volume: &dyn Volume<[f32; 3]>, line: &FieldLine) {
+        for w in line.points.windows(2) {
+            for i in 0..=100 {
+                let t = f64::from(i) / 100.0;
+                let p = add(scaled(w[0], 1.0 - t), scaled(w[1], t));
+                assert!(volume.sample(p).reading.value().is_some(), "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lines_stay_out_of_gaps_in_any_grid() {
+        // Slanted, turned about Z and X, with steps of 1, 0.3 and 2 mm, and one of 0.02 mm.
+        let steps = [
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[0.8, 0.6, 0.0], [-0.18, 0.24, 0.0], [0.1, 0.0, 2.0]],
+            [[0.7, 0.7, 0.1], [-0.7, 0.7, 0.0], [0.0, -0.02, 0.02]],
+        ];
+        for step in steps {
+            for interpolation in [Interpolation::Nearest, Interpolation::Linear] {
+                let mut place = Grid3::new([15; 3], [0.0; 3], step, Samples::new(vec![0.0; 3375]));
+                let middle = place.as_mut().unwrap().position(1687).unwrap();
+                let place = place.unwrap();
+                // It turns about the middle and leaves out every 23rd sample.
+                let readings = (0..3375).map(|i| {
+                    let p = sub(place.position(i).unwrap(), middle);
+                    if i % 23 == 0 {
+                        return Reading::None(Validity::Missing);
+                    }
+                    Reading::Value([-p[1], p[0], 0.2 * p[0]].map(|v| v as f32 + 0.01))
+                });
+                let grid = place.with_samples(Samples::from_readings(readings));
+                let grid = grid.unwrap().with_interpolation(interpolation);
+                let seeds: Vec<_> = (0..20)
+                    .filter_map(|i| place.position(1600 + 14 * i))
+                    .collect();
+                let how = Tracing {
+                    step: 0.5,
+                    ..Tracing::default()
+                };
+                let key = SnapshotKey::default();
+                let source = in_volume(&grid);
+                let made = trace(&source, &seeds, &how, key, &|| true).unwrap();
+                let mut stopped = 0;
+                for line in &made.lines {
+                    stays_in(&grid, line);
+                    let ends = line.ends.unwrap();
+                    stopped += usize::from(ends.contains(&End::Gap(Validity::Missing)));
+                }
+                assert!(stopped > 5, "{stopped} lines met a gap");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_passes_a_gap_as_closely_as_its_cells_allow() {
+        let grid = cells([1.0, 0.0, 0.0], &[[1, 1, 1], [2, 2, 1]]);
+        // Between the two masked cells, 0.001 mm beside one.
+        let line = run(&in_volume(&grid), [0.0, 0.499, 1.0], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Boundary]));
+        assert!((last(&line)[0] - 3.5).abs() < 0.01, "{:?}", last(&line));
+        let line = run(&in_volume(&grid), [0.0, 0.501, 1.0], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Gap(Validity::Masked)]));
+        assert!((0.49..0.5).contains(&last(&line)[0]), "{:?}", last(&line));
+    }
+
+    #[test]
+    fn a_loop_does_not_close_over_a_gap() {
+        // A host that knows of a sliver just before the seed, which no point finds.
+        struct Sliver;
+        impl VectorSource for Sliver {
+            fn sample(&self, p: V3) -> Reading<[f32; 3]> {
+                Reading::Value([-p[1] as f32, p[0] as f32, 0.0])
+            }
+            fn spacing(&self, _: V3) -> f64 {
+                1.0
+            }
+            fn bounds(&self) -> (V3, V3) {
+                BOX
+            }
+            fn stretch(&self, from: V3, to: V3) -> Stretch {
+                if from[1] < -1e-3 && to[1] > -1e-3 && to[0] > 0.0 {
+                    Stretch::Gap {
+                        at: 0.5,
+                        why: Validity::Masked,
+                    }
+                } else {
+                    Stretch::Valid
+                }
+            }
+        }
+        let line = run(&Sliver, [2.0, 0.0, 0.0], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Gap(Validity::Masked)]));
+        assert!(last(&line)[1] < -1e-3, "{:?}", last(&line));
+        let same: Box<dyn VectorSource> = Box::new(Sliver);
+        let again = run(&same, [2.0, 0.0, 0.0], forward());
+        assert_eq!(again.points, line.points);
+    }
+
+    #[test]
+    fn samples_on_a_grid_are_followed_as_well_as_a_formula() {
+        let place = Grid3::new(
+            [21, 21, 3],
+            [-10.0, -10.0, -1.0],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            Samples::new(vec![0.0_f32; 1323]),
+        );
+        let place = place.unwrap();
+        let turning = (0..1323).map(|i| {
+            let p = place.position(i).unwrap();
+            [-p[1] as f32, p[0] as f32, 0.0]
+        });
+        let grid = place.with_samples(Samples::new(turning.collect::<Vec<_>>()));
+        let grid = grid.unwrap();
+        let known = run(&in_volume(&grid), [3.3, 0.0, 0.5], forward());
+        let points = from_fn(BOX, 1.0, |p| grid.sample(p).reading);
+        let asked = run(&points, [3.3, 0.0, 0.5], forward());
+        assert_eq!(known.points, asked.points, "looking at cells moves nothing");
+        assert_eq!(known.ends, Some([End::Seed, End::Loop]));
+        let radius = known.points.iter().map(|p| p[0].hypot(p[1]));
+        let drift = radius.map(|r| (r - 3.3).abs()).fold(0.0, f64::max);
+        assert!(drift < 1e-3, "{drift}");
+    }
+
+    #[test]
+    fn a_line_in_a_sheet_ends_with_the_sheet() {
+        // A turned sheet does not fill the box around it.
+        let step = [[0.8, 0.6, 0.0], [-0.6, 0.8, 0.0]];
+        let samples = Samples::new(vec![[1.0_f32, 0.0, 0.0]; 36]);
+        let sheet = Grid2::new([6, 6], [0.0; 3], step, samples).unwrap();
+        let stack = PlaneStack::new(vec![sheet], 0.01).unwrap();
+        let line = run(&in_volume(&stack), [0.5, 3.0, 0.0], Tracing::default());
+        assert_eq!(line.ends, Some([End::Boundary; 2]));
+        stays_in(&stack, &line);
     }
 
     #[test]
