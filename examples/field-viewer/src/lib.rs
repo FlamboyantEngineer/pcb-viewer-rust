@@ -26,6 +26,7 @@ mod lid;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod state;
+mod vectors;
 #[cfg(not(target_arch = "wasm32"))]
 mod verify;
 mod viewer;
@@ -37,6 +38,7 @@ pub use lid::{Lid, lid};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;
 pub use state::{Orbit, Panes, State, StateError};
+pub use vectors::{Copper, Length, Seeds, VectorField};
 pub use viewer::Viewer;
 #[cfg(target_arch = "wasm32")]
 pub use web::start;

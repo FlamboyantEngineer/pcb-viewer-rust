@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Drawing, Owner};
 use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
+use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
 use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
 use ecad_egui::scene3d::{Scene3dView, ViewPreset};
 use ecad_field::{Reading, Stats};
@@ -16,6 +17,7 @@ use crate::board::{BoardError, BoardScene, LAYERS};
 use crate::fields::{Field, NOTICE};
 use crate::heatmap::heatmap;
 use crate::state::{Covered, Panes, State};
+use crate::vectors::{self, Copper, Length, Seeds, VectorField};
 
 /// A window narrower than this, in points, shows one view at a time.
 const NARROW: f32 = 760.0;
@@ -49,6 +51,34 @@ impl Built {
     }
 }
 
+/// What arrows were last made from.
+type ArrowsFrom = (Option<VectorField>, Side, Length, f32, bool, f32);
+
+/// What lines were last made from. The phase is left out while they are not traced again.
+type LinesFrom = (
+    VectorField,
+    Side,
+    Seeds,
+    Option<[f64; 3]>,
+    bool,
+    Option<f32>,
+);
+
+/// The arrows and lines of the window, and the lines on their way.
+#[derive(Debug)]
+struct Vectors {
+    /// Of the top and the bottom.
+    copper: [Copper; 2],
+    arrows: Option<Arc<VectorLayer>>,
+    arrows_from: Option<ArrowsFrom>,
+    lines: Option<Arc<VectorLayer>>,
+    lines_from: Option<LinesFrom>,
+    work: TraceWork,
+    /// What the pointer reads, and what a click has left.
+    hovered: Option<VectorProbe>,
+    clicked: Option<VectorProbe>,
+}
+
 /// The example without its window. Keep it between frames.
 #[derive(Debug)]
 pub struct Viewer {
@@ -65,9 +95,10 @@ pub struct Viewer {
     /// What the pointer reads, in whichever view it is.
     hovered: Option<Probe>,
     pinned: Option<Probe>,
+    vectors: Vectors,
     /// Where the 3D view is, and the legend over it.
     area: egui::Rect,
-    over: egui::Rect,
+    over: [egui::Rect; 2],
     /// The cameras of the state are still to be given to the 3D and the 2D view.
     place: [bool; 2],
 }
@@ -91,7 +122,18 @@ impl Viewer {
         scene.dim = 0.0;
         let mut drawing = DrawingView::new(Arc::clone(&drawings[0]));
         drawing.set_gpu(true);
+        let copper = [Side::Top, Side::Bottom].map(|side| Copper::of(&board.data, side));
         Ok(Self {
+            vectors: Vectors {
+                copper,
+                arrows: None,
+                arrows_from: None,
+                lines: None,
+                lines_from: None,
+                work: TraceWork::default(),
+                hovered: None,
+                clicked: None,
+            },
             scene,
             drawing,
             drawings,
@@ -102,7 +144,7 @@ impl Viewer {
             hovered: None,
             pinned: None,
             area: egui::Rect::NOTHING,
-            over: egui::Rect::NOTHING,
+            over: [egui::Rect::NOTHING; 2],
             place: [true; 2],
         })
     }
@@ -118,10 +160,12 @@ impl Viewer {
         self.place = [true; 2];
     }
 
-    /// Whether the last frame showed the state with its cameras in every open view.
+    /// Whether the last frame showed the state with its cameras in every open view, and no lines are
+    /// on their way.
     pub fn settled(&self) -> bool {
         let [scene, drawing] = self.place;
-        self.built.as_ref() == Some(&Built::of(&self.state))
+        !self.vectors.work.is_running()
+            && self.built.as_ref() == Some(&Built::of(&self.state))
             && !match self.state.panes {
                 Panes::Both => scene || drawing,
                 Panes::Scene => scene,
@@ -170,6 +214,69 @@ impl Viewer {
         self.built = Some(wanted);
     }
 
+    /// Makes the arrows again when what they follow from has changed, and has the lines traced beside
+    /// the frames. A layer that is of another phase than the one shown is still given to the views:
+    /// they leave it out.
+    fn build_vectors(&mut self, ctx: &egui::Context) {
+        let state = &self.state;
+        let v = &mut self.vectors;
+        let copper = &v.copper[usize::from(state.side == Side::Bottom)];
+        let data = &self.board.data;
+        let phase = |f: VectorField| (f == VectorField::Rotating).then_some(state.phase);
+        let from = (
+            state.arrows,
+            state.side,
+            state.length,
+            state.spacing,
+            state.on_top,
+            state.arrows.and_then(phase).unwrap_or_default(),
+        );
+        if v.arrows_from != Some(from) {
+            let made = vectors::arrows(data, copper, state);
+            debug_assert!(made.is_ok(), "{made:?}");
+            v.arrows = made.ok().flatten().map(Arc::new);
+            v.arrows_from = Some(from);
+        }
+        let from = state.lines.map(|field| {
+            let click = state.probe.filter(|_| state.seeds == Seeds::Click);
+            let phase = phase(field).filter(|_| state.retrace);
+            (field, state.side, state.seeds, click, state.on_top, phase)
+        });
+        if v.lines_from != from {
+            v.work.cancel();
+            let job = vectors::job(copper, state);
+            debug_assert!(job.is_ok(), "{:?}", job.err());
+            match (state.lines, job) {
+                (Some(field), Ok(Some(job))) => {
+                    // Lines of the same moment stay until the new ones are there.
+                    v.lines = v.lines.take().filter(|l| l.info().id == field.key());
+                    v.work.start(ctx, job);
+                }
+                (Some(VectorField::Path), _) => {
+                    let made = vectors::supplied(state).and_then(|made| {
+                        vectors::lines(data, copper, state, VectorField::Path, made)
+                    });
+                    v.lines = made.ok().map(Arc::new);
+                }
+                _ => v.lines = None,
+            }
+            v.lines_from = from;
+        }
+        if let (Some(made), Some(field)) = (v.work.poll(ctx), state.lines) {
+            let made = vectors::lines(data, copper, state, field, made);
+            debug_assert!(made.is_ok(), "{made:?}");
+            v.lines = made.ok().map(Arc::new);
+        }
+        let mut shown = Vec::new();
+        for (layer, field) in [(&v.arrows, state.arrows), (&v.lines, state.lines)] {
+            if let (Some(layer), Some(field)) = (layer, field) {
+                shown.push((Arc::clone(layer), field.now(state)));
+            }
+        }
+        self.drawing.set_vectors(data, shown.clone(), 1.5);
+        self.scene.set_vectors(shown);
+    }
+
     /// Draws everything into the space of `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
         // The same picture whatever theme the system or the browser has.
@@ -178,7 +285,8 @@ impl Viewer {
         egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
         egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
         self.build();
-        let before = self.hovered.take();
+        self.build_vectors(ui.ctx());
+        let before = (self.hovered.take(), self.vectors.hovered.take());
         match self.state.panes {
             Panes::Both if !narrow => {
                 let half = ui.available_width() / 2.0;
@@ -196,7 +304,7 @@ impl Viewer {
             }
             Panes::Drawing => self.show_drawing(ui),
         }
-        if self.hovered != before {
+        if (&self.hovered, &self.vectors.hovered) != (&before.0, &before.1) {
             // The line below the views was laid out before them.
             ui.ctx().request_repaint();
         }
@@ -222,7 +330,16 @@ impl Viewer {
         if events.probe.is_some() {
             self.hovered = events.probe;
         }
-        if let Some(probe) = events.probe_clicked {
+        self.vectors.hovered = events.vector.or(self.vectors.hovered.take());
+        if events.clicked.is_some() {
+            self.vectors.clicked = events.vector_clicked;
+        }
+        // Lines can start at a surface without a field too.
+        let start = (events.clicked.is_some() && self.state.seeds == Seeds::Click)
+            .then(|| ui.input(|i| i.pointer.interact_pos()))
+            .flatten()
+            .and_then(|at| self.scene.surface_at(at));
+        if let Some(probe) = events.probe_clicked.or(start) {
             self.state.probe = Some(probe.world);
             self.pinned = Some(probe);
             ui.ctx().request_repaint();
@@ -231,6 +348,7 @@ impl Viewer {
             self.pinned = None;
         }
         self.legend(ui);
+        self.vector_legends(ui);
         // The view fits as it is shown, so what the state says itself comes after.
         if place && (orbit.distance, orbit.target) != (None, None) {
             let camera = &mut self.scene.camera;
@@ -256,12 +374,12 @@ impl Viewer {
     /// Whether something lies over the 3D view at a point, or the view is not there.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn covered(&self, at: egui::Pos2) -> bool {
-        !self.area.contains(at) || self.over.contains(at)
+        !self.area.contains(at) || self.over.iter().any(|r| r.contains(at))
     }
 
     /// The colours of the field over the lower left corner of the 3D view.
     fn legend(&mut self, ui: &Ui) {
-        self.over = egui::Rect::NOTHING;
+        self.over[0] = egui::Rect::NOTHING;
         let Some((layer, stats)) = &self.heatmap else {
             return;
         };
@@ -277,7 +395,37 @@ impl Viewer {
                 });
             });
         // Its shadow too.
-        self.over = shown.response.rect.expand(24.0);
+        self.over[0] = shown.response.rect.expand(24.0);
+    }
+
+    /// What the arrows and lines are, over the lower right corner of the 3D view.
+    fn vector_legends(&mut self, ui: &Ui) {
+        self.over[1] = egui::Rect::NOTHING;
+        let outdated: Vec<usize> = self.scene.outdated_vectors().collect();
+        let layers = self.scene.vectors();
+        if layers.is_empty() {
+            return;
+        }
+        let height = (self.area.height() * 0.22).min(150.0);
+        let shown = egui::Area::new(ui.scope_id().with("vectors"))
+            .fixed_pos(self.area.right_bottom() - egui::vec2(10.0, 10.0))
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let (old, current): (Vec<_>, Vec<_>) =
+                        (layers.iter().enumerate()).partition(|(i, _)| outdated.contains(i));
+                    let current: Vec<&VectorLayer> = current.iter().map(|(_, l)| &*l.0).collect();
+                    vector_legend(ui, &current, height);
+                    for (_, (layer, now)) in old {
+                        let of = layer.snapshot().frame.label();
+                        let (kind, now) = (layer.kind().label(), now.frame.label());
+                        let text = format!("{kind} of {of} not shown at {now}");
+                        ui.label(RichText::new(text).color(Color32::ORANGE));
+                    }
+                });
+            });
+        self.over[1] = shown.response.rect.expand(24.0);
     }
 
     fn show_drawing(&mut self, ui: &mut Ui) {
@@ -311,6 +459,10 @@ impl Viewer {
         self.state.scale = Some(self.drawing.camera.scale);
         if events.probe.is_some() {
             self.hovered = events.probe;
+        }
+        self.vectors.hovered = events.vector.or(self.vectors.hovered.take());
+        if events.clicked.is_some() {
+            self.vectors.clicked = events.vector_clicked;
         }
         let (Some(owners), Some([x, y])) = (events.clicked, events.pointer) else {
             return;
@@ -411,6 +563,11 @@ impl Viewer {
                 ui.checkbox(&mut state.isolines, "Isolines");
                 ui.checkbox(&mut state.gaps, "Take values away");
             });
+            ui.menu_button("Vectors", |ui| vector_menu(ui, state));
+            if [state.arrows, state.lines].contains(&Some(VectorField::Rotating)) {
+                let slider = egui::Slider::new(&mut state.phase, 0.0..=359.0);
+                ui.add(slider.integer().suffix("°").text("phase"));
+            }
             if ui.button("Copy state").clicked() {
                 ui.ctx().copy_text(state.to_string());
             }
@@ -419,12 +576,30 @@ impl Viewer {
 
     fn readout(&self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            let any = self.state.field.is_some() || !self.scene.vectors().is_empty();
+            if any {
+                ui.label(RichText::new(NOTICE).strong().color(Color32::ORANGE));
+                ui.separator();
+            }
+            let v = &self.vectors;
+            if let Some(probe) = v.hovered.as_ref().or(v.clicked.as_ref()) {
+                ui.monospace(vector_text(probe));
+                return;
+            }
+            if v.work.is_running() {
+                ui.label("Tracing lines");
+                return;
+            }
             let Some(field) = self.state.field else {
-                ui.label("Click the 2D view to place the probe.");
+                ui.label(match self.state.seeds {
+                    Seeds::Click if self.state.lines.is_some() => {
+                        "Click the board to start lines there."
+                    }
+                    _ if any => "Point at an arrow or a line to read it.",
+                    _ => "Click the 2D view to place the probe.",
+                });
                 return;
             };
-            ui.label(RichText::new(NOTICE).strong().color(Color32::ORANGE));
-            ui.separator();
             ui.label(field.label());
             ui.separator();
             match self.hovered.as_ref().or(self.pinned.as_ref()) {
@@ -451,6 +626,63 @@ impl Viewer {
             }
         });
     }
+}
+
+/// What a probe of an arrow or a line says.
+fn vector_text(probe: &VectorProbe) -> String {
+    let [x, y, z] = probe.world;
+    let unit = &probe.field.unit;
+    let value = match (probe.vector, probe.magnitude) {
+        (Some([a, b, c]), Reading::Value(v)) => {
+            format!("({a:.3}, {b:.3}, {c:.3}) {unit}, magnitude {v:.4} {unit}")
+        }
+        (None, Reading::Value(v)) => format!("magnitude {v:.4} {unit}"),
+        (_, Reading::None(_)) => "no magnitude".into(),
+    };
+    let which = match probe.item {
+        VectorItem::Arrow { sample } => format!("sample {sample}"),
+        VectorItem::Line { line, .. } => format!("line {line}"),
+    };
+    format!(
+        "{} {which}: {value} at x {x:.3}, y {y:.3}, z {z:.3} mm, frame {}",
+        probe.kind.label(),
+        probe.field.frame.label()
+    )
+}
+
+fn vector_menu(ui: &mut Ui, state: &mut State) {
+    ui.label("Arrows");
+    ui.radio_value(&mut state.arrows, None, "None");
+    for field in VectorField::ALL {
+        if field != VectorField::Path {
+            ui.radio_value(&mut state.arrows, Some(field), field.label());
+        }
+    }
+    for (length, name) in [
+        (Length::Direction, "All as long"),
+        (Length::Proportional, "Long by magnitude"),
+        (Length::Log, "Long by its logarithm"),
+    ] {
+        ui.radio_value(&mut state.length, length, name);
+    }
+    ui.add(egui::Slider::new(&mut state.spacing, 0.25..=4.0).text("mm apart"));
+    ui.separator();
+    ui.label("Lines");
+    ui.radio_value(&mut state.lines, None, "None");
+    for field in VectorField::ALL {
+        ui.radio_value(&mut state.lines, Some(field), field.label());
+    }
+    for (seeds, name) in [
+        (Seeds::Click, "From a click"),
+        (Seeds::Line, "From a line"),
+        (Seeds::Plane, "From a plane"),
+        (Seeds::Copper, "From the copper"),
+    ] {
+        ui.radio_value(&mut state.seeds, seeds, name);
+    }
+    ui.checkbox(&mut state.retrace, "Trace again as the phase changes");
+    ui.separator();
+    ui.checkbox(&mut state.on_top, "Over everything");
 }
 
 impl eframe::App for Viewer {

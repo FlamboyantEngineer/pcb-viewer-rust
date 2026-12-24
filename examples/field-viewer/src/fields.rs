@@ -56,6 +56,31 @@ pub fn rotating(_: V3) -> [[f64; 2]; 3] {
     [[1.0, 0.0], [0.0, -1.0], [0.0, 0.0]]
 }
 
+/// A current about the middle of the board, along its surfaces: 0 in the middle, 1 at most.
+pub fn current([x, y, _]: V3) -> V3 {
+    let r = x.hypot(y) / 5.0;
+    let size = (1.0 - r).exp() / 5.0;
+    [-y * size, x * size, 0.0]
+}
+
+/// Power along x, 1 in the axis of the beam 3.6 mm above the midplane.
+pub fn power([_, y, z]: V3) -> V3 {
+    let off = (y - PAD[1]).hypot(z - 3.6) / 2.5;
+    [(-off * off).exp(), 0.0, 0.0]
+}
+
+/// The inverse square field of a source at [`PAD`] and a sink at [`OTHER_PAD`], per square
+/// millimetre. None within 0.4 mm of either.
+pub fn poles(p: V3) -> Option<V3> {
+    use ecad_field::geometry::{length, scaled, sub};
+    let of = |pole: V3| {
+        let away = sub(p, pole);
+        let r = length(away);
+        (r > 0.4).then(|| scaled(away, 1.0 / (r * r * r)))
+    };
+    Some(sub(of(PAD)?, of(OTHER_PAD)?))
+}
+
 /// What a field has at a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldValue {
@@ -168,6 +193,20 @@ mod tests {
         assert!(signed(middle).abs() < 1e-12);
         assert!(signed(PAD) > 0.9 && signed(OTHER_PAD) < -0.9);
         assert_eq!(swirl([3.0, 4.0, 5.0]), [-4.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn the_vector_formulas_give_their_known_values() {
+        assert!((current([5.0, 0.0, 0.8])[1] - 1.0).abs() < 1e-12);
+        assert_eq!(current([0.0; 3]), [0.0; 3]);
+        assert_eq!(power([9.0, PAD[1], 3.6]), [1.0, 0.0, 0.0]);
+        assert_eq!(poles(PAD), None);
+        // Halfway both poles push the same way.
+        let middle: V3 = std::array::from_fn(|i| f64::midpoint(PAD[i], OTHER_PAD[i]));
+        let half = distance(PAD, OTHER_PAD) / 2.0;
+        let v = poles(middle).unwrap();
+        assert!((distance(v, [0.0; 3]) - 2.0 / (half * half)).abs() < 1e-12);
+        assert!(v[0] < 0.0, "from the source to the sink");
     }
 
     #[test]

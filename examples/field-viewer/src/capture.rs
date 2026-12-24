@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
 
 use crate::state::State;
-use crate::verify::verify;
+use crate::verify::{verify, verify_vectors};
 use crate::viewer::Viewer;
 
 /// Frames drawn after everything is in place: text and layers settle over the first few.
@@ -43,7 +43,8 @@ pub struct Capture {
     frames: u32,
     begun: Option<Instant>,
     done: Sender<Outcome>,
-    /// Whether pictures are compared with the probes, and the last one without a field.
+    /// Whether pictures are compared with the probes, and the last one without a field, arrows and
+    /// lines.
     verify: bool,
     plain: Option<Arc<ColorImage>>,
     /// The way of a picture from the graphics to the next frame.
@@ -82,6 +83,7 @@ impl Capture {
     }
 
     /// Takes the picture that has arrived, if one has.
+    #[expect(clippy::print_stderr, reason = "the counts are for the terminal")]
     fn take(&mut self) -> Result<(), String> {
         let Ok(image) = self.pictures.1.try_recv() else {
             return Ok(());
@@ -89,10 +91,12 @@ impl Capture {
         let Some(shot) = self.shots.pop_front() else {
             return Ok(());
         };
-        if self.verify && shot.state.field.is_none() {
+        let vectors = (shot.state.arrows, shot.state.lines) != (None, None);
+        if self.verify && shot.state.field.is_none() && !vectors {
             self.plain = Some(Arc::clone(&image));
         } else if self.verify {
-            let found = verify(
+            let compare = if vectors { verify_vectors } else { verify };
+            let found = compare(
                 &mut self.viewer,
                 &image,
                 shot.density,

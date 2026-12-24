@@ -16,6 +16,10 @@ so what a view shows or a probe reads can be checked.
 | `swirl` | The vector (-y, x, 0) |
 | `rotating` | The phasor (1, -i, 0), which turns from X to Y as the phase grows |
 
+Arrows and lines have formulas of their own: `swirl` and `rotating` from above, `current` (a surface
+current about the middle, 0 there and 1 at most), `power` (a beam along x) and `poles` (the inverse square
+field of a source at U1.9 and a sink at C3.1). `path` is an arc that stands for a path a host has.
+
 The scene has its origin in the middle of the board, at half its thickness, with Z up.
 
 ## Run
@@ -45,6 +49,14 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `field` | `off` or a field from the table above |
 | `pad` | `off` or a pad such as `U1.9` |
 | `probe` | `off` or a scene point `x,y,z` |
+| `arrows` | `off`, `swirl`, `rotating`, `current`, `power` or `poles`. Those on copper lie on the side of `side` |
+| `lines` | `off`, one of the same, or `path` |
+| `phase` | The angle of `rotating`, from 0 up to 360 degrees |
+| `retrace` | `on` traces lines again as the phase changes; with `off` they go |
+| `seeds` | Where lines start: `click` (around the probe), `line`, `plane` or `copper` |
+| `length` | Of arrows: `direction`, `proportional` or `log` |
+| `spacing` | Millimetres between arrows, from 0.25 to 10 |
+| `ontop` | `on` draws arrows and lines over everything |
 
 ## Pictures without a screen
 
@@ -62,7 +74,9 @@ xvfb-run -a -s "-screen 0 3840x2400x24" env LIBGL_ALWAYS_SOFTWARE=1 \
 ```
 
 The virtual screen has to be larger than size times density. The names of the files are printed.
-The command fails when a picture is not taken.
+The command fails when a picture is not taken. With `--verify` it also fails when the pixels of a
+field, of arrows or of lines do not have the colours of what is probed there. Pictures without any
+of them come first: later ones must equal them wherever nothing is probed.
 
 ## Web page
 
