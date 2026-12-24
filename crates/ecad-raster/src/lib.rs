@@ -88,7 +88,7 @@ pub use raster::{Image, ItemKind, Mask, NetMap, board_mask, layer_mask, net_map}
 pub use renderer::{BoardRenderer, FlatBoard};
 pub use stack::{copper_stack, reference_layers};
 #[cfg(feature = "svg")]
-pub use svg::render_svg;
+pub use svg::{render_svg, svg_fonts};
 
 /// Why a capture or check could not be made.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -123,7 +123,8 @@ Lists stop at `limit` entries, 50 when it is 0.
 - **7.1** `render_svg(svg, background, &PictureSpec)` (feature `svg`) draws an SVG document with its longer
   side `max_px` long over a background colour, or see-through without one. Text is set in the
   bundled faces and the monospaced font of 6.3, never in an installed font. Files and addresses
-  the document names are not opened.
+  the document names are not opened. `svg_fonts` gives these fonts to a caller that
+  reads the document itself first.
 
 Pictures of a board's 3D models come from `pcb-scene3d` (PV-SCN-6).
 

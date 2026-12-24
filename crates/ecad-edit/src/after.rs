@@ -34,6 +34,17 @@ fn take(list: Option<&mut Vec<usize>>, is: impl Fn(usize) -> bool) -> Option<usi
     Some(list.swap_remove(at))
 }
 
+/// The nets of a board that something is on.
+fn used_nets(on: &Snapshot) -> BTreeSet<&str> {
+    let b = &on.board;
+    let copper = b.tracks.iter().map(|t| t.net);
+    let copper = copper.chain(b.vias.iter().map(|v| v.net));
+    let copper = copper.chain(b.pads.iter().map(|p| p.net));
+    let areas = b.zones.iter().map(|z| z.net);
+    let areas = areas.chain(b.graphics.iter().map(|g| g.net));
+    copper.chain(areas).filter_map(|net| on.net(net)).collect()
+}
+
 /// The areas in which `after` is not the board that `changes` make of `before`, apart from rounding.
 pub(crate) fn changed_after(
     before: &Snapshot,
@@ -103,6 +114,14 @@ pub(crate) fn changed_after(
             }
         }
     }
+    // A tool can drop a net together with the last item on it.
+    let (had, has) = (used_nets(before), used_nets(&expected));
+    let dropped = |name: &str| {
+        had.contains(name) && !has.contains(name) && after.board.net_by_name(name).is_none()
+    };
+    let nets = expected.board.nets.iter().enumerate();
+    let nets = nets.filter(|(_, net)| dropped(&net.name));
+    ours.nets = nets.map(|(i, _)| i).collect();
     let ours = expected.content_except(&ours);
     changed.extend(after.content_except(&theirs).differences(&ours));
     changed.into_iter().collect()

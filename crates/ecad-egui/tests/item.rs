@@ -5,7 +5,7 @@ mod fixture;
 use std::collections::BTreeSet;
 
 use ecad_draw::Owner;
-use ecad_egui::{ItemEvents, ItemView, MemoryModels, Scene3dData};
+use ecad_egui::{ItemEvents, ItemModel, ItemPanes, ItemView, MemoryModels, Scene3dData};
 use ecad_model::board::{Component, Model3d, ModelSource};
 use ecad_model::geometry::{Contour, mm};
 use ecad_model::schematic::{Pin, SchGraphic, SchSymbol, UnitBody};
@@ -236,4 +236,65 @@ fn a_selected_pin_comes_into_view() {
     assert!(!window().contains_rect(shown.pin(window(), 0)), "stays put");
     shown.press(NEXT);
     assert_eq!(shown.item.unit(), 1, "the choice of a person holds");
+}
+
+/// PV-V2D-5.5: the pads of a selected pin come into view, and a host puts its own controls and model in the panes.
+#[test]
+fn a_host_adds_pads_controls_and_its_own_model() {
+    let board = footprint(block());
+    let data = scene(&board);
+    let mut item = ItemView::new(SourceFormat::KiCad).with_footprint(&board);
+    let mut host = Host::new();
+    let mut selected = BTreeSet::new();
+    let mut frame = |item: &mut ItemView, selected: &BTreeSet<String>, tell: bool| {
+        let mut shown = None;
+        host.frame(|ui| {
+            let panes = ItemPanes {
+                pads: selected.iter().map(|_| 0).collect(),
+                footprint: Some(&mut |ui, view| {
+                    shown = Some(ui.max_rect());
+                    ui.label(format!("{} layers", view.drawing().layers.len()));
+                }),
+                model: Some(ItemModel {
+                    data: &data,
+                    show: &mut |ui| {
+                        ui.label("Drawn by the host");
+                        tell.then(|| ui.max_rect())
+                    },
+                }),
+            };
+            item.show_with(ui, selected, panes);
+        });
+        let labels = host.nodes.iter().filter(|(_, n)| n.role() == Role::Label);
+        let labels = labels.filter_map(|(_, n)| n.value().map(str::to_owned));
+        (labels.collect::<Vec<_>>(), shown.expect("a pane"))
+    };
+    let (labels, pane) = frame(&mut item, &selected, true);
+    let layers = item.footprint_view().map(|v| v.drawing().layers.len());
+    let layers = format!("{} layers", layers.expect("a footprint"));
+    for text in [
+        "R_0603",
+        &layers,
+        "Drawn by the host",
+        "3D model",
+        "12 triangles",
+    ] {
+        assert!(labels.iter().any(|l| l == text), "{text} in {labels:?}");
+    }
+    let (labels, _) = frame(&mut item, &selected, false);
+    assert!(!labels.contains(&"12 triangles".into()), "{labels:?}");
+
+    let pad = |item: &mut ItemView| {
+        let view = item.footprint_view().expect("a footprint");
+        let bounds = view.owner_bounds()[&Owner::Pad(0)];
+        view.screen_rect(pane, &bounds)
+    };
+    let view = item.footprint_view().expect("a footprint");
+    view.set_zoom_factor(40.0);
+    frame(&mut item, &selected, true);
+    assert!(!pane.contains_rect(pad(&mut item)));
+    selected.insert("1".to_owned());
+    frame(&mut item, &selected, true);
+    frame(&mut item, &selected, true);
+    assert!(pane.contains_rect(pad(&mut item)));
 }

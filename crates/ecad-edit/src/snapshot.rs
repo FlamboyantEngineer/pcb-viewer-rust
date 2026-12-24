@@ -137,6 +137,7 @@ pub(crate) struct Except {
     pub(crate) parts: HashSet<usize>,
     pub(crate) tracks: HashSet<usize>,
     pub(crate) vias: HashSet<usize>,
+    pub(crate) nets: HashSet<usize>,
 }
 
 impl Except {
@@ -230,7 +231,9 @@ impl Snapshot {
         let stack = (&b.stackup, b.copper_layer_count, &b.negative_planes);
         add("board", vec![hashed(&(shape, look, stack))]);
         add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
-        let nets = b.nets.iter().map(|n| hashed(&(&n.name, &n.class)));
+        let nets = b.nets.iter().enumerate();
+        let nets = nets.filter(|(i, _)| !except.nets.contains(i));
+        let nets = nets.map(|(_, n)| hashed(&(&n.name, &n.class)));
         add("nets", sorted(nets));
         let components = b.components.iter().enumerate();
         let components = components.filter(|(i, _)| !except.has(Some(*i)));

@@ -10,13 +10,23 @@ use ecad_model::Board;
 use super::{DrawingView, no_drawing};
 
 impl DrawingView {
+    /// Shows the layers that this side of the board shows by default.
+    #[cfg(feature = "legend")]
+    pub(crate) fn show_default_layers(&mut self) {
+        self.switched.clear();
+        let layers = self.drawing.layers.iter();
+        self.visible = layers.map(|l| (l.key.clone(), l.visible)).collect();
+        self.active_layer = None;
+    }
+
     /// Shows `board`, of which this view has a drawing, from the side in `options`
     /// ([`Drawing::seen_from`](ecad_draw::Drawing::seen_from)).
     ///
     /// The view keeps its place, its zoom, its active layer and the layers that were switched;
-    /// a layer still at its default takes that of the new side. Layers that look the same from
-    /// both sides are not prepared or uploaded again. The drawing is copied only when the host
-    /// holds on to it.
+    /// a layer still at its default takes that of the new side. A switched layer comes back as
+    /// it was left when the board is turned back, also when the other side has it so by default.
+    /// Layers that look the same from both sides are not prepared or uploaded again. The drawing
+    /// is copied only when the host holds on to it.
     pub fn set_side(&mut self, board: &Board, options: &BoardOptions) {
         let drawing = std::mem::replace(&mut self.drawing, Arc::new(no_drawing()));
         let mut prepared = HashMap::new();
@@ -24,8 +34,14 @@ impl DrawingView {
         for ((layer, mesh), bounds) in layers.zip(&mut self.item_bounds.0) {
             let made = (layer.color, mesh.take(), std::mem::take(bounds));
             prepared.insert(layer.key.clone(), made);
-            if self.visible.get(&layer.key) == Some(&layer.visible) {
+            let Some(&shown) = self.visible.get(&layer.key) else {
+                continue;
+            };
+            if shown == layer.visible && self.switched.get(&layer.key) != Some(&shown) {
+                self.switched.remove(&layer.key);
                 self.visible.remove(&layer.key);
+            } else {
+                self.switched.insert(layer.key.clone(), shown);
             }
         }
         let drawing = Arc::unwrap_or_clone(drawing).seen_from(board, options);
@@ -153,5 +169,37 @@ mod tests {
         view.visible.insert(front.clone(), true);
         view.set_side(&b, &from(Side::Top));
         assert!(view.is_visible(&front) && !view.is_visible(&back));
+    }
+
+    /// PV-V2D-1.11: a switched layer comes back as it was left, although the other side has it
+    /// so by default.
+    #[test]
+    fn a_layer_switched_to_the_default_of_the_other_side_stays_switched() {
+        let b = fabricated();
+        let mut view = DrawingView::new(arc(board_drawing(&b, &from(Side::Top))));
+        let [front, back] = [Side::Top, Side::Bottom].map(|s| Layer::Fabrication(s).key());
+        view.visible.insert(front.clone(), false);
+        for side in [Side::Bottom, Side::Top] {
+            view.set_side(&b, &from(side));
+            assert!(!view.is_visible(&front), "{side:?}");
+            assert_eq!(view.is_visible(&back), side == Side::Bottom);
+        }
+        view.visible.insert(front.clone(), true);
+        view.set_side(&b, &from(Side::Bottom));
+        assert!(!view.is_visible(&front), "back at its default");
+    }
+
+    /// PV-V2D-4.4: after `Defaults` no layer counts as switched.
+    #[cfg(feature = "legend")]
+    #[test]
+    fn default_layers_follow_the_side_again() {
+        let b = fabricated();
+        let mut view = DrawingView::new(arc(board_drawing(&b, &from(Side::Top))));
+        let front = Layer::Fabrication(Side::Top).key();
+        view.visible.insert(front.clone(), false);
+        view.set_side(&b, &from(Side::Bottom));
+        view.show_default_layers();
+        view.set_side(&b, &from(Side::Top));
+        assert!(view.is_visible(&front));
     }
 }
