@@ -10,6 +10,7 @@
 //! - [`scale`]: one colour scale for every view, its bounds and its ticks.
 //! - [`palette`]: the colours of a scale.
 //! - [`phasor`]: complex amplitudes to magnitudes, phases and the vector at a moment.
+//! - [`cycle`]: numbers that swing, kept once for all moments of a cycle.
 //! - [`arrows`]: vectors at points to arrows to draw.
 //! - [`trace`]: lines that follow a vector field, and paths a host has.
 //! - [`volume`]: values in space, and their slices on a plane.
@@ -41,6 +42,7 @@ mod chain;
 pub mod compare;
 pub mod contour;
 pub mod cut;
+pub mod cycle;
 pub mod frame;
 pub mod gaps;
 pub mod geometry;
@@ -59,6 +61,7 @@ pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
 pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Registered, Stated};
 pub use contour::{Contour, Contours, contours};
 pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
+pub use cycle::Cycle;
 pub use frame::{FieldInfo, FrameId};
 pub use gaps::{GapRegion, GapRegions, gap_regions, grid_gaps};
 pub use geometry::{Plane, Transform, V3};
@@ -68,7 +71,7 @@ pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};
 pub use playback::{FrameCache, LoopMode, Playback, Ticket};
 pub use profile::{ProfilePoint, Spacing, profile, profile_on, profile_with};
-pub use sample::{Reading, Samples, Validity, Value, blend};
+pub use sample::{Reading, Samples, Stamp, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
 pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing, VectorSource};
 pub use volume::{Grid3, PlaneStack, Volume, VolumeHit, plane_box, slice};
@@ -98,6 +101,8 @@ pub enum FieldError {
     Revision,
     /// A bound, step or limit that is not a usable number.
     Range,
+    /// Something is not given for every moment of a cycle, or the moment has no phase.
+    Phase,
 }
 
 impl std::fmt::Display for FieldError {
@@ -109,6 +114,7 @@ impl std::fmt::Display for FieldError {
             Self::Transform => write!(f, "a transform or axis is not usable"),
             Self::Revision => write!(f, "the data belongs to another revision of the geometry"),
             Self::Range => write!(f, "a bound, step or limit is not usable"),
+            Self::Phase => write!(f, "there is no cycle to take a moment of"),
         }
     }
 }

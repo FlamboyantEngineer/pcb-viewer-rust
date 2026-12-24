@@ -20,6 +20,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **1.4** `Samples::version` differs between any two sets of samples. Views upload a set once.
 - **1.5** `Grid2` has samples at equal steps in two directions, which need not be perpendicular.
   `Interpolation::Nearest` shows a cell around each sample.
+- **1.6** A `Cycle` keeps what a number or the length of a vector has of the cosine and of the sine.
+  `Cycle::at` gives the samples of an angle without working them out, and they read as those that
+  `phasor::instant` makes. All angles share one `Samples::stamp`. `Cycle::stats` holds every moment.
 
 ## PV-FIELD-2 Colour scale
 
@@ -51,6 +54,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **3.6** `FineSurface` divides the large triangles of a body until no edge is longer than a step, so
   that `on_fine` can give every side values of its own. Triangles beside each other are divided at the
   same points. It is made once and shared by the layers of all frames.
+- **3.7** `FieldLayer::turned` gives the layer of a `Cycle` at the phase of another frame, with the same
+  scale. Samples that are not of a cycle and a frame without a phase are refused.
 
 ## PV-FIELD-4 Drawing
 
@@ -67,6 +72,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
   that comes round again uploads nothing. A view keeps at most 128 MiB each of values in buffers, of
   grids and of arrows and lines that it does not draw, the least recently drawn go first. Meshes that
   are not drawn are freed.
+- **4.11** The shader works out the phase of a `Cycle`. The amplitudes are uploaded once, and another
+  angle uploads nothing.
 - **4.5** A layer of another revision is not drawn and not probed until its scene is back.
 - **4.6** Meshes that load later or are filtered keep the values given for them.
 - **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of

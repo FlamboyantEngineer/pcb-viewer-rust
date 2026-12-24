@@ -1,10 +1,12 @@
 //! A field bound to surfaces.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, Grid2, Reading, Samples, Stats, Transform, V3, Validity,
-    blend,
+    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, Transform, V3,
+    Validity, blend,
 };
 
 use super::{Inspect, SampleId};
@@ -224,14 +226,71 @@ impl FieldLayer {
         self.revision
     }
 
-    /// Counts and bounds of all samples given.
+    /// Counts and bounds of all samples given. Of the moment of a [`Cycle`](ecad_field::Cycle)
+    /// those of the whole cycle, so that one scale fits every moment.
     pub fn stats(&self) -> Stats {
         let mut seen = std::collections::BTreeSet::new();
         let sets = self.parts.iter().map(|p| p.samples.samples());
-        sets.filter(|s| seen.insert(s.version()))
-            .map(|s| Stats::of(s.iter()))
+        sets.filter(|s| seen.insert(s.stamp().number()))
+            .map(|s| match s.cycle() {
+                Some((cycle, _)) => cycle.stats(),
+                None => Stats::of(s.iter()),
+            })
             .reduce(Stats::union)
             .unwrap_or_else(|| Stats::of([]))
+    }
+
+    /// The layer at another moment of the cycles it was made of, the phase of `frame`. No sample is
+    /// read or copied, and a view that has shown any moment uploads nothing for this one.
+    ///
+    /// # Errors
+    /// [`FieldError::Phase`] when `frame` has no phase or some of the samples are not of a
+    /// [`Cycle`](ecad_field::Cycle).
+    pub fn turned(&self, frame: &FrameId) -> Result<Self, FieldError> {
+        let degrees = frame.phase.ok_or(FieldError::Phase)?;
+        let turn = |s: &Samples| s.turned(degrees).ok_or(FieldError::Phase);
+        // One grid lies on many meshes, and stays one.
+        let mut grids: HashMap<*const Grid2, Arc<Grid2>> = HashMap::new();
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            let samples = match &part.samples {
+                SurfaceSamples::Vertices(s) => SurfaceSamples::Vertices(turn(s)?),
+                SurfaceSamples::Triangles(s) => SurfaceSamples::Triangles(turn(s)?),
+                SurfaceSamples::Cells {
+                    values,
+                    of_triangle,
+                } => SurfaceSamples::Cells {
+                    values: turn(values)?,
+                    of_triangle: Arc::clone(of_triangle),
+                },
+                SurfaceSamples::Grid { grid, reach } => {
+                    let grid = match grids.entry(Arc::as_ptr(grid)) {
+                        Entry::Occupied(made) => Arc::clone(made.get()),
+                        Entry::Vacant(place) => {
+                            let made = grid.turned(degrees).ok_or(FieldError::Phase)?;
+                            Arc::clone(place.insert(Arc::new(made)))
+                        }
+                    };
+                    SurfaceSamples::Grid {
+                        grid,
+                        reach: *reach,
+                    }
+                }
+            };
+            parts.push(Part {
+                place: part.place.clone(),
+                samples,
+            });
+        }
+        Ok(Self {
+            info: FieldInfo {
+                frame: *frame,
+                ..self.info.clone()
+            },
+            scale: self.scale.clone(),
+            parts,
+            ..*self
+        })
     }
 
     fn put(

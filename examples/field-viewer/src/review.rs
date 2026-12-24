@@ -9,7 +9,7 @@ use ecad_egui::review::{
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dView};
 use ecad_egui::section::SectionPlane;
-use ecad_field::{FieldError, FrameMatch, Stated, Ticket};
+use ecad_field::{FieldError, FrameId, FrameMatch, Stated, Ticket};
 use eframe::egui;
 
 use crate::fields::Field;
@@ -42,6 +42,32 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
+    /// The same in another frame, from the cycles of the field and the echo. `None` for a field that
+    /// does not swing.
+    fn turned(&self, frame: &FrameId) -> Option<Self> {
+        let turn = |l: &FieldLayer| l.turned(frame).ok().map(Arc::new);
+        if let Some(Ok(difference)) = &self.difference {
+            let made = difference.turned(frame).ok()?;
+            let [a, b] = made.fields().clone();
+            return Some(Self {
+                a,
+                b: Some(b),
+                difference: Some(Ok(made)),
+            });
+        }
+        Some(Self {
+            a: turn(&self.a)?,
+            b: match &self.b {
+                Some(b) => Some(turn(b)?),
+                None => None,
+            },
+            difference: match &self.difference {
+                Some(Err(why)) => Some(Err(why.clone())),
+                Some(Ok(_)) | None => None,
+            },
+        })
+    }
+
     /// The layer of the first 3D view and the 2D view.
     pub fn first(&self, compare: Compare) -> Option<Arc<FieldLayer>> {
         match (compare, &self.difference) {
@@ -106,6 +132,8 @@ pub(crate) struct Frames {
     pub bodies: Bodies,
     waiting: Vec<FrameRequest>,
     busy: Option<(Ticket, Receiver<Answer>)>,
+    /// The first frame that was made, which all others follow from when the field swings.
+    first: Option<Arc<Loaded>>,
 }
 
 impl Frames {
@@ -135,6 +163,7 @@ impl Frames {
             // What is still being made for the old field has no ticket in this one.
             self.sequence = made.ok();
             self.waiting.clear();
+            self.first = None;
             self.from = Some(from);
         }
         if self.limit.is_none() {
@@ -161,7 +190,10 @@ impl Frames {
                     match made {
                         Ok(made) => {
                             let bytes = made.bytes();
-                            sequence.accept(ticket, Arc::new(made), bytes);
+                            let made = Arc::new(made);
+                            if sequence.accept(ticket, Arc::clone(&made), bytes) {
+                                self.first.get_or_insert(made);
+                            }
                         }
                         Err(_) => sequence.fail(ticket),
                     }
@@ -176,6 +208,13 @@ impl Frames {
         let asked = sequence.update(ctx);
         self.waiting.extend(asked);
         self.waiting.retain(|w| sequence.is_open(w.ticket));
+        if let Some(first) = &self.first {
+            // Another moment costs no work and no memory of its own.
+            self.waiting.retain(|w| match first.turned(&w.frame) {
+                Some(made) => !sequence.accept(w.ticket, Arc::new(made), 0),
+                None => true,
+            });
+        }
         let current = sequence.current().index;
         state.frame = current;
         state.play = sequence.playback().is_playing();

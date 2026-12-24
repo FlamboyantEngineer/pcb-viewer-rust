@@ -221,6 +221,18 @@ pub(crate) fn frame(
     Ok((plane.point(from), step))
 }
 
+impl Grid2 {
+    /// The grid with its samples at another angle of their [`Cycle`](crate::Cycle), in degrees.
+    /// `None` when they are not of one.
+    #[must_use]
+    pub fn turned(&self, degrees: f64) -> Option<Self> {
+        Some(Self {
+            samples: self.samples.turned(degrees)?,
+            ..self.clone()
+        })
+    }
+}
+
 impl<T: Value> Grid2<T> {
     /// A grid of `size[0]` by `size[1]` samples.
     ///

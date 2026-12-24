@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use ecad_field::{ColorScale, Grid2, Interpolation, Palette, Samples, Validity};
+use ecad_field::cycle::Amplitudes;
+use ecad_field::{ColorScale, Cycle, Grid2, Interpolation, Palette, Samples, Stamp, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
 use super::Inspect;
@@ -46,7 +47,7 @@ pub(super) struct Surface {
 }
 
 /// The names of the uniforms, in the order of their locations.
-const UNIFORMS: [&str; 19] = [
+const UNIFORMS: [&str; 21] = [
     "u_vp",
     "u_model",
     "u_grid",
@@ -66,6 +67,8 @@ const UNIFORMS: [&str; 19] = [
     "u_density",
     "u_clip",
     "u_only_gaps",
+    "u_form",
+    "u_turn",
 ];
 
 /// The GL objects of one view's fields.
@@ -188,47 +191,121 @@ impl Surface {
     }
 }
 
-/// A value as the shader takes it: the number, then a flag for each reason to have none.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-struct Packed {
-    value: f32,
-    none: [u8; 4],
+/// How the numbers of samples are given to the shader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// As they are.
+    Plain,
+    /// As the two parts of a number that swings.
+    Number,
+    /// As the two parts of a vector whose length counts.
+    Length,
 }
 
-fn packed(samples: &Samples, i: usize) -> Packed {
-    let reading = samples.get(i);
-    let flag = |v: Validity| u8::from(reading.validity() == v) * 255;
-    Packed {
-        value: reading.value().unwrap_or(0.0),
-        none: [
+impl Form {
+    fn of(samples: &Samples) -> Self {
+        match samples.cycle().map(|(cycle, _)| cycle.amplitudes()) {
+            None => Self::Plain,
+            Some(Amplitudes::Number(_)) => Self::Number,
+            Some(Amplitudes::Length(_)) => Self::Length,
+        }
+    }
+
+    /// Numbers in each part.
+    fn width(self) -> usize {
+        match self {
+            Self::Plain | Self::Number => 1,
+            Self::Length => 3,
+        }
+    }
+
+    fn parts(self) -> usize {
+        match self {
+            Self::Plain => 1,
+            Self::Number | Self::Length => 2,
+        }
+    }
+
+    /// What a texel holds, and texels for each sample.
+    fn texel(self) -> ((u32, u32, u32), usize) {
+        match self {
+            Self::Plain => ((glow::RG32F, glow::RG, glow::FLOAT), 1),
+            Self::Number => ((glow::RGBA32F, glow::RGBA, glow::FLOAT), 1),
+            Self::Length => ((glow::RGBA32F, glow::RGBA, glow::FLOAT), 2),
+        }
+    }
+}
+
+/// The two parts of a sample and why it has no value. Plain numbers have a first part only.
+fn parts(samples: &Samples, i: usize) -> ([[f32; 3]; 2], Validity) {
+    let Some((cycle, _)) = samples.cycle() else {
+        let reading = samples.get(i);
+        let value = reading.value().unwrap_or(0.0);
+        return ([[value, 0.0, 0.0], [0.0; 3]], reading.validity());
+    };
+    let found = match cycle.amplitudes() {
+        Amplitudes::Number(list) => list.get(i).map(|n| n.map(|v| [v, 0.0, 0.0])),
+        Amplitudes::Length(list) => list.get(i).copied(),
+    };
+    (found.unwrap_or_default(), cycle.validity(i))
+}
+
+/// The samples of a draw in the order of its vertices, as 32 bits each: the parts, then a byte for
+/// each reason to have no value.
+fn vertex_values(samples: &SurfaceSamples, triangles: usize) -> Vec<u32> {
+    let list = samples.samples();
+    let form = Form::of(list);
+    let mut out = Vec::new();
+    let mut put = |i: usize, times: usize| {
+        let (parts, validity) = parts(list, i);
+        let flag = |v: Validity| u8::from(validity == v) * 255;
+        let none = [
             flag(Validity::Masked),
             flag(Validity::Missing),
             flag(Validity::NotFinite),
             0,
-        ],
-    }
-}
-
-/// The values of a draw in the order of its vertices.
-fn vertex_values(samples: &SurfaceSamples, triangles: usize) -> Vec<Packed> {
-    let threefold = |s: &Samples, of: &dyn Fn(usize) -> usize| {
-        (0..triangles).flat_map(|t| [packed(s, of(t)); 3]).collect()
+        ];
+        for _ in 0..times {
+            for part in parts.iter().take(form.parts()) {
+                out.extend(part.iter().take(form.width()).map(|v| v.to_bits()));
+            }
+            out.push(u32::from_ne_bytes(none));
+        }
     };
     match samples {
-        SurfaceSamples::Vertices(s) => (0..s.len()).map(|i| packed(s, i)).collect(),
-        SurfaceSamples::Triangles(s) => threefold(s, &|t| t),
-        SurfaceSamples::Cells {
-            values,
-            of_triangle,
-        } => threefold(values, &|t| {
-            of_triangle.get(t).map_or(usize::MAX, |c| *c as usize)
+        SurfaceSamples::Vertices(s) => (0..s.len()).for_each(|i| put(i, 1)),
+        SurfaceSamples::Triangles(_) => (0..triangles).for_each(|t| put(t, 3)),
+        SurfaceSamples::Cells { of_triangle, .. } => (0..triangles).for_each(|t| {
+            put(
+                of_triangle.get(t).map_or(usize::MAX, |cell| *cell as usize),
+                3,
+            );
         }),
-        SurfaceSamples::Grid { .. } => Vec::new(),
+        SurfaceSamples::Grid { .. } => {}
+    }
+    out
+}
+
+/// The samples of a grid as texels, row by row. Of a length the second parts come after all rows of
+/// the first ones.
+fn texels(samples: &Samples) -> Vec<f32> {
+    let all = || (0..samples.len()).map(|i| parts(samples, i));
+    let why = |v: Validity| f32::from(v as u8);
+    match Form::of(samples) {
+        Form::Plain => all().flat_map(|([a, _], v)| [a[0], why(v)]).collect(),
+        Form::Number => all()
+            .flat_map(|([a, b], v)| [a[0], why(v), b[0], 0.0])
+            .collect(),
+        Form::Length => {
+            let first = all().flat_map(|([a, _], v)| [a[0], why(v), a[1], a[2]]);
+            let second = all().flat_map(|([_, b], _)| [b[0], 0.0, b[1], b[2]]);
+            first.chain(second).collect()
+        }
     }
 }
 
-/// What an upload of values depends on: the samples, and how they are laid out for the shader.
+/// What an upload of values depends on: what the samples are stored as, by its [`Stamp`], and how it is
+/// laid out for the shader. All moments of a cycle share one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ValueKey {
     /// One value per vertex, for every mesh with that many.
@@ -244,23 +321,23 @@ enum ValueKey {
 
 impl ValueKey {
     fn of(draw: &FieldDraw<'_>) -> Self {
-        let version = draw.samples.samples().version();
+        let stored = draw.samples.samples().stamp().number();
         let mesh = || BufferKey::of(draw.mesh);
         match draw.samples {
-            SurfaceSamples::Vertices(_) => Self::Vertices(version),
-            SurfaceSamples::Triangles(_) => Self::Triangles(version, mesh()),
+            SurfaceSamples::Vertices(_) => Self::Vertices(stored),
+            SurfaceSamples::Triangles(_) => Self::Triangles(stored, mesh()),
             SurfaceSamples::Cells { of_triangle, .. } => {
                 let map = Arc::as_ptr(of_triangle).cast::<u32>().addr();
-                Self::Cells(version, mesh(), map)
+                Self::Cells(stored, mesh(), map)
             }
-            SurfaceSamples::Grid { grid, .. } => Self::Grid(version, grid.size()),
+            SurfaceSamples::Grid { grid, .. } => Self::Grid(stored, grid.size()),
         }
     }
 }
 
 /// What an upload was made of.
 struct Numbers {
-    values: Weak<[f32]>,
+    stored: Weak<Stamp>,
     /// Also keeps the address of the map in a [`ValueKey`] from being given to another one.
     map: Option<Weak<[u32]>>,
 }
@@ -274,7 +351,7 @@ impl Numbers {
             | SurfaceSamples::Grid { .. } => None,
         };
         Self {
-            values: Arc::downgrade(samples.samples().values()),
+            stored: Arc::downgrade(samples.samples().stamp()),
             map,
         }
     }
@@ -282,7 +359,7 @@ impl Numbers {
 
 impl Source for Numbers {
     fn is_held(&self) -> bool {
-        self.values.is_held() && self.map.as_ref().is_none_or(Source::is_held)
+        self.stored.is_held() && self.map.as_ref().is_none_or(Source::is_held)
     }
 }
 
@@ -315,7 +392,7 @@ impl FieldGpu {
                     include_str!("colors.glsl"),
                     include_str!("field.frag")
                 ),
-                &["a_pos", "a_normal", "a_value", "a_none"],
+                &["a_pos", "a_normal", "a_first", "a_none", "a_second"],
             );
             self.failed = self.program.is_none();
             if let Some(program) = self.program {
@@ -372,19 +449,16 @@ impl FieldGpu {
             return *t;
         }
         let largest = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(0) as usize;
-        let t = if grid.size().iter().all(|n| *n <= largest) {
-            let texels: Vec<[f32; 2]> = grid
-                .samples()
-                .iter()
-                .map(|r| {
-                    let v = r.value().unwrap_or(0.0);
-                    [v, f32::from(r.validity() as u8)]
-                })
-                .collect();
-            self.uploaded.values += size_of_val(texels.as_slice()) as u64;
-            let bytes = Some(bytemuck::cast_slice(&texels));
-            let format = (glow::RG32F, glow::RG, glow::FLOAT);
-            texture(gl, grid.size().map(|n| n as i32), format, bytes)
+        let (format, each) = Form::of(grid.samples()).texel();
+        let [width, height] = grid.size();
+        let size = [width, height * each];
+        let mut bytes = 0;
+        let t = if size.iter().all(|n| *n <= largest) {
+            let texels = texels(grid.samples());
+            bytes = size_of_val(texels.as_slice());
+            self.uploaded.values += bytes as u64;
+            let list = Some(bytemuck::cast_slice(&texels));
+            texture(gl, size.map(|n| n as i32), format, list)
         } else {
             None
         };
@@ -392,8 +466,8 @@ impl FieldGpu {
             log::warn!("a grid of {:?} samples is not drawn", grid.size());
             self.refused += 1;
         }
-        let size = t.map_or(0, |_| size_of_val(&**grid.samples().values()) * 2);
-        self.grids.insert(key, t, size, Numbers::of(draw.samples));
+        let held = t.map_or(0, |_| bytes);
+        self.grids.insert(key, t, held, Numbers::of(draw.samples));
         t
     }
 
@@ -536,12 +610,19 @@ impl FieldGpu {
             values = Some(self.values(gl, draw)?);
         }
         let u = |name: &str| self.uniforms.get(name);
+        let samples = draw.samples.samples();
+        let form = Form::of(samples);
+        let turn = samples
+            .cycle()
+            .map_or([1.0, 0.0], |(_, degrees)| Cycle::factors(degrees));
         let c = draw.scale.coefficients();
         unsafe {
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(palette));
             gl.uniform_matrix_4_f32_slice(u("u_model"), false, &draw.mesh.transform);
             gl.uniform_1_i32(u("u_grid"), mode);
+            gl.uniform_1_i32(u("u_form"), form as i32);
+            gl.uniform_2_f32(u("u_turn"), turn[0] as f32, turn[1] as f32);
             gl.uniform_1_i32(u("u_only_gaps"), i32::from(draw.inspect.only_gaps));
             gl.uniform_1_i32(u("u_log"), i32::from(c.log));
             gl.uniform_1_i32(u("u_wrap"), i32::from(c.wrap));
@@ -562,18 +643,23 @@ impl FieldGpu {
             if let Some(values) = values {
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(values));
                 // The scene has its normals at location 1.
-                gl.enable_vertex_attrib_array(2);
-                gl.vertex_attrib_pointer_f32(2, 1, glow::FLOAT, false, 8, 0);
+                let part = form.width() as i32;
+                let flags = part * form.parts() as i32 * 4;
+                for (at, offset) in [(2, 0), (4, part * 4)].into_iter().take(form.parts()) {
+                    gl.enable_vertex_attrib_array(at);
+                    gl.vertex_attrib_pointer_f32(at, part, glow::FLOAT, false, flags + 4, offset);
+                }
                 gl.enable_vertex_attrib_array(3);
-                gl.vertex_attrib_pointer_f32(3, 3, glow::UNSIGNED_BYTE, true, 8, 4);
+                gl.vertex_attrib_pointer_f32(3, 3, glow::UNSIGNED_BYTE, true, flags + 4, flags);
             }
             if apart {
                 gl.draw_arrays(glow::TRIANGLES, 0, count);
             } else {
                 gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
             }
-            gl.disable_vertex_attrib_array(2);
-            gl.disable_vertex_attrib_array(3);
+            for at in 2..=4 {
+                gl.disable_vertex_attrib_array(at);
+            }
             gl.depth_func(glow::LEQUAL);
         }
         Some(())
@@ -609,7 +695,7 @@ impl FieldGpu {
         made.shared.insert(key, surface());
         made.apart.insert(key, surface());
         let numbers = || Numbers {
-            values: Weak::<[f32; 0]>::new(),
+            stored: Weak::new(),
             map: None,
         };
         let buffer = glow::NativeBuffer(id);
@@ -721,7 +807,7 @@ mod tests {
         let triangles = SurfaceSamples::Triangles(two);
         assert!(!shares(&a, &b), "cells of other triangles");
         assert!(!shares(&a, &triangles) && !shares(&b, &triangles));
-        let first = |s| vertex_values(s, 2).first().map(|v| v.value);
+        let first = |s| vertex_values(s, 2).first().map(|v| f32::from_bits(*v));
         assert_eq!(
             [&a, &b, &triangles].map(first),
             [10.0, 20.0, 10.0].map(Some)

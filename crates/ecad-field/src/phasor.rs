@@ -7,6 +7,7 @@
 //! Between samples, blend the phasors and then ask for a phase. Phases themselves do not
 //! blend: halfway between 179° and -179° lies 180°, not 0°.
 
+use crate::cycle::parts;
 use crate::{Reading, Samples, Validity, Value};
 
 /// A complex number: real part, imaginary part.
@@ -42,7 +43,7 @@ pub enum Component {
 }
 
 impl Component {
-    fn axis(self) -> Option<usize> {
+    pub(crate) fn axis(self) -> Option<usize> {
         match self {
             Self::X => Some(0),
             Self::Y => Some(1),
@@ -118,7 +119,7 @@ pub fn phase_degrees(phasors: &Samples<Phasor>, which: Component) -> Option<Samp
 }
 
 /// Sine and cosine, exact at quarter turns, so a component that is 0 there comes out as 0.
-fn sin_cos(degrees: f64) -> (f64, f64) {
+pub(crate) fn sin_cos(degrees: f64) -> (f64, f64) {
     let turn = degrees.rem_euclid(360.0);
     let quarter = (turn / 90.0).floor();
     let (s, c) = (turn - quarter * 90.0).to_radians().sin_cos();
@@ -137,21 +138,23 @@ fn sin_cos(degrees: f64) -> (f64, f64) {
 #[must_use]
 pub fn instant(phasors: &Samples<Phasor>, sign: TimeSign, degrees: f64) -> Samples<[f32; 3]> {
     let (s, c) = sin_cos(degrees);
-    let s = match sign {
-        TimeSign::Plus => -s,
-        TimeSign::Minus => s,
-    };
     each(phasors, |p| {
-        Reading::Value(p.map(|[re, im]| {
-            let (a, b) = (f64::from(re) * c, f64::from(im) * s);
-            // What rounding leaves of two parts that cancel would pass for a direction.
-            if (a + b).abs() <= 1e-14 * (a.abs() + b.abs()) {
-                0.0
-            } else {
-                (a + b) as f32
-            }
+        Reading::Value(p.map(|z| {
+            let [a, b] = parts(z, sign);
+            moment(a, b, [c, s])
         }))
     })
+}
+
+/// `a cos + b sin`.
+pub(crate) fn moment(a: f32, b: f32, [cos, sin]: [f64; 2]) -> f32 {
+    let (a, b) = (f64::from(a) * cos, f64::from(b) * sin);
+    // What rounding leaves of two parts that cancel would pass for a direction.
+    if (a + b).abs() <= 1e-14 * (a.abs() + b.abs()) {
+        0.0
+    } else {
+        (a + b) as f32
+    }
 }
 
 /// The greatest length the real vector reaches during a cycle: the long half axis of the

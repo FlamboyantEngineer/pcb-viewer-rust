@@ -1,10 +1,10 @@
 //! Values with what is known about each of them. A value that is not there is never drawn or
 //! reported as a number.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
-use crate::FieldError;
+use crate::{Cycle, FieldError};
 
 /// A quantity a field can hold at a point: a scalar, a vector, or a complex vector.
 pub trait Value: Copy + Default + PartialEq + Send + Sync + std::fmt::Debug + 'static {
@@ -112,13 +112,48 @@ pub fn blend<T: Value>(corners: &[(Reading<T>, f32)]) -> Reading<T> {
     }
 }
 
+/// Names numbers that are stored once, for as long as something still has them. A renderer that keeps
+/// them too can hold a [`Weak`](std::sync::Weak) of it, to know when they are gone.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stamp(u64);
+
+impl Stamp {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self(next_version()))
+    }
+
+    /// Differs between any two lists stored in this process.
+    #[must_use]
+    pub fn number(&self) -> u64 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Numbers<T> {
+    Given {
+        values: Arc<[T]>,
+        validity: Option<Arc<[Validity]>>,
+    },
+    /// Worked out where they are read. Only numbers of this kind have one.
+    Moment {
+        cycle: Cycle,
+        degrees: f64,
+        factors: [f64; 2],
+        read: fn(&Cycle, usize, [f64; 2]) -> Reading<T>,
+        /// All of them, once something asks for the list.
+        list: Arc<OnceLock<Arc<[T]>>>,
+    },
+}
+
 /// Values by index, with their validity. Clones share the numbers. Every new set has its own
-/// [`Self::version`], by which a renderer knows what it has already uploaded.
+/// [`Self::version`], and what it is stored as has a [`Self::stamp`], by which a renderer knows what
+/// it has already uploaded.
 #[derive(Debug, Clone)]
 pub struct Samples<T = f32> {
-    values: Arc<[T]>,
-    validity: Option<Arc<[Validity]>>,
+    numbers: Numbers<T>,
     version: u64,
+    stamp: Arc<Stamp>,
 }
 
 /// A number never given before in this process.
@@ -127,14 +162,49 @@ pub(crate) fn next_version() -> u64 {
     VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
+impl Samples {
+    pub(crate) fn turned_to(cycle: &Cycle, degrees: f64) -> Self {
+        if !degrees.is_finite() {
+            let readings = (0..cycle.len()).map(|i| match cycle.validity(i) {
+                Validity::Valid => Reading::None(Validity::NotFinite),
+                why => Reading::None(why),
+            });
+            return Self::from_readings(readings);
+        }
+        Self {
+            numbers: Numbers::Moment {
+                cycle: cycle.clone(),
+                degrees,
+                factors: Cycle::factors(degrees),
+                read: Cycle::read,
+                list: Arc::default(),
+            },
+            version: next_version(),
+            stamp: Arc::clone(cycle.stamp()),
+        }
+    }
+
+    /// The same cycle at another angle in degrees. `None` when these are not the moment of a
+    /// [`Cycle`].
+    #[must_use]
+    pub fn turned(&self, degrees: f64) -> Option<Self> {
+        self.cycle().map(|(cycle, _)| cycle.at(degrees))
+    }
+}
+
 impl<T: Value> Samples<T> {
+    fn given(values: Arc<[T]>, validity: Option<Arc<[Validity]>>) -> Self {
+        let stamp = Stamp::new();
+        Self {
+            numbers: Numbers::Given { values, validity },
+            version: stamp.number(),
+            stamp,
+        }
+    }
+
     /// Values that all count, except those that are not numbers.
     pub fn new(values: impl Into<Arc<[T]>>) -> Self {
-        Self {
-            values: values.into(),
-            validity: None,
-            version: next_version(),
-        }
+        Self::given(values.into(), None)
     }
 
     /// Values with one validity each.
@@ -152,11 +222,7 @@ impl<T: Value> Samples<T> {
                 got: validity.len(),
             });
         }
-        Ok(Self {
-            values,
-            validity: Some(validity),
-            version: next_version(),
-        })
+        Ok(Self::given(values, Some(validity)))
     }
 
     /// Values from readings.
@@ -165,41 +231,62 @@ impl<T: Value> Samples<T> {
             .into_iter()
             .map(|r| (r.value().unwrap_or_default(), r.validity()))
             .unzip();
-        Self {
-            values: values.into(),
-            validity: validity
-                .iter()
-                .any(|v| *v != Validity::Valid)
-                .then(|| validity.into()),
-            version: next_version(),
-        }
+        let gaps = validity.iter().any(|v| *v != Validity::Valid);
+        Self::given(values.into(), gaps.then(|| validity.into()))
     }
 
     /// Number of samples.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.values.len()
+        match &self.numbers {
+            Numbers::Given { values, .. } => values.len(),
+            Numbers::Moment { cycle, .. } => cycle.len(),
+        }
     }
 
     /// Whether there are none.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.len() == 0
     }
 
-    /// The numbers as given, valid or not.
+    /// The numbers as given, valid or not. Those of a moment of a [`Cycle`] are worked out by the
+    /// first call, and are 0 where there is none.
     #[must_use]
     pub fn values(&self) -> &Arc<[T]> {
-        &self.values
+        match &self.numbers {
+            Numbers::Given { values, .. } => values,
+            Numbers::Moment { list, .. } => {
+                list.get_or_init(|| self.iter().map(|r| r.value().unwrap_or_default()).collect())
+            }
+        }
+    }
+
+    /// The cycle these are a moment of, and its angle in degrees.
+    #[must_use]
+    pub fn cycle(&self) -> Option<(&Cycle, f64)> {
+        match &self.numbers {
+            Numbers::Given { .. } => None,
+            Numbers::Moment { cycle, degrees, .. } => Some((cycle, *degrees)),
+        }
     }
 
     /// What is known at an index. Outside the samples nothing is: [`Validity::Missing`].
     #[must_use]
     pub fn get(&self, i: usize) -> Reading<T> {
-        let Some(&v) = self.values.get(i) else {
+        let (values, validity) = match &self.numbers {
+            Numbers::Given { values, validity } => (values, validity),
+            Numbers::Moment {
+                cycle,
+                factors,
+                read,
+                ..
+            } => return read(cycle, i, *factors),
+        };
+        let Some(&v) = values.get(i) else {
             return Reading::None(Validity::Missing);
         };
-        match self.validity.as_ref().map_or(Validity::Valid, |m| m[i]) {
+        match validity.as_ref().map_or(Validity::Valid, |m| m[i]) {
             Validity::Valid if v.is_finite() => Reading::Value(v),
             Validity::Valid => Reading::None(Validity::NotFinite),
             why => Reading::None(why),
@@ -215,6 +302,12 @@ impl<T: Value> Samples<T> {
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Names what is stored. The moments of one [`Cycle`] share it, though their numbers differ.
+    #[must_use]
+    pub fn stamp(&self) -> &Arc<Stamp> {
+        &self.stamp
     }
 }
 

@@ -16,9 +16,9 @@ use ecad_egui::scene3d::{Scene3dData, Scene3dView, SceneLayer, ViewPreset};
 use ecad_egui::{Clip, FieldPlane, Projection, SectionPlane, Surroundings};
 use ecad_field::arrows::at_points;
 use ecad_field::{
-    ArrowLength, ArrowStyle, Basis, ColorScale, CompareError, FieldError, FieldInfo, FrameId,
-    FrameMatch, Grid2, Interpolation, LoopMode, Mapping, Plane, Playback, Reading, Samples,
-    SnapshotKey, Stated, Stats, Transform, V3, Validity,
+    ArrowLength, ArrowStyle, Basis, ColorScale, CompareError, Cycle, FieldError, FieldInfo,
+    FrameId, FrameMatch, Grid2, Interpolation, LoopMode, Mapping, Plane, Playback, Reading,
+    Samples, SnapshotKey, Stated, Stats, TimeSign, Transform, V3, Validity,
 };
 use fixture::Harness;
 use pcb_scene3d::mesh::Mesh;
@@ -1173,4 +1173,96 @@ fn a_sequence_that_fits_is_loaded_once_however_often_it_plays() {
     }
     asked.sort_unstable();
     assert_eq!(asked, (0..24).collect::<Vec<_>>());
+}
+
+/// `a cos + b sin` at every vertex, with a gap at one corner of the second piece, which so has no value.
+fn swinging(scene: &Scene3dData, a: f64, b: f64) -> FieldLayer {
+    let scale = ColorScale::linear(-100.0, 100.0).unwrap();
+    let mut layer = FieldLayer::new(scene, info("swing", phase(0)), scale);
+    for mesh in &scene.meshes {
+        let values = mesh.positions().map(|[x, y, _]| {
+            if x > 9.0 && y > 4.0 {
+                Reading::None(Validity::Masked)
+            } else {
+                Reading::Value([(a * f64::from(x)) as f32, b as f32])
+            }
+        });
+        let cycle = Cycle::number(&Samples::from_readings(values), TimeSign::Minus);
+        layer.on_vertices(scene, mesh.id, cycle.at(0.0)).unwrap();
+    }
+    layer
+}
+
+/// What a probe reads at a place of the pieces.
+fn read_at(scene: &Arc<Scene3dData>, layer: &Arc<FieldLayer>, [x, y]: [f32; 2]) -> Reading {
+    let mut view = Scene3dView::new(Arc::clone(scene));
+    view.set_fields(vec![Arc::clone(layer)]);
+    view.camera.preset(ViewPreset::Top);
+    Harness::new().frame_only(|ui| {
+        view.show(ui, &BTreeSet::new());
+    });
+    let at = view.project([x, y, 0.8]).unwrap();
+    view.surface_at(at).unwrap().reading
+}
+
+#[test]
+fn a_layer_turned_to_a_phase_reads_as_one_made_for_it() {
+    let scene = scene();
+    let first = swinging(&scene, 2.0, 30.0);
+    let scale = first.stats();
+    for index in [0, 1, 6, 17] {
+        let frame = phase(index);
+        let (sin, cos) = frame.phase.unwrap().to_radians().sin_cos();
+        let turned = Arc::new(first.turned(&frame).unwrap());
+        assert_eq!(turned.info().frame, frame);
+        assert_eq!(turned.stats(), scale, "one scale for the whole cycle");
+        let want = 2.0 * -4.0 * cos + 30.0 * sin;
+        let got = read_at(&scene, &turned, [-4.0, 1.0]).value().unwrap();
+        assert!(
+            (f64::from(got) - want).abs() < 1e-3,
+            "{index}: {got} {want}"
+        );
+        assert_eq!(read_at(&scene, &turned, [4.0, 1.0]), GAP, "the gap stays");
+    }
+}
+
+#[test]
+fn only_what_swings_can_be_turned() {
+    let scene = scene();
+    let still = layer(&scene, info("still", phase(0)), |_| V(1.0));
+    assert_eq!(still.turned(&phase(3)).err(), Some(FieldError::Phase));
+    let timed = FrameId {
+        time: Some(1.0),
+        ..FrameId::default()
+    };
+    let swings = swinging(&scene, 1.0, 1.0);
+    assert_eq!(swings.turned(&timed).err(), Some(FieldError::Phase));
+}
+
+#[test]
+fn the_difference_of_two_waves_turns_with_them() {
+    let scene = scene();
+    let (a, b) = (swinging(&scene, 2.0, 30.0), swinging(&scene, -1.0, 10.0));
+    let first = Difference::new(
+        &scene,
+        &Arc::new(a.clone()),
+        &Arc::new(b.clone()),
+        STATED,
+        1e-9,
+    );
+    let first = first.unwrap();
+    for index in [0, 5, 13] {
+        let frame = phase(index);
+        let turned = first.turned(&frame).unwrap();
+        let [now_a, now_b] = [&a, &b].map(|l| Arc::new(l.turned(&frame).unwrap()));
+        let made = Difference::new(&scene, &now_a, &now_b, STATED, 1e-9).unwrap();
+        assert_eq!(turned.coverage(), made.coverage());
+        assert_eq!(turned.layer().info().frame, frame);
+        assert_eq!(turned.fields()[1].info().frame, frame);
+        let read = |d: &Difference, x| read_at(&scene, d.layer(), [x, -1.0]).value().unwrap();
+        for x in [-6.0, -2.5] {
+            let (got, want) = (read(&turned, x), read(&made, x));
+            assert!((got - want).abs() < 1e-4, "{index} at {x}: {got} {want}");
+        }
+    }
 }

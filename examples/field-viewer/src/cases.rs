@@ -11,10 +11,12 @@ use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
 use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::{FieldLayer, Projection};
+use ecad_field::phasor::Complex;
 use ecad_field::trace::{in_volume, trace};
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, FrameMatch, Grid2, Ink, Interpolation, Palette, Plane,
-    PlaneStack, Reading, Samples, SnapshotKey, Stated, Tracing, Transform, V3, Validity,
+    ColorScale, Component, Cycle, FieldError, FieldInfo, FrameId, FrameMatch, Grid2, Ink,
+    Interpolation, Palette, Phasor, Plane, PlaneStack, Reading, Samples, SnapshotKey, Stated,
+    TimeSign, Tracing, Transform, V3, Validity,
 };
 use ecad_model::Board;
 use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
@@ -35,7 +37,7 @@ type Failed = Box<dyn std::error::Error>;
 
 /// What a view shows and what has to be seen.
 struct Step {
-    name: &'static str,
+    name: String,
     scene: Arc<Scene3dData>,
     layers: Vec<Arc<FieldLayer>>,
     /// Places with what was put there.
@@ -99,8 +101,8 @@ fn associations() -> Result<Vec<Step>, Failed> {
         made.on_triangles(&scene, id, two.clone())?;
         Arc::new(made)
     };
-    let step = |name, layers: Vec<Arc<FieldLayer>>, seen: [f32; 2], values| Step {
-        name,
+    let step = |name: &str, layers: Vec<Arc<FieldLayer>>, seen: [f32; 2], values| Step {
+        name: name.into(),
         scene: Arc::clone(&scene),
         layers,
         places: inside.into_iter().zip(seen.map(Reading::Value)).collect(),
@@ -198,13 +200,88 @@ fn associations() -> Result<Vec<Step>, Failed> {
     ] {
         let (layers, places) = grid(size, along)?;
         steps.push(Step {
-            name,
+            name: name.into(),
             scene: Arc::clone(&scene),
             layers,
             places,
             values,
             lines: None,
         });
+    }
+    Ok(steps)
+}
+
+/// Numbers and vectors that swing, given on triangles, corners and a grid, at several angles. Only the
+/// first angle of each uploads anything.
+fn cycles() -> Result<Vec<Step>, Failed> {
+    let (scene, id) = plate();
+    let inside = [[1.5, -1.0, 0.0], [-1.5, 1.0, 0.0]];
+    let number =
+        |list: [Reading<Complex>; 4]| Cycle::number(&Samples::from_readings(list), TimeSign::Plus);
+    let length = |list: [Reading<Phasor>; 4]| {
+        let list = Samples::from_readings(list);
+        Cycle::component(&list, Component::Magnitude, TimeSign::Plus)
+    };
+    let [a, b] = [[30.0, 40.0], [-20.0, 45.0]].map(Reading::Value);
+    let u = Reading::Value([[30.0, 0.0], [0.0, 40.0], [5.0, -5.0]]);
+    let v = Reading::Value([[0.0, 10.0], [20.0, 30.0], [-9.0, 12.0]]);
+    // Two rows of a grid, and four corners of which the last is masked.
+    let forms = [
+        (
+            "number",
+            number([a, b, b, a]),
+            number([a, a, a, Reading::None(Validity::Masked)]),
+        ),
+        (
+            "length",
+            length([u, v, v, u]),
+            length([v, v, v, Reading::None(Validity::Masked)]),
+        ),
+    ];
+    let mut steps = Vec::new();
+    for (form, squares, corners) in forms {
+        let [x, y] = PLATE.map(f64::from);
+        let grid = Grid2::new(
+            [2, 2],
+            [-x / 2.0, -y / 2.0, 0.0],
+            [[x, 0.0, 0.0], [0.0, y, 0.0]],
+            squares.at(0.0),
+        )?;
+        let squares_at = [0, 1, 2, 3].map(|i| (grid.position(i % 2, i / 2), i));
+        let grid = Arc::new(grid.with_interpolation(Interpolation::Nearest));
+        let mut on_grid = layer(&scene)?;
+        on_grid.on_grid(&scene, id, &grid, 0.1)?;
+        let mut on_corners = layer(&scene)?;
+        on_corners.on_vertices(&scene, id, corners.at(0.0))?;
+        let mut on_cells = layer(&scene)?;
+        on_cells.on_cells(&scene, id, squares.at(0.0), vec![1, 0])?;
+        let [low, high] = inside;
+        let given = [
+            ("grid", on_grid, &squares, squares_at.to_vec()),
+            ("corners", on_corners, &corners, vec![(low, 1), (high, 3)]),
+            ("cells", on_cells, &squares, vec![(low, 1), (high, 0)]),
+        ];
+        let scale = ColorScale::symmetric(60.0)?;
+        for (on, first, cycle, places) in given {
+            let first = first.with_scale(scale.clone());
+            for (index, degrees) in [0.0, 100.0, 215.0, 0.0].into_iter().enumerate() {
+                let frame = FrameId {
+                    index,
+                    phase: Some(degrees),
+                    ..FrameId::default()
+                };
+                let now = cycle.at(degrees);
+                let places = places.iter().map(|(p, i)| (*p, now.get(*i)));
+                steps.push(Step {
+                    name: format!("cycle-{form}-{on}-{index}"),
+                    scene: Arc::clone(&scene),
+                    layers: vec![Arc::new(first.turned(&frame)?)],
+                    places: places.collect(),
+                    values: (index > 0).then_some(0),
+                    lines: None,
+                });
+            }
+        }
     }
     Ok(steps)
 }
@@ -286,10 +363,10 @@ fn two_boards() -> Result<Vec<Step>, Failed> {
         [(here, want), (to.point(here), want)]
     });
     let places: Vec<_> = places.collect();
-    let step = |name, order, values| -> Result<_, Failed> {
+    let step = |name: &str, order, values| -> Result<_, Failed> {
         let made = Difference::new(&scene, &on(0, order)?, &on(1, order)?, stated, 1e-6)?;
         Ok(Step {
-            name,
+            name: name.into(),
             scene: Arc::clone(&scene),
             layers: vec![Arc::clone(made.with_limit(50.0)?.layer())],
             places: places.clone(),
@@ -359,7 +436,7 @@ fn lines_at_a_masked_corner() -> Result<Step, Failed> {
     let paint = VectorPaint::Flat([255, 220, 0]);
     let drawn = VectorLayer::lines(&scene, info, made, LineStyle::default(), paint)?;
     Ok(Step {
-        name: "lines-at-a-masked-corner",
+        name: "lines-at-a-masked-corner".into(),
         scene,
         layers: vec![Arc::new(heat)],
         places: Vec::new(),
@@ -389,6 +466,7 @@ pub struct Cases {
 
 fn all() -> Result<Vec<Step>, Failed> {
     let mut steps = associations()?;
+    steps.extend(cycles()?);
     steps.extend(two_boards()?);
     steps.push(lines_at_a_masked_corner()?);
     Ok(steps)
@@ -507,7 +585,7 @@ impl Cases {
             writeln!(self.out, "      {line}")?;
         }
         self.wrong += usize::from(!said.is_empty());
-        let path = self.folder.join(step.name).with_extension("png");
+        let path = self.folder.join(&step.name).with_extension("png");
         write(Path::new(&path), image)
     }
 
@@ -567,7 +645,7 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 18);
+        assert_eq!(steps.len(), 42);
         for s in &steps {
             let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
             assert!(s.places.len() + lines >= 2, "{}", s.name);

@@ -7,10 +7,11 @@ use ecad_egui::field::{FieldLayer, FineSurface};
 use ecad_egui::scene3d::{CpuMesh, MeshId, Scene3dData};
 use ecad_field::geometry::add;
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, Grid2, Mapping, Plane, Reading, Samples, V3, Validity,
+    ColorScale, Cycle, FieldError, FieldInfo, Grid2, Mapping, Plane, Reading, Samples, TimeSign,
+    V3, Validity,
 };
 
-use crate::fields::{Field, FieldValue, HEAT, OTHER_PAD, PAD};
+use crate::fields::{Field, FieldValue, HEAT, OTHER_PAD, PAD, amplitude, frame};
 use crate::state::{Covered, State};
 
 /// Samples along the longer side of the board.
@@ -29,19 +30,42 @@ fn number(value: FieldValue) -> f64 {
     }
 }
 
-/// The value at a point in a frame, or none in the three places where `gaps` takes it away. The echo
-/// then lacks one more of its own.
-pub(crate) fn read(field: Field, frame: usize, gaps: bool, p: V3) -> Reading {
+/// Why a point has no value: the three places where `gaps` takes it away, and one more for the echo.
+fn gap(field: Field, gaps: bool, p: V3) -> Option<Validity> {
     let near = |x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1.6;
-    if gaps && (near(3.5, -4.0) || (field == Field::Echo && near(-3.5, -3.0))) {
-        Reading::None(Validity::Masked)
-    } else if gaps && near(-1.5, 2.0) {
-        Reading::None(Validity::Missing)
-    } else if gaps && near(-6.5, -1.5) {
-        Reading::None(Validity::NotFinite)
+    if !gaps {
+        None
+    } else if near(3.5, -4.0) || (field == Field::Echo && near(-3.5, -3.0)) {
+        Some(Validity::Masked)
+    } else if near(-1.5, 2.0) {
+        Some(Validity::Missing)
+    } else if near(-6.5, -1.5) {
+        Some(Validity::NotFinite)
     } else {
-        Reading::Value(number(field.at(p, frame)) as f32)
+        None
     }
+}
+
+/// The value at a point in a frame, or none in the places where `gaps` takes it away.
+pub(crate) fn read(field: Field, frame: usize, gaps: bool, p: V3) -> Reading {
+    match gap(field, gaps, p) {
+        Some(why) => Reading::None(why),
+        None => Reading::Value(number(field.at(p, frame)) as f32),
+    }
+}
+
+/// The values of the state's field at points. Of a wave the moment of its cycle, so that the layer of
+/// one frame has what every other needs.
+fn samples(field: Field, state: &State, points: impl Iterator<Item = V3>) -> Samples {
+    let phase = amplitude(field, [0.0; 3]).and(frame(state.frame).phase);
+    let Some(phase) = phase else {
+        return Samples::from_readings(points.map(|p| read(field, state.frame, state.gaps, p)));
+    };
+    let swings = points.map(|p| match gap(field, state.gaps, p) {
+        Some(why) => Reading::None(why),
+        None => Reading::Value(amplitude(field, p).unwrap_or_default().map(|v| v as f32)),
+    });
+    Cycle::number(&Samples::from_readings(swings), TimeSign::Minus).at(phase)
 }
 
 /// The scale of a field over `stats`, or over the bounds the state asks for.
@@ -191,22 +215,12 @@ pub fn heatmap(
         if let Some(side) = side {
             layer.on_grid(scene, mesh.id, &grids[side], REACH)?;
         } else if let Some(fine) = bodies.of(scene, mesh.id)? {
-            let values = fine
-                .points()
-                .map(|p| read(field, state.frame, state.gaps, p));
-            layer.on_fine(scene, &fine, Samples::from_readings(values))?;
+            layer.on_fine(scene, &fine, samples(field, state, fine.points()))?;
         } else {
             let place = mesh.transform.map(f64::from);
             let place = ecad_field::Transform::new(place)?;
-            let values = mesh.positions().map(|p| {
-                read(
-                    field,
-                    state.frame,
-                    state.gaps,
-                    place.point(p.map(f64::from)),
-                )
-            });
-            layer.on_vertices(scene, mesh.id, Samples::from_readings(values))?;
+            let points = mesh.positions().map(|p| place.point(p.map(f64::from)));
+            layer.on_vertices(scene, mesh.id, samples(field, state, points))?;
         }
     }
     let stats = match state.on {
@@ -239,7 +253,12 @@ fn grid(scene: &Scene3dData, field: Field, state: &State, z: f64) -> Result<Grid
     let from = [f64::from(lo[0]), f64::from(lo[1])];
     let to = add([from[0], from[1], 0.0], [size[0], size[1], 0.0]);
     let count = size.map(|s| (s / step).ceil() as usize + 1);
-    Grid2::over(&plane, from, [to[0], to[1]], count, |p| {
-        read(field, state.frame, state.gaps, p)
-    })
+    // Where the points are, before what is there.
+    let points = Grid2::over(&plane, from, [to[0], to[1]], count, |_| {
+        Reading::Value(0.0_f32)
+    })?;
+    let [across, along] = count;
+    let at = (0..along).flat_map(|j| (0..across).map(move |i| [i, j]));
+    let at = at.map(|[i, j]| points.position(i, j));
+    points.with_samples(samples(field, state, at))
 }

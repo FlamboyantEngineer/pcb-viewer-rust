@@ -197,6 +197,13 @@ fn check_samples(a: &Samples, b: &Samples) -> Result<Coverage, CompareError> {
 }
 
 fn subtract(a: &Samples, b: &Samples) -> Samples {
+    // The same moment of two cycles is a moment of their difference.
+    if let (Some((x, at)), Some((y, then))) = (a.cycle(), b.cycle())
+        && at.to_bits() == then.to_bits()
+        && let Some(cycle) = x.less(y)
+    {
+        return cycle.at(at);
+    }
     Samples::from_readings(a.iter().zip(b.iter()).map(|pair| match pair {
         (Reading::Value(a), Reading::Value(b)) => Reading::Value(a - b),
         // Gives the reason that comes first when both have one.

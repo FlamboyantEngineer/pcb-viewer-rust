@@ -121,6 +121,23 @@ pub fn echo(p: V3, phase: f64) -> f64 {
     0.6 * wave(p, phase - 60.0)
 }
 
+/// The [`wave`] or its [`echo`] in all frames at once: what it has of the cosine and of the sine of the
+/// phase, as a complex amplitude under `exp(-jωt)`. `None` for a field that does not swing.
+pub fn amplitude(field: Field, p: V3) -> Option<[f64; 2]> {
+    let of: fn(V3, f64) -> f64 = match field {
+        Field::Wave => wave,
+        Field::Echo => echo,
+        Field::Linear
+        | Field::Bump
+        | Field::Heat
+        | Field::Signed
+        | Field::Phase
+        | Field::Swirl
+        | Field::Rotating => return None,
+    };
+    Some([of(p, 0.0), of(p, 90.0)])
+}
+
 /// What a field has at a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldValue {
@@ -267,6 +284,25 @@ mod tests {
         assert!(signed(middle).abs() < 1e-12);
         assert!(signed(PAD) > 0.9 && signed(OTHER_PAD) < -0.9);
         assert_eq!(swirl([3.0, 4.0, 5.0]), [-4.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn the_amplitude_gives_every_frame_of_the_wave_and_its_echo() {
+        let at = [[1.3, -2.0, 0.8], [-7.1, 4.4, 0.0]];
+        for (field, p) in [Field::Wave, Field::Echo]
+            .into_iter()
+            .flat_map(|f| at.map(|p| (f, p)))
+        {
+            let [a, b] = amplitude(field, p).unwrap();
+            for of in 0..FRAMES {
+                let (sin, cos) = frame(of).phase.unwrap().to_radians().sin_cos();
+                let FieldValue::Scalar(want) = field.at(p, of) else {
+                    panic!("a wave is a number")
+                };
+                assert!((a * cos + b * sin - want).abs() < 1e-12, "{field:?} {of}");
+            }
+        }
+        assert_eq!(amplitude(Field::Bump, PAD), None);
     }
 
     #[test]
