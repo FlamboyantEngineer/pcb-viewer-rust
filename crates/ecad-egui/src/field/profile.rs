@@ -54,10 +54,10 @@ fn hit(probe: &Probe) -> VolumeHit {
 }
 
 impl Profile {
-    /// The values of a volume along `path`, as [`profile`] gives them.
+    /// The values of a volume along `path`, as [`profile()`] gives them.
     ///
     /// # Errors
-    /// As [`profile`].
+    /// As [`profile()`].
     pub fn of_volume(
         info: FieldInfo,
         volume: &dyn Volume<f32>,
@@ -120,7 +120,7 @@ impl FieldLayer {
     /// takes away. It needs no view and can be done on another thread.
     ///
     /// # Errors
-    /// As [`profile`], and [`FieldError::Range`] when `across` has no direction or `reach` is not a
+    /// As [`profile()`], and [`FieldError::Range`] when `across` has no direction or `reach` is not a
     /// number of at least 0.
     pub fn profile(
         &self,
@@ -175,7 +175,7 @@ impl FieldPlane {
     /// the values do not depend on how finely it is drawn.
     ///
     /// # Errors
-    /// As [`profile`].
+    /// As [`profile()`].
     pub fn profile(
         self: &Arc<Self>,
         scene: &Scene3dData,
