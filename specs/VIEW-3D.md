@@ -15,8 +15,8 @@ and the test modules in those files.
   host can say so.
 - **1.3** Shaders need GLSL 1.30 or ES 3.00.
 - **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
-  then the context is current. `free_dropped(ctx)`, called once after closing a view, frees them when no
-  other view is shown.
+  then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
+  view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
 
 ## PV-V3D-2 Data
 
@@ -74,8 +74,8 @@ and the test modules in those files.
 - **4.8** The copper of a highlighted net follows the switches of the layers it is on. The barrels
   of vias are on their own layer.
 - **4.9** `layer_rows` lists the layers the scene has, with their colour and whether they are shown.
-  `scene_legend` (feature `legend`) draws them with an eye each; a click on a name does the same, an
-  Alt-click or the context menu shows only that layer.
+  `scene_legend` (feature `legend`) draws them as the list of the 2D view (PV-V2D-4.4), for pointer,
+  keyboard and screen reader; a click on a name shows or hides its layer.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
 
 ## PV-V3D-5 Models in the background
@@ -113,7 +113,7 @@ one board with STEP and VRML models, alternating perspective and parallel projec
 All models loaded and `unavailable()` stayed false. Windows reported 45.3–49.3 MiB of
 shared GPU memory for the process across the 30 samples. This run did not exercise
 context loss or a driver without shader support. It was made before the layer switches, markers,
-`ModelStream` and `free_dropped` were added; those were
+`ModelStream` and `free_dropped_on_paint` were added; those were
 drawn with Mesa's software renderer on Linux only.
 
 ## Known gaps

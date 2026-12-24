@@ -9,8 +9,8 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Bounds, Owner};
 use ecad_egui::{
-    Camera2d, DrawingView, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKinds, PadLabels,
-    ViewEvents, ViewState,
+    Camera2d, DrawingView, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind, OwnerKinds,
+    ViewEvents, ViewPadLabels, ViewState,
 };
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
@@ -63,7 +63,7 @@ fn owners_that_may_not_be_picked_are_transparent() {
     let all = show(&mut h, &mut v, &[]).hovered;
     assert!(matches!(all, Some(Owner::Pad(_))), "{all:?}");
 
-    v.pickable = OwnerKinds::ALL.with(OwnerKinds::PADS, false);
+    v.pickable = OwnerKinds::ALL.set(OwnerKind::Pad, false);
     let ev = show(&mut h, &mut v, &[]);
     let under = ev.hovered.expect("something lies under the pad");
     assert!(!matches!(under, Owner::Pad(_)));
@@ -83,7 +83,7 @@ fn a_selection_box_leaves_out_what_may_not_be_picked() {
     let mut h = Harness::new();
     let mut v = board_view(&board(4, 3));
     v.navigation = ecad_egui::NavigationScheme::KiCad;
-    v.pickable = OwnerKinds::NONE.with(OwnerKinds::COMPONENTS, true);
+    v.pickable = [OwnerKind::Component].into_iter().collect();
     show(&mut h, &mut v, &[]);
     h.hover(10.0, 10.0);
     show(&mut h, &mut v, &[]);
@@ -242,7 +242,7 @@ fn pad_labels_follow_zoom_side_visibility_and_the_window() {
     };
     let count = |texts: &[String], what: &str| texts.iter().filter(|t| *t == what).count();
     let without = shown_texts(&mut h, &mut v, &[]);
-    v.pad_labels = Some(Arc::new(PadLabels::of(&b)));
+    v.pad_labels = Some(Arc::new(ViewPadLabels::of(&b)));
     let with = shown_texts(&mut h, &mut v, &[]);
     // The pads at 9 and 11 are in view; those at 3, 5, 15... are up to 6.7 mm away at most.
     let seen = b

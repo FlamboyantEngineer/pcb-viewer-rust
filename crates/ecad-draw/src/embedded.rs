@@ -94,4 +94,43 @@ mod tests {
         cut.data.truncate(40);
         assert_eq!(cut.pixels(64), None);
     }
+
+    /// The PNG chunk checksum (CRC-32, IEEE).
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut c = 0xffff_ffff_u32;
+        for &b in bytes {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    (c >> 1) ^ 0xedb8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+
+    /// PV-DRAW-1.11: a picture that says it is too large is refused before it is decoded, and
+    /// other formats are not read even when they are known.
+    #[test]
+    fn a_picture_of_a_huge_size_is_refused_by_its_header() {
+        let sized = |side: u32| {
+            let mut image = encoded(ImageFormat::Png, 1, 1);
+            let data = &mut image.data;
+            data[16..20].copy_from_slice(&side.to_be_bytes());
+            data[20..24].copy_from_slice(&side.to_be_bytes());
+            // The header keeps a valid checksum, so only the bounds refuse it.
+            let crc = crc32(&data[12..29]);
+            data[29..33].copy_from_slice(&crc.to_be_bytes());
+            image.pixels(4096)
+        };
+        assert_eq!(sized(100_000), None);
+        assert!(sized(1).is_some());
+        let gif = Image {
+            mime: "image/gif".into(),
+            data: b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec(),
+        };
+        assert_eq!(gif.pixels(64), None);
+    }
 }

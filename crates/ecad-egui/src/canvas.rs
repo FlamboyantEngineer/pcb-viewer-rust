@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ecad_draw::tess::Mesh2;
-use ecad_draw::{Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, Prim, Pt, Rgba, TextFont};
+use ecad_draw::{
+    Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
+};
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
@@ -22,15 +24,14 @@ pub(crate) mod gpu;
 mod labels;
 mod net;
 mod overlay;
-mod pickable;
 #[cfg(feature = "images")]
 mod picture;
 mod prepare;
 mod selection;
+mod side;
 mod state;
-pub use labels::PadLabels;
+pub use labels::ViewPadLabels;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
-pub use pickable::OwnerKinds;
 pub use selection::SelectionLook;
 pub use state::ViewState;
 
@@ -377,7 +378,7 @@ pub struct DrawingView {
     pub pickable: OwnerKinds,
     /// Pad numbers and net names to write on the pads, for a board. `None` (the default) writes
     /// nothing.
-    pub pad_labels: Option<Arc<PadLabels>>,
+    pub pad_labels: Option<Arc<ViewPadLabels>>,
     /// How overlays are drawn.
     pub overlay_look: OverlayLook,
     /// Layer opacity and the fading of artwork off a highlighted net.
@@ -467,6 +468,20 @@ fn tessellate(layer: &DrawLayer, items: impl Iterator<Item = (usize, Rgba)>) -> 
     m
 }
 
+/// What a view holds before it has its drawing.
+fn no_drawing() -> Drawing {
+    Drawing {
+        targets: ecad_draw::SelectionTargets::default(),
+        layers: Vec::new(),
+        frame: Bounds::EMPTY,
+        background: Rgba::hex(0),
+        substrate: None,
+        substrate_regions: Vec::new(),
+        mirrored: false,
+        images: Vec::new(),
+    }
+}
+
 impl DrawingView {
     /// A view of `drawing`, fitted on first show.
     pub fn new(drawing: Arc<Drawing>) -> Self {
@@ -476,16 +491,7 @@ impl DrawingView {
             .map(|l| (l.key.clone(), l.visible))
             .collect();
         let mut v = Self {
-            drawing: Arc::new(Drawing {
-                targets: ecad_draw::SelectionTargets::default(),
-                layers: Vec::new(),
-                frame: Bounds::EMPTY,
-                background: Rgba::hex(0),
-                substrate: None,
-                substrate_regions: Vec::new(),
-                mirrored: false,
-                images: Vec::new(),
-            }),
+            drawing: Arc::new(no_drawing()),
             meshes: Vec::new(),
             substrate: None,
             gpu: false,
@@ -530,6 +536,18 @@ impl DrawingView {
 
     /// Replaces the drawing, keeping the camera and the visibility of layers that still exist.
     pub fn set_drawing(&mut self, drawing: Arc<Drawing>) {
+        let meshes = drawing.layers.iter().map(|_| None).collect();
+        let bounds = drawing.item_bounds();
+        self.replace_drawing(drawing, meshes, bounds);
+    }
+
+    /// Takes over `drawing` with what is prepared of its layers and the bounds of its items.
+    fn replace_drawing(
+        &mut self,
+        drawing: Arc<Drawing>,
+        meshes: Vec<Option<LayerMesh>>,
+        item_bounds: ItemBounds,
+    ) {
         // A pending marquee belongs to the old drawing. A missing active layer
         // would otherwise dim every copper layer in its replacement.
         self.drag_box = None;
@@ -543,7 +561,7 @@ impl DrawingView {
         for l in &drawing.layers {
             self.visible.entry(l.key.clone()).or_insert(l.visible);
         }
-        self.meshes = drawing.layers.iter().map(|_| None).collect();
+        self.meshes = meshes;
         self.substrate = drawing.substrate.as_ref().map(|(rings, color)| {
             let mut m = Mesh2::default();
             m.fill_even_odd(rings, *color);
@@ -568,7 +586,7 @@ impl DrawingView {
             .flat_map(|l| l.items.iter().filter_map(|it| it.net))
             .max();
         self.hover_cache = None;
-        self.item_bounds = self.drawing.item_bounds();
+        self.item_bounds = item_bounds;
         self.pick_owners = None;
         self.last_hover = None;
     }
@@ -827,7 +845,7 @@ impl DrawingView {
                     b.include(self.camera.to_world(rect, r.min));
                     b.include(self.camera.to_world(rect, r.max));
                     let mut owners = self.drawing.intersecting_in(self.pick_owners(), &b);
-                    owners.retain(|o| self.pickable.contains(*o));
+                    owners.retain(|o| self.pickable.allow(*o));
                     ev.boxed = Some(owners);
                     ev.additive = additive;
                 }
@@ -977,7 +995,7 @@ impl DrawingView {
             tol,
             &|l: &DrawLayer| vis.get(&l.key).copied().unwrap_or(true),
         );
-        owners.retain(|o| self.pickable.contains(*o));
+        owners.retain(|o| self.pickable.allow(*o));
         owners
     }
 
@@ -1193,7 +1211,7 @@ impl DrawingView {
                 let Some(source) = drawing.images.get(image) else {
                     continue;
                 };
-                self.pictures[image] = match picture::decode(&source.data, max_side) {
+                self.pictures[image] = match picture::pixels(source, max_side) {
                     Some(pixels) => Picture::Ready(ctx.load_texture(
                         format!("ecad-image-{image}"),
                         pixels,

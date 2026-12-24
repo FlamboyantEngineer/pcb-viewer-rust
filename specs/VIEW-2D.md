@@ -17,7 +17,7 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
 - **1.5** `ViewEvents` reports what was clicked, double-clicked, boxed, hovered or right-clicked, the
   pointer in millimetres, and whether the selection should grow (`additive`). The host decides what is selected.
 - **1.6** A selection box ends without a result when the view is not shown for a pass.
-- **1.7** `pickable` holds the kinds of owners that can be hovered, clicked and boxed, all by default. The
+- **1.7** `pickable` (`ecad_draw::OwnerKinds`) holds the kinds of owners that can be hovered, clicked and boxed, all by default. The
   pointer goes through the others to what lies under them, so that hover names what a click selects.
 - **1.8** `ViewEvents::response` is the egui response of the view, for menus, tooltips and keys. The 3D
   view reports its own the same way.
@@ -29,6 +29,9 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   another drawing of the same document: layers that are gone are left out, new ones keep their visibility.
   A view that was never shown has no camera to restore and fits. With the feature `serde` states, cameras,
   layer styles and navigation schemes can be saved; missing fields have their defaults.
+- **1.11** `set_side` shows the other side of the board in the same view (PV-DRAW-2.13). The camera stays on
+  its place at its zoom, layers that a person switched stay as they are, and the others follow the side. Only
+  the layers whose colour changes, the outer copper, are prepared again.
 
 ## PV-V2D-2 Navigation
 
@@ -86,7 +89,7 @@ The same schemes in the 3D view (PV-V3D-3.2):
   a zone, with one fill for all active ones. `ViewEvents::overlay` is the index of the overlay under the
   pointer or at the click and `context_overlay` that at a secondary click: of several the last given, which
   is on top.
-- **3.7** `pad_labels` writes pad numbers and net names inside the pads that are in view, over the artwork and
+- **3.7** `pad_labels` (`ViewPadLabels`) places the labels of PV-DRAW-7 for the zoom: it writes pad numbers and net names inside the pads that are in view, over the artwork and
   under the overlays. They belong to the active copper layer, otherwise to the face looked at, and are
   left out while that layer is hidden or the text would be smaller than 9 points. A net name that does
   not fit is left out before the number. They are not picked.

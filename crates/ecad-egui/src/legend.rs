@@ -1,8 +1,6 @@
 //! Lists beside a view, made of the `rusty-components` widgets: its layers with their switches
 //! and colours, and what the mouse does in it.
 
-use std::collections::HashMap;
-
 use ecad_draw::LayerKind;
 use ecad_model::Board;
 use egui::{Color32, Response, ScrollArea, Sense, Ui, Vec2, vec2};
@@ -15,7 +13,7 @@ use crate::navigation::{Motion, NavigationScheme, ViewKind};
 
 /// One row of a [`LayerList`].
 #[derive(Debug, Clone, PartialEq)]
-pub struct LayerRow {
+pub struct ListedLayer {
     /// Identifies the layer between frames, unique in the list.
     pub key: String,
     /// Name shown and read out.
@@ -50,14 +48,14 @@ pub enum LayerAction {
 #[derive(Debug)]
 #[must_use = "show it with `list.show(ui)`"]
 pub struct LayerList<'a> {
-    rows: &'a [LayerRow],
+    rows: &'a [ListedLayer],
     order: Option<&'a [usize]>,
     max_height: Option<f32>,
 }
 
 impl<'a> LayerList<'a> {
     /// A list of `rows`.
-    pub fn new(rows: &'a [LayerRow]) -> Self {
+    pub fn new(rows: &'a [ListedLayer]) -> Self {
         Self {
             rows,
             order: None,
@@ -127,7 +125,7 @@ impl<'a> LayerList<'a> {
         &self,
         list: &mut rusty_components::ListUi<'_>,
         i: usize,
-        row: &LayerRow,
+        row: &ListedLayer,
     ) -> Option<LayerAction> {
         let mut asked = None;
         let item = ListRow::new(&row.key, &row.name)
@@ -179,8 +177,8 @@ fn small(label: &str) -> Button {
 /// How [`layer_legend_with`] lists the layers of a view.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LegendOptions<'a> {
-    /// Lists the copper and the other layers of this board from the top face down, whichever
-    /// side is viewed. Without it the layers are in the order in which they are drawn.
+    /// Lists the layers of this board from the top face down, whichever side is viewed
+    /// ([`Drawing::physical_order`](ecad_draw::Drawing::physical_order)). Without it the layers are in the order in which they are drawn.
     pub stack: Option<&'a Board>,
     /// Scrolls the rows when they are higher than this, in points.
     pub max_height: Option<f32>,
@@ -196,13 +194,13 @@ pub fn layer_legend(ui: &mut Ui, view: &mut DrawingView) -> bool {
 
 /// [`layer_legend`] with options.
 pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOptions<'_>) -> bool {
-    let rows: Vec<LayerRow> = view
+    let rows: Vec<ListedLayer> = view
         .drawing()
         .layers
         .iter()
         .map(|l| {
             let [r, g, b, _] = l.color.0;
-            LayerRow {
+            ListedLayer {
                 key: l.key.clone(),
                 name: l.name.clone(),
                 color: Color32::from_rgb(r, g, b),
@@ -211,7 +209,9 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
             }
         })
         .collect();
-    let order = options.stack.map(|board| stack_order(&rows, board));
+    let order = options
+        .stack
+        .map(|board| view.drawing().physical_order(board));
     let mut list = LayerList::new(&rows);
     if let Some(order) = &order {
         list = list.order(order);
@@ -266,20 +266,6 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
         None => {}
     }
     copper || defaults || asked.is_some()
-}
-
-/// The rows in the order of the board's layers from the top face down. Rows of no board layer,
-/// such as the holes, come last in the order they have.
-fn stack_order(rows: &[LayerRow], board: &Board) -> Vec<usize> {
-    let mut rank = HashMap::new();
-    let stackup = board.stackup.iter().filter_map(|e| e.layer);
-    for layer in stackup.chain(board.layers.iter().map(|l| l.layer)) {
-        let next = rank.len();
-        rank.entry(layer.key()).or_insert(next);
-    }
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by_key(|&i| rank.get(&rows[i].key).copied().unwrap_or(usize::MAX));
-    order
 }
 
 /// Names the mouse gestures of a view, from the table the view acts on, and lets a person choose

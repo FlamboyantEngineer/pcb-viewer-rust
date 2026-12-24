@@ -84,12 +84,8 @@ impl DrawingView {
     }
 
     fn union_of<'a>(&mut self, owners: impl IntoIterator<Item = &'a Owner>) -> Bounds {
-        let bounds = self.owner_bounds();
-        let mut out = Bounds::EMPTY;
-        for b in owners.into_iter().filter_map(|o| bounds.get(o)) {
-            out.union(b);
-        }
-        out
+        let owners = owners.into_iter().copied();
+        Bounds::around(self.owner_bounds(), owners).unwrap_or(Bounds::EMPTY)
     }
 
     /// Fits the whole drawing when one of `owners` lies partly outside the view, and leaves the

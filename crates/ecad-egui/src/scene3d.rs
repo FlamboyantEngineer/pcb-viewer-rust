@@ -1317,21 +1317,6 @@ fn drawn<'a>(
 
 pub(crate) use gl::free_orphans;
 
-/// Frees what views that were dropped left on the graphics card. Every 2D and 3D view does so
-/// whenever it is drawn, so call it once after closing a view when no other view is shown.
-pub fn free_dropped(ctx: &egui::Context) {
-    let sweep = egui_glow::CallbackFn::new(|_, painter| {
-        free_orphans(painter.gl());
-        crate::canvas::gpu::sweep(painter.gl());
-    });
-    let painter = ctx.layer_painter(egui::LayerId::background());
-    painter.add(egui::PaintCallback {
-        // egui leaves out a callback without an area.
-        rect: Rect::from_min_size(ctx.content_rect().min, egui::Vec2::splat(1.0)),
-        callback: Arc::new(sweep),
-    });
-}
-
 #[expect(
     unsafe_code,
     clippy::undocumented_unsafe_blocks,
@@ -2230,7 +2215,9 @@ mod tests {
     #[test]
     fn what_closed_views_left_is_freed_without_a_view() {
         let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| free_dropped(ui.ctx()));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::free_dropped_on_paint(ui.ctx())
+        });
         out.textures_delta.clear();
         let primitives = ctx.tessellate(out.shapes, 1.0);
         let calls = primitives.iter().filter(|p| {

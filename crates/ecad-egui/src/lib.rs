@@ -51,9 +51,11 @@ pub mod scene3d;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    DrawingView, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook, OwnerKinds,
-    PadLabels, SelectionLook, ViewEvents, ViewState,
+    DrawingView, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook, SelectionLook,
+    ViewEvents, ViewPadLabels, ViewState,
 };
+/// What [`DrawingView::pickable`] is made of.
+pub use ecad_draw::{OwnerKind, OwnerKinds};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
 pub use navigation::{NavigationScheme, ViewKind};
@@ -113,8 +115,21 @@ fn gpu_default(ctx: &egui::Context) -> bool {
 
 /// Frees the buffers and textures that dropped 2D and 3D views left in `gl`. A paint of any of
 /// these views does so by itself; call this, on the thread that paints, when the last one was
-/// closed and only other content is shown. The context must be current.
+/// closed and only other content is shown. The context must be current. A host that has no access
+/// to it calls [`free_dropped_on_paint`].
 pub fn free_dropped(gl: &std::sync::Arc<egui_glow::glow::Context>) {
     canvas::gpu::sweep(gl);
     scene3d::free_orphans(gl);
+}
+
+/// [`free_dropped`] with the next paint of `ctx`, when egui has made the OpenGL context current.
+/// Call it once in the frame after the last view was closed.
+pub fn free_dropped_on_paint(ctx: &egui::Context) {
+    let sweep = egui_glow::CallbackFn::new(|_, painter| free_dropped(painter.gl()));
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.add(egui::PaintCallback {
+        // egui leaves out a callback without an area.
+        rect: egui::Rect::from_min_size(ctx.content_rect().min, egui::Vec2::splat(1.0)),
+        callback: std::sync::Arc::new(sweep),
+    });
 }
