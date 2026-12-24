@@ -494,12 +494,19 @@ impl Board {
     /// The name of a layer: the one in the source, or [`Layer::key`] when the source has none.
     /// [`Board::layer_named`] finds the layer by it.
     pub fn layer_name(&self, layer: Layer) -> Cow<'_, str> {
+        let name = self.source_layer_name(layer);
+        name.map_or_else(|| layer.key().into(), Cow::from)
+    }
+
+    /// The name that the source gives a layer, in [`Board::layers`] or else in the stack-up. For a list that has words
+    /// of its own for a layer without one.
+    pub fn source_layer_name(&self, layer: Layer) -> Option<&str> {
         let mut layers = self.layers.iter();
         let info = layers.find(|l| l.layer == layer && !l.name.trim().is_empty());
         let mut stackup = self.stackup.iter();
         let entry = stackup.find(|e| e.layer == Some(layer) && !e.name.trim().is_empty());
         let name = info.map(|l| &l.name).or(entry.map(|e| &e.name));
-        name.map_or_else(|| layer.key().into(), |name| name.as_str().into())
+        name.map(String::as_str)
     }
 
     fn has_layer(&self, layer: Layer) -> bool {

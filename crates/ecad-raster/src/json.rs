@@ -4,7 +4,6 @@
 
 use ecad_draw::Pt;
 use ecad_model::Layer;
-use ecad_model::layer::Side;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::frame::{DEFAULT_SIDE, DEFAULT_SIDE_FIXED_SCALE};
@@ -13,26 +12,6 @@ use crate::{Frame, FrameSpec};
 /// A layer written as its [`Layer::key`]. It is read from the key or from the form in which the
 /// model saves layers.
 struct Keyed(Layer);
-
-/// The layer whose key is `key`.
-fn from_key(key: &str) -> Option<Layer> {
-    let sides = [Side::Top, Side::Bottom].into_iter().flat_map(|s| {
-        [
-            Layer::Silkscreen(s),
-            Layer::SolderMask(s),
-            Layer::SolderPaste(s),
-            Layer::Adhesive(s),
-            Layer::Courtyard(s),
-            Layer::Fabrication(s),
-        ]
-    });
-    let numbered =
-        (0..=u8::MAX).flat_map(|n| [Layer::Copper(n), Layer::Mechanical(n), Layer::User(n)]);
-    sides
-        .chain([Layer::BoardOutline, Layer::KeepOut, Layer::Drill])
-        .chain(numbered)
-        .find(|l| l.key() == key)
-}
 
 impl Serialize for Keyed {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -50,7 +29,7 @@ impl<'de> Deserialize<'de> for Keyed {
         }
         match Form::deserialize(d)? {
             Form::Saved(layer) => Ok(Keyed(layer)),
-            Form::Key(key) => from_key(&key).map(Keyed).ok_or_else(|| {
+            Form::Key(key) => key.parse().map(Keyed).map_err(|_| {
                 serde::de::Error::custom(format!(
                     "unknown layer `{key}`, expected a layer key such as `top_copper`"
                 ))
@@ -210,6 +189,7 @@ impl From<ReportedFrame> for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ecad_model::layer::Side;
     use serde_json::{Value, from_value, json, to_value};
 
     /// PV-RAST-5.2: every layer survives as its key, and the saved form is read too.

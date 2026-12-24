@@ -67,7 +67,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.14** `DrawLayer::layer` is the board layer a drawing layer shows, `None` for the holes, the pad
   labels and a sheet; `Drawing::layer_of` finds it. `DrawLayer::is_chosen` says whether a picture
   of some layers shows it: the holes follow their own switch, and without a choice the layers
-  visible by default are shown.
+  visible by default are shown. A layer has the name the source gives it (PV-BOARD-1.7), or words
+  such as `Top copper`.
 - **2.15** `Drawing::physical_order(board)` lists the layers from the top face down, the same from
   either side: the stackup, then `Board::layers`, each in the order of the source, then the rest,
   the holes last.

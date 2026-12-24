@@ -24,7 +24,8 @@ files.
 - **1.6** `mask_color`, `silkscreen_color` and `finish` are set only when the source names them.
 - **1.7** `Board::layer_named` finds a layer by its name in the source, its key or a common alias, in this order and in any case,
   and only one that the board has. An exact source name wins. `Board::layer_name` gives the source's name, or the key,
-  and always leads back to the layer.
+  and always leads back to the layer. `Board::source_layer_name` gives only the source's name, from the layer list
+  or else the stack-up; the 2D and 3D views use it before words of their own.
 
 ## PV-BOARD-2 Outline
 

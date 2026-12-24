@@ -110,15 +110,8 @@ impl SceneLayer {
             Self::TopMask => "Top solder mask",
             Self::TopCopper => "Top copper",
             Self::InnerCopper(n) => {
-                let layer = Layer::Copper(n);
-                let listed = board.layers.iter().filter(|l| l.layer == layer);
-                let stacked = board.stackup.iter().filter(|l| l.layer == Some(layer));
-                return listed
-                    .map(|l| &l.name)
-                    .chain(stacked.map(|l| &l.name))
-                    .find(|name| !name.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| format!("Inner copper {n}"));
+                let name = board.source_layer_name(Layer::Copper(n));
+                return name.map_or_else(|| format!("Inner copper {n}"), str::to_owned);
             }
             Self::BottomCopper => "Bottom copper",
             Self::BottomMask => "Bottom solder mask",

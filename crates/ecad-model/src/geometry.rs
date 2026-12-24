@@ -214,7 +214,8 @@ pub struct DesignFrame {
 }
 
 impl DesignFrame {
-    fn flip(self, y: f64) -> f64 {
+    /// The Y that the tool shows for a Y of the model, and the other way round. The unit does not matter.
+    pub fn flip(self, y: f64) -> f64 {
         // Without a negative zero, which JSON would show.
         if self.y_down { 0.0 - y } else { y }
     }

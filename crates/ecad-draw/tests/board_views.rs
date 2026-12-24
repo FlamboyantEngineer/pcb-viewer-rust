@@ -167,6 +167,24 @@ fn a_layer_says_which_board_layer_it_shows() {
     assert!(sheet.layers.iter().all(|l| l.layer.is_none()));
 }
 
+/// PV-DRAW-2.14: a layer has the name that the layer list or the stack-up gives it.
+#[test]
+fn a_layer_is_named_as_in_the_source() {
+    let mut b = board();
+    b.copper_layer_count = 4;
+    let name = |b: &Board| {
+        let d = board_drawing(b, &BoardOptions::default());
+        d.layer_of(Layer::Copper(1)).unwrap().name.clone()
+    };
+    assert_eq!(name(&b), "Inner 1 copper");
+    b.stackup.push(StackEntry {
+        layer: Some(Layer::Copper(1)),
+        name: "GND plane".into(),
+        ..StackEntry::default()
+    });
+    assert_eq!(name(&b), "GND plane");
+}
+
 /// PV-DRAW-2.14: a choice of layers takes the holes only when asked for.
 #[test]
 fn a_choice_of_layers_leaves_the_holes_to_their_own_switch() {

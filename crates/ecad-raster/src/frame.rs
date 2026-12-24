@@ -2,6 +2,7 @@
 
 use ecad_draw::{Bounds, Pt};
 use ecad_model::Board;
+use ecad_model::geometry::DesignFrame;
 
 use crate::{Error, Result};
 
@@ -70,8 +71,14 @@ pub struct FrameSpec {
     /// by default so that top and bottom images overlay pixel for pixel.
     pub mirrored: bool,
     /// `window` and every point of a report have Y growing downward, as KiCad shows
-    /// coordinates: the board's Y with the other sign.
+    /// coordinates: the board's Y with the other sign. [`ecad_model::Design::frame`] says so of
+    /// a design.
     pub y_down: bool,
+}
+
+/// `y` in the axes of a request, or back from them, by the model's own rule.
+fn flip(y_down: bool, y: f32) -> f32 {
+    DesignFrame { y_down }.flip(f64::from(y)) as f32
 }
 
 impl Default for FrameSpec {
@@ -229,7 +236,7 @@ impl Frame {
                         "window is [x, y, width, height] in mm with a positive size",
                     ));
                 }
-                let y = if spec.y_down { -y - h } else { y };
+                let y = if spec.y_down { flip(true, y + h) } else { y };
                 Bounds {
                     min: [x, y],
                     max: [x + w, y + h],
@@ -267,12 +274,7 @@ impl Frame {
     /// `p` in the axes of the request when it is in board axes, and the other way round: the
     /// same point unless the frame has [`Frame::y_down`].
     pub fn to_axes(&self, p: Pt) -> Pt {
-        if self.y_down {
-            // Not `-y`, which makes a negative zero.
-            [p[0], 0.0 - p[1]]
-        } else {
-            p
-        }
+        [p[0], flip(self.y_down, p[1])]
     }
 
     /// [`Frame::to_axes`] of the least and greatest corner of a box.

@@ -277,10 +277,8 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
     let area = board_area(board);
     let mut layers = Vec::new();
     for layer in stack_order(board, front) {
-        let source = board.layers.iter().find(|i| i.layer == layer);
-        let name = source
-            .filter(|i| !i.name.is_empty())
-            .map_or_else(|| layer_name(layer), |i| i.name.clone());
+        let name = board.source_layer_name(layer);
+        let name = name.map_or_else(|| layer_name(layer), str::to_owned);
         let mut dl = DrawLayer::new(
             layer.key(),
             name,
