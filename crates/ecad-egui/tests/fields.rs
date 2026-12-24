@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::field::{FieldLayer, Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
 use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, SceneLayer, ViewPreset};
-use ecad_egui::{DrawingView, Highlight, MeshId, Projection, Surroundings};
+use ecad_egui::{Clip, DrawingView, Highlight, MeshId, Projection, Surroundings};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, Reading, Samples, Transform, V3,
     Validity,
@@ -270,6 +270,46 @@ fn what_hides_a_field_follows_the_surroundings_and_the_switches() {
     shown.view.show_copper = false;
     shown.view.show_board = false;
     assert_eq!(shown.at([-8.0, 2.0, -0.8]), None, "a hidden layer");
+}
+
+/// PV-FIELD-3
+#[test]
+fn a_point_is_visible_through_an_opening_and_not_behind_a_body() {
+    let data = Arc::new(scene());
+    let of_part = data.meshes.iter().filter(|m| m.component == Some(0));
+    let part: Vec<MeshId> = of_part.map(|m| m.id).collect();
+    let mut shown = Shown::new(Arc::clone(&data), Vec::new());
+    let pad = [0.0, 0.0, 0.8];
+    let beside = [-8.0, 2.0, 0.8];
+    let below = [-8.0, 2.0, -0.8];
+    let mut seen = |view: &mut dyn FnMut(&mut Scene3dView)| {
+        view(&mut shown.view);
+        shown.frame();
+        [pad, beside, below].map(|p| shown.view.is_visible(p))
+    };
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        let from_top = seen(&mut |v| {
+            v.camera.projection = projection;
+            v.camera.preset(ViewPreset::Top);
+            v.clip = None;
+            v.show_components = true;
+        });
+        assert_eq!(from_top, [false, true, false], "{projection:?}");
+        // Half of the part is cut away, with the pad below it.
+        let half = Plane::across([0.0, 0.5, 0.0], [0.0, -1.0, 0.0]).unwrap();
+        let open = seen(&mut |v| v.clip = Some(Clip::new(half).only(part.clone())));
+        assert_eq!(open, [true, true, false], "{projection:?}");
+        let no_parts = seen(&mut |v| {
+            v.clip = None;
+            v.show_components = false;
+        });
+        assert_eq!(no_parts, [true, true, false], "{projection:?}");
+        let from_below = seen(&mut |v| v.camera.preset(ViewPreset::Bottom));
+        assert_eq!(from_below, [false, false, true], "{projection:?}");
+    }
+    shown.view.camera.target = [500.0, 0.0, 0.0];
+    shown.frame();
+    assert!(!shown.view.is_visible(beside), "outside the picture");
 }
 
 #[test]

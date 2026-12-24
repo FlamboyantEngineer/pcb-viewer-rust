@@ -333,6 +333,16 @@ impl Scene3dView {
         rect.contains(at).then(|| self.surface(rect, &shown, at))?
     }
 
+    /// Whether a scene point is in the last picture with nothing before it, by the rules of
+    /// [`Self::surface_at`]: through an opening it is, behind a body it is not. With or without
+    /// fields. Says nothing about a surface at the point itself, which may be on a hidden layer.
+    pub fn is_visible(&mut self, p: V3) -> bool {
+        let (rect, _) = self.last;
+        let inside = (self.project(p.map(|v| v as f32))).is_some_and(|at| rect.contains(at));
+        let (frame, shown) = (self.field_frame(1.0), self.filter());
+        inside && self.sees(&frame, &shown, p, NEAR)
+    }
+
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
         let bound = self.fields.bound(&self.data);
         let cut = self.cuts.frame.clone();
@@ -363,11 +373,7 @@ impl Scene3dView {
         {
             return probe.clone();
         }
-        let ndc = [
-            (at.x - rect.center().x) / (rect.width() / 2.0),
-            (rect.center().y - at.y) / (rect.height() / 2.0),
-        ];
-        let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
+        let (o, d) = self.ray_at(rect, at);
         let candidates = frame.candidates(&self.data, shown);
         let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
         let hit = picker.probe(candidates, o.map(f64::from), d.map(f64::from));

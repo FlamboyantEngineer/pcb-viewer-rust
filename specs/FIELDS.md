@@ -80,6 +80,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
   single precision.
 - **5.6** A `Pin` marks a probe in the view while its place is seen. `read_again` reads the same place
   after the samples changed.
+- **5.7** `surface_at` and `is_visible` answer without a field too: which surface is seen at a point of
+  the view, and whether something hides a point of the scene. A body with an opening hides only what
+  its surfaces hide.
 
 ## Known gaps
 
