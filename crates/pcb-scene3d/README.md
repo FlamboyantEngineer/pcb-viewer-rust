@@ -1,7 +1,7 @@
 # pcb-scene3d
 
 A 3D scene from a board: body, copper, coatings and component models from STEP, VRML and STL files.
-Writes GLB.
+Writes GLB. `contact` finds where the bodies of an assembly touch, nearly touch or overlap.
 
 With STEP it also repairs models from code: read an inventory, fetch a few faces, close a hole, sew in or
 replace geometry, split a solid, and accept the outcome once it has been read back and checked
@@ -12,7 +12,8 @@ Features, all off by default: `step` (STEP models, pulls in the `truck` crates),
 `picture` (pictures of models without a graphics card), `serde` (saves layer names).
 
 - Specification: [SCENE](../../specs/SCENE.md), [ANALYSIS-GEOMETRY](../../specs/ANALYSIS-GEOMETRY.md),
-  [MODELS](../../specs/MODELS.md), [MODEL-EDIT](../../specs/MODEL-EDIT.md)
+  [MODELS](../../specs/MODELS.md), [MODEL-EDIT](../../specs/MODEL-EDIT.md),
+  [CONTACTS](../../specs/CONTACTS.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
 Licensed under [MIT](../../LICENSE-MIT) or [Apache-2.0](../../LICENSE-APACHE), at your option.
