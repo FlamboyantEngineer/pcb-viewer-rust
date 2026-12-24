@@ -14,7 +14,7 @@ use ecad_egui::section::{
     Facing, Section, SectionPlane, SectionView, layer_heights, section_controls,
 };
 use ecad_egui::{FieldPlane, PlaneDrag};
-use ecad_field::{Reading, Stats, Volume};
+use ecad_field::{FieldInfo, FrameId, Grid2, Reading, Stats, Volume};
 use ecad_model::layer::Side;
 use eframe::egui::{self, Color32, RichText, Ui};
 
@@ -205,6 +205,9 @@ impl Laid {
     }
 }
 
+/// Where a plane that swings lies, its field, and whether values were taken away.
+type SwingOf = (Laid, Option<Field>, bool);
+
 /// The view as it was kept, and on its way back.
 #[derive(Debug, Default)]
 struct Kept {
@@ -234,6 +237,8 @@ pub struct Viewer {
     /// The view of the section.
     pub section: SectionView,
     laid: Option<Laid>,
+    /// The plane over a whole turn, with what it was made for. `None` in it where there is none.
+    swing: Option<(SwingOf, Option<Grid2>)>,
     volume: Option<Arc<dyn Volume<f32>>>,
     plane: Option<Arc<FieldPlane>>,
     /// What the pointer reads, in whichever view it is.
@@ -303,6 +308,7 @@ impl Viewer {
             heatmap: None,
             section: SectionView::default(),
             laid: None,
+            swing: None,
             volume: None,
             plane: None,
             hovered: None,
@@ -484,16 +490,38 @@ impl Viewer {
     /// Puts the cut and the plane with values where they belong.
     fn lay(&mut self, wanted: Laid) {
         let data = &self.board.data;
+        let moment = self.moment();
         let clip = planes::clip(data, &self.state);
         debug_assert!(clip.is_ok(), "{clip:?}");
         self.scene.clip = clip.ok().flatten();
         let source = |l: &Laid| (l.source, l.plane != Sampled::Off, l.frame);
-        if self.laid.as_ref().map(source) != Some(source(&wanted)) {
+        if moment.is_some() {
+            self.volume = None;
+        } else if self.laid.as_ref().map(source) != Some(source(&wanted)) {
             let volume = planes::volume(data, &self.state);
             debug_assert!(volume.is_ok(), "{volume:?}");
             self.volume = volume.ok().flatten();
         }
         let made = match (&self.volume, &self.heatmap) {
+            (_, Some((layer, _))) if let Some(moment) = moment => {
+                let from = Laid { frame: 0, ..wanted };
+                let of = (from, self.state.field, self.state.gaps);
+                if self.swing.as_ref().is_none_or(|(made, _)| *made != of) {
+                    let made = planes::swinging(data, &self.state, layer.scale());
+                    debug_assert!(made.is_ok(), "{made:?}");
+                    self.swing = made.ok().map(|made| (of, made));
+                }
+                let grid = self.swing.as_ref().and_then(|(_, grid)| grid.as_ref());
+                grid.and_then(|g| g.turned(moment.phase?))
+                    .map_or(Ok(None), |grid| {
+                        let info = FieldInfo {
+                            frame: moment,
+                            ..layer.info().clone()
+                        };
+                        FieldPlane::grid(data, info, layer.scale().clone(), &Arc::new(grid))
+                            .map(Some)
+                    })
+            }
             // The volume is of the field alone.
             (Some(volume), Some((layer, _))) if self.state.compare != Compare::Difference => {
                 planes::plane(data, &self.state, volume, layer.scale())
@@ -510,6 +538,18 @@ impl Viewer {
             // The same place, in the new field.
             self.pinned = self.pinned.take().and_then(|p| self.scene.read_again(&p));
         }
+    }
+
+    /// The instant shown, while it moves or lies between two frames. The plane then swings on the GPU,
+    /// as the surfaces do. In a frame that stands still it is asked for its exact values.
+    fn moment(&self) -> Option<FrameId> {
+        if self.state.compare == Compare::Difference {
+            return None;
+        }
+        let shown = self.loaded.as_ref()?.a.info().frame;
+        let swings = matches!(self.state.field, Some(Field::Wave | Field::Echo));
+        let moves = self.state.play || shown != crate::fields::frame(shown.index);
+        (swings && moves).then_some(shown)
     }
 
     fn build_scene(&mut self, wanted: Built) {
@@ -568,16 +608,33 @@ impl Viewer {
                 let made = vectors::arrows(data, copper, state);
                 debug_assert!(made.is_ok(), "{made:?}");
                 let made = Arc::new(made.ok().flatten()?);
-                v.arrows_before.put(from, &made);
+                if state.phase.rem_euclid(360.0 / FRAMES as f32) == 0.0 {
+                    // One between two frames does not come round again.
+                    v.arrows_before.put(from, &made);
+                }
                 Some(made)
             });
             v.arrows_from = Some(from);
         }
-        v.follow_lines(ctx, data, state);
+        // Tracing takes longer than a picture, so lines go from frame to frame.
+        let stepped = if state.play && state.retrace {
+            let phase = crate::fields::frame(state.frame).phase;
+            let phase = phase.map_or(state.phase, |v| v as f32);
+            &State {
+                phase,
+                ..state.clone()
+            }
+        } else {
+            state
+        };
+        v.follow_lines(ctx, data, stepped);
         let mut shown = Vec::new();
-        for (layer, field) in [(&v.arrows, state.arrows), (&v.lines, state.lines)] {
+        for (layer, field, of) in [
+            (&v.arrows, state.arrows, state),
+            (&v.lines, state.lines, stepped),
+        ] {
             if let (Some(layer), Some(field)) = (layer, field) {
-                shown.push((Arc::clone(layer), field.now(state)));
+                shown.push((Arc::clone(layer), field.now(of)));
             }
         }
         self.drawing.set_vectors(data, shown.clone(), 1.5);
@@ -928,7 +985,7 @@ impl Viewer {
         };
         let frame = (self.frames.sequence.as_ref())
             .filter(|s| s.frames().len() > 1)
-            .map(|s| s.current().label());
+            .map(|s| s.playback().moment_label(s.frames()));
         let height = (self.area.height() * 0.5).min(260.0);
         let shown = egui::Area::new(ui.scope_id().with("legend"))
             .fixed_pos(self.area.left_bottom() + egui::vec2(10.0, -10.0))
@@ -942,7 +999,7 @@ impl Viewer {
                         Compare::Difference => "A − B",
                     };
                     if let Some(frame) = frame {
-                        ui.add(egui::Label::new(frame).extend());
+                        ui.add(egui::Label::new(RichText::new(frame).monospace()).extend());
                     }
                     let on_plane = self.plane.as_ref().map(|p| p.stats());
                     let stats = on_plane.filter(|_| self.state.on == Covered::Nothing);
@@ -1173,7 +1230,7 @@ impl Viewer {
                     }
                 }
                 _ => {
-                    let first = [ecad_field::FrameId::default()];
+                    let first = [FrameId::default()];
                     if let Ok(mut none) = ecad_field::Playback::new(1, 1.0) {
                         ecad_egui::review::frame_controls(ui, &mut none, &first);
                     }
@@ -1505,6 +1562,95 @@ mod tests {
         let (first, second) = (turn(), turn());
         for (a, b) in first.iter().zip(&second) {
             assert!(Arc::ptr_eq(a, b), "the uploads of the first turn serve");
+        }
+    }
+
+    /// A frame of a window with a clock, and when it wants the next.
+    fn tick(v: &mut Viewer, ctx: &egui::Context, time: f64) -> std::time::Duration {
+        let input = egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 600.0),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| v.show(ui));
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .values()
+            .next()
+            .unwrap()
+            .repaint_delay
+    }
+
+    #[test]
+    fn a_wave_moves_with_every_picture_and_so_do_its_arrows_and_its_plane() {
+        let mut v =
+            viewer("view=3d field=wave on=all plane=xz probe=2,0,0.8 arrows=rotating play=on");
+        let ctx = egui::Context::default();
+        let begun = std::time::Instant::now();
+        while v.frames.loaded().is_none() {
+            assert!(begun.elapsed().as_secs() < 100, "it never loads");
+            tick(&mut v, &ctx, 0.0);
+            std::thread::yield_now();
+        }
+        let mut time = 0.0;
+        let mut phases = BTreeSet::new();
+        for _ in 0..40 {
+            time += 1.0 / 60.0;
+            let next = tick(&mut v, &ctx, time);
+            assert_eq!(
+                next,
+                std::time::Duration::ZERO,
+                "without a hand on the camera"
+            );
+            let now = v.scene.fields()[0].info().frame;
+            let phase = now.phase.unwrap();
+            phases.insert((phase * 1e3) as u64);
+            assert_eq!(v.state.phase, phase as f32);
+            assert_eq!(v.scene.outdated_vectors().count(), 0);
+            assert_eq!(v.scene.vectors().len(), 1);
+            let plane = v.scene.field_planes()[0].samples().unwrap();
+            let [across, along] = plane.size();
+            for (i, j) in [(across / 3, along / 2), (across / 2, along / 3)] {
+                let want = crate::fields::wave(plane.position(i, j), phase) as f32;
+                let got = plane.samples().get(j * across + i).value().unwrap();
+                assert!((got - want).abs() < 1e-3, "{got}, {want}");
+            }
+        }
+        assert_eq!(phases.len(), 40);
+        // Paused between two frames it stays there, and asks for nothing.
+        v.state.play = false;
+        let stays = v.scene.fields()[0].info().frame;
+        let last = (0..5)
+            .map(|i| tick(&mut v, &ctx, time + f64::from(i)))
+            .last();
+        assert_eq!(last, Some(std::time::Duration::MAX));
+        assert_eq!(v.scene.fields()[0].info().frame, stays);
+    }
+
+    #[test]
+    fn a_case_moves_with_every_picture_at_the_speed_of_the_clock() {
+        for case in ["induction", "displacement", "wave"] {
+            let mut v = viewer(&format!("case={case}"));
+            let ctx = egui::Context::default();
+            tick(&mut v, &ctx, 0.0);
+            let shown = |v: &Viewer| {
+                let vectors = v.stage.vectors();
+                vectors.last().unwrap().1.frame.phase.unwrap()
+            };
+            for i in 1..30 {
+                let time = f64::from(i) / 60.0;
+                let next = tick(&mut v, &ctx, time);
+                assert_eq!(next, std::time::Duration::ZERO, "{case}");
+                // 12 frames of 15 degrees each second.
+                assert!((shown(&v) - time * 180.0).abs() < 1e-6, "{case}");
+            }
+            // One slow picture does not slow time down.
+            tick(&mut v, &ctx, 1.51);
+            assert!((shown(&v) - 271.8).abs() < 1e-6, "{case}");
         }
     }
 

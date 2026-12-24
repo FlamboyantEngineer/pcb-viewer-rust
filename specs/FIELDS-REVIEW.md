@@ -20,7 +20,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.5** The slider of `frame_controls` stops at frames only. Beside it stands the name of the frame,
   and pointing at that gives the exact one. The row has one size for all frames.
 - **40.6** `FrameSequence::select` shows only a frame that is in the list with exactly the same parts.
-- **40.7** A repaint is asked for only while playing, at the time the next frame is due. While paused or
+- **40.7** A repaint is asked for only while playing, at the time the next frame is due, or at once
+  while the playback is smooth (40.12). While paused or
   waiting for a frame none is.
 - **40.8** Another frame uploads the values of the field and no geometry, and a frame that was shown
   before uploads nothing (PV-FIELD-4). `Scene3dView::uploads` counts both.
@@ -30,6 +31,12 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.10** One scale for all frames comes from the union of their `Stats`.
 - **40.11** `FrameSequence::paint_loading` writes in a corner of a view that a frame is loading, once it
   takes 0.4 s, for which it asks for one repaint. It has no background and moves nothing.
+- **40.12** With `Playback::smooth` every picture is of its own instant. `Playback::moment` names it: the
+  phase and the time go evenly from one frame to the next, a phase the shorter way round, so that a
+  turn closes without a jump. It is for a host that can make any instant, as from a `Cycle`, which
+  uploads nothing. Pausing stays at the instant; a step, a choice and the slider land on frames.
+- **40.13** `Playback::speed` slows time down or speeds it up, from the frame and the instant shown on.
+  `frame_controls` offers a tenth to four times.
 
 ## PV-FIELD-41 Loading frames
 

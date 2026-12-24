@@ -5,10 +5,11 @@ use std::sync::Arc;
 use ecad_egui::scene3d::Scene3dData;
 use ecad_egui::{Clip, FieldPlane};
 use ecad_field::{
-    ColorScale, FieldError, Grid2, Plane, PlaneStack, Reading, V3, Volume, VolumeHit,
+    ColorScale, Cycle, FieldError, Grid2, Plane, PlaneStack, Reading, Samples, TimeSign, V3,
+    Volume, VolumeHit,
 };
 
-use crate::fields::Field;
+use crate::fields::{FRAMES, Field};
 use crate::heatmap::{info, read};
 use crate::state::{Cuts, Sampled, Source, State};
 
@@ -102,6 +103,43 @@ pub fn volume(
     let stack = PlaneStack::new(layers, 0.005)?.with_max_gap(1.3)?;
     let volume: Arc<dyn Volume<f32>> = Arc::new(stack);
     Ok(Some(volume))
+}
+
+/// The plane of `state` over a whole turn of a field that swings, from its values at 0 and 90 degrees.
+/// `None` for a field that does not, and where [`plane`] is.
+pub fn swinging(
+    scene: &Scene3dData,
+    state: &State,
+    scale: &ColorScale,
+) -> Result<Option<Grid2>, FieldError> {
+    if !matches!(state.field, Some(Field::Wave | Field::Echo)) {
+        return Ok(None);
+    }
+    let mut parts = Vec::new();
+    for frame in [0, FRAMES / 4] {
+        let of = State {
+            frame,
+            ..state.clone()
+        };
+        let Some(volume) = volume(scene, &of)? else {
+            return Ok(None);
+        };
+        let made = plane(scene, &of, &volume, scale)?;
+        let Some(grid) = made.as_ref().and_then(FieldPlane::samples) else {
+            return Ok(None);
+        };
+        parts.push(Arc::clone(grid));
+    }
+    let [with_cos, with_sin] = &parts[..] else {
+        return Ok(None);
+    };
+    let pairs = with_cos.samples().iter().zip(with_sin.samples().iter());
+    let swings = pairs.map(|(a, b)| match (a, b) {
+        (Reading::Value(a), Reading::Value(b)) => Reading::Value([a, b]),
+        (Reading::None(why), _) | (_, Reading::None(why)) => Reading::None(why),
+    });
+    let cycle = Cycle::number(&Samples::from_readings(swings), TimeSign::Minus);
+    with_cos.with_samples(cycle.at(0.0)).map(Some)
 }
 
 /// The plane with values of `state`. `None` where the volume does not reach it.

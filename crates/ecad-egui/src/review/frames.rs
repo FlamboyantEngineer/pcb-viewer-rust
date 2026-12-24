@@ -139,6 +139,13 @@ impl<T> FrameSequence<T> {
             .unwrap_or_default()
     }
 
+    /// The instant to show, by [`Playback::moment`]: [`Self::current`] unless the playback is smooth.
+    /// The values of the current frame lead to it when they are of a [`Cycle`](ecad_field::Cycle), as
+    /// with [`FieldLayer::turned`](crate::field::FieldLayer::turned).
+    pub fn moment(&self) -> FrameId {
+        self.playback.moment(&self.frames)
+    }
+
     /// What there is of [`Self::current`].
     pub fn state(&mut self) -> FrameState<'_, T> {
         let index = self.playback.current();
@@ -182,7 +189,7 @@ impl<T> FrameSequence<T> {
 
     /// Lets time pass while playing and says what to load now, the most urgent first. Call it in
     /// every frame of the window. Only while playing it asks for another one, at the time the next
-    /// frame is due; while playing waits for a frame it asks for none.
+    /// frame is due, or at once when the playback is smooth; while playing waits for a frame it asks for none.
     pub fn update(&mut self, ctx: &egui::Context) -> Vec<FrameRequest> {
         self.pass(ctx.input(|i| i.time));
         if self.last.is_some()
@@ -327,13 +334,16 @@ impl<T> FrameSequence<T> {
     }
 }
 
-/// Controls for a sequence: one frame back, play or pause, one frame on, what follows the last one, a
-/// slider that stops at frames only, and the name of the current frame. Pointing at the name gives it
+/// Controls for a sequence: one frame back, play or pause, one frame on, how fast time passes, what
+/// follows the last one, a slider that stops at frames only, and the name of the current frame. Pointing at the name gives it
 /// with every digit. Returns whether something changed. `frames` are the names, in order. The row
 /// is as wide in every frame.
 pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) -> bool {
     controls_row(ui, playback, frames, widest(frames))
 }
+
+/// The speeds to choose from.
+const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 
 /// Seconds that a frame may take before a view says that it is loading. Frames that keep
 /// coming one by one would make the word flicker.
@@ -367,6 +377,19 @@ fn controls_row(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId], widest
             if ui.button(">").on_hover_text("One frame on").clicked() {
                 playback.step(true);
             }
+            let mut speed = playback.speed();
+            ComboBox::from_id_salt("speed")
+                .selected_text(format!("{speed}×"))
+                .width(48.0)
+                .show_ui(ui, |ui| {
+                    for of in SPEEDS {
+                        ui.selectable_value(&mut speed, of, format!("{of}×"));
+                    }
+                })
+                .response
+                .on_hover_text("Speed");
+            // All of them are above 0.
+            playback.set_speed(speed).unwrap_or_default();
             let name = |mode| match mode {
                 LoopMode::Once => "Once",
                 LoopMode::Repeat => "Repeat",
@@ -387,9 +410,13 @@ fn controls_row(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId], widest
                 playback.select(index).unwrap_or_default();
             }
         });
-        if let Some(frame) = frames.get(playback.current()) {
-            // Padded to the longest name, so that the row does not wrap in some frames only.
-            let label = format!("{:<widest$}", frame.label());
+        if playback.current() < frames.len() {
+            let frame = playback.moment(frames);
+            let label = playback.moment_label(frames);
+            // Padded to the longest name, so that the row does not wrap in some frames only. Tenths of a
+            // degree take two more.
+            let widest = widest + if playback.smooth { 2 } else { 0 };
+            let label = format!("{label:<widest$}");
             ui.monospace(label)
                 .on_hover_text(format!("{}, of {} frames", frame.exact(), last + 1));
         }

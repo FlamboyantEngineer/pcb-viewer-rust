@@ -134,6 +134,8 @@ pub(crate) struct Frames {
     busy: Option<(Ticket, Receiver<Answer>)>,
     /// The first frame that was made, which all others follow from when the field swings.
     first: Option<Arc<Loaded>>,
+    /// The instant shown, when it lies between two frames.
+    between: Option<Arc<Loaded>>,
 }
 
 impl Frames {
@@ -163,7 +165,7 @@ impl Frames {
             // What is still being made for the old field has no ticket in this one.
             self.sequence = made.ok();
             self.waiting.clear();
-            self.first = None;
+            (self.first, self.between) = (None, None);
             self.from = Some(from);
         }
         if self.limit.is_none() {
@@ -192,7 +194,10 @@ impl Frames {
                             let bytes = made.bytes();
                             let made = Arc::new(made);
                             if sequence.accept(ticket, Arc::clone(&made), bytes) {
-                                self.first.get_or_insert(made);
+                                let first = self.first.get_or_insert(made);
+                                // What swings is known at every instant, not at its frames only.
+                                let swings = first.turned(&crate::fields::frame(0)).is_some();
+                                sequence.control(|p| p.smooth = swings);
                             }
                         }
                         Err(_) => sequence.fail(ticket),
@@ -215,10 +220,23 @@ impl Frames {
                 None => true,
             });
         }
+        let moment = sequence.moment();
+        self.between = match &self.first {
+            Some(_) if moment == sequence.current() => None,
+            Some(first)
+                if self
+                    .between
+                    .as_ref()
+                    .is_none_or(|b| b.a.info().frame != moment) =>
+            {
+                first.turned(&moment).map(Arc::new)
+            }
+            _ => self.between.take(),
+        };
         let current = sequence.current().index;
         state.frame = current;
         state.play = sequence.playback().is_playing();
-        if let Some(phase) = sequence.current().phase {
+        if let Some(phase) = moment.phase {
             // The arrows turn with the wave.
             state.phase = phase as f32;
         }
@@ -267,8 +285,11 @@ impl Frames {
         self.busy = Some((next.ticket, answer));
     }
 
-    /// The layers of the frame shown, once they are there.
+    /// The layers of the instant shown, once they are there.
     pub fn loaded(&mut self) -> Option<Arc<Loaded>> {
+        if let Some(between) = &self.between {
+            return Some(Arc::clone(between));
+        }
         match self.sequence.as_mut()?.state() {
             FrameState::Ready(loaded) => Some(Arc::clone(loaded)),
             FrameState::Loading | FrameState::Unavailable => None,

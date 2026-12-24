@@ -55,6 +55,31 @@ pub struct Moment {
     pub rows: Vec<Row>,
 }
 
+/// What makes the picture at an instant.
+type Make = dyn Fn(&FrameId) -> Result<Moment, FieldError> + Send + Sync;
+
+/// The picture at any instant, also between two frames.
+#[derive(Clone)]
+pub struct Moments(Arc<Make>);
+
+impl Moments {
+    pub fn new(
+        make: impl Fn(&FrameId) -> Result<Moment, FieldError> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(make))
+    }
+
+    pub fn at(&self, frame: &FrameId) -> Result<Moment, FieldError> {
+        (self.0)(frame)
+    }
+}
+
+impl std::fmt::Debug for Moments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Moments")
+    }
+}
+
 /// A case, computed.
 #[derive(Debug, Clone)]
 pub struct Lesson {
@@ -65,7 +90,7 @@ pub struct Lesson {
     pub labels: Vec<(V3, &'static str, [u8; 3])>,
     /// Names of the moments, one for a field that stands still.
     pub frames: Vec<FrameId>,
-    pub moments: Vec<Moment>,
+    pub moments: Moments,
     /// What the colours of arrows and lines are.
     pub inks: Vec<(&'static str, [u8; 3])>,
 }
@@ -128,32 +153,47 @@ pub fn slice(
     )?))
 }
 
-/// The same at every moment of a turn, from the parts that go with the cosine and the sine.
+/// A flat box whose colours swing.
+#[derive(Debug, Clone)]
+pub struct Swing {
+    info: FieldInfo,
+    scale: ColorScale,
+    grid: Grid2,
+    cycle: Cycle,
+}
+
+impl Swing {
+    pub fn at(&self, scene: &Scene3dData, frame: &FrameId) -> Result<Arc<FieldPlane>, FieldError> {
+        let samples = self.cycle.at(frame.phase.unwrap_or(0.0));
+        let info = FieldInfo {
+            frame: *frame,
+            ..self.info.clone()
+        };
+        let grid = Arc::new(self.grid.with_samples(samples)?);
+        FieldPlane::grid(scene, info, self.scale.clone(), &grid).map(Arc::new)
+    }
+}
+
+/// A [`slice`] at every moment of a turn, from the parts that go with the cosine and the sine.
 pub fn swinging_slice(
-    scene: &Scene3dData,
-    info: &FieldInfo,
+    info: FieldInfo,
     scale: &ColorScale,
     plane: &Plane,
     [from, to]: [[f64; 2]; 2],
-    frames: &[FrameId],
     value: impl Fn(V3) -> [f64; 2],
-) -> Result<Vec<Arc<FieldPlane>>, FieldError> {
+) -> Result<Swing, FieldError> {
     let mut parts = Vec::new();
     let grid = Grid2::over(plane, from, to, [FINE, FINE], |p| {
         parts.push(value(p).map(|v| v as f32));
         Reading::Value(0.0_f32)
     })?;
     let cycle = Cycle::number(&Samples::<Complex>::new(parts), TimeSign::Minus);
-    let at = |frame: &FrameId| {
-        let samples = cycle.at(frame.phase.unwrap_or(0.0));
-        let info = FieldInfo {
-            frame: *frame,
-            ..info.clone()
-        };
-        let grid = Arc::new(grid.with_samples(samples)?);
-        FieldPlane::grid(scene, info, scale.clone(), &grid).map(Arc::new)
-    };
-    frames.iter().map(at).collect()
+    Ok(Swing {
+        info,
+        scale: scale.clone(),
+        grid,
+        cycle,
+    })
 }
 
 /// A surface of its own triangles with a value at each corner.
