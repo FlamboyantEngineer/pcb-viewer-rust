@@ -2637,6 +2637,7 @@ impl MemoryModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ecad_model::board::ModelSet;
 
     fn cube(layer: SceneLayer, surface: Surface, x: f32) -> CpuMesh {
         CpuMesh {
@@ -2925,6 +2926,40 @@ mod tests {
         for (got, want) in model.color.iter().zip([0.2, 0.4, 0.6, 1.0]) {
             assert!((got - want).abs() < 1e-5, "{:?}", model.color);
         }
+    }
+
+    /// PV-SCN-4.5: the view shows the models for rendering or, on request, those for analysis.
+    #[test]
+    fn a_board_shows_its_models_for_rendering_or_for_analysis() {
+        let vrml = |x: u8| {
+            let text = format!(
+                "#VRML V2.0 utf8
+                Shape {{ geometry IndexedFaceSet {{ coord Coordinate {{ point [0 0 0, {x} 0 0, 0 1 0] }}
+                    coordIndex [0,1,2,-1] }} }}"
+            );
+            Arc::new(text.into_bytes())
+        };
+        let mut loader = MemoryModels {
+            files: HashMap::from([("a.wrl".into(), vrml(1)), ("b.wrl".into(), vrml(3))]),
+        };
+        let model = |path| vec![ecad_model::board::Model3d::from_path(path)];
+        let mut board = Board::default();
+        board.components.push(ecad_model::board::Component {
+            models: model("a.wrl"),
+            analysis_models: model("b.wrl"),
+            ..Default::default()
+        });
+        let mut width = |models| {
+            let options = SceneOptions {
+                models,
+                ..SceneOptions::default()
+            };
+            let (min, max) = Scene3dData::build(&board, &options, &mut loader).components[&0];
+            max[0] - min[0]
+        };
+        // VRML units are 0.1 inch.
+        assert!((width(ModelSet::Rendering) - 2.54).abs() < 1e-4);
+        assert!((width(ModelSet::Analysis) - 7.62).abs() < 1e-4);
     }
 
     #[test]

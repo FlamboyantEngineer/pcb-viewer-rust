@@ -1,4 +1,4 @@
-"""Lease the synthetic files of the parser and routing tests, never their inputs."""
+"""Lease synthetic test files in participating PCB workspaces, never their inputs."""
 
 import contextlib
 import hashlib
@@ -11,8 +11,18 @@ import uuid
 
 # Only files written by the test fixtures. An unexpected item keeps the whole run.
 FILES = {
+    "pcb-viewer-rust": {
+        "outside.step", "shared/item.step", "shared/notes.txt", "shared/any.step",
+        "own/mine.step", "programs/not-a-version/readme.txt",
+        "programs/8.0/share/kicad/3dmodels/old.step",
+        "programs/9.0/share/kicad/3dmodels/new.step",
+        *(f"programs/{v}/share/kicad/3dmodels/R.3dshapes/R.step"
+          for v in ("8.0", "8.99", "9.0", "10.0")),
+        *(f"parts/{v}/item.step" for v in ("8.0", "8.99", "10.0")),
+        *(f"settings/{v}/kicad_common.json" for v in ("8.0", "8.99", "10.0", "11.0")),
+    },
     "altium-tools-rust": {
-        "board.PcbDoc", "board.PcbDoc.bak", "board.PcbDoc.editing",
+        "board.PcbDoc", "board.PcbDoc.bak", "board.PcbDoc.2.bak", "board.PcbDoc.editing",
         "a.SchDoc", "a.SchDoc.bak", "Case.PrjPcb", "Frame.SchDot", "Sub/power.SchDoc",
         "shared/Top.SchDoc", "proj/p.PrjPcb", "sheets/a.SCHDOC", "É.SchDoc",
         "Sheets/a.SCHDOC", "SHEETS/a.SCHDOC",
@@ -24,6 +34,11 @@ FILES = {
         "kicad-cli", "roundtrip.tmp",
     },
     "pcb-autorouter-rust": {"request.json", "result.json", "result.json.part"},
+    "schematic-tools-rust": {
+        "locked.lib", "DX.mdl", "Pa.DX.mdl", "a.toml", "b.toml", "P.kicad_sym",
+        "P.SchLib", "Q.kicad_sym", "DZ.mdl", "bad.SchLib", "m.lib", "M.ckt",
+        "u.lib", "a.lib", "enc.lib", "up.JSON", "B.kicad_sym", "big.lib",
+    },
 }
 RUN = re.compile(r"\.pcb-test-[0-9a-f]{32}")
 JOB = re.compile(r"job-[0-9]+-[0-9]+")
@@ -57,6 +72,7 @@ def inspect(api, job, allowed, folder):
             info = api["info"](path)
             if not info or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise ValueError(f"unsafe entry {path}")
+            api["check_consumers"](path)
             with api["exclusive"](path):
                 yield path, info
         elif any(item.startswith(name + "/") for item in allowed):
@@ -107,6 +123,16 @@ def discard(api, folder):
         print(f"Keeping test scratch {folder}: {error}", file=sys.stderr)
 
 
+def recover(root, api):
+    """Recover abandoned jobs under the workspace lease, including before checks."""
+    if root.name not in FILES:
+        return
+    api["check"](api["directory"](root), f"missing checkout {root}")
+    for old in root.glob(".pcb-test-*"):
+        if RUN.fullmatch(old.name):
+            discard(api, old)
+
+
 @contextlib.contextmanager
 def test_fixtures(root, env, api):
     child = env.copy()
@@ -114,11 +140,8 @@ def test_fixtures(root, env, api):
     if root.name not in FILES:
         yield child
         return
-    api["check"](api["directory"](root), f"missing checkout {root}")
+    recover(root, api)
     before = sample_hashes(api, root)
-    for old in root.glob(".pcb-test-*"):
-        if RUN.fullmatch(old.name):
-            discard(api, old)
     folder = root / (".pcb-test-" + uuid.uuid4().hex)
     folder.mkdir(mode=0o700)
     with (folder / ".owner").open("xb") as owner:

@@ -13,8 +13,8 @@ use crate::board::{Component, ModelSource};
 #[derive(Serialize, Deserialize)]
 struct Payload(#[serde(with = "super::shared_bytes")] Arc<[u8]>);
 
-/// References are in component order and then model order, counting embedded
-/// models only. Names, formats and transformations stay on the placements.
+/// References are in component order and then model order, with the models for analysis after
+/// those for rendering, counting embedded models only. Names, formats and transformations stay on the placements.
 #[derive(Serialize, Deserialize)]
 struct Table {
     version: u8,
@@ -31,7 +31,7 @@ pub(crate) fn serialize<S: Serializer>(items: &[Component], s: S) -> Result<S::O
     let mut payloads = Vec::new();
     let mut buffers = HashMap::new();
     let mut by_content = HashMap::new();
-    for model in items.iter().flat_map(|c| &c.models) {
+    for model in items.iter().flat_map(Component::all_models) {
         if let ModelSource::Embedded { data, .. } = &model.source {
             // Only hash a shared buffer once. Equal, separately allocated
             // buffers share a payload too, even if their file names differ.
@@ -51,7 +51,7 @@ pub(crate) fn serialize<S: Serializer>(items: &[Component], s: S) -> Result<S::O
         return items.serialize(s);
     }
     let mut placements = items.to_vec();
-    for model in placements.iter_mut().flat_map(|c| &mut c.models) {
+    for model in placements.iter_mut().flat_map(Component::all_models_mut) {
         if let ModelSource::Embedded { data, .. } = &mut model.source {
             *data = Arc::default();
         }
@@ -89,7 +89,7 @@ impl<'de> Visitor<'de> for Components {
             return Err(de::Error::custom("unknown embedded model table version"));
         }
         let mut refs = references.into_iter();
-        for model in placements.iter_mut().flat_map(|c| &mut c.models) {
+        for model in placements.iter_mut().flat_map(Component::all_models_mut) {
             if let ModelSource::Embedded { data, .. } = &mut model.source {
                 if !data.is_empty() {
                     return Err(de::Error::custom(

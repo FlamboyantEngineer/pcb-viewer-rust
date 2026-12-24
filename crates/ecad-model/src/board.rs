@@ -650,8 +650,15 @@ pub struct Component {
     /// Readers also set the canonical lower-case keys `description` and `datasheet` when the
     /// source has those facts, in addition to the tool's own keys.
     pub properties: BTreeMap<String, String>,
-    /// 3D models attached to the footprint.
+    /// 3D models attached to the footprint, for showing it.
     pub models: Vec<Model3d>,
+    /// Detailed 3D models of the same part for analysis, such as one with its lead frame and die.
+    /// Empty when the source has none. See [`Component::models_of`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub analysis_models: Vec<Model3d>,
     /// Height of the component body, when the source states one. Used for a placeholder box.
     pub height: Option<Coord>,
     /// Excluded from the bill of materials.
@@ -669,6 +676,24 @@ pub struct Component {
 }
 
 impl Component {
+    /// The models of `set`. A component without models for analysis has those for rendering.
+    pub fn models_of(&self, set: ModelSet) -> &[Model3d] {
+        match set {
+            ModelSet::Analysis if !self.analysis_models.is_empty() => &self.analysis_models,
+            ModelSet::Analysis | ModelSet::Rendering => &self.models,
+        }
+    }
+
+    /// Every model, first those for rendering and then those for analysis.
+    pub fn all_models(&self) -> impl Iterator<Item = &Model3d> {
+        self.models.iter().chain(&self.analysis_models)
+    }
+
+    /// As [`Component::all_models`], to change them.
+    pub fn all_models_mut(&mut self) -> impl Iterator<Item = &mut Model3d> {
+        self.models.iter_mut().chain(&mut self.analysis_models)
+    }
+
     /// Maps a point of the footprint's own frame (as drawn in the library, Y-up) to board
     /// coordinates.
     ///
@@ -774,6 +799,19 @@ impl ModelFormat {
             _ => ModelFormat::Unknown,
         }
     }
+}
+
+/// Which 3D models of the components to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum ModelSet {
+    /// The simplified models that show the board ([`Component::models`]).
+    #[default]
+    Rendering,
+    /// The detailed models for analysis ([`Component::analysis_models`]), and those for rendering
+    /// where a component has no others.
+    Analysis,
 }
 
 /// A 3D model placed with a component.
@@ -3239,6 +3277,42 @@ mod tests {
         assert!(Arc::ptr_eq(data[0], data[1]) && Arc::ptr_eq(data[0], data[2]));
         assert!(!Arc::ptr_eq(data[0], data[3]));
         assert_eq!((&data[0][..], &data[3][..]), (&shared[..], &other[..]));
+    }
+
+    /// PV-BOARD-4.8, PV-JSON-2.2: the detailed models are a set of their own. They share repeated
+    /// bytes with the others in JSON, and the text of a board without any does not name them.
+    #[test]
+    fn models_for_analysis_are_kept_apart() {
+        let model = |name: &str| Model3d {
+            source: ModelSource::Embedded {
+                name: name.into(),
+                data: Arc::from(name.as_bytes()),
+            },
+            ..Model3d::from_path(name)
+        };
+        let plain = Component {
+            models: vec![model("a.step")],
+            ..Component::default()
+        };
+        let both = Component {
+            analysis_models: vec![model("a.analysis.step"), model("a.step")],
+            ..plain.clone()
+        };
+        assert_eq!(plain.models_of(ModelSet::Analysis), plain.models);
+        assert_eq!(both.models_of(ModelSet::Rendering), plain.models);
+        assert_eq!(both.models_of(ModelSet::Analysis), both.analysis_models);
+        assert_eq!(both.all_models().count(), 3);
+
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("analysis"), "{json}");
+        let board = Board {
+            components: vec![both.clone(), plain, both],
+            ..Board::default()
+        };
+        let json: serde_json::Value = serde_json::to_value(&board).unwrap();
+        let references = &json["components"]["references"];
+        assert_eq!(*references, serde_json::json!([0, 1, 0, 0, 0, 1, 0]));
+        assert_eq!(serde_json::from_value::<Board>(json).unwrap(), board);
     }
 
     #[test]

@@ -95,8 +95,7 @@ pub fn render_svg(svg: &str, background: Option<Rgba>, spec: &PictureSpec<'_>) -
 mod tests {
     use super::*;
 
-    const DOCUMENT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
-        data-note="a > b"><rect x="80" y="30" width="40" height="40" fill="#f00"/></svg>"##;
+    const DOCUMENT: &str = include_str!("../tests/fixtures/document.svg");
 
     fn spec(max_px: u32) -> PictureSpec<'static> {
         PictureSpec {
@@ -158,14 +157,14 @@ mod tests {
     /// PV-RAST-7.1: a document cannot show a file of this machine.
     #[test]
     fn files_the_document_names_are_not_opened() {
-        let path = std::env::temp_dir().join(format!("raster-svg-{}.svg", std::process::id()));
-        std::fs::write(&path, DOCUMENT).unwrap();
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/document.svg");
+        assert!(path.is_file());
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><image href="{}" width="200" height="100"/></svg>"#,
-            path.display()
+            path.display().to_string().replace('&', "&amp;")
         );
         let image = render_svg(&svg, None, &spec(200));
-        std::fs::remove_file(&path).unwrap();
         assert!(image.unwrap().rgba.iter().all(|v| *v == 0));
     }
 
