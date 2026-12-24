@@ -8,6 +8,9 @@
 //! plane of its own, for [`Scene3dView::set_field_planes`](crate::Scene3dView::set_field_planes)
 //! and [`SectionView`](crate::SectionView).
 //!
+//! To look at the data itself there are [`Inspect`], [`SampleMarks`], [`FieldLayer::gaps`],
+//! [`FieldLayer::hotspots`] and the values along a line, a [`Profile`].
+//!
 //! ```
 //! use ecad_egui::field::FieldLayer;
 //! use ecad_egui::scene3d::Scene3dData;
@@ -26,20 +29,26 @@
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```
 
+pub(crate) mod diagnostics;
+mod edges;
 pub(crate) mod gpu;
 mod layer;
 mod legend;
 pub(crate) mod pick;
 pub(crate) mod pins;
+mod places;
 pub(crate) mod plane;
+pub(crate) mod profile;
 pub mod vectors;
 
+pub use diagnostics::{Inspect, LayerGap, LayerGaps, MarkChoice, MarkProbe, SampleMarks, gap_list};
 pub(crate) use layer::Part;
 pub use layer::{FieldLayer, ResultSurface, SurfaceSamples};
 pub use legend::color_legend;
 pub use pick::{Probe, SampleId};
 pub use pins::Pin;
 pub use plane::FieldPlane;
+pub use profile::{Profile, ProfileMark, ProfilePlotEvents, profile_plot};
 
 /// How the meshes without a field are shown while a layer or a set of [`vectors`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

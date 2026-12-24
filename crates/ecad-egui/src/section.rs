@@ -27,5 +27,7 @@
 mod control;
 mod view;
 
+pub(crate) use view::paint_bar;
+
 pub use control::{Facing, LayerHeight, SectionPlane, layer_heights, section_controls};
 pub use view::{Section, SectionEvents, SectionView};

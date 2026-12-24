@@ -7,7 +7,7 @@ use ecad_field::{
     blend,
 };
 
-use super::SampleId;
+use super::{Inspect, SampleId};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Samples and how they belong to the surface they are on.
@@ -169,6 +169,8 @@ pub struct FieldLayer {
     pub(crate) parts: Vec<Part>,
     /// Whether it is drawn and probed.
     pub visible: bool,
+    /// What of its data is shown beside or in place of the values.
+    pub inspect: Inspect,
 }
 
 /// The instance number of surfaces that a layer brings, which no scene has.
@@ -184,6 +186,7 @@ impl FieldLayer {
             revision: scene.revision(),
             parts: Vec::new(),
             visible: true,
+            inspect: Inspect::default(),
         }
     }
 
@@ -202,6 +205,13 @@ impl FieldLayer {
     pub fn with_scale(mut self, scale: ColorScale) -> Self {
         self.scale = scale;
         self
+    }
+
+    /// The layer as if it was visible.
+    pub(crate) fn switched_on(&self) -> Arc<Self> {
+        let mut layer = self.clone();
+        layer.visible = true;
+        Arc::new(layer)
     }
 
     /// The surfaces it brings itself.

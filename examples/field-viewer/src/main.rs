@@ -3,10 +3,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     match field_viewer::run(std::env::args().skip(1)) {
-        Ok(saved) => {
-            for path in saved {
-                println!("{}", path.display());
-            }
+        Ok(text) => {
+            print!("{text}");
             std::process::ExitCode::SUCCESS
         }
         Err(error) => {

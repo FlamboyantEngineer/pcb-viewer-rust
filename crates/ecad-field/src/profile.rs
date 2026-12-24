@@ -46,7 +46,7 @@ pub fn profile<T: Value, S: Volume<T> + ?Sized>(
     path: &[V3],
     spacing: Spacing,
 ) -> Result<Vec<ProfilePoint<T>>, FieldError> {
-    along(path, spacing, |p| volume.sample(p))
+    profile_with(path, spacing, |p| volume.sample(p))
 }
 
 /// As [`profile()`], on one grid. Places farther than `reach` from its plane read nothing.
@@ -59,7 +59,7 @@ pub fn profile_on<T: Value>(
     path: &[V3],
     spacing: Spacing,
 ) -> Result<Vec<ProfilePoint<T>>, FieldError> {
-    along(path, spacing, |p| {
+    profile_with(path, spacing, |p| {
         let (at, height) = grid.locate(p);
         if height.abs() > reach || !grid.covers(at) {
             return VolumeHit::OUTSIDE;
@@ -73,10 +73,14 @@ pub fn profile_on<T: Value>(
     })
 }
 
-fn along<T: Value>(
+/// As [`profile()`], with a value from `read` at each place, for what is neither a volume nor a grid.
+///
+/// # Errors
+/// As [`profile()`].
+pub fn profile_with<T: Value>(
     path: &[V3],
     spacing: Spacing,
-    read: impl Fn(V3) -> VolumeHit<T>,
+    mut read: impl FnMut(V3) -> VolumeHit<T>,
 ) -> Result<Vec<ProfilePoint<T>>, FieldError> {
     let pieces: Vec<(V3, V3, f64)> = path
         .windows(2)

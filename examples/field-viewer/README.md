@@ -75,6 +75,13 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `play` | `on` plays them |
 | `compare` | `off`, `pair` for the field beside `echo`, or `difference` for the field less `echo`. The frames of the two are stated to be comparable; other fields are refused |
 | `restore` | `on` saves the 3D view as text, changes it and restores it. The picture is the same as with `off` |
+| `edges` | `on` draws the edges of the triangles that carry the values |
+| `onlygaps` | `on` leaves the values out and shows only the places without one, with a list of them |
+| `marks` | `off`, `all`, `gaps` or `near` (1 mm around the probe): marks at the places of the samples, at most 20 000. `gaps` lists the places without a value too |
+| `hotspots` | `off`, `high`, `low` or `size`: the five values that stand out, at least 1 mm apart |
+| `profile` | `off` or the points `x,y,z,x,y,z` and so on of a line. The menu "Data" takes it from two clicks |
+| `along` | What the profile reads: `surface`, `plane` or `volume` |
+| `figure` | `on` shows the views alone, with a caption and, in a parallel projection, a scale bar |
 
 ## Pictures without a screen
 
@@ -99,6 +106,15 @@ The lid cut open, then a plane with values moved through the opening:
     --shot across view=section lid=on cut=xz cutat=-0.75 field=linear on=none plane=yz planeat=7.8
 ```
 
+A figure for a document, with its legend, unit, scale bar and caption:
+
+```sh
+    --shot figure --density 2 figure=on view=3d projection=parallel camera=top field=bump lid=off
+```
+
+Beside `NAME.png` lies `NAME.txt` with the words that take the same picture again, also when the camera
+was not given: `field-viewer --capture DIR $(cat NAME.txt)`.
+
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same
 camera, cut and rows of controls, and `handle=off` to both. For frames that is `field=off
 compare=difference`, and for two views side by side `field=off compare=pair`. With a pair both views are
@@ -113,6 +129,20 @@ The virtual screen has to be larger than size times density. The names of the fi
 The command fails when a picture is not taken. With `--verify` it also fails when the pixels of a
 field, of arrows or of lines do not have the colours of what is probed there. Pictures without any
 of them come first: later ones must equal them wherever nothing is probed.
+
+## Times
+
+`--bench` builds a board of about 400 000 triangles with a field of a million samples in each frame and
+prints a table: what building took, and for every step the time of a frame, of the change itself and
+the bytes held on the GPU and by the process. The steps are the board alone, a field, 240 frame
+switches, other ranges, palettes and phases, a moving clip and plane, the data tools, and 40 times
+closing and opening. It takes a minute or two on a software renderer, whose times say
+nothing about a graphics card. The table names it when `LIBGL_ALWAYS_SOFTWARE` is set.
+
+```sh
+xvfb-run -a -s "-screen 0 1600x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 \
+    python3 scripts/clean-build.py run --locked --release -p field-viewer -- --bench
+```
 
 ## Web page
 

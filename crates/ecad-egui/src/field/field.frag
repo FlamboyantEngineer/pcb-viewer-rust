@@ -10,6 +10,8 @@ uniform float u_reach;
 uniform highp sampler2D u_values;
 uniform float u_isoline_gain;
 uniform float u_opacity;
+// Whether values are left out, to see only the places without one.
+uniform int u_only_gaps;
 out vec4 out_color;
 
 const int LINEAR = 2;
@@ -77,11 +79,11 @@ void main() {
     // A phase jumps where a turn ends, half a turn from where this one does.
     float turned = fract((value - u_offset) * u_gain + 0.5) / u_gain * u_isoline_gain;
     if (u_wrap == 1) width = min(width, fwidth(turned));
-    if (why == MISSING || clipped(v_position)) discard;
+    if (why == (u_only_gaps == 1 ? VALID : MISSING) || clipped(v_position)) discard;
 
     vec3 color;
     if (why != VALID) {
-        color = noValueColor(why);
+        color = noValueColor(why == MISSING ? NO_DATA : why);
     } else {
         color = scaleColor(value);
         // Where the value hardly changes it has no line, also when it is at a level.

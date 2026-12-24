@@ -14,6 +14,18 @@ pub(super) fn edges(indices: &[u32]) -> Vec<u32> {
     pairs.into_flattened()
 }
 
+/// Each edge of each triangle with the number of the triangle, those of one edge one after the other.
+pub(crate) fn shared_edges(indices: &[u32]) -> Vec<([u32; 2], u32)> {
+    let mut edges = Vec::with_capacity(indices.len());
+    for (t, &[a, b, c]) in indices.as_chunks::<3>().0.iter().enumerate() {
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            edges.push(([from.min(to), from.max(to)], t as u32));
+        }
+    }
+    edges.sort_unstable();
+    edges
+}
+
 /// The sRGB colour of the lines of a material: its own, moved half way to white, or to black on a
 /// light background. Most bodies are black, and would not show on a dark one.
 pub(super) fn ink([r, g, b, _]: [f32; 4], background: [f32; 3]) -> [f32; 3] {

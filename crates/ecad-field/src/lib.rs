@@ -20,6 +20,7 @@
 //! - [`playback`]: stepping through frames, and a bounded cache of them.
 //! - [`compare`]: the difference of two fields that passed the checks for one.
 //! - [`hotspot`]: the most extreme samples.
+//! - [`gaps`]: samples without a value that lie together.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -41,6 +42,7 @@ pub mod compare;
 pub mod contour;
 pub mod cut;
 pub mod frame;
+pub mod gaps;
 pub mod geometry;
 pub mod grid;
 pub mod hotspot;
@@ -58,13 +60,14 @@ pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Stated};
 pub use contour::{Contour, Contours, contours};
 pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
 pub use frame::{FieldInfo, FrameId};
+pub use gaps::{GapRegion, GapRegions, gap_regions, grid_gaps};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
 pub use hotspot::{Extreme, Hotspot, grid_hotspots, hotspots};
 pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};
 pub use playback::{FrameCache, LoopMode, Playback, Ticket};
-pub use profile::{ProfilePoint, Spacing, profile, profile_on};
+pub use profile::{ProfilePoint, Spacing, profile, profile_on, profile_with};
 pub use sample::{Reading, Samples, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
 pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing, VectorSource};

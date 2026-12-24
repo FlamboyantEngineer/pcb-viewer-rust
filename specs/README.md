@@ -26,6 +26,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [FIELDS-SECTIONS.md](FIELDS-SECTIONS.md) | Cuts, values on planes, lines of equal value, section view | `ecad-field`, `ecad-egui` |
 | [FIELDS-VECTORS.md](FIELDS-VECTORS.md) | Arrows, surface currents and field lines | `ecad-field`, `ecad-egui` |
 | [FIELDS-REVIEW.md](FIELDS-REVIEW.md) | Playing frames, comparing fields, saved views | `ecad-field`, `ecad-egui` |
+| [FIELDS-DIAGNOSTICS.md](FIELDS-DIAGNOSTICS.md) | Edges, samples, gaps, hotspots, profiles, pictures to take again | `ecad-field`, `ecad-egui` |
 | [SCENE.md](SCENE.md) | 3D scene and GLB | `pcb-scene3d` |
 | [MODELS.md](MODELS.md) | STEP, VRML and STL loaders | `pcb-scene3d` |
 | [LIMITS.md](LIMITS.md) | Limits and what happens at them | all |

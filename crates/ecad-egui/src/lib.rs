@@ -63,7 +63,7 @@ pub use field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use legend::layer_legend;
 pub use scene3d::{
-    Clip, ComponentBatches, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
+    Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
     OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads,
     ViewPreset,
 };

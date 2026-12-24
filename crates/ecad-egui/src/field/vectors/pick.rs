@@ -6,7 +6,7 @@ use ecad_field::geometry::{add, dot, length, scaled, sub, unit};
 use ecad_field::{FieldInfo, Reading, SnapshotKey, V3, Validity};
 use egui::{Pos2, Rect, pos2};
 
-use super::{Run, Segment, Shown, VectorKind, VectorLayer};
+use super::{Dot, Run, Segment, VectorKind, VectorLayer};
 
 /// Which arrow or line of a layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -98,7 +98,7 @@ struct Candidate {
 
 enum Glyph {
     Arrow(usize, V3, V3, f32),
-    Dot(usize, V3),
+    Dot(Dot),
     Piece(Segment, f64),
 }
 
@@ -226,7 +226,7 @@ impl Sight {
         }
         for s in of.shape().dots() {
             if let Some((_, far)) = self.nearest(at, s.at, s.at) {
-                put(Glyph::Dot(s.sample, s.at), s.at, far, DOT, 0.0);
+                put(Glyph::Dot(s), s.at, far, of.dot, 0.0);
             }
         }
         let half = of.shape().width() / 2.0;
@@ -284,20 +284,20 @@ fn nearest_piece<'a>(
 pub(crate) const DOT: f32 = 2.0;
 
 /// The glyph seen at `at`: of those under the pointer the nearest to the eye, else the one least
-/// beside it. `seen` says whether nothing hides a
+/// beside it, and how far from the eye it is. `seen` says whether nothing hides a
 /// place, or what is these millimetres nearer to the eye.
 pub(crate) fn pick<'a>(
     sight: &Sight,
-    layers: impl IntoIterator<Item = (usize, &'a Shown)>,
+    layers: impl IntoIterator<Item = (usize, &'a VectorLayer)>,
     at: Pos2,
     mut seen: impl FnMut(V3, f64) -> bool,
-) -> Option<VectorProbe> {
+) -> Option<(VectorProbe, f64)> {
     let layers: Vec<_> = layers.into_iter().collect();
     let mut found = Vec::new();
-    for (i, (layer, _)) in &layers {
+    for (i, layer) in &layers {
         sight.candidates(*i, layer, at, &mut found);
     }
-    let of = |i: usize| layers.iter().find(|(k, _)| *k == i).map(|(_, l)| &l.0);
+    let of = |i: usize| layers.iter().find(|(k, _)| *k == i).map(|(_, l)| *l);
     let on_top = |c: &Candidate| of(c.layer).is_some_and(|l| l.on_top);
     found.sort_by(|a, b| {
         let front = on_top(b).cmp(&on_top(a));
@@ -323,9 +323,9 @@ pub(crate) fn pick<'a>(
                 false,
             )
         }
-        Glyph::Dot(sample, at) => {
-            let item = VectorItem::Arrow { sample: *sample };
-            (item, *at, Some([0.0; 3]), Reading::Value(0.0), false)
+        Glyph::Dot(dot) => {
+            let item = VectorItem::Arrow { sample: dot.sample };
+            (item, dot.at, Some([0.0; 3]), dot.reading, false)
         }
         Glyph::Piece(s, part) => {
             let (world, value) = s.at(*part);
@@ -342,7 +342,7 @@ pub(crate) fn pick<'a>(
             (item, world, vector, value, mixed)
         }
     };
-    Some(VectorProbe {
+    let probe = VectorProbe {
         layer: hit.layer,
         kind: layer.kind(),
         field: layer.info().clone(),
@@ -352,5 +352,6 @@ pub(crate) fn pick<'a>(
         vector,
         magnitude,
         interpolated,
-    })
+    };
+    Some((probe, hit.depth))
 }

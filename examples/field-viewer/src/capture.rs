@@ -130,9 +130,13 @@ impl Capture {
                 }
             }
         }
-        let path = self.folder.join(shot.name).with_extension("png");
+        let path = self.folder.join(&shot.name).with_extension("png");
         write(&path, &image).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.saved.push(path);
+        self.saved.push(path.clone());
+        let recipe = path.with_extension("txt");
+        let words = again(&shot.name, shot.size, shot.density, self.viewer.state());
+        std::fs::write(&recipe, words).map_err(|e| format!("{}: {e}", recipe.display()))?;
+        self.saved.push(recipe);
         self.begun = None;
         self.frames = 0;
         Ok(())
@@ -203,6 +207,11 @@ impl Capture {
         }
         Ok(())
     }
+}
+
+/// The arguments that take a picture again, with the cameras as they came out.
+fn again(name: &str, [width, height]: [f32; 2], density: f32, state: &State) -> String {
+    format!("--shot {name} --size {width}x{height} --density {density} {state}\n")
 }
 
 fn write(path: &Path, image: &ColorImage) -> Result<(), Box<dyn std::error::Error>> {

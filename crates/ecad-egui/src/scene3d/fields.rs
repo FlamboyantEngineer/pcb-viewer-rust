@@ -172,6 +172,7 @@ impl FieldFrame {
                     },
                     first: self.closes(b, eye),
                     clip: b.clip(data, self.cut.clip.as_ref()),
+                    inspect: b.layer.inspect,
                 })
             })
             .collect();
@@ -415,19 +416,20 @@ impl Scene3dView {
         (sub(p, back), scaled(back, 1.0 / far), far)
     }
 
-    /// Whether each pin is seen: nothing nearer to the eye hides its place.
+    /// Whether each pin and each hotspot is seen: nothing nearer to the eye hides its place.
     fn pins_seen(&mut self, shown: Shown) -> Vec<bool> {
         let setting = self.setting();
         if let Some((camera, last, with, pins, seen)) = &self.fields.pins
-            && (camera, last, with, pins) == (&self.camera, &shown, &setting, &self.pins)
+            && (camera, last, with) == (&self.camera, &shown, &setting)
+            && pins.iter().eq(self.pins.iter().chain(&self.hotspots))
         {
             return seen.clone();
         }
         let frame = self.field_frame(1.0);
-        let places: Vec<V3> = self.pins.iter().map(|p| p.probe.world).collect();
-        let places = places.into_iter();
+        let pins: Vec<Pin> = self.pins.iter().chain(&self.hotspots).cloned().collect();
+        let places = pins.iter().map(|p| p.probe.world);
         let seen: Vec<bool> = places.map(|p| self.sees(&frame, shown, p, NEAR)).collect();
-        let key = (self.camera, shown, setting, self.pins.clone(), seen.clone());
+        let key = (self.camera, shown, setting, pins, seen.clone());
         self.fields.pins = Some(key);
         seen
     }
@@ -442,11 +444,13 @@ impl Scene3dView {
     }
 
     pub(super) fn paint_pins(&mut self, painter: &Painter, rect: Rect, shown: Shown) {
-        if self.pins.is_empty() {
+        if self.pins.is_empty() && self.hotspots.is_empty() {
             return;
         }
         let seen = self.pins_seen(shown);
-        for (pin, seen) in self.pins.iter().zip(seen) {
+        let pins = self.pins.iter().map(|p| (p, pins::Look::Pin));
+        let hotspots = self.hotspots.iter().map(|p| (p, pins::Look::Hotspot));
+        for ((pin, look), seen) in pins.chain(hotspots).zip(seen) {
             let Some(at) = self.project(pin.probe.world.map(|v| v as f32)) else {
                 continue;
             };
@@ -457,7 +461,7 @@ impl Scene3dView {
             let planes = self.fields.planes.iter().map(|p| p.layer());
             let mut layers = self.fields.layers.iter().chain(planes);
             let layer = layers.find(|l| Some(l.info()) == field);
-            pins::paint(painter, rect, at, pin, layer.map(|l| l.scale()), seen);
+            pins::paint(painter, rect, at, pin, layer.map(|l| l.scale()), seen, look);
         }
     }
 

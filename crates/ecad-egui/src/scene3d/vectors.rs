@@ -6,6 +6,7 @@ use ecad_field::{SnapshotKey, V3};
 use egui::{Pos2, Rect};
 
 use super::fields::Setting;
+use super::marks::{MarkFrame, Marks};
 use super::{Clip, PickKey, Projection, Scene3dData, Scene3dView, Shown};
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{self, VectorLayer, VectorProbe};
@@ -19,16 +20,18 @@ const LIFT: f32 = 0.05;
 pub(super) struct Vectors {
     layers: Arc<Vec<vectors::Shown>>,
     last: Option<(PickKey, Setting, Option<VectorProbe>)>,
+    pub marks: Marks,
 }
 
 impl Vectors {
     pub fn changed(&mut self) {
         self.last = None;
+        self.marks.last = None;
     }
 
     /// Whether the host gave any, drawn or not.
     pub fn any(&self) -> bool {
-        !self.layers.is_empty()
+        !self.layers.is_empty() || !self.marks.list.is_empty()
     }
 }
 
@@ -38,6 +41,7 @@ pub(super) struct VectorFrame {
     /// The places of those that are shown.
     drawn: Vec<usize>,
     pub sight: Sight,
+    pub marks: MarkFrame,
 }
 
 impl VectorFrame {
@@ -46,7 +50,8 @@ impl VectorFrame {
     }
 
     pub fn all(&self) -> Vec<&VectorLayer> {
-        self.drawn().map(|(_, l)| &*l.0).collect()
+        let own = self.drawn().map(|(_, l)| &*l.0);
+        own.chain(self.marks.layers()).collect()
     }
 
     /// Those over everything, or those that are hidden by what is before them.
@@ -115,19 +120,21 @@ impl Scene3dView {
         };
         let layers = Arc::clone(&self.vectors.layers);
         let all = layers.iter().enumerate();
+        let sight = Sight {
+            vp: self.view_proj(rect.width() / rect.height()),
+            rect,
+            eye: [eye.0[0], eye.0[1], eye.0[2], eye.1],
+            lift: LIFT,
+            clip: Clip::kept(self.clip.as_ref().filter(|c| c.cuts_everything())),
+        };
         VectorFrame {
+            marks: self.mark_frame(&sight, shown),
             drawn: all
                 .filter(|(_, l)| shows(l, &self.data, shown))
                 .map(|(i, _)| i)
                 .collect(),
             layers,
-            sight: Sight {
-                vp: self.view_proj(rect.width() / rect.height()),
-                rect,
-                eye: [eye.0[0], eye.0[1], eye.0[2], eye.1],
-                lift: LIFT,
-                clip: Clip::kept(self.clip.as_ref().filter(|c| c.cuts_everything())),
-            },
+            sight,
         }
     }
 
@@ -152,8 +159,9 @@ impl Scene3dView {
         let vectors = self.vector_frame(rect, shown);
         let fields = self.field_frame(1.0);
         let seen = |p: V3, front: f64| self.sees(&fields, shown, p, f64::from(LIFT) + front);
-        let probe = pick(&vectors.sight, vectors.drawn(), at, seen);
-        self.vectors.last = Some((key, setting, probe.clone()));
-        probe
+        let drawn = vectors.drawn().map(|(i, l)| (i, &*l.0));
+        let probe = pick(&vectors.sight, drawn, at, seen);
+        self.vectors.last = Some((key, setting, probe.as_ref().map(|p| p.0.clone())));
+        probe.map(|p| p.0)
     }
 }

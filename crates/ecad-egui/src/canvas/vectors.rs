@@ -90,8 +90,8 @@ impl DrawingView {
         let v = self.vectors.as_ref()?;
         let sight = self.vector_sight(v, self.last_rect);
         let shown = self.shown_vectors(v);
-        let layers = shown.iter().map(|i| (*i, &v.layers[*i]));
-        pick(&sight, layers, at, |_, _| true)
+        let layers = shown.iter().map(|i| (*i, &*v.layers[*i].0));
+        pick(&sight, layers, at, |_, _| true).map(|p| p.0)
     }
 
     pub(super) fn paint_vectors(&self, painter: &egui::Painter, rect: Rect) {
