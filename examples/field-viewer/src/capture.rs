@@ -1,0 +1,155 @@
+//! Pictures of the window, one state after the other, without anyone at the screen.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
+
+use crate::state::State;
+use crate::viewer::Viewer;
+
+/// Frames drawn after everything is in place: text and layers settle over the first few.
+const FRAMES: u32 = 8;
+/// How long one picture may take, for a window system that refuses the size or draws nothing.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// One picture to take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shot {
+    /// File name without its extension.
+    pub name: String,
+    /// Size of the window, points.
+    pub size: [f32; 2],
+    /// Pixels for each point.
+    pub density: f32,
+    /// What it shows.
+    pub state: State,
+}
+
+/// The pictures saved, or what went wrong.
+pub type Outcome = Result<Vec<PathBuf>, String>;
+
+/// Runs the viewer through the shots, then closes the window.
+pub struct Capture {
+    viewer: Viewer,
+    folder: PathBuf,
+    shots: VecDeque<Shot>,
+    saved: Vec<PathBuf>,
+    /// Frames since the shot was in place, and when it was begun.
+    frames: u32,
+    begun: Option<Instant>,
+    done: Sender<Outcome>,
+    /// The way of a picture from the graphics to the next frame.
+    pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
+}
+
+impl Capture {
+    /// A capture into `folder`, which has to exist. The outcome is sent as the window closes.
+    pub fn new(viewer: Viewer, folder: PathBuf, shots: Vec<Shot>) -> (Self, Receiver<Outcome>) {
+        let (done, outcome) = channel();
+        let capture = Self {
+            viewer,
+            folder,
+            shots: shots.into(),
+            saved: Vec::new(),
+            frames: 0,
+            begun: None,
+            done,
+            pictures: channel(),
+        };
+        (capture, outcome)
+    }
+
+    fn finish(&mut self, ctx: &egui::Context, outcome: Outcome) {
+        self.shots.clear();
+        // Without a receiver nobody waits for the outcome.
+        let _ = self.done.send(outcome);
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    /// Takes the picture that has arrived, if one has.
+    fn take(&mut self) -> Result<(), String> {
+        let Ok(image) = self.pictures.1.try_recv() else {
+            return Ok(());
+        };
+        let Some(shot) = self.shots.pop_front() else {
+            return Ok(());
+        };
+        let path = self.folder.join(shot.name).with_extension("png");
+        write(&path, &image).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.saved.push(path);
+        self.begun = None;
+        self.frames = 0;
+        Ok(())
+    }
+
+    /// Puts the window and the viewer in place for the next picture and asks for it.
+    fn aim(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let Some(shot) = self.shots.front() else {
+            return Ok(());
+        };
+        let begun = *self.begun.get_or_insert_with(|| {
+            self.viewer.set_state(shot.state.clone());
+            Instant::now()
+        });
+        if begun.elapsed() > PATIENCE {
+            let [w, h] = shot.size;
+            let got = ctx.content_rect().size();
+            return Err(format!(
+                "{}: no picture in time; the window is {got:?} points, not {w}x{h}",
+                shot.name
+            ));
+        }
+        let size = egui::Vec2::from(shot.size);
+        let there = (ctx.content_rect().size() - size).abs().max_elem() <= 1.0
+            && (ctx.pixels_per_point() - shot.density).abs() < 1e-3;
+        if !there {
+            ctx.set_pixels_per_point(shot.density);
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            self.frames = 0;
+            // Fitted cameras follow from the size the window has in the end.
+            self.viewer.set_state(shot.state.clone());
+        } else if self.viewer.settled() {
+            self.frames += 1;
+            if self.frames == FRAMES {
+                let taken = self.pictures.0.clone();
+                ctx.request_screenshot(move |image| {
+                    // The capture is gone when the window was closed meanwhile.
+                    let _ = taken.send(image);
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn write(path: &Path, image: &ColorImage) -> Result<(), Box<dyn std::error::Error>> {
+    let [width, height] = image.resolution();
+    let picture = ecad_raster::Image {
+        width: width.try_into()?,
+        height: height.try_into()?,
+        rgba: image.as_raw().to_vec(),
+    };
+    std::fs::write(path, picture.to_png()?)?;
+    Ok(())
+}
+
+impl eframe::App for Capture {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.viewer.show(ui);
+        let ctx = ui.ctx().clone();
+        let waiting = !self.shots.is_empty();
+        let step = self.take().and_then(|()| self.aim(&ctx));
+        match step {
+            Err(error) => self.finish(&ctx, Err(error)),
+            Ok(()) if waiting && self.shots.is_empty() => {
+                let saved = std::mem::take(&mut self.saved);
+                self.finish(&ctx, Ok(saved));
+            }
+            Ok(()) => ctx.request_repaint(),
+        }
+    }
+}
