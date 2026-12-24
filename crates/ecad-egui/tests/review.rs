@@ -1162,7 +1162,7 @@ fn boards_whose_fields_nowhere_meet_have_no_difference() {
 #[test]
 fn a_sequence_that_fits_is_loaded_once_however_often_it_plays() {
     let mut frames = sequence::<usize>(24, Prefetch::default());
-    frames.control(|p| p.play());
+    frames.control(Playback::play);
     let mut window = Window::default();
     let mut asked = Vec::new();
     for _ in 0..200 {
