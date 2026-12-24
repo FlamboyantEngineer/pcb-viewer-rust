@@ -20,7 +20,7 @@ pub(super) const FLAT: f64 = 2e-3;
 pub(super) const PIECES: usize = 6;
 
 /// How far corners may be beside a circle.
-fn off_round(radius: f64) -> f64 {
+pub(super) fn off_round(radius: f64) -> f64 {
     FLAT + 1e-3 * radius
 }
 

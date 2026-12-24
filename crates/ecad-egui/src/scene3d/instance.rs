@@ -136,6 +136,13 @@ impl Scene3dData {
             .unwrap_or_default()
     }
 
+    /// The box of a mesh in the frame of its instance.
+    pub(crate) fn box_in_instance(&self, mesh: &CpuMesh) -> Box3 {
+        let instance = self.instances.get(&mesh.id.instance);
+        let part = instance.and_then(|i| i.parts.get(&mesh.id));
+        part.map_or(mesh.bounds, |p| p.bounds)
+    }
+
     /// The box of an instance in its own frame.
     pub(super) fn instance_box(&self, instance: u32) -> Box3 {
         if let Some(i) = self.instances.get(&instance) {
@@ -168,8 +175,8 @@ impl Scene3dData {
         instance.pose.ok_or(AssemblyError::NotRigid)
     }
 
-    /// [`Self::set_instance_pose`] with the matrix of the pose, where the boxes of the meshes need not be the smallest ones. Those
-    /// depend on every vertex, which is too much for each step of a drag.
+    /// [`Self::set_instance_pose`] with the matrix of the pose. Without `tight` the boxes of the meshes
+    /// need not be the smallest ones: those depend on every vertex, too much for each step of a drag.
     pub(super) fn place_instance(
         &mut self,
         instance: u32,

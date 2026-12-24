@@ -236,7 +236,10 @@ pub(crate) struct Drawn {
     pub fill: Vec<[V3; 3]>,
 }
 
-type Key = (BufferKey, [u32; 16]);
+/// Copper and mask on one side of a laminate are together thinner than this, in millimetres.
+const COAT: f64 = 0.4;
+
+type Key = (BufferKey, [u32; 16], [u64; 2]);
 
 struct Known {
     /// Kept so that the address in the key names no other buffer.
@@ -278,9 +281,37 @@ pub(crate) fn is_body(mesh: &CpuMesh) -> bool {
     }
 }
 
-fn key(mesh: &CpuMesh, place: &Transform) -> Key {
+fn key(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Key {
     let place = place.matrix().map(|v| (v as f32).to_bits());
-    (BufferKey::of(mesh), place)
+    (BufferKey::of(mesh), place, coats.map(f64::to_bits))
+}
+
+/// How thick copper and solder mask lie on the bottom and the top of a laminate. A board touches
+/// others with them and not with the laminate, which alone is thinner than the board.
+fn coats(scene: &Scene3dData, laminate: &CpuMesh) -> [f64; 2] {
+    let is_laminate = |m: &CpuMesh| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate);
+    let mut out = [0.0_f64; 2];
+    if laminate.id.component.is_some() || !is_laminate(laminate) {
+        return out;
+    }
+    let (low, high) = scene.box_in_instance(laminate);
+    let coats = scene.meshes.iter().filter(|m| {
+        let is_coat = matches!(m.surface, Surface::Mask | Surface::CoveredCopper);
+        m.id.instance == laminate.id.instance
+            && m.id.component.is_none()
+            && (is_coat || m.surface.is_copper())
+    });
+    for coat in coats {
+        let (bottom, top) = scene.box_in_instance(coat);
+        let over = [low[2] - bottom[2], top[2] - high[2]].map(f64::from);
+        for (thickness, over) in out.iter_mut().zip(over) {
+            // Farther away it is on another region of a board that is part rigid and part flexible.
+            if over < COAT {
+                *thickness = thickness.max(over);
+            }
+        }
+    }
+    out
 }
 
 /// Whether a point lies in a triangle, seen along `normal`.
@@ -328,7 +359,7 @@ impl Features {
     /// Forgets the geometry that `scene` no longer has.
     pub fn retain(&mut self, scene: &Scene3dData) {
         let used: std::collections::HashSet<_> = scene.meshes.iter().map(BufferKey::of).collect();
-        self.known.retain(|(buffer, _), _| used.contains(buffer));
+        self.known.retain(|(buffer, ..), _| used.contains(buffer));
         (self.supplied).retain(|i, s| scene.instance_revision(*i) == Some(s.revision));
     }
 
@@ -342,12 +373,13 @@ impl Features {
     /// The faces and edges of a mesh, found when they are first asked for.
     pub(crate) fn topology(&mut self, scene: &Scene3dData, mesh: &CpuMesh) -> Arc<Topology> {
         let place = scene.place_in_instance(mesh);
+        let coats = coats(scene, mesh);
         let known = self
             .known
-            .entry(key(mesh, &place))
+            .entry(key(mesh, &place, coats))
             .or_insert_with(|| Known {
                 _source: (Arc::clone(&mesh.vertices), Arc::clone(&mesh.indices)),
-                topology: Arc::new(Topology::of(mesh, &place)),
+                topology: Arc::new(Topology::of(mesh, &place, coats)),
             });
         Arc::clone(&known.topology)
     }
