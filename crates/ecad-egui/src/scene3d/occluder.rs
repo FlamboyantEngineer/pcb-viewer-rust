@@ -3,8 +3,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use super::CpuMesh;
-use super::picking::placed_face;
+use super::picking::face;
+use super::{CpuMesh, EMPTY_BOX, grow};
 
 type V = [f32; 3];
 
@@ -21,8 +21,9 @@ const ENTRIES_PER_FACE: u64 = 4;
 pub(crate) struct Occluder {
     /// Index of the mesh in the scene.
     pub mesh: usize,
-    /// Built by the first pick that needs it. It depends only on the mesh and its place, so
-    /// filtered scenes and progressive snapshots share it as they share those.
+    /// Built by the first pick that needs it, in the frame of the mesh. It depends on nothing else, so
+    /// filtered scenes, progressive snapshots and all placements of a board share it, and moving an
+    /// instance keeps it.
     grid: Arc<OnceLock<Grid>>,
 }
 
@@ -67,13 +68,16 @@ impl Occluder {
         far: f32,
     ) -> impl Iterator<Item = u32> {
         let grid = self.grid.get_or_init(|| Grid::new(mesh));
+        // Distances along the ray are the same in the frame of the mesh, where its direction is not
+        // brought back to length 1.
+        let (origin, dir) = mesh.own_ray(origin, dir);
         grid.cells_along(origin, dir, near, far)
             .flat_map(move |cell| grid.cell(cell))
             .copied()
     }
 }
 
-/// Triangles by the cells of the board plane their boxes touch.
+/// Triangles by the cells of the mesh's own XY plane that their boxes touch.
 #[derive(Debug)]
 struct Grid {
     min: [f32; 2],
@@ -88,13 +92,17 @@ struct Grid {
 impl Grid {
     fn new(mesh: &CpuMesh) -> Self {
         let count = mesh.indices.len() / 3;
-        let (lo, hi) = mesh.bounds;
+        let mut bounds = EMPTY_BOX;
+        for p in mesh.positions() {
+            grow(&mut bounds, p);
+        }
+        let (lo, hi) = bounds;
         let extent = [0, 1].map(|i| (hi[i] - lo[i]).max(1e-3));
         let cells = (count / FACES_PER_CELL).max(1) as f32;
         let side = (extent[0] * extent[1] / cells).sqrt();
         let mut size = extent.map(|e| ((e / side).ceil() as usize).clamp(1, MAX_CELLS));
         let spans: Vec<[usize; 4]> = loop {
-            let grid = Self::empty(&mesh.bounds, extent, size);
+            let grid = Self::empty(&bounds, extent, size);
             let mut entries = 0u64;
             let spans = mesh
                 .indices
@@ -103,7 +111,7 @@ impl Grid {
                 .iter()
                 .map(|&f| {
                     // A triangle without its vertices is in no cell.
-                    let span = placed_face(mesh, f).map_or([1, 0, 1, 0], |t| grid.span(t));
+                    let span = face(mesh, f).map_or([1, 0, 1, 0], |t| grid.span(t));
                     let [x0, x1, y0, y1] = span.map(|v| v as u64);
                     entries += (x1 + 1 - x0) * (y1 + 1 - y0);
                     span
@@ -114,7 +122,7 @@ impl Grid {
             }
             size = size.map(|n| n.div_ceil(2));
         };
-        let mut grid = Self::empty(&mesh.bounds, extent, size);
+        let mut grid = Self::empty(&bounds, extent, size);
         // Count the entries of each cell, turn the counts into ends, then fill backwards.
         for &span in &spans {
             for cell in cells_of(span, size[0]) {

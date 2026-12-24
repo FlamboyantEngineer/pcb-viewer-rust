@@ -1,0 +1,714 @@
+//! Finds planes and cylinders in a triangle mesh, and the edges between them.
+//!
+//! A mesh does not say what it was made from. Triangles in one plane are taken for a face, and a ring
+//! of narrow faces around one axis for a cylinder. What fits both ways is called ambiguous instead of
+//! being guessed.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+use ecad_field::Transform;
+use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
+use pcb_scene3d::math::normal_transform;
+
+use super::Shape;
+use super::outline::{
+    CHORDS, CLEAR, Edge, FLAT, PIECES, ROUND, STRAIGHT, across, angle, canonical, edges,
+    fit_circle, tidy,
+};
+use crate::scene3d::CpuMesh;
+use crate::scene3d::wire::shared_edges;
+
+/// Corners nearer to each other than about this, in millimetres, are one.
+const WELD: f64 = 1.0 / 8192.0;
+/// A face this many times as large as those around it is one of its own and no part of a curve.
+const LARGE: f64 = 20.0;
+/// Names no face.
+pub(crate) const NONE: u32 = u32::MAX;
+
+/// A face of a body.
+#[derive(Debug, Clone)]
+pub(crate) struct Face {
+    pub shape: Shape,
+    /// Triangles, by the corners of the [`Topology`].
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// The faces and edges of a mesh, in the frame of its instance.
+#[derive(Debug, Default)]
+pub(crate) struct Topology {
+    pub corners: Vec<V3>,
+    pub faces: Vec<Face>,
+    pub edges: Vec<Edge>,
+    /// The face of each triangle of the mesh, [`NONE`] for one without an area.
+    pub face_of: Vec<u32>,
+}
+
+/// Triangles in one plane that hang together.
+struct Flat {
+    normal: V3,
+    area: f64,
+    triangles: Vec<u32>,
+    corners: Vec<u32>,
+    /// Whether the light is meant to run smoothly over its borders.
+    is_smooth: bool,
+}
+
+struct Work {
+    corners: Vec<V3>,
+    triangles: Vec<[u32; 3]>,
+    /// Twice the area of each triangle along its normal.
+    normals: Vec<V3>,
+    /// The normals of the corners as the mesh has them, added up.
+    shown: Vec<V3>,
+    smooth: Vec<bool>,
+    /// The triangles beside each triangle.
+    beside: Vec<Vec<u32>>,
+    /// Each line between corners with its triangles.
+    lines: Vec<([u32; 2], Vec<u32>)>,
+}
+
+impl Work {
+    fn new(mesh: &CpuMesh, place: &Transform) -> Self {
+        let (turn, _) = normal_transform(place.matrix());
+        let mut known: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut corners = Vec::new();
+        let mut index = Vec::with_capacity(mesh.vertices.len() / 6);
+        let mut normal_of = Vec::with_capacity(mesh.vertices.len() / 6);
+        for v in mesh.vertices.as_chunks::<6>().0 {
+            let [x, y, z, a, b, c] = v.map(f64::from);
+            let p = place.point([x, y, z]);
+            let key = p.map(|v| (v / WELD).round() as i64);
+            index.push(*known.entry(key).or_insert_with(|| {
+                corners.push(p);
+                corners.len() as u32 - 1
+            }));
+            let n = [0, 1, 2].map(|r| turn[r] * a + turn[3 + r] * b + turn[6 + r] * c);
+            normal_of.push(unit(n).unwrap_or_default());
+        }
+        let mut work = Self {
+            corners,
+            triangles: Vec::new(),
+            normals: Vec::new(),
+            shown: Vec::new(),
+            smooth: Vec::new(),
+            beside: Vec::new(),
+            lines: Vec::new(),
+        };
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let at = t.map(|i| index.get(i as usize).copied());
+            let [Some(a), Some(b), Some(c)] = at else {
+                // A triangle without its corners keeps its place in the list, without an area.
+                work.push([0; 3], [[0.0; 3]; 3]);
+                continue;
+            };
+            work.push([a, b, c], t.map(|i| normal_of[i as usize]));
+        }
+        work.connect();
+        work
+    }
+
+    fn push(&mut self, triangle: [u32; 3], light: [V3; 3]) {
+        let [a, b, c] = triangle.map(|i| self.corners.get(i as usize).copied().unwrap_or_default());
+        let normal = cross(sub(b, a), sub(c, a));
+        let shown = light.into_iter().fold([0.0; 3], add);
+        let smooth = light.iter().any(|n| {
+            let off = angle(*n, normal);
+            off.min(180.0 - off) > 0.5
+        });
+        self.triangles.push(triangle);
+        self.normals.push(normal);
+        self.shown.push(shown);
+        self.smooth.push(smooth);
+    }
+
+    fn is_solid(&self, triangle: u32) -> bool {
+        let [a, b, c] = self.triangles[triangle as usize];
+        a != b && b != c && c != a && length(self.normals[triangle as usize]) > 1e-12
+    }
+
+    fn connect(&mut self) {
+        self.beside = vec![Vec::new(); self.triangles.len()];
+        let all = shared_edges(self.triangles.as_flattened());
+        for run in all.chunk_by(|(a, _), (b, _)| a == b) {
+            let sides: Vec<u32> = (run.iter().map(|(_, t)| *t))
+                .filter(|t| self.is_solid(*t))
+                .collect();
+            for (k, t) in sides.iter().enumerate() {
+                // More than two meet where bodies touch. A few of them connect as well as all.
+                for other in sides.iter().skip(k + 1).take(4) {
+                    self.beside[*t as usize].push(*other);
+                    self.beside[*other as usize].push(*t);
+                }
+            }
+            if let ([(line, _), ..], false) = (run, sides.is_empty()) {
+                self.lines.push((*line, sides));
+            }
+        }
+    }
+
+    /// The triangles in planes, those around the largest triangles first.
+    fn flats(&self) -> (Vec<Flat>, Vec<u32>) {
+        let mut order: Vec<u32> = (0..self.triangles.len() as u32)
+            .filter(|t| self.is_solid(*t))
+            .collect();
+        let size = |t: u32| dot(self.normals[t as usize], self.normals[t as usize]);
+        order.sort_by(|a, b| size(*b).total_cmp(&size(*a)).then(a.cmp(b)));
+        let mut of = vec![NONE; self.triangles.len()];
+        let mut out = Vec::new();
+        for seed in order {
+            if of[seed as usize] != NONE {
+                continue;
+            }
+            let id = out.len() as u32;
+            let Some(normal) = unit(self.normals[seed as usize]) else {
+                continue;
+            };
+            let origin = self.corners[self.triangles[seed as usize][0] as usize];
+            let in_plane = |t: u32| {
+                let corners = self.triangles[t as usize].map(|i| self.corners[i as usize]);
+                let near = |p: &V3| dot(sub(*p, origin), normal).abs() < FLAT;
+                if !corners.iter().all(near) {
+                    return false;
+                }
+                let n = self.normals[t as usize];
+                let long = [(0, 1), (1, 2), (2, 0)]
+                    .map(|(a, b)| length(sub(corners[a], corners[b])))
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                // The normal of a sliver says little: its corners are rounded.
+                let is_sliver = length(n) / long < 0.01;
+                angle(n, normal) < STRAIGHT || is_sliver && dot(n, normal) > 0.0
+            };
+            of[seed as usize] = id;
+            let mut found = vec![seed];
+            let mut next = 0;
+            while let Some(t) = found.get(next).copied() {
+                next += 1;
+                for other in &self.beside[t as usize] {
+                    if of[*other as usize] == NONE && in_plane(*other) {
+                        of[*other as usize] = id;
+                        found.push(*other);
+                    }
+                }
+            }
+            out.push(self.flat(found));
+        }
+        (out, of)
+    }
+
+    fn flat(&self, mut triangles: Vec<u32>) -> Flat {
+        triangles.sort_unstable();
+        let sum = |of: &[V3]| {
+            let all = triangles.iter().map(|t| of[*t as usize]);
+            all.fold([0.0; 3], add)
+        };
+        let whole = sum(&self.normals);
+        let normal = tidy(whole).unwrap_or([0.0, 0.0, 1.0]);
+        // The side that is lit is outside, whichever way the triangles run.
+        let outside = if dot(sum(&self.shown), normal) < 0.0 {
+            scaled(normal, -1.0)
+        } else {
+            normal
+        };
+        let mut corners: Vec<u32> = (triangles.iter())
+            .flat_map(|t| self.triangles[*t as usize])
+            .collect();
+        corners.sort_unstable();
+        corners.dedup();
+        Flat {
+            normal: outside,
+            area: length(whole) / 2.0,
+            is_smooth: triangles.iter().any(|t| self.smooth[*t as usize]),
+            triangles,
+            corners,
+        }
+    }
+
+    /// The middle of a flat face.
+    fn middle(&self, flat: &Flat) -> V3 {
+        let mut sum = [0.0; 3];
+        let mut weight = 0.0;
+        for t in &flat.triangles {
+            let area = length(self.normals[*t as usize]);
+            let corners = self.triangles[*t as usize].map(|i| self.corners[i as usize]);
+            let middle = scaled(corners.into_iter().fold([0.0; 3], add), 1.0 / 3.0);
+            sum = add(sum, scaled(middle, area));
+            weight += area;
+        }
+        scaled(sum, 1.0 / weight)
+    }
+}
+
+/// A round wall, as it is put together from flat strips.
+struct Ring {
+    strips: Vec<usize>,
+    shape: Shape,
+}
+
+struct Rounds<'a> {
+    work: &'a Work,
+    flats: &'a [Flat],
+    /// The faces beside each face that it turns into by the angle of a round wall.
+    beside: &'a [Vec<usize>],
+}
+
+impl Rounds<'_> {
+    /// The two ends of a strip, seen along the axis.
+    fn ends(&self, strip: usize, axis: V3, (u, v): (V3, V3)) -> Option<[[f64; 2]; 2]> {
+        let flat = &self.flats[strip];
+        let along = unit(cross(axis, flat.normal))?;
+        let places = flat.corners.iter().map(|i| self.work.corners[*i as usize]);
+        let none = (f64::INFINITY, f64::NEG_INFINITY, [0.0; 3], [0.0; 3]);
+        let (_, _, low, high) = places.fold(none, |(l, h, low, high), p| {
+            let at = dot(p, along);
+            let (l, low) = if at < l { (at, p) } else { (l, low) };
+            let (h, high) = if at > h { (at, p) } else { (h, high) };
+            (l, h, low, high)
+        });
+        Some([low, high].map(|p| [dot(p, u), dot(p, v)]))
+    }
+
+    /// Whether the surface also bends along the axis, as that of a ball does. The narrow faces of a
+    /// rounded edge at the end of a cylinder do not count.
+    fn bends_along(&self, strip: usize, axis: V3) -> bool {
+        let others = self.beside[strip].iter().map(|b| &self.flats[*b]);
+        let bent = others.filter(|f| dot(f.normal, axis).abs() > 5e-3);
+        bent.map(|f| f.area).sum::<f64>() > 0.5 * self.flats[strip].area
+    }
+
+    /// The round wall that two strips beside each other belong to.
+    fn grow(&self, a: usize, b: usize, taken: &[bool]) -> Option<Ring> {
+        let axis = tidy(cross(self.flats[a].normal, self.flats[b].normal))?;
+        let base = across(axis)?;
+        let [first, second] = [self.ends(a, axis, base)?, self.ends(b, axis, base)?];
+        // Of the four ends two are the line that the strips share.
+        let mut three = first.to_vec();
+        let apart = |p: &[f64; 2]| {
+            let near = |q: &[f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
+            first.iter().map(near).fold(f64::INFINITY, f64::min)
+        };
+        three.extend(second.iter().max_by(|p, q| apart(p).total_cmp(&apart(q))));
+        let (middle, radius) = fit_circle(&three)?;
+        let slack = 0.005 + 0.005 * radius;
+        let is_on = |ends: &[[f64; 2]; 2]| {
+            ends.iter()
+                .all(|p| ((p[0] - middle[0]).hypot(p[1] - middle[1]) - radius).abs() < slack)
+        };
+        let mut strips = vec![a];
+        let mut points = Vec::new();
+        let mut seen = std::collections::HashSet::from([a]);
+        let mut queue = VecDeque::from([a]);
+        let mut sharpest: f64 = 0.0;
+        let mut turned = [0.0; 3];
+        while let Some(strip) = queue.pop_front() {
+            points.extend(self.ends(strip, axis, base)?);
+            for other in &self.beside[strip] {
+                let flat = &self.flats[*other];
+                if taken[*other]
+                    || dot(flat.normal, axis).abs() > 5e-3
+                    || !self.ends(*other, axis, base).is_some_and(|e| is_on(&e))
+                {
+                    continue;
+                }
+                let one = self.flats[strip].normal;
+                sharpest = sharpest.max(angle(one, flat.normal));
+                let step = cross(one, flat.normal);
+                let sign = if dot(step, axis) < 0.0 { -1.0 } else { 1.0 };
+                turned = add(turned, scaled(step, sign));
+                if seen.insert(*other) {
+                    strips.push(*other);
+                    queue.push_back(*other);
+                }
+            }
+        }
+        let bent = strips.iter().filter(|s| self.bends_along(**s, axis));
+        if strips.len() < CHORDS || 2 * bent.count() >= strips.len() {
+            return None;
+        }
+        strips.sort_unstable();
+        let is_smooth = strips.iter().any(|s| self.flats[*s].is_smooth);
+        let shape = if sharpest > CLEAR && !is_smooth {
+            Shape::Ambiguous
+        } else {
+            let axis = canonical(tidy(turned)?);
+            let ((u, v), (u0, v0)) = (across(axis)?, base);
+            // Back into the scene, and square to the better axis.
+            let flat: Vec<[f64; 2]> = (points.iter())
+                .map(|[x, y]| add(scaled(u0, *x), scaled(v0, *y)))
+                .map(|p| [dot(p, u), dot(p, v)])
+                .collect();
+            let ([x, y], radius) = fit_circle(&flat)?;
+            let heights = (strips.iter())
+                .flat_map(|s| &self.flats[*s].corners)
+                .map(|i| dot(self.work.corners[*i as usize], axis));
+            let (low, high) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), z| {
+                (l.min(z), h.max(z))
+            });
+            let foot = add(scaled(u, x), scaled(v, y));
+            Shape::Cylinder {
+                point: add(foot, scaled(axis, f64::midpoint(low, high))),
+                axis,
+                radius,
+            }
+        };
+        Some(Ring { strips, shape })
+    }
+
+    fn all(&self) -> Vec<Ring> {
+        let mut taken = vec![false; self.flats.len()];
+        let mut out = Vec::new();
+        for a in 0..self.flats.len() {
+            for b in &self.beside[a] {
+                if taken[a] {
+                    break;
+                }
+                if taken[*b] {
+                    continue;
+                }
+                if let Some(ring) = self.grow(a, *b, &taken) {
+                    for strip in &ring.strips {
+                        taken[*strip] = true;
+                    }
+                    out.push(ring);
+                }
+            }
+        }
+        out
+    }
+
+    /// Groups of small faces that bend into each other without being a cylinder.
+    fn curved(&self, taken: &[bool]) -> Vec<Vec<usize>> {
+        let bends = |a: usize, b: usize| {
+            let (one, two) = (&self.flats[a], &self.flats[b]);
+            angle(one.normal, two.normal) < CLEAR || one.is_smooth && two.is_smooth
+        };
+        let around: Vec<Vec<usize>> = (0..self.flats.len())
+            .map(|a| {
+                let free = |b: &&usize| !taken[a] && !taken[**b] && bends(a, **b);
+                self.beside[a].iter().filter(free).copied().collect()
+            })
+            .collect();
+        let is_large = |a: usize| {
+            let areas = around[a].iter().map(|b| self.flats[*b].area);
+            self.flats[a].area > LARGE * areas.sum::<f64>() / around[a].len().max(1) as f64
+        };
+        let mut seen: Vec<bool> = (0..self.flats.len()).map(is_large).collect();
+        let mut out = Vec::new();
+        for start in 0..self.flats.len() {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut group = vec![start];
+            let mut next = 0;
+            while let Some(a) = group.get(next).copied() {
+                next += 1;
+                for b in &around[a] {
+                    if !seen[*b] {
+                        seen[*b] = true;
+                        group.push(*b);
+                    }
+                }
+            }
+            if group.len() >= PIECES {
+                out.push(group);
+            }
+        }
+        out
+    }
+}
+
+/// Which flat faces are beside each other at the angle of a round wall.
+fn neighbours(work: &Work, flats: &[Flat], of: &[u32]) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new(); flats.len()];
+    for (_, sides) in &work.lines {
+        let mut faces: Vec<usize> = sides.iter().map(|t| of[*t as usize] as usize).collect();
+        faces.sort_unstable();
+        faces.dedup();
+        if let [a, b] = faces[..] {
+            let turn = angle(flats[a].normal, flats[b].normal);
+            if turn < ROUND {
+                out[a].push(b);
+                out[b].push(a);
+            }
+        }
+    }
+    for list in &mut out {
+        list.sort_unstable();
+        list.dedup();
+    }
+    out
+}
+
+impl Topology {
+    /// The faces and edges of a mesh that `place` puts into the frame of its instance. The same mesh
+    /// always gives the same ones in the same order.
+    pub fn of(mesh: &CpuMesh, place: &Transform) -> Self {
+        let work = Work::new(mesh, place);
+        let (flats, of) = work.flats();
+        let beside = neighbours(&work, &flats, &of);
+        let rounds = Rounds {
+            work: &work,
+            flats: &flats,
+            beside: &beside,
+        };
+        let mut groups: Vec<(Shape, Vec<usize>)> = (rounds.all().into_iter())
+            .map(|ring| (ring.shape, ring.strips))
+            .collect();
+        let mut taken = vec![false; flats.len()];
+        for strip in groups.iter().flat_map(|(_, strips)| strips) {
+            taken[*strip] = true;
+        }
+        let curved = rounds.curved(&taken);
+        groups.extend(curved.into_iter().map(|group| (Shape::Freeform, group)));
+        for flat in groups.iter().flat_map(|(_, flats)| flats) {
+            taken[*flat] = true;
+        }
+        let alone = (0..flats.len()).filter(|i| !taken[*i]);
+        groups.extend(alone.map(|i| {
+            let plane = Shape::Plane {
+                point: work.middle(&flats[i]),
+                normal: flats[i].normal,
+            };
+            (plane, vec![i])
+        }));
+        // In the order of the mesh, which does not depend on sizes that rounding can swap.
+        let first = |group: &[usize]| group.iter().map(|i| flats[*i].triangles[0]).min();
+        groups.sort_by_key(|(_, group)| first(group));
+
+        let mut face_of = vec![NONE; work.triangles.len()];
+        let mut faces = Vec::with_capacity(groups.len());
+        for (shape, group) in groups {
+            let mut triangles: Vec<u32> = (group.iter())
+                .flat_map(|i| &flats[*i].triangles)
+                .copied()
+                .collect();
+            triangles.sort_unstable();
+            for t in &triangles {
+                face_of[*t as usize] = faces.len() as u32;
+            }
+            faces.push(Face {
+                shape,
+                triangles: triangles
+                    .iter()
+                    .map(|t| work.triangles[*t as usize])
+                    .collect(),
+            });
+        }
+        let mut lines: BTreeMap<[u32; 2], Vec<[u32; 2]>> = BTreeMap::new();
+        for (line, sides) in &work.lines {
+            let on = || sides.iter().map(|t| face_of[*t as usize]);
+            if let (Some(low), Some(high)) = (on().min(), on().max())
+                && (low != high || sides.len() == 1)
+            {
+                lines.entry([low, high]).or_default().push(*line);
+            }
+        }
+        let is_round = |f: u32| {
+            let shape = faces.get(f as usize).map(|f| &f.shape);
+            matches!(shape, Some(Shape::Cylinder { .. }))
+        };
+        let mut edges = edges(&work.corners, &lines, is_round);
+        for edge in &mut edges {
+            // A rim faces the way its flat side does.
+            let flat = edge
+                .faces
+                .iter()
+                .find_map(|f| match faces.get(*f as usize)?.shape {
+                    Shape::Plane { normal, .. } => Some(normal),
+                    _ => None,
+                });
+            if let (Shape::Circle { axis, .. }, Some(normal)) = (&mut edge.shape, flat)
+                && dot(*axis, normal) < 0.0
+            {
+                *axis = scaled(*axis, -1.0);
+            }
+        }
+        Self {
+            corners: work.corners,
+            faces,
+            edges,
+            face_of,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::MeshId;
+    use pcb_scene3d::mesh::{Mesh, Xy, circle};
+
+    fn cpu(mesh: &Mesh) -> CpuMesh {
+        let vertices = mesh.positions.iter().zip(&mesh.normals);
+        CpuMesh {
+            vertices: vertices
+                .flat_map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]])
+                .collect(),
+            ..CpuMesh::plain(
+                MeshId::default(),
+                &mesh.name,
+                &mesh.positions,
+                &mesh.indices,
+                Transform::IDENTITY.matrix().map(|v| v as f32),
+            )
+        }
+    }
+
+    fn found(mesh: &Mesh) -> Topology {
+        Topology::of(&cpu(mesh), &Transform::IDENTITY)
+    }
+
+    fn rectangle(x: f64, y: f64) -> Vec<Xy> {
+        vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+    }
+
+    fn near(a: V3, b: V3) -> bool {
+        length(sub(a, b)) < 1e-4
+    }
+
+    /// PV-ASM-4.1 and 4.3
+    #[test]
+    fn a_plate_with_a_hole_has_its_faces_its_edges_and_no_diagonals() {
+        let mut mesh = Mesh::new("plate", 0);
+        mesh.prism(
+            &[rectangle(20.0, 10.0), circle([12.0, -4.0], 1.6, 28)],
+            -0.8,
+            0.8,
+        );
+        let t = found(&mesh);
+        let planes: Vec<V3> = (t.faces.iter())
+            .filter_map(|f| match f.shape {
+                Shape::Plane { normal, .. } => Some(normal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(planes.len(), 6, "{planes:?}");
+        for side in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]] {
+            assert_eq!(planes.iter().filter(|n| near(**n, side)).count(), 1);
+        }
+        let walls: Vec<_> = (t.faces.iter())
+            .filter_map(|f| match f.shape {
+                Shape::Cylinder {
+                    point,
+                    axis,
+                    radius,
+                } => Some((point, axis, radius)),
+                _ => None,
+            })
+            .collect();
+        let [(point, axis, radius)] = walls[..] else {
+            panic!("one round wall: {walls:?}");
+        };
+        assert!(near(point, [12.0, -4.0, 0.0]) && near(axis, [0.0, 0.0, 1.0]));
+        assert!((radius - 1.6).abs() < 1e-4);
+        let lines = t
+            .edges
+            .iter()
+            .filter(|e| matches!(e.shape, Shape::Line { .. }));
+        assert_eq!(lines.count(), 12, "no diagonal is an edge");
+        let rims: Vec<_> = (t.edges.iter())
+            .filter_map(|e| match e.shape {
+                Shape::Circle { center, axis, .. } => Some((center, axis)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rims.len(), 2);
+        for (center, axis) in rims {
+            assert!(
+                near(center, [12.0, -4.0, 0.8 * axis[2]]),
+                "{center:?} {axis:?}"
+            );
+        }
+        assert_eq!(t.edges.len(), 14);
+        assert!(t.face_of.iter().all(|f| *f != NONE));
+    }
+
+    /// PV-ASM-4.4
+    #[test]
+    fn a_ring_of_few_flat_sides_is_ambiguous_and_one_of_six_is_flat() {
+        let prism = |sides: usize| {
+            let mut mesh = Mesh::new("post", 0);
+            let ring = circle([0.0, 0.0], 3.0, sides);
+            for i in 0..sides {
+                let (a, b) = (ring[i], ring[(i + 1) % sides]);
+                let at = |p: Xy, z: f64| [p[0], p[1], z];
+                mesh.triangle(at(a, 0.0), at(b, 0.0), at(b, 9.0));
+                mesh.triangle(at(a, 0.0), at(b, 9.0), at(a, 9.0));
+            }
+            found(&mesh)
+        };
+        let post = prism(8);
+        assert_eq!(post.faces.len(), 1);
+        assert_eq!(post.faces[0].shape, Shape::Ambiguous);
+        let hexagon = prism(6);
+        assert_eq!(hexagon.faces.len(), 6);
+        let is_plane = |f: &Face| matches!(f.shape, Shape::Plane { .. });
+        assert!(hexagon.faces.iter().all(is_plane));
+        let round = prism(24);
+        assert!(
+            matches!(round.faces[..], [Face { shape: Shape::Cylinder { radius, .. }, .. }]
+            if (radius - 3.0).abs() < 1e-4)
+        );
+    }
+
+    /// PV-ASM-4.1 and 4.4
+    #[test]
+    fn rounded_corners_are_arcs_and_a_dome_is_neither_plane_nor_cylinder() {
+        let mut mesh = Mesh::new("plate", 0);
+        let mut ring = Vec::new();
+        for (k, corner) in [[8.0, 3.0], [-8.0, 3.0], [-8.0, -3.0], [8.0, -3.0]]
+            .into_iter()
+            .enumerate()
+        {
+            for i in 0..=8 {
+                let a = (f64::from(i) / 8.0 + k as f64) * std::f64::consts::FRAC_PI_2;
+                ring.push([corner[0] + 2.0 * a.cos(), corner[1] + 2.0 * a.sin()]);
+            }
+        }
+        mesh.prism(&[ring], 0.0, 2.0);
+        let t = found(&mesh);
+        let count = |of: fn(&Shape) -> bool| t.faces.iter().filter(|f| of(&f.shape)).count();
+        assert_eq!(count(|s| matches!(s, Shape::Plane { .. })), 6);
+        assert_eq!(count(|s| matches!(s, Shape::Cylinder { .. })), 4);
+        let arcs = (t.edges.iter()).filter(|e| match e.shape {
+            Shape::Circle { radius, .. } => (radius - 2.0).abs() < 1e-3,
+            _ => false,
+        });
+        assert_eq!(arcs.count(), 8);
+
+        let mut dome = Mesh::new("dome", 0);
+        let at = |i: usize, k: usize| {
+            let (a, b) = (i as f64 * 0.26, k as f64 * 0.26);
+            [
+                5.0 * a.sin() * b.cos(),
+                5.0 * a.sin() * b.sin(),
+                5.0 * a.cos(),
+            ]
+        };
+        for i in 1..5 {
+            for k in 0..12 {
+                dome.triangle(at(i, k), at(i + 1, k), at(i + 1, k + 1));
+                dome.triangle(at(i, k), at(i + 1, k + 1), at(i, k + 1));
+            }
+        }
+        let t = found(&dome);
+        let on = |shape: fn(&Shape) -> bool| {
+            let faces = t.faces.iter().filter(|f| shape(&f.shape));
+            faces.map(|f| f.triangles.len()).sum::<usize>()
+        };
+        assert_eq!(on(|s| *s == Shape::Freeform), 96, "all of it");
+    }
+
+    #[test]
+    fn nothing_and_broken_triangles_give_no_faces() {
+        let empty = found(&Mesh::new("none", 0));
+        assert!(empty.faces.is_empty() && empty.edges.is_empty());
+        let mut mesh = cpu(&Mesh::new("broken", 0));
+        mesh.vertices = [0.0_f32; 6].into();
+        mesh.indices = [0_u32, 0, 0, 0, 7, 9].into();
+        let broken = Topology::of(&mesh, &Transform::IDENTITY);
+        assert_eq!(broken.face_of, [NONE, NONE]);
+        assert!(broken.faces.is_empty());
+    }
+}

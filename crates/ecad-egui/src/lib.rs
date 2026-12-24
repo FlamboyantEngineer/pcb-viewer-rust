@@ -13,6 +13,7 @@
 //! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
 //! - [`section`] cuts a scene open with a plane and shows what lies in it.
 //! - [`review`] plays frames, compares two fields and keeps a view for later.
+//! - [`assembly`] places boards and parts, by hand in the 3D view or by calculation.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -45,6 +46,7 @@
     )
 )]
 
+pub mod assembly;
 pub mod camera;
 pub mod canvas;
 pub mod field;

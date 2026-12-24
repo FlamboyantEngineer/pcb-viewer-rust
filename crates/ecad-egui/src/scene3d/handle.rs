@@ -10,6 +10,8 @@ use super::{Scene3dData, Scene3dView};
 const TOUCH: f32 = 15.0;
 /// Points within which a dragged plane may snap.
 const SNAP: f32 = 7.0;
+/// The square of the sine below which a line is seen from its end: about 10 degrees.
+pub(super) const END_ON: f64 = 0.03;
 const INK: Color32 = Color32::from_rgb(0x4d, 0xc3, 0xff);
 
 /// Where the handle of a plane is dragged to.
@@ -93,15 +95,12 @@ impl Scene3dView {
         ];
         let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
         let (o, d, n) = (o.map(f64::from), d.map(f64::from), plane.normal());
-        let slant = dot(n, d);
-        let apart = 1.0 - slant * slant;
-        if apart < 0.03 {
-            // Looking along the normal, up on the screen is toward the eye.
-            let up = f64::from((rect.center().y - at.y) * self.grain(rect));
-            return -up * slant.signum();
+        if let Some((along, _)) = nearest(anchor, n, o, d) {
+            return along;
         }
-        let w = sub(anchor, o);
-        (slant * dot(w, d) - dot(w, n)) / apart
+        // Looking along the normal, up on the screen is toward the eye.
+        let up = f64::from((rect.center().y - at.y) * self.grain(rect));
+        -up * dot(n, d).signum()
     }
 
     /// Lets the handle be dragged, by where it was in the last frame. The view below it gets
@@ -194,6 +193,19 @@ impl Scene3dView {
             Stroke::new(1.5, Color32::from_black_alpha(200)),
         );
     }
+}
+
+/// Where a line through `anchor` comes nearest to a ray: how far along the line and along the ray.
+/// Both directions have length 1. `None` when the ray looks along the line.
+pub(super) fn nearest(anchor: V3, along: V3, origin: V3, dir: V3) -> Option<(f64, f64)> {
+    let slant = dot(along, dir);
+    let apart = 1.0 - slant * slant;
+    if apart < END_ON {
+        return None;
+    }
+    let w = sub(anchor, origin);
+    let on_line = (slant * dot(w, dir) - dot(w, along)) / apart;
+    Some((on_line, dot(w, dir) + on_line * slant))
 }
 
 /// The point of a plane nearest to `p`.

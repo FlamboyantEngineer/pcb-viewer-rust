@@ -80,7 +80,7 @@ impl Scene3dView {
     fn is_of_a_field(&self, marks: &SampleMarks) -> bool {
         let planes = self.field_planes().iter().map(|p| p.info());
         let mut fields = self.fields().iter().map(|l| l.info()).chain(planes);
-        marks.revision() == self.data.revision() && fields.any(|f| f == marks.info())
+        marks.is_of(&self.data) && fields.any(|f| f == marks.info())
     }
 
     pub(super) fn mark_frame(&self, sight: &Sight, shown: &Filter) -> MarkFrame {
