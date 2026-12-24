@@ -1,0 +1,120 @@
+# Sections through a scene and its fields
+
+Cutting a scene open, values on planes through it, lines of equal value and values along a line. The
+calculations are in `ecad-field` and need no renderer. `ecad-egui` draws them in
+[the 3D view](VIEW-3D.md) and in a flat view of the section.
+
+Sources: `crates/ecad-field/src/` (`volume.rs`, `contour.rs`, `cut.rs`, `profile.rs`) and
+`crates/ecad-egui/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/handle.rs`,
+`field/plane.rs`, `section/`). Tests: the test modules in those files and
+`crates/ecad-egui/tests/sections.rs`.
+
+Places are in the scene, in millimetres with Z up. A plane has a normal; "in front" is the side it
+points to.
+
+## PV-FIELD-20 Volumes
+
+- **20.1** A `Volume` says what is known at any point: a value, or why there is none. A host can
+  implement it for its own data. It is asked from worker threads.
+- **20.2** `Grid3` has samples at equal steps in three directions, which need not be perpendicular. A
+  linear field is read exactly at every point inside.
+- **20.3** A corner without a value takes the values of the cells that touch it. Nothing is filled in.
+- **20.4** With `Interpolation::Nearest` a sample stands for its cell, and a slice shows the cells.
+- **20.5** `PlaneStack` has values on its planes only. Between two planes there are none, unless
+  `with_max_gap` permits it for planes at most that far apart. Such a value is reported as
+  interpolated.
+- **20.6** `slice` gives the values of a volume on a box of a plane. When `keep_going` says no it ends
+  before the next row and gives nothing.
+
+## PV-FIELD-21 Lines of equal value
+
+- **21.1** `contours` gives the lines on which a grid has a value, as lines in the scene and in
+  coordinates of the plane.
+- **21.2** A line ends at the edge of the grid and at a gap. Otherwise it is closed.
+- **21.3** When there are more pieces than the limit, the answer says that lines are missing.
+- **21.4** `ColorScale::isoline_levels` lists the levels within the bounds, and none when there are more
+  than asked for.
+- **21.5** On a cyclic scale a grid is read the short way round between two samples, in the picture and
+  by the probe. A line at the end of the turn is drawn once, and no line runs along the jump of the
+  numbers.
+
+## PV-FIELD-22 Cuts through bodies
+
+- **22.1** `cut_lines` gives the lines in which a plane cuts a mesh. The surface of a closed body gives
+  closed lines, a sheet open ones.
+- **22.2** A face that lies in the plane is not cut. Its edge is a line only when the body lies behind
+  the plane.
+- **22.3** `cut_faces` fills the closed lines of one body. What lies inside an even number of lines is a
+  hole. Open lines bound nothing.
+- **22.4** `join_lines` closes the lines of a body whose surface is in several meshes.
+- **22.5** Both stop when `keep_going` says no. Meshes with indices past their positions are refused.
+
+## PV-FIELD-23 Values along a line
+
+- **23.1** `profile` gives the values along a path, at a number of places or at a distance from each
+  other. The last place is at the end of the path.
+- **23.2** A gap is a gap in the profile too.
+- **23.3** `profile_on` reads one grid. Places farther from its plane than `reach` have no value.
+
+## PV-FIELD-24 The clip of the 3D view
+
+- **24.1** `Scene3dView::clip` takes away what is in front of its plane. `Clip::slab` and `Clip::and`
+  have a second plane, and what is in front of either is gone. Without a clip the view is drawn as
+  if there were none.
+- **24.2** `Clip::only` names the meshes that are cut. The others stay whole, so a cover opens over a
+  board that is not cut.
+- **24.3** Drawing, the wireframe, a highlight, the pins, component picks and probes ask the same
+  question. A ray passes through what is taken away and meets the first thing that is left, in both
+  projections, from below and on a board that is turned.
+- **24.4** A cut through a body has a face in a muted colour of the body, with a hatch that no value has.
+  A probe on it has `cut_face` and no value.
+- **24.5** The layers of the board are surfaces in the scene. A cut gives them their thickness from the
+  scene, or a nominal one where the scene has none.
+- **24.6** A surface of the scene that lies in the plane is seen before the cut face, and the foil before
+  the laminate.
+- **24.7** Moving the plane changes no mesh of the scene and uploads none of them again.
+- **24.8** A frame takes on bodies until it has 300 000 triangles; one body is cut as a whole. While
+  bodies are left, the view asks for another frame and shows the faces it has. When all are done, it
+  asks for none.
+- **24.9** `Clip::removes` tells whether a point is taken away and `Clip::cuts` whether a mesh is one that
+  is cut, for a host that draws its own things.
+
+## PV-FIELD-25 Planes with values
+
+- **25.1** `FieldPlane::slice` shows a volume on a plane, `FieldPlane::grid` a grid of the host and
+  `FieldPlane::mesh` a flat mesh with values. `Scene3dView::set_field_planes` shows them, with or
+  without a clip.
+- **25.2** The colours and patterns are those of the fields on surfaces. A place without a value is
+  empty, or has the pattern of its reason.
+- **25.3** Where a volume has samples in the plane itself, they are shown and no slice is made. A probe
+  then names the sample.
+- **25.4** A probe on a slice asks the volume, not the picture. Where the picture has no value, at most
+  one step from the edge of a gap, the probe has none.
+- **25.5** A probe says whether its value is interpolated.
+- **25.6** A plane with values that lies in the clip plane is seen and probed before the cut faces.
+- **25.7** The clip leaves a plane with values whole. `FieldPlane::clipped` lets a clip of all bodies cut
+  it too.
+- **25.8** A mesh that does not lie in the plane it is given for is refused.
+- **25.9** `read_again` reads the place of a probe in the volume, also when the plane has moved on.
+
+## PV-FIELD-26 The controls of a section
+
+- **26.1** `SectionPlane` is level, upright along X or along Y, or tilted by two angles. Its offset is a
+  scene coordinate in millimetres. `reversed` turns it to be seen from the other side.
+- **26.2** `section_controls` sets all of them and has a way back to the start.
+- **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of the board. A level
+  section can be put on one of them, and snaps to them when it is dragged.
+- **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle. Dragging it reports the
+  moved plane in `Scene3dEvents::plane_dragged`. The camera stays.
+
+## PV-FIELD-27 The section view
+
+- **27.1** `SectionView` shows the cut faces and outlines of the bodies, the values, the lines of equal
+  value with their numbers and the pins in the plane, all to scale. It is seen from the front of the
+  plane.
+- **27.2** It tells where the plane is and from where it is seen, shows its axes and has a scale bar.
+- **27.3** A probe gives what the 3D view gives at the same point, looking straight at the plane.
+- **27.4** Pan and zoom stay while the plane moves along its normal. A plane in another direction is
+  fitted.
+- **27.5** Pins farther than 0.02 mm from the plane are not shown.
+- **27.6** Without a change it asks for no frame.
