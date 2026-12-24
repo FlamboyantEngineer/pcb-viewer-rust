@@ -1,6 +1,7 @@
 # Component model files
 
-How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-CONV-3.
+How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-CONV-3, and how one is
+repaired in [MODEL-EDIT.md](MODEL-EDIT.md).
 
 Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 `crates/pcb-scene3d/tests/{step,step_parts,robustness,kicad_models}.rs` and the test modules in those files.
@@ -51,7 +52,8 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
   the control directives of ISO 10303-21. `step::recolor` changes colours, clamped to 0..=1. It gives
   `None` for a colour that is not finite and for a part without faces.
 - **3.5** Faces the geometry library cannot cut are left out, and only these: the other faces of the
-  shell keep their outlines and colours. When nothing remains the model is not loaded.
+  shell keep their outlines and colours. When nothing remains the model is not loaded. The findings of
+  PV-REPAIR-2.2 name such faces.
 - **3.6** The text may start with a byte order mark, blank lines and comments. Empty lists and binary
   literals read as a value that is not given.
 - **3.7** The length of a `DIRECTION` has no meaning. The default reference direction of a placement is
