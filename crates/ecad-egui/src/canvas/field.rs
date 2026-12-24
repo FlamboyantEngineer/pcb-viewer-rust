@@ -57,7 +57,7 @@ impl DrawingView {
                 return;
             }
             if !same_scene {
-                f.picker.retain(scene);
+                f.picker.retain(&scene.meshes);
                 f.scene = Arc::clone(scene);
             }
             f.bound = Arc::new(bind(scene, &layers));
@@ -125,6 +125,8 @@ impl DrawingView {
             };
             let candidate = Candidate {
                 mesh,
+                clip: None,
+                cut_face: false,
                 parts: vec![b],
             };
             if let Some((_, probe)) = f.picker.probe([candidate], origin, dir) {
@@ -162,7 +164,8 @@ impl DrawingView {
                         mesh: b.surface(&scene)?,
                         samples: &b.part().samples,
                         scale: b.layer.scale(),
-                        lifted: false,
+                        lift: (0.0, 0.0),
+                        clip: None,
                     })
                 })
                 .collect();

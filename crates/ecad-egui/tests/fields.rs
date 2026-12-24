@@ -213,7 +213,7 @@ fn a_hole_and_bare_board_have_no_value_of_the_copper_beside_them() {
     let mut shown = Shown::new(Arc::clone(&data), vec![at_vertices(&data, copper, linear)]);
     let on_copper = shown.at([-8.0, 2.0, 0.8]).unwrap();
     is_linear(&on_copper);
-    assert_eq!(on_copper.world[2] > 0.7, true);
+    assert!(on_copper.world[2] > 0.7);
     assert!(on_copper.interpolated);
     assert_eq!(on_copper.field.as_ref().unwrap().unit, "V");
     // The unplated hole at x = 110 and laminate beside the track.

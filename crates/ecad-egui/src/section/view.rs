@@ -1,0 +1,640 @@
+//! What lies in a plane, drawn flat and to scale.
+
+use std::sync::{Arc, Mutex};
+
+use ecad_field::geometry::{V3, add, dot, scaled};
+use ecad_field::{ColorScale, CutLine, Ink, Plane, Reading, number, plane_box};
+use egui::{
+    Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
+    pos2, vec2,
+};
+
+use crate::camera::Camera2d;
+use crate::field::gpu::{FieldDraw, FieldGpu};
+use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
+use crate::field::{FieldPlane, Pin, Probe, pins};
+use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
+use crate::scene3d::{MeshId, Scene3dData};
+
+/// Corners nearer than this on the screen are drawn as one, in points.
+const DETAIL: f32 = 0.5;
+/// How far a pin may lie beside the plane and still be shown, in millimetres.
+const BESIDE: f64 = 0.02;
+/// From where a probe looks at the plane, in millimetres in front of it.
+const AWAY: f64 = 50.0;
+
+/// What a [`SectionView`] shows.
+#[derive(Debug, Clone, Copy)]
+pub struct Section<'a> {
+    /// The scene that is cut. Give the filtered one to leave out what the 3D view does.
+    pub scene: &'a Arc<Scene3dData>,
+    /// Where it is cut. It is seen from the side its normal points to.
+    pub plane: &'a Plane,
+    /// Values in the same plane. Those of another plane are not shown.
+    pub field: Option<&'a Arc<FieldPlane>>,
+    /// Probes that stay, such as those of the 3D view. The ones in the plane are shown.
+    pub pins: &'a [Pin],
+}
+
+/// What happened in the section view this frame.
+#[derive(Debug, Clone, Default)]
+pub struct SectionEvents {
+    /// The point of the scene under the pointer.
+    pub pointer: Option<V3>,
+    /// The values there, or the cut face of a body where no field is, as the 3D view gives them.
+    pub probe: Option<Probe>,
+    /// The same where the view was clicked.
+    pub probe_clicked: Option<Probe>,
+    /// Whether it was clicked at all.
+    pub clicked: bool,
+    /// The pin that was clicked, by its place in [`Section::pins`].
+    pub pin_clicked: Option<usize>,
+}
+
+/// The section as it was last drawn, kept while nothing changes.
+#[derive(Default)]
+struct Picture {
+    made_for: Option<(Plane, Camera2d, Rect, u64)>,
+    faces: Vec<Shape>,
+    lines: Vec<Shape>,
+}
+
+/// A 2D view of a section in millimetres, with pan and zoom. Keep it between frames. Moving the
+/// plane along its normal keeps what is in view; another direction fits it anew.
+pub struct SectionView {
+    /// Pan and zoom, in the coordinates of the plane.
+    pub camera: Camera2d,
+    /// Background colour.
+    pub background: Color32,
+    axes: Option<[V3; 2]>,
+    cutter: Cutter,
+    bodies: Vec<Placed>,
+    /// The scene and the plane that `bodies` is complete for.
+    cut_for: Option<(usize, Plane)>,
+    /// Rises with the bodies and the field.
+    serial: u64,
+    field: Option<(Arc<FieldPlane>, Arc<ColorScale>)>,
+    bound: Arc<Vec<Bound>>,
+    /// The scene and the field that `bound` was made for.
+    bound_for: Option<usize>,
+    gpu: Arc<Mutex<FieldGpu>>,
+    picker: Picker,
+    picture: Picture,
+}
+
+impl std::fmt::Debug for SectionView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SectionView")
+            .field("camera", &self.camera)
+            .field("bodies", &self.bodies.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for SectionView {
+    fn default() -> Self {
+        Self {
+            camera: Camera2d::default(),
+            background: Color32::from_rgb(0x1b, 0x1e, 0x24),
+            axes: None,
+            cutter: Cutter::default(),
+            bodies: Vec::new(),
+            cut_for: None,
+            serial: 0,
+            field: None,
+            bound: Arc::default(),
+            bound_for: None,
+            gpu: Arc::default(),
+            picker: Picker::default(),
+            picture: Picture::default(),
+        }
+    }
+}
+
+fn single(p: [f64; 2]) -> [f32; 2] {
+    p.map(|v| v as f32)
+}
+
+/// The scene and what is shown of it: a filtered scene is another one.
+fn identity(scene: &Arc<Scene3dData>) -> usize {
+    Arc::as_ptr(scene).addr()
+}
+
+impl SectionView {
+    /// Frames the section on the next frame.
+    pub fn fit(&mut self) {
+        self.axes = None;
+    }
+
+    /// Goes to a camera saved before, without fitting on the next frame. `plane` is the one it is
+    /// for.
+    pub fn restore_camera(&mut self, camera: Camera2d, plane: &Plane) {
+        self.camera = camera;
+        self.axes = Some([plane.u(), plane.v()]);
+    }
+
+    /// Whether the values cannot be drawn on this machine. Probes, pins and lines of equal value
+    /// are still there. Known after the first frame with a field.
+    pub fn field_unavailable(&self) -> bool {
+        self.gpu.lock().is_ok_and(|g| g.failed || g.refused > 0)
+    }
+
+    /// The bodies the plane cuts, by the names of their meshes, without repeats.
+    pub fn bodies(&self, scene: &Scene3dData) -> Vec<MeshId> {
+        let cut = self.bodies.iter().filter_map(|(i, _)| scene.meshes.get(*i));
+        let mut out: Vec<MeshId> = cut.map(|m| m.id).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn frame(&mut self, rect: Rect, section: &Section<'_>) {
+        let (low, high) = section.scene.bounds;
+        let scene = [low, high].map(|c| c.map(f64::from));
+        let mut out = ecad_draw::Bounds::EMPTY;
+        let boxes = [
+            plane_box(scene, section.plane),
+            section.field.map(|f| f.extent()),
+        ];
+        for (from, to) in boxes.into_iter().flatten() {
+            out.include(single(from));
+            out.include(single(to));
+        }
+        self.camera = Camera2d::default();
+        // Room for the names of the axes and the bar.
+        self.camera
+            .fit(rect.shrink(rect.width().min(rect.height()) * 0.08), &out);
+        self.axes = Some([section.plane.u(), section.plane.v()]);
+    }
+
+    /// Cuts and binds what is new. Returns whether there is more to do in the next frame.
+    fn update(&mut self, section: &Section<'_>) -> bool {
+        let scene = identity(section.scene);
+        let field = section.field.filter(|f| lies_in(f, section.plane));
+        let same = match (&self.field, field) {
+            (Some((a, _)), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        let cut = self.cut_for == Some((scene, *section.plane));
+        if !same || self.bound_for != Some(scene) {
+            self.field = field.map(|f| {
+                // The lines that `Contours` has are drawn from it, with their values.
+                let scale = f.scale().clone();
+                let plain = scale.clone().with_isolines(None);
+                let scale = match f.contours() {
+                    Some(_) => plain.unwrap_or(scale),
+                    None => scale,
+                };
+                (Arc::clone(f), Arc::new(scale))
+            });
+            let planes: Vec<_> = field.into_iter().cloned().collect();
+            self.bound = Arc::new(bind_planes(section.scene, &planes));
+            self.bound_for = Some(scene);
+            self.serial += 1;
+        }
+        if cut && same {
+            return false;
+        }
+        let mut complete = true;
+        if !cut {
+            (self.bodies, complete) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            self.cut_for = complete.then_some((scene, *section.plane));
+            self.serial += 1;
+        }
+        let faces = self.bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref());
+        let own = self.bound.iter().filter_map(|b| b.surface(section.scene));
+        self.picker.retain(faces.chain(own));
+        !complete
+    }
+
+    fn to_screen(&self, rect: Rect, p: [f64; 2]) -> Pos2 {
+        self.camera.to_screen(rect, single(p))
+    }
+
+    /// What is at a point of the plane: the values, else the cut face.
+    /// In coordinates of the plane, by what the last frame showed.
+    pub fn probe_at(&mut self, section: &Section<'_>, at: [f64; 2]) -> Option<Probe> {
+        let n = section.plane.normal();
+        let from = add(section.plane.point(at), scaled(n, AWAY));
+        let faces = self.bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref());
+        let faces = faces.map(|mesh| Candidate {
+            mesh,
+            clip: None,
+            cut_face: true,
+            parts: Vec::new(),
+        });
+        let field = self.bound.iter().filter_map(|b| {
+            Some(Candidate {
+                mesh: b.surface(section.scene)?,
+                clip: None,
+                cut_face: false,
+                parts: vec![b],
+            })
+        });
+        let hit = (self.picker).probe(faces.chain(field), from, scaled(n, -1.0));
+        hit.map(|(_, probe)| probe)
+    }
+
+    /// Draws the section filling the available space.
+    pub fn show(&mut self, ui: &mut Ui, section: &Section<'_>) -> SectionEvents {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let mut events = SectionEvents::default();
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return events;
+        }
+        let [u, v] = [section.plane.u(), section.plane.v()];
+        let turned = |[a, b]: [V3; 2]| dot(a, u) < 1.0 - 1e-9 || dot(b, v) < 1.0 - 1e-9;
+        let home = crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home));
+        if home || self.axes.is_none_or(turned) {
+            self.frame(rect, section);
+        }
+        self.navigate(ui, rect, &response);
+        if self.update(section) {
+            ui.ctx().request_repaint();
+        }
+        let place = |view: &Self, p: Pos2| view.camera.to_world(rect, p).map(f64::from);
+        if let Some(p) = response.hover_pos().filter(|_| !response.dragged()) {
+            let at = place(self, p);
+            events.pointer = Some(section.plane.point(at));
+            events.probe = self.probe_at(section, at);
+        }
+        let pins = self.pins(rect, section);
+        if response.clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            response.request_focus();
+            events.clicked = true;
+            events.probe_clicked = self.probe_at(section, place(self, p));
+            let near = pins.iter().rev().find(|(_, at)| at.distance(p) <= 8.0);
+            events.pin_clicked = near.map(|(i, _)| *i);
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, self.background);
+        self.draw(ui, rect, section);
+        painter.extend(self.picture.faces.iter().cloned());
+        self.paint_field(&painter, rect, section);
+        painter.extend(self.picture.lines.iter().cloned());
+        for (i, at) in pins {
+            let pin = &section.pins[i];
+            let scale = (self.field.as_ref())
+                .filter(|(f, _)| Some(f.info()) == pin.probe.field.as_ref())
+                .map(|(f, _)| f.scale());
+            pins::paint(&painter, rect, at, pin, scale, true);
+        }
+        paint_axes(&painter, rect, section.plane);
+        paint_bar(&painter, rect, self.camera.scale);
+        paint_title(&painter, rect, section.plane);
+        events
+    }
+
+    fn navigate(&mut self, ui: &Ui, rect: Rect, response: &Response) {
+        if response.dragged() {
+            self.camera.pan(response.drag_delta());
+        }
+        if response.contains_pointer()
+            && let Some(at) = response.hover_pos()
+        {
+            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = zoom * (scroll / 300.0).exp();
+            if (factor - 1.0).abs() > 1e-4 {
+                self.camera.zoom_at(rect, at, factor);
+            }
+        }
+    }
+
+    /// The pins in the plane, and where they are.
+    fn pins(&self, rect: Rect, section: &Section<'_>) -> Vec<(usize, Pos2)> {
+        let plane = section.plane;
+        let near = section.pins.iter().enumerate();
+        near.filter(|(_, pin)| plane.distance(pin.probe.world).abs() <= BESIDE)
+            .map(|(i, pin)| (i, self.to_screen(rect, plane.project(pin.probe.world))))
+            .filter(|(_, at)| rect.contains(*at))
+            .collect()
+    }
+
+    /// Makes the shapes of the bodies and the lines of equal value, when they are not those of the
+    /// last frame.
+    fn draw(&mut self, ui: &Ui, rect: Rect, section: &Section<'_>) {
+        let now = (*section.plane, self.camera, rect, self.serial);
+        if self.picture.made_for == Some(now) {
+            return;
+        }
+        let mut picture = Picture {
+            made_for: Some(now),
+            ..Picture::default()
+        };
+        for (i, cut) in &self.bodies {
+            let Some(mesh) = section.scene.meshes.get(*i) else {
+                continue;
+            };
+            if let Some(cap) = &cut.cap {
+                let color = rgb(muted(cap.color));
+                let mut face = Mesh::default();
+                for p in cap.positions() {
+                    let at = section.plane.project(p.map(f64::from));
+                    face.colored_vertex(self.to_screen(rect, at), color);
+                }
+                face.indices.extend_from_slice(&cap.indices);
+                picture.faces.push(Shape::mesh(face));
+            }
+            // Its own colour, light enough to be seen on the background and on the values.
+            let own = mesh.color.map(|v| 0.35 + 0.65 * v);
+            let coating = cut.rank == Rank::Coating;
+            for line in &cut.lines {
+                let points = self.shorten(rect, line);
+                if points.len() < 2 {
+                    continue;
+                }
+                let widths: &[(f32, Color32)] = if coating {
+                    &[(1.0, rgb(own))]
+                } else {
+                    &[(2.6, Color32::from_black_alpha(150)), (1.2, rgb(own))]
+                };
+                for &(width, color) in widths {
+                    let stroke = Stroke::new(width, color);
+                    picture.lines.push(if line.closed {
+                        Shape::closed_line(points.clone(), stroke)
+                    } else {
+                        Shape::line(points.clone(), stroke)
+                    });
+                }
+            }
+        }
+        if let Some((field, _)) = &self.field {
+            self.draw_contours(ui, rect, field, &mut picture.lines);
+        }
+        self.picture = picture;
+    }
+
+    /// A line on the screen without corners too near to tell apart. Empty outside the view.
+    fn shorten(&self, rect: Rect, line: &CutLine) -> Vec<Pos2> {
+        let mut bounds = Rect::NOTHING;
+        let mut out: Vec<Pos2> = Vec::with_capacity(line.points.len());
+        let last = line.points.len().saturating_sub(1);
+        for (i, p) in line.points.iter().enumerate() {
+            let at = self.to_screen(rect, *p);
+            bounds.extend_with(at);
+            if i == 0 || i == last || out.last().is_none_or(|q| q.distance(at) >= DETAIL) {
+                out.push(at);
+            }
+        }
+        if bounds.expand(2.0).intersects(rect) {
+            out
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn draw_contours(&self, ui: &Ui, rect: Rect, field: &FieldPlane, out: &mut Vec<Shape>) {
+        let Some(contours) = field.contours() else {
+            return;
+        };
+        let font = FontId::proportional(10.0);
+        let mut taken: Vec<Rect> = Vec::new();
+        let mut texts = Vec::new();
+        for line in &contours.lines {
+            let flat = CutLine {
+                points: line.flat.clone(),
+                closed: line.closed,
+            };
+            let points = self.shorten(rect, &flat);
+            if points.len() < 2 {
+                continue;
+            }
+            // Dark on light colours and light on dark ones, as in the 3D view.
+            let light = match field.scale().paint(Reading::Value(line.level)) {
+                Ink::Color([r, g, b]) => {
+                    0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+                }
+                _ => 255.0,
+            };
+            let ink = if light > 115.0 {
+                Color32::from_black_alpha(170)
+            } else {
+                Color32::from_white_alpha(170)
+            };
+            let long: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+            if long > 70.0
+                && let Some(at) = halfway(&points, long)
+            {
+                let text = (ui.painter()).layout_no_wrap(number(line.level), font.clone(), INK);
+                let place = Rect::from_center_size(at, text.size() + vec2(4.0, 1.0));
+                if rect.shrink(4.0).contains_rect(place)
+                    && taken.iter().all(|r| !r.expand(6.0).intersects(place))
+                {
+                    taken.push(place);
+                    texts.push((place, text));
+                }
+            }
+            out.push(if line.closed {
+                Shape::closed_line(points, Stroke::new(1.0, ink))
+            } else {
+                Shape::line(points, Stroke::new(1.0, ink))
+            });
+        }
+        for (place, text) in texts {
+            out.extend(label(place, text, 170));
+        }
+    }
+
+    fn paint_field(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
+        let Some((_, scale)) = &self.field else {
+            return;
+        };
+        let vp = view_proj(&self.camera, rect, section.plane);
+        let (scene, bound) = (Arc::clone(section.scene), Arc::clone(&self.bound));
+        let (scale, gpu) = (Arc::clone(scale), Arc::clone(&self.gpu));
+        let ctx = painter.ctx().clone();
+        let density = ctx.pixels_per_point();
+        let paint = egui_glow::CallbackFn::new(move |_, painter| {
+            let Ok(mut gpu) = gpu.lock() else {
+                return;
+            };
+            crate::scene3d::free_orphans(painter.gl());
+            let draws: Vec<_> = (bound.iter())
+                .filter_map(|b| {
+                    Some(FieldDraw {
+                        mesh: b.surface(&scene)?,
+                        samples: &b.part().samples,
+                        scale: &scale,
+                        lift: (0.0, 0.0),
+                        clip: None,
+                    })
+                })
+                .collect();
+            let failed = gpu.failed;
+            gpu.paint(painter.gl(), &draws, &vp, density, |_| None);
+            if gpu.failed != failed {
+                ctx.request_repaint();
+            }
+        });
+        painter.add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(paint),
+        });
+    }
+}
+
+const INK: Color32 = Color32::WHITE;
+
+fn rgb([r, g, b, _]: [f32; 4]) -> Color32 {
+    let [r, g, b] = [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+/// Whether values lie in a plane, whichever way that faces.
+fn lies_in(field: &FieldPlane, plane: &Plane) -> bool {
+    let away = |p: V3| plane.distance(p).abs();
+    let own = field.plane();
+    // A metre along either axis finds a turn of a thousandth of a millimetre.
+    let along = |v: V3| away(add(own.origin(), scaled(v, 1e3)));
+    away(own.origin()) < 1e-3 && along(own.u()) < 2e-3 && along(own.v()) < 2e-3
+}
+
+/// The point half the way along a line of this length.
+fn halfway(points: &[Pos2], long: f32) -> Option<Pos2> {
+    let mut left = long / 2.0;
+    for pair in points.windows(2) {
+        let step = pair[0].distance(pair[1]);
+        if step >= left && step > 0.0 {
+            return Some(pair[0] + (pair[1] - pair[0]) * (left / step));
+        }
+        left -= step;
+    }
+    None
+}
+
+fn label(place: Rect, text: Arc<Galley>, dark: u8) -> [Shape; 2] {
+    let at = place.center() - text.size() / 2.0;
+    [
+        Shape::rect_filled(place, 2.0, Color32::from_black_alpha(dark)),
+        Shape::galley(at, text, INK),
+    ]
+}
+
+/// From the scene to normalised device coordinates. Every point is seen along the normal.
+fn view_proj(camera: &Camera2d, rect: Rect, plane: &Plane) -> [f32; 16] {
+    let k = 2.0 * f64::from(camera.scale);
+    let rows = [
+        (plane.u(), camera.center[0], k / f64::from(rect.width())),
+        (plane.v(), camera.center[1], k / f64::from(rect.height())),
+    ];
+    let mut m = [0.0; 16];
+    for (row, (axis, center, gain)) in rows.into_iter().enumerate() {
+        for i in 0..3 {
+            m[4 * i + row] = (axis[i] * gain) as f32;
+        }
+        m[12 + row] = ((-dot(axis, plane.origin()) - f64::from(center)) * gain) as f32;
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// The axes of the scene as they lie in the plane.
+fn paint_axes(painter: &Painter, rect: Rect, plane: &Plane) {
+    const LONG: f32 = 30.0;
+    let start = rect.left_bottom() + vec2(46.0, -46.0);
+    let axes = [
+        ("X", [1.0, 0.0, 0.0], Color32::from_rgb(0xff, 0x6b, 0x5e)),
+        ("Y", [0.0, 1.0, 0.0], Color32::from_rgb(0x6f, 0xd9, 0x6f)),
+        ("Z", [0.0, 0.0, 1.0], Color32::from_rgb(0x74, 0xa8, 0xff)),
+    ];
+    painter.circle_filled(start, 38.0, Color32::from_black_alpha(110));
+    for (name, axis, color) in axes {
+        let way = vec2(dot(plane.u(), axis) as f32, -dot(plane.v(), axis) as f32);
+        // One that points at the eye has nowhere to go.
+        if way.length() < 0.15 {
+            continue;
+        }
+        painter.arrow(start, way * LONG * 0.75, Stroke::new(1.8, color));
+        let font = FontId::proportional(12.0);
+        painter.text(start + way * LONG, Align2::CENTER_CENTER, name, font, color);
+    }
+}
+
+/// A bar of a round length.
+fn paint_bar(painter: &Painter, rect: Rect, scale: f32) {
+    let most = (rect.width() * 0.3).min(140.0) / scale;
+    if !(most.is_finite() && most > 0.0) {
+        return;
+    }
+    let power = 10_f32.powf(most.log10().floor());
+    let long = [5.0, 2.0, 1.0].map(|k| k * power);
+    let long = long.into_iter().find(|l| *l <= most).unwrap_or(power);
+    let text = if long < 0.1 {
+        format!("{} µm", number(long * 1e3))
+    } else {
+        format!("{} mm", number(long))
+    };
+    let end = rect.right_bottom() + vec2(-14.0, -14.0);
+    let start = end - vec2(long * scale, 0.0);
+    let back = Rect::from_min_max(start + vec2(-6.0, -20.0), end + vec2(6.0, 7.0));
+    painter.rect_filled(back, 3.0, Color32::from_black_alpha(140));
+    let stroke = Stroke::new(1.5, INK);
+    painter.line_segment([start, end], stroke);
+    for x in [start.x, end.x] {
+        painter.line_segment([pos2(x, end.y - 4.0), pos2(x, end.y + 4.0)], stroke);
+    }
+    let at = pos2(f32::midpoint(start.x, end.x), end.y - 5.0);
+    painter.text(
+        at,
+        Align2::CENTER_BOTTOM,
+        text,
+        FontId::proportional(11.0),
+        INK,
+    );
+}
+
+/// Where the plane is and from where it is seen.
+fn paint_title(painter: &Painter, rect: Rect, plane: &Plane) {
+    let n = plane.normal();
+    let main = (0..3).find(|k| n[*k].abs() > 1.0 - 1e-9);
+    let text = if let Some(k) = main {
+        let axis = ["x", "y", "z"][k];
+        let side = if n[k] > 0.0 { '+' } else { '-' };
+        let at = plane.origin()[k];
+        let name = axis.to_uppercase();
+        format!("{axis} = {at:.3} mm, seen from {side}{name}")
+    } else {
+        let far = dot(plane.origin(), n);
+        let [x, y, z] = n;
+        format!("{far:.3} mm along ({x:.3}, {y:.3}, {z:.3})")
+    };
+    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), INK);
+    let place = Rect::from_min_size(rect.min + vec2(8.0, 8.0), galley.size() + vec2(10.0, 6.0));
+    painter.extend(label(place, galley, 140));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_values_are_drawn_where_the_outlines_are() {
+        let rect = Rect::from_min_size(pos2(30.0, 10.0), vec2(400.0, 300.0));
+        let camera = Camera2d {
+            center: [2.0, -1.0],
+            scale: 12.0,
+            mirrored: false,
+        };
+        let plane = Plane::across([1.0, 2.0, 3.0], [0.3, -0.5, 0.8]).unwrap();
+        let m = view_proj(&camera, rect, &plane);
+        for at in [[0.0, 0.0], [4.0, -3.0], [-7.5, 6.0]] {
+            let p = plane.point(at).map(|v| v as f32);
+            let ndc = [0, 1].map(|r| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
+            let half = vec2(rect.width(), -rect.height()) / 2.0;
+            let screen = rect.center() + vec2(ndc[0], ndc[1]) * half;
+            let outline = camera.to_screen(rect, single(at));
+            assert!(screen.distance(outline) < 1e-2, "{screen:?} {outline:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_sits_half_the_way_along_its_line() {
+        let points = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 30.0)];
+        assert_eq!(halfway(&points, 40.0), Some(pos2(10.0, 10.0)));
+        assert_eq!(halfway(&points[..1], 0.0), None);
+    }
+}

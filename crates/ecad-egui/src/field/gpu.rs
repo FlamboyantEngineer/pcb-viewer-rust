@@ -14,15 +14,18 @@ use egui_glow::glow::{self, HasContext as _};
 
 use super::layer::SurfaceSamples;
 use crate::glsl::ContextId;
-use crate::scene3d::{BufferKey, CpuMesh, Orphan, abandon};
+use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, abandon};
 
 /// One surface to draw.
 pub(crate) struct FieldDraw<'a> {
     pub mesh: &'a CpuMesh,
     pub samples: &'a SurfaceSamples,
     pub scale: &'a ColorScale,
-    /// Pulled toward the eye, for triangles that are not those of the surface they lie on.
-    pub lifted: bool,
+    /// How far it is pulled toward the eye, as factor and units of `glPolygonOffset`, for
+    /// triangles that are not those of the surface they lie on.
+    pub lift: (f32, f32),
+    /// What takes parts of it away.
+    pub clip: Option<&'a Clip>,
 }
 
 /// Vertices of a mesh with their buffers.
@@ -35,7 +38,7 @@ struct Surface {
 }
 
 /// The names of the uniforms, in the order of their locations.
-const UNIFORMS: [&str; 17] = [
+const UNIFORMS: [&str; 18] = [
     "u_vp",
     "u_model",
     "u_grid",
@@ -53,6 +56,7 @@ const UNIFORMS: [&str; 17] = [
     "u_isoline_gain",
     "u_opacity",
     "u_density",
+    "u_clip",
 ];
 
 /// The GL objects of one view's fields.
@@ -218,7 +222,10 @@ impl FieldGpu {
                 gl,
                 "field",
                 include_str!("field.vert"),
-                include_str!("field.frag"),
+                concat!(
+                    include_str!("../scene3d/clip.glsl"),
+                    include_str!("field.frag")
+                ),
                 &["a_pos", "a_normal", "a_value", "a_none"],
             );
             self.failed = self.program.is_none();
@@ -438,11 +445,13 @@ impl FieldGpu {
             ] {
                 gl.uniform_1_f32(u(name), v);
             }
-            if draw.lifted {
-                gl.enable(glow::POLYGON_OFFSET_FILL);
-                gl.polygon_offset(-1.0, -4.0);
-            } else {
+            let planes = Clip::equations(draw.clip);
+            gl.uniform_4_f32_slice(u("u_clip"), planes.as_flattened());
+            if draw.lift == (0.0, 0.0) {
                 gl.disable(glow::POLYGON_OFFSET_FILL);
+            } else {
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(draw.lift.0, draw.lift.1);
             }
             gl.bind_vertex_array(Some(vao));
             if let Some(values) = values {

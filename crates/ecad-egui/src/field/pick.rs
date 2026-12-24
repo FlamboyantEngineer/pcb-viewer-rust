@@ -7,9 +7,10 @@ use ecad_field::geometry::{add, cross, dot, scaled, sub};
 use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 
 use super::layer::{FieldLayer, Place};
+use super::plane::{FieldPlane, NOTHING};
 use crate::scene3d::occluder::Occluder;
 use crate::scene3d::picking::face;
-use crate::scene3d::{BufferKey, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, ray_box};
+use crate::scene3d::{BufferKey, Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, ray_box};
 
 /// Which of the samples given a value comes from, or the nearest one when it is mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -22,13 +23,16 @@ pub enum SampleId {
     Cell(u32),
     /// A sample of the grid.
     Grid(usize),
+    /// A sample of the volume that a plane goes through.
+    Volume(usize),
 }
 
 /// The visible surface at a point of a view and what the field on it says there. It holds all
 /// that is needed to read the same place again in another frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
-    /// The mesh. For a surface that a layer brought, the one it belongs to.
+    /// The mesh, also for the cut face of a body. For a surface that a layer brought, the one it
+    /// belongs to. `None` on a [`FieldPlane`].
     pub mesh: Option<MeshId>,
     /// The name of the mesh.
     pub name: Arc<str>,
@@ -50,6 +54,8 @@ pub struct Probe {
     pub sample: Option<SampleId>,
     /// Whether the value is mixed from several samples.
     pub interpolated: bool,
+    /// Whether this is the face that a [`Clip`] leaves in a body.
+    pub cut_face: bool,
 }
 
 /// A part of a layer with the mesh of the current scene it is on.
@@ -59,6 +65,8 @@ pub(crate) struct Bound {
     pub part: usize,
     /// Index in the scene. `None` for a surface that depends on no mesh.
     pub mesh: Option<usize>,
+    /// The plane that the layer is of.
+    pub plane: Option<Arc<FieldPlane>>,
 }
 
 impl Bound {
@@ -72,6 +80,18 @@ impl Bound {
             Place::Mesh(id) => scene.meshes.get(self.mesh?).filter(|m| m.id == *id),
             Place::Own { mesh, .. } => Some(mesh),
         }
+    }
+
+    /// The planes of `clip` that cut it: those that cut its mesh. What belongs to no mesh is cut
+    /// with everything else, and a plane when it asks for it.
+    pub fn clip<'a>(&self, scene: &Scene3dData, clip: Option<&'a Clip>) -> Option<&'a Clip> {
+        let clip = clip?;
+        let cut = match (self.mesh, &self.plane) {
+            (Some(i), _) => scene.meshes.get(i).is_some_and(|m| clip.cuts(m.id)),
+            (None, Some(plane)) => plane.is_clipped() && clip.cuts_everything(),
+            (None, None) => clip.cuts_everything(),
+        };
+        cut.then_some(clip)
     }
 
     pub fn is_own(&self) -> bool {
@@ -104,21 +124,40 @@ pub(crate) fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound
                 layer: Arc::clone(layer),
                 part,
                 mesh,
+                plane: None,
             });
         }
     }
     bound
 }
 
+/// As [`bind`], for planes.
+pub(crate) fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Vec<Bound> {
+    (planes.iter())
+        .flat_map(|plane| {
+            let bound = bind(scene, std::slice::from_ref(plane.layer()));
+            bound.into_iter().map(|b| Bound {
+                plane: Some(Arc::clone(plane)),
+                ..b
+            })
+        })
+        .collect()
+}
+
 /// A surface that a ray may meet.
 pub(crate) struct Candidate<'a> {
     pub mesh: &'a CpuMesh,
+    /// What takes parts of it away.
+    pub clip: Option<&'a Clip>,
+    pub cut_face: bool,
     /// The parts drawn on it, the last on top.
     pub parts: Vec<&'a Bound>,
 }
 
 struct Hit {
     distance: f64,
+    /// How much of the way along the ray goes across the surface, from 0 to 1.
+    steep: f64,
     primitive: u32,
     weights: [f64; 3],
 }
@@ -149,13 +188,22 @@ fn intersect(origin: V3, dir: V3, [a, b, c]: [V3; 3]) -> Option<(f64, [f64; 3])>
 }
 
 impl Picker {
-    /// Forgets the surfaces that `scene` no longer has.
-    pub fn retain(&mut self, scene: &Scene3dData) {
-        let used: std::collections::HashSet<_> = scene.meshes.iter().map(BufferKey::of).collect();
+    /// Forgets all surfaces but these.
+    pub fn retain<'a>(&mut self, meshes: impl IntoIterator<Item = &'a CpuMesh>) {
+        let used: std::collections::HashSet<_> = meshes.into_iter().map(BufferKey::of).collect();
         self.grids.retain(|key, _| used.contains(key));
     }
 
-    fn hit(&mut self, mesh: &CpuMesh, origin: V3, dir: V3, limit: f64) -> Option<Hit> {
+    /// The first place at which the ray meets the mesh where `clip` leaves it.
+    fn hit(
+        &mut self,
+        mesh: &CpuMesh,
+        clip: Option<&Clip>,
+        origin: V3,
+        dir: V3,
+        limit: f64,
+    ) -> Option<Hit> {
+        let there = |distance: f64| clip.is_none_or(|c| !c.removes_along(origin, dir, distance));
         let single = |v: V3| v.map(|x| x as f32);
         ray_box(single(origin), single(dir), &padded(&mesh.bounds))?;
         let back = Transform::new(mesh.transform.map(f64::from))
@@ -173,7 +221,7 @@ impl Picker {
             (own, Occluder::new(0))
         });
         let (near, far) = ray_box(single(origin), single(dir), &padded(&own.bounds))?;
-        let far = far.min((limit + slack(limit)) as f32);
+        let far = far.min(limit as f32);
         let mut best: Option<Hit> = None;
         for i in grid.triangles_along(own, single(origin), single(dir), near, far) {
             let Some(corners) = (own.indices.as_chunks::<3>().0.get(i as usize))
@@ -184,9 +232,13 @@ impl Picker {
             };
             if let Some((distance, weights)) = intersect(origin, dir, corners)
                 && best.as_ref().is_none_or(|b| distance < b.distance)
+                && there(distance)
             {
+                let across = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
+                let long = (dot(across, across) * dot(dir, dir)).sqrt();
                 best = Some(Hit {
                     distance,
+                    steep: (dot(across, dir) / long).abs().max(1e-3),
                     primitive: i,
                     weights,
                 });
@@ -205,13 +257,16 @@ impl Picker {
     ) -> Option<(f64, Probe)> {
         let mut best: Option<(Hit, Candidate<'a>)> = None;
         for candidate in candidates {
-            let limit = best.as_ref().map_or(f64::INFINITY, |(h, _)| h.distance);
-            let Some(hit) = self.hit(candidate.mesh, origin, dir, limit) else {
+            // Surfaces in one plane are found apart by the more the lower the ray meets them.
+            let limit = best.as_ref().map_or(f64::INFINITY, |(h, _)| {
+                h.distance + slack(h.distance) / h.steep
+            });
+            let Some(hit) = self.hit(candidate.mesh, candidate.clip, origin, dir, limit) else {
                 continue;
             };
             let wins = best.as_ref().is_none_or(|(old, on)| {
                 let gap = hit.distance - old.distance;
-                if gap.abs() <= slack(old.distance) {
+                if gap.abs() * hit.steep.max(old.steep) <= slack(old.distance) {
                     !candidate.parts.is_empty() || on.parts.is_empty()
                 } else {
                     gap < 0.0
@@ -222,24 +277,19 @@ impl Picker {
             }
         }
         let (hit, on) = best?;
-        Some((
-            hit.distance,
-            read(on.mesh, &on.parts, hit.primitive, hit.weights),
-        ))
+        let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights);
+        probe.cut_face = on.cut_face;
+        Some((hit.distance, probe))
     }
 }
 
-/// What rounding can move a hit by: far less than the thickness of a coating.
+/// What rounding can move a hit by, across the surface: far less than the thickness of a coating.
 fn slack(distance: f64) -> f64 {
-    if distance.is_finite() {
-        distance.abs() * 1e-7 + 1e-6
-    } else {
-        0.0
-    }
+    distance.abs() * 1e-7 + 1e-5
 }
 
 /// A box with room for rounding, also when it is flat.
-fn padded(b: &([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
+pub(crate) fn padded(b: &([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
     let pad = |v: f32| v.abs() * 1e-6 + 1e-4;
     (b.0.map(|v| v - pad(v)), b.1.map(|v| v + pad(v)))
 }
@@ -265,11 +315,28 @@ pub(crate) fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f
         reading: Reading::None(Validity::Missing),
         sample: None,
         interpolated: false,
+        cut_face: false,
     };
     for bound in parts.iter().rev() {
         let part = bound.part();
-        let (reading, sample, interpolated) =
-            part.samples.read(mesh, primitive as usize, weights, world);
+        let (mut reading, sample, mut interpolated) = part.samples.read(
+            mesh,
+            primitive as usize,
+            weights,
+            world,
+            bound.layer.scale(),
+        );
+        let mut sample = Some(sample);
+        // The numbers of the volume itself, not of the slice drawn. Where the picture has no value,
+        // at most one step of the slice from the edge of a gap, the probe has none either.
+        let shown = reading.value().is_some();
+        if let Some((there, nearest, mixed)) = (bound.plane.as_ref())
+            .filter(|_| shown)
+            .and_then(|p| p.ask(world))
+        {
+            (reading, interpolated) = (there, mixed);
+            sample = nearest.map(SampleId::Volume);
+        }
         let silent = reading == Reading::None(Validity::Missing);
         if silent && probe.field.is_some() {
             continue;
@@ -280,11 +347,48 @@ pub(crate) fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f
         }
         probe.field = Some(bound.layer.info().clone());
         probe.reading = reading;
-        probe.sample = Some(sample);
+        probe.sample = sample;
         probe.interpolated = interpolated;
         if !silent {
             break;
         }
     }
     probe
+}
+
+impl Bound {
+    /// What a plane says at a point of the scene, also where its mesh has moved away from: a volume
+    /// has a value wherever the plane is.
+    pub fn read_at(&self, probe: &Probe) -> Option<Probe> {
+        let plane = self.plane.as_ref()?;
+        let mut again = Probe {
+            field: Some(self.layer.info().clone()),
+            reading: NOTHING,
+            sample: None,
+            interpolated: false,
+            ..probe.clone()
+        };
+        if let Some((reading, sample, mixed)) = plane.ask(probe.world) {
+            again.reading = reading;
+            again.sample = sample.map(SampleId::Volume);
+            again.interpolated = mixed;
+            return Some(again);
+        }
+        let mesh = self.part().place.own()?;
+        // From a millimetre in front of the plane straight down to it.
+        let n = plane.plane().normal();
+        let far = plane.plane().distance(probe.world);
+        if far.abs() > 1e-2 {
+            return Some(again);
+        }
+        let candidate = Candidate {
+            mesh,
+            clip: None,
+            cut_face: false,
+            parts: vec![self],
+        };
+        let start = add(probe.world, scaled(n, 1.0));
+        let hit = Picker::default().probe([candidate], start, scaled(n, -1.0));
+        Some(hit.map_or(again, |(_, there)| there))
+    }
 }

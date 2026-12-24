@@ -3,7 +3,10 @@
 //! The app must run eframe with the glow renderer and a depth buffer
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
+mod clip;
+pub(crate) mod cut;
 mod fields;
+mod handle;
 mod net;
 pub(crate) mod occluder;
 pub(crate) mod picking;
@@ -11,6 +14,8 @@ mod progressive;
 mod surface;
 mod wire;
 
+pub use clip::Clip;
+pub use handle::PlaneDrag;
 pub use net::{NetHighlighter, NetOverlay};
 pub use progressive::ComponentBatches;
 pub use surface::Surface;
@@ -164,7 +169,7 @@ pub struct Scene3dData {
     pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
     /// Models that could not be loaded, by path or name.
     pub missing_models: Vec<String>,
-    // The solid board meshes, for occlusion during selection.
+    // The solid board meshes and the added bodies, for occlusion during selection.
     occluders: Vec<occluder::Occluder>,
     generation: u64,
     revision: u64,
@@ -257,6 +262,9 @@ impl Scene3dData {
         if component.is_none()
             && (matches!(m.name.as_str(), "board_faces" | "board_edges")
                 || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper)
+                || (mesh.surface == Surface::Model
+                    && matches!(mesh.layer_id(), None | Some("board"))
+                    && mesh.color[3] > 0.0)
                 || mesh.surface.is_copper())
         {
             self.occluders
@@ -619,6 +627,8 @@ pub struct Scene3dEvents {
     pub probe_clicked: Option<Probe>,
     /// The pin that was clicked, by its place in [`Scene3dView::pins`].
     pub pin_clicked: Option<usize>,
+    /// Where the handle of [`Scene3dView::plane_handle`] is dragged to.
+    pub plane_dragged: Option<PlaneDrag>,
 }
 
 /// The parts of the scene a view shows.
@@ -649,6 +659,8 @@ struct PickKey {
     camera: OrbitCamera,
     shown: Shown,
     generation: u64,
+    /// [`cut::Cuts::serial`].
+    cut: u64,
 }
 
 /// An interactive 3D view of a board. Keep it between frames.
@@ -677,6 +689,15 @@ pub struct Scene3dView {
     /// 0 leaves it as it is, 1 hides it. [`NET_FADE`] by default; hosts may change it.
     pub dim: f32,
     net: Option<Arc<Scene3dData>>,
+    /// What cuts the scene open. The rest of it, its fields, highlights, wireframe and pins follow,
+    /// and picks and probes go through the opening. The camera and the buffers of the scene stay.
+    pub clip: Option<Clip>,
+    cuts: cut::Cuts,
+    /// A plane shown as a frame with a handle. Dragging it gives [`Scene3dEvents::plane_dragged`];
+    /// it is the host that moves the plane, and what else goes with it.
+    pub plane_handle: Option<ecad_field::Plane>,
+    grab: Option<handle::Grab>,
+    handle_hot: bool,
     /// How meshes without a field are shown while a field is.
     pub surroundings: Surroundings,
     /// Probes that stay on the picture.
@@ -718,6 +739,11 @@ impl Scene3dView {
             net_color: NET_COLOR,
             dim: NET_FADE,
             net: None,
+            clip: None,
+            cuts: cut::Cuts::default(),
+            plane_handle: None,
+            grab: None,
+            handle_hot: false,
             surroundings: Surroundings::default(),
             pins: Vec::new(),
             fields: fields::Fields::default(),
@@ -734,7 +760,8 @@ impl Scene3dView {
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         self.data = data;
         self.last_pick = None;
-        self.fields.scene_changed(&self.data);
+        self.cuts.scene_changed();
+        self.fields.scene_changed();
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
@@ -742,6 +769,7 @@ impl Scene3dView {
     /// layer filter ([`Scene3dData::filtered`]) to it too. `None` ends the highlight.
     pub fn set_net_overlay(&mut self, overlay: Option<Arc<Scene3dData>>) {
         self.net = overlay;
+        self.cuts.scene_changed();
     }
 
     /// The highlighted net's copper.
@@ -833,6 +861,7 @@ impl Scene3dView {
             camera: self.camera,
             shown,
             generation: self.data.generation,
+            cut: self.cuts.serial,
         };
         if let Some((last, part)) = self.last_pick
             && last == key
@@ -848,7 +877,7 @@ impl Scene3dView {
             (rect.center().y - at.y) / (rect.height() / 2.0),
         ];
         let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
-        let part = self.data.pick_component(o, d, shown);
+        let part = self.data.pick_component(o, d, shown, &self.cuts.frame);
         self.last_pick = Some((key, part));
         part
     }
@@ -860,9 +889,14 @@ impl Scene3dView {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
+        ev.plane_dragged = self.drag_handle(ui, rect);
         let aspect = rect.width() / rect.height();
         if !self.fitted {
             self.frame(aspect);
+        }
+        if (self.cuts).update(self.clip.as_ref(), &self.data, self.net.as_deref()) {
+            // The rest of a large scene is cut in the next frames.
+            ui.ctx().request_repaint();
         }
         if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             let d = response.drag_delta();
@@ -967,6 +1001,7 @@ impl Scene3dView {
             rect,
             callback: Arc::new(cb),
         });
+        self.paint_handle(&ui.painter_at(rect), rect);
         self.paint_pins(&ui.painter_at(rect), rect, shown);
         ev
     }
@@ -1279,13 +1314,16 @@ mod selection_tests {
             meshes: vec![own(2.0)],
             ..Default::default()
         };
-        assert!(!same_buffers(&[], &scene, None), "a scene made by hand");
+        assert!(
+            !same_buffers(&[], &scene, None, &[]),
+            "a scene made by hand"
+        );
         let order = upload_plan(scene.meshes.iter().chain(&net.meshes), |_| false).order;
-        assert!(same_buffers(&order, &scene, Some(&net)));
-        assert!(!same_buffers(&order, &scene, None));
+        assert!(same_buffers(&order, &scene, Some(&net), &[]));
+        assert!(!same_buffers(&order, &scene, None, &[]));
         let mut edited = scene;
         edited.meshes.remove(0);
-        assert!(!same_buffers(&order, &edited, Some(&net)));
+        assert!(!same_buffers(&order, &edited, Some(&net), &[]));
     }
 
     #[test]
@@ -1354,11 +1392,26 @@ fn upload_plan<'a>(
     plan
 }
 
-/// Whether `order` still is the buffers of the scene's meshes and then the overlay's. Meshes
-/// can be edited in place, so the scene's generation alone does not tell.
-fn same_buffers(order: &[BufferKey], data: &Scene3dData, net: Option<&Scene3dData>) -> bool {
+/// Every mesh of a frame: those of the scene, then the overlay's, then the cut faces.
+fn drawn<'a>(
+    data: &'a Scene3dData,
+    net: Option<&'a Scene3dData>,
+    caps: &'a [cut::Cap],
+) -> impl Iterator<Item = &'a CpuMesh> {
     let overlay = net.into_iter().flat_map(|n| &n.meshes);
-    let meshes = data.meshes.iter().chain(overlay);
+    let faces = caps.iter().filter_map(cut::Cap::mesh);
+    data.meshes.iter().chain(overlay).chain(faces)
+}
+
+/// Whether `order` still is the buffers of what is [`drawn`]. Meshes
+/// can be edited in place, so the scene's generation alone does not tell.
+fn same_buffers(
+    order: &[BufferKey],
+    data: &Scene3dData,
+    net: Option<&Scene3dData>,
+    caps: &[cut::Cap],
+) -> bool {
+    let meshes = drawn(data, net, caps);
     meshes.map(BufferKey::of).eq(order.iter().copied())
 }
 
@@ -1468,6 +1521,8 @@ mod gl {
         fade: Option<glow::UniformLocation>,
         ghost: Option<glow::UniformLocation>,
         gaps: Option<glow::UniformLocation>,
+        clip: Option<glow::UniformLocation>,
+        density: Option<glow::UniformLocation>,
     }
 
     impl Uniforms {
@@ -1487,6 +1542,8 @@ mod gl {
                 fade: at("u_fade"),
                 ghost: at("u_ghost"),
                 gaps: at("u_gaps"),
+                clip: at("u_clip"),
+                density: at("u_density"),
             }
         }
     }
@@ -1598,7 +1655,10 @@ mod gl {
     }
 
     const VS: &str = include_str!("scene3d/scene.vert");
-    const FS: &str = include_str!("scene3d/scene.frag");
+    const FS: &str = concat!(
+        include_str!("scene3d/clip.glsl"),
+        include_str!("scene3d/scene.frag")
+    );
 
     impl Gpu {
         /// Starts afresh on another context: the objects made so far mean nothing there. They
@@ -1625,14 +1685,16 @@ mod gl {
             self.program
         }
 
-        fn upload(&mut self, gl: &glow::Context, data: &Scene3dData, net: Option<&Scene3dData>) {
-            // The overlay has its own buffers, so changing the highlighted net uploads only
-            // the net's copper and keeps the board's resident.
-            let meshes: Vec<&super::CpuMesh> = data
-                .meshes
-                .iter()
-                .chain(net.iter().flat_map(|n| &n.meshes))
-                .collect();
+        fn upload(
+            &mut self,
+            gl: &glow::Context,
+            data: &Scene3dData,
+            net: Option<&Scene3dData>,
+            caps: &[super::cut::Cap],
+        ) {
+            // The overlay and the cut faces have their own buffers, so changing the highlighted net
+            // or moving a plane uploads only theirs and keeps the board's resident.
+            let meshes: Vec<&super::CpuMesh> = super::drawn(data, net, caps).collect();
             let plan = upload_plan(meshes.iter().copied(), |k| self.buffers.contains_key(k));
             unsafe {
                 // Free what the new scene no longer uses: a layer filter or a replaced
@@ -1723,10 +1785,11 @@ mod gl {
             let Some(program) = self.program(gl) else {
                 return;
             };
+            let caps = fields.cut.caps.as_slice();
             if self.generation != (data.generation, net.map_or(0, |n| n.generation))
-                || !super::same_buffers(&self.order, data, net)
+                || !super::same_buffers(&self.order, data, net, caps)
             {
-                self.upload(gl, data, net);
+                self.upload(gl, data, net, caps);
             }
             unsafe {
                 gl.enable(glow::DEPTH_TEST);
@@ -1741,8 +1804,10 @@ mod gl {
                 gl.uniform_matrix_4_f32_slice(u.vp.as_ref(), false, vp);
                 gl.uniform_3_f32(u.view.as_ref(), view_dir[0], view_dir[1], view_dir[2]);
                 gl.uniform_3_f32(u.eye.as_ref(), eye[0], eye[1], eye[2]);
+                gl.uniform_1_f32(u.density.as_ref(), fields.density);
                 let board = data.meshes.len();
-                let mut offset = false;
+                let bodies = board + net.map_or(0, |n| n.meshes.len());
+                let mut offset = (0.0, 0.0);
                 // Resolve all opaque copper first. A thin laminate is one optical
                 // film, so blend only its near face over the far-side conductors.
                 // Translucent models come last, blended without writing depth.
@@ -1759,41 +1824,61 @@ mod gl {
                             gl.depth_mask(false);
                         }
                     }
-                    let overlay = net.iter().flat_map(|n| &n.meshes);
-                    for (i, (m, key)) in data
-                        .meshes
-                        .iter()
-                        .chain(overlay)
-                        .zip(&self.order)
-                        .enumerate()
+                    for (i, (m, key)) in super::drawn(data, net, caps).zip(&self.order).enumerate()
                     {
+                        let cap = i.checked_sub(bodies).and_then(|k| caps.get(k));
                         let (color, emission) = super::material(m, selected);
                         let lines = look.lines(m, color);
-                        let on_net = i >= board;
-                        let ghost = if on_net { 1.0 } else { fields.presence(i) };
+                        if cap.is_some() && lines.is_some() {
+                            // A model drawn as lines has no inside to see.
+                            continue;
+                        }
+                        let on_net = cap.map_or(i >= board, |c| c.on_net);
+                        let ghost = if on_net {
+                            1.0
+                        } else {
+                            fields.presence(cap.map_or(i, |c| c.of))
+                        };
                         // Lines are opaque, whatever the faces are.
                         let own = match lines {
                             _ if ghost < 1.0 => Pass::Translucent,
                             Some(_) => Pass::Opaque,
+                            None if cap.is_some() => Pass::Opaque,
                             None => Pass::of(m),
                         };
                         if own != pass || !shown.has(m) || ghost <= 0.0 {
                             continue;
                         }
-                        let gaps = if on_net { fields.gaps() } else { 0.0 };
+                        let gaps = if on_net && cap.is_none() {
+                            fields.gaps()
+                        } else {
+                            0.0
+                        };
                         gl.uniform_1_f32(u.ghost.as_ref(), ghost);
                         gl.uniform_1_f32(u.gaps.as_ref(), gaps);
-                        if on_net != offset {
-                            // The net's copper lies on the board's own surfaces: pull it
-                            // slightly toward the eye so it wins the depth test.
-                            if on_net {
-                                gl.enable(glow::POLYGON_OFFSET_FILL);
-                                gl.polygon_offset(-1.0, -4.0);
-                            } else {
+                        // The net's copper lies on the board's own surfaces: pull it slightly
+                        // toward the eye so it wins the depth test.
+                        let wanted = match cap {
+                            Some(cap) => cap.offset(),
+                            None if on_net => (-1.0, -4.0),
+                            None => (0.0, 0.0),
+                        };
+                        if wanted != offset {
+                            if wanted == (0.0, 0.0) {
                                 gl.disable(glow::POLYGON_OFFSET_FILL);
+                            } else {
+                                gl.enable(glow::POLYGON_OFFSET_FILL);
+                                gl.polygon_offset(wanted.0, wanted.1);
                             }
-                            offset = on_net;
+                            offset = wanted;
                         }
+                        let clip = if on_net {
+                            (fields.cut.clip.as_ref()).filter(|c| c.cuts_overlay(m, data))
+                        } else {
+                            fields.cut.of(m)
+                        };
+                        let planes = super::Clip::equations(clip);
+                        gl.uniform_4_f32_slice(u.clip.as_ref(), planes.as_flattened());
                         let (tint, mut fade) = look.of(on_net);
                         if let Some([r, g, b]) = lines {
                             // Faded all the way to the line's colour: no light and shade.
@@ -1815,10 +1900,15 @@ mod gl {
                             false,
                             &super::normal_matrix(&m.transform),
                         );
-                        gl.uniform_1_i32(u.surface.as_ref(), surface as i32);
+                        let shading = cap.map_or(surface as i32, |_| super::cut::SHADING);
+                        gl.uniform_1_i32(u.surface.as_ref(), shading);
                         if surface != super::Surface::Model {
                             gl.uniform_2_f32(u.finish.as_ref(), finish[0], finish[1]);
                         }
+                        let color = match cap {
+                            Some(_) => super::cut::muted(color),
+                            None => color,
+                        };
                         let alpha = if lines.is_some() { 1.0 } else { color[3] };
                         gl.uniform_4_f32(u.color.as_ref(), color[0], color[1], color[2], alpha);
                         gl.uniform_3_f32(
@@ -1860,7 +1950,7 @@ mod gl {
                         let draws = fields.draws(data, shown);
                         self.fields.paint(gl, &draws, vp, fields.density, resident);
                         gl.use_program(Some(program));
-                        offset = false;
+                        offset = (0.0, 0.0);
                     }
                 }
                 gl.disable(glow::POLYGON_OFFSET_FILL);

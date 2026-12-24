@@ -56,7 +56,10 @@ void readGrid(out float value, out int why) {
     vec2 c = texelFetch(u_values, ivec2(low.x, high.y), 0).rg;
     vec2 d = texelFetch(u_values, high, 0).rg;
     vec4 w = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
-    value = dot(w, vec4(a.r, b.r, c.r, d.r));
+    vec4 values = vec4(a.r, b.r, c.r, d.r);
+    // Grid2::sample_cyclic: a phase goes the short way round.
+    if (u_wrap == 1) values -= floor((values - a.r) * u_gain + 0.5) / u_gain;
+    value = dot(w, values);
     // A corner with no weight has no say.
     vec4 none = vec4(a.g, b.g, c.g, d.g) * vec4(greaterThan(w, vec4(0.0)));
     why = VALID;
@@ -89,7 +92,7 @@ void main() {
     // Neighbouring pixels are asked before any of them leaves.
     float level = (u_log == 1 ? log(max(value, 1e-38)) : value) * u_isoline_gain;
     float width = fwidth(level);
-    if (why == MISSING) discard;
+    if (why == MISSING || clipped(v_position)) discard;
 
     vec3 color;
     if (why == MASKED) {

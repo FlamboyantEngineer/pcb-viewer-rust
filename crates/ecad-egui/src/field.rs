@@ -4,7 +4,9 @@
 //! A host puts samples on meshes of a scene with a [`FieldLayer`] and gives the layer to
 //! [`Scene3dView::set_fields`](crate::Scene3dView::set_fields) or
 //! [`DrawingView::set_fields`](crate::DrawingView::set_fields). Both draw and read it by the rules of
-//! [`ecad_field`]; a value is never taken from a drawn colour.
+//! [`ecad_field`]; a value is never taken from a drawn colour. A [`FieldPlane`] shows values on a
+//! plane of its own, for [`Scene3dView::set_field_planes`](crate::Scene3dView::set_field_planes)
+//! and [`SectionView`](crate::SectionView).
 //!
 //! ```
 //! use ecad_egui::field::FieldLayer;
@@ -29,11 +31,13 @@ mod layer;
 mod legend;
 pub(crate) mod pick;
 pub(crate) mod pins;
+pub(crate) mod plane;
 
 pub use layer::{FieldLayer, ResultSurface, SurfaceSamples};
 pub use legend::color_legend;
 pub use pick::{Probe, SampleId};
 pub use pins::Pin;
+pub use plane::FieldPlane;
 
 /// How the meshes without a field are shown while a layer is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
