@@ -29,6 +29,7 @@ All pictures come from the demo design in `examples/`; see [how to make them](do
 | [`ecad-svg`](crates/ecad-svg/README.md) | Boards and sheets as SVG |
 | [`ecad-raster`](crates/ecad-raster/README.md) | PNG captures and pixel checks, without a GPU |
 | [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
+| [`ecad-field`](crates/ecad-field/README.md) | Sampled fields on a board, without a renderer: validity, grids, colour scales |
 | [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, component model loaders, GLB export |
 
 ## What is supported

@@ -98,7 +98,13 @@ impl Capture {
                 shot.density,
                 self.plain.as_deref(),
             );
-            eprintln!("{}: {found:?}", shot.name);
+            #[expect(
+                clippy::print_stderr,
+                reason = "the command line shows how each picture compares"
+            )]
+            {
+                eprintln!("{}: {found:?}", shot.name);
+            }
             if found.coloured == 0 || found.wrong > 0 {
                 return Err(format!("{}: the picture and the probes differ", shot.name));
             }

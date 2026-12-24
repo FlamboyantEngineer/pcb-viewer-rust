@@ -24,6 +24,13 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   with a variable is also looked up by the part after it, then by file name alone. As with files on
   disk, `.` and `..` are resolved and the extension matches in lower and in upper case.
 
+- **2.5** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
+  scene built again, filtered or loaded in steps gives the same names.
+- **2.6** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
+  steps. A host that knows two builds to be alike says so with `with_revision`.
+- **2.7** `append` puts another scene beside this one, moved and turned, with its own instance number.
+- **2.8** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
+
 ## PV-V3D-3 Camera and input
 
 - **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
