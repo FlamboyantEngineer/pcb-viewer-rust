@@ -1,6 +1,6 @@
 ## Local incremental development (PCB suite)
 
-Check `python -B ../pcb-dev.py --help` for v2.1 and the viewer alias. For local development use
+Check `python -B ../pcb-dev.py --help` for v2.2 and the viewer alias. For local development use
 `python ../pcb-dev.py viewer check` or `python ../pcb-dev.py viewer test`.
 If the launcher is absent, explicitly select the cold runner below. A busy
 lease or safety diagnostic must be resolved before another run.
@@ -35,3 +35,11 @@ cargo clean against shared outputs. No automatic retries after a safety error.
   failures, no copied blocks. Run `python3 scripts/check-slop.py` before every commit; CI runs it too.
 - For a change of that script run `python3 -B scripts/test_check_slop.py`, and run the script on the other six libraries.
 - A behaviour change updates its specification in [specs/](specs/README.md) in the same pull request.
+
+## Local storage
+
+Local launcher v2.2 runs incremental dev and test builds without debugging symbols.
+Use `python ../pcb-dev.py viewer --full-debug test` for breakpoints.
+Inspect `python ../pcb-dev.py storage` or `python ../pcb-dev.py doctor` for cache
+pressure. Keep the managed lease through all consumers. Use the normal launcher
+for linked checkouts. Reserve private cold builds for explicit verification or CI.

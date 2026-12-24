@@ -2,15 +2,15 @@
 
 Run at the repository root with Python 3.11 or newer. The commands below work in
 PowerShell. In a Linux or WSL shell use `python3` in place of `python`.
-For local development, check `python -B ../pcb-dev.py --help` for v2.1 and use
+For local development, check `python -B ../pcb-dev.py --help` for v2.2 and use
 `python ../pcb-dev.py viewer check --workspace ::: test --workspace`.
 In any row below replace `scripts/clean-build.py` with `../pcb-dev.py viewer`
 for incremental work. The launcher pins target and build directories to the
 existing host cache. It reserves that cache through programs and profilers.
-Only PCB Copilot may retire the shared cache. Set `CARGO_PROFILE_DEV_DEBUG=2`
-or `CARGO_PROFILE_TEST_DEBUG=2` to debug.
-The default development profile keeps incremental compilation. The test
-profile disables it. Both omit debug info. Keep the existing release profile.
+Only PCB Copilot may retire the shared cache. The v2.2 launcher enables incremental dev
+and test compilation with debug information disabled. For breakpoints run
+`python ../pcb-dev.py viewer --full-debug test`. Inspect the shared storage
+budget with `python ../pcb-dev.py storage`. Release and CI profiles are unchanged.
 Use `python ../pcb-dev.py viewer --preview check` to inspect a local build.
 If the launcher is missing, explicitly choose the cold runner below.
 On a busy lease, insufficient space or an unsafe path, resolve the problem
