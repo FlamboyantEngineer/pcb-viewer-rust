@@ -42,6 +42,7 @@
 )]
 
 pub mod analysis;
+pub mod contact;
 mod copper;
 mod drills;
 mod edges;

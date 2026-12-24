@@ -12,6 +12,7 @@
 //!
 //! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
 //! - [`section`] cuts a scene open with a plane and shows what lies in it.
+//! - [`contact`] lists what touches, nearly touches or overlaps in an assembly, and shows it.
 //! - [`material`] colours a scene by the materials a host gives and shows its interfaces.
 //! - [`review`] plays frames, compares two fields and keeps a view for later.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
@@ -48,6 +49,7 @@
 
 pub mod camera;
 pub mod canvas;
+pub mod contact;
 pub mod field;
 pub mod fonts;
 mod glsl;

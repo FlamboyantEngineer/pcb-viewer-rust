@@ -1,4 +1,4 @@
-//! The web page: the same window on the canvas of `examples/field-viewer/web/index.html`.
+//! The web page: the same window on the canvas of `web/index.html`.
 
 use eframe::wasm_bindgen::JsCast as _;
 use eframe::web_sys::{Document, HtmlCanvasElement, window};

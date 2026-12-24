@@ -10,6 +10,7 @@ both views and the view of library parts, needs the `rusty-components` checkout)
   [FIELDS](../../specs/FIELDS.md),
   [FIELDS-SECTIONS](../../specs/FIELDS-SECTIONS.md),
   [FIELDS-REVIEW](../../specs/FIELDS-REVIEW.md),
+  [CONTACTS](../../specs/CONTACTS.md),
   [MATERIALS](../../specs/MATERIALS.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.
 
