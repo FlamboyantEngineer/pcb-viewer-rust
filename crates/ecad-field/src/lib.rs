@@ -62,7 +62,7 @@ pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
 pub use frame::{FieldInfo, FrameId};
 pub use gaps::{GapRegion, GapRegions, gap_regions, grid_gaps};
 pub use geometry::{Plane, Transform, V3};
-pub use grid::{Grid2, GridHit, Interpolation};
+pub use grid::{Grid2, GridHit, Interpolation, Stretch};
 pub use hotspot::{Extreme, Hotspot, grid_hotspots, hotspots};
 pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};

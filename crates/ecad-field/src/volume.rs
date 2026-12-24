@@ -1,7 +1,7 @@
 //! Values in space, and what a plane through them shows.
 
 use crate::geometry::{V3, add, cross, dot, length, scaled, sub};
-use crate::grid::{Cell, frame};
+use crate::grid::{Cell, Stretch, frame, stretch};
 use crate::{
     FieldError, Grid2, Interpolation, Plane, Reading, Samples, Transform, Validity, Value, blend,
 };
@@ -45,6 +45,14 @@ pub trait Volume<T: Value>: Send + Sync {
     /// steps than this find nothing new.
     fn spacing(&self, p: V3) -> f64;
 
+    /// What is known of the straight stretch between two points of the scene. A volume that knows
+    /// its cells looks at each on the way, so nothing without a value is passed over. The answer
+    /// for one point, given twice, is that of [`Self::sample`]. Lines are traced by it, see
+    /// [`crate::trace::in_volume`].
+    fn stretch(&self, _from: V3, _to: V3) -> Stretch {
+        Stretch::Unknown
+    }
+
     /// The samples given that lie in `plane`, when there are such. They are shown as they are, and
     /// no slice is taken.
     fn given_on(&self, _plane: &Plane) -> Option<&Grid2<T>> {
@@ -76,6 +84,9 @@ fn hull(points: impl IntoIterator<Item = V3>) -> [V3; 2] {
         ]
     })
 }
+
+/// Up to this part of the gap between two planes from one of them, a point lies on that plane.
+const ON_PLANE: f64 = 1e-6;
 
 /// How far the outermost cells reach past their samples, in steps.
 fn margin(interpolation: Interpolation) -> f64 {
@@ -263,6 +274,14 @@ impl<T: Value> Volume<T> for Grid3<T> {
         self.spacing
     }
 
+    fn stretch(&self, from: V3, to: V3) -> Stretch {
+        let [from, to] = [from, to].map(|p| self.back.point(p));
+        let [w, h, _] = self.size;
+        stretch(from, to, self.size, self.interpolation, |[i, j, k]| {
+            self.samples.get((k * h + j) * w + i).validity()
+        })
+    }
+
     fn interpolation(&self) -> Interpolation {
         self.interpolation
     }
@@ -407,6 +426,49 @@ impl<T: Value> PlaneStack<T> {
         )
     }
 
+    /// The planes that are read at a height, the one below and the one above it. With both, the
+    /// value is mixed from them.
+    fn read_at(&self, height: f64) -> [Option<usize>; 2] {
+        let (below, above) = self.around(height);
+        let far = |k: usize| (height - self.offsets[k]).abs();
+        if let (Some(a), Some(b), Some(most)) = (below, above, self.max_gap) {
+            let gap = self.offsets[b] - self.offsets[a];
+            let t = far(a) / gap;
+            // At a plane, to within rounding, that plane alone counts.
+            if gap <= most && t > ON_PLANE && t < 1.0 - ON_PLANE {
+                return [Some(a), Some(b)];
+            }
+        }
+        let near = |k: &usize| far(*k) <= self.tolerance;
+        match (below.filter(near), above.filter(near)) {
+            (Some(a), Some(b)) if far(b) < far(a) => [None, Some(b)],
+            (Some(a), _) => [Some(a), None],
+            (None, b) => [None, b],
+        }
+    }
+
+    /// The first height after `from`, before `to` is reached, at which other planes may be read.
+    fn next_height(&self, from: f64, to: f64) -> Option<f64> {
+        let (below, above) = self.around(from);
+        // Just below a plane other rules hold than just above it.
+        let first = below.or(above).unwrap_or(0).saturating_sub(1);
+        let some = self.offsets.iter().enumerate().skip(first).take(4);
+        let heights = some.flat_map(|(k, o)| {
+            let gap = self.offsets.get(k + 1).map_or(0.0, |above| above - o);
+            let rounding = gap * ON_PLANE;
+            let (low, high) = (o - self.tolerance, o + self.tolerance);
+            let middle = o + gap / 2.0;
+            [low, *o, high, o + rounding, middle, o + gap - rounding]
+        });
+        if to > from {
+            let on_the_way = heights.filter(|h| *h > from && *h < to);
+            on_the_way.min_by(f64::total_cmp)
+        } else {
+            let on_the_way = heights.filter(|h| *h < from && *h > to);
+            on_the_way.max_by(f64::total_cmp)
+        }
+    }
+
     fn read(&self, k: usize, p: V3) -> VolumeHit<T> {
         let grid = &self.planes[k];
         let (at, _) = grid.locate(p);
@@ -438,28 +500,67 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
 
     fn sample(&self, p: V3) -> VolumeHit<T> {
         let height = self.height(p);
-        let (below, above) = self.around(height);
-        let far = |k: usize| (height - self.offsets[k]).abs();
-        if let (Some(a), Some(b), Some(most)) = (below, above, self.max_gap) {
-            let gap = self.offsets[b] - self.offsets[a];
-            let t = far(a) / gap;
-            // At a plane, to within rounding, that plane alone counts.
-            if gap <= most && t > 1e-6 && t < 1.0 - 1e-6 {
+        match self.read_at(height) {
+            [Some(a), Some(b)] => {
+                let t = (height - self.offsets[a]) / (self.offsets[b] - self.offsets[a]);
                 let (low, high) = (self.read(a, p), self.read(b, p));
                 let near = if t < 0.5 { low } else { high };
-                return VolumeHit {
+                VolumeHit {
                     reading: blend(&[(low.reading, (1.0 - t) as f32), (high.reading, t as f32)]),
                     sample: near.sample,
                     interpolated: true,
-                };
+                }
             }
+            [Some(k), None] | [None, Some(k)] => self.read(k, p),
+            [None, None] => VolumeHit::OUTSIDE,
         }
-        [below, above]
-            .into_iter()
-            .flatten()
-            .filter(|k| far(*k) <= self.tolerance)
-            .min_by(|a, b| far(*a).total_cmp(&far(*b)))
-            .map_or(VolumeHit::OUTSIDE, |k| self.read(k, p))
+    }
+
+    fn stretch(&self, from: V3, to: V3) -> Stretch {
+        let (start, end) = (self.height(from), self.height(to));
+        let point = |t: f64| add(scaled(from, 1.0 - t), scaled(to, t));
+        let (mut at, mut height) = (0.0, start);
+        if !(start.is_finite() && end.is_finite()) {
+            return Stretch::Ends { at };
+        }
+        loop {
+            // Up to there the same planes are read.
+            let border = self.next_height(height, end);
+            let next = border.map_or(1.0, |h| ((h - start) / (end - start)).clamp(at, 1.0));
+            let middle = f64::midpoint(height, border.unwrap_or(end));
+            let planes = self.read_at(middle);
+            let ends = [at, next].map(point);
+            let whole = |t: f64| at + (next - at) * t;
+            let found = planes.into_iter().flatten().map(|k| {
+                let grid = &self.planes[k];
+                let [a, b] = ends.map(|p| grid.locate(p).0);
+                match grid.stretch(a, b) {
+                    Stretch::Gap { at, why } => (whole(at), Some(why)),
+                    Stretch::Ends { at } => (whole(at), None),
+                    Stretch::Valid | Stretch::Unknown => (f64::INFINITY, None),
+                }
+            });
+            let first = found.min_by(|(a, _), (b, _)| a.total_cmp(b));
+            match first {
+                Some((at, Some(why))) => return Stretch::Gap { at, why },
+                Some((at, None)) if at.is_finite() => return Stretch::Ends { at },
+                Some(_) => {}
+                // Between planes there is no value. Below and above all of them the samples end.
+                None => {
+                    return match self.around(middle) {
+                        (Some(_), Some(_)) => Stretch::Gap {
+                            at,
+                            why: Validity::Missing,
+                        },
+                        _ => Stretch::Ends { at },
+                    };
+                }
+            }
+            let Some(border) = border else {
+                return Stretch::Valid;
+            };
+            (at, height) = (next, border);
+        }
     }
 
     fn spacing(&self, p: V3) -> f64 {
@@ -820,5 +921,180 @@ mod tests {
         assert_eq!(plane_box(bounds, &beside), None);
         let corner = Plane::across([0.0; 3], [1.0, 1.0, 1.0]).unwrap();
         assert_eq!(plane_box(bounds, &corner), None);
+    }
+
+    /// Numbers from 0 to 1 that are the same in each run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            (self.0 >> 40) as f64 / (1_u64 << 24) as f64
+        }
+
+        fn point(&mut self, [low, high]: [V3; 2]) -> V3 {
+            std::array::from_fn(|k| low[k] + (high[k] - low[k]) * self.next())
+        }
+
+        fn readings(&mut self, n: usize, gaps: f64) -> Samples {
+            Samples::from_readings((0..n).map(|_| {
+                let v = self.next();
+                if v < gaps / 2.0 {
+                    Reading::None(Validity::Masked)
+                } else if v < gaps {
+                    Reading::None(Validity::Missing)
+                } else {
+                    Reading::Value(1.0)
+                }
+            }))
+        }
+    }
+
+    /// Compares stretches with many points on each. Gives how many were valid, had a gap and left
+    /// the samples.
+    fn compare_with_points(volume: &dyn Volume<f32>, dice: &mut Dice) -> [usize; 3] {
+        const POINTS: usize = 400;
+        let mut seen = [0; 3];
+        let mut touched = 0;
+        for _ in 0..400 {
+            let (from, far) = (dice.point(volume.bounds()), dice.point(volume.bounds()));
+            let to = add(from, scaled(sub(far, from), dice.next() * 0.5));
+            let point = |t: f64| volume.sample(add(scaled(from, 1.0 - t), scaled(to, t)));
+            let (kind, first) = match volume.stretch(from, to) {
+                Stretch::Valid => (0, 1.0),
+                Stretch::Gap { at, .. } => (1, at),
+                Stretch::Ends { at } => (2, at),
+                Stretch::Unknown => panic!("the cells are known"),
+            };
+            seen[kind] += 1;
+            for i in 0..=POINTS {
+                let t = i as f64 / POINTS as f64;
+                let has = point(t).reading.value().is_some();
+                assert!(has || t > first - 1e-6, "{t} is before {first}");
+            }
+            // Just after it a point finds the same, unless only a corner was touched.
+            let after = |i: i32| point(first + 1e-5 * f64::from(i)).reading;
+            if kind > 0 && (1..=50).all(|i| after(i).value().is_some()) {
+                touched += 1;
+            }
+        }
+        assert!(touched <= 4, "{touched} have no gap that points find");
+        seen
+    }
+
+    #[test]
+    fn a_stretch_through_a_grid_finds_every_cell_that_points_would() {
+        let mut dice = Dice(7);
+        // Slanted, turned and with other steps along each side.
+        let step = [[1.0, 0.3, 0.0], [-0.2, 0.4, 0.1], [0.05, 0.0, 2.0]];
+        for interpolation in [Interpolation::Nearest, Interpolation::Linear] {
+            for gaps in [0.02, 0.1] {
+                let samples = dice.readings(9 * 8 * 7, gaps);
+                let grid = Grid3::new([9, 8, 7], [3.0, -2.0, 1.0], step, samples).unwrap();
+                let grid = grid.with_interpolation(interpolation);
+                let seen = compare_with_points(&grid, &mut dice);
+                assert!(seen.iter().all(|n| *n > 10), "{seen:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretch_through_planes_finds_every_cell_that_points_would() {
+        let mut dice = Dice(11);
+        let mut planes = |interpolation| -> Vec<Grid2> {
+            let heights = [0.0, 0.5, 2.0, 2.2];
+            let of = |z| {
+                let samples = dice.readings(9 * 8, 0.04);
+                let step = [[1.0, 0.0, 0.1], [0.0, 0.7, 0.0]];
+                let grid = Grid2::new([9, 8], [0.0, 0.0, z], step, samples).unwrap();
+                grid.with_interpolation(interpolation)
+            };
+            heights.map(of).to_vec()
+        };
+        let nearest = planes(Interpolation::Nearest);
+        let linear = planes(Interpolation::Linear);
+        for (planes, tolerance, gap) in [
+            (nearest.clone(), 0.2, None),
+            (nearest, 0.8, None),
+            (linear.clone(), 0.2, Some(1.0)),
+            (linear, 0.05, Some(9.0)),
+        ] {
+            let mut stack = PlaneStack::new(planes, tolerance).unwrap();
+            if let Some(gap) = gap {
+                stack = stack.with_max_gap(gap).unwrap();
+            }
+            let seen = compare_with_points(&stack, &mut dice);
+            assert!(seen.iter().all(|n| *n > 5), "{tolerance} {gap:?}: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn borders_belong_to_the_cell_a_point_there_is_read_from() {
+        let masked = |cell: [usize; 2], interpolation| {
+            let readings = (0..9).map(|i| {
+                if [i % 3, i / 3] == cell {
+                    Reading::None(Validity::Masked)
+                } else {
+                    Reading::Value(1.0_f32)
+                }
+            });
+            let step = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+            let grid = Grid2::new([3, 3], [0.0; 3], step, Samples::from_readings(readings));
+            grid.unwrap().with_interpolation(interpolation)
+        };
+        let cells = masked([1, 1], Interpolation::Nearest);
+        let gap = |at| Stretch::Gap {
+            at,
+            why: Validity::Masked,
+        };
+        let close = |a: Stretch, b: Stretch| match (a, b) {
+            (Stretch::Gap { at: a, why: w }, Stretch::Gap { at: b, why: v }) => {
+                w == v && (a - b).abs() < 1e-8
+            }
+            (Stretch::Ends { at: a }, Stretch::Ends { at: b }) => (a - b).abs() < 1e-8,
+            (a, b) => a == b,
+        };
+        for (from, to, want) in [
+            // Along the lower edges of the cell, which are its own, and along the upper ones.
+            ([0.5, 0.0], [0.5, 1.0], gap(0.5)),
+            ([1.5, 0.0], [1.5, 2.0], Stretch::Valid),
+            // Through its corners. Only the lowest one is its own.
+            ([0.0, 1.0], [1.0, 0.0], gap(0.5)),
+            ([1.0, 0.0], [0.0, 1.0], gap(0.5)),
+            ([1.0, 2.0], [2.0, 1.0], Stretch::Valid),
+            ([0.0, 2.0], [0.499, 1.501], Stretch::Valid),
+            // Up to an edge, and a single point.
+            ([0.0, 1.0], [0.5, 1.0], gap(1.0)),
+            ([2.0, 1.0], [1.5, 1.0], Stretch::Valid),
+            ([1.0, 1.0], [1.0, 1.0], gap(0.0)),
+            ([2.0, 1.0], [2.0, 1.0], Stretch::Valid),
+            // The outer cells are whole.
+            ([2.0, 0.0], [2.5, 0.0], Stretch::Valid),
+            ([2.0, 0.0], [3.0, 0.0], Stretch::Ends { at: 0.5 }),
+            ([0.0, 0.0], [-1.0, 0.0], Stretch::Ends { at: 0.5 }),
+            ([5.0, 0.0], [6.0, 0.0], Stretch::Ends { at: 0.0 }),
+            ([f64::NAN, 0.0], [1.0, 0.0], Stretch::Ends { at: 0.0 }),
+            ([-1e300, 0.0], [1e300, 0.0], Stretch::Ends { at: 0.0 }),
+        ] {
+            let got = cells.stretch(from, to);
+            assert!(close(got, want), "{from:?} {to:?}: {got:?}, not {want:?}");
+        }
+        // Between samples a value needs all of them, and on a row that row alone.
+        let mixed = masked([1, 2], Interpolation::Linear);
+        for (from, to, want) in [
+            ([0.0, 1.0], [2.0, 1.0], Stretch::Valid),
+            ([0.0, 0.5], [1.5, 0.75], Stretch::Valid),
+            ([0.5, 0.5], [0.5, 1.5], gap(0.5)),
+            ([0.0, 1.5], [0.0, 2.0], Stretch::Valid),
+            ([0.0, 2.0], [0.5, 2.0], gap(0.0)),
+            ([0.0, 0.0], [2.0, 0.0], Stretch::Valid),
+            ([1.0, 0.0], [1.0, -0.1], Stretch::Ends { at: 0.0 }),
+        ] {
+            let got = mixed.stretch(from, to);
+            assert!(close(got, want), "{from:?} {to:?}: {got:?}, not {want:?}");
+        }
     }
 }

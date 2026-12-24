@@ -8,10 +8,12 @@ use ecad_egui::scene3d::Scene3dData;
 use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points, on_grid};
 use ecad_field::geometry::{add, cross, length, scaled, sub, unit};
 use ecad_field::phasor::{Phasor, TimeSign, instant};
-use ecad_field::trace::{FnSource, Origin, TraceJob, from_fn, grid_seeds, line_seeds, plane_seeds};
+use ecad_field::trace::{
+    Origin, TraceJob, from_fn, grid_seeds, in_volume, line_seeds, plane_seeds,
+};
 use ecad_field::{
-    Basis, ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, Reading, Samples, SnapshotKey,
-    StreamLines, Tracing, V3, Validity,
+    Basis, ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, PlaneStack, Reading, Samples,
+    SnapshotKey, StreamLines, Tracing, V3, Validity, VectorSource,
 };
 use ecad_model::layer::Side;
 
@@ -367,7 +369,7 @@ pub fn arrows(
 }
 
 /// The vectors that lines follow. Another thread can have them.
-type Source = FnSource<Box<dyn Fn(V3) -> Reading<[f32; 3]> + Send>>;
+type Source = Box<dyn VectorSource + Send>;
 
 /// How many seeds lie on [`seed_line`].
 const LINE: usize = 24;
@@ -420,23 +422,16 @@ pub fn job(copper: &Copper, state: &State) -> Result<Option<TraceJob<Source>>, F
     };
     let phase = f64::from(state.phase);
     let on_copper = field == VectorField::Current;
-    let sheet = Arc::new(copper.sheet(0.1, move |p| field.at(p, phase))?);
-    let reach = 1e-3;
+    let sheet = copper.sheet(0.1, move |p| field.at(p, phase))?;
     let source: Source = if on_copper {
         // Lines of a surface current stay in the copper, and end where it does.
-        let (at, far) = (sheet.corners(), copper.z);
-        let low = [0, 1].map(|k| at.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
-        let high = [0, 1].map(|k| at.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
-        let bounds = ([low[0], low[1], far], [high[0], high[1], far]);
-        let sheet = Arc::clone(&sheet);
-        from_fn(
-            bounds,
-            0.1,
-            Box::new(move |p| sheet.sample(p, reach).reading),
-        )
+        Box::new(in_volume(Arc::new(PlaneStack::new(
+            vec![sheet.clone()],
+            1e-3,
+        )?)))
     } else {
         let bounds = ([-16.0, -11.0, -6.0], [16.0, 11.0, 8.0]);
-        from_fn(bounds, 0.25, Box::new(move |p| field.at(p, phase)))
+        Box::new(from_fn(bounds, 0.25, move |p| field.at(p, phase)))
     };
     let above = |p: V3| if on_copper { [p[0], p[1], copper.z] } else { p };
     let seeds = match state.seeds {

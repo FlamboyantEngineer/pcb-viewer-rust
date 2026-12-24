@@ -118,8 +118,9 @@ was not given: `field-viewer --capture DIR $(cat NAME.txt)`.
 
 `--cases DIR` draws small scenes whose answer is known at each place: the same samples as cells, as
 triangles and as grids of other shapes, one after the other in one view, then the difference of two
-fields on two copies of the imported board, the second one turned and moved. Each place is compared with
-the pixel and the probe there. It names what differs and then fails.
+fields on two copies of the imported board, the second one turned and moved, and lines that would
+cut the corner of a masked cell. Each place is compared with the pixel and, for a heatmap, the probe
+there. It names what differs and then fails.
 
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same
 camera, cut and rows of controls, and `handle=off` to both. For frames that is `field=off
