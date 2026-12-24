@@ -50,6 +50,10 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   its drill is 0 or its span gives no depth to drill.
 - **3.11** Pads, vias, holes and artwork wholly outside the outlines are left out. Points farther than
   1 km from the origin are moved to that distance.
+- **3.12** `Mesh::layer` and `Mesh::requires` give the same groups as a `SceneLayer`, which also has
+  layers for the models of parts that are fitted and that are not. It has a stable `id`, a `label` for
+  a legend (an inner foil has the name the board gives it) and the `Layer` that the 2D views show. Its
+  order is that of a legend, from the component side to the solder side.
 
 ## PV-SCN-4 Components
 
@@ -59,6 +63,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 - **4.3** `placeholder` is a box over the pads for a component without a usable model, `None` when its
   models are all hidden. Its height is `Component::height` when that is above 0, or half its shorter
   side within 0.3 to 3 mm.
+- **4.4** `Scene::repeated_models_first` sorts the components so that the models used most often come
+  first and components with the same models follow each other.
 
 ## PV-SCN-5 GLB
 
@@ -70,6 +76,17 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   stored once.
 - **5.4** The root's `extras` hold the board origin in nanometres and the thickness in millimetres.
 - **5.5** A model that cannot be loaded is replaced by the placeholder box.
+
+## PV-SCN-6 Pictures without a graphics card
+
+- **6.1** `picture::render` (feature `picture`) draws the models of a board from one or more directions,
+  beside each other, without perspective. The models fill each view. The board is drawn around them
+  where the view asks for it.
+- **6.2** What is nearer hides what is farther. See-through models are mixed with what is behind them;
+  hidden, fully transparent and unpopulated ones are left out. Both sides of a face are lit.
+- **6.3** Each distinct file is loaded once. Without any model there is an error, with the reason the
+  first file was refused for.
+- **6.4** A picture has at most 8 views of 4096 pixels.
 
 ## Known gaps
 

@@ -55,9 +55,15 @@ pub use canvas::{
 };
 #[cfg(feature = "legend")]
 pub use legend::layer_legend;
+#[cfg(feature = "legend")]
+pub use scene3d::scene_legend;
 pub use scene3d::{
     ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Projection,
     Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
+};
+pub use scene3d::{
+    LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,
+    SceneLayer, SceneState, triangles_text,
 };
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the

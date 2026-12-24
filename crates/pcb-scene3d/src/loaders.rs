@@ -6,8 +6,10 @@
 //! both `.step` and `.wrl`. Other sources plug in by
 //! implementing [`ModelLoader`].
 
+mod packed;
+
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ecad_model::board::{Model3d, ModelFormat, ModelSource};
 
@@ -138,6 +140,26 @@ pub trait ModelLoader {
     }
 }
 
+/// A loader of embedded files only, for a board that must not name files on this computer: one
+/// from an unknown source, or one whose files a host has put into it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmbeddedModels;
+
+impl ModelLoader for EmbeddedModels {
+    fn load(&mut self, model: &Model3d) -> Option<LoadedModel> {
+        self.try_load(model).ok()
+    }
+
+    fn try_load(&mut self, model: &Model3d) -> Result<LoadedModel, ModelError> {
+        match &model.source {
+            ModelSource::Path { .. } => Err(ModelError::NotFound),
+            ModelSource::Embedded { .. } | ModelSource::Extruded { .. } => {
+                FileLoader::default().try_load(model)
+            }
+        }
+    }
+}
+
 /// A loader that loads nothing, so every component gets its placeholder.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoModels;
@@ -176,16 +198,6 @@ impl FileLoader {
     /// upper case.
     pub fn candidates(&self, path: &str) -> Vec<PathBuf> {
         let expanded = expand(path, |name| self.variable(name));
-        let p = Path::new(&expanded);
-        let mut names = vec![p.to_path_buf()];
-        for ext in MODEL_EXTENSIONS {
-            for alt in [ext.to_owned(), ext.to_ascii_uppercase()] {
-                let alt = p.with_extension(alt);
-                if !names.contains(&alt) {
-                    names.push(alt);
-                }
-            }
-        }
         let mut out: Vec<PathBuf> = Vec::new();
         // Where the file system ignores case, both spellings are the same file.
         let mut add = |file: PathBuf| {
@@ -194,7 +206,7 @@ impl FileLoader {
                 out.push(file);
             }
         };
-        for c in names {
+        for c in spellings(&expanded).into_iter().map(PathBuf::from) {
             if c.is_absolute() {
                 if c.is_file() {
                     add(c);
@@ -269,8 +281,29 @@ impl ModelLoader for FileLoader {
     }
 }
 
+/// `path` and the same name with the other [`MODEL_EXTENSIONS`], in lower and in upper case.
+/// `path` has forward slashes.
+pub fn spellings(path: &str) -> Vec<String> {
+    let name = path.rfind('/').map_or(0, |i| i + 1);
+    let stem = match path[name..].rfind('.') {
+        // A name that starts with its only dot has no extension.
+        Some(dot) if dot > 0 => &path[..name + dot],
+        _ => path,
+    };
+    let mut out = vec![path.to_owned()];
+    for extension in MODEL_EXTENSIONS {
+        for extension in [extension.to_owned(), extension.to_ascii_uppercase()] {
+            let other = format!("{stem}.{extension}");
+            if !out.contains(&other) {
+                out.push(other);
+            }
+        }
+    }
+    out
+}
+
 /// The pairs of `vars` whose name and value are both Unicode.
-fn unicode_pairs(
+pub(crate) fn unicode_pairs(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(String, String)> {
     vars.into_iter()
@@ -365,6 +398,16 @@ fn model_dir_version(name: &str) -> Option<u32> {
         .flatten()
 }
 
+/// The KiCad version whose library the variable `name` stands for: that of
+/// `KICAD<n>_3DMODEL_DIR`, and 0 for `KICAD_3DMODEL_DIR` and the `KISYS3DMOD` of KiCad 5, which
+/// name none. `None` for any other variable.
+pub fn library_version(name: &str) -> Option<u32> {
+    if name == "KISYS3DMOD" {
+        return Some(0);
+    }
+    model_dir_version(name)
+}
+
 /// Resolves a path variable from `known` (name, value pairs, earlier ones win) with KiCad's
 /// fallbacks: `KIPRJMOD` is `project`, and the 3D library variables of every KiCad version
 /// (`KISYS3DMOD`, `KICAD<N>_3DMODEL_DIR`) stand for the newest one that is set.
@@ -379,9 +422,7 @@ pub fn variable<'a>(
     if name == "KIPRJMOD" {
         return project.map(str::to_owned);
     }
-    if name != "KISYS3DMOD" && model_dir_version(name).is_none() {
-        return None;
-    }
+    library_version(name)?;
     let mut best: Option<(u32, &str)> = None;
     for (k, v) in known {
         if let Some(n) = model_dir_version(k)

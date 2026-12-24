@@ -18,6 +18,7 @@ pcb-scene3d = { workspace = true }
 egui = { version = "0.38", default-features = false }
 egui_glow = { version = "0.38", default-features = false }
 bytemuck = "1"
+serde = { workspace = true, optional = true }
 log = "0.4"
 # Cargo cannot fetch git dependencies from SHA-256 repositories, so the design system is used
 # from a sibling checkout (CI clones it next to this repository). Only the layer legend uses it
@@ -29,6 +30,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 [dev-dependencies]
 # The tests lay text out without an application that brings fonts.
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+serde_json = { workspace = true }
 
 # Heavy optional parts are off by default; an application turns on the ones it shows.
 [features]
@@ -41,6 +43,8 @@ step = ["pcb-scene3d/step"]
 ## Decodes embedded PNG, JPEG and BMP images on the 2D canvas (pure Rust, also on the web).
 ## Without it each image is drawn as a framed placeholder naming its type.
 images = ["dep:image"]
+## Saves the state of the views: layers, camera and projection.
+serde = ["dep:serde", "pcb-scene3d/serde"]
 ## The layer legend (`legend::layer_legend`), built with the rusty-components design system.
 legend = ["dep:rusty-components"]
 

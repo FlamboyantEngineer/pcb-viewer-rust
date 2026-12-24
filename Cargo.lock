@@ -332,6 +332,8 @@ dependencies = [
  "log",
  "pcb-scene3d",
  "rusty-components",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1033,6 +1035,7 @@ dependencies = [
  "ecad-model",
  "i_overlay",
  "miniz_oxide 0.9.1",
+ "serde",
  "serde_json",
  "truck-meshalgo",
  "truck-modeling",
