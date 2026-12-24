@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
+use crate::bench::Bench;
 use crate::capture::{Capture, Shot};
 use crate::state::State;
 use crate::viewer::Viewer;
@@ -17,6 +18,8 @@ field-viewer --capture DIR [--size WxH] [--density N] [key=value ...]
     closes the window; what comes before the first shot
     holds for all of them; with --verify before it, the colours in the 3D view are compared with
     what the probes read, and with the last shot that had no field, arrows or lines
+field-viewer --bench
+    prints the times and the memory of a large generated board
 
 keys: view side camera yaw pitch distance target projection center scale hide lid components
       field on around isolines gaps range pad probe arrows lines phase retrace seeds
@@ -29,6 +32,7 @@ struct Options {
     base: Shot,
     capture: Option<PathBuf>,
     verify: bool,
+    bench: bool,
     shots: Vec<Shot>,
 }
 
@@ -61,6 +65,7 @@ impl Options {
             },
             capture: None,
             verify: false,
+            bench: false,
             shots: Vec::new(),
         };
         while let Some(word) = args.next() {
@@ -71,6 +76,10 @@ impl Options {
                 "--help" => return Err(USAGE.to_owned()),
                 "--verify" => {
                     options.verify = true;
+                    Some(())
+                }
+                "--bench" => {
+                    options.bench = true;
                     Some(())
                 }
                 "--capture" => {
@@ -96,13 +105,16 @@ impl Options {
     }
 }
 
-/// Opens the window the command line asks for, and returns when it is closed. Gives the pictures
-/// saved.
+/// Opens the window the command line asks for, and returns when it is closed. Gives what is to
+/// be printed: the pictures saved, or a table of times.
 ///
 /// # Errors
 /// A message for the terminal, when the command line, the graphics or a picture fails.
-pub fn run(args: impl Iterator<Item = String>) -> Result<Vec<PathBuf>, String> {
+pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
     let options = Options::read(args)?;
+    if options.bench {
+        return measure();
+    }
     let first = options.shots.first().unwrap_or(&options.base).clone();
     let viewer = Viewer::new(first.state).map_err(|e| e.to_string())?;
     let native = eframe::NativeOptions {
@@ -116,15 +128,37 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<Vec<PathBuf>, String> {
     let Some(folder) = options.capture else {
         eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(viewer))))
             .map_err(|e| e.to_string())?;
-        return Ok(Vec::new());
+        return Ok(String::new());
     };
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let (capture, result) = Capture::new(viewer, folder, options.shots, options.verify);
     eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(capture))))
         .map_err(|e| e.to_string())?;
-    result
+    let saved = result
         .try_recv()
-        .map_err(|_| "the window closed before every picture was taken".to_owned())?
+        .map_err(|_| "the window closed before every picture was taken".to_owned())??;
+    let lines = saved.iter().map(|path| format!("{}\n", path.display()));
+    Ok(lines.collect())
+}
+
+/// Runs the measurements, without waiting for the screen between frames.
+fn measure() -> Result<String, String> {
+    let (bench, table) = Bench::new()?;
+    let native = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 760.0]),
+        depth_buffer: 24,
+        renderer: eframe::Renderer::Glow,
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: false,
+            ..eframe::egui_glow::GlowConfiguration::default()
+        },
+        ..eframe::NativeOptions::default()
+    };
+    eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(bench))))
+        .map_err(|e| e.to_string())?;
+    table
+        .try_recv()
+        .map_err(|_| "the window closed before the end".to_owned())?
 }
 
 #[cfg(test)]

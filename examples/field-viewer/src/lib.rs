@@ -17,6 +17,8 @@
     )
 )]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod bench;
 mod board;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;

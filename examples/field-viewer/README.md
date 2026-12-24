@@ -116,6 +116,20 @@ The command fails when a picture is not taken. With `--verify` it also fails whe
 field, of arrows or of lines do not have the colours of what is probed there. Pictures without any
 of them come first: later ones must equal them wherever nothing is probed.
 
+## Times
+
+`--bench` builds a board of about 400 000 triangles with a field of a million samples in each frame and
+prints a table: what building took, and for every step the time of a frame, of the change itself and
+the bytes held on the GPU and by the process. The steps are the board alone, a field, 240 frame
+switches, other ranges, palettes and phases, a moving clip and plane, the data tools, and 40 times
+closing and opening. It takes a minute or two on a software renderer, whose times say
+nothing about a graphics card. The table names it when `LIBGL_ALWAYS_SOFTWARE` is set.
+
+```sh
+xvfb-run -a -s "-screen 0 1600x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 \
+    python3 scripts/clean-build.py run --locked --release -p field-viewer -- --bench
+```
+
 ## Web page
 
 ```sh
