@@ -15,7 +15,7 @@ use ecad_egui::{MeshId, Projection};
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, length, sub};
 use ecad_model::Board;
-use ecad_model::board::{Component, Drill, Hole, Pad};
+use ecad_model::board::{Component, Drill, Hole, Pad, Track};
 use ecad_model::geometry::{Contour, Point, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan};
 use egui::{Event, Key, Modifiers, Pos2, Vec2, vec2};
@@ -61,6 +61,19 @@ fn board() -> Scene3dData {
         position: p(120.0, 65.0),
         ..Component::default()
     });
+    // Under the solder mask, which is as high as the board is thick over copper only.
+    for layer in [Layer::TOP_COPPER, Layer::BOTTOM_COPPER] {
+        b.tracks.push(Track {
+            layer,
+            width: mm(1.0),
+            shape: ecad_model::geometry::Shape::Line {
+                start: p(105.0, 60.0),
+                end: p(135.0, 60.0),
+            },
+            net: None,
+            component: None,
+        });
+    }
     for x in [-3.0, 3.0] {
         b.pads.push(Pad {
             component: Some(0),
@@ -525,7 +538,7 @@ fn a_handle_comes_before_the_part_behind_it_and_before_the_camera() {
     shown.frame();
     shown.select(TRAY);
     // The arrow along Y lies over the board behind it after the tray is moved there.
-    let over = Pose::at([-30.0, 28.0, -20.0]);
+    let over = Pose::at([-30.0, 8.0, -20.0]);
     shown.view.set_instance_pose(TRAY, over).unwrap();
     shown.frame();
     let at = shown.handle(Handle::Move(Axis::Y));
@@ -592,7 +605,7 @@ fn a_locked_instance_is_selected_and_aimed_at_but_not_moved() {
 /// PV-ASM-1.4, PV-ASM-3.7
 #[test]
 fn a_move_keeps_the_buffers_and_takes_boxes_and_picking_along() {
-    let mut shown = Shown::editing(Projection::Perspective);
+    let mut shown = Shown::editing(Projection::Parallel);
     let buffers = |view: &Scene3dView| -> Vec<_> {
         let all = view.data().meshes.iter();
         all.map(|m| (Arc::as_ptr(&m.vertices), Arc::as_ptr(&m.indices)))
@@ -674,7 +687,7 @@ fn a_board_is_seated_and_its_hole_put_over_the_post() {
     let bottom = {
         let mut flat = shown.view.features(LEFT).unwrap();
         flat.retain(|f| {
-            f.kind == FeatureKind::Face
+            f.id.mesh.component.is_none()
                 && matches!(f.shape, Shape::Plane { normal, .. } if normal[2] < -0.9)
         });
         assert_eq!(flat.len(), 1);
@@ -1029,8 +1042,9 @@ fn the_host_names_what_the_triangles_leave_open() {
     let bore = shown.rim(POST, [50.0, -30.0, 8.0], 1.6);
     shown.view.align_pick(bore.id).unwrap();
     shown.view.apply_align().unwrap();
+    // On the axis of the post, and as high as before.
     let there = shown.view.feature(found.id).unwrap();
-    close(center(&there), [50.0, -30.0, 8.0], NEAR);
+    close(center(&there), [50.0, -30.0, 34.0], NEAR);
 
     // Two with one number, and one without a size, are refused and change nothing.
     let twice = vec![given.clone(), given.clone()];
@@ -1122,7 +1136,6 @@ fn with_editing_off_nothing_is_different() {
         assert_ne!(shown.view.camera, camera);
         shown.move_to(free);
         assert_eq!(shown.view.handle_position(Handle::Move(Axis::X)), None);
-        assert_eq!(shown.view.features(LEFT), Err(AssemblyError::Off));
         assert_eq!(
             shown.view.select_instance(Some(LEFT)),
             Err(AssemblyError::Off)

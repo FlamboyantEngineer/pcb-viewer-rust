@@ -877,6 +877,7 @@ pub struct Scene3dView {
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     editing: Option<Box<edit::Editing>>,
+    finder: edit::Finder,
     /// What [`Scene3dEvents::assembly`] of the next frame tells.
     assembly_events: Vec<AssemblyEvent>,
     /// How meshes without a field are shown while a field is.
@@ -942,6 +943,7 @@ impl Scene3dView {
             handle_hot: false,
             assembly: AssemblySettings::default(),
             editing: None,
+            finder: edit::Finder::default(),
             assembly_events: Vec::new(),
             surroundings: Surroundings::default(),
             pins: Vec::new(),

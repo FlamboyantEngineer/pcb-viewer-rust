@@ -13,7 +13,7 @@ use pcb_scene3d::math::normal_transform;
 use super::Shape;
 use super::outline::{
     CHORDS, CLEAR, Edge, FLAT, PIECES, ROUND, STRAIGHT, across, angle, canonical, edges,
-    fit_circle, tidy,
+    fit_circle, off_round, tidy,
 };
 use crate::scene3d::CpuMesh;
 use crate::scene3d::wire::shared_edges;
@@ -68,7 +68,14 @@ struct Work {
 }
 
 impl Work {
-    fn new(mesh: &CpuMesh, place: &Transform) -> Self {
+    fn new(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
+        let heights = || mesh.positions().map(|p| place.point(p.map(f64::from))[2]);
+        let (low, high) = if coats == [0.0; 2] {
+            (0.0, 0.0)
+        } else {
+            let none = (f64::INFINITY, f64::NEG_INFINITY);
+            heights().fold(none, |(l, h), z| (l.min(z), h.max(z)))
+        };
         let (turn, _) = normal_transform(place.matrix());
         let mut known: HashMap<[i64; 3], u32> = HashMap::new();
         let mut corners = Vec::new();
@@ -76,7 +83,12 @@ impl Work {
         let mut normal_of = Vec::with_capacity(mesh.vertices.len() / 6);
         for v in mesh.vertices.as_chunks::<6>().0 {
             let [x, y, z, a, b, c] = v.map(f64::from);
-            let p = place.point([x, y, z]);
+            let mut p = place.point([x, y, z]);
+            if (p[2] - high).abs() < WELD {
+                p[2] += coats[1];
+            } else if (p[2] - low).abs() < WELD {
+                p[2] -= coats[0];
+            }
             let key = p.map(|v| (v / WELD).round() as i64);
             index.push(*known.entry(key).or_insert_with(|| {
                 corners.push(p);
@@ -289,10 +301,15 @@ impl Rounds<'_> {
         };
         three.extend(second.iter().max_by(|p, q| apart(p).total_cmp(&apart(q))));
         let (middle, radius) = fit_circle(&three)?;
-        let slack = 0.005 + 0.005 * radius;
+        let slack = off_round(radius);
         let is_on = |ends: &[[f64; 2]; 2]| {
             ends.iter()
                 .all(|p| ((p[0] - middle[0]).hypot(p[1] - middle[1]) - radius).abs() < slack)
+        };
+        // Half the angle that a strip takes of the circle.
+        let half = |[p, q]: [[f64; 2]; 2]| {
+            let chord = (p[0] - q[0]).hypot(p[1] - q[1]);
+            (chord / (2.0 * radius)).min(1.0).asin().to_degrees()
         };
         let mut strips = vec![a];
         let mut points = Vec::new();
@@ -301,17 +318,25 @@ impl Rounds<'_> {
         let mut sharpest: f64 = 0.0;
         let mut turned = [0.0; 3];
         while let Some(strip) = queue.pop_front() {
-            points.extend(self.ends(strip, axis, base)?);
+            let own = self.ends(strip, axis, base)?;
+            points.extend(own);
             for other in &self.beside[strip] {
                 let flat = &self.flats[*other];
+                let one = self.flats[strip].normal;
+                let turn = angle(one, flat.normal);
+                // A flat side that runs into a rounded corner also has its ends on some large circle, but
+                // the strips of the corner turn by more than theirs would.
+                let fits = |ends: [[f64; 2]; 2]| {
+                    let expected = half(own) + half(ends);
+                    is_on(&ends) && (turn - expected).abs() < 1.0 + 0.25 * expected
+                };
                 if taken[*other]
                     || dot(flat.normal, axis).abs() > 5e-3
-                    || !self.ends(*other, axis, base).is_some_and(|e| is_on(&e))
+                    || !self.ends(*other, axis, base).is_some_and(fits)
                 {
                     continue;
                 }
-                let one = self.flats[strip].normal;
-                sharpest = sharpest.max(angle(one, flat.normal));
+                sharpest = sharpest.max(turn);
                 let step = cross(one, flat.normal);
                 let sign = if dot(step, axis) < 0.0 { -1.0 } else { 1.0 };
                 turned = add(turned, scaled(step, sign));
@@ -441,10 +466,11 @@ fn neighbours(work: &Work, flats: &[Flat], of: &[u32]) -> Vec<Vec<usize>> {
 }
 
 impl Topology {
-    /// The faces and edges of a mesh that `place` puts into the frame of its instance. The same mesh
+    /// The faces and edges of a mesh that `place` puts into the frame of its instance. Its lowest and
+    /// highest corners are moved out by the thickness of the `coats` that lie on it. The same mesh
     /// always gives the same ones in the same order.
-    pub fn of(mesh: &CpuMesh, place: &Transform) -> Self {
-        let work = Work::new(mesh, place);
+    pub fn of(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
+        let work = Work::new(mesh, place, coats);
         let (flats, of) = work.flats();
         let beside = neighbours(&work, &flats, &of);
         let rounds = Rounds {
@@ -556,7 +582,7 @@ mod tests {
     }
 
     fn found(mesh: &Mesh) -> Topology {
-        Topology::of(&cpu(mesh), &Transform::IDENTITY)
+        Topology::of(&cpu(mesh), &Transform::IDENTITY, [0.0; 2])
     }
 
     fn rectangle(x: f64, y: f64) -> Vec<Xy> {
@@ -707,7 +733,7 @@ mod tests {
         let mut mesh = cpu(&Mesh::new("broken", 0));
         mesh.vertices = [0.0_f32; 6].into();
         mesh.indices = [0_u32, 0, 0, 0, 7, 9].into();
-        let broken = Topology::of(&mesh, &Transform::IDENTITY);
+        let broken = Topology::of(&mesh, &Transform::IDENTITY, [0.0; 2]);
         assert_eq!(broken.face_of, [NONE, NONE]);
         assert!(broken.faces.is_empty());
     }

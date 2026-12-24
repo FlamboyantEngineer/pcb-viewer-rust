@@ -174,8 +174,17 @@ struct Session {
 }
 
 /// What the pointer found and all that it depends on.
-type LastFound = (PickKey, FeatureFilter, bool, Found);
-type Found = Result<Option<Feature>, AssemblyError>;
+type LastFound = (PickKey, FeatureFilter, Found);
+pub(super) type Found = Result<Option<Feature>, AssemblyError>;
+
+/// Finds the faces and edges of the scene, also while assembly editing is off.
+#[derive(Default)]
+pub(super) struct Finder {
+    features: Features,
+    last: Option<LastFound>,
+    /// The pictures of the features that are painted.
+    drawn: Vec<(FeatureId, Arc<Drawn>)>,
+}
 
 /// The state of assembly editing while it is on.
 #[derive(Default)]
@@ -186,18 +195,13 @@ pub(super) struct Editing {
     hot: Option<Handle>,
     drag: Option<Drag>,
     align: Option<Session>,
-    features: Features,
     hovered: Option<Feature>,
-    last: Option<LastFound>,
-    /// The pictures of the features that are painted.
-    drawn: Vec<(FeatureId, Arc<Drawn>)>,
 }
 
 impl Scene3dView {
     /// Turns assembly editing on or off. It is off at first, and the view then behaves as if there were
     /// none. While it is on, a click selects the instance it hits, and the selected one has handles.
-    /// Turning it off cancels a gesture and forgets the selection, the pivots and the features that were
-    /// supplied.
+    /// Turning it off cancels a gesture and forgets the selection and the pivots.
     pub fn set_assembly_editing(&mut self, on: bool) {
         if !on {
             self.cancel_gesture();
@@ -421,13 +425,13 @@ impl Scene3dView {
 
     /// Another scene is shown. Its host has decided where its instances are.
     pub(super) fn scene_replaced(&mut self) {
+        let data = &self.data;
+        self.finder.features.retain(data);
+        self.finder.drawn.clear();
+        self.finder.last = None;
         let Some(editing) = self.editing.as_deref_mut() else {
             return;
         };
-        let data = &self.data;
-        editing.features.retain(data);
-        editing.drawn.clear();
-        editing.last = None;
         editing.hovered = None;
         if let Some(drag) = editing.drag.as_mut().filter(|d| !d.over) {
             drag.over = true;
@@ -468,46 +472,42 @@ impl Scene3dView {
         self.solve_again();
     }
 
-    /// Gives the features the host knows of an instance, see [`Features::supply`].
+    /// Gives the features the host knows of an instance, see [`Features::supply`]. This and asking for
+    /// features works with assembly editing on and off.
     ///
     /// # Errors
-    /// [`AssemblyError::Off`] and those of [`Features::supply`].
+    /// Those of [`Features::supply`].
     pub fn supply_features(
         &mut self,
         instance: u32,
         features: Vec<SuppliedFeature>,
     ) -> Result<(), AssemblyError> {
-        let editing = self.editing.as_deref_mut().ok_or(AssemblyError::Off)?;
-        editing.features.supply(&self.data, instance, features)?;
-        editing.drawn.clear();
-        editing.last = None;
+        let finder = &mut self.finder;
+        finder.features.supply(&self.data, instance, features)?;
+        finder.drawn.clear();
+        finder.last = None;
         Ok(())
     }
 
     /// All faces and edges of an instance, see [`Features::all`].
     ///
     /// # Errors
-    /// [`AssemblyError::Off`] and those of [`Features::all`].
+    /// Those of [`Features::all`].
     pub fn features(&mut self, instance: u32) -> Result<Vec<Feature>, AssemblyError> {
-        let editing = self.editing.as_deref_mut().ok_or(AssemblyError::Off)?;
-        editing.features.all(&self.data, instance)
+        self.finder.features.all(&self.data, instance)
     }
 
     /// A feature by its name, see [`Features::get`].
     ///
     /// # Errors
-    /// [`AssemblyError::Off`] and those of [`Features::get`].
+    /// Those of [`Features::get`].
     pub fn feature(&mut self, id: FeatureId) -> Result<Feature, AssemblyError> {
-        let editing = self.editing.as_deref_mut().ok_or(AssemblyError::Off)?;
-        editing.features.get(&self.data, id)
+        self.finder.features.get(&self.data, id)
     }
 
     /// Whether a feature is on a part of the scene that is shown.
-    fn is_shown(&self, id: FeatureId, shown: &Filter) -> bool {
-        let Some(editing) = &self.editing else {
-            return false;
-        };
-        let meshes = editing.features.meshes_of(&self.data, id);
+    pub(super) fn is_shown(&self, id: FeatureId, shown: &Filter) -> bool {
+        let meshes = self.finder.features.meshes_of(&self.data, id);
         let seen = |id: &MeshId| self.data.mesh(*id).is_some_and(|m| shown.has(m));
         // One that the host gave without triangles is on no part, so none can be hidden.
         meshes.is_empty() || meshes.iter().any(seen)
@@ -546,9 +546,9 @@ impl Scene3dView {
 
     /// The alignment under way: what it waits for, what was chosen and where the instance goes.
     pub fn align_state(&mut self) -> Option<AlignState> {
-        let editing = self.editing.as_deref_mut()?;
+        let editing = self.editing.as_deref()?;
         let session = editing.align.as_ref()?;
-        let mut get = |id: Option<FeatureId>| editing.features.get(&self.data, id?).ok();
+        let mut get = |id: Option<FeatureId>| self.finder.features.get(&self.data, id?).ok();
         Some(AlignState {
             instance: session.instance,
             step: match (session.source, session.target) {
@@ -747,19 +747,24 @@ impl Scene3dView {
     /// [`AssemblySettings::filter`]. Works without an alignment too.
     ///
     /// # Errors
-    /// [`AssemblyError::Off`], or why the surface there has no feature.
+    /// Why the surface there has no feature.
     pub fn feature_at(&mut self, at: Pos2) -> Result<Option<Feature>, AssemblyError> {
-        self.edit()?;
         let (rect, _) = self.last;
         if !rect.contains(at) {
             return Ok(None);
         }
         let shown = self.filter();
-        self.find(rect, &shown, at)
+        self.feature_under(rect, &shown, at, self.assembly.filter)
     }
 
-    fn find(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
-        let filter = self.assembly.filter;
+    /// The feature of any instance at a point of the screen, once the camera of the frame is known.
+    pub(super) fn feature_under(
+        &mut self,
+        rect: Rect,
+        shown: &Filter,
+        at: Pos2,
+        filter: FeatureFilter,
+    ) -> Found {
         let key = PickKey {
             at,
             rect,
@@ -768,14 +773,13 @@ impl Scene3dView {
             generation: self.data.generation,
             cut: self.cuts.serial,
         };
-        let is_aligning = self.is_aligning();
-        if let Some((last, with, aligning, found)) = &self.edit()?.last
-            && (last, *with, *aligning) == (&key, filter, is_aligning)
+        if let Some((last, with, found)) = &self.finder.last
+            && (last, *with) == (&key, filter)
         {
             return *found;
         }
         let found = self.look_for(rect, shown, at, filter);
-        self.edit()?.last = Some((key, filter, is_aligning, found));
+        self.finder.last = Some((key, filter, found));
         found
     }
 
@@ -796,8 +800,8 @@ impl Scene3dView {
         let (Some(mesh), false) = (hit.mesh, hit.cut_face) else {
             return Ok(None);
         };
-        let editing = self.editing.as_deref_mut().ok_or(AssemblyError::Off)?;
-        let face = (editing.features).face_at(&self.data, mesh, hit.primitive, hit.world)?;
+        let features = &mut self.finder.features;
+        let face = features.face_at(&self.data, mesh, hit.primitive, hit.world)?;
         Ok(self.is_shown(face.id, shown).then_some(face))
     }
 
@@ -819,7 +823,7 @@ impl Scene3dView {
         }
         let mut near: Vec<Near> = Vec::new();
         let data = Arc::clone(&self.data);
-        let mut features = std::mem::take(&mut self.edit().ok()?.features);
+        let mut features = std::mem::take(&mut self.finder.features);
         let mut look = |id: FeatureId, points: &[V3], place: &Transform, view: &Self| {
             let points: Vec<_> = (points.iter())
                 .map(|p| place.point(*p))
@@ -875,7 +879,7 @@ impl Scene3dView {
                 }
             }
         }
-        self.edit().ok()?.features = features;
+        self.finder.features = features;
         // What the host gave stands for the edge found at the same place.
         let rank = |n: &Near| {
             let given = matches!(n.id.part, FeaturePart::Supplied(_));
@@ -1064,7 +1068,9 @@ impl Scene3dView {
             return;
         }
         let at = response.hover_pos().filter(|_| !response.dragged());
-        let found = at.or(clicked).map(|p| self.find(rect, shown, p));
+        let found = at
+            .or(clicked)
+            .map(|p| self.feature_under(rect, shown, p, self.assembly.filter));
         if let Some(editing) = self.editing.as_deref_mut() {
             editing.hovered = found.and_then(Result::ok).flatten();
         }
@@ -1087,23 +1093,23 @@ impl Scene3dView {
         }
     }
 
-    fn drawn(&mut self, id: FeatureId) -> Arc<Drawn> {
-        let Some(editing) = self.editing.as_deref_mut() else {
-            return Arc::default();
-        };
-        if let Some((_, drawn)) = editing.drawn.iter().find(|(known, _)| *known == id) {
+    /// The triangles and lines of a feature in the frame of its instance.
+    pub(super) fn drawn(&mut self, id: FeatureId) -> Arc<Drawn> {
+        let finder = &mut self.finder;
+        if let Some((_, drawn)) = finder.drawn.iter().find(|(known, _)| *known == id) {
             return Arc::clone(drawn);
         }
-        let drawn = Arc::new(editing.features.drawn(&self.data, id));
+        let drawn = Arc::new(finder.features.drawn(&self.data, id));
         // The source, the target, the one under the pointer and the one before it.
-        if editing.drawn.len() >= 4 {
-            editing.drawn.remove(0);
+        if finder.drawn.len() >= 4 {
+            finder.drawn.remove(0);
         }
-        editing.drawn.push((id, Arc::clone(&drawn)));
+        finder.drawn.push((id, Arc::clone(&drawn)));
         drawn
     }
 
-    fn paint_feature(&mut self, painter: &Painter, feature: &Feature, color: Color32) {
+    /// Draws a feature over the scene.
+    pub(super) fn paint_feature(&mut self, painter: &Painter, feature: &Feature, color: Color32) {
         let drawn = self.drawn(feature.id);
         let place = self.data.instance_transform(feature.id.mesh.instance);
         let seen = |p: V3| self.project(place.point(p).map(|v| v as f32));
