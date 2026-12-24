@@ -56,6 +56,7 @@ mod levels;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
+pub mod nearest;
 #[cfg(feature = "picture")]
 pub mod picture;
 mod regions;
