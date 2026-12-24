@@ -117,7 +117,8 @@ Beside `NAME.png` lies `NAME.txt` with the words that take the same picture agai
 was not given: `field-viewer --capture DIR $(cat NAME.txt)`.
 
 `--cases DIR` draws small scenes whose answer is known at each place: the same samples as cells, as
-triangles and as grids of other shapes, one after the other in one view. Each place is compared with
+triangles and as grids of other shapes, one after the other in one view, then the difference of two
+fields on two copies of the imported board, the second one turned and moved. Each place is compared with
 the pixel and the probe there. It names what differs and then fails.
 
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same

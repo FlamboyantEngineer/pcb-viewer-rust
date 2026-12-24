@@ -230,13 +230,21 @@ impl<'a> Compatible<'a, Samples> {
     }
 }
 
-impl<'a> Compatible<'a, Grid2> {
-    /// Checks two grids. Samples of the same index may lie `tolerance` millimetres apart.
+/// Two grids whose samples of the same index lie in the same place. What their samples hold was not
+/// looked at, so making one costs the same for any number of samples.
+#[derive(Debug, Clone, Copy)]
+pub struct Registered<'a> {
+    a: &'a Grid2,
+    b: &'a Grid2,
+}
+
+impl<'a> Registered<'a> {
+    /// Checks all of two grids but their values. Samples of the same index may lie `tolerance`
+    /// millimetres apart.
     ///
     /// # Errors
-    /// The first check that fails: tolerance, what is stated, units, frames, size, placement,
-    /// overlap.
-    pub fn grids(
+    /// The first check that fails: tolerance, what is stated, units, frames, size, placement.
+    pub fn new(
         a: (&FieldInfo, &'a Grid2),
         b: (&FieldInfo, &'a Grid2),
         stated: Stated,
@@ -263,6 +271,35 @@ impl<'a> Compatible<'a, Grid2> {
         if distance > tolerance {
             return Err(CompareError::Placement { distance });
         }
+        Ok(Self { a, b })
+    }
+
+    /// Values for the samples of both, such as their difference, at the places of the first. They are
+    /// read between samples only when both grids are.
+    ///
+    /// # Errors
+    /// [`FieldError::Length`] when the samples do not fill the grid.
+    pub fn with_samples(&self, samples: Samples) -> Result<Grid2, FieldError> {
+        let grid = self.a.with_samples(samples)?;
+        Ok(match self.b.interpolation {
+            Interpolation::Nearest => grid.with_interpolation(Interpolation::Nearest),
+            Interpolation::Linear => grid,
+        })
+    }
+}
+
+impl<'a> Compatible<'a, Grid2> {
+    /// Checks two grids. Samples of the same index may lie `tolerance` millimetres apart.
+    ///
+    /// # Errors
+    /// The first check that fails: those of [`Registered::new`], then overlap.
+    pub fn grids(
+        a: (&FieldInfo, &'a Grid2),
+        b: (&FieldInfo, &'a Grid2),
+        stated: Stated,
+        tolerance: f64,
+    ) -> Result<Self, CompareError> {
+        let Registered { a, b } = Registered::new(a, b, stated, tolerance)?;
         let coverage = check_samples(a.samples(), b.samples())?;
         Ok(Self { a, b, coverage })
     }
@@ -273,13 +310,8 @@ impl<'a> Compatible<'a, Grid2> {
     /// # Errors
     /// None for grids that passed the checks. The type comes from [`Grid2::with_samples`].
     pub fn difference(&self) -> Result<Grid2, FieldError> {
-        let grid = self
-            .a
-            .with_samples(subtract(self.a.samples(), self.b.samples()))?;
-        Ok(match self.b.interpolation {
-            Interpolation::Nearest => grid.with_interpolation(Interpolation::Nearest),
-            Interpolation::Linear => grid,
-        })
+        let (a, b) = (self.a, self.b);
+        Registered { a, b }.with_samples(subtract(a.samples(), b.samples()))
     }
 }
 
@@ -465,5 +497,23 @@ mod tests {
             check(&unstated, FrameMatch::default()),
             Err(CompareError::Frame("time"))
         );
+    }
+
+    #[test]
+    fn known_differences_are_laid_on_any_pair_that_is_registered() {
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(Reading::Value).to_vec();
+        let a = grid([0.0; 3], 1.0, values.clone());
+        let b = grid([0.0, 0.001, 0.0], 1.0, values).with_interpolation(Interpolation::Nearest);
+        let place = |by| Registered::new((&volts(), &a), (&volts(), &b), STATED, by);
+        let apart = CompareError::Placement { distance: 0.001 };
+        assert_eq!(place(1e-4).unwrap_err(), apart);
+        let pair = place(0.01).unwrap();
+        let less = subtract(a.samples(), b.samples());
+        let made = pair.with_samples(less.clone()).unwrap();
+        assert_eq!(made.samples().version(), less.version(), "not copied");
+        assert_eq!(made.origin(), a.origin());
+        assert_eq!(made.interpolation, Interpolation::Nearest);
+        let few = Samples::from_readings([Reading::Value(1.0)]);
+        assert!(pair.with_samples(few).is_err());
     }
 }

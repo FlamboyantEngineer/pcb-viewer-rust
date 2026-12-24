@@ -17,8 +17,8 @@ use ecad_egui::{Clip, FieldPlane, Projection, SectionPlane, Surroundings};
 use ecad_field::arrows::at_points;
 use ecad_field::{
     ArrowLength, ArrowStyle, Basis, ColorScale, CompareError, FieldError, FieldInfo, FrameId,
-    FrameMatch, Grid2, LoopMode, Mapping, Plane, Playback, Reading, Samples, SnapshotKey, Stated,
-    Stats, Transform, V3, Validity,
+    FrameMatch, Grid2, Interpolation, LoopMode, Mapping, Plane, Playback, Reading, Samples,
+    SnapshotKey, Stated, Stats, Transform, V3, Validity,
 };
 use fixture::Harness;
 use pcb_scene3d::mesh::Mesh;
@@ -947,4 +947,210 @@ fn views_opened_and_closed_many_times_leave_nothing_behind() {
     assert_eq!(alive, frames.kept().0, "of {} layers", made.len());
     assert!(made.len() > 100);
     assert_eq!(Arc::strong_count(&scene), holders);
+}
+
+/// Two boards with the same two fields on them, the second one turned by a quarter and moved.
+struct Repeated {
+    scene: Arc<Scene3dData>,
+    place: Transform,
+    /// The first and the second field in the frame of the board.
+    grids: [Grid2; 2],
+}
+
+/// What the first field is less the second one.
+fn less([x, y, _]: V3) -> f64 {
+    let first = x + 3.0 * y;
+    first - 10.0 * x
+}
+
+impl Repeated {
+    fn new() -> Self {
+        let one = scene();
+        // A quarter turn about Z.
+        let place = Transform::new([
+            0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 30.0, 2.0, 1.0, 1.0,
+        ])
+        .unwrap();
+        let mut both = (*one).clone();
+        both.append(&one, &place, 1, 0).unwrap();
+        let level = Plane::across([0.0, 0.0, 0.8], [0.0, 0.0, 1.0]).unwrap();
+        let grid = |f: &dyn Fn(V3) -> Reading| {
+            Grid2::over(&level, [-10.0, -5.0], [10.0, 5.0], [41, 21], f).unwrap()
+        };
+        let a = grid(&|p| {
+            if p[0] > 7.4 {
+                GAP
+            } else {
+                V((p[0] + 3.0 * p[1]) as f32)
+            }
+        });
+        let b = grid(&|p| {
+            if p[0] < -7.4 {
+                GAP
+            } else {
+                V((10.0 * p[0]) as f32)
+            }
+        });
+        Self {
+            scene: Arc::new(both),
+            place,
+            grids: [a, b],
+        }
+    }
+
+    /// A field on the boards named, its grid moved along X on each by so many millimetres.
+    fn layer(&self, field: usize, on: &[(u32, f64)]) -> Arc<FieldLayer> {
+        let info = info(["a", "b"][field], phase(0));
+        let scale = ColorScale::linear(-1.0, 1.0).unwrap();
+        let mut made = FieldLayer::new(&self.scene, info, scale);
+        for (instance, by) in on {
+            let mut to = Transform::IDENTITY.matrix().to_owned();
+            to[12] = *by;
+            let mut grid = self.grids[field].placed(&Transform::new(to).unwrap());
+            if *instance == 1 {
+                grid = grid.unwrap().placed(&self.place);
+            }
+            let grid = Arc::new(grid.unwrap());
+            let meshes = self.scene.meshes.iter();
+            for mesh in meshes.filter(|m| m.id.instance == *instance) {
+                made.on_grid(&self.scene, mesh.id, &grid, 0.1).unwrap();
+            }
+        }
+        Arc::new(made)
+    }
+}
+
+#[test]
+fn the_same_fields_on_two_boards_differ_at_the_place_of_each() {
+    let boards = Repeated::new();
+    let scene = &boards.scene;
+    let both = [(0, 0.0), (1, 0.0)];
+    let mut reversed = both;
+    reversed.reverse();
+    for order in [both, reversed] {
+        let (a, b) = (boards.layer(0, &order), boards.layer(1, &order));
+        let made = Difference::new(scene, &a, &b, STATED, 1e-9).unwrap();
+        assert_eq!(made.apart(), 0);
+        // Each board has the grid once, though it lies on two pieces of copper.
+        let n = made.coverage();
+        let gap = 6 * 21;
+        let all = 41 * 21;
+        assert_eq!(
+            (n.both, n.only_a, n.only_b, n.neither),
+            (2 * (all - 2 * gap), 2 * gap, 2 * gap, 0)
+        );
+        let mut view = Scene3dView::new(Arc::clone(scene));
+        view.set_fields(vec![Arc::clone(made.layer())]);
+        view.camera.preset(ViewPreset::Top);
+        Harness::new().frame_only(|ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        for local in [
+            [-6.0, 3.0, 0.8],
+            [-1.0, -4.0, 0.8],
+            [5.0, 2.0, 0.8],
+            [9.0, 0.0, 0.8],
+        ] {
+            for (instance, world) in [(0, local), (1, boards.place.point(local))] {
+                let at = view.project(world.map(|v| v as f32)).unwrap();
+                let probe = view.probe_at(at).unwrap();
+                assert_eq!(probe.mesh.unwrap().instance, instance);
+                let got = made.read(scene, &probe).unwrap();
+                assert_eq!(got.difference, probe.reading, "as drawn");
+                if local[0] > 7.4 {
+                    assert_eq!((got.a, got.difference), (GAP, GAP), "{instance} {local:?}");
+                    assert!(got.b.value().is_some());
+                    continue;
+                }
+                let there = got.difference.value();
+                let near = there.is_some_and(|v| (f64::from(v) - less(local)).abs() < 1e-2);
+                assert!(
+                    near,
+                    "board {instance} at {local:?}: {got:?}, not {}",
+                    less(local)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn every_pair_of_grids_has_to_lie_in_the_same_place() {
+    let boards = Repeated::new();
+    let a = boards.layer(0, &[(0, 0.0), (1, 0.0)]);
+    let differ = |first: f64, second: f64, tolerance: f64| {
+        let b = boards.layer(1, &[(0, first), (1, second)]);
+        Difference::new(&boards.scene, &a, &b, STATED, tolerance)
+    };
+    for (first, second) in [(0.0, 0.5), (0.5, 0.0)] {
+        let refused = differ(first, second, 0.01).unwrap_err();
+        let DifferenceError::Fields(CompareError::Placement { distance }) = refused else {
+            panic!("{refused}");
+        };
+        assert!((distance - 0.5).abs() < 1e-9, "{distance}");
+        assert!(differ(first, second, 0.6).is_ok(), "within the tolerance");
+    }
+}
+
+#[test]
+fn a_pair_reads_between_samples_as_its_own_grids_do() {
+    let boards = Repeated::new();
+    let a = boards.layer(0, &[(0, 0.0), (1, 0.0)]);
+    let mut b = FieldLayer::new(
+        &boards.scene,
+        info("b", phase(0)),
+        ColorScale::linear(-1.0, 1.0).unwrap(),
+    );
+    for mesh in &boards.scene.meshes {
+        let grid = if mesh.id.instance == 0 {
+            boards.grids[1].clone()
+        } else {
+            let cells = boards.grids[1].clone();
+            let cells = cells.with_interpolation(Interpolation::Nearest);
+            cells.placed(&boards.place).unwrap()
+        };
+        let reach = if mesh.id.instance == 0 { 0.1 } else { 0.05 };
+        b.on_grid(&boards.scene, mesh.id, &Arc::new(grid), reach)
+            .unwrap();
+    }
+    let made = Difference::new(&boards.scene, &a, &Arc::new(b), STATED, 1e-9).unwrap();
+    let mut view = Scene3dView::new(Arc::clone(&boards.scene));
+    view.set_fields(vec![Arc::clone(made.layer())]);
+    view.camera.preset(ViewPreset::Top);
+    Harness::new().frame_only(|ui| {
+        view.show(ui, &BTreeSet::new());
+    });
+    let local = [2.1, 1.0, 0.8];
+    let mut read = |world: V3| {
+        let at = view.project(world.map(|v| v as f32)).unwrap();
+        view.probe_at(at).unwrap().reading.value().unwrap()
+    };
+    let (mixed, nearest) = (read(local), read(boards.place.point(local)));
+    assert!((f64::from(mixed) - less(local)).abs() < 1e-2, "{mixed}");
+    // The sample at x = 2.
+    let sample = less([2.0, 1.0, 0.8]);
+    assert!((f64::from(nearest) - sample).abs() < 1e-4, "{nearest}");
+}
+
+#[test]
+fn boards_whose_fields_nowhere_meet_have_no_difference() {
+    let boards = Repeated::new();
+    let grid = |right: bool| {
+        let f = |p: V3| if (p[0] > 0.0) == right { V(1.0) } else { GAP };
+        let level = Plane::across([0.0, 0.0, 0.8], [0.0, 0.0, 1.0]).unwrap();
+        Grid2::over(&level, [-10.0, -5.0], [10.0, 5.0], [41, 21], f).unwrap()
+    };
+    let apart = Repeated {
+        grids: [grid(false), grid(true)],
+        ..boards
+    };
+    let on = [(0, 0.0), (1, 0.0)];
+    let (a, b) = (apart.layer(0, &on), apart.layer(1, &on));
+    let e = Difference::new(&apart.scene, &a, &b, STATED, 1e-9).unwrap_err();
+    assert_eq!(e, DifferenceError::Fields(CompareError::NoOverlap));
+    // What lies elsewhere is told first, on whichever board it is.
+    let moved = apart.layer(1, &[(0, 0.0), (1, 0.5)]);
+    let e = Difference::new(&apart.scene, &a, &moved, STATED, 1e-9).unwrap_err();
+    let placement = matches!(e, DifferenceError::Fields(CompareError::Placement { .. }));
+    assert!(placement, "{e}");
 }

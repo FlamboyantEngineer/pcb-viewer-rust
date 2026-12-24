@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use ecad_egui::FieldLayer;
+use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::{FieldLayer, Projection};
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, Grid2, Ink, Interpolation, Palette, Reading, Samples, V3,
-    Validity,
+    ColorScale, FieldError, FieldInfo, FrameMatch, Grid2, Ink, Interpolation, Palette, Plane,
+    Reading, Samples, Stated, Transform, V3, Validity,
 };
 use ecad_model::Board;
 use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
@@ -19,6 +20,7 @@ use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
+use crate::board::BoardScene;
 use crate::capture::write;
 use crate::verify::{close, pixel};
 
@@ -193,6 +195,101 @@ fn associations() -> Result<Vec<Step>, Failed> {
     Ok(steps)
 }
 
+/// Samples along the sides of the grids of [`two_boards`].
+const GRID: [usize; 2] = [121, 81];
+/// Where the difference of [`two_boards`] is looked at, in the frame of a board: pads and laminate.
+const LOOKED_AT: [[f64; 2]; 7] = [
+    [7.8, -0.75],
+    [0.85, 2.4],
+    [-9.0, -4.0],
+    [-4.0, 5.5],
+    [10.5, -5.0],
+    [3.0, 6.0],
+    [-11.0, 3.0],
+];
+
+/// The two fields that [`two_boards`] compares, in the frame of a board. Each lacks the values of
+/// another place.
+fn compared(second: bool, [x, y, _]: V3) -> Reading {
+    let (gap, value) = if second {
+        ([-9.0, -4.0], 0.5 * x)
+    } else {
+        ([10.5, -5.0], 2.0 * x - 3.0 * y)
+    };
+    if (x - gap[0]).hypot(y - gap[1]) < 1.5 {
+        Reading::None(Validity::Masked)
+    } else {
+        Reading::Value(value as f32)
+    }
+}
+
+/// The imported board twice, the second one turned and moved, with the difference of the same two
+/// fields on both. The samples are given once.
+fn two_boards() -> Result<Vec<Step>, Failed> {
+    let board = BoardScene::load()?;
+    let one = board.data.filtered(|part| {
+        let copper = part.layer_id() == Some("top_copper");
+        copper || &*part.name == "board_faces"
+    });
+    let (sin, cos) = 40_f64.to_radians().sin_cos();
+    let to = Transform::new([
+        cos, sin, 0.0, 0.0, -sin, cos, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 37.0, 9.0, 0.0, 1.0,
+    ])?;
+    let mut both = one.clone();
+    both.append(&one, &to, 1, 0)?;
+    let scene = Arc::new(both);
+    let level = Plane::across([0.0, 0.0, 0.8], [0.0, 0.0, 1.0])?;
+    let far = [17.0, 10.2];
+    let grid = |second| {
+        Grid2::over(&level, far.map(|v: f64| -v), far, GRID, |p| {
+            compared(second, p)
+        })
+    };
+    let grids = [grid(false)?, grid(true)?];
+    let turned = [grids[0].placed(&to)?, grids[1].placed(&to)?];
+    let on = |field: usize, order: [u32; 2]| -> Result<_, FieldError> {
+        let mut made = layer(&scene)?;
+        for instance in order {
+            let of = if instance == 0 { &grids } else { &turned };
+            let grid = Arc::new(of[field].clone());
+            for mesh in scene.meshes.iter().filter(|m| m.id.instance == instance) {
+                made.on_grid(&scene, mesh.id, &grid, 0.2)?;
+            }
+        }
+        Ok(Arc::new(made))
+    };
+    let stated = Stated {
+        same_quantity: true,
+        registered: true,
+        frames: FrameMatch::default(),
+    };
+    let places = LOOKED_AT.into_iter().flat_map(|[x, y]| {
+        let here = [x, y, 0.8];
+        let want = match [false, true].map(|second| compared(second, here).value()) {
+            [Some(a), Some(b)] => Reading::Value(a - b),
+            _ => Reading::None(Validity::Masked),
+        };
+        [(here, want), (to.point(here), want)]
+    });
+    let places: Vec<_> = places.collect();
+    let step = |name, order, values| -> Result<_, Failed> {
+        let made = Difference::new(&scene, &on(0, order)?, &on(1, order)?, stated, 1e-6)?;
+        Ok(Step {
+            name,
+            scene: Arc::clone(&scene),
+            layers: vec![Arc::clone(made.with_limit(50.0)?.layer())],
+            places: places.clone(),
+            values: Some(values),
+        })
+    };
+    // One texture serves every mesh of both boards.
+    let texture = (GRID[0] * GRID[1] * 8) as u64;
+    Ok(vec![
+        step("difference-two-boards", [0, 1], texture)?,
+        step("difference-reversed", [1, 0], texture)?,
+    ])
+}
+
 /// Shows the steps one after the other and closes the window.
 pub struct Cases {
     steps: std::vec::IntoIter<Step>,
@@ -208,6 +305,21 @@ pub struct Cases {
     pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
 }
 
+fn all() -> Result<Vec<Step>, Failed> {
+    Ok([associations()?, two_boards()?]
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+/// Whether two readings are the same but for the rounding of places.
+fn alike(a: Reading, b: Reading) -> bool {
+    match (a, b) {
+        (Reading::Value(a), Reading::Value(b)) => (a - b).abs() < 1e-3,
+        (a, b) => a == b,
+    }
+}
+
 /// Whether a place of a picture has the colour of a reading.
 fn has(got: [u8; 3], scale: &ColorScale, reading: Reading) -> bool {
     match scale.paint(reading) {
@@ -221,7 +333,7 @@ fn has(got: [u8; 3], scale: &ColorScale, reading: Reading) -> bool {
 impl Cases {
     /// All cases, whose pictures go to `folder`. The table is sent as the window closes.
     pub fn new(folder: PathBuf) -> Result<(Self, Receiver<Result<String, String>>), String> {
-        let steps = associations().map_err(|e| e.to_string())?;
+        let steps = all().map_err(|e| e.to_string())?;
         let (done, table) = channel();
         let made = Self {
             steps: steps.into_iter(),
@@ -244,8 +356,10 @@ impl Cases {
         };
         if !Arc::ptr_eq(self.view.data(), &step.scene) {
             self.view.set_data(Arc::clone(&step.scene));
+            self.view.fit();
         }
         self.view.camera.preset(ViewPreset::Top);
+        self.view.camera.projection = Projection::Parallel;
         self.view.set_fields(step.layers.clone());
         self.frames = 0;
         self.before = self.view.uploads().values;
@@ -261,7 +375,7 @@ impl Cases {
                 continue;
             };
             let probe = self.view.probe_at(at).map(|p| p.reading);
-            if probe != Some(*want) {
+            if !probe.is_some_and(|p| alike(p, *want)) {
                 said.push(format!("{place:?} reads {probe:?}, not {want:?}"));
             }
             let got = pixel(image, at, density);
@@ -344,8 +458,8 @@ mod tests {
 
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
-        let steps = associations().unwrap();
-        assert_eq!(steps.len(), 15);
+        let steps = all().unwrap();
+        assert_eq!(steps.len(), 17);
         for s in &steps {
             assert!(s.places.len() >= 2, "{}", s.name);
             let revision = s.scene.revision();
