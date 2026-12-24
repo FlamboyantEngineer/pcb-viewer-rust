@@ -245,8 +245,7 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
         });
     }
     if defaults {
-        show(view, &|i| drawing.layers[i].visible);
-        view.active_layer = None;
+        view.show_default_layers();
     }
     match asked {
         Some(LayerAction::ShowAll) => show(view, &|_| true),

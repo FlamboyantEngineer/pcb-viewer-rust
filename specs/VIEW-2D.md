@@ -30,8 +30,9 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   A view that was never shown has no camera to restore and fits. With the feature `serde` states, cameras,
   layer styles and navigation schemes can be saved; missing fields have their defaults.
 - **1.11** `set_side` shows the other side of the board in the same view (PV-DRAW-2.14). The camera stays on
-  its place at its zoom, layers that a person switched stay as they are, and the others follow the side. Only
-  the layers whose colour changes, the outer copper, are prepared again.
+  its place at its zoom, layers that a person switched stay as they are, also when the board is turned
+  back, and the others follow the side. Only the layers whose colour changes, the outer copper, are
+  prepared again.
 
 ## PV-V2D-2 Navigation
 
