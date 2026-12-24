@@ -9,6 +9,7 @@ use ecad_field::V3;
 use ecad_model::layer::Side;
 
 use crate::board::LAYERS;
+use crate::diagnostics::Checks;
 use crate::fields::Field;
 use crate::vectors::{Length, Seeds, VectorField};
 
@@ -154,6 +155,8 @@ pub struct State {
     pub sec_center: Option<[f32; 2]>,
     /// See `sec_center`.
     pub sec_scale: Option<f32>,
+    /// What is shown of the data itself.
+    pub checks: Checks,
 }
 
 impl Default for State {
@@ -198,6 +201,7 @@ impl Default for State {
             handle: true,
             sec_center: None,
             sec_scale: None,
+            checks: Checks::default(),
         }
     }
 }
@@ -448,7 +452,7 @@ impl State {
             "seccenter" => self.sec_center = Some(numbers(value)?),
             "secscale" => self.sec_scale = Some(positive(value)?),
             "handle" => self.handle = on_off(value)?,
-            _ => return None,
+            _ => return self.checks.change(key, value),
         }
         Some(())
     }
@@ -567,7 +571,7 @@ impl std::fmt::Display for State {
         if let Some(scale) = self.sec_scale {
             write!(f, " secscale={scale}")?;
         }
-        Ok(())
+        write!(f, "{}", self.checks)
     }
 }
 
@@ -621,6 +625,23 @@ mod tests {
             2.0
         );
         for word in ["cutat=1", "planeat=1", "slab=0", "cut=xx", "plane=1"] {
+            assert!(read(word).is_err(), "{word}");
+        }
+    }
+
+    #[test]
+    fn what_is_shown_of_the_data_reads_back() {
+        let words = "edges=on onlygaps=on marks=near hotspots=size along=volume figure=on \
+                     profile=1,2,0.8,-3.5,2,0.8,0,0,1";
+        let state = read(words).unwrap();
+        assert_eq!(state.checks.profile[1], [-3.5, 2.0, 0.8]);
+        assert_eq!(read(&state.to_string()).unwrap(), state);
+        for word in [
+            "edges=yes",
+            "marks=some",
+            "profile=1,2,3",
+            "profile=1,2,3,4",
+        ] {
             assert!(read(word).is_err(), "{word}");
         }
     }

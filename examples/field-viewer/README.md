@@ -67,6 +67,13 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `length` | Of arrows: `direction`, `proportional` or `log` |
 | `spacing` | Millimetres between arrows, from 0.25 to 10 |
 | `ontop` | `on` draws arrows and lines over everything |
+| `edges` | `on` draws the edges of the triangles that carry the values |
+| `onlygaps` | `on` leaves the values out and shows only the places without one, with a list of them |
+| `marks` | `off`, `all`, `gaps` or `near` (1 mm around the probe): marks at the places of the samples, at most 20 000. `gaps` lists the places without a value too |
+| `hotspots` | `off`, `high`, `low` or `size`: the five values that stand out, at least 1 mm apart |
+| `profile` | `off` or the points `x,y,z,x,y,z` and so on of a line. The menu "Data" takes it from two clicks |
+| `along` | What the profile reads: `surface`, `plane` or `volume` |
+| `figure` | `on` shows the views alone, with a caption and, in a parallel projection, a scale bar |
 | `probe` | `off` or a scene point `x,y,z`. In the plane of the section it is pinned |
 
 ## Pictures without a screen
@@ -91,6 +98,15 @@ The lid cut open, then a plane with values moved through the opening:
     --shot under view=section lid=on cut=xz cutat=-0.75 cuts=lid field=bump plane=xy planeat=1.4 \
     --shot across view=section lid=on cut=xz cutat=-0.75 field=linear on=none plane=yz planeat=7.8
 ```
+
+A figure for a document, with its legend, unit, scale bar and caption:
+
+```sh
+    --shot figure --density 2 figure=on view=3d projection=parallel camera=top field=bump lid=off
+```
+
+Beside `NAME.png` lies `NAME.txt` with the words that take the same picture again, also when the camera
+was not given: `field-viewer --capture DIR $(cat NAME.txt)`.
 
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same
 camera, cut and rows of controls, and `handle=off` to both.

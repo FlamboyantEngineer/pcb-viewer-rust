@@ -20,6 +20,7 @@
 mod board;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
+mod diagnostics;
 pub mod fields;
 mod heatmap;
 mod lid;
@@ -35,6 +36,7 @@ mod viewer;
 mod web;
 
 pub use board::{BoardError, BoardScene, LAYERS, LayerInfo};
+pub use diagnostics::{Along, Checks, Marked};
 pub use lid::{Lid, lid};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;

@@ -18,10 +18,11 @@ use ecad_model::layer::Side;
 use eframe::egui::{self, Color32, RichText, Ui};
 
 use crate::board::{BoardError, BoardScene, LAYERS};
+use crate::diagnostics::{self, Checked, Data};
 use crate::fields::{Field, NOTICE};
 use crate::heatmap::heatmap;
 use crate::planes;
-use crate::state::{Covered, Cuts, Panes, Sampled, Source, State};
+use crate::state::{Covered, Cuts, Orbit, Panes, Sampled, Source, State};
 use crate::vectors::{self, Copper, Length, Seeds, VectorField};
 
 /// A window narrower than this, in points, shows one view at a time.
@@ -128,6 +129,7 @@ pub struct Viewer {
     hovered: Option<Probe>,
     pinned: Option<Probe>,
     vectors: Vectors,
+    checked: Checked,
     /// Where the 3D view is, and the legend over it.
     area: egui::Rect,
     over: [egui::Rect; 2],
@@ -179,6 +181,7 @@ impl Viewer {
             plane: None,
             hovered: None,
             pinned: None,
+            checked: Checked::default(),
             area: egui::Rect::NOTHING,
             over: [egui::Rect::NOTHING; 2],
             place: [true; 3],
@@ -218,10 +221,33 @@ impl Viewer {
         if self.built.as_ref() != Some(&wanted) {
             self.build_scene(wanted);
         }
+        self.inspect();
         let wanted = Laid::of(&self.state);
         if self.laid.as_ref() != Some(&wanted) {
             self.lay(wanted);
         }
+        let data = Data {
+            layer: self.heatmap.as_ref().map(|(layer, _)| layer),
+            plane: self.plane.as_ref(),
+            volume: self.volume.as_ref(),
+        };
+        self.checked.update(&mut self.scene, &self.state, &data);
+    }
+
+    /// Has the field show its data as the state asks for. No sample is computed again.
+    fn inspect(&mut self) {
+        let wanted = self.state.checks.inspect;
+        let Some((layer, _)) = &mut self.heatmap else {
+            return;
+        };
+        if layer.inspect == wanted {
+            return;
+        }
+        Arc::make_mut(layer).inspect = wanted;
+        self.scene.set_fields(vec![Arc::clone(layer)]);
+        let layers = vec![Arc::clone(layer)];
+        self.drawing.set_fields(&self.board.data, layers);
+        self.laid = None;
     }
 
     /// Puts the cut and the plane with values where they belong.
@@ -243,7 +269,9 @@ impl Viewer {
             _ => Ok(None),
         };
         debug_assert!(made.is_ok(), "{made:?}");
-        self.plane = made.ok().flatten().map(Arc::new);
+        let inspect = self.state.checks.inspect;
+        let made = made.ok().flatten().map(|p| p.inspected(inspect));
+        self.plane = made.map(Arc::new);
         self.scene
             .set_field_planes(self.plane.iter().map(Arc::clone).collect());
         if self.laid.replace(wanted).is_none() {
@@ -355,8 +383,17 @@ impl Viewer {
         // The same picture whatever theme the system or the browser has.
         ui.ctx().set_theme(egui::Theme::Dark);
         let narrow = ui.available_width() < NARROW;
-        egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
-        egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
+        if !self.state.checks.figure {
+            egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
+            egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
+        }
+        if self.checked.has_plot() {
+            let layer = self.heatmap.as_ref().map(|(layer, _)| layer);
+            egui::Panel::bottom("profile").show(ui, |ui| {
+                let width = ui.available_width();
+                self.checked.plot(ui, layer, width);
+            });
+        }
         self.build();
         self.build_vectors(ui.ctx());
         let before = (self.hovered.take(), self.vectors.hovered.take());
@@ -487,6 +524,14 @@ impl Viewer {
         if events.clicked.is_some() {
             self.vectors.clicked = events.vector_clicked;
         }
+        let clicked = (events.clicked.is_some())
+            .then(|| ui.input(|i| i.pointer.interact_pos()))
+            .flatten();
+        let at = clicked.and_then(|at| self.scene.surface_at(at));
+        if clicked.is_some() && self.checked.click(at.map(|p| p.world), &mut self.state) {
+            ui.ctx().request_repaint();
+            return self.finish_scene(ui, place, orbit);
+        }
         // Lines can start at a surface without a field too.
         let start = (events.clicked.is_some() && self.state.seeds == Seeds::Click)
             .then(|| ui.input(|i| i.pointer.interact_pos()))
@@ -500,8 +545,20 @@ impl Viewer {
             self.state.probe = None;
             self.pinned = None;
         }
+        self.finish_scene(ui, place, orbit);
+    }
+
+    /// What lies over the 3D view, and its camera.
+    fn finish_scene(&mut self, ui: &Ui, place: bool, orbit: Orbit) {
         self.legend(ui);
         self.vector_legends(ui);
+        if let Some(at) = self.checked.list(ui, self.area) {
+            self.scene.camera.target = at.map(|v| v as f32);
+            ui.ctx().request_repaint();
+        }
+        if self.state.checks.figure {
+            diagnostics::caption(ui, self.area, &self.state);
+        }
         // The view fits as it is shown, so what the state says itself comes after.
         if place && (orbit.distance, orbit.target) != (None, None) {
             let camera = &mut self.scene.camera;
@@ -730,6 +787,7 @@ impl Viewer {
                 ui.add(slider.integer().suffix("°").text("phase"));
             }
             section_menu(ui, state);
+            self.checked.menu(ui, state);
             if ui.button("Copy state").clicked() {
                 ui.ctx().copy_text(state.to_string());
             }
@@ -758,6 +816,10 @@ impl Viewer {
             let any = self.state.field.is_some() || !self.scene.vectors().is_empty();
             if any {
                 ui.label(RichText::new(NOTICE).strong().color(Color32::ORANGE));
+                ui.separator();
+            }
+            if let Some(note) = self.checked.note() {
+                ui.label(note);
                 ui.separator();
             }
             let v = &self.vectors;
