@@ -8,7 +8,7 @@ use ecad_draw::{Drawing, Owner, Prim, Pt};
 use ecad_model::Board;
 use ecad_model::board::{
     BoardText, Component, Drill, Graphic, Hole, KeepOut, Pad, PadShape, TextFrame, TextRole, Track,
-    Zone,
+    ViaProtection, Zone,
 };
 use ecad_model::geometry::{
     Contour, HAlign, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, VAlign, mm,
@@ -91,6 +91,7 @@ fn free_holes_get_no_antipad_on_a_negative_plane() {
             ..Drill::default()
         },
         span: None,
+        protection: ViaProtection::default(),
     });
     let plane = negative_plane(&b, PLANE).unwrap();
     assert!(plane.antipads.is_empty(), "{:?}", plane.antipads);
@@ -193,6 +194,7 @@ fn equal_priority_plane_islands_own_their_vias_in_both_orders() {
         net: Some(island),
         mask: [ecad_model::board::ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     });
     for _ in 0..2 {
         let plane = negative_plane(&b, PLANE).unwrap();

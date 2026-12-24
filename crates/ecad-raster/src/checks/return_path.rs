@@ -1391,7 +1391,7 @@ fn stitches(
 mod tests {
     use super::*;
     use crate::raster::tests::slot_board;
-    use ecad_model::board::Via;
+    use ecad_model::board::{Via, ViaProtection};
     use ecad_model::geometry::{Point, mm};
     use ecad_model::layer::LayerSpan;
 
@@ -1511,6 +1511,7 @@ mod tests {
             net: Some(net),
             mask: Default::default(),
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         };
         b.vias.push(via(35.0, 1));
         b.vias.push(via(37.5, 0));
@@ -1545,6 +1546,7 @@ mod tests {
             net: Some(1),
             mask: Default::default(),
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
         let mut req = request();
         // The window ends at x = 30: the last 5 mm are outside.
@@ -1591,7 +1593,7 @@ mod tests {
 
     #[test]
     fn blind_via_contacts_and_offset_plated_returns() {
-        use ecad_model::board::{Drill, Pad, PadKind};
+        use ecad_model::board::{Drill, Pad, PadKind, ViaProtection};
         let mut b = slot_board();
         b.copper_layer_count = 4;
         b.vias.push(Via {
@@ -1605,6 +1607,7 @@ mod tests {
             net: Some(1),
             mask: Default::default(),
             layer_diameters: vec![(Layer::Copper(1), mm(0.5))],
+            protection: ViaProtection::default(),
         });
         // This trace passes below the blind via. The inner one misses its reduced land.
         let mut track = b.tracks[0].clone();

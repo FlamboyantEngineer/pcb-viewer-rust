@@ -229,7 +229,7 @@ fn steps(board: &Board, net: NetId) -> Vec<NetFilter> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_model::board::{Track, Via, ViaMask};
+    use ecad_model::board::{Track, Via, ViaMask, ViaProtection};
     use ecad_model::geometry::{Contour, Point, Shape, mm};
     use ecad_model::layer::{Layer, LayerSpan};
 
@@ -265,6 +265,7 @@ mod tests {
                 net: Some(1),
                 mask: [ViaMask::Covered; 2],
                 layer_diameters: Vec::new(),
+                protection: ViaProtection::default(),
             }],
             ..Board::default()
         }

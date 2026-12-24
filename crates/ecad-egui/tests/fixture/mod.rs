@@ -7,7 +7,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
 use ecad_draw::{DrawLayer, Drawing, Item, LayerKind, Prim, Rgba};
 use ecad_model::Board;
-use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via};
+use ecad_model::board::{BoardText, Component, Pad, PadShape, TextRole, Track, Via, ViaProtection};
 use ecad_model::geometry::{Contour, HAlign, Point, Shape, Size, Text, TextStyle, VAlign, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use ecad_model::schematic::{Pin, SchSymbol, Sheet, Wire};
@@ -96,6 +96,7 @@ pub fn board(cols: usize, rows: usize) -> Board {
                     net: Some(net),
                     mask: [ecad_model::board::ViaMask::Covered; 2],
                     layer_diameters: Vec::new(),
+                    protection: ViaProtection::default(),
                 });
             }
             b.texts.push(BoardText {

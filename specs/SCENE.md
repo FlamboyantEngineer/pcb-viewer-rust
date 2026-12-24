@@ -54,6 +54,13 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   `Board::pads`. It shows only the selected lands and plated hole walls, even for unconnected pads
   or pads on a shared net. The board's drill cuts, mask openings, heights and layer keys still apply.
   Out-of-range indices are ignored. The overlay is empty when no index is valid.
+- **3.13** A filled hole has the resin faces `via_fill` (layer `vias`) at both ends, flush with the
+  outer copper and 0.01 mm inside an inner foil. A plugged end has one a third of the way into the
+  hole as well. A net or pad overlay has none.
+- **3.14** A cap closes the two outermost foils of a hole's span: their copper, finish and mask run on
+  over it. The fill then stays 0.01 mm below them.
+- **3.15** A covered side (`ViaProtection::covered`) has no mask opening of the via's own. A hole with a
+  protection and no via opens the mask only where the mask artwork does.
 
 ## PV-SCN-4 Components
 
@@ -78,4 +85,4 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 ## Known gaps
 
 - KiCad knockout text with an outline font is drawn with the stroke font.
-- Edge plating, castellated edges and via fills are not modelled.
+- Edge plating, and castellated edges are not modelled.

@@ -3,7 +3,7 @@
 
 use ecad_model::board::{
     Board, BoardText, Component, Drill, Graphic, Hole, Model3d, Pad, PadKind, StackRegion,
-    TextRole, Track, Via, ViaMask, Zone,
+    TextRole, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::geometry::{
     Contour, PathSegment, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm,
@@ -37,6 +37,7 @@ fn via(x: f64, diameter: f64, drill: f64) -> Via {
         net: None,
         mask: [ViaMask::Covered; 2],
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     }
 }
 
