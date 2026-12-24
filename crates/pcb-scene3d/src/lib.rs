@@ -41,9 +41,11 @@
     )
 )]
 
+pub mod analysis;
 pub mod contact;
 mod copper;
 mod drills;
+mod edges;
 #[cfg(feature = "step")]
 pub mod edit;
 pub mod feature;
@@ -372,6 +374,8 @@ pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
 #[derive(Clone, Copy)]
 enum Overlay<'a> {
     Net(&'a NetFilter),
+    /// The copper of one net or, with `None`, the copper that has no net.
+    Conductor(Option<NetId>),
     Pads(&'a BTreeSet<usize>),
 }
 
@@ -405,7 +409,22 @@ struct Builder<'a> {
     /// fabrication files often carry) are left out.
     limit: Option<BBox>,
     overlay: Option<Overlay<'a>>,
+    /// Most sides of a circle.
+    most_sides: usize,
+    plating: Plate,
 }
+
+/// Thickness of plated copper.
+#[derive(Clone, Copy)]
+struct Plate {
+    /// On the walls of holes, nanometres. A picture has walls without thickness.
+    hole_wall: Option<i64>,
+    /// On edges that give none, millimetres.
+    edge: f64,
+}
+
+/// Most sides of a circle in a picture.
+const PICTURE_SIDES: usize = 96;
 
 impl<'a> Builder<'a> {
     fn new(board: &'a Board, options: &'a SceneOptions, overlay: Option<Overlay<'a>>) -> Self {
@@ -439,6 +458,11 @@ impl<'a> Builder<'a> {
                 (!b.is_empty()).then_some(b)
             },
             overlay,
+            most_sides: PICTURE_SIDES,
+            plating: Plate {
+                hole_wall: None,
+                edge: edges::DEFAULT_PLATING,
+            },
         }
     }
 
@@ -462,6 +486,7 @@ impl<'a> Builder<'a> {
         match self.overlay {
             None => true,
             Some(Overlay::Net(filter)) => net == Some(filter.net),
+            Some(Overlay::Conductor(wanted)) => net == wanted,
             Some(Overlay::Pads(_)) => false,
         }
     }
@@ -510,7 +535,7 @@ impl<'a> Builder<'a> {
     }
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
-        arc_steps(radius_mm * 1e6, 360.0, self.tol_nm).clamp(8, 96)
+        arc_steps(radius_mm * 1e6, 360.0, self.tol_nm).clamp(8, self.most_sides)
     }
 
     /// Whether a shape stroked `width` wide lies wholly outside the board's outlines.
