@@ -32,6 +32,10 @@ const GIVEN: Color = Color::rgb(0xa8, 0xad, 0xb4);
 const ASSUMED: Color = Color::rgb(0xe0, 0x9a, 0x1f);
 const JOINED: Color = Color::rgb(0xd0, 0x2f, 0x3f);
 
+/// How far the faces of dielectrics are drawn inside the solid, millimetres. On the same height as
+/// the copper they touch, the two would flicker through each other.
+const INSET: f32 = 0.002;
+
 /// The colours of conductors in turn, the largest conductor first.
 const CONDUCTORS: [Color; 8] = [
     Color::rgb(0x42, 0x85, 0xc4),
@@ -63,7 +67,9 @@ fn role_color(role: Role) -> Color {
 impl Analysis {
     /// The solids as a scene, one mesh for each in the order of [`Analysis::solids`] and named by
     /// its id. The coordinates are those of [`crate::build_scene`] for the same board, so the two can be shown
-    /// over each other. There are no components.
+    /// over each other. The faces of dielectrics are drawn 2 µm inside the solid, which
+    /// keeps them apart from the copper on them: measure [`Solid::mesh`] instead. There are no
+    /// components.
     pub fn scene(&self, view: AnalysisView) -> Scene {
         let mut by_size: Vec<usize> = (0..self.conductors.len()).collect();
         by_size.sort_by_key(|&i| std::cmp::Reverse(self.conductors[i].solids.len()));
@@ -106,7 +112,15 @@ impl Analysis {
                 colors.push(color);
                 colors.len() - 1
             });
-            meshes.push(solid.mesh(material));
+            let mut mesh = solid.mesh(material);
+            if solid.role == Role::Dielectric {
+                let (bottom, top) = solid.depths();
+                let middle = f64::midpoint(bottom, top) as f32;
+                for [_, _, z] in &mut mesh.positions {
+                    *z += if *z > middle { -INSET } else { INSET };
+                }
+            }
+            meshes.push(mesh);
         }
         let materials = colors
             .into_iter()

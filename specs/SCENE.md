@@ -65,6 +65,10 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   layers for the models of parts that are fitted and that are not. It has a stable `id`, a `label` for
   a legend (an inner foil has the name the board gives it) and the `Layer` that the 2D views show. Its
   order is that of a legend, from the component side to the solder side.
+- **3.17** A plated edge (PV-BOARD-11.1) is copper on the outside of the board, the mesh `edge_plating` in
+  layer `vias`, over its part of the contour and its layers. The laminate ends behind it. A net overlay
+  has the plated edges of its net.
+- **3.18** Without plated edges the scene is the same as before, whatever `Board::plating` says.
 
 ## PV-SCN-4 Components
 
@@ -106,4 +110,4 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
 ## Known gaps
 
 - KiCad knockout text with an outline font is drawn with the stroke font.
-- Edge plating, and castellated edges are not modelled.
+- The faces of plated copper have no thickness of their own. [ANALYSIS-GEOMETRY.md](ANALYSIS-GEOMETRY.md) has it.
