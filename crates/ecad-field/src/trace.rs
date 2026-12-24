@@ -8,7 +8,7 @@
 //! [`crate::phasor::instant`] first.
 
 use crate::geometry::{V3, add, dot, length, scaled, sub, unit};
-use crate::{FieldError, Plane, Reading, Samples, Validity};
+use crate::{FieldError, FrameId, Grid2, Plane, Reading, Samples, Validity, Value};
 
 /// Vectors that can be asked for anywhere, along the axes of the scene.
 pub trait VectorSource {
@@ -20,6 +20,20 @@ pub trait VectorSource {
     fn spacing(&self, p: V3) -> f64;
     /// The least and the greatest corner of the box that holds the samples.
     fn bounds(&self) -> (V3, V3);
+}
+
+impl<S: VectorSource + ?Sized> VectorSource for &S {
+    fn sample(&self, p: V3) -> Reading<[f32; 3]> {
+        (**self).sample(p)
+    }
+
+    fn spacing(&self, p: V3) -> f64 {
+        (**self).spacing(p)
+    }
+
+    fn bounds(&self) -> (V3, V3) {
+        (**self).bounds()
+    }
 }
 
 /// A [`VectorSource`] from a function. See [`from_fn`].
@@ -122,15 +136,14 @@ impl Default for Tracing {
     }
 }
 
-/// What a set of lines was made from. Lines whose key differs from what is shown are out of date.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+/// What lines or arrows were made from. When the key differs from that of what is shown, they are
+/// out of date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct SnapshotKey {
     /// [`Samples::version`] of the field, or the host's own number for a supplied path.
     pub field: u64,
-    /// The frame, when there are several.
-    pub frame: Option<u64>,
-    /// The angle of the cycle, for a field that oscillates.
-    pub phase_deg: Option<f32>,
+    /// The frame, with the angle of the cycle in its phase for a field that oscillates.
+    pub frame: FrameId,
 }
 
 /// Where lines come from.
@@ -211,7 +224,7 @@ impl StreamLines {
     }
 }
 
-/// Most seeds [`line_seeds`] and [`plane_seeds`] make.
+/// Most seeds [`line_seeds`], [`plane_seeds`] and [`grid_seeds`] make.
 pub const MOST_SEEDS: usize = 100_000;
 
 fn check_seeds(count: Option<usize>, numbers: &[f64]) -> Result<(), FieldError> {
@@ -265,7 +278,27 @@ pub fn plane_seeds(
         .collect())
 }
 
-/// Traces a line from each seed.
+/// Seeds at every so many samples of a grid along each side, those without a value left out.
+///
+/// # Errors
+/// [`FieldError::Size`] when `every` holds a 0 or there would be more than [`MOST_SEEDS`].
+pub fn grid_seeds<T: Value>(grid: &Grid2<T>, every: [usize; 2]) -> Result<Vec<V3>, FieldError> {
+    let size = grid.size();
+    if every.contains(&0) {
+        return Err(FieldError::Size);
+    }
+    let count = [0, 1].map(|k| size[k].div_ceil(every[k]));
+    check_seeds(count[0].checked_mul(count[1]), &[])?;
+    let places = (0..size[1])
+        .step_by(every[1])
+        .flat_map(|j| (0..size[0]).step_by(every[0]).map(move |i| (i, j)));
+    Ok(places
+        .filter(|(i, j)| grid.samples().get(j * size[0] + i).value().is_some())
+        .map(|(i, j)| grid.position(i, j))
+        .collect())
+}
+
+/// Traces a line from each seed, as a [`TraceJob`] does it at one go.
 ///
 /// Each step is one of RK4 along the direction of the vectors, so steps are lengths and a weak
 /// field is followed as well as a strong one. The step halves, down to 1/64, where the line
@@ -289,44 +322,95 @@ pub fn trace<S: VectorSource + ?Sized>(
     snapshot: SnapshotKey,
     keep_going: &dyn Fn() -> bool,
 ) -> Result<StreamLines, FieldError> {
-    let (low, high) = source.bounds();
-    let bounds = (0..3).all(|k| low[k].is_finite() && high[k].is_finite() && low[k] <= high[k]);
-    let step = how.step > 0.0 && how.step <= 0.5;
-    let near_zero = how.near_zero.is_finite() && how.near_zero >= 0.0;
-    if !(bounds && step && near_zero && how.longest_mm > 0.0) {
-        return Err(FieldError::Range);
-    }
-    let mut lines = Vec::new();
-    let mut room = how.most_points;
-    let mut cancelled = false;
-    for &seed in seeds.iter().take(how.most_lines) {
-        cancelled = cancelled || !keep_going();
-        if cancelled || room == 0 {
-            break;
+    let mut job = TraceJob::new(source, seeds.to_vec(), *how, snapshot)?;
+    while job.step(keep_going) {}
+    Ok(job.finish())
+}
+
+/// Lines being traced, one at a time. It holds all it needs, so it can go to another thread, or
+/// be stepped a little in each frame where there is one thread only.
+#[derive(Debug, Clone)]
+pub struct TraceJob<S> {
+    source: S,
+    how: Tracing,
+    seeds: Vec<V3>,
+    low: V3,
+    high: V3,
+    room: usize,
+    cancelled: bool,
+    made: StreamLines,
+}
+
+impl<S: VectorSource> TraceJob<S> {
+    /// Checks the numbers and traces nothing yet.
+    ///
+    /// # Errors
+    /// As [`trace`].
+    pub fn new(
+        source: S,
+        seeds: Vec<V3>,
+        how: Tracing,
+        snapshot: SnapshotKey,
+    ) -> Result<Self, FieldError> {
+        let (low, high) = source.bounds();
+        let bounds = (0..3).all(|k| low[k].is_finite() && high[k].is_finite() && low[k] <= high[k]);
+        let step = how.step > 0.0 && how.step <= 0.5;
+        let near_zero = how.near_zero.is_finite() && how.near_zero >= 0.0;
+        if !(bounds && step && near_zero && how.longest_mm > 0.0) {
+            return Err(FieldError::Range);
         }
-        let walk = |sign, room| {
-            Walk {
-                source,
-                how,
-                keep_going,
-                low,
-                high,
-                sign,
-            }
-            .from(seed, room)
+        Ok(Self {
+            source,
+            seeds,
+            low,
+            high,
+            room: how.most_points,
+            how,
+            cancelled: false,
+            made: StreamLines {
+                lines: Vec::new(),
+                origin: Origin::Traced,
+                snapshot,
+                untraced: 0,
+            },
+        })
+    }
+
+    fn walk(&self, keep_going: &dyn Fn() -> bool, sign: f64, room: usize) -> (Path, End) {
+        let walk = Walk {
+            source: &self.source,
+            how: &self.how,
+            keep_going,
+            low: self.low,
+            high: self.high,
+            sign,
         };
-        let (path, ends) = match how.direction {
+        // Only asked for with a seed at hand.
+        let seed = self.seeds.get(self.made.lines.len());
+        seed.map_or((Path::new(), End::Seed), |s| walk.from(*s, room))
+    }
+
+    /// Traces the line of the next seed. False once nothing is left to trace, a limit is reached
+    /// or `keep_going` said no.
+    pub fn step(&mut self, keep_going: &dyn Fn() -> bool) -> bool {
+        let next = self.made.lines.len();
+        let left = next < self.seeds.len() && next < self.how.most_lines && self.room > 0;
+        self.cancelled = self.cancelled || left && !keep_going();
+        if self.cancelled || !left {
+            return false;
+        }
+        let (path, ends) = match self.how.direction {
             Direction::Forward => {
-                let (path, end) = walk(1.0, room);
+                let (path, end) = self.walk(keep_going, 1.0, self.room);
                 (path, [End::Seed, end])
             }
             Direction::Backward => {
-                let (mut path, end) = walk(-1.0, room);
+                let (mut path, end) = self.walk(keep_going, -1.0, self.room);
                 path.reverse();
                 (path, [end, End::Seed])
             }
             Direction::Both => {
-                let (ahead, last) = walk(1.0, room);
+                let (ahead, last) = self.walk(keep_going, 1.0, self.room);
                 if ahead.is_empty() || matches!(last, End::Loop | End::Cancelled) {
                     let first = if last == End::Cancelled {
                         End::Seed
@@ -336,7 +420,8 @@ pub fn trace<S: VectorSource + ?Sized>(
                     (ahead, [first, last])
                 } else {
                     // Both ways hold the seed, which stays once.
-                    let (mut path, first) = walk(-1.0, room - ahead.len() + 1);
+                    let room = self.room - ahead.len() + 1;
+                    let (mut path, first) = self.walk(keep_going, -1.0, room);
                     path.reverse();
                     path.pop();
                     path.extend(ahead);
@@ -344,22 +429,29 @@ pub fn trace<S: VectorSource + ?Sized>(
                 }
             }
         };
-        cancelled = ends.contains(&End::Cancelled);
-        room = room.saturating_sub(path.len());
+        self.cancelled = ends.contains(&End::Cancelled);
+        self.room = self.room.saturating_sub(path.len());
         let (points, magnitudes): (Vec<V3>, Vec<f32>) = path.into_iter().unzip();
-        lines.push(FieldLine {
+        self.made.lines.push(FieldLine {
             points,
             magnitudes: Some(Samples::new(magnitudes)),
             ends: Some(ends),
         });
+        true
     }
-    Ok(StreamLines {
-        untraced: seeds.len() - lines.len(),
-        lines,
-        origin: Origin::Traced,
-        snapshot,
-    })
+
+    /// The lines traced so far.
+    #[must_use]
+    pub fn finish(self) -> StreamLines {
+        StreamLines {
+            untraced: self.seeds.len() - self.made.lines.len(),
+            ..self.made
+        }
+    }
 }
+
+/// Places on a line with the magnitude at each.
+type Path = Vec<(V3, f32)>;
 
 /// The smallest step as a part of the longest.
 const SMALLEST: f64 = 1.0 / 64.0;
@@ -468,7 +560,7 @@ impl<S: VectorSource + ?Sized> Walk<'_, S> {
         length(sub(off, scaled(seed.along, dot(off, seed.along)))) <= spacing * CLOSES
     }
 
-    fn from(&self, seed: V3, room: usize) -> (Vec<(V3, f32)>, End) {
+    fn from(&self, seed: V3, room: usize) -> (Path, End) {
         let seed = match self.look(seed) {
             Ok(spot) => spot,
             Err(End::NearZero) => {
@@ -486,7 +578,7 @@ impl<S: VectorSource + ?Sized> Walk<'_, S> {
         (path, end)
     }
 
-    fn follow(&self, seed: &Spot, room: usize, path: &mut Vec<(V3, f32)>) -> End {
+    fn follow(&self, seed: &Spot, room: usize, path: &mut Path) -> End {
         let mut spot = *seed;
         let mut left = self.how.longest_mm;
         let mut h = f64::INFINITY;
@@ -787,11 +879,50 @@ mod tests {
     }
 
     #[test]
+    fn a_job_done_in_steps_gives_what_one_go_gives() {
+        let source = field(|p| [-p[1], p[0], 0.2]);
+        let seeds = line_seeds([1.0, 0.0, 0.0], [4.0, 0.0, 0.0], 4).unwrap();
+        let (how, key) = (Tracing::default(), SnapshotKey::default());
+        let whole = trace(&source, &seeds, &how, key, &|| true).unwrap();
+        let mut job = TraceJob::new(&source, seeds, how, key).unwrap();
+        assert!(job.step(&|| true));
+        assert_eq!(job.clone().finish().untraced, 3);
+        while job.step(&|| true) {}
+        let made = job.finish();
+        assert_eq!(made.untraced, 0);
+        for (a, b) in made.lines.iter().zip(&whole.lines) {
+            assert_eq!((&a.points, a.ends), (&b.points, b.ends));
+        }
+    }
+
+    #[test]
+    fn grid_seeds_stand_where_there_are_values() {
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let grid = Grid2::over(&plane, [0.0; 2], [4.0, 2.0], [5, 3], |p| {
+            if p[0] > 3.0 {
+                Reading::None(Validity::Masked)
+            } else {
+                Reading::Value(1.0_f32)
+            }
+        });
+        let grid = grid.unwrap();
+        let seeds = grid_seeds(&grid, [2, 2]).unwrap();
+        assert_eq!(
+            seeds,
+            [[0.0; 3], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [2.0, 2.0, 0.0]]
+        );
+        assert_eq!(grid_seeds(&grid, [0, 1]), Err(FieldError::Size));
+    }
+
+    #[test]
     fn supplied_paths_are_told_apart_and_go_out_of_date() {
         let key = SnapshotKey {
             field: 4,
-            frame: Some(2),
-            phase_deg: Some(90.0),
+            frame: FrameId {
+                index: 2,
+                phase: Some(90.0),
+                ..FrameId::default()
+            },
         };
         let path = vec![[0.0; 3], [1.0; 3]];
         let made = StreamLines::supplied(vec![(path.clone(), None)], key).unwrap();
@@ -800,9 +931,15 @@ mod tests {
         assert!(made.matches(&key));
         for other in [
             SnapshotKey { field: 5, ..key },
-            SnapshotKey { frame: None, ..key },
             SnapshotKey {
-                phase_deg: Some(91.0),
+                frame: FrameId::default(),
+                ..key
+            },
+            SnapshotKey {
+                frame: FrameId {
+                    phase: Some(91.0),
+                    ..key.frame
+                },
                 ..key
             },
         ] {

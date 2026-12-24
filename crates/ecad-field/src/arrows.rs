@@ -128,7 +128,7 @@ impl ArrowStyle {
 /// One arrow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Arrow {
-    /// Where its tail is: the place of the sample.
+    /// Where its tail is: the place of the sample, unless [`Arrows::within`] slid it.
     pub from: V3,
     /// From tail to tip, in millimetres of the scene. Never without a direction.
     pub vector: V3,
@@ -136,6 +136,8 @@ pub struct Arrow {
     pub magnitude: f32,
     /// Index of the sample.
     pub sample: usize,
+    /// The place of the sample, where the vector holds.
+    pub at: V3,
 }
 
 /// A sample whose vector is 0 and so has no direction. A renderer draws a dot.
@@ -167,6 +169,49 @@ pub struct Arrows {
     pub most_removed: f64,
     /// The head's part of an arrow's length.
     pub head: f64,
+}
+
+/// Parts of an arrow's length that are looked at to keep it in a region.
+const PARTS: u32 = 16;
+
+impl Arrows {
+    /// Keeps the arrows within a region, such as the copper a current flows in. An arrow that
+    /// would leave it slides back along itself until it fits, still over its sample. One longer
+    /// than the region is there gets cut and counts as [`Self::shortened`]; one that has no room
+    /// at all counts as [`Self::skipped`].
+    ///
+    /// `inside` is asked at every 1/16 of an arrow, so a narrower gap can be missed.
+    #[must_use]
+    pub fn within(mut self, inside: impl Fn(V3) -> bool) -> Self {
+        self.zero.retain(|s| inside(s.at));
+        let mut kept = Vec::with_capacity(self.items.len());
+        for arrow in self.items {
+            let step = scaled(arrow.vector, 1.0 / f64::from(PARTS));
+            let run = |sign: f64, most: u32| {
+                let free = |n: &u32| inside(add(arrow.at, scaled(step, sign * f64::from(*n))));
+                (1..=most).take_while(free).count() as u32
+            };
+            let ahead = if inside(arrow.at) { run(1.0, PARTS) } else { 0 };
+            let back = if inside(arrow.at) {
+                run(-1.0, PARTS - ahead)
+            } else {
+                0
+            };
+            let parts = ahead + back;
+            if parts == 0 {
+                self.skipped += 1;
+                continue;
+            }
+            self.shortened += usize::from(parts < PARTS);
+            kept.push(Arrow {
+                from: sub(arrow.at, scaled(step, f64::from(back))),
+                vector: scaled(step, f64::from(parts)),
+                ..arrow
+            });
+        }
+        self.items = kept;
+        self
+    }
 }
 
 /// Keeps only the part of each vector along a surface, as for a surface current.
@@ -336,6 +381,7 @@ impl<'a> Maker<'a> {
             vector: scaled(direction, mm),
             magnitude: magnitude as f32,
             sample,
+            at: from,
         });
     }
 }
@@ -365,6 +411,33 @@ mod tests {
 
     fn style(length: ArrowLength) -> ArrowStyle {
         ArrowStyle::new(length, 2.0, 0.0)
+    }
+
+    #[test]
+    fn arrows_slide_to_stay_in_their_region_and_keep_their_length() {
+        let points = [
+            [0.2, 0.0, 0.0],
+            [2.8, 0.0, 0.0],
+            [1.5, 0.0, 0.0],
+            [9.0, 0.0, 0.0],
+        ];
+        let vectors = Samples::new(vec![[2.0, 0.0, 0.0]; 4]);
+        let style = ArrowStyle::new(ArrowLength::Direction, 1.0, 0.0);
+        let made = at_points(&points, &vectors, &Basis::World, &style, None).unwrap();
+        // A strip from 0 to 3, then one too narrow for an arrow.
+        let strip = |p: V3| (0.0..=3.0).contains(&p[0]);
+        let kept = made.clone().within(strip);
+        assert_eq!((kept.items.len(), kept.skipped, kept.shortened), (3, 1, 0));
+        for a in &kept.items {
+            assert!(strip(a.from) && strip(a.tip()), "{a:?}");
+            assert!((length(a.vector) - 1.0).abs() < 1e-12);
+            assert_eq!(a.at, points[a.sample]);
+        }
+        assert_eq!(kept.items[0].from, points[0], "moved without a need");
+        let narrow = made.within(|p| (1.2..=1.8).contains(&p[0]));
+        assert_eq!((narrow.items.len(), narrow.shortened), (1, 1));
+        let cut = narrow.items[0];
+        assert!(cut.from[0] >= 1.2 && cut.tip()[0] <= 1.8 && length(cut.vector) > 0.4);
     }
 
     #[test]

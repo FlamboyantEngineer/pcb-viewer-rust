@@ -46,7 +46,7 @@ pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};
 pub use sample::{Reading, Samples, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
-pub use trace::{SnapshotKey, StreamLines, Tracing, VectorSource};
+pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing, VectorSource};
 
 /// Why field data was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
