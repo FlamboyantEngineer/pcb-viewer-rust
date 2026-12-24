@@ -26,11 +26,25 @@ enum Field {
     Offset,
 }
 
+/// What is being typed, with all that is needed to take it after its field is gone.
+struct Typed {
+    field: Field,
+    id: egui::Id,
+    /// Where the field was drawn last.
+    place: egui::Rect,
+    /// What the field had at first.
+    shown: String,
+    text: String,
+    /// The part that was selected and the unit that was read.
+    instance: Option<u32>,
+    unit: LengthUnit,
+}
+
 /// The example.
 pub struct Viewer {
     pub(crate) view: Scene3dView,
     pub(crate) document: Document,
-    typed: Option<(Field, String)>,
+    typed: Option<Typed>,
     /// Why something was not done.
     message: Option<String>,
 }
@@ -130,30 +144,97 @@ impl Viewer {
         }
     }
 
-    /// A number that is taken when Enter is pressed or the field is left, and only if the person
-    /// changed its text: what is shown is rounded.
-    fn number(&mut self, ui: &mut Ui, field: Field, label: &str, shown: &str) -> Option<f64> {
-        let own = self.typed.as_ref().filter(|(f, _)| *f == field);
-        let mut text = own.map_or(shown, |(_, t)| t).to_owned();
+    /// A field with a number, which [`Self::leave`] takes.
+    fn number(&mut self, ui: &mut Ui, field: Field, label: &str, shown: &str) {
+        let own = self.typed.as_ref().filter(|t| t.field == field);
+        let mut text = own.map_or(shown, |t| &t.text).to_owned();
         let name = ui.label(label);
         let edit = TextEdit::singleline(&mut text);
         let response = ui.add_sized([76.0, 20.0], edit).labelled_by(name.id);
-        if response.has_focus() {
-            self.typed = Some((field, text));
-            return None;
+        let is_own = self.typed.as_ref().is_some_and(|t| t.field == field);
+        if !response.has_focus() {
+            if is_own {
+                self.leave(ui);
+            }
+            return;
         }
-        if !response.lost_focus() {
-            return None;
+        if !is_own {
+            // The focus came here from another field.
+            self.leave(ui);
         }
-        self.typed = None;
-        if text == shown || ui.input(|i| i.key_pressed(Key::Escape)) {
-            return None;
+        let typed = self.typed.get_or_insert_with(|| Typed {
+            field,
+            id: response.id,
+            place: response.rect,
+            shown: shown.to_owned(),
+            text: String::new(),
+            instance: self.view.selected_instance(),
+            unit: self.view.assembly.unit,
+        });
+        typed.place = response.rect;
+        typed.text = text;
+    }
+
+    /// Takes what was typed when its field has lost the focus or the pointer is pressed beside it,
+    /// before that press selects, drags or undoes anything.
+    fn leave_if_done(&mut self, ui: &Ui) {
+        let Some(typed) = &self.typed else {
+            return;
+        };
+        let is_pressed_beside = ui.input(|i| {
+            let at = i.pointer.interact_pos();
+            i.pointer.any_pressed() && at.is_some_and(|p| !typed.place.contains(p))
+        });
+        let id = typed.id;
+        if is_pressed_beside {
+            ui.memory_mut(|m| m.surrender_focus(id));
         }
-        let number = text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-        if number.is_none() {
-            self.message = Some(format!("{text:?} is no number"));
+        if !ui.memory(|m| m.has_focus(id)) {
+            self.leave(ui);
         }
-        number
+    }
+
+    /// Ends the typing. The number is taken unless Escape was pressed, and only if the person changed
+    /// the text: what is shown is rounded.
+    fn leave(&mut self, ui: &Ui) {
+        let Some(typed) = self.typed.take() else {
+            return;
+        };
+        if typed.text == typed.shown || ui.input(|i| i.key_pressed(Key::Escape)) {
+            return;
+        }
+        let number = typed.text.trim().parse::<f64>().ok();
+        match number.filter(|v| v.is_finite()) {
+            Some(number) => self.enter(&typed, number),
+            None => self.message = Some(format!("{:?} is no number", typed.text)),
+        }
+    }
+
+    fn enter(&mut self, typed: &Typed, number: f64) {
+        let mm = typed.unit.to_mm(number);
+        match typed.field {
+            Field::Position(i) => self.change_pose(typed.instance, |pose| pose.position[i] = mm),
+            Field::Rotation(i) => {
+                self.change_pose(typed.instance, |pose| pose.rotation[i] = number);
+            }
+            Field::Step => self.view.assembly.snap.length = LengthStep::Mm(mm),
+            Field::Turn => self.view.assembly.snap.angle = Some(number).filter(|v| *v > 0.0),
+            Field::Offset => {
+                if let Some(state) = self.view.align_state() {
+                    let mut how = state.how;
+                    how.offset = mm;
+                    self.set_alignment(how);
+                }
+            }
+        }
+    }
+
+    fn change_pose(&mut self, instance: Option<u32>, change: impl FnOnce(&mut Pose)) {
+        let pose = instance.and_then(|i| Some((i, self.view.data().instance_pose(i)?)));
+        if let Some((instance, mut to)) = pose {
+            change(&mut to);
+            self.set_pose(instance, to);
+        }
     }
 
     fn parts(&mut self, ui: &mut Ui) {
@@ -198,16 +279,12 @@ impl Viewer {
         if let LengthStep::Mm(mm) = snap.length {
             ui.horizontal(|ui| {
                 let label = format!("Step, {}", unit.symbol());
-                if let Some(v) = self.number(ui, Field::Step, &label, &unit.number(mm)) {
-                    self.view.assembly.snap.length = LengthStep::Mm(unit.to_mm(v));
-                }
+                self.number(ui, Field::Step, &label, &unit.number(mm));
             });
         }
         ui.horizontal(|ui| {
             let shown = snap.angle.unwrap_or_default().to_string();
-            if let Some(v) = self.number(ui, Field::Turn, "Turn step, °", &shown) {
-                self.view.assembly.snap.angle = Some(v).filter(|v| *v > 0.0);
-            }
+            self.number(ui, Field::Turn, "Turn step, °", &shown);
         });
         ui.horizontal(|ui| {
             let projection = &mut self.view.camera.projection;
@@ -224,19 +301,11 @@ impl Viewer {
             for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
                 let label = format!("{axis}, {}", unit.symbol());
                 let shown = unit.number(pose.position[i]);
-                if let Some(v) = self.number(ui, Field::Position(i), &label, &shown) {
-                    let mut to = pose;
-                    to.position[i] = unit.to_mm(v);
-                    self.set_pose(instance, to);
-                }
+                self.number(ui, Field::Position(i), &label, &shown);
                 // Rounded for reading; a person's own text is taken as it is.
                 let shown = ((pose.rotation[i] * 1e4).round() / 1e4 + 0.0).to_string();
                 let label = format!("R{}, °", axis.to_lowercase());
-                if let Some(v) = self.number(ui, Field::Rotation(i), &label, &shown) {
-                    let mut to = pose;
-                    to.rotation[i] = v;
-                    self.set_pose(instance, to);
-                }
+                self.number(ui, Field::Rotation(i), &label, &shown);
                 ui.end_row();
             }
         });
@@ -270,17 +339,14 @@ impl Viewer {
             }
         }
         let mut how = state.how;
-        ui.checkbox(&mut how.reversed, "Reversed");
+        if ui.checkbox(&mut how.reversed, "Reversed").changed() {
+            self.set_alignment(how);
+        }
         let unit = self.view.assembly.unit;
         ui.horizontal(|ui| {
             let label = format!("Offset, {}", unit.symbol());
-            if let Some(v) = self.number(ui, Field::Offset, &label, &unit.number(how.offset)) {
-                how.offset = unit.to_mm(v);
-            }
+            self.number(ui, Field::Offset, &label, &unit.number(how.offset));
         });
-        if how != state.how {
-            self.set_alignment(how);
-        }
         ui.horizontal(|ui| {
             let apply = egui::Button::new("Apply");
             if ui.add_enabled(state.proposal.is_some(), apply).clicked() {
@@ -340,6 +406,7 @@ impl Viewer {
     pub fn show(&mut self, ui: &mut Ui) {
         // The same picture whatever theme the system or the browser has.
         ui.ctx().set_theme(egui::Theme::Dark);
+        self.leave_if_done(ui);
         let panel = if ui.available_width() < NARROW {
             egui::Panel::bottom("panel").exact_size(ui.available_height() * 0.45)
         } else {
@@ -360,5 +427,237 @@ impl Viewer {
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::accesskit::{Node, NodeId, Role, TreeUpdate};
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, pos2, vec2};
+
+    use super::*;
+    use crate::parts::{BOARD_1, BOARD_2};
+
+    /// The window, without anything that draws it.
+    struct Window {
+        ctx: egui::Context,
+        viewer: Viewer,
+        tree: TreeUpdate,
+    }
+
+    /// A place in the view beside every part.
+    const NOWHERE: Pos2 = pos2(12.0, 12.0);
+
+    impl Window {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut window = Self {
+                ctx,
+                viewer: Viewer::new().unwrap(),
+                tree: TreeUpdate {
+                    nodes: Vec::new(),
+                    tree: None,
+                    tree_id: egui::accesskit::TreeId::ROOT,
+                    focus: NodeId(0),
+                },
+            };
+            window.viewer.view.select_instance(Some(BOARD_2)).unwrap();
+            window.settle();
+            window
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 900.0))),
+                events,
+                ..RawInput::default()
+            };
+            let mut output = self.ctx.run_ui(input, |ui| self.viewer.show(ui));
+            // Nodes come with their children in every frame.
+            self.tree = output.platform_output.accesskit_update.take().unwrap();
+            output.textures_delta.clear();
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn place(&self, wanted: impl Fn(&Node) -> bool, what: &str) -> Pos2 {
+            let found = self.tree.nodes.iter().find(|(_, n)| wanted(n));
+            let bounds = found.and_then(|(_, n)| n.bounds());
+            let Some(b) = bounds else {
+                panic!("{what} is not in the window");
+            };
+            pos2(
+                f64::midpoint(b.x0, b.x1) as f32,
+                f64::midpoint(b.y0, b.y1) as f32,
+            )
+        }
+
+        fn field(&self, label: &str) -> Pos2 {
+            let is_label =
+                |n: &Node| n.role() == Role::Label && [n.value(), n.label()].contains(&Some(label));
+            let ids: Vec<NodeId> = (self.tree.nodes.iter())
+                .filter(|(_, n)| is_label(n))
+                .map(|(id, _)| *id)
+                .collect();
+            let is_named = |n: &Node| n.labelled_by().iter().any(|id| ids.contains(id));
+            self.place(is_named, label)
+        }
+
+        fn button(&self, label: &str) -> Pos2 {
+            self.place(
+                |n| n.role() != Role::Label && n.label() == Some(label),
+                label,
+            )
+        }
+
+        fn pointer(&mut self, pos: Pos2, pressed: bool) {
+            self.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.pointer(pos, true);
+            self.pointer(pos, false);
+            self.settle();
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.frame(vec![event(true), event(false)]);
+            self.settle();
+        }
+
+        /// Replaces what a field has, and stays in it.
+        fn write(&mut self, label: &str, text: &str) {
+            self.click(self.field(label));
+            for _ in 0..12 {
+                self.key(Key::Backspace, Modifiers::NONE);
+                self.key(Key::Delete, Modifiers::NONE);
+            }
+            self.frame(vec![Event::Text(text.to_owned())]);
+            self.settle();
+        }
+
+        fn pose(&self, instance: u32) -> Pose {
+            self.viewer.view.data().instance_pose(instance).unwrap()
+        }
+
+        /// The number went to the second board, as one step of the history, and nowhere else.
+        fn assert_moved(&self, wanted: Pose) {
+            assert_eq!(self.pose(BOARD_2), wanted);
+            assert_eq!(self.viewer.document.part(BOARD_2).unwrap().pose, wanted);
+            assert_eq!(self.viewer.document.undoable(), 1);
+            assert_eq!(self.pose(BOARD_1), Pose::at([-20.0, 20.0, 0.0]));
+        }
+    }
+
+    fn at_x(x: f64) -> Pose {
+        Pose::at([x, 20.0, 0.0])
+    }
+
+    #[test]
+    fn a_number_is_taken_when_an_earlier_or_a_later_field_is_clicked() {
+        for next in ["X, mm", "Rx, °", "Y, mm", "Rz, °"] {
+            let mut window = Window::new();
+            window.write("Ry, °", "15");
+            assert_eq!(window.pose(BOARD_2), at_x(20.0), "too early");
+            window.click(window.field(next));
+            let mut wanted = at_x(20.0);
+            wanted.rotation[1] = 15.0;
+            window.assert_moved(wanted);
+        }
+    }
+
+    #[test]
+    fn a_number_is_taken_with_enter_and_tab() {
+        for (key, modifiers) in [
+            (Key::Enter, Modifiers::NONE),
+            (Key::Tab, Modifiers::NONE),
+            (Key::Tab, Modifiers::SHIFT),
+        ] {
+            let mut window = Window::new();
+            window.write("X, mm", "33.25");
+            window.key(key, modifiers);
+            window.assert_moved(at_x(33.25));
+        }
+    }
+
+    #[test]
+    fn a_number_is_taken_when_the_view_is_clicked_or_dragged() {
+        let mut window = Window::new();
+        window.write("X, mm", "33.25");
+        window.click(NOWHERE);
+        window.assert_moved(at_x(33.25));
+
+        let mut window = Window::new();
+        window.write("X, mm", "33.25");
+        window.pointer(NOWHERE, true);
+        window.frame(vec![Event::PointerMoved(NOWHERE + vec2(60.0, 30.0))]);
+        window.pointer(NOWHERE + vec2(60.0, 30.0), false);
+        window.settle();
+        window.assert_moved(at_x(33.25));
+    }
+
+    #[test]
+    fn a_number_stays_with_its_part_and_its_unit() {
+        let mut window = Window::new();
+        window.write("X, mm", "33.25");
+        window.click(window.button("Board 1"));
+        assert_eq!(window.viewer.view.selected_instance(), Some(BOARD_1));
+        window.assert_moved(at_x(33.25));
+
+        let mut window = Window::new();
+        window.write("X, mm", "33.25");
+        window.click(window.button("mil"));
+        assert_eq!(window.viewer.view.assembly.unit, LengthUnit::Mil);
+        window.assert_moved(at_x(33.25));
+    }
+
+    #[test]
+    fn undo_takes_back_the_number_that_was_just_typed() {
+        let mut window = Window::new();
+        window.viewer.set_pose(BOARD_2, at_x(25.0));
+        window.settle();
+        window.write("X, mm", "33.25");
+        window.click(window.button("Undo"));
+        window.assert_moved(at_x(25.0));
+    }
+
+    #[test]
+    fn escape_and_text_that_is_no_number_leave_the_part_where_it_is() {
+        let mut window = Window::new();
+        window.write("X, mm", "33.25");
+        window.key(Key::Escape, Modifiers::NONE);
+        window.click(NOWHERE);
+        assert_eq!(window.pose(BOARD_2), at_x(20.0));
+
+        let mut window = Window::new();
+        window.write("X, mm", "3x");
+        window.click(window.field("Y, mm"));
+        assert_eq!(window.pose(BOARD_2), at_x(20.0));
+        assert_eq!(
+            window.viewer.message.as_deref(),
+            Some("\"3x\" is no number")
+        );
+        assert_eq!(window.viewer.document.undoable(), 0);
     }
 }

@@ -52,9 +52,10 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 - **3.2** The host selects with `select_instance`. This gives no event.
 - **3.3** At the pivot of the selected instance are three arrows named X, Y and Z and three arcs, along and
   about the axes of the scene. They keep their size on the screen, in perspective and in parallel
-  projection. The one under the pointer and the one that is dragged are bright. An arrow that points at the
-  eye is drawn beside the others and is dragged up and down. Each arc lies in the quarter nearest to the
-  eye. `set_pivot` moves the pivot, which is the origin of the instance at first. It changes no pose.
+  projection. The one under the pointer and the one that is dragged are bright. An arrow stays on its axis
+  from every side: one that points at the eye is seen as its tip over the pivot, and is dragged up and
+  down. Each arc lies in the quarter nearest to the eye. `set_pivot` moves the pivot, which is the origin
+  of the instance at first. It changes no pose.
 - **3.4** A handle comes before what is behind it. During its drag the camera, hovering and the selection
   stay as they are, and the component behind is not reported.
 - **3.5** `Scene3dEvents::assembly` tells `Began`, any number of `Previewed`, and one `Committed` with the

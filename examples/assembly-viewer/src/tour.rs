@@ -210,7 +210,19 @@ impl Script {
             s.handles(BOARD_2);
         }
         s.shot("orthographic");
-        s.run(|v| {
+        // Along X, so that its arrow points at the eye.
+        let before = Rc::new(Cell::new(None));
+        let camera = Rc::clone(&before);
+        s.run(move |v| {
+            before.set(Some(v.view.camera));
+            v.view.camera.projection = Projection::Perspective;
+            v.view.camera.yaw = 4.0;
+            v.view.camera.pitch = 3.0;
+            Ok(())
+        });
+        s.shot("end-on");
+        s.run(move |v| {
+            v.view.camera = camera.take().unwrap_or(v.view.camera);
             v.view.camera.projection = Projection::Perspective;
             v.set_pose(BOARD_2, Pose::at([12.7, 20.0, 0.0]));
             v.view.assembly.unit = LengthUnit::Mil;
