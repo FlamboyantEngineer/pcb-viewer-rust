@@ -41,6 +41,12 @@ fn fonts_for(spec: &PictureSpec<'_>) -> Arc<fontdb::Database> {
     Arc::new(fonts(spec.mono_font))
 }
 
+/// The fonts that [`render_svg`] sets text in, for a caller that looks into a document before it
+/// is drawn: `resvg::usvg::Options::fontdb`.
+pub fn svg_fonts() -> Arc<fontdb::Database> {
+    fonts_for(&PictureSpec::default())
+}
+
 /// The SVG document `svg` with its longer side `spec.max_px` pixels long, over `background`, or
 /// see-through where nothing is drawn. Its text is set in the bundled faces, and monospaced text
 /// in the font of `spec`, or that of the process ([`lettering::set_mono`]). A file or address the
@@ -131,6 +137,22 @@ mod tests {
             ..spec(200)
         };
         assert_eq!(text("monospace", &mono), text("serif", &spec(200)));
+    }
+
+    /// PV-RAST-7.1: who reads a document first sees the text that is drawn.
+    #[test]
+    fn a_document_measured_with_the_same_fonts_has_its_text() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><text x="5" y="40" font-size="40" font-family="serif">Wi</text></svg>"#;
+        let width = |fontdb| {
+            let options = usvg::Options {
+                fontdb,
+                ..usvg::Options::default()
+            };
+            let tree = usvg::Tree::from_str(svg, &options).unwrap();
+            tree.root().abs_bounding_box().width()
+        };
+        assert!(width(svg_fonts()) > 30.0);
+        assert!(width(Arc::default()) < 1.0, "no installed font is used");
     }
 
     /// PV-RAST-7.1: a document cannot show a file of this machine.

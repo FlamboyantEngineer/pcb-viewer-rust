@@ -1,7 +1,7 @@
 //! The measurements of a board as rows of a table, each with what it was measured for.
 
 use super::{DiffPairSegment, LayerDelay, NetLengths, PadRef, PadToPad, XSignalLength};
-use crate::board::{Board, DiffPair, LengthRule, NetId, XSignal};
+use crate::board::{Board, DiffPair, LengthRule, NetId, Pad, XSignal};
 
 /// The signals that [`Lengths::xsignals`](super::Lengths::xsignals) has an entry for, in its order: those between two
 /// pins or more.
@@ -121,6 +121,29 @@ impl Row<'_> {
             }
             Self::Signal(s, _) => s.pins.iter().any(|p| is(&p.designator)),
             Self::Skipped(_) | Self::Pair(_, None) | Self::Rule(_) | Self::Layer(_) => false,
+        }
+    }
+
+    /// [`Row::references`], and for a row without measured ends whether the part has a pad on its nets: a net that
+    /// was not measured, or a pair without a segment. So a search for a part also finds what is missing about it.
+    pub fn touches(self, board: &Board, is: impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Skipped(_) | Self::Pair(_, None) => {
+                let nets = self.nets(board);
+                let on_nets = |p: &&Pad| p.net.is_some_and(|n| nets.contains(&n));
+                let mut parts = board
+                    .pads
+                    .iter()
+                    .filter(on_nets)
+                    .filter_map(|p| p.component);
+                parts.any(|c| board.components.get(c).is_some_and(|c| is(&c.designator)))
+            }
+            Self::Path(..)
+            | Self::Unrouted(..)
+            | Self::Pair(_, Some(_))
+            | Self::Signal(..)
+            | Self::Rule(_)
+            | Self::Layer(_) => self.references(is),
         }
     }
 
