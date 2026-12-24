@@ -1831,8 +1831,8 @@ mod gl {
         ghost: Option<glow::UniformLocation>,
         gaps: Option<glow::UniformLocation>,
         clip: Option<glow::UniformLocation>,
-        density: Option<glow::UniformLocation>,
         pattern: Option<glow::UniformLocation>,
+        period: Option<glow::UniformLocation>,
     }
 
     impl Uniforms {
@@ -1853,8 +1853,8 @@ mod gl {
                 ghost: at("u_ghost"),
                 gaps: at("u_gaps"),
                 clip: at("u_clip"),
-                density: at("u_density"),
                 pattern: at("u_pattern"),
+                period: at("u_period"),
             }
         }
     }
@@ -2075,6 +2075,7 @@ mod gl {
                 let planes = super::Clip::equations(fields.cut.of(m));
                 unsafe {
                     gl.uniform_1_i32(u.pattern.as_ref(), mark.sign as i32);
+                    gl.uniform_1_f32(u.period.as_ref(), mark.period);
                     gl.uniform_4_f32(u.color.as_ref(), r, g, b, a);
                     gl.uniform_4_f32_slice(u.clip.as_ref(), planes.as_flattened());
                     gl.uniform_matrix_4_f32_slice(u.model.as_ref(), false, &m.transform);
@@ -2238,7 +2239,6 @@ mod gl {
                 gl.uniform_matrix_4_f32_slice(u.vp.as_ref(), false, vp);
                 gl.uniform_3_f32(u.view.as_ref(), view_dir[0], view_dir[1], view_dir[2]);
                 gl.uniform_3_f32(u.eye.as_ref(), eye[0], eye[1], eye[2]);
-                gl.uniform_1_f32(u.density.as_ref(), fields.density);
                 let board = data.meshes.len();
                 let bodies = board + net.map_or(0, |n| n.meshes.len());
                 let mut offset = (0.0, 0.0);
@@ -2366,6 +2366,11 @@ mod gl {
                         };
                         let pattern = painted.map_or(0, |look| look.pattern);
                         gl.uniform_1_i32(u.pattern.as_ref(), pattern);
+                        let period = match cap {
+                            Some(_) => super::cut::hatch(data.bounds),
+                            None => painted.map_or(0.0, |look| look.period),
+                        };
+                        gl.uniform_1_f32(u.period.as_ref(), period);
                         let (surface, finish, color) = if on_net {
                             super::Look::surface(m, true)
                         } else if painted.is_some() {

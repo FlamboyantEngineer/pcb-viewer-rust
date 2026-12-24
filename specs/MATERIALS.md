@@ -57,7 +57,9 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
 - **3.8** A cut face has the colour of the solid it cuts. The cut face of a mesh with several regions is
   grey and no region is found on it: triangles do not say how far below the surface a solid goes.
 - **3.9** Dots mark an estimated material, a hatch a missing one, a cross-hatch a conflict and dashes
-  one that is out of date. The legend shows the same signs beside words.
+  one that is out of date. The legend shows the same signs beside words. A sign lies on its surface like
+  a print: it moves, turns and grows with the solid, whatever the camera does. Its size follows from
+  the area of the region. From so far that it is finer than the pixels, its mean colour is left.
 - **3.10** Selected regions stand out while the rest fades by `Scene3dView::dim`, and so do the regions
   of the components that the host has selected.
 - **3.11** Materials are opaque, with light and shade and without the reflections of the surface.
@@ -89,6 +91,8 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
   hides them. Everything but its two regions is shown as the others are, whatever is isolated.
 - **5.6** Up to six patches have their text in the view. With more, only that of the interface looked at
   is there.
+- **5.7** The stripes of a patch and those of the surfaces looked at lie on the contact as a sign does on
+  its region (3.9). Those of pieces beside each other meet.
 
 ## PV-MAT-6 Legend
 

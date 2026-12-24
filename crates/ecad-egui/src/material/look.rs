@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use ecad_field::V3;
+use ecad_field::geometry::{add, cross, sub};
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
 use super::{Coloring, Mark, Material, RegionState};
@@ -177,63 +179,119 @@ impl Mark {
         }
     }
 
-    /// Fills a convex shape on the screen: bonded is full, isolated has crossed lines, a resistance
-    /// slanted ones and what is unresolved level ones.
+    /// How strongly the whole patch is coloured, from 0 to 1.
+    pub fn strength(self) -> f32 {
+        match self {
+            Self::Bonded => 0.6,
+            Self::Isolated => 0.15,
+            Self::Resistance => 0.2,
+            Self::Unresolved => 0.1,
+        }
+    }
+
+    /// Across which directions it has stripes: isolated has crossed ones, a resistance slanted ones
+    /// and what is unresolved level ones.
+    fn across(self) -> &'static [egui::Vec2] {
+        const UP: egui::Vec2 = egui::vec2(1.0, 1.0);
+        const DOWN: egui::Vec2 = egui::vec2(1.0, -1.0);
+        const LEVEL: egui::Vec2 = egui::vec2(0.0, 1.0);
+        match self {
+            Self::Bonded => &[],
+            Self::Isolated => &[UP, DOWN],
+            Self::Resistance => &[UP],
+            Self::Unresolved => &[LEVEL],
+        }
+    }
+
+    /// Fills a convex shape of the legend.
     pub fn fill(self, points: &[Pos2]) -> Vec<Shape> {
         let color = self.color();
-        let full = |strength: f32| {
-            Shape::convex_polygon(
-                points.to_vec(),
-                color.gamma_multiply(strength),
-                Stroke::NONE,
-            )
-        };
-        let lines = |across: egui::Vec2| hatch(points, across, 7.0, Stroke::new(1.5, color));
-        let mut out = Vec::new();
-        match self {
-            Self::Bonded => out.push(full(0.6)),
-            Self::Isolated => {
-                out.push(full(0.15));
-                out.extend(lines(egui::vec2(1.0, 1.0)));
-                out.extend(lines(egui::vec2(1.0, -1.0)));
-            }
-            Self::Resistance => {
-                out.push(full(0.2));
-                out.extend(lines(egui::vec2(1.0, 1.0)));
-            }
-            Self::Unresolved => {
-                out.push(full(0.1));
-                out.extend(lines(egui::vec2(0.0, 1.0)));
-            }
+        let fill = |points, color| Shape::convex_polygon(points, color, Stroke::NONE);
+        let mut out = vec![fill(points.to_vec(), color.gamma_multiply(self.strength()))];
+        for across in self.across() {
+            let stripes = stripes(points, *across, 7.0);
+            out.extend(stripes.into_iter().map(|s| fill(s, color)));
         }
         out
     }
+
+    /// The stripes on a flat convex shape of the scene. They depend on the place in the scene alone,
+    /// so those of neighbouring shapes meet.
+    pub fn stripes_on(self, shape: &[V3], step: f64) -> Vec<Vec<V3>> {
+        let Some(first) = shape.first() else {
+            return Vec::new();
+        };
+        // The shape is laid along the two axes that it faces least, as in `scene.frag`.
+        let edges = shape.iter().zip(shape.iter().cycle().skip(1));
+        let normal = edges.fold([0.0; 3], |sum, (a, b)| {
+            add(sum, cross(sub(*a, *first), sub(*b, *first)))
+        });
+        let [x, y, z] = normal.map(f64::abs);
+        let (u, v, up) = if z >= x.max(y) {
+            (0, 1, 2)
+        } else if y >= x {
+            (0, 2, 1)
+        } else {
+            (1, 2, 0)
+        };
+        if normal[up] == 0.0 {
+            return Vec::new();
+        }
+        let flat = shape.iter().map(|p| pos2(p[u] as f32, p[v] as f32));
+        let flat: Vec<Pos2> = flat.collect();
+        let lift = |p: Pos2| {
+            let mut out = [0.0; 3];
+            (out[u], out[v]) = (f64::from(p.x), f64::from(p.y));
+            let slope = normal[u] * (out[u] - first[u]) + normal[v] * (out[v] - first[v]);
+            out[up] = first[up] - slope / normal[up];
+            out
+        };
+        let all = self
+            .across()
+            .iter()
+            .flat_map(|across| stripes(&flat, *across, step as f32));
+        all.map(|s| s.into_iter().map(lift).collect()).collect()
+    }
 }
 
-/// The parts inside a convex shape of the lines across `across`, `every` points apart. The lines are
-/// fixed on the screen, so those of neighbouring shapes meet.
-fn hatch(points: &[Pos2], across: egui::Vec2, every: f32, stroke: Stroke) -> Vec<Shape> {
+/// The size of a pattern on a surface of this area: the same share of a small and of a large one.
+pub(crate) fn period(area: f64) -> f32 {
+    (area.max(0.0).sqrt() / 10.0) as f32
+}
+
+/// The share of a step that a stripe takes.
+const STRIPE: f32 = 0.25;
+
+/// The parts of a convex shape in stripes across `across`, one every `every`.
+fn stripes(points: &[Pos2], across: egui::Vec2, every: f32) -> Vec<Vec<Pos2>> {
     let across = across.normalized();
     let height = |p: &Pos2| p.to_vec2().dot(across) / every;
     let low = points.iter().map(height).fold(f32::INFINITY, f32::min);
     let high = points.iter().map(height).fold(f32::NEG_INFINITY, f32::max);
-    // A shape seen from very near has no use for thousands of lines beside the screen.
+    // Without a size there is no number of stripes.
     if !(low.is_finite() && high.is_finite()) || high - low > 2000.0 {
         return Vec::new();
     }
-    let mut out = Vec::new();
-    let edges = || points.iter().zip(points.iter().cycle().skip(1));
-    for level in low.ceil() as i32..=high.floor() as i32 {
-        let level = level as f32;
-        let crossings = edges().filter_map(|(a, b)| {
-            let (from, to) = (height(a) - level, height(b) - level);
-            ((from < 0.0) != (to < 0.0)).then(|| a.lerp(*b, from / (from - to)))
-        });
-        if let [a, b] = crossings.collect::<Vec<_>>()[..] {
-            out.push(Shape::line_segment([a, b], stroke));
+    // The part of a shape where `sign * (height - level)` is not negative.
+    let keep = |shape: &[Pos2], level: f32, sign: f32| {
+        let mut out = Vec::new();
+        for (a, b) in shape.iter().zip(shape.iter().cycle().skip(1)) {
+            let (from, to) = (sign * (height(a) - level), sign * (height(b) - level));
+            if from >= 0.0 {
+                out.push(*a);
+            }
+            if (from >= 0.0) != (to >= 0.0) {
+                out.push(a.lerp(*b, from / (from - to)));
+            }
         }
-    }
-    out
+        out
+    };
+    let levels = low.floor() as i32..=high.floor() as i32;
+    let stripes = levels.map(|level| {
+        let above = keep(points, level as f32, 1.0);
+        keep(&above, level as f32 + STRIPE, -1.0)
+    });
+    stripes.filter(|s| s.len() > 2).collect()
 }
 
 #[cfg(test)]
@@ -266,21 +324,40 @@ mod tests {
         assert_eq!(given, [Color32::from_rgb(1, 2, 3), own[1]]);
     }
 
+    /// PV-MAT-5.7: stripes stay in their shape and lie on the plane that it is in.
     #[test]
-    fn hatching_stays_inside_its_shape() {
-        let shape = [pos2(0.0, 0.0), pos2(40.0, 5.0), pos2(30.0, 40.0)];
-        let lines = hatch(
-            &shape,
-            egui::vec2(1.0, 1.0),
-            7.0,
-            Stroke::new(1.0, Color32::RED),
-        );
-        assert!(lines.len() >= 5, "{}", lines.len());
-        let inside = Rect::from_points(&shape).expand(1.0);
-        assert!(
-            lines
-                .iter()
-                .all(|l| inside.contains_rect(l.visual_bounding_rect()))
-        );
+    fn stripes_lie_on_the_shape() {
+        let shape = [
+            [0.0, 0.0, 1.0],
+            [8.0, 0.0, 1.0],
+            [8.0, 6.0, 4.0],
+            [0.0, 6.0, 4.0],
+        ];
+        let stripes = Mark::Isolated.stripes_on(&shape, 0.5);
+        assert!(stripes.len() > 20, "{}", stripes.len());
+        for [x, y, z] in stripes.into_iter().flatten() {
+            assert!((z - 1.0 - y / 2.0).abs() < 1e-5, "off the plane");
+            assert!((-1e-5..=8.0 + 1e-5).contains(&x) && (-1e-5..=6.0 + 1e-5).contains(&y));
+        }
+        assert_eq!(Mark::Bonded.stripes_on(&shape, 0.5).len(), 0);
+        assert_eq!(Mark::Isolated.stripes_on(&shape, 0.0).len(), 0);
+    }
+
+    /// PV-MAT-5.7: a shape in two pieces has the stripes of the whole.
+    #[test]
+    fn stripes_of_neighbours_meet() {
+        let ring = |a: f64, b: f64| [[a, 0.0, 0.0], [b, 0.0, 0.0], [b, 4.0, 0.0], [a, 4.0, 0.0]];
+        let ends = |a, b, x: f64| {
+            let all = Mark::Resistance.stripes_on(&ring(a, b), 1.0);
+            let on = all
+                .into_iter()
+                .flatten()
+                .filter(|p| (p[0] - x).abs() < 1e-5);
+            let mut heights: Vec<i64> = on.map(|p| (p[1] * 1e3).round() as i64).collect();
+            heights.sort_unstable();
+            heights
+        };
+        assert_ne!(ends(0.0, 3.0, 3.0).len(), 0);
+        assert_eq!(ends(0.0, 3.0, 3.0), ends(3.0, 7.0, 3.0));
     }
 }

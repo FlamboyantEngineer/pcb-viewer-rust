@@ -180,6 +180,8 @@ pub struct Checked {
     places: BTreeMap<RegionId, usize>,
     /// By the place of the mesh in the scene.
     pub(crate) cover: Vec<Cover>,
+    /// The area of each region, by its place.
+    pub(crate) areas: Vec<f64>,
 }
 
 /// Who has the triangles of a mesh so far, solids and faces apart.
@@ -249,6 +251,10 @@ impl Work<'_> {
     }
 
     fn add(&mut self, region: Region) -> usize {
+        let (scene, index) = (self.scene, &self.index);
+        let find = |id: MeshId| scene.meshes.get(*index.get(&id)?);
+        let area = self.memory.prints.area(&region.parts, find);
+        self.out.areas.push(area);
         let at = self.out.regions.len();
         self.out.places.insert(region.id, at);
         self.out.regions.push(CheckedRegion {

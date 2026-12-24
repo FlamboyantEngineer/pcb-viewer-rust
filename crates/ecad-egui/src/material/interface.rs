@@ -3,6 +3,9 @@
 use std::fmt;
 use std::sync::Arc;
 
+use ecad_field::geometry::{cross, length, sub};
+
+use super::look::period;
 use super::{Feature, GeometryRevision, Part, Region, RegionId};
 use crate::scene3d::{MeshId, Scene3dData};
 
@@ -90,6 +93,18 @@ impl ContactPatch {
             polygons,
             places: places(scene, sides),
         }
+    }
+
+    /// The distance between its stripes, in millimetres.
+    pub(crate) fn step(&self) -> f64 {
+        let corner =
+            |p: &[f64; 3], a: &[f64; 3], b: &[f64; 3]| length(cross(sub(*a, *p), sub(*b, *p)));
+        let sizes = self.polygons.iter().filter_map(|polygon| {
+            let (first, rest) = polygon.split_first()?;
+            let pairs = rest.iter().zip(rest.iter().skip(1));
+            Some(pairs.map(|(a, b)| corner(first, a, b)).sum::<f64>() / 2.0)
+        });
+        f64::from(period(sizes.sum()))
     }
 
     /// Whether the sides are where they were.

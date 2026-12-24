@@ -16,7 +16,7 @@ const LIDS: [f64; 2] = [1.5, 2.5];
 
 /// The states that a picture is taken of. The same words open the web page in one:
 /// `index.html?show=isolated`.
-pub const SHOTS: [&str; 10] = [
+pub const SHOTS: [&str; 11] = [
     "original",
     "materials",
     "open",
@@ -26,6 +26,7 @@ pub const SHOTS: [&str; 10] = [
     "electrical",
     "contact",
     "replaced",
+    "turned",
     "field",
 ];
 
@@ -102,6 +103,11 @@ impl App {
                 looks.interface = Some(PAD_ON_CHIP);
             }
             "replaced" => self.replace_lid()?,
+            "turned" => {
+                self.view.camera.yaw = -20.0;
+                self.view.camera.pitch = 60.0;
+                self.replace_lid()?;
+            }
             _ => {}
         }
         if name != "field" {

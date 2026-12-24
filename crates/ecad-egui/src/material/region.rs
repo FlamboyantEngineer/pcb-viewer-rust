@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Weak};
 
+use ecad_field::geometry::{cross, length, sub};
 use pcb_scene3d::SceneLayer;
 
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
@@ -91,8 +92,23 @@ fn mix(hash: u64, value: u64) -> u64 {
 
 const SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// The buffers of a mesh and the number made of them.
-type Print = (Weak<[f32]>, Weak<[u32]>, u64);
+/// The buffers of a mesh, the number made of them and the area.
+type Print = (Weak<[f32]>, Weak<[u32]>, u64, f64);
+
+/// The area of some triangles of a mesh, in its own unit.
+pub(crate) fn area(mesh: &CpuMesh, indices: &[u32]) -> f64 {
+    let vertices = mesh.vertices.as_chunks::<6>().0;
+    let at = |i: u32| {
+        let vertex = vertices.get(i as usize)?;
+        Some([vertex[0], vertex[1], vertex[2]].map(f64::from))
+    };
+    let triangles = indices.as_chunks::<3>().0.iter();
+    let doubled = triangles.filter_map(|&[a, b, c]| {
+        let origin = at(a)?;
+        Some(length(cross(sub(at(b)?, origin), sub(at(c)?, origin))))
+    });
+    doubled.sum::<f64>() / 2.0
+}
 
 /// Numbers of meshes already read. Placements of one model share theirs.
 #[derive(Debug, Default)]
@@ -105,10 +121,10 @@ impl Fingerprints {
     /// that of a later buffer until then.
     pub fn sweep(&mut self) {
         self.known
-            .retain(|_, (v, i, _)| v.strong_count() > 0 && i.strong_count() > 0);
+            .retain(|_, (v, i, ..)| v.strong_count() > 0 && i.strong_count() > 0);
     }
 
-    fn mesh(&mut self, mesh: &CpuMesh) -> u64 {
+    fn mesh(&mut self, mesh: &CpuMesh) -> &Print {
         let read = || {
             let places = mesh.positions().flatten();
             // Zero has two signs that are the same place.
@@ -118,9 +134,9 @@ impl Fingerprints {
                 Arc::downgrade(&mesh.vertices),
                 Arc::downgrade(&mesh.indices),
             );
-            (vertices, indices, hash)
+            (vertices, indices, hash, area(mesh, &mesh.indices))
         };
-        self.known.entry(BufferKey::of(mesh)).or_insert_with(read).2
+        self.known.entry(BufferKey::of(mesh)).or_insert_with(read)
     }
 
     /// The geometry of parts of the meshes that `find` knows.
@@ -132,7 +148,7 @@ impl Fingerprints {
         let mut hash = SEED;
         for part in parts {
             let mesh = find(part.mesh)?;
-            hash = mix(hash, self.mesh(mesh));
+            hash = mix(hash, self.mesh(mesh).2);
             let count = mesh.indices.len() / 3;
             if let Some(triangles) = &part.triangles {
                 hash = mix(hash, triangles.len() as u64 + 1);
@@ -147,6 +163,29 @@ impl Fingerprints {
             }
         }
         (!parts.is_empty()).then_some(GeometryRevision(hash))
+    }
+
+    /// The area of parts, those that `find` does not know left out.
+    pub fn area<'a>(
+        &mut self,
+        parts: &[Part],
+        find: impl Fn(MeshId) -> Option<&'a CpuMesh>,
+    ) -> f64 {
+        let mut sum = 0.0;
+        for part in parts {
+            let Some(mesh) = find(part.mesh) else {
+                continue;
+            };
+            sum += match &part.triangles {
+                None => self.mesh(mesh).3,
+                Some(some) => {
+                    let all = mesh.indices.as_chunks::<3>().0;
+                    let own = some.iter().filter_map(|t| all.get(*t as usize));
+                    area(mesh, &own.flatten().copied().collect::<Vec<u32>>())
+                }
+            };
+        }
+        sum
     }
 }
 

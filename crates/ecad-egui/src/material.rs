@@ -42,7 +42,8 @@ pub(crate) use check::{Cover, Memory, interface_of};
 pub(crate) use interface::Mark;
 pub use interface::{ContactPatch, Interface, InterfaceSide, Link};
 pub use legend::material_legend;
-pub(crate) use look::{Sign, colors, paint_sign};
+pub(crate) use look::{Sign, colors, paint_sign, period};
+pub(crate) use region::area;
 pub use region::{Feature, GeometryRevision, Part, Region, RegionId};
 pub use view::{Channel, Coloring, MaterialEvent, MaterialView, Others};
 

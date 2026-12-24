@@ -32,7 +32,7 @@ python3 scripts/clean-build.py run --locked -p material-viewer -- isolated
 ```
 
 The word is a state to start in: `original`, `materials`, `open`, `isolated`, `selected`, `thermal`,
-`electrical`, `contact`, `replaced` or `field`. The web page takes it as `?show=isolated`.
+`electrical`, `contact`, `replaced`, `turned` (the same from elsewhere) or `field`. The web page takes it as `?show=isolated`.
 
 ## Pictures and checks without a screen
 

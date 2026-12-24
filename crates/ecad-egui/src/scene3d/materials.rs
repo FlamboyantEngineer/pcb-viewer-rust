@@ -13,8 +13,8 @@ use super::layers::Filter;
 use super::{BufferKey, CpuMesh, PickKey, Scene3dData, Scene3dEvents, Scene3dView};
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
-    Channel, Checked, CheckedInterface, Cover, Interface, InterfaceSide, Mark, MaterialMap,
-    MaterialView, Memory, Others, RegionId, Sign, colors, interface_of,
+    Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Mark,
+    MaterialMap, MaterialView, Memory, Others, RegionId, Sign, area, colors, interface_of, period,
 };
 
 /// How a piece of a mesh is drawn.
@@ -23,6 +23,8 @@ pub(super) struct Look {
     pub color: [f32; 4],
     /// `u_pattern` in `scene.frag`.
     pub pattern: i32,
+    /// The size of the pattern on the surface, in the unit of the mesh.
+    pub period: f32,
     /// How much of it is seen, from 0 to 1.
     pub presence: f32,
     /// How far it fades toward the background.
@@ -43,6 +45,8 @@ pub(super) struct Marked {
     pub mesh: usize,
     pub indices: Option<Arc<[u32]>>,
     pub sign: Sign,
+    /// The width of its stripes, in millimetres.
+    pub period: f32,
 }
 
 /// The materials of one frame, for drawing and picking.
@@ -152,6 +156,7 @@ impl MaterialFrame {
             Look {
                 color: rgba(sign.base(color)),
                 pattern: sign as i32,
+                period: period(checked.areas.get(at).copied().unwrap_or_default()),
                 presence: if is_shown { 1.0 } else { rest },
                 fade: if fades { key.dim.clamp(0.0, 1.0) } else { 0.0 },
             }
@@ -167,6 +172,7 @@ impl MaterialFrame {
             for (side, sign) in interface.sides.iter().zip([Sign::First, Sign::Second]) {
                 frame.mark(scene, side, sign);
             }
+            frame.size_stripes(scene);
         }
         if view.interfaces {
             let is_seen = |id: &RegionId| {
@@ -184,6 +190,19 @@ impl MaterialFrame {
         frame
     }
 
+    /// Gives both surfaces of an interface the stripes of the smaller one, as they lie between each
+    /// other.
+    fn size_stripes(&mut self, scene: &Scene3dData) {
+        let mut areas = [0.0; 2];
+        for mark in &self.marked {
+            let mesh = scene.meshes.get(mark.mesh);
+            let own = mesh.map(|m| area(m, mark.indices.as_ref().unwrap_or(&m.indices)));
+            areas[usize::from(mark.sign == Sign::Second)] += own.unwrap_or_default();
+        }
+        let wide = 1.3 * period(areas[0].min(areas[1]));
+        self.marked.iter_mut().for_each(|m| m.period = wide);
+    }
+
     fn mark(&mut self, scene: &Scene3dData, side: &InterfaceSide, sign: Sign) {
         for face in &side.faces {
             let mesh = scene.meshes.iter().position(|m| m.id == face.mesh);
@@ -199,6 +218,7 @@ impl MaterialFrame {
                 mesh,
                 indices,
                 sign,
+                period: 0.0,
             });
         }
         if !side.faces.is_empty() {
@@ -213,6 +233,7 @@ impl MaterialFrame {
                     mesh,
                     indices: None,
                     sign,
+                    period: 0.0,
                 }),
                 Cover::Nothing | Cover::Whole(_) => {}
                 Cover::Split(list) => {
@@ -221,6 +242,7 @@ impl MaterialFrame {
                         mesh,
                         indices: Some(Arc::clone(&slice.indices)),
                         sign,
+                        period: 0.0,
                     }));
                 }
             }
@@ -257,6 +279,7 @@ impl MaterialFrame {
             Look {
                 color: MIXED,
                 pattern: Sign::Plain as i32,
+                period: 0.0,
                 presence: most,
                 fade: first.fade,
             }
@@ -272,6 +295,8 @@ impl MaterialFrame {
 /// A contact patch on the screen.
 struct Placed {
     id: u64,
+    /// Its pieces in the scene, without what is cut away.
+    shapes: Vec<Vec<V3>>,
     pieces: Vec<Vec<Pos2>>,
     /// The lines around all pieces together.
     outline: Vec<[Pos2; 2]>,
@@ -536,7 +561,7 @@ impl Scene3dView {
         let clip = self.clip.as_ref().filter(|c| c.cuts_everything());
         let planes: Vec<&Plane> = clip.into_iter().flat_map(super::Clip::planes).collect();
         let polygons = &interface.patch.as_ref()?.polygons;
-        let mut pieces = Vec::new();
+        let (mut shapes, mut pieces) = (Vec::new(), Vec::new());
         // An edge that two pieces share is inside.
         let mut edges: BTreeMap<[[i64; 3]; 2], (usize, [Pos2; 2])> = BTreeMap::new();
         for polygon in polygons {
@@ -560,6 +585,7 @@ impl Scene3dView {
                 edge.0 += 1;
             }
             pieces.push(points);
+            shapes.push(left);
         }
         let outline = edges.into_values().filter(|(n, _)| *n == 1).map(|(_, e)| e);
         let outline = outline.collect();
@@ -571,6 +597,7 @@ impl Scene3dView {
             outline,
             middle,
             top,
+            shapes,
             pieces,
         })
     }
@@ -593,8 +620,18 @@ impl Scene3dView {
             let mark = Mark::from(link);
             // The marked surfaces of the interface looked at stay to be seen.
             if !is_looked_at {
-                let shapes = patch.pieces.iter().flat_map(|p| mark.fill(p));
-                painter.extend(shapes);
+                let color = mark.color();
+                let fill =
+                    |points: Vec<Pos2>, color| Shape::convex_polygon(points, color, Stroke::NONE);
+                let faint = color.gamma_multiply(mark.strength());
+                painter.extend(patch.pieces.iter().map(|p| fill(p.clone(), faint)));
+                let step = interface.patch.as_ref().map_or(1.0, ContactPatch::step);
+                for stripe in patch.shapes.iter().flat_map(|s| mark.stripes_on(s, step)) {
+                    let points = stripe.iter().map(|p| self.project(p.map(|v| v as f32)));
+                    if let Some(points) = points.collect::<Option<Vec<Pos2>>>() {
+                        painter.add(fill(points, color));
+                    }
+                }
             }
             let width = if is_looked_at { 3.0 } else { 1.5 };
             let line = |e: &[Pos2; 2]| Shape::line_segment(*e, Stroke::new(width, mark.color()));
