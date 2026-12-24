@@ -30,6 +30,12 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   outside the outline removes and adds nothing. The drawings of boards and shapes hold such polygons
   as separate simple fills, for which every fill rule gives the same picture;
   `tess::resolve_fill` does the same for other rings.
+- **1.10** `Owner::net` and `Owner::component` give the net and the component behind a board owner: the
+  component of a pad, and of a track or zone that is part of a footprint. An index the board does
+  not have, and an owner on a sheet, give `None`.
+- **1.11** With the feature `images`, `Image::pixels` reads an embedded PNG, JPEG or BMP, told by its
+  bytes and not by its stated type, and makes it smaller than a side the caller names. An image
+  over 8192 pixels a side or 64 MiB, a damaged one and any other format give `None`.
 
 ## PV-DRAW-2 Boards
 
@@ -55,6 +61,16 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   layer.
 - **2.12** `Board::outlines` and `cutouts` give the filled board area, `Drawing::substrate`. The outline
   layer shows the graphics on `Layer::BoardOutline`; without such graphics there is no outline line.
+- **2.13** `Drawing::seen_from(board, &options)` turns a drawing into what `board_drawing` gives with
+  these options, such as the other side. The layers change order, opacity and default visibility;
+  their items are neither made again nor copied.
+- **2.14** `DrawLayer::layer` is the board layer a drawing layer shows, `None` for the holes, the pad
+  labels and a sheet; `Drawing::layer_of` finds it. `DrawLayer::is_chosen` says whether a picture
+  of some layers shows it: the holes follow their own switch, and without a choice the layers
+  visible by default are shown.
+- **2.15** `Drawing::physical_order(board)` lists the layers from the top face down, the same from
+  either side: the stackup, then `Board::layers`, each in the order of the source, then the rest,
+  the holes last.
 
 ## PV-DRAW-3 Sheets
 
@@ -114,6 +130,10 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **4.4** A component is hit inside its courtyard, or its silkscreen or fabrication outline when it has
   none, and on its pads.
 - **4.5** `intersecting` lists what a selection box touches.
+- **4.6** `Owner::kind` is the kind of an object and `OwnerKinds` a set of kinds. A view that lets a
+  person choose what can be picked takes the first owner of a hit that `OwnerKinds::allow`s, for the
+  pointer and for a click alike.
+- **4.7** `Bounds::around` is the box around several owners, for framing them.
 
 ## PV-DRAW-5 Triangles
 
@@ -138,6 +158,19 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **6.5** The line stops where the figure covers it: the whole length of an arrow, half that of a
   circle or square, nothing for an open arrow, less half the figure's own pen. A line shorter than
   what its two figures cover is not drawn. A polyline gives up at most its first and last segment.
+
+## PV-DRAW-7 Pad labels
+
+- **7.1** `board::pad_labels(board, layer)` places the number and net of each pad with copper on a layer:
+  in the middle of that copper, turned and offset with the pad. In free-form copper and trapezoids it
+  is the point farthest from the edges.
+- **7.2** A pad without a number has no label, nor has one that lies in a larger pad of the same number
+  and component, such as a thermal via.
+- **7.3** `PadLabel::lines` gives the lines that fit between a smallest and a largest font size: the
+  number, and the net below it where both fit. The net drops out first.
+- **7.4** `BoardOptions::pad_labels` (off) writes the numbers, or numbers and nets, of the side in view in
+  the layer `pad_labels` over all others: white with a dark rim, readable from that side, and not
+  pickable.
 
 ## Known gaps
 

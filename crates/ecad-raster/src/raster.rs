@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use ecad_draw::board::{BoardOptions, board_area, board_drawing_with_drill_spans};
+use ecad_draw::board::{BoardOptions, HOLES_KEY, board_area, board_drawing_with_drill_spans};
 use ecad_draw::{DrawLayer, Drawing, Item, Owner, Prim, Pt, TextFont, lettering};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
@@ -25,6 +25,15 @@ pub struct Image {
 }
 
 impl Image {
+    /// A picture without pixels.
+    pub(crate) fn none() -> Image {
+        Image {
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
+        }
+    }
+
     pub(crate) fn from_pixmap(p: &Pixmap) -> Image {
         let mut rgba = Vec::with_capacity(p.data().len());
         for c in p.pixels() {
@@ -478,12 +487,22 @@ pub(crate) fn mask_items<'a>(
 
 /// The drawing every capture and check of a frame is made from: all layers, seen from
 /// `side`, with outline-font text as filled ink.
+#[derive(Debug)]
 pub(crate) struct BoardDrawing {
     pub drawing: Drawing,
     pub spans: Vec<LayerSpan>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Boards flattened by [`drawing`] on this thread.
+    pub(crate) static FLATTENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Flattens `board`. [`BoardRenderer`](crate::BoardRenderer) keeps the result.
 pub(crate) fn drawing(board: &Board, side: Side) -> BoardDrawing {
+    #[cfg(test)]
+    FLATTENED.with(|n| n.set(n.get() + 1));
     let (mut drawing, spans) = board_drawing_with_drill_spans(
         board,
         &BoardOptions {
@@ -525,7 +544,7 @@ pub(crate) fn inked_text(it: Item, mono: Option<&lettering::Typeface<'_>>) -> Ve
 
 /// The drawing layer of `layer`, if the board has anything on it.
 pub(crate) fn draw_layer(d: &Drawing, layer: Layer) -> Option<&DrawLayer> {
-    d.layer(&layer.key())
+    d.layer_of(layer)
 }
 
 /// Coverage of `layer` on `frame`. With `nets`, only copper of those nets counts (plus,
@@ -605,7 +624,7 @@ fn layer_pixels(
         }
     }
     if (layer.is_copper() || layer == Layer::Drill)
-        && let Some(holes) = d.drawing.layer("holes")
+        && let Some(holes) = d.drawing.layer(HOLES_KEY)
     {
         for (it, span) in holes.items.iter().zip(&d.spans) {
             if layer == Layer::Drill {

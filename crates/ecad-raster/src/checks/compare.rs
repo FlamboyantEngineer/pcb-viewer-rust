@@ -1,15 +1,59 @@
 //! Generic comparison of two masks on one frame.
 
 use ecad_draw::Pt;
+use ecad_model::{Board, Layer};
 
+use std::collections::BTreeSet;
+
+use super::axes::Points;
 use super::{Canvas, palette};
-use crate::{Frame, Image, Mask};
+use crate::capture::{check_choice, check_net_choice};
+use crate::raster::ItemKind;
+use crate::renderer::BoardRenderer;
+use crate::{Frame, FrameSpec, Image, ImageSpec, Mask, Result};
+
+/// The copper or artwork on one side of a comparison.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
+pub struct MaskSpec {
+    /// Layers, taken together. `None`: every copper layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
+    pub layers: Option<Vec<Layer>>,
+    /// Only these nets. `None`: every net and what has none.
+    pub nets: Option<BTreeSet<usize>>,
+    /// Only these kinds of objects. `None`: all.
+    pub kinds: Option<Vec<ItemKind>>,
+}
+
+/// What to compare.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
+pub struct CompareRequest {
+    /// Frame of the measurement and the picture.
+    pub frame: FrameSpec,
+    /// One side.
+    pub a: MaskSpec,
+    /// The other side.
+    pub b: MaskSpec,
+    /// Skip the picture.
+    pub no_images: bool,
+}
 
 /// Areas of two masks and of their overlap.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct CompareReport {
+    /// Frame.
+    pub frame: Frame,
     /// Area of A, mm².
     pub a_mm2: f32,
     /// Area of B, mm².
@@ -24,7 +68,8 @@ pub struct CompareReport {
     pub iou: f32,
     /// Bounding box of the overlap, board millimetres.
     pub both_bounds: Option<[Pt; 2]>,
-    /// A only red, B only blue, both white, neither black.
+    /// A only red, B only blue, both white, neither black. Without pixels when the request
+    /// skips it.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub image: Image,
 }
@@ -36,20 +81,69 @@ pub struct CompareReport {
 ///
 /// Panics when the masks have different sizes.
 pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
+    compare_masks(frame, a, b, true)
+}
+
+/// Compares two selections of a board's copper or artwork.
+///
+/// # Errors
+///
+/// Fails on an unknown net, an empty list (`invalid_request`) or a frame that cannot be made.
+pub fn compare_layers(board: &Board, request: &CompareRequest) -> Result<CompareReport> {
+    compare_in(&BoardRenderer::new(board), request)
+}
+
+/// What the colours of the picture mean.
+pub(super) const LEGEND: &str = "Only A red, only B blue, both white";
+
+pub(super) fn compare_in(
+    on: &BoardRenderer<'_>,
+    request: &CompareRequest,
+) -> Result<CompareReport> {
+    for (spec, [layers, nets, kinds]) in [
+        (&request.a, ["a.layers", "a.nets", "a.kinds"]),
+        (&request.b, ["b.layers", "b.nets", "b.kinds"]),
+    ] {
+        check_choice(layers, spec.layers.as_deref())?;
+        check_net_choice(on.board, nets, spec.nets.as_ref())?;
+        check_choice(kinds, spec.kinds.as_deref())?;
+    }
+    let frame = Frame::for_board(on.board, &request.frame)?;
+    let mask = |spec: &MaskSpec| {
+        on.mask(
+            &frame,
+            &ImageSpec {
+                layers: spec.layers.clone(),
+                nets: spec.nets.clone().unwrap_or_default(),
+                kinds: spec.kinds.clone(),
+                ..ImageSpec::default()
+            },
+        )
+    };
+    Ok(compare_masks(
+        &frame,
+        &mask(&request.a),
+        &mask(&request.b),
+        !request.no_images,
+    ))
+}
+
+fn compare_masks(frame: &Frame, a: &Mask, b: &Mask, picture: bool) -> CompareReport {
     let both = a.and(b);
     let a_only = a.and_not(b);
     let b_only = b.and_not(a);
     let union = a.or(b).count();
-    let image = if frame.is_valid() {
+    let image = if picture && frame.is_valid() {
         let mut c = Canvas::new(frame, [0, 0, 0]);
         c.mask(&a_only, palette::A);
         c.mask(&b_only, palette::B);
         c.mask(&both, palette::BOTH);
         c.finish()
     } else {
-        Mask::new(frame).to_image()
+        Image::none()
     };
     CompareReport {
+        frame: *frame,
         a_mm2: a.area_mm2(frame),
         b_mm2: b.area_mm2(frame),
         both_mm2: both.area_mm2(frame),
@@ -63,6 +157,7 @@ pub fn compare(frame: &Frame, a: &Mask, b: &Mask) -> CompareReport {
         both_bounds: both.bounds_mm(frame),
         image,
     }
+    .in_axes_of(frame)
 }
 
 #[cfg(test)]
@@ -70,7 +165,6 @@ mod tests {
     use super::*;
     use crate::layer_mask;
     use crate::raster::tests::{frame_10, slot_board};
-    use ecad_model::Layer;
 
     #[test]
     fn overlap_of_trace_and_plane() {

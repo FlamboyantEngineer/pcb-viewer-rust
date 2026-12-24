@@ -9,7 +9,7 @@ Sources: `crates/ecad-svg/src/`. Tests: `crates/ecad-svg/tests/svg.rs`.
 
 - **1.1** `render_board(board, &PcbOptions)` draws one side of a board. The view from below is mirrored,
   as one sees a board turned over.
-- **1.2** `PcbOptions` has the view, the layers (`None` for the default ones), the margin (2 mm) and
+- **1.2** `PcbOptions` has the view (`View` is the model's `Side`), the layers (`None` for the default ones), the margin (2 mm) and
   whether holes are shown (yes).
 - **1.3** `render_sheet(sheet, &theme)` draws a sheet, `render_sheet_in(sheet, path, &theme)` one sheet
   instance.

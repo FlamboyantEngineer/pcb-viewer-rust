@@ -42,18 +42,12 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::sheet::{sheet_drawing, sheet_drawing_in};
 use ecad_model::Board;
 use ecad_model::geometry::Coord;
-use ecad_model::layer::{Layer, Side};
+use ecad_model::layer::Layer;
 use ecad_model::schematic::Sheet;
 
-/// Which way the board is viewed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum View {
-    /// From above, top layers in front.
-    #[default]
-    Top,
-    /// From below, mirrored, bottom layers in front.
-    Bottom,
-}
+/// Which way the board is viewed: from above, with the top layers in front, or from below,
+/// mirrored and with the bottom layers in front.
+pub use ecad_model::layer::Side as View;
 
 /// What to draw.
 #[derive(Debug, Clone)]
@@ -85,26 +79,13 @@ pub fn render_board(board: &Board, options: &PcbOptions) -> String {
     let d = board_drawing(
         board,
         &BoardOptions {
-            side: match options.view {
-                View::Top => Side::Top,
-                View::Bottom => Side::Bottom,
-            },
+            side: options.view,
             margin: options.margin as f32 / 1e6,
             ..BoardOptions::default()
         },
     );
-    let wanted: Option<Vec<String>> = options
-        .layers
-        .as_ref()
-        .map(|ls| ls.iter().map(|l| l.key()).collect());
     render_drawing(&d, &|l| {
-        if l.key == "holes" {
-            return options.holes;
-        }
-        match &wanted {
-            Some(keys) => keys.contains(&l.key),
-            None => l.visible,
-        }
+        l.is_chosen(options.layers.as_deref(), options.holes)
     })
 }
 

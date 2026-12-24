@@ -8,30 +8,39 @@ use std::collections::{BTreeSet, HashMap};
 use ecad_draw::{
     Bounds, Drawing, Owner, Prim, Pt, dist_to_polyline, flatten_shape, len, point_in_ring, pt,
 };
-use ecad_model::{Board, Layer, Side};
+use ecad_model::{Board, Layer};
 
+use super::axes::Points;
 use super::{Canvas, NetRef, distinct, is_ground_name, is_unconnected_name, palette};
-use crate::capture::check_nets;
+use crate::capture::{check_choice, check_length, check_net_choice, check_nets};
 use crate::color::heat_color;
 use crate::dist::{Regions, regions};
-use crate::frame::board_bounds;
-use crate::raster::{
-    BoardDrawing, ItemKind, draw_layer, drawing, lands_in, layer_mask_in, net_map_of,
-};
+use crate::frame::{board_bounds, check_count};
+use crate::raster::{BoardDrawing, ItemKind, draw_layer, lands_in, layer_mask_in, net_map_of};
+use crate::renderer::BoardRenderer;
 use crate::{Error, Frame, FrameSpec, Image, Mask, Result, board_mask, reference_layers};
 
 /// What to check.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct ReturnPathRequest {
     /// Frame of the measurement and the pictures. Pixel size bounds the precision.
     pub frame: FrameSpec,
     /// Signal nets (indices in `Board::nets`). Required.
     pub nets: BTreeSet<usize>,
-    /// Layers whose tracks are checked. `None`: every copper layer the nets route on.
+    /// Layers whose tracks are checked, in JSON also `layers`. `None`: every copper layer the
+    /// nets route on.
+    #[cfg_attr(
+        feature = "serde",
+        serde(alias = "layers", with = "crate::json::chosen_layers")
+    )]
     pub signal_layers: Option<Vec<Layer>>,
     /// Reference layers for every signal layer. `None`: [`reference_layers`] of each.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub reference_layers: Option<Vec<Layer>>,
     /// Nets that carry the return current. `None`: on each reference layer, the nets named
     /// like ground (`GND`, `AGND`, `VSS`, …), unless the layer is poured only with other
@@ -163,8 +172,10 @@ pub struct NetSummary {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct LayerPair {
     /// Layer of the tracks.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub signal_layer: Layer,
     /// Layer of the plane.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub reference_layer: Layer,
     /// Nets taken as the plane on that layer: the requested ones, else the ground nets,
     /// unless the layer is poured only with other nets (a power plane): then those. Among
@@ -207,6 +218,7 @@ pub struct Stitch {
     /// Centre.
     pub position: Pt,
     /// Copper layers on which the net's tracks reach this via.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layers"))]
     pub layers: Vec<Layer>,
     /// The signal changes layer here (tracks on two or more layers).
     pub layer_change: bool,
@@ -263,31 +275,45 @@ struct Routed {
 ///
 /// # Errors
 ///
-/// Fails without signal nets, on an unknown net or a frame that cannot be made.
+/// Fails without signal nets, on an unknown net, a value that cannot be used
+/// (`invalid_request`), a frame that cannot be made, or, before anything is drawn, on more layer
+/// pairs than one request may have pictures ([`MAX_IMAGES`](crate::MAX_IMAGES), not with
+/// `no_images`) or pixels ([`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)).
 pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnPathReport> {
+    return_path_in(&BoardRenderer::new(board), request)
+}
+
+/// What the colours of the pictures mean.
+pub(super) const LEGEND: &str = "Each half of a trace from red without margin to blue at \
+     heatScaleMm or more, uncovered trace magenta, splits ringed white, voids ringed yellow, \
+     layer changes and their return vias ringed cyan, reference plane grey";
+
+pub(super) fn return_path_in(
+    on: &BoardRenderer<'_>,
+    request: &ReturnPathRequest,
+) -> Result<ReturnPathReport> {
+    let board = on.board;
     if request.nets.is_empty() {
         return Err(Error::new("no_nets", "Name at least one signal net"));
     }
-    check_nets(board, &request.nets)?;
-    if let Some(n) = &request.reference_nets {
-        check_nets(board, n)?;
-    }
+    check_nets(board, "nets", &request.nets)?;
+    check_net_choice(board, "referenceNets", request.reference_nets.as_ref())?;
+    check_choice("signalLayers", request.signal_layers.as_deref())?;
+    check_choice("referenceLayers", request.reference_layers.as_deref())?;
+    check_length("searchMm", request.search_mm, false)?;
+    check_length("heatScaleMm", request.heat_scale_mm, false)?;
     let ground: BTreeSet<usize> = (0..board.nets.len())
         .filter(|&i| is_ground_name(&board.nets[i].name))
         .collect();
     let frame = Frame::for_board(board, &request.frame)?;
-    let d = drawing(board, Side::Top);
     let widest = board
         .tracks
         .iter()
         .filter(|t| t.net.is_some_and(|n| request.nets.contains(&n)))
         .map(|t| len(t.width))
         .fold(0.0f32, f32::max);
-    let search = request
-        .search_mm
-        .filter(|s| *s > 0.0)
-        .unwrap_or((5.0 * widest).max(1.0));
-    let scale = request.heat_scale_mm.filter(|s| *s > 0.0).unwrap_or(search);
+    let search = request.search_mm.unwrap_or((5.0 * widest).max(1.0));
+    let scale = request.heat_scale_mm.unwrap_or(search);
     // The tracks to check by layer and net, so that no net looks at those of the others.
     let mut tracks: HashMap<(Layer, usize), Vec<usize>> = HashMap::new();
     for (i, t) in board.tracks.iter().enumerate() {
@@ -337,6 +363,8 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
             plan.push((sl, rl, refs));
         }
     }
+    check_count(&frame, plan.len(), !request.no_images)?;
+    let d = on.layers();
     let ref_nets: BTreeSet<usize> = match &request.reference_nets {
         Some(n) => n.clone(),
         None => plan
@@ -381,7 +409,7 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                 });
             }
             // Keep just this pair's plane in memory, even for a deep stack.
-            let surface = |f| Surface::new(&d, board, f, sl, rl, &request.nets, &refs);
+            let surface = |f| Surface::new(d, board, f, sl, rl, &request.nets, &refs);
             let near = surface(frame);
             let far: OnceCell<Option<Surface>> = OnceCell::new();
             let mut routes = Vec::new();
@@ -389,7 +417,7 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                 let mut c = Canvas::new(&frame, palette::BACKGROUND);
                 c.mask(area, palette::BOARD);
                 c.mask(
-                    &layer_mask_in(&d, &frame, rl, None, None),
+                    &layer_mask_in(d, &frame, rl, None, None),
                     palette::OTHER_COPPER,
                 );
                 for p in near.planes.iter().flatten() {
@@ -397,7 +425,7 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
                 }
                 c.mask(
                     &layer_mask_in(
-                        &d,
+                        d,
                         &frame,
                         sl,
                         Some(&request.nets),
@@ -486,7 +514,8 @@ pub fn return_path(board: &Board, request: &ReturnPathRequest) -> Result<ReturnP
         pairs,
         vias,
         images,
-    })
+    }
+    .in_axes_of(&frame))
 }
 
 /// The nets that make the plane of one layer pair, for each measured net.
