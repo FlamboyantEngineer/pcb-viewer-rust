@@ -198,7 +198,7 @@ pub fn write_glb(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> 
                 g.primitive(mesh, &materials)
                     .and_then(|p| g.mesh(&mesh.name, vec![p]))
             } else {
-                let Some(model) = comp.models.get(m.model) else {
+                let Some(model) = comp.models_of(scene.model_set).get(m.model) else {
                     continue;
                 };
                 let Some(key) = ModelKey::new(model) else {

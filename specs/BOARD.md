@@ -82,6 +82,9 @@ files.
 - **4.7** `ModelFormat::from_path` reads the extension without regard to case: `step`, `stp`, `stpz`;
   `wrl`, `vrml`, `wrz`; `gltf`, `glb`; `stl`; `obj`. Everything else is `Unknown`. What can be drawn
   is in [MODELS.md](MODELS.md).
+- **4.8** `models` are the simplified models that show the part. `analysis_models` are detailed ones of
+  the same part for analysis, such as one with its lead frame and die, in the same frame. `models_of`
+  gives the set a `ModelSet` names, and the models for rendering where a component has no others.
 
 ## PV-BOARD-5 Pads
 

@@ -238,7 +238,7 @@ impl Snapshot {
         let components = b.components.iter().enumerate();
         let components = components.filter(|(i, _)| !except.has(Some(*i)));
         let components = components.map(|(_, c)| {
-            let models = c.models.iter().map(|m| {
+            let models = c.all_models().map(|m| {
                 let source = match &m.source {
                     ModelSource::Embedded { name, data } => {
                         let mut hasher = DefaultHasher::new();
@@ -255,7 +255,8 @@ impl Snapshot {
             let name = (&c.designator, &c.value, &c.footprint, &c.library, &c.uid);
             let place = (c.position, c.rotation, c.side, c.height);
             let flags = (c.exclude_from_bom, c.do_not_populate, c.board_only);
-            hashed(&(name, place, &c.properties, models, flags))
+            let shown = c.models.len();
+            hashed(&(name, place, &c.properties, shown, models, flags))
         });
         add("components", sorted(components));
         let pads = b.pads.iter().enumerate();

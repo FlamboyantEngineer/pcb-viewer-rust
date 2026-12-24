@@ -25,7 +25,7 @@ Sources: `crates/ecad-model/src/serde_util.rs` and the types themselves. Tests: 
 - **2.1** `Board::components` is an array while no embedded model repeats.
 - **2.2** Otherwise it is an object with `version` 1. `placements` holds the components with empty model
   bytes, `payloads` the base64 texts, and `references` one index into `payloads` for each embedded
-  model, in component order and then model order. Path and extruded models have no index.
+  model, in component order and then model order, `analysis_models` after `models`. Path and extruded models have no index.
 - **2.3** An unknown version, an invalid index, and missing or extra references are errors.
 
 ## PV-JSON-3 Older files
