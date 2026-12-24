@@ -115,7 +115,22 @@ pub(super) fn normalize_cone_angles(entities: &mut [EntityInstance]) {
     {
         return;
     }
-    let index = Index::new(entities);
+    let degrees = angles_are_degrees(&Index::new(entities));
+    if degrees {
+        for entity in entities {
+            if let EntityInstance::Simple { record, .. } = entity
+                && cone(record)
+                && let Parameter::List(a) = &mut record.parameter
+                && let Some(angle) = a.get(3).and_then(as_f64)
+            {
+                a[3] = Parameter::Real(angle.to_radians());
+            }
+        }
+    }
+}
+
+/// Whether every 3D context of the file measures plane angles in degrees.
+pub(super) fn angles_are_degrees(index: &Index) -> bool {
     let mut degrees = false;
     for &id in index.records.keys() {
         let Some(context) = index.record(id, "GEOMETRIC_REPRESENTATION_CONTEXT") else {
@@ -139,22 +154,12 @@ pub(super) fn normalize_cone_angles(entities: &mut [EntityInstance]) {
             if !matches!(label,
                 Some(Parameter::String(name)) if name.trim().eq_ignore_ascii_case("degree"))
             {
-                return;
+                return false;
             }
             degrees = true;
         }
     }
-    if degrees {
-        for entity in entities {
-            if let EntityInstance::Simple { record, .. } = entity
-                && cone(record)
-                && let Parameter::List(a) = &mut record.parameter
-                && let Some(angle) = a.get(3).and_then(as_f64)
-            {
-                a[3] = Parameter::Real(angle.to_radians());
-            }
-        }
-    }
+    degrees
 }
 
 /// Makes the directions of the file usable by the kernel, which takes them as they are written:
