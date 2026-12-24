@@ -1,6 +1,6 @@
 //! Writes scenes as GLB and reads the JSON and buffers back.
 
-use ecad_model::board::{Board, Component, Model3d, ModelFormat, ModelSource, Pad};
+use ecad_model::board::{Board, Component, Model3d, ModelFormat, ModelSet, ModelSource, Pad};
 use ecad_model::geometry::{Color, Contour, Point, Size, mm};
 use ecad_model::layer::Side;
 use pcb_scene3d::loaders::{NoModels, load_bytes};
@@ -228,5 +228,51 @@ fn crafted_materials_do_not_put_null_into_the_json() {
         let (doc, _) = parts(&glb);
         assert!(doc.to_string().contains("vrml0"), "{field}: not loaded");
         assert!(!doc.to_string().contains("null"), "{field}: {doc}");
+    }
+}
+
+/// PV-SCN-4.5: a part shows its models of the chosen set, and those for rendering without others.
+#[test]
+fn the_scene_places_the_models_of_the_chosen_set() {
+    let part = |shown: &str, detailed: &[&str]| Component {
+        models: vec![Model3d::from_path(shown)],
+        analysis_models: detailed.iter().map(|p| Model3d::from_path(p)).collect(),
+        ..Component::default()
+    };
+    let b = Board {
+        components: vec![
+            part("a.step", &["body.step", "die.step"]),
+            part("b.step", &[]),
+        ],
+        ..Board::default()
+    };
+    let shown = |models: ModelSet| {
+        let options = SceneOptions {
+            models,
+            ..SceneOptions::default()
+        };
+        let mut scene = build_scene(&b, &options);
+        scene.repeated_models_first(&b);
+        let mut files = Files(Vec::new());
+        write_glb(&scene, &b, &mut files);
+        files.0
+    };
+    let default = SceneOptions::default().models;
+    assert_eq!(shown(default), ["a.step", "b.step"]);
+    assert_eq!(
+        shown(ModelSet::Analysis),
+        ["body.step", "die.step", "b.step"]
+    );
+}
+
+/// Notes the files a scene asks for.
+struct Files(Vec<String>);
+
+impl pcb_scene3d::loaders::ModelLoader for Files {
+    fn load(&mut self, model: &Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> {
+        if let ModelSource::Path { path } = &model.source {
+            self.0.push(path.clone());
+        }
+        None
     }
 }

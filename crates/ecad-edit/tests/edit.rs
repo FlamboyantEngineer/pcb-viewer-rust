@@ -6,8 +6,8 @@ use ecad_edit::{
     merge, preview, run,
 };
 use ecad_model::board::{
-    Board, BoardText, Component, Graphic, KeepOut, Net, Pad, PadCopper, PadShape, TextRole, Track,
-    Via, ViaMask, ViaProtection, Zone,
+    Board, BoardText, Component, Graphic, KeepOut, Model3d, ModelSource, Net, Pad, PadCopper,
+    PadShape, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
@@ -118,6 +118,39 @@ fn what_does_not_matter_is_no_change() {
     b.board.components[0].value = "10k".into();
     let differences = b.content().differences(&a.content());
     assert_eq!(differences, ["components", "tracks"]);
+}
+
+#[test]
+fn models_for_analysis_count_and_move_with_the_part() {
+    // PV-BOARD-4.8, PV-EDIT-1.4 and 2.1
+    let body = Model3d {
+        source: ModelSource::Extruded {
+            outline: Contour::rect(at(4.0, 9.0), at(6.0, 11.0)),
+            standoff: 0,
+            height: mm(1.0),
+            color: None,
+        },
+        ..Model3d::from_path("")
+    };
+    let (mut shown, mut detailed) = (board(), board());
+    shown.board.components[0].models = vec![body.clone()];
+    detailed.board.components[0].analysis_models = vec![body];
+    let differences = shown.content().differences(&detailed.content());
+    assert_eq!(differences, ["components"]);
+    assert_ne!(detailed.content(), board().content());
+
+    let to = Change::MoveComponent {
+        id: "r1".into(),
+        position: at(6.0, 5.0),
+        rotation: 0.0,
+    };
+    let [shown, detailed] = [shown, detailed].map(|s| s.with(std::slice::from_ref(&to)).unwrap());
+    let moved = &detailed.board.components[0].analysis_models;
+    assert_eq!(*moved, shown.board.components[0].models);
+    let ModelSource::Extruded { outline, .. } = &moved[0].source else {
+        panic!("{moved:?}");
+    };
+    assert_eq!(outline.bbox().center(), at(6.0, 5.0));
 }
 
 #[test]

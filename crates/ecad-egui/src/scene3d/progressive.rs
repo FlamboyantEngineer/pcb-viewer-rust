@@ -68,7 +68,7 @@ impl Progress {
                 c.models
                     .iter()
                     .map(|node| {
-                        let key = ModelKey::new(&comp.models[node.model])?;
+                        let key = ModelKey::new(&comp.models_of(scene.model_set)[node.model])?;
                         let next = ids.len();
                         Some(*ids.entry(key).or_insert(next))
                     })
@@ -242,7 +242,9 @@ impl Scene3dData {
                 if let Some(id) = *slot {
                     // Progress allocates dense slots in order of first occurrence.
                     if id == jobs.len() {
-                        jobs.push(&board.components[c.component].models[node.model]);
+                        jobs.push(
+                            &board.components[c.component].models_of(scene.model_set)[node.model],
+                        );
                     }
                     placements[id].push(i);
                     pending[i] += 1;
@@ -344,7 +346,7 @@ impl Scene3dData {
         self.sides.insert(c.component, c.side);
         let before = self.meshes.len();
         for (mn, &slot) in c.models.iter().zip(slots) {
-            let model = &comp.models[mn.model];
+            let model = &comp.models_of(scene.model_set)[mn.model];
             let world = m32(&mul(&c.transform, &mn.transform));
             if let Some(g) = &mn.generated {
                 self.push(g, &scene.materials, world, Some(c.component));

@@ -147,7 +147,7 @@ pub fn render(
                 continue;
             }
             let part = board.components.get(node.component);
-            let Some(model) = part.and_then(|c| c.models.get(m.model)) else {
+            let Some(model) = part.and_then(|c| c.models_of(scene.model_set).get(m.model)) else {
                 continue;
             };
             let Some(key) = ModelKey::new(model) else {

@@ -66,7 +66,7 @@ pub use layer::SceneLayer;
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Board, ComponentId, NetId, StackRegion};
+use ecad_model::board::{Board, ComponentId, ModelSet, NetId, StackRegion};
 use ecad_model::geometry::{BBox, Color, Contour, Point, Polygon, Shape, arc_steps};
 use ecad_model::layer::{Layer, Side};
 use ecad_model::outline::{bezier_steps, flatten_bezier};
@@ -211,6 +211,8 @@ pub struct SceneOptions {
     pub show_dnp: bool,
     /// Give components without a usable model a box over their pads.
     pub placeholders: bool,
+    /// Which models of the components to place.
+    pub models: ModelSet,
 }
 
 impl Default for SceneOptions {
@@ -225,6 +227,7 @@ impl Default for SceneOptions {
             components: true,
             show_dnp: false,
             placeholders: true,
+            models: ModelSet::Rendering,
         }
     }
 }
@@ -250,7 +253,7 @@ pub struct ComponentNode {
 /// One model of a component.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelNode {
-    /// Index in the component's `models`.
+    /// Index in the component's models of [`Scene::model_set`].
     pub model: usize,
     /// Model frame to component frame.
     pub transform: Mat4,
@@ -274,6 +277,8 @@ pub struct Scene {
     pub meshes: Vec<Mesh>,
     /// Component placements.
     pub components: Vec<ComponentNode>,
+    /// The set that [`ModelNode::model`] counts in.
+    pub model_set: ModelSet,
 }
 
 impl Scene {
@@ -291,7 +296,9 @@ impl Scene {
             let models: Vec<_> = c
                 .models
                 .iter()
-                .filter_map(|node| loaders::ModelKey::new(&part.models[node.model]))
+                .filter_map(|node| {
+                    loaders::ModelKey::new(&part.models_of(self.model_set)[node.model])
+                })
                 .collect();
             let group = *groups.entry(models).or_insert_with(|| {
                 counts.push(0);
@@ -416,6 +423,7 @@ impl<'a> Builder<'a> {
                 materials,
                 meshes: Vec::new(),
                 components: Vec::new(),
+                model_set: options.models,
             },
             tol_nm: finite_or(options.tolerance, SceneOptions::default().tolerance) * 1e6,
             limit: {
@@ -439,6 +447,7 @@ impl<'a> Builder<'a> {
                 materials: self.scene.materials.clone(),
                 meshes: Vec::new(),
                 components: Vec::new(),
+                model_set: self.scene.model_set,
             },
             ..*self
         }
@@ -692,7 +701,8 @@ impl<'a> Builder<'a> {
                 [l[0], l[1]]
             };
             let mut models = Vec::new();
-            for (mi, m) in comp.models.iter().enumerate() {
+            let source = comp.models_of(self.scene.model_set);
+            for (mi, m) in source.iter().enumerate() {
                 if !m.visible {
                     continue;
                 }
@@ -747,7 +757,7 @@ impl<'a> Builder<'a> {
                 });
             }
             // A part whose models are all hidden is meant to show nothing.
-            let hidden = !comp.models.is_empty() && models.is_empty();
+            let hidden = !source.is_empty() && models.is_empty();
             let placeholder = pads.as_ref().filter(|_| !hidden).and_then(|groups| {
                 let pads = groups[id].iter().map(|p| {
                     let r = p.size.width.max(p.size.height) as f64 / 2e6;

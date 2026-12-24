@@ -24,7 +24,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use ecad_model::Board;
-use ecad_model::board::ModelSource;
+use ecad_model::board::{Component, ModelSource};
 
 use crate::loaders::{MODEL_EXTENSIONS, library_version, spellings};
 
@@ -337,7 +337,7 @@ pub fn text_variables(project: &[u8]) -> HashMap<String, String> {
 /// The paths of the visible models of `board` that are files of their own, with forward slashes.
 /// Embedded files are left out.
 pub fn model_paths(board: &Board) -> BTreeSet<String> {
-    let models = board.components.iter().flat_map(|c| &c.models);
+    let models = board.components.iter().flat_map(Component::all_models);
     models
         .filter(|model| model.visible)
         .filter_map(|model| match &model.source {
