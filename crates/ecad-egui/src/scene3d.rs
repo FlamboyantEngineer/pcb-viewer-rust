@@ -15,6 +15,7 @@ mod layers;
 #[cfg(feature = "legend")]
 mod legend;
 mod marks;
+mod measure;
 mod motion;
 mod net;
 pub(crate) mod occluder;
@@ -36,6 +37,7 @@ pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
 pub use legend::{scene_legend, scene_legend_within};
 pub use marks::{Overlay3d, SceneContext};
+pub use measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 pub use net::{NetHighlighter, NetOverlay};
 pub use progressive::ComponentBatches;
 pub use stream::ModelStream;
@@ -768,6 +770,8 @@ pub struct Scene3dEvents {
     /// What was selected and moved in assembly editing, in order
     /// ([`Scene3dView::set_assembly_editing`]).
     pub assembly: Vec<AssemblyEvent>,
+    /// What was picked and measured in Measure mode, in order ([`Scene3dView::set_measuring`]).
+    pub measure: Vec<MeasureEvent>,
     /// The marker under the pointer, by its index in the list given to
     /// [`Scene3dView::show_with`]: the last one there, which is on top. A click on a marker is
     /// reported as [`Self::clicked`] too, with the component behind it.
@@ -877,6 +881,9 @@ pub struct Scene3dView {
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     editing: Option<Box<edit::Editing>>,
+    /// What Measure mode measures, and the unit of all measurements on the screen.
+    pub measure: MeasureSettings,
+    measuring: Box<measure::Measuring>,
     finder: edit::Finder,
     /// What [`Scene3dEvents::assembly`] of the next frame tells.
     assembly_events: Vec<AssemblyEvent>,
@@ -943,6 +950,8 @@ impl Scene3dView {
             handle_hot: false,
             assembly: AssemblySettings::default(),
             editing: None,
+            measure: MeasureSettings::default(),
+            measuring: Box::default(),
             finder: edit::Finder::default(),
             assembly_events: Vec::new(),
             surroundings: Surroundings::default(),
@@ -1183,7 +1192,7 @@ impl Scene3dView {
             self.navigate(rect, &response);
         }
         // Faces and edges are chosen then, and no components.
-        let is_aligning = self.is_aligning();
+        let is_choosing = self.is_aligning() || self.is_measuring();
         if (self.cuts).update(self.clip.as_ref(), &self.data, self.net.as_deref()) {
             // The rest of a large scene is cut in the next frames.
             ui.ctx().request_repaint();
@@ -1193,7 +1202,7 @@ impl Scene3dView {
         if let Some(p) = response.hover_pos()
             && !response.dragged()
             && !is_captured
-            && !is_aligning
+            && !is_choosing
         {
             ev.hovered = self.pick(rect, &filter, p);
             ev.probe = self.probe(rect, &filter, p);
@@ -1202,7 +1211,7 @@ impl Scene3dView {
         }
         if let Some(p) = response.interact_pointer_pos()
             && !is_captured
-            && !is_aligning
+            && !is_choosing
         {
             if response.clicked() {
                 ev.clicked = Some(self.pick(rect, &filter, p));
@@ -1219,12 +1228,15 @@ impl Scene3dView {
         let vp = self.view_proj(aspect);
         self.last = (rect, vp);
         if !is_captured {
-            self.edit_pointer(rect, &filter, &response);
+            if self.is_aligning() || !self.is_measuring() {
+                self.edit_pointer(rect, &filter, &response);
+            }
+            self.measure_pointer(ui, rect, &filter, &response);
         }
         ui.painter().rect_filled(rect, 0.0, self.background);
         if response.clicked()
             && !is_captured
-            && !is_aligning
+            && !is_choosing
             && let Some(p) = response.interact_pointer_pos()
         {
             ev.pin_clicked = self.pin_at(p);
@@ -1274,6 +1286,8 @@ impl Scene3dView {
         self.paint_scale_bar(&ui.painter_at(rect), rect);
         self.paint_editing(&ui.painter_at(rect), rect);
         ev.assembly = std::mem::take(&mut self.assembly_events);
+        self.paint_measurements(&ui.painter_at(rect), rect);
+        ev.measure = std::mem::take(&mut self.measuring.events);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {
             let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));

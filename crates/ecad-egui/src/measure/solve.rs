@@ -1,0 +1,698 @@
+//! From subjects to values.
+
+use std::sync::Arc;
+
+use ecad_field::Transform;
+use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
+use pcb_scene3d::nearest::{Soup, nearest};
+
+use super::solid::{DIGITS, Solid, Solids, stretch};
+use super::{
+    Anchor, BodyId, BodyPart, Direction, MeasureError, Measurement, Method, Quantity, Query, Spot,
+    Subject,
+};
+use crate::assembly::{Certainty, Feature, FeatureId, Features, Shape};
+use crate::scene3d::Scene3dData;
+
+/// Sine below which two directions count as parallel, for a corner between them would be anywhere.
+const PARALLEL: f64 = 1e-7;
+/// The same for a direction that a face or an edge must be square to or run along: corners in single
+/// precision do not tell better.
+const SQUARE: f64 = 1e-4;
+
+/// A place with what is known of it.
+#[derive(Debug, Clone, Copy)]
+struct Known<T> {
+    is: T,
+    method: Method,
+    /// Millimetres, or degrees for a direction.
+    tolerance: f64,
+}
+
+impl<T> Known<T> {
+    fn with<U>(&self, is: U) -> Known<U> {
+        Known {
+            is,
+            method: self.method,
+            tolerance: self.tolerance,
+        }
+    }
+}
+
+/// An endless line: a point of it and its direction.
+type Line = (V3, V3);
+
+/// A point and a direction: along a line, or square to a plane.
+#[derive(Debug, Clone, Copy)]
+enum Side {
+    Line(Line),
+    Plane(Line),
+}
+
+/// Answers queries, and keeps the geometry it had to work out. Moving instances costs no new work.
+#[derive(Default)]
+pub struct Measurer {
+    solids: Solids,
+}
+
+impl std::fmt::Debug for Measurer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut f = f.debug_struct("Measurer");
+        f.field("solids", &self.solids.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Measurer {
+    /// Forgets the geometry that `scene` no longer has.
+    pub fn retain(&mut self, scene: &Scene3dData) {
+        self.solids.retain(scene);
+    }
+
+    /// Measures in a scene as it is now. Whether a view shows or hides what is measured does not
+    /// count.
+    ///
+    /// # Errors
+    /// Every [`MeasureError`] but [`MeasureError::Off`]. There is never a value for a subject that
+    /// was replaced or that is not known well enough to say what it is.
+    pub fn measure(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        query: &Query,
+    ) -> Result<Measurement, MeasureError> {
+        let (least, most) = query.quantity.subjects();
+        if !(least..=most).contains(&query.subjects.len()) {
+            return Err(MeasureError::Count);
+        }
+        let mut ask = Ask {
+            solids: &mut self.solids,
+            scene,
+            features,
+        };
+        let found = match (query.quantity, query.subjects.as_slice()) {
+            (Quantity::Area, faces) => ask.area(faces),
+            (Quantity::Radius, [one, ..]) => ask.radius(one),
+            (Quantity::Distance, [a, b, ..]) => ask.distance(a, b),
+            (Quantity::Along(direction), [a, b, ..]) => ask.along(direction, a, b),
+            (Quantity::Clearance, [a, b, ..]) => ask.clearance(a, b),
+            (Quantity::Angle, [a, b, ..]) => ask.angle(a, b),
+            (_, _) => Err(MeasureError::Count),
+        }?;
+        let numbers = [found.value, found.tolerance];
+        let mut all = numbers.iter().chain(found.witnesses.iter().flatten());
+        if !all.all(|v| v.is_finite()) {
+            return Err(MeasureError::Range);
+        }
+        Ok(Measurement {
+            query: query.clone(),
+            value: found.value,
+            unit: query.quantity.unit(),
+            method: found.method,
+            tolerance: found.tolerance,
+            witnesses: found.witnesses,
+            components: found.components,
+        })
+    }
+}
+
+impl Measurer {
+    /// Whether a quantity can be measured of a subject, whatever the other one is.
+    ///
+    /// # Errors
+    /// Those of [`Self::measure`] that come from this subject.
+    pub fn accepts(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        quantity: Quantity,
+        subject: &Subject,
+    ) -> Result<(), MeasureError> {
+        let mut ask = Ask {
+            solids: &mut self.solids,
+            scene,
+            features,
+        };
+        match quantity {
+            Quantity::Distance => ask.point(subject).map(|_| ()),
+            Quantity::Along(direction) => {
+                let (along, ..) = ask.direction(direction)?;
+                ask.level(subject, along).map(|_| ())
+            }
+            Quantity::Clearance => match subject {
+                Subject::Axis(id) => ask.axis(*id).map(|_| ()),
+                _ => ask.solid(subject).map(|_| ()),
+            },
+            Quantity::Angle => ask.side(subject).map(|_| ()),
+            Quantity::Radius => ask.radius(subject).map(|_| ()),
+            Quantity::Area => ask.area(std::slice::from_ref(subject)).map(|_| ()),
+        }
+    }
+
+    /// How far a surface may be from the triangles of a face, millimetres.
+    pub(crate) fn slack(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        id: FeatureId,
+    ) -> Option<f64> {
+        let (_, solid) = self.solids.feature(scene, features, id).ok()?;
+        Some(solid.grain + solid.chord)
+    }
+}
+
+struct Found {
+    value: f64,
+    method: Method,
+    tolerance: f64,
+    witnesses: Vec<V3>,
+    components: Option<V3>,
+}
+
+impl Found {
+    fn between(value: f64, a: V3, b: V3, method: Method, tolerance: f64) -> Self {
+        Self {
+            value,
+            method,
+            tolerance,
+            witnesses: vec![a, b],
+            components: Some(sub(b, a)),
+        }
+    }
+}
+
+/// Whether one subject is the other or a part of it.
+fn overlap(a: &Subject, b: &Subject) -> bool {
+    let within = |body: &BodyId, part: &FeatureId| {
+        let of = part.mesh;
+        (body.instance, body.revision) == (of.instance, part.revision)
+            && match body.part {
+                BodyPart::Whole => true,
+                BodyPart::Board => of.component.is_none(),
+                BodyPart::Component(c) => of.component == Some(c),
+            }
+    };
+    match (a, b) {
+        (Subject::Body(a), Subject::Body(b)) => {
+            (a.instance, a.revision) == (b.instance, b.revision)
+                && (a.part == b.part || a.part == BodyPart::Whole || b.part == BodyPart::Whole)
+        }
+        (Subject::Body(body), Subject::Feature(f) | Subject::Spot(f, _))
+        | (Subject::Feature(f) | Subject::Spot(f, _), Subject::Body(body)) => within(body, f),
+        _ => a == b,
+    }
+}
+
+/// The nearest points of two endless lines. For parallel ones they are beside the first point.
+fn between_lines((p, d): Line, (q, e): Line) -> (V3, V3) {
+    let across = cross(d, e);
+    let square = dot(across, across);
+    let gap = sub(q, p);
+    let on = if square < PARALLEL * PARALLEL {
+        p
+    } else {
+        add(p, scaled(d, dot(cross(gap, e), across) / square))
+    };
+    (on, add(q, scaled(e, dot(sub(on, q), e))))
+}
+
+/// The angle between two directions whichever way they run, degrees.
+fn acute(a: V3, b: V3) -> f64 {
+    length(cross(a, b)).atan2(dot(a, b).abs()).to_degrees()
+}
+
+/// `v` without its part along `normal`, with length 1.
+fn flat(v: V3, normal: V3) -> Option<V3> {
+    let rest = sub(v, scaled(normal, dot(v, normal)));
+    unit(rest).filter(|_| length(rest) > 1e-12)
+}
+
+struct Ask<'a> {
+    solids: &'a mut Solids,
+    scene: &'a Scene3dData,
+    features: &'a mut Features,
+}
+
+impl Ask<'_> {
+    fn place(&self, instance: u32) -> Transform {
+        self.scene.instance_transform(instance)
+    }
+
+    /// How well the shape of a feature is known: how, how far it may be off, and by how many degrees
+    /// its direction.
+    fn shape(&mut self, id: FeatureId) -> Result<(Feature, Known<()>, f64), MeasureError> {
+        let feature = self.features.get(self.scene, id)?;
+        match feature.shape {
+            Shape::Ambiguous => return Err(MeasureError::Ambiguous),
+            Shape::Freeform => return Err(MeasureError::Unsupported),
+            Shape::Plane { .. }
+            | Shape::Cylinder { .. }
+            | Shape::Line { .. }
+            | Shape::Circle { .. } => {}
+        }
+        if feature.certainty == Certainty::Exact {
+            let known = Known {
+                is: (),
+                method: Method::Analytic,
+                tolerance: DIGITS,
+            };
+            return Ok((feature, known, DIGITS));
+        }
+        let (_, solid) = self.solids.feature(self.scene, self.features, id)?;
+        let tilt = (2.0 * solid.grain / solid.across.max(solid.grain)).atan();
+        let known = Known {
+            is: (),
+            method: Method::Fitted,
+            tolerance: solid.grain,
+        };
+        Ok((feature, known, tilt.to_degrees()))
+    }
+
+    fn anchor(&self, anchor: &Anchor) -> Result<Known<V3>, MeasureError> {
+        let revision = self.scene.instance_revision(anchor.instance);
+        if revision.ok_or(MeasureError::UnknownInstance)? != anchor.revision {
+            return Err(MeasureError::Stale);
+        }
+        let numbers = anchor.at.iter().chain([&anchor.tolerance]);
+        if !numbers.into_iter().all(|v| v.is_finite()) || anchor.tolerance < 0.0 {
+            return Err(MeasureError::Range);
+        }
+        let place = self.place(anchor.instance);
+        let is_known = anchor.tolerance == 0.0;
+        Ok(Known {
+            is: place.point(anchor.at),
+            method: if is_known {
+                Method::Analytic
+            } else {
+                Method::Triangles
+            },
+            tolerance: DIGITS + anchor.tolerance * stretch(&place),
+        })
+    }
+
+    /// The point that a subject is, if it is one.
+    fn point(&mut self, subject: &Subject) -> Result<Known<V3>, MeasureError> {
+        match subject {
+            Subject::Point(anchor) => self.anchor(anchor),
+            Subject::Spot(id, spot) => {
+                let (feature, known, _) = self.shape(*id)?;
+                let at = match (feature.shape, spot) {
+                    (Shape::Line { from, .. }, Spot::Start) => from,
+                    (Shape::Line { to, .. }, Spot::End) => to,
+                    (Shape::Line { from, to }, Spot::Middle) => scaled(add(from, to), 0.5),
+                    (Shape::Circle { center, .. }, Spot::Center) => center,
+                    _ => return Err(MeasureError::Unsupported),
+                };
+                let mut point = known.with(at);
+                // The end of an edge is a corner of the mesh, not a fit.
+                if point.method == Method::Fitted && *spot != Spot::Center {
+                    point.method = Method::Triangles;
+                }
+                Ok(point)
+            }
+            Subject::Feature(_) | Subject::Axis(_) | Subject::Body(_) => {
+                Err(MeasureError::Unsupported)
+            }
+        }
+    }
+
+    /// The endless line along or through a feature.
+    fn axis(&mut self, id: FeatureId) -> Result<(Known<Line>, f64), MeasureError> {
+        let (feature, known, tilt) = self.shape(id)?;
+        let line = match feature.shape {
+            Shape::Line { from, to } => {
+                let along = unit(sub(to, from)).ok_or(MeasureError::Range)?;
+                (scaled(add(from, to), 0.5), along)
+            }
+            Shape::Circle { center, axis, .. } => (center, axis),
+            Shape::Cylinder { point, axis, .. } => (point, axis),
+            Shape::Plane { .. } | Shape::Freeform | Shape::Ambiguous => {
+                return Err(MeasureError::Unsupported);
+            }
+        };
+        Ok((known.with(line), tilt))
+    }
+
+    fn solid(&mut self, subject: &Subject) -> Result<(Arc<Solid>, Known<Transform>), MeasureError> {
+        let given = |at: V3, known: &Known<V3>| {
+            let solid = Solid {
+                soup: Soup::new([[at; 3]]),
+                ..Solid::default()
+            };
+            (Arc::new(solid), known.with(Transform::IDENTITY))
+        };
+        match subject {
+            Subject::Point(_) | Subject::Spot(..) => {
+                let point = self.point(subject)?;
+                Ok(given(point.is, &point))
+            }
+            Subject::Feature(id) => {
+                let (feature, solid) = self.solids.feature(self.scene, self.features, *id)?;
+                let is_line = matches!(feature.shape, Shape::Line { .. });
+                let method = if is_line && feature.certainty == Certainty::Exact {
+                    Method::Analytic
+                } else {
+                    Method::Triangles
+                };
+                let known = Known {
+                    is: self.place(id.mesh.instance),
+                    method,
+                    tolerance: solid.grain + solid.chord,
+                };
+                Ok((solid, known))
+            }
+            Subject::Body(id) => {
+                let solid = self.solids.body(self.scene, self.features, *id)?;
+                let place = self.place(id.instance);
+                let known = Known {
+                    is: place,
+                    method: Method::Triangles,
+                    tolerance: (solid.grain + solid.chord) * stretch(&place),
+                };
+                Ok((solid, known))
+            }
+            Subject::Axis(_) => Err(MeasureError::Unsupported),
+        }
+    }
+
+    fn distance(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+        let (p, q) = (self.point(a)?, self.point(b)?);
+        if overlap(a, b) {
+            return Err(MeasureError::Same);
+        }
+        Ok(Found::between(
+            length(sub(q.is, p.is)),
+            p.is,
+            q.is,
+            p.method.max(q.method),
+            p.tolerance + q.tolerance,
+        ))
+    }
+
+    fn clearance(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+        if overlap(a, b) {
+            return Err(MeasureError::Same);
+        }
+        let is_axis = |s: &Subject| matches!(s, Subject::Axis(_));
+        if is_axis(a) || is_axis(b) {
+            return self.from_axis(a, b);
+        }
+        let ((solid_a, at_a), (solid_b, at_b)) = (self.solid(a)?, self.solid(b)?);
+        let found = nearest(
+            &solid_a.soup,
+            at_a.is.matrix(),
+            &solid_b.soup,
+            at_b.is.matrix(),
+        )
+        .ok_or(MeasureError::NoGeometry)?;
+        Ok(Found::between(
+            found.distance,
+            found.a,
+            found.b,
+            at_a.method.max(at_b.method),
+            at_a.tolerance + at_b.tolerance,
+        ))
+    }
+
+    /// From an endless line to a point or to another one.
+    fn from_axis(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+        let (p, q, method, tolerance) = match (a, b) {
+            (Subject::Axis(a), Subject::Axis(b)) => {
+                let ((one, tilt), (two, other)) = (self.axis(*a)?, self.axis(*b)?);
+                let is_parallel = {
+                    let sine = length(cross(one.is.1, two.is.1));
+                    sine < SQUARE.max((tilt + other).to_radians().sin())
+                };
+                let (p, q) = if is_parallel {
+                    // Where nearly parallel lines meet says nothing about the two holes.
+                    let (on, along) = one.is;
+                    (
+                        on,
+                        add(two.is.0, scaled(along, dot(sub(on, two.is.0), along))),
+                    )
+                } else {
+                    between_lines(one.is, two.is)
+                };
+                let method = one.method.max(two.method);
+                (p, q, method, one.tolerance + two.tolerance)
+            }
+            (Subject::Axis(id), point) | (point, Subject::Axis(id)) => {
+                let (line, tilt) = self.axis(*id)?;
+                let point = self.point(point)?;
+                let (on, along) = line.is;
+                let far = dot(sub(point.is, on), along);
+                let foot = add(on, scaled(along, far));
+                let swing = far.abs() * tilt.to_radians().tan();
+                let tolerance = line.tolerance + point.tolerance + swing;
+                let method = line.method.max(point.method);
+                if matches!(a, Subject::Axis(_)) {
+                    (foot, point.is, method, tolerance)
+                } else {
+                    (point.is, foot, method, tolerance)
+                }
+            }
+            _ => return Err(MeasureError::Unsupported),
+        };
+        Ok(Found::between(length(sub(q, p)), p, q, method, tolerance))
+    }
+
+    /// The one place that a subject has along a direction, if it has one.
+    fn level(&mut self, subject: &Subject, along: V3) -> Result<Known<V3>, MeasureError> {
+        let id = match subject {
+            Subject::Point(_) | Subject::Spot(..) => return self.point(subject),
+            Subject::Body(_) => return Err(MeasureError::Unsupported),
+            Subject::Feature(id) | Subject::Axis(id) => *id,
+        };
+        let (feature, known, tilt) = self.shape(id)?;
+        let is_line = matches!(subject, Subject::Axis(_));
+        let is_square = |v: V3| dot(v, along).abs() < SQUARE.max(tilt.to_radians().sin());
+        let is_along = |v: V3| length(cross(v, along)) < SQUARE.max(tilt.to_radians().sin());
+        let at = match feature.shape {
+            Shape::Plane { point, normal } if is_along(normal) => point,
+            Shape::Line { from, to } if is_square(unit(sub(to, from)).unwrap_or(along)) => {
+                scaled(add(from, to), 0.5)
+            }
+            Shape::Circle { center, axis, .. } if !is_line && is_along(axis) => center,
+            Shape::Circle { center, axis, .. } if is_line && is_square(axis) => center,
+            Shape::Cylinder { point, axis, .. } if is_line && is_square(axis) => point,
+            // It is at many places along this direction.
+            _ => return Err(MeasureError::Unsupported),
+        };
+        Ok(known.with(at))
+    }
+
+    /// A direction of length 1, how it is known, and by how many degrees it may be off.
+    fn direction(&mut self, direction: Direction) -> Result<(V3, Method, f64), MeasureError> {
+        match direction {
+            Direction::Scene(v) => {
+                let v = unit(v).filter(|v| v.iter().all(|c| c.is_finite()));
+                Ok((v.ok_or(MeasureError::Range)?, Method::Analytic, 0.0))
+            }
+            Direction::Feature(id) => {
+                let (feature, known, tilt) = self.shape(id)?;
+                let along = if let Shape::Plane { normal, .. } = feature.shape {
+                    normal
+                } else {
+                    self.axis(id)?.0.is.1
+                };
+                Ok((along, known.method, tilt))
+            }
+        }
+    }
+
+    fn along(
+        &mut self,
+        direction: Direction,
+        a: &Subject,
+        b: &Subject,
+    ) -> Result<Found, MeasureError> {
+        if overlap(a, b) {
+            return Err(MeasureError::Same);
+        }
+        let (along, method, tilt) = self.direction(direction)?;
+        let (p, q) = (self.level(a, along)?, self.level(b, along)?);
+        let gap = sub(q.is, p.is);
+        let far = dot(gap, along);
+        let end = add(p.is, scaled(along, far));
+        let beside = length(sub(gap, scaled(along, far)));
+        let swing = beside * tilt.to_radians().tan();
+        Ok(Found::between(
+            far.abs(),
+            p.is,
+            end,
+            method.max(p.method).max(q.method),
+            p.tolerance + q.tolerance + swing,
+        ))
+    }
+
+    /// What an angle can be measured from.
+    fn side(&mut self, subject: &Subject) -> Result<(Side, Method, f64), MeasureError> {
+        let (Subject::Feature(id) | Subject::Axis(id)) = subject else {
+            return Err(MeasureError::Unsupported);
+        };
+        let (feature, known, tilt) = self.shape(*id)?;
+        let side = match (feature.shape, subject) {
+            (Shape::Plane { point, normal }, Subject::Feature(_)) => Side::Plane((point, normal)),
+            _ => Side::Line(self.axis(*id)?.0.is),
+        };
+        Ok((side, known.method, tilt))
+    }
+
+    fn angle(&mut self, a: &Subject, b: &Subject) -> Result<Found, MeasureError> {
+        if overlap(a, b) {
+            return Err(MeasureError::Same);
+        }
+        let ((one, method, tilt), (two, other_method, other_tilt)) = (self.side(a)?, self.side(b)?);
+        let (value, witnesses) = match (one, two) {
+            (Side::Line(a), Side::Line(b)) => {
+                let (p, q) = between_lines(a, b);
+                let corner = scaled(add(p, q), 0.5);
+                let b_way = if dot(a.1, b.1) < 0.0 { -1.0 } else { 1.0 };
+                // Toward the picked edges where that is one way for both.
+                let turned = if dot(sub(a.0, p), a.1) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                let ends = [scaled(a.1, turned), scaled(b.1, turned * b_way)];
+                (acute(a.1, b.1), (corner, ends, a.0, b.0))
+            }
+            (Side::Plane(a), Side::Plane(b)) => {
+                let ridge = unit(cross(a.1, b.1)).unwrap_or(a.1);
+                let middle = scaled(add(a.0, b.0), 0.5);
+                let corner = meet(middle, a, b);
+                let toward = |(at, normal): Line| {
+                    let way = cross(ridge, normal);
+                    if dot(sub(at, corner), way) < 0.0 {
+                        scaled(way, -1.0)
+                    } else {
+                        way
+                    }
+                };
+                let (u, v) = (toward(a), toward(b));
+                let v = if dot(u, v) < 0.0 { scaled(v, -1.0) } else { v };
+                (acute(a.1, b.1), (corner, [u, v], a.0, b.0))
+            }
+            (Side::Line(line), Side::Plane(plane)) | (Side::Plane(plane), Side::Line(line)) => {
+                let is_first = matches!(one, Side::Line(_));
+                let fall = dot(line.1, plane.1);
+                let far = dot(sub(plane.0, line.0), plane.1) / fall;
+                let corner = add(line.0, scaled(line.1, far));
+                let up = if far > 0.0 { -1.0 } else { 1.0 };
+                let along = scaled(line.1, up);
+                // A line square to the plane is so against every line in it.
+                let shadow = flat(along, plane.1)
+                    .or_else(|| flat(sub(plane.0, corner), plane.1))
+                    .or_else(|| flat([1.0, 0.0, 0.0], plane.1))
+                    .or_else(|| flat([0.0, 1.0, 0.0], plane.1))
+                    .unwrap_or_default();
+                let ends = if is_first {
+                    [along, shadow]
+                } else {
+                    [shadow, along]
+                };
+                let (first, second) = if is_first {
+                    (line.0, plane.0)
+                } else {
+                    (plane.0, line.0)
+                };
+                let value = 90.0 - acute(line.1, plane.1);
+                (value, (corner, ends, first, second))
+            }
+        };
+        let (corner, ends, first, second) = witnesses;
+        let tolerance = tilt + other_tilt;
+        let is_parallel = value.to_radians().sin() < PARALLEL;
+        let witnesses = if is_parallel || !corner.iter().all(|v| v.is_finite()) {
+            vec![first, second]
+        } else {
+            // As far from the corner as the picks are, so that the arc is where they are.
+            let reach = [first, second].map(|p| length(sub(p, corner)));
+            let reach = reach.into_iter().fold(f64::INFINITY, f64::min).max(1.0);
+            let end = |way: V3| add(corner, scaled(way, reach));
+            vec![end(ends[0]), corner, end(ends[1])]
+        };
+        Ok(Found {
+            value,
+            method: method.max(other_method),
+            tolerance,
+            witnesses,
+            components: None,
+        })
+    }
+
+    fn radius(&mut self, subject: &Subject) -> Result<Found, MeasureError> {
+        let Subject::Feature(id) = subject else {
+            return Err(MeasureError::Unsupported);
+        };
+        let (feature, known, _) = self.shape(*id)?;
+        let (center, axis, radius) = match feature.shape {
+            Shape::Circle {
+                center,
+                axis,
+                radius,
+            }
+            | Shape::Cylinder {
+                point: center,
+                axis,
+                radius,
+            } => (center, axis, radius),
+            Shape::Plane { .. } | Shape::Line { .. } | Shape::Freeform | Shape::Ambiguous => {
+                return Err(MeasureError::Unsupported);
+            }
+        };
+        // Toward a place that the rim has: an arc is not everywhere.
+        let solid = self.solids.feature(self.scene, self.features, *id);
+        let toward = solid.ok().and_then(|(_, solid)| {
+            let place = self.place(id.mesh.instance);
+            let on = solid.soup.nearest_to(solid.middle, f64::INFINITY)?;
+            flat(sub(place.point(on.b), center), axis)
+        });
+        let way = toward
+            .or_else(|| flat([1.0, 0.0, 0.0], axis))
+            .or_else(|| flat([0.0, 1.0, 0.0], axis))
+            .ok_or(MeasureError::Range)?;
+        Ok(Found {
+            value: radius,
+            method: known.method,
+            tolerance: known.tolerance,
+            witnesses: vec![center, add(center, scaled(way, radius))],
+            components: None,
+        })
+    }
+
+    fn area(&mut self, faces: &[Subject]) -> Result<Found, MeasureError> {
+        let mut found = Found {
+            value: 0.0,
+            method: Method::Triangles,
+            tolerance: 0.0,
+            witnesses: Vec::new(),
+            components: None,
+        };
+        for (i, subject) in faces.iter().enumerate() {
+            let Subject::Feature(id) = subject else {
+                return Err(MeasureError::Unsupported);
+            };
+            if faces[..i].contains(subject) {
+                return Err(MeasureError::Same);
+            }
+            let (feature, solid) = self.solids.feature(self.scene, self.features, *id)?;
+            if feature.kind != crate::assembly::FeatureKind::Face {
+                return Err(MeasureError::Unsupported);
+            }
+            found.value += solid.area;
+            found.tolerance += solid.area_slack;
+            let place = self.place(id.mesh.instance);
+            found.witnesses.push(place.point(solid.middle));
+        }
+        Ok(found)
+    }
+}
+
+/// The point of the line in which two planes meet that is nearest to `p`.
+fn meet(p: V3, (a, n): Line, (b, m): Line) -> V3 {
+    let (to_a, to_b, c) = (dot(sub(a, p), n), dot(sub(b, p), m), dot(n, m));
+    let det = 1.0 - c * c;
+    let (x, y) = ((to_a - c * to_b) / det, (to_b - c * to_a) / det);
+    add(p, add(scaled(n, x), scaled(m, y)))
+}

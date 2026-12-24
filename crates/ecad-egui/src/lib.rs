@@ -14,6 +14,7 @@
 //! - [`section`] cuts a scene open with a plane and shows what lies in it.
 //! - [`review`] plays frames, compares two fields and keeps a view for later.
 //! - [`assembly`] places boards and parts, by hand in the 3D view or by calculation.
+//! - [`measure`] measures distances, clearances, angles, radii and areas in a 3D scene.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -56,6 +57,7 @@ mod glsl;
 pub mod item;
 #[cfg(feature = "legend")]
 pub mod legend;
+pub mod measure;
 pub mod navigation;
 pub mod review;
 pub mod scene3d;
