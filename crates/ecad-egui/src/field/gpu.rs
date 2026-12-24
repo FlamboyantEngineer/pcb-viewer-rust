@@ -218,7 +218,7 @@ impl FieldGpu {
                 gl,
                 "field",
                 include_str!("field.vert"),
-                include_str!("field.frag"),
+                concat!(include_str!("colors.glsl"), include_str!("field.frag")),
                 &["a_pos", "a_normal", "a_value", "a_none"],
             );
             self.failed = self.program.is_none();
@@ -466,7 +466,7 @@ impl FieldGpu {
 }
 
 /// A texture whose texels are read as they are. `None` when the driver refuses it.
-fn texture(
+pub(crate) fn texture(
     gl: &glow::Context,
     [width, height]: [i32; 2],
     (internal, format, kind): (u32, u32, u32),

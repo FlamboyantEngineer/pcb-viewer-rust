@@ -8,24 +8,9 @@ uniform vec4 u_row[3];
 uniform ivec2 u_size;
 uniform float u_reach;
 uniform highp sampler2D u_values;
-uniform sampler2D u_palette;
-// ecad_field::Coefficients.
-uniform int u_log;
-uniform int u_wrap;
-uniform float u_offset;
-uniform float u_gain;
-uniform float u_low;
-uniform float u_high;
 uniform float u_isoline_gain;
 uniform float u_opacity;
-// Physical pixels for each point, for the size of the patterns.
-uniform float u_density;
 out vec4 out_color;
-
-const int VALID = 0;
-const int MASKED = 1;
-const int MISSING = 2;
-const int NOT_FINITE = 3;
 
 const int LINEAR = 2;
 
@@ -65,12 +50,6 @@ void readGrid(out float value, out int why) {
     }
 }
 
-// Stripes in screen space tell what no colour of the scale can.
-float stripe(vec2 across, float period) {
-    float x = dot(gl_FragCoord.xy / u_density, across) / period;
-    return step(0.5, fract(x));
-}
-
 void main() {
     float value = v_value;
     int why = VALID;
@@ -92,25 +71,12 @@ void main() {
     if (why == MISSING) discard;
 
     vec3 color;
-    if (why == MASKED) {
-        color = mix(vec3(0.30), vec3(0.42), stripe(vec2(0.7071, 0.7071), 6.0) * stripe(vec2(0.7071, -0.7071), 6.0));
-    } else if (why == NOT_FINITE) {
-        color = vec3(1.0, 0.0, 0.75);
-    } else if (u_log == 1 && value <= 0.0) {
-        color = mix(vec3(0.62), vec3(0.45), stripe(vec2(0.0, 1.0), 5.0));
-    } else if (value < u_low || value > u_high) {
-        bool below = value < u_low;
-        vec3 end = texelFetch(u_palette, ivec2(below ? 0 : 255, 0), 0).rgb;
-        float light = dot(end, vec3(0.2126, 0.7152, 0.0722));
-        vec3 other = light > 0.5 ? vec3(0.0) : vec3(1.0);
-        vec2 across = below ? vec2(0.7071, 0.7071) : vec2(0.7071, -0.7071);
-        color = mix(end, other, 0.7 * step(0.7, fract(dot(gl_FragCoord.xy / u_density, across) / 7.0)));
+    if (why != VALID) {
+        color = noValueColor(why);
     } else {
-        float x = ((u_log == 1 ? log(value) : value) - u_offset) * u_gain;
-        float t = u_wrap == 1 ? x - floor(x) : clamp(x, 0.0, 1.0);
-        color = texture(u_palette, vec2((t * 255.0 + 0.5) / 256.0, 0.5)).rgb;
+        color = scaleColor(value);
         // Where the value hardly changes it has no line, also when it is at a level.
-        if (u_isoline_gain > 0.0 && width > 1e-4 && width < 0.5) {
+        if (inScale(value) && u_isoline_gain > 0.0 && width > 1e-4 && width < 0.5) {
             float off = abs(fract(level - 0.5) - 0.5) / (width * u_density);
             float light = dot(color, vec3(0.2126, 0.7152, 0.0722));
             vec3 ink = light > 0.45 ? vec3(0.0) : vec3(1.0);

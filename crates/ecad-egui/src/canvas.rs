@@ -22,6 +22,7 @@ mod net;
 mod picture;
 mod prepare;
 mod selection;
+mod vectors;
 pub use selection::SelectionLook;
 
 pub use net::{LayerStyle, NET_DIM};
@@ -217,6 +218,10 @@ pub struct ViewEvents {
     pub probe: Option<crate::field::Probe>,
     /// The same where the view was clicked.
     pub probe_clicked: Option<crate::field::Probe>,
+    /// The arrow or line under the pointer ([`DrawingView::set_vectors`]).
+    pub vector: Option<crate::field::vectors::VectorProbe>,
+    /// The same where the view was clicked.
+    pub vector_clicked: Option<crate::field::vectors::VectorProbe>,
 }
 
 /// A world-space mesh with its vertex colours converted to egui's once.
@@ -432,6 +437,7 @@ pub struct DrawingView {
     /// Camera.
     pub camera: Camera2d,
     fields: Option<field::CanvasFields>,
+    vectors: Option<vectors::CanvasVectors>,
     /// Layer visibility by key.
     pub visible: BTreeMap<String, bool>,
     /// Active layer key: drawn last and at full opacity.
@@ -551,6 +557,7 @@ impl DrawingView {
             net_mask: None,
             gpu_failed: Arc::default(),
             fields: None,
+            vectors: None,
             camera: Camera2d::default(),
             visible,
             active_layer: None,
@@ -933,6 +940,7 @@ impl DrawingView {
             ev.pointer = Some(w);
             if !response.dragged() {
                 ev.probe = self.probe_at(w);
+                ev.vector = self.vector_at(p);
                 // The answer only changes with the point, the zoom or the visible layers.
                 let key = ([w[0].to_bits(), w[1].to_bits()], tol.to_bits(), vis_key);
                 ev.hovered = match self.last_hover {
@@ -951,6 +959,7 @@ impl DrawingView {
             if let Some(p) = response.interact_pointer_pos() {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
                 ev.probe_clicked = self.probe_at(self.camera.to_world(rect, p));
+                ev.vector_clicked = self.vector_at(p);
                 ev.additive = additive;
             }
         }
@@ -996,6 +1005,7 @@ impl DrawingView {
             painter.extend(shapes.iter().cloned());
         }
         self.paint_fields(&painter, rect);
+        self.paint_vectors(&painter, rect);
         self.paint_feedback(&painter, rect, key, highlight, ev.hovered);
         self.paint_origin(&painter, rect);
         for o in overlays {

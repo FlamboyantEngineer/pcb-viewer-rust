@@ -9,6 +9,7 @@ pub(crate) mod occluder;
 pub(crate) mod picking;
 mod progressive;
 mod surface;
+mod vectors;
 mod wire;
 
 pub use net::{NetHighlighter, NetOverlay};
@@ -26,6 +27,7 @@ use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
+use crate::field::vectors::VectorProbe;
 use crate::field::{Pin, Probe, Surroundings};
 
 /// Names a mesh of a scene. Filtering, progressive loading and building the same board again with
@@ -619,6 +621,10 @@ pub struct Scene3dEvents {
     pub probe_clicked: Option<Probe>,
     /// The pin that was clicked, by its place in [`Scene3dView::pins`].
     pub pin_clicked: Option<usize>,
+    /// The arrow or line under the pointer ([`Scene3dView::set_vectors`]).
+    pub vector: Option<VectorProbe>,
+    /// The same where the view was clicked.
+    pub vector_clicked: Option<VectorProbe>,
 }
 
 /// The parts of the scene a view shows.
@@ -682,6 +688,7 @@ pub struct Scene3dView {
     /// Probes that stay on the picture.
     pub pins: Vec<Pin>,
     fields: fields::Fields,
+    vectors: vectors::Vectors,
     fitted: bool,
     last: (Rect, [f32; 16]),
     /// The component under a point, so that a resting pointer is picked once.
@@ -721,6 +728,7 @@ impl Scene3dView {
             surroundings: Surroundings::default(),
             pins: Vec::new(),
             fields: fields::Fields::default(),
+            vectors: vectors::Vectors::default(),
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
             last_pick: None,
@@ -735,6 +743,7 @@ impl Scene3dView {
         self.data = data;
         self.last_pick = None;
         self.fields.scene_changed(&self.data);
+        self.vectors.changed();
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
@@ -822,6 +831,14 @@ impl Scene3dView {
         ))
     }
 
+    /// The matrix of the camera with depths that hold the scene.
+    fn view_proj(&self, aspect: f32) -> [f32; 16] {
+        let (low, high) = self.data.bounds;
+        let size = (0..3).fold(1.0, |size: f32, i| size.max(high[i] - low[i]));
+        let (near, far) = self.camera.depths(size);
+        self.camera.view_proj(aspect, near, far)
+    }
+
     /// The visible component at a point of the view.
     fn pick(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<usize> {
         if !shown.components {
@@ -895,22 +912,20 @@ impl Scene3dView {
         if crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home)) {
             self.frame(aspect);
         }
-        let shown = Shown {
-            components: self.show_components,
-            board: self.show_board,
-            copper: self.show_copper,
-        };
+        let shown = self.shown();
         // Not while the view turns or moves under the pointer, as in the 2D view.
         if let Some(p) = response.hover_pos()
             && !response.dragged()
         {
             ev.hovered = self.pick(rect, shown, p);
             ev.probe = self.probe(rect, shown, p);
+            ev.vector = self.vector(rect, shown, p);
         }
         if let Some(p) = response.interact_pointer_pos() {
             if response.clicked() {
                 ev.clicked = Some(self.pick(rect, shown, p));
                 ev.probe_clicked = self.probe(rect, shown, p);
+                ev.vector_clicked = self.vector(rect, shown, p);
                 ev.additive =
                     ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
             }
@@ -919,12 +934,7 @@ impl Scene3dView {
             }
         }
 
-        let size = (self.data.bounds.1[0] - self.data.bounds.0[0])
-            .max(self.data.bounds.1[1] - self.data.bounds.0[1])
-            .max(self.data.bounds.1[2] - self.data.bounds.0[2])
-            .max(1.0);
-        let (near, far) = self.camera.depths(size);
-        let vp = self.camera.view_proj(aspect, near, far);
+        let vp = self.view_proj(aspect);
         self.last = (rect, vp);
         ui.painter().rect_filled(rect, 0.0, self.background);
         if response.clicked()
@@ -933,6 +943,7 @@ impl Scene3dView {
             ev.pin_clicked = self.pin_at(p);
         }
         let fields = self.field_frame(ui.ctx().pixels_per_point());
+        let vectors = self.vector_frame(rect, shown);
         let data = self.data.clone();
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
         let look = self.look();
@@ -944,7 +955,7 @@ impl Scene3dView {
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.failed;
-                let fields_failed = g.fields.failed;
+                let fields_failed = (g.fields.failed, g.vectors.failed);
                 g.paint(
                     painter.gl(),
                     &data,
@@ -954,10 +965,11 @@ impl Scene3dView {
                     &selected,
                     shown,
                     &fields,
+                    &vectors,
                     eye,
                     fwd,
                 );
-                if g.failed != failed || g.fields.failed != fields_failed {
+                if g.failed != failed || (g.fields.failed, g.vectors.failed) != fields_failed {
                     // Let the host see [`Self::unavailable`] on an idle screen too.
                     ctx.request_repaint();
                 }
@@ -1380,6 +1392,7 @@ mod gl {
     use super::{BufferKey, Scene3dData, upload_plan};
     use crate::field::Surroundings;
     use crate::field::gpu::FieldGpu;
+    use crate::field::vectors::gpu::VectorGpu;
     use crate::glsl::ContextId;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1508,6 +1521,7 @@ mod gl {
         /// of the net overlay.
         order: Vec<BufferKey>,
         pub(super) fields: FieldGpu,
+        pub(super) vectors: VectorGpu,
     }
 
     // SAFETY: raw GL handles are plain integers or JS objects owned by the one GL context; they are
@@ -1714,6 +1728,7 @@ mod gl {
             selected: &BTreeSet<usize>,
             shown: super::Shown,
             fields: &super::fields::FieldFrame,
+            vectors: &super::vectors::VectorFrame,
             eye: [f32; 3],
             view_dir: [f32; 3],
         ) {
@@ -1728,6 +1743,7 @@ mod gl {
             {
                 self.upload(gl, data, net);
             }
+            self.vectors.begin(gl, &vectors.all());
             unsafe {
                 gl.enable(glow::DEPTH_TEST);
                 gl.depth_func(glow::LEQUAL);
@@ -1859,6 +1875,10 @@ mod gl {
                         };
                         let draws = fields.draws(data, shown);
                         self.fields.paint(gl, &draws, vp, fields.density, resident);
+                        // As a field does, arrows and lines lie under what is see-through.
+                        let below = vectors.layers(false);
+                        self.vectors
+                            .paint(gl, &below, &vectors.sight, fields.density);
                         gl.use_program(Some(program));
                         offset = false;
                     }
@@ -1866,6 +1886,12 @@ mod gl {
                 gl.disable(glow::POLYGON_OFFSET_FILL);
                 gl.disable(glow::CULL_FACE);
                 gl.depth_mask(true);
+                let above = vectors.layers(true);
+                if !above.is_empty() {
+                    gl.clear(glow::DEPTH_BUFFER_BIT);
+                    self.vectors
+                        .paint(gl, &above, &vectors.sight, fields.density);
+                }
                 gl.bind_vertex_array(None);
                 gl.disable(glow::DEPTH_TEST);
             }

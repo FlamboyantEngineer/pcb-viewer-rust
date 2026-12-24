@@ -29,13 +29,14 @@ mod layer;
 mod legend;
 pub(crate) mod pick;
 pub(crate) mod pins;
+pub mod vectors;
 
 pub use layer::{FieldLayer, ResultSurface, SurfaceSamples};
 pub use legend::color_legend;
 pub use pick::{Probe, SampleId};
 pub use pins::Pin;
 
-/// How the meshes without a field are shown while a layer is.
+/// How the meshes without a field are shown while a layer or a set of [`vectors`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Surroundings {
     /// As without a field. They hide what is behind them.
