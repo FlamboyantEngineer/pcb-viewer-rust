@@ -117,6 +117,11 @@ impl Clip {
         }
         out
     }
+
+    /// The same planes as half-spaces that hold what is left, as `vector.glsl` takes them.
+    pub(crate) fn kept(clip: Option<&Self>) -> [[f32; 4]; 2] {
+        Self::equations(clip).map(|[x, y, z, w]| [-x, -y, -z, Self::SLACK as f32 - w])
+    }
 }
 
 #[cfg(test)]

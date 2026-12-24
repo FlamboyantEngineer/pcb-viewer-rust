@@ -1,0 +1,50 @@
+// The colours of a ColorScale, for every shader that shows values.
+uniform sampler2D u_palette;
+// ecad_field::Coefficients.
+uniform int u_log;
+uniform int u_wrap;
+uniform float u_offset;
+uniform float u_gain;
+uniform float u_low;
+uniform float u_high;
+// Physical pixels for each point, for the size of the patterns.
+uniform float u_density;
+
+const int VALID = 0;
+const int MASKED = 1;
+const int MISSING = 2;
+const int NOT_FINITE = 3;
+
+// Stripes in screen space tell what no colour of the scale can.
+float stripe(vec2 across, float period) {
+    float x = dot(gl_FragCoord.xy / u_density, across) / period;
+    return step(0.5, fract(x));
+}
+
+bool inScale(float value) {
+    return !(u_log == 1 && value <= 0.0) && value >= u_low && value <= u_high;
+}
+
+vec3 scaleColor(float value) {
+    if (u_log == 1 && value <= 0.0) {
+        return mix(vec3(0.62), vec3(0.45), stripe(vec2(0.0, 1.0), 5.0));
+    }
+    if (value < u_low || value > u_high) {
+        bool below = value < u_low;
+        vec3 end = texelFetch(u_palette, ivec2(below ? 0 : 255, 0), 0).rgb;
+        float light = dot(end, vec3(0.2126, 0.7152, 0.0722));
+        vec3 other = light > 0.5 ? vec3(0.0) : vec3(1.0);
+        vec2 across = below ? vec2(0.7071, 0.7071) : vec2(0.7071, -0.7071);
+        return mix(end, other, 0.7 * step(0.7, fract(dot(gl_FragCoord.xy / u_density, across) / 7.0)));
+    }
+    float x = ((u_log == 1 ? log(value) : value) - u_offset) * u_gain;
+    float t = u_wrap == 1 ? x - floor(x) : clamp(x, 0.0, 1.0);
+    return texture(u_palette, vec2((t * 255.0 + 0.5) / 256.0, 0.5)).rgb;
+}
+
+vec3 noValueColor(int why) {
+    if (why == MASKED) {
+        return mix(vec3(0.30), vec3(0.42), stripe(vec2(0.7071, 0.7071), 6.0) * stripe(vec2(0.7071, -0.7071), 6.0));
+    }
+    return why == NOT_FINITE ? vec3(1.0, 0.0, 0.75) : vec3(0.55);
+}

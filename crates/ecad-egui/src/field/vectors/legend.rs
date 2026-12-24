@@ -1,0 +1,76 @@
+//! The legend of arrows and lines.
+
+use ecad_field::Stats;
+use egui::{Color32, Response, RichText, Sense, Stroke, Ui, vec2};
+
+use super::{VectorKind, VectorLayer, VectorPaint};
+use crate::field::color_legend;
+
+/// Shows what each layer is, the snapshot it belongs to and its colours. Layers after one another
+/// that show one field in the same colours share a bar of `height` points; a single colour needs
+/// none.
+pub fn vector_legend(ui: &mut Ui, layers: &[&VectorLayer], height: f32) -> Response {
+    let alike = |a: &&VectorLayer, b: &&VectorLayer| {
+        a.info() == b.info() && a.paint() == b.paint() && a.paint().scale().is_some()
+    };
+    ui.vertical(|ui| {
+        for group in layers.chunk_by(alike) {
+            for layer in group {
+                ui.horizontal(|ui| {
+                    sign(ui, layer);
+                    ui.label(RichText::new(layer.kind().label()).strong());
+                });
+            }
+            let Some(first) = group.first() else {
+                continue;
+            };
+            let info = first.info();
+            let frame = info.frame.label();
+            if let Some(scale) = first.paint().scale() {
+                ui.label(RichText::new(format!("Snapshot {frame}")).small());
+                let stats = group.iter().map(|l| l.stats()).reduce(Stats::union);
+                color_legend(ui, &info.name, scale, stats.as_ref(), height);
+            } else {
+                let text = format!("{}, snapshot {frame}", info.name);
+                ui.label(RichText::new(text).small());
+            }
+        }
+    })
+    .response
+}
+
+/// The outline of a layer: light for the paths of a host, dark for what comes from a field.
+pub(crate) fn outline(kind: VectorKind) -> [u8; 3] {
+    match kind {
+        VectorKind::SuppliedPaths => [235; 3],
+        VectorKind::Arrows(_) | VectorKind::Lines(_) => [16; 3],
+    }
+}
+
+/// A small arrow or line as the views draw it.
+fn sign(ui: &mut Ui, layer: &VectorLayer) {
+    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 14.0), Sense::hover());
+    let [r, g, b] = match layer.paint() {
+        VectorPaint::Flat(c) => *c,
+        VectorPaint::Magnitude(scale) => scale.palette().color(0.65),
+    };
+    let ink = Color32::from_rgb(r, g, b);
+    let [r, g, b] = outline(layer.kind());
+    let edge = Color32::from_rgb(r, g, b);
+    let (from, to) = (rect.left_center(), rect.right_center());
+    let painter = ui.painter();
+    let arrow = matches!(layer.kind(), VectorKind::Arrows(_));
+    let end = if arrow { to - vec2(7.0, 0.0) } else { to };
+    for (width, color) in [(4.5, edge), (2.5, ink)] {
+        painter.line_segment([from, end], Stroke::new(width, color));
+    }
+    if arrow {
+        let foot = vec2(-8.0, 5.0);
+        let corners = vec![to, to + foot, to + vec2(foot.x, -foot.y)];
+        painter.add(egui::Shape::convex_polygon(
+            corners,
+            ink,
+            Stroke::new(1.0, edge),
+        ));
+    }
+}

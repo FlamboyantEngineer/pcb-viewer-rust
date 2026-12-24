@@ -10,6 +10,7 @@ use ecad_model::layer::Side;
 
 use crate::board::LAYERS;
 use crate::fields::Field;
+use crate::vectors::{Length, Seeds, VectorField};
 
 /// Which views are open. A narrow window shows one of them behind tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,22 @@ pub struct State {
     pub pad: Option<String>,
     /// `probe=off` or `x,y,z`: the scene point whose value is read.
     pub probe: Option<V3>,
+    /// `arrows=off` or one of [`VectorField::key`] but `path`.
+    pub arrows: Option<VectorField>,
+    /// `lines=off` or one of [`VectorField::key`].
+    pub lines: Option<VectorField>,
+    /// `phase`: the angle of the rotating phasor, degrees from 0 up to 360.
+    pub phase: f32,
+    /// `retrace=on|off`: whether lines are traced again as the phase changes. If not, they go.
+    pub retrace: bool,
+    /// `seeds=click|line|plane|copper`: where lines start.
+    pub seeds: Seeds,
+    /// `length=direction|proportional|log`: how long arrows are.
+    pub length: Length,
+    /// `spacing`: millimetres between arrows, from 0.25 to 10.
+    pub spacing: f32,
+    /// `ontop=on|off`: arrows and lines over everything.
+    pub on_top: bool,
     /// `cut=off|xy|xz|yz` or `tilt,turn` in degrees, `cutat` in millimetres and `cutflip=on|off`:
     /// where the scene is cut open.
     pub cut: Option<SectionPlane>,
@@ -165,6 +182,14 @@ impl Default for State {
             range: None,
             pad: None,
             probe: None,
+            arrows: None,
+            lines: None,
+            phase: 0.0,
+            retrace: true,
+            seeds: Seeds::Line,
+            length: Length::Direction,
+            spacing: 1.0,
+            on_top: false,
             cut: None,
             cuts: Cuts::All,
             slab: None,
@@ -206,6 +231,10 @@ fn numbers<T: std::str::FromStr + Copy + Into<f64>, const N: usize>(value: &str)
         .collect::<Option<_>>()?;
     let read: [T; N] = read.try_into().ok()?;
     read.iter().all(|v| (*v).into().is_finite()).then_some(read)
+}
+
+fn vector(value: &str) -> Option<VectorField> {
+    VectorField::ALL.into_iter().find(|f| f.key() == value)
 }
 
 fn number(value: &str) -> Option<f32> {
@@ -361,6 +390,33 @@ impl State {
             "pad" => self.pad = (value != "off").then(|| value.to_owned()),
             "probe" if value == "off" => self.probe = None,
             "probe" => self.probe = Some(numbers(value)?),
+            "arrows" if value == "off" => self.arrows = None,
+            "arrows" => {
+                self.arrows = Some(vector(value).filter(|f| *f != VectorField::Path)?);
+            }
+            "lines" if value == "off" => self.lines = None,
+            "lines" => self.lines = Some(vector(value)?),
+            "phase" => self.phase = number(value).filter(|v| (0.0..360.0).contains(v))?,
+            "retrace" => self.retrace = on_off(value)?,
+            "seeds" => {
+                self.seeds = match value {
+                    "click" => Seeds::Click,
+                    "line" => Seeds::Line,
+                    "plane" => Seeds::Plane,
+                    "copper" => Seeds::Copper,
+                    _ => return None,
+                }
+            }
+            "length" => {
+                self.length = match value {
+                    "direction" => Length::Direction,
+                    "proportional" => Length::Proportional,
+                    "log" => Length::Log,
+                    _ => return None,
+                }
+            }
+            "spacing" => self.spacing = number(value).filter(|v| (0.25..=10.0).contains(v))?,
+            "ontop" => self.on_top = on_off(value)?,
             "cut" if value == "off" => self.cut = None,
             "cut" => self.cut = Some(turned(self.cut.unwrap_or_default(), value)?),
             "cutat" => self.cut.as_mut()?.offset = numbers::<f64, 1>(value)?[0],
@@ -465,6 +521,26 @@ impl std::fmt::Display for State {
         if let Some([x, y, z]) = self.probe {
             write!(f, " probe={x},{y},{z}")?;
         }
+        if let Some(arrows) = self.arrows {
+            write!(f, " arrows={}", arrows.key())?;
+        }
+        if let Some(lines) = self.lines {
+            write!(f, " lines={}", lines.key())?;
+        }
+        let seeds = match self.seeds {
+            Seeds::Click => "click",
+            Seeds::Line => "line",
+            Seeds::Plane => "plane",
+            Seeds::Copper => "copper",
+        };
+        let length = match self.length {
+            Length::Direction => "direction",
+            Length::Proportional => "proportional",
+            Length::Log => "log",
+        };
+        write!(f, " phase={} retrace={}", self.phase, on(self.retrace))?;
+        write!(f, " seeds={seeds} length={length} spacing={}", self.spacing)?;
+        write!(f, " ontop={}", on(self.on_top))?;
         if let Some(cut) = &self.cut {
             write_section(f, "cut", cut)?;
         }
@@ -510,7 +586,8 @@ mod tests {
         let words = "view=2d side=bottom yaw=12.5 pitch=-30 distance=41 target=1,-2,0.5 \
                      projection=parallel center=110,-90.25 scale=30 hide=top_copper,vias lid=on \
                      components=off field=phase on=all around=0.25 isolines=on gaps=on \
-                     range=-90,90 pad=U1.9 probe=7.8,-0.75,0.8";
+                     range=-90,90 pad=U1.9 probe=7.8,-0.75,0.8 arrows=current lines=poles \
+                     phase=45.5 retrace=off seeds=plane length=log spacing=0.5 ontop=on";
         let state = read(words).unwrap();
         assert_eq!(state.hidden, BTreeSet::from(["top_copper", "vias"]));
         assert_eq!(state.probe, Some([7.8, -0.75, 0.8]));
@@ -563,6 +640,9 @@ mod tests {
             "probe=1,2,inf",
             "hide=copper",
             "pitch=90",
+            "phase=360",
+            "arrows=path",
+            "spacing=0",
         ] {
             let mut state = State::default();
             let error = state.set(word).unwrap_err();

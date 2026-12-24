@@ -32,9 +32,9 @@ pub(super) struct Fields {
 /// Which pins are seen, and what that depends on.
 type PinsSeen = (OrbitCamera, Shown, Setting, Vec<Pin>, Vec<bool>);
 
-/// What a probe depends on beside the camera and the scene: the fields, the cut and what is seen
-/// through.
-type Setting = (u64, u64, Surroundings);
+/// What a probe depends on beside the camera and the scene: the fields, the cut, what is seen
+/// through, and whether there are arrows or lines.
+pub(super) type Setting = (u64, u64, Surroundings, bool);
 
 impl Fields {
     pub fn scene_changed(&mut self) {
@@ -91,12 +91,13 @@ impl FieldFrame {
     fn new(
         bound: Arc<Vec<Bound>>,
         surroundings: Surroundings,
+        vectors: bool,
         cut: CutFrame,
         density: f32,
     ) -> Self {
         let covered = bound.iter().filter_map(|b| b.mesh).collect();
         Self {
-            surroundings: if bound.is_empty() {
+            surroundings: if bound.is_empty() && !vectors {
                 Surroundings::Solid
             } else {
                 surroundings
@@ -179,7 +180,7 @@ impl FieldFrame {
     }
 
     /// The surfaces a ray can meet: those that hide what is behind them, and those with a field.
-    fn candidates<'a>(&'a self, data: &'a Scene3dData, shown: Shown) -> Vec<Candidate<'a>> {
+    pub fn candidates<'a>(&'a self, data: &'a Scene3dData, shown: Shown) -> Vec<Candidate<'a>> {
         let own = self.surroundings == Surroundings::Solid;
         let mut parts: Vec<Vec<&Bound>> = vec![Vec::new(); data.meshes.len()];
         for b in self.bound.iter().filter(|b| !b.is_own()) {
@@ -319,25 +320,42 @@ impl Scene3dView {
     /// What a probe at a screen position of the last frame gives, also without the pointer there.
     pub fn probe_at(&mut self, at: Pos2) -> Option<Probe> {
         let (rect, _) = self.last;
-        let shown = Shown {
+        let shown = self.shown();
+        rect.contains(at).then(|| self.probe(rect, shown, at))?
+    }
+
+    /// The visible surface at a screen position of the last frame, also when the view has no field:
+    /// a place to trace from, for instance.
+    pub fn surface_at(&mut self, at: Pos2) -> Option<Probe> {
+        let (rect, _) = self.last;
+        let shown = self.shown();
+        rect.contains(at).then(|| self.surface(rect, shown, at))?
+    }
+
+    pub(super) fn shown(&self) -> Shown {
+        Shown {
             components: self.show_components,
             board: self.show_board,
             copper: self.show_copper,
-        };
-        rect.contains(at).then(|| self.probe(rect, shown, at))?
+        }
     }
 
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
         let bound = self.fields.bound(&self.data);
-        FieldFrame::new(bound, self.surroundings, self.cuts.frame.clone(), density)
+        let cut = self.cuts.frame.clone();
+        FieldFrame::new(bound, self.surroundings, self.vectors.any(), cut, density)
     }
 
     /// What is seen at a point of the view, while there are fields.
     pub(super) fn probe(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<Probe> {
-        let frame = self.field_frame(1.0);
-        if frame.bound.is_empty() {
+        if self.fields.bound(&self.data).is_empty() {
             return None;
         }
+        self.surface(rect, shown, at)
+    }
+
+    fn surface(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<Probe> {
+        let frame = self.field_frame(1.0);
         let key = PickKey {
             at,
             rect,
@@ -346,7 +364,7 @@ impl Scene3dView {
             generation: self.data.generation,
             cut: self.cuts.serial,
         };
-        let setting = (self.fields.serial, self.cuts.serial, self.surroundings);
+        let setting = self.setting();
         if let Some((last, with, probe)) = &self.fields.last_probe
             && (last, with) == (&key, &setting)
         {
@@ -365,6 +383,26 @@ impl Scene3dView {
         probe
     }
 
+    pub(super) fn setting(&self) -> Setting {
+        let vectors = self.vectors.any();
+        (
+            self.fields.serial,
+            self.cuts.serial,
+            self.surroundings,
+            vectors,
+        )
+    }
+
+    /// Whether no surface hides a scene point from the eye. One less than `near` millimetres before
+    /// it does not.
+    pub(super) fn sees(&mut self, frame: &FieldFrame, shown: Shown, p: V3, near: f64) -> bool {
+        let (origin, dir, far) = self.sight(p);
+        let candidates = frame.candidates(&self.data, shown);
+        let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
+        let hit = picker.probe(candidates, origin, dir);
+        hit.is_none_or(|(distance, _)| distance >= far - near)
+    }
+
     /// The ray from the eye to a scene point, and how far along it the point lies.
     fn sight(&self, p: V3) -> (V3, V3, f64) {
         use ecad_field::geometry::{length, scaled, sub};
@@ -379,21 +417,16 @@ impl Scene3dView {
 
     /// Whether each pin is seen: nothing nearer to the eye hides its place.
     fn pins_seen(&mut self, shown: Shown) -> Vec<bool> {
-        let setting = (self.fields.serial, self.cuts.serial, self.surroundings);
+        let setting = self.setting();
         if let Some((camera, last, with, pins, seen)) = &self.fields.pins
             && (camera, last, with, pins) == (&self.camera, &shown, &setting, &self.pins)
         {
             return seen.clone();
         }
         let frame = self.field_frame(1.0);
-        let mut seen = Vec::with_capacity(self.pins.len());
-        for pin in &self.pins {
-            let (origin, dir, far) = self.sight(pin.probe.world);
-            let candidates = frame.candidates(&self.data, shown);
-            let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
-            let hit = picker.probe(candidates, origin, dir);
-            seen.push(hit.is_none_or(|(distance, _)| distance >= far - NEAR));
-        }
+        let places: Vec<V3> = self.pins.iter().map(|p| p.probe.world).collect();
+        let places = places.into_iter();
+        let seen: Vec<bool> = places.map(|p| self.sees(&frame, shown, p, NEAR)).collect();
         let key = (self.camera, shown, setting, self.pins.clone(), seen.clone());
         self.fields.pins = Some(key);
         seen

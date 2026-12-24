@@ -24,7 +24,7 @@ pub(super) struct CanvasFields {
 
 /// The key of the drawing's layer that a mesh belongs to. `None` for the laminate and the hole
 /// walls, which a drawing does not have.
-fn drawing_layer(mesh: &CpuMesh) -> Option<String> {
+pub(super) fn drawing_layer(mesh: &CpuMesh) -> Option<String> {
     let id = mesh.requires_layer().or_else(|| mesh.layer_id())?;
     Some(match id {
         "board" | "vias" => return None,
@@ -185,7 +185,7 @@ impl DrawingView {
 
 /// From the scene to normalised device coordinates as the 2D camera has them. Every height is at
 /// the same depth: the order of drawing decides.
-fn view_proj(camera: &Camera2d, rect: Rect, origin: [f32; 2]) -> [f32; 16] {
+pub(super) fn view_proj(camera: &Camera2d, rect: Rect, origin: [f32; 2]) -> [f32; 16] {
     let sx = camera.scale * 2.0 / rect.width() * if camera.mirrored { -1.0 } else { 1.0 };
     let sy = camera.scale * 2.0 / rect.height();
     let mut m = [0.0; 16];
