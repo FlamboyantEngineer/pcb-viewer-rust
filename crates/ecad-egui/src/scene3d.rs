@@ -2216,7 +2216,7 @@ mod tests {
     fn what_closed_views_left_is_freed_without_a_view() {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::free_dropped_on_paint(ui.ctx())
+            crate::free_dropped_on_paint(ui.ctx());
         });
         out.textures_delta.clear();
         let primitives = ctx.tessellate(out.shapes, 1.0);

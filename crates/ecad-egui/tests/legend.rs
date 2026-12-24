@@ -47,7 +47,7 @@ fn layers_are_toggled_isolated_and_made_active_by_name() {
     let hide = host.centre(Role::Button, "Hide all");
     host.press(hide, PointerButton::Primary, Modifiers::NONE);
     assert!(settle(&mut host, &mut v, options));
-    assert!(shown(&v).is_empty());
+    assert_eq!(shown(&v), [""; 0]);
     let show = host.centre(Role::Button, "Show all");
     host.press(show, PointerButton::Primary, Modifiers::NONE);
     assert!(settle(&mut host, &mut v, options));

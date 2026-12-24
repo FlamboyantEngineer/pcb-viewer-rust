@@ -413,7 +413,7 @@ fn label_lines_fit_the_pad_or_drop_out() {
         texts(label("37", Some("/Port1/PHY/RX_N"), 40.0), 9.0),
         ["37"]
     );
-    assert!(texts(label("37", None, 7.0), 9.0).is_empty());
+    assert_eq!(texts(label("37", None, 7.0), 9.0), [""; 0]);
     let room = 40.0;
     let lines = label("37", Some("GND"), room).lines(9.0, 16.0);
     assert!(lines[0].below < 0.0 && lines[1].below > 0.0);

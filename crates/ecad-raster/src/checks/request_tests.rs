@@ -254,10 +254,10 @@ fn a_comparison_request_compares_the_two_masks() {
     assert_eq!(report, compare(&report.frame, &masks[0], &masks[1]));
     request.no_images = true;
     let bare = compare_layers(&board, &request).unwrap();
-    assert!(bare.image.rgba.is_empty());
+    assert_eq!(bare.image.rgba, [0; 0]);
     assert_eq!(bare.iou.to_bits(), report.iou.to_bits());
     let out = BoardRenderer::new(&board).check(&Request::Compare(request));
-    assert!(out.unwrap().images.is_empty());
+    assert_eq!(out.unwrap().images.len(), 0);
 }
 
 /// PV-RAST-3.9: a value that cannot be used is refused by the name of its field.

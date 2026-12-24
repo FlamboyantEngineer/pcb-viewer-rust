@@ -93,7 +93,7 @@ fn a_selection_box_leaves_out_what_may_not_be_picked() {
     show(&mut h, &mut v, &[]);
     h.primary(790.0, 590.0, false);
     let boxed = show(&mut h, &mut v, &[]).boxed.expect("a box");
-    assert!(!boxed.is_empty());
+    assert_ne!(boxed, []);
     assert!(
         boxed.iter().all(|o| matches!(o, Owner::Component(_))),
         "{boxed:?}"

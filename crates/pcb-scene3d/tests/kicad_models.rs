@@ -94,8 +94,8 @@ fn a_board_of_an_older_kicad_finds_the_library_of_the_newest_one() {
             assert_eq!(found(&library, &path), ["10"], "{path}");
         }
     }
-    assert!(found(&library, "${HOME}/R.3dshapes/R.step").is_empty());
-    assert!(found(&library, "R.3dshapes/R.step").is_empty());
+    assert_eq!(found(&library, "${HOME}/R.3dshapes/R.step"), [""; 0]);
+    assert_eq!(found(&library, "R.3dshapes/R.step"), [""; 0]);
 
     // The library of the board's own version comes first, its release before a test build.
     for version in ["9.0", "8.99", "8.0"] {
@@ -163,8 +163,8 @@ fn a_path_set_in_kicad_is_taken_from_the_version_of_the_board_or_the_newest() {
         library.version = version;
         assert_eq!(library.folders("PARTS"), dir, "{version:?}");
     }
-    assert!(library.folders("RELATIVE").is_empty());
-    assert!(library.folders("SHARE").is_empty());
+    assert_eq!(library.folders("RELATIVE"), [""; 0].map(PathBuf::from));
+    assert_eq!(library.folders("SHARE"), [""; 0].map(PathBuf::from));
     assert_eq!(found(&library, "${PARTS}/item.wrl"), ["10.0"]);
 
     // The same for a library variable that a person moved.

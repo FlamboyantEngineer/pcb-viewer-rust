@@ -77,6 +77,7 @@ impl ItemView {
     }
 
     /// Shows all units of a library symbol ([`SchSymbol::units`]).
+    #[must_use]
     pub fn with_symbol(self, symbol: &SchSymbol) -> Self {
         let sheets = symbol.units().map(|unit| Sheet {
             symbols: vec![unit],
@@ -87,6 +88,7 @@ impl ItemView {
 
     /// Shows a symbol that is drawn already, one sheet for each unit. The position of the first
     /// symbol on a sheet is marked as its origin.
+    #[must_use]
     pub fn with_sheets(mut self, sheets: impl IntoIterator<Item = Sheet>) -> Self {
         let theme = SheetTheme::for_format(self.format);
         self.units = sheets
@@ -111,6 +113,7 @@ impl ItemView {
     }
 
     /// Shows the footprint that is the first component of `board`, with its pad numbers.
+    #[must_use]
     pub fn with_footprint(mut self, board: &Board) -> Self {
         let mut view = DrawingView::new(Arc::new(board_drawing(board, &BoardOptions::default())));
         view.pad_labels = Some(Arc::new(ViewPadLabels::of(board)));
@@ -123,6 +126,7 @@ impl ItemView {
 
     /// Shows the model on its footprint. A model that is among
     /// [`missing_models`](Scene3dData::missing_models) is named an outline.
+    #[must_use]
     pub fn with_model(mut self, data: Arc<Scene3dData>) -> Self {
         let mut view = Scene3dView::new(data);
         view.camera.preset(ViewPreset::Iso);
