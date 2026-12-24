@@ -1,6 +1,6 @@
 //! The colour bar.
 
-use ecad_field::{ColorScale, Mapping, Stats};
+use ecad_field::{ColorScale, Mapping, Position, Stats};
 use egui::{
     Align2, Color32, FontId, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
     pos2, vec2,
@@ -94,21 +94,13 @@ fn gradient(bar: Rect, scale: &ColorScale) -> Mesh {
 
 /// Where the lines of equal value cross the bar.
 fn levels(scale: &ColorScale) -> Vec<f32> {
-    let c = scale.coefficients();
-    if c.isoline_gain <= 0.0 {
-        return Vec::new();
-    }
-    let (lo, hi) = scale.range();
-    let f = |v: f32| if c.log { v.ln() } else { v };
-    let count = |v: f32| f(v) * c.isoline_gain;
-    let (first, last) = (count(lo).ceil() as i64, count(hi).floor() as i64);
-    // Closer than this the lines would hide the colours.
-    if last - first > 60 {
-        return Vec::new();
-    }
-    (first..=last)
-        .map(|n| (n as f32 / c.isoline_gain - c.offset) * c.gain)
-        .collect()
+    // Closer than 60 the lines would hide the colours.
+    let levels = scale.isoline_levels(60).into_iter();
+    let place = |v| match scale.position(v) {
+        Position::At(at) => Some(at),
+        _ => None,
+    };
+    levels.filter_map(place).collect()
 }
 
 /// How a value that has no colour of its own is drawn, as field.frag does.
@@ -213,7 +205,7 @@ mod tests {
             list.map(|(_, text)| text).collect::<Vec<_>>()
         };
         let linear = ColorScale::linear(0.0, 1.0).unwrap();
-        assert_eq!(texts(&linear, vec![0.0, 1.0]), Vec::<String>::new());
+        assert_eq!(texts(&linear, vec![0.0, 1.0]), [""; 0]);
         assert_eq!(texts(&linear, vec![-0.1, 2.0]), ["above", "below"]);
         assert_eq!(texts(&linear, vec![0.5, f32::NAN]), ["not a number"]);
         let log = ColorScale::log(1.0, 10.0).unwrap();
@@ -224,7 +216,7 @@ mod tests {
     #[test]
     fn isolines_on_the_bar_lie_where_the_values_do() {
         let scale = ColorScale::linear(-1.0, 3.0).unwrap();
-        assert_eq!(levels(&scale), Vec::<f32>::new());
+        assert_eq!(levels(&scale), [0.0; 0]);
         let scale = scale.with_isolines(Some(1.0)).unwrap();
         assert_eq!(levels(&scale), [0.0, 0.25, 0.5, 0.75, 1.0]);
     }

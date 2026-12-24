@@ -23,6 +23,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [VIEW-2D.md](VIEW-2D.md) | 2D view, selection looks | `ecad-egui` |
 | [VIEW-3D.md](VIEW-3D.md) | 3D view | `ecad-egui` |
 | [FIELDS.md](FIELDS.md) | Sampled fields: values, colour scales, heatmaps and probes | `ecad-field`, `ecad-egui` |
+| [FIELDS-SECTIONS.md](FIELDS-SECTIONS.md) | Cuts, values on planes, lines of equal value, section view | `ecad-field`, `ecad-egui` |
 | [SCENE.md](SCENE.md) | 3D scene and GLB | `pcb-scene3d` |
 | [MODELS.md](MODELS.md) | STEP, VRML and STL loaders | `pcb-scene3d` |
 | [LIMITS.md](LIMITS.md) | Limits and what happens at them | all |

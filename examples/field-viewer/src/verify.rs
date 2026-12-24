@@ -23,7 +23,7 @@ pub struct Agreement {
 }
 
 fn same_place(a: &Probe, b: &Probe) -> bool {
-    a.mesh == b.mesh && a.reading.validity() == b.reading.validity()
+    a.mesh == b.mesh && a.cut_face == b.cut_face && a.reading.validity() == b.reading.validity()
 }
 
 fn close(a: [u8; 3], b: [u8; 3]) -> bool {
@@ -31,7 +31,7 @@ fn close(a: [u8; 3], b: [u8; 3]) -> bool {
 }
 
 /// Compares `image`, a picture of the last frame, at points of the 3D view that are clear of edges.
-/// `before` is the same view without a field.
+/// `before` is the same view, cut in the same way, without a field.
 pub fn verify(
     viewer: &mut Viewer,
     image: &ColorImage,
@@ -39,6 +39,7 @@ pub fn verify(
     before: Option<&ColorImage>,
 ) -> Agreement {
     let mut result = Agreement::default();
+    // A plane has the scale of the surfaces.
     let Some(layer) = viewer.scene.fields().first().cloned() else {
         return result;
     };

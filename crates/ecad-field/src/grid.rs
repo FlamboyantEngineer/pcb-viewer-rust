@@ -40,6 +40,65 @@ pub struct GridHit<T = f32> {
 /// 2048, and most take this.
 pub const MAX_SIDE: usize = 16_384;
 
+/// The samples around a point of a regular grid of any dimension.
+pub(crate) struct Cell<const N: usize> {
+    /// The sample nearest to the point, also when the point lies outside.
+    pub nearest: [usize; N],
+    /// Whether the grid says anything there.
+    pub inside: bool,
+    /// Along each side the samples before and after the point and how far it is between them.
+    pub between: [(usize, usize, f32); N],
+}
+
+impl<const N: usize> Cell<N> {
+    /// Around grid coordinates, whole numbers being samples. No side of `size` is 0.
+    pub fn at(at: [f64; N], size: [usize; N], interpolation: Interpolation) -> Self {
+        let far = size.map(|n| (n - 1) as f64);
+        let reach = match interpolation {
+            Interpolation::Nearest => 0.5,
+            // What rounding moves a point on the edge by.
+            Interpolation::Linear => 1e-6,
+        };
+        Self {
+            nearest: std::array::from_fn(|k| at[k].clamp(0.0, far[k]).round() as usize),
+            inside: (0..N).all(|k| at[k] >= -reach && at[k] <= far[k] + reach),
+            between: std::array::from_fn(|k| {
+                let v = at[k].clamp(0.0, far[k]);
+                // On a sample, to within rounding, that sample alone counts.
+                let v = if (v - v.round()).abs() < 1e-6 {
+                    v.round()
+                } else {
+                    v
+                };
+                let low = v.floor() as usize;
+                (low, (low + 1).min(size[k] - 1), (v - v.floor()) as f32)
+            }),
+        }
+    }
+}
+
+/// Where the samples of a grid go that covers the box `from` to `to` of a plane: the first
+/// sample and the steps.
+pub(crate) fn frame(
+    plane: &Plane,
+    from: [f64; 2],
+    to: [f64; 2],
+    size: [usize; 2],
+) -> Result<(V3, [V3; 2]), FieldError> {
+    let finite = from.iter().chain(&to).all(|v| v.is_finite());
+    if !finite || to[0] <= from[0] || to[1] <= from[1] {
+        return Err(FieldError::Range);
+    }
+    if size.iter().any(|n| *n < 2 || *n > MAX_SIDE) {
+        return Err(FieldError::Size);
+    }
+    let step = [
+        scaled(plane.u(), (to[0] - from[0]) / (size[0] - 1) as f64),
+        scaled(plane.v(), (to[1] - from[1]) / (size[1] - 1) as f64),
+    ];
+    Ok((plane.point(from), step))
+}
+
 impl<T: Value> Grid2<T> {
     /// A grid of `size[0]` by `size[1]` samples.
     ///
@@ -174,40 +233,20 @@ impl<T: Value> Grid2<T> {
     /// except that with [`Interpolation::Nearest`] the outer cells are whole.
     #[must_use]
     pub fn read(&self, at: [f64; 2]) -> GridHit<T> {
-        let far = self.size.map(|n| (n - 1) as f64);
-        let (reach, slack) = match self.interpolation {
-            Interpolation::Nearest => (0.5, 0.0),
-            // What rounding moves a point on the edge by.
-            Interpolation::Linear => (0.0, 1e-6),
-        };
-        let near = [0, 1].map(|k| at[k].clamp(0.0, far[k]).round() as usize);
-        let sample = near[1] * self.size[0] + near[0];
-        let inside = (0..2).all(|k| at[k] >= -reach - slack && at[k] <= far[k] + reach + slack);
-        if !inside {
+        let cell = Cell::at(at, self.size, self.interpolation);
+        let sample = cell.nearest[1] * self.size[0] + cell.nearest[0];
+        if !cell.inside || self.interpolation == Interpolation::Nearest {
             return GridHit {
-                reading: Reading::None(Validity::Missing),
+                reading: if cell.inside {
+                    self.samples.get(sample)
+                } else {
+                    Reading::None(Validity::Missing)
+                },
                 sample,
                 interpolated: false,
             };
         }
-        if self.interpolation == Interpolation::Nearest {
-            return GridHit {
-                reading: self.samples.get(sample),
-                sample,
-                interpolated: false,
-            };
-        }
-        let [(i, i1, s), (j, j1, t)] = [0, 1].map(|k| {
-            let v = at[k].clamp(0.0, far[k]);
-            // On a sample, to within rounding, that sample alone counts.
-            let v = if (v - v.round()).abs() < 1e-6 {
-                v.round()
-            } else {
-                v
-            };
-            let low = v.floor() as usize;
-            (low, (low + 1).min(self.size[k] - 1), (v - v.floor()) as f32)
-        });
+        let [(i, i1, s), (j, j1, t)] = cell.between;
         let read = |i: usize, j: usize| self.samples.get(j * self.size[0] + i);
         GridHit {
             reading: blend(&[
@@ -219,6 +258,12 @@ impl<T: Value> Grid2<T> {
             sample,
             interpolated: s > 0.0 || t > 0.0,
         }
+    }
+
+    /// Whether grid coordinates lie within the grid, on a value or on a gap.
+    #[must_use]
+    pub fn covers(&self, at: [f64; 2]) -> bool {
+        Cell::at(at, self.size, self.interpolation).inside
     }
 
     /// What the grid says at a point no farther than `reach` from its plane.
@@ -236,12 +281,48 @@ impl<T: Value> Grid2<T> {
     }
 }
 
+impl Grid2<f32> {
+    /// What [`Self::sample`] says for values that go round, such as a phase: from the end of a
+    /// `turn` to its start is no distance. Between samples the shorter way round is taken, where
+    /// numbers alone would run back through the whole turn. An interpolated value lies in `turn`.
+    #[must_use]
+    pub fn sample_cyclic(&self, p: V3, reach: f64, turn: [f32; 2]) -> GridHit<f32> {
+        let hit = self.sample(p, reach);
+        let period = turn[1] - turn[0];
+        if !hit.interpolated || hit.reading.value().is_none() || period.is_nan() || period <= 0.0 {
+            return hit;
+        }
+        let cell = Cell::at(self.locate(p).0, self.size, self.interpolation);
+        let [(i, i1, s), (j, j1, t)] = cell.between;
+        let mut first = None;
+        let mut read = |i: usize, j: usize, weight: f32| {
+            let reading = self.samples.get(j * self.size[0] + i);
+            let reading = reading.value().map_or(reading, |v| {
+                let start = *first.get_or_insert(v);
+                Reading::Value(v - period * ((v - start) / period).round())
+            });
+            (reading, weight)
+        };
+        let corners = [
+            read(i, j, (1.0 - s) * (1.0 - t)),
+            read(i1, j, s * (1.0 - t)),
+            read(i, j1, (1.0 - s) * t),
+            read(i1, j1, s * t),
+        ];
+        let reading = match blend(&corners) {
+            Reading::Value(v) => Reading::Value(turn[0] + (v - turn[0]).rem_euclid(period)),
+            none @ Reading::None(_) => none,
+        };
+        GridHit { reading, ..hit }
+    }
+}
+
 impl<T: Value> Grid2<T> {
     /// A grid on `plane` that covers the box `from` to `to` of its coordinates, evaluated by
     /// `value` at each sample's place.
     ///
     /// # Errors
-    /// As [`Self::new`], and [`FieldError::Range`] when the box is empty.
+    /// As [`Self::new`], and [`FieldError::Range`] when the box is empty or not finite.
     pub fn over(
         plane: &Plane,
         from: [f64; 2],
@@ -249,17 +330,7 @@ impl<T: Value> Grid2<T> {
         size: [usize; 2],
         mut value: impl FnMut(V3) -> Reading<T>,
     ) -> Result<Self, FieldError> {
-        if !(to[0] > from[0] && to[1] > from[1]) {
-            return Err(FieldError::Range);
-        }
-        if size.iter().any(|n| *n < 2 || *n > MAX_SIDE) {
-            return Err(FieldError::Size);
-        }
-        let step = [
-            scaled(plane.u(), (to[0] - from[0]) / (size[0] - 1) as f64),
-            scaled(plane.v(), (to[1] - from[1]) / (size[1] - 1) as f64),
-        ];
-        let origin = plane.point(from);
+        let (origin, step) = frame(plane, from, to, size)?;
         let mut readings = Vec::with_capacity(size[0] * size[1]);
         for j in 0..size[1] {
             for i in 0..size[0] {
@@ -297,6 +368,30 @@ impl<T: Value> Grid2<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_phase_goes_the_short_way_round_between_samples() {
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        // 170 degrees, then 20 more for each millimetre.
+        let phase = |x: f64| ((170.0 + 20.0 * x + 180.0).rem_euclid(360.0) - 180.0) as f32;
+        let grid = Grid2::over(&plane, [0.0; 2], [3.0, 1.0], [4, 2], |p| {
+            Reading::Value(phase(p[0]))
+        });
+        let grid = grid.unwrap();
+        for k in 0..30 {
+            let x = f64::from(k) * 0.1;
+            let hit = grid.sample_cyclic([x, 0.3, 0.0], 0.1, [-180.0, 180.0]);
+            let off = (hit.reading.value().unwrap() - phase(x)).abs();
+            assert!(off < 1e-3 || (off - 360.0).abs() < 1e-3, "{x}: {hit:?}");
+        }
+        let plain = grid.sample([0.5, 0.3, 0.0], 0.1).reading.value().unwrap();
+        assert!(
+            plain.abs() < 20.0,
+            "numbers alone run back through zero: {plain}"
+        );
+        let beside = grid.sample_cyclic([0.5, 0.3, 1.0], 0.1, [-180.0, 180.0]);
+        assert_eq!(beside.reading, Reading::None(Validity::Missing));
+    }
 
     fn linear(p: V3) -> f32 {
         (p[0] + 2.0 * p[1] - 3.0 * p[2]) as f32

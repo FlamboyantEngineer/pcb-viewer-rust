@@ -310,6 +310,34 @@ impl ColorScale {
         self.isolines
     }
 
+    /// The values with a line of [`Self::isolines`], rising, within the bounds. None when there
+    /// are more than `most`.
+    #[must_use]
+    pub fn isoline_levels(&self, most: usize) -> Vec<f32> {
+        let gain = f64::from(self.coefficients.isoline_gain);
+        if gain <= 0.0 {
+            return Vec::new();
+        }
+        let log = self.coefficients.log;
+        let count = |v: f32| {
+            let v = f64::from(v);
+            (if log { v.ln() } else { v }) * gain
+        };
+        // A bound that is a level is not to miss it by rounding.
+        let (first, last) = (
+            (count(self.lo) - 1e-6).ceil() as i64,
+            (count(self.hi) + 1e-6).floor() as i64,
+        );
+        if last < first || (last - first) as u64 >= most as u64 {
+            return Vec::new();
+        }
+        let value = |n: i64| {
+            let v = n as f64 / gain;
+            (if log { v.exp() } else { v }) as f32
+        };
+        (first..=last).map(value).collect()
+    }
+
     /// The numbers that place a value, for a shader.
     #[must_use]
     pub fn coefficients(&self) -> Coefficients {
@@ -1004,5 +1032,24 @@ mod tests {
         ] {
             assert_eq!(number(v), text);
         }
+    }
+
+    #[test]
+    fn the_levels_of_isolines_are_whole_steps_within_the_bounds() {
+        let near = |got: Vec<f32>, want: &[f32]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (a, b) in got.iter().zip(want) {
+                assert!((a - b).abs() <= b.abs() * 1e-5, "{got:?}");
+            }
+        };
+        let scale = ColorScale::linear(-1.0, 1.2).unwrap();
+        assert_eq!(scale.isoline_levels(10), [] as [f32; 0]);
+        let scale = scale.with_isolines(Some(0.5)).unwrap();
+        near(scale.isoline_levels(10), &[-1.0, -0.5, 0.0, 0.5, 1.0]);
+        near(scale.isoline_levels(5), &[-1.0, -0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(scale.isoline_levels(4), [] as [f32; 0]);
+        let log = ColorScale::log(0.1, 100.0).unwrap();
+        let log = log.with_isolines(Some(1.0)).unwrap();
+        near(log.isoline_levels(10), &[0.1, 1.0, 10.0, 100.0]);
     }
 }
