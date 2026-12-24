@@ -171,6 +171,7 @@ with `depth_buffer: 24`.
 
 - [Specifications](specs/README.md): what each crate promises, with limits and known gaps.
 - [Analysis viewer](examples/analysis-viewer/README.md): a board as closed solids, with plated edges and castellations.
+- [Measure viewer](examples/measure-viewer/README.md): distances, clearances, angles, radii and areas of known bodies in 3D.
 - [Model conventions](specs/CONVENTIONS.md): units, axes, bottom-side parts, text rotation, polarity.
   Read this first when you write a reader or a renderer.
 - API documentation: `python3 scripts/clean-build.py doc --locked --workspace --no-deps --all-features`,

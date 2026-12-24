@@ -180,7 +180,7 @@ pub(super) type Found = Result<Option<Feature>, AssemblyError>;
 /// Finds the faces and edges of the scene, also while assembly editing is off.
 #[derive(Default)]
 pub(super) struct Finder {
-    features: Features,
+    pub features: Features,
     last: Option<LastFound>,
     /// The pictures of the features that are painted.
     drawn: Vec<(FeatureId, Arc<Drawn>)>,
@@ -809,7 +809,7 @@ impl Scene3dView {
     }
 
     /// Screen position of a point and its depth, for a place between two of them.
-    fn seen_at(&self, p: V3) -> Option<(Pos2, f32)> {
+    pub(super) fn seen_at(&self, p: V3) -> Option<(Pos2, f32)> {
         let (_, m) = self.last;
         let q = p.map(|v| v as f32);
         let w = m[3] * q[0] + m[7] * q[1] + m[11] * q[2] + m[15];

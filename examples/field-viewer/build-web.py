@@ -4,7 +4,7 @@
     python3 examples/field-viewer/build-web.py OUT            with scripts/clean-build.py
     python3 examples/field-viewer/build-web.py OUT --cargo    with plain Cargo and its target directory
 
-With --example assembly-viewer, contact-viewer or material-viewer it builds that one, with files named after
+With --example assembly-viewer, contact-viewer, material-viewer or measure-viewer it builds that one, named after
 it. OUT has to lie outside the repository. Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at the version
 Cargo.lock has."""
 import argparse
@@ -23,7 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path)
     parser.add_argument("--cargo", action="store_true")
-    examples = ("field-viewer", "assembly-viewer", "contact-viewer", "material-viewer")
+    examples = ("field-viewer", "assembly-viewer", "contact-viewer", "material-viewer", "measure-viewer")
     parser.add_argument("--example", choices=examples, default=examples[0])
     options = parser.parse_args()
     example, stem = options.example, options.example.replace("-", "_")

@@ -28,6 +28,7 @@ pub use feature::{
     Certainty, Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, SuppliedFeature,
 };
 pub(crate) use feature::{Drawn, is_body};
+pub(crate) use infer::Topology;
 pub use pose::{LengthStep, LengthUnit, Pose, Snap};
 pub(crate) use pose::{rotation, trimmed};
 

@@ -1602,6 +1602,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "measure-viewer"
+version = "0.1.0"
+dependencies = [
+ "ecad-egui",
+ "ecad-field",
+ "ecad-model",
+ "ecad-raster",
+ "eframe",
+ "pcb-scene3d",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

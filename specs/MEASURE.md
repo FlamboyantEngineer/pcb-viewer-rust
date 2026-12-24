@@ -1,8 +1,11 @@
 # 3D measurement
 
-Distances between surfaces in a 3D scene.
+Distances, clearances, angles, radii and areas in a 3D scene, by a call or with the pointer in the
+[3D view](VIEW-3D.md). Measuring changes nothing in the scene, and keeping dimensions is up to the host.
 
-Sources: `crates/pcb-scene3d/src/nearest.rs`. Tests: in the same file.
+Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`, `measure/` beside it and
+`scene3d/measure.rs`. Tests: in the first file, `crates/ecad-egui/tests/measure.rs` and
+`measure-viewer --check`.
 
 ## PV-MEAS-1 The least distance
 
@@ -17,3 +20,102 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`. Tests: in the same file.
 - **1.4** `nearest_within` gives nothing past a limit and can be stopped; `pairs_within` gives every pair of
   triangles within a distance; `Soup::nearest_to` the place nearest to a point; `Soup::search` the triangles
   in boxes that the caller accepts.
+
+## PV-MEAS-2 Queries and values
+
+- **2.1** A `Query` has a `Quantity` and its subjects: points fixed to an instance, places of a feature,
+  faces and edges, axes, or bodies. `Measurer::measure` answers it without a window. The answer has the
+  value in millimetres, degrees or square millimetres, the points it was measured at, how it was found
+  and how far it may be off.
+- **2.2** Each subject carries the revision of its instance. After the geometry was replaced the answer is
+  `Stale`, never the value of something else. An instance, component or feature that is not there, the same subject
+  twice and numbers that are not usable have errors of their own.
+- **2.3** Moving an instance keeps the names of its subjects. Values within it stay as they are, and
+  those to other instances follow.
+- **2.4** Values stay in millimetres and degrees. `Measurement::text` writes them in mm, inch or mil, with
+  no more digits than the tolerance leaves meaning to and with `≈` unless `is_exact`.
+  `tolerance_text` rounds up.
+- **2.5** `Method` keeps apart what comes from shapes and points that the host gave (`Analytic`), from
+  the triangles themselves, and from a shape fitted to them. Only the first counts as exact.
+
+## PV-MEAS-3 Lengths
+
+- **3.1** `Clearance` is the least distance of PV-MEAS-1 between the triangles or lines of two subjects.
+  `Distance` is between two points, with its parts along X, Y and Z. `Along` is between two subjects in a
+  direction of the scene or of a feature, and needs subjects that are level in that direction.
+- **3.2** Bodies that touch or cross have the clearance 0, and `is_touching` says so. It does not tell the two
+  apart. A body inside another has the distance to its skin.
+- **3.3** The tolerance is made of the rounding of single precision and of how far curved surfaces may
+  reach past their triangles. The latter is measured for a fitted shape, and an estimate from the angle
+  between neighbouring triangles for a free one.
+- **3.4** An axis counts as endless. Between the axes of two holes `Clearance` is their distance.
+- **3.5** Faces and edges of an instance that is scaled or mirrored give `NotRigid`. Its bodies can be measured.
+
+## PV-MEAS-4 Radii
+
+- **4.1** `Radius` takes a round edge or wall, and `diameter` is twice the value.
+- **4.2** The corners of the triangles are taken to lie on the circle that was meant, so a hole is as wide
+  as it was drilled and not as wide as its flat sides.
+- **4.3** Triangles that fit both a round and a flat-sided shape give `Ambiguous` until the host supplies
+  the shape. A supplied shape without triangles or lines has a radius, but no clearance or area:
+  `NoGeometry`.
+
+## PV-MEAS-5 Angles
+
+- **5.1** `Angle` is between 0 and 90 degrees. A line and a plane have the angle between the line and the
+  plane, not that to its normal.
+- **5.2** Subjects that are parallel have two witness points and no corner.
+
+## PV-MEAS-6 Areas
+
+- **6.1** `Area` adds the areas of one or more faces, without what holes take away.
+- **6.2** The tolerance has the slivers between the chords of a curved outline or wall and its curve.
+
+## PV-MEAS-7 Measure mode
+
+- **7.1** `Scene3dView::set_measuring` turns it on. While it is off, clicks, probes and the camera do what they
+  did. `Scene3dView::measure` has the quantity, what the pointer finds and the unit.
+- **7.2** What is under the pointer is marked and the value shown before the last click. A dimension then
+  stays on the picture. It is the answer to the same query by a call, in both projections.
+- **7.3** Escape drops the picks and keeps the dimensions. With nothing picked the key is left to the host.
+- **7.4** For an area each click adds a face or takes it out again. Enter, or `finish_measuring`, ends it.
+- **7.5** A pick that cannot be measured is refused with its reason, and the picks before it stay.
+- **7.6** Only what is shown can be picked. `measure_now` and dimensions do not depend on layers, the cut
+  or the camera. A part that the host took out of the scene has no value until it is back.
+- **7.7** Dragging and scrolling move the camera, and a click selects no component. Handles and
+  alignments of assembly editing come first.
+
+`Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
+dimensions saves `Annotation::query` in a form of its own and gives it back to `annotate`; revisions
+hold for one session only, so it has to name the instances again.
+
+```rust
+use ecad_egui::Scene3dView;
+use ecad_egui::measure::{MeasureEvent, PickFilter, Quantity};
+
+fn clearance_tool(view: &mut Scene3dView) {
+    view.measure.quantity = Quantity::Clearance;
+    view.measure.filter = PickFilter::Bodies;
+    view.set_measuring(true);
+}
+
+fn after_show(view: &Scene3dView, events: &[MeasureEvent], log: &mut Vec<String>) {
+    for event in events {
+        if let MeasureEvent::Measured { measurement, .. } = event {
+            log.push(measurement.text(view.measure.unit));
+        }
+    }
+}
+```
+
+## PV-MEAS-8 Example
+
+- **8.1** [`measure-viewer`](../examples/measure-viewer/README.md) has bodies of known dimensions.
+  `--check` compares each value with the dimension its body was made with, and fails when one is
+  farther off than its tolerance.
+
+## Known gaps
+
+- Models are triangles here. Their faces and edges count as exact only when the host supplies the shapes.
+- No volumes, and no depth of an overlap.
+- No angle of more than 90 degrees, since triangles do not tell which side of an edge was meant.

@@ -1,7 +1,7 @@
 # 3D view
 
 `ecad_egui::scene3d::Scene3dView` shows the scene of [SCENE.md](SCENE.md) in an egui application, with
-OpenGL natively and WebGL 2 on the web.
+OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASURE.md).
 
 Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
 `crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`)
@@ -140,5 +140,5 @@ drawn with Mesa's software renderer on Linux only.
 
 ## Known gaps
 
-- No shadows, and no measuring.
+- No shadows.
 - The view cannot be used with egui's `wgpu` renderer.
