@@ -659,7 +659,7 @@ fn bodies(mut prisms: Vec<Prism>) -> Vec<Vec<Prism>> {
     for p in prisms {
         match joined.last_mut() {
             Some(last) if last.top.total_cmp(&p.bottom).is_eq() && last.region == p.region => {
-                last.top = p.top
+                last.top = p.top;
             }
             _ => joined.push(p),
         }
