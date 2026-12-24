@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use ecad_model::board::{Component, Graphic, Net, Track, Via, Zone};
+use ecad_model::board::{Component, Graphic, Net, Track, Via, ViaProtection, Zone};
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Stroke, mm};
 use ecad_model::layer::LayerSpan;
 use ecad_model::{Board, Layer, Side};
@@ -66,6 +66,7 @@ pub fn via(x: f64, y: f64, net: usize) -> Via {
         net: Some(net),
         mask: Default::default(),
         layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
     }
 }
 

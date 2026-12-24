@@ -95,6 +95,7 @@ pub(super) fn materials(board: &Board, options: &SceneOptions) -> Vec<Material> 
             0.0,
             0.65,
         ),
+        Material::srgb("via_fill", Color::rgb(0xb9, 0xb4, 0xa6), 0.0, 0.7),
     ]
 }
 
@@ -158,7 +159,7 @@ fn combine(a: &Region, b: &Region, op: OverlayRule) -> Region {
     a.overlay(b, op, FillRule::NonZero)
 }
 
-fn clipped(mut shapes: Region, area: &Region, holes: &Region) -> Region {
+pub(super) fn clipped(mut shapes: Region, area: &Region, holes: &Region) -> Region {
     if shapes.is_empty() {
         return Region::new();
     }
@@ -188,7 +189,7 @@ pub(super) fn overlaps(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
-fn face(mesh: &mut Mesh, shapes: &Region, z: f64, up: bool) {
+pub(super) fn face(mesh: &mut Mesh, shapes: &Region, z: f64, up: bool) {
     for rings in shapes {
         mesh.flat(rings, z, up);
     }
@@ -671,9 +672,12 @@ impl Builder<'_> {
             if near.is_some() && bounds(std::slice::from_ref(&bore.ring)).is_none_or(far) {
                 continue;
             }
-            holes.push(vec![bore.ring.clone()]);
-            if side.is_some() && !bore.via {
-                // Drills still open through a pad with a zero or reduced mask aperture.
+            if !bore.capped_on(layer) {
+                holes.push(vec![bore.ring.clone()]);
+            }
+            if side.is_some() && !bore.via && bore.protection.is_none() {
+                // Drills still open through a pad with a zero or reduced mask aperture. The
+                // mask runs over a protected hole unless its artwork opens there.
                 windows.push(vec![bore.ring.clone()]);
             }
         }
@@ -693,8 +697,10 @@ impl Builder<'_> {
             {
                 metal.push(vec![self.via_disc(via, land)]);
             }
-            // The mask opens by the via's own opening diameter (AP8, R2).
-            if let Some(window) = side.and_then(|s| via.mask_opening(s)).filter(|d| *d > 0) {
+            // The mask opens by the via's own opening diameter (AP8, R2), unless a second
+            // layer of mask closes the opening again.
+            let open = side.filter(|&s| !via.protection.covered[s as usize]);
+            if let Some(window) = open.and_then(|s| via.mask_opening(s)).filter(|d| *d > 0) {
                 windows.push(vec![self.via_disc(via, window)]);
             }
         }

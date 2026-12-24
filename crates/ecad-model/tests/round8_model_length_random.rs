@@ -1,6 +1,8 @@
 //! Round 8: what must hold for any net, checked on random small ones.
 
-use ecad_model::board::{Board, Drill, Net, Pad, PadKind, PadShape, Track, Via, ViaMask};
+use ecad_model::board::{
+    Board, Drill, Net, Pad, PadKind, PadShape, Track, Via, ViaMask, ViaProtection,
+};
 use ecad_model::geometry::{Coord, Point, Shape, Size, mm};
 use ecad_model::layer::LayerSpan;
 use ecad_model::length::{NetLengths, compute};
@@ -98,6 +100,7 @@ fn random_net(r: &mut Random) -> Board {
             net: Some(0),
             mask: [ViaMask::Covered; 2],
             layer_diameters: Vec::new(),
+            protection: ViaProtection::default(),
         });
     }
     b
@@ -203,6 +206,7 @@ fn lengths_do_not_depend_on_order_direction_place_or_the_index() {
                 net: Some(0),
                 mask: [ViaMask::Covered; 2],
                 layer_diameters: Vec::new(),
+                protection: ViaProtection::default(),
             });
         }
         let indexed = net(&c);

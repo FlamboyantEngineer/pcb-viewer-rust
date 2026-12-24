@@ -25,6 +25,7 @@ const int TIN = 6;
 const int SILKSCREEN = 7;
 const int SOLDER_PASTE = 8;
 const int FLEX_LAMINATE = 9;
+const int VIA_FILL = 10;
 
 const float TAU = 6.28318530718;
 
@@ -171,6 +172,11 @@ vec3 boardColor(vec3 n, float pixelsize) {
             roughness = max(0.62, roughness);
             slope = 0.15 * grit.yz;
             base *= 1.0 + 0.21 * grit.x;
+        } else if (u_surface == VIA_FILL) {
+            // Ground flat, so smoother than paste but without a gloss.
+            roughness = max(0.65, roughness);
+            slope = 0.04 * grit.yz;
+            base *= 1.0 + 0.05 * grit.x;
         }
     }
 

@@ -179,6 +179,8 @@ pub mod mat {
     pub const BOTTOM_SILK: usize = 11;
     /// Flexible insulating film visible between the exposed conductors.
     pub const FLEX: usize = 12;
+    /// Resin in a filled or plugged hole.
+    pub const VIA_FILL: usize = 13;
 }
 
 /// What to put in the scene and how it looks.
