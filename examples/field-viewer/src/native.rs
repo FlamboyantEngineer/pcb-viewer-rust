@@ -18,7 +18,8 @@ field-viewer --capture DIR [--size WxH] [--density N] [key=value ...]
     what the probes read, and with the last shot that had no field
 
 keys: view side camera yaw pitch distance target projection center scale hide lid components
-      field on around isolines gaps range pad probe";
+      field on around isolines gaps range pad probe cut cutat cutflip cuts slab
+      plane planeat planeflip source handle seccenter secscale";
 
 /// The command line, read.
 #[derive(Debug, PartialEq)]

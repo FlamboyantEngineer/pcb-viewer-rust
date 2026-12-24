@@ -1,5 +1,5 @@
 //! A small host of the viewers: an imported board in 3D and 2D side by side, a metal lid to look
-//! under, and analytic fields to draw on them.
+//! under and to cut open, and analytic fields to draw on them and in between.
 //!
 //! The fields are formulas in [`fields`]. They are test data with a known answer, never the
 //! result of a simulation, and the window says so.
@@ -25,6 +25,7 @@ mod heatmap;
 mod lid;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+mod planes;
 mod state;
 #[cfg(not(target_arch = "wasm32"))]
 mod verify;
@@ -36,7 +37,7 @@ pub use board::{BoardError, BoardScene, LAYERS, LayerInfo};
 pub use lid::{Lid, lid};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;
-pub use state::{Orbit, Panes, State, StateError};
+pub use state::{Covered, Cuts, Orbit, Panes, Sampled, Source, State, StateError};
 pub use viewer::Viewer;
 #[cfg(target_arch = "wasm32")]
 pub use web::start;

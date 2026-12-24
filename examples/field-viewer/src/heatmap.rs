@@ -10,7 +10,7 @@ use ecad_field::{
     Validity,
 };
 
-use crate::fields::{Field, FieldValue};
+use crate::fields::{Field, FieldValue, OTHER_PAD, PAD};
 use crate::state::{Covered, State};
 
 /// Samples along the longer side of the board.
@@ -30,7 +30,7 @@ fn number(value: FieldValue) -> f64 {
 }
 
 /// The value at a point, or none in the three places where `gaps` takes it away.
-fn read(field: Field, gaps: bool, p: V3) -> Reading {
+pub(crate) fn read(field: Field, gaps: bool, p: V3) -> Reading {
     let near = |x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1.6;
     if gaps && near(3.5, -4.0) {
         Reading::None(Validity::Masked)
@@ -52,7 +52,11 @@ fn scale(field: Field, state: &State, stats: &ecad_field::Stats) -> Result<Color
         (_, None) => ColorScale::automatic(Mapping::Linear, stats)?.ok_or(FieldError::Range)?,
     };
     let (lo, hi) = scale.range();
-    let interval = round_step((hi - lo) / 12.0);
+    let interval = match field {
+        // A whole number of lines in a turn.
+        Field::Phase => 45.0,
+        _ => round_step((hi - lo) / 12.0),
+    };
     scale
         .with_unit(field.unit().unwrap_or_default())
         .with_isolines(state.isolines.then_some(interval))
@@ -75,14 +79,41 @@ fn covers(state: &State, mesh: &CpuMesh) -> bool {
         // holes only: too few for a field that bends.
         Covered::All => &*mesh.name != "board_faces",
         Covered::Top => layer == Some("top_copper"),
+        Covered::Nothing => false,
         Covered::Copper => layer.is_some_and(|l| l == "vias" || l.ends_with("_copper")),
     }
 }
 
+/// What a host tells of a field.
+pub(crate) fn info(field: Field) -> FieldInfo {
+    FieldInfo {
+        id: field.key().into(),
+        name: field.label().into(),
+        unit: field.unit().unwrap_or_default().into(),
+        frame: FrameId::default(),
+    }
+}
+
+/// The values of a few thousand points all over the scene. The scale of a plane that is the only
+/// thing with values follows from them, and so stays as the plane moves.
+fn everywhere(scene: &Scene3dData, field: Field) -> ecad_field::Stats {
+    const SIDE: u16 = 16;
+    let (lo, hi) = scene.bounds;
+    let at = |k: usize, i: u16| {
+        f64::from(lo[k]) + f64::from(hi[k] - lo[k]) * f64::from(i) / f64::from(SIDE)
+    };
+    let points =
+        (0..=SIDE).flat_map(|x| (0..=SIDE).flat_map(move |y| (0..=SIDE).map(move |z| [x, y, z])));
+    // The peaks lie between those.
+    let points = (points.map(|[x, y, z]| [at(0, x), at(1, y), at(2, z)])).chain([PAD, OTHER_PAD]);
+    let values = points.map(|p| read(field, false, p));
+    ecad_field::Stats::of(values)
+}
+
 /// The field of `state` on the surfaces it asks for. `None` without a field.
 ///
-/// What lies flat on a face of the board gets a grid at that height, because a field can bend within one large triangle. The
-/// rest gets a value at every vertex.
+/// What lies flat on a face of the board gets a grid at that height, because a field can bend
+/// within one large triangle. The rest gets a value at every vertex.
 ///
 /// # Errors
 /// [`FieldError`] when the samples do not fit the scene, which would be a mistake here.
@@ -90,13 +121,7 @@ pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>,
     let Some(field) = state.field else {
         return Ok(None);
     };
-    let info = FieldInfo {
-        id: field.key().into(),
-        name: field.label().into(),
-        unit: field.unit().unwrap_or_default().into(),
-        frame: FrameId::default(),
-    };
-    let mut layer = FieldLayer::new(scene, info, ColorScale::linear(0.0, 1.0)?);
+    let mut layer = FieldLayer::new(scene, info(field), ColorScale::linear(0.0, 1.0)?);
     let half = f64::from(scene.thickness) / 2.0;
     let grids = [half, -half].map(|z| grid(scene, field, state.gaps, z));
     let [top, bottom] = grids;
@@ -116,7 +141,11 @@ pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>,
             layer.on_vertices(scene, mesh.id, Samples::from_readings(values))?;
         }
     }
-    let scale = scale(field, state, &layer.stats())?;
+    let stats = match state.on {
+        Covered::Nothing => everywhere(scene, field),
+        Covered::Copper | Covered::Top | Covered::All => layer.stats(),
+    };
+    let scale = scale(field, state, &stats)?;
     Ok(Some(layer.with_scale(scale)))
 }
 

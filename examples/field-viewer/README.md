@@ -2,7 +2,8 @@
 
 A small host of the viewers that runs: an imported board
 ([where it comes from](../boards/README.md)) in 3D and 2D side by side, a metal lid with a slot over
-part of it, and fields given by formulas. It runs as a native window and as a web page.
+part of it, and fields given by formulas. The scene can be cut open, and a plane with values moved
+through it. It runs as a native window and as a web page.
 
 The fields are analytic test data, not a simulation result. Their values are known at every point,
 so what a view shows or a probe reads can be checked.
@@ -34,7 +35,7 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 
 | Key | Value |
 | --- | --- |
-| `view` | `both`, `3d` or `2d`. Below 760 points of width `both` becomes tabs |
+| `view` | `both`, `3d`, `2d` or `section`, which is the section beside the 3D view. Below 760 points of width the views become tabs |
 | `side` | `top` or `bottom`, for the 2D view |
 | `camera` | `top`, `bottom`, `front` or `iso`: sets `yaw` and `pitch` |
 | `yaw`, `pitch`, `distance`, `target` | The 3D camera in degrees and millimetres; `target=x,y,z`. What is left out fits the board |
@@ -43,8 +44,18 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `hide` | Layers joined by commas: `top_silkscreen`, `top_paste`, `top_soldermask`, `top_copper`, `board`, `vias`, `bottom_copper`, `bottom_soldermask`, `bottom_paste`, `bottom_silkscreen` |
 | `lid`, `components` | `on` or `off` |
 | `field` | `off` or a field from the table above |
+| `on` | What the field lies on: `copper`, `top`, `all` or `none` |
+| `cut` | `off`, `xy`, `xz`, `yz` or `tilt,turn` in degrees: where the scene is cut open |
+| `cutat`, `cutflip` | The place of the cut in millimetres, and `on` to look from the other side. They come after `cut` |
+| `cuts` | `all`, or `lid` to leave the board whole |
+| `slab` | `off` or the millimetres that are kept behind the cut |
+| `plane` | `off`, `linked` for values in the cut, or a direction as in `cut` for a plane of their own |
+| `planeat`, `planeflip` | As `cutat` and `cutflip`, for that plane |
+| `source` | `formula`, or `layers` for six level layers of samples with interpolation between them |
+| `handle` | `on` or `off`: the handle that moves the plane, or else the cut |
+| `seccenter`, `secscale` | The section view: a place `u,v` in the plane in millimetres, and points per millimetre |
 | `pad` | `off` or a pad such as `U1.9` |
-| `probe` | `off` or a scene point `x,y,z` |
+| `probe` | `off` or a scene point `x,y,z`. In the plane of the section it is pinned |
 
 ## Pictures without a screen
 
@@ -60,6 +71,17 @@ xvfb-run -a -s "-screen 0 3840x2400x24" env LIBGL_ALWAYS_SOFTWARE=1 \
     --shot narrow --size 420x720 --density 2 field=linear \
     --shot below lid=off side=bottom camera=bottom
 ```
+
+The lid cut open, then a plane with values moved through the opening:
+
+```sh
+    --shot open view=section lid=on cut=xz cutat=-0.75 \
+    --shot under view=section lid=on cut=xz cutat=-0.75 cuts=lid field=bump plane=xy planeat=1.4 \
+    --shot across view=section lid=on cut=xz cutat=-0.75 field=linear on=none plane=yz planeat=7.8
+```
+
+With `--verify`, a picture with a field is compared with the last one without. Give that one the same
+camera, cut and rows of controls, and `handle=off` to both.
 
 The virtual screen has to be larger than size times density. The names of the files are printed.
 The command fails when a picture is not taken.
