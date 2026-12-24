@@ -43,6 +43,7 @@ pub fn clip(scene: &Scene3dData, state: &State) -> Result<Option<Clip>, FieldErr
 #[derive(Debug)]
 struct Formula {
     field: Field,
+    frame: usize,
     gaps: bool,
     bounds: [V3; 2],
 }
@@ -54,7 +55,7 @@ impl Volume<f32> for Formula {
 
     fn sample(&self, p: V3) -> VolumeHit {
         VolumeHit {
-            reading: read(self.field, self.gaps, p),
+            reading: read(self.field, self.frame, self.gaps, p),
             sample: None,
             interpolated: false,
         }
@@ -78,10 +79,11 @@ pub fn volume(
         lo.map(|v| f64::from(v) - 1.0),
         hi.map(|v| f64::from(v) + 1.0),
     ];
-    let gaps = state.gaps;
+    let (gaps, frame) = (state.gaps, state.frame);
     if state.source == Source::Formula {
         let volume: Arc<dyn Volume<f32>> = Arc::new(Formula {
             field,
+            frame,
             gaps,
             bounds,
         });
@@ -92,7 +94,7 @@ pub fn volume(
     let layers = HEIGHTS.map(|z| {
         let plane = Plane::across([0.0, 0.0, z], [0.0, 0.0, 1.0])?;
         Grid2::over(&plane, from, to, count, |p| -> Reading {
-            read(field, gaps, p)
+            read(field, frame, gaps, p)
         })
     });
     let layers = layers.into_iter().collect::<Result<Vec<_>, _>>()?;
@@ -115,7 +117,7 @@ pub fn plane(
     let plane = section.plane()?;
     FieldPlane::slice(
         scene,
-        info(field),
+        info(field, state.frame),
         scale.clone(),
         volume,
         &plane,

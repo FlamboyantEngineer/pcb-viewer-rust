@@ -6,8 +6,7 @@ use ecad_egui::field::FieldLayer;
 use ecad_egui::scene3d::{CpuMesh, Scene3dData};
 use ecad_field::geometry::add;
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Mapping, Plane, Reading, Samples, V3,
-    Validity,
+    ColorScale, FieldError, FieldInfo, Grid2, Mapping, Plane, Reading, Samples, V3, Validity,
 };
 
 use crate::fields::{Field, FieldValue, OTHER_PAD, PAD};
@@ -29,17 +28,18 @@ fn number(value: FieldValue) -> f64 {
     }
 }
 
-/// The value at a point, or none in the three places where `gaps` takes it away.
-pub(crate) fn read(field: Field, gaps: bool, p: V3) -> Reading {
+/// The value at a point in a frame, or none in the three places where `gaps` takes it away. The echo
+/// always lacks one of its own.
+pub(crate) fn read(field: Field, frame: usize, gaps: bool, p: V3) -> Reading {
     let near = |x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1.6;
-    if gaps && near(3.5, -4.0) {
+    if (gaps && near(3.5, -4.0)) || (field == Field::Echo && near(-3.5, -3.0)) {
         Reading::None(Validity::Masked)
     } else if gaps && near(-1.5, 2.0) {
         Reading::None(Validity::Missing)
     } else if gaps && near(-6.5, -1.5) {
         Reading::None(Validity::NotFinite)
     } else {
-        Reading::Value(number(field.at(p)) as f32)
+        Reading::Value(number(field.at(p, frame)) as f32)
     }
 }
 
@@ -47,6 +47,15 @@ pub(crate) fn read(field: Field, gaps: bool, p: V3) -> Reading {
 fn scale(field: Field, state: &State, stats: &ecad_field::Stats) -> Result<ColorScale, FieldError> {
     let scale = match (field, state.range) {
         (Field::Phase, _) => ColorScale::cyclic(-180.0, 360.0)?,
+        (Field::Wave | Field::Echo, range) => {
+            let limit = range.map(|[lo, hi]| hi.abs().max(lo.abs()));
+            match limit {
+                Some(limit) => ColorScale::symmetric(limit)?,
+                None => {
+                    ColorScale::automatic(Mapping::Symmetric, stats)?.ok_or(FieldError::Range)?
+                }
+            }
+        }
         (Field::Signed, None) => ColorScale::symmetric(1.0)?,
         (_, Some([lo, hi])) => ColorScale::linear(lo, hi)?,
         (_, None) => ColorScale::automatic(Mapping::Linear, stats)?.ok_or(FieldError::Range)?,
@@ -85,18 +94,18 @@ fn covers(state: &State, mesh: &CpuMesh) -> bool {
 }
 
 /// What a host tells of a field.
-pub(crate) fn info(field: Field) -> FieldInfo {
+pub(crate) fn info(field: Field, frame: usize) -> FieldInfo {
     FieldInfo {
         id: field.key().into(),
         name: field.label().into(),
         unit: field.unit().unwrap_or_default().into(),
-        frame: FrameId::default(),
+        frame: field.frames().get(frame).copied().unwrap_or_default(),
     }
 }
 
 /// The values of a few thousand points all over the scene. The scale of a plane that is the only
 /// thing with values follows from them, and so stays as the plane moves.
-fn everywhere(scene: &Scene3dData, field: Field) -> ecad_field::Stats {
+fn everywhere(scene: &Scene3dData, field: Field, frame: usize) -> ecad_field::Stats {
     const SIDE: u16 = 16;
     let (lo, hi) = scene.bounds;
     let at = |k: usize, i: u16| {
@@ -105,9 +114,23 @@ fn everywhere(scene: &Scene3dData, field: Field) -> ecad_field::Stats {
     let points =
         (0..=SIDE).flat_map(|x| (0..=SIDE).flat_map(move |y| (0..=SIDE).map(move |z| [x, y, z])));
     // The peaks lie between those.
-    let points = (points.map(|[x, y, z]| [at(0, x), at(1, y), at(2, z)])).chain([PAD, OTHER_PAD]);
-    let values = points.map(|p| read(field, false, p));
+    let points =
+        (points.map(|[x, y, z]| [at(0, x), at(1, y), at(2, z)])).chain([PAD, OTHER_PAD, [0.0; 3]]);
+    let values = points.map(|p| read(field, frame, false, p));
     ecad_field::Stats::of(values)
+}
+
+/// The largest number of a wave and its echo in any frame, for the one scale they all have.
+pub fn limit_of_all_frames(scene: &Scene3dData) -> Option<f32> {
+    let each = [Field::Wave, Field::Echo].map(|f| {
+        let frames = (0..f.frames().len()).map(|i| everywhere(scene, f, i));
+        frames.reduce(ecad_field::Stats::union)
+    });
+    let all = each
+        .into_iter()
+        .flatten()
+        .reduce(ecad_field::Stats::union)?;
+    all.range(Mapping::Symmetric).map(|(_, limit)| limit)
 }
 
 /// The field of `state` on the surfaces it asks for. `None` without a field.
@@ -121,9 +144,13 @@ pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>,
     let Some(field) = state.field else {
         return Ok(None);
     };
-    let mut layer = FieldLayer::new(scene, info(field), ColorScale::linear(0.0, 1.0)?);
+    let mut layer = FieldLayer::new(
+        scene,
+        info(field, state.frame),
+        ColorScale::linear(0.0, 1.0)?,
+    );
     let half = f64::from(scene.thickness) / 2.0;
-    let grids = [half, -half].map(|z| grid(scene, field, state.gaps, z));
+    let grids = [half, -half].map(|z| grid(scene, field, state, z));
     let [top, bottom] = grids;
     let grids = [Arc::new(top?), Arc::new(bottom?)];
     for mesh in scene.meshes.iter().filter(|m| covers(state, m)) {
@@ -135,14 +162,19 @@ pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>,
         } else {
             let place = mesh.transform.map(f64::from);
             let place = ecad_field::Transform::new(place)?;
-            let values = mesh
-                .positions()
-                .map(|p| read(field, state.gaps, place.point(p.map(f64::from))));
+            let values = mesh.positions().map(|p| {
+                read(
+                    field,
+                    state.frame,
+                    state.gaps,
+                    place.point(p.map(f64::from)),
+                )
+            });
             layer.on_vertices(scene, mesh.id, Samples::from_readings(values))?;
         }
     }
     let stats = match state.on {
-        Covered::Nothing => everywhere(scene, field),
+        Covered::Nothing => everywhere(scene, field, state.frame),
         Covered::Copper | Covered::Top | Covered::All => layer.stats(),
     };
     let scale = scale(field, state, &stats)?;
@@ -156,7 +188,7 @@ fn lies_at(mesh: &CpuMesh, z: f64) -> bool {
         .all(|v| (f64::from(*v) - z).abs() < REACH)
 }
 
-fn grid(scene: &Scene3dData, field: Field, gaps: bool, z: f64) -> Result<Grid2, FieldError> {
+fn grid(scene: &Scene3dData, field: Field, state: &State, z: f64) -> Result<Grid2, FieldError> {
     let board = scene.meshes.iter().filter(|m| m.id.component.is_none());
     let (lo, hi) = board.map(|m| m.bounds).fold(
         ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]),
@@ -172,6 +204,6 @@ fn grid(scene: &Scene3dData, field: Field, gaps: bool, z: f64) -> Result<Grid2, 
     let to = add([from[0], from[1], 0.0], [size[0], size[1], 0.0]);
     let count = size.map(|s| (s / step).ceil() as usize + 1);
     Grid2::over(&plane, from, [to[0], to[1]], count, |p| {
-        read(field, gaps, p)
+        read(field, state.frame, state.gaps, p)
     })
 }

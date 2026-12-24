@@ -1,0 +1,94 @@
+# Frames, comparison and saved views
+
+Playing the frames of a field, two fields beside each other or less each other, and coming back to a
+view.
+
+Crates: `ecad-field` counts time, bounds what is loaded and checks what can be compared, without a
+renderer. `ecad-egui` has the controls and works on the views (`ecad_egui::review`). Tests: the test
+modules of `playback.rs`, `frame.rs` and `compare.rs`, `crates/ecad-egui/tests/review.rs`, the test
+module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
+
+## PV-FIELD-40 Playing
+
+- **40.1** A frame is named by its `FrameId`: its place in the list and what it has of a time, a
+  frequency and a phase. `FrameId::exact` gives them with every digit.
+- **40.2** `Playback` shows the frame of the time gone by. When painting is slow it skips frames and
+  keeps the speed.
+- **40.3** At the last frame it stops, starts over or turns back, as the loop mode says.
+- **40.4** `Playback::step` pauses one frame on or back. Past an end it goes on at the other one, except
+  in the mode that plays once.
+- **40.5** The slider of `frame_controls` stops at frames only. Beside it stands the name of the frame,
+  and pointing at that gives the exact one.
+- **40.6** `FrameSequence::select` shows only a frame that is in the list with exactly the same parts.
+- **40.7** A repaint is asked for only while playing, at the time the next frame is due. While paused or
+  waiting for a frame none is.
+- **40.8** Another frame uploads the values of the field and no geometry. `Scene3dView::uploads` counts
+  both.
+- **40.9** Arrows and lines of another frame are left out, as their `SnapshotKey` differs
+  (PV-FIELD-33).
+- **40.10** One scale for all frames comes from the union of their `Stats`.
+
+## PV-FIELD-41 Loading frames
+
+- **41.1** `FrameSequence::update` names the frames to load: the current one, then those that playing
+  reaches next, `Prefetch::ahead` at most. The host loads them where it likes.
+- **41.2** The values of a frame are never shown under the name of another. A chosen frame that is not
+  there is `Loading`.
+- **41.3** While playing, a frame stays with its name until the next is loaded.
+- **41.4** A request for a frame that is no longer wanted is void: `is_open` says so to who loads it, and
+  its answer is dropped however late it comes.
+- **41.5** No more frames and bytes are kept than `Prefetch` says. The least recently used go first, the
+  current one never.
+- **41.6** A frame that failed or is larger than all that may be kept is `Unavailable`. Playing passes
+  over it, and it is asked for again only after `retry`.
+- **41.7** `invalidate` drops every frame and voids every request.
+
+## PV-FIELD-42 Side by side
+
+- **42.1** `CameraLink::follow` gives two 3D views one camera and one projection. The view that changed
+  leads, by hand, by a preset or by fitting. When both changed the first leads.
+- **42.2** A view that follows does not lead back. With nothing changed nothing is set.
+- **42.3** `same_place` reads in one view the place a probe of the other has: the same point of the same
+  triangle, whatever hides it. Views of different geometry have no same place.
+
+## PV-FIELD-43 Difference
+
+- **43.1** `Difference::new` needs the host to state that both fields are the same quantity and lie in
+  the same places, and which parts of the frames must be equal (`Stated`). Units, frames, numbers of
+  samples and places are checked. Nothing is converted.
+- **43.2** The value is the first field less the second, with its sign.
+- **43.3** Where either field has no value the difference has none. `coverage` counts those places.
+- **43.4** The scale is symmetric about 0: to the largest difference, or to the limit of `with_limit`.
+- **43.5** A surface that only one field is on has no difference and is listed by `apart`.
+- **43.6** `Difference::read` gives both values and the difference at the place of a probe. The
+  difference is the one drawn there.
+- **43.7** Fields that fail a check have no difference. The text of `DifferenceError` says why.
+- **43.8** Fields with a cyclic scale are refused, as phases differ by a part of a turn.
+
+## PV-FIELD-44 Saved views
+
+- **44.1** `ReviewState::of` takes from a 3D view its camera and projection, how the surroundings are
+  shown, the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
+  pins. The host adds the frame and where lines start.
+- **44.2** It names fields, meshes and frames and holds no samples.
+- **44.3** Its text gives the same state back. Numbers keep every digit; the directions of a plane are
+  made one long again.
+- **44.4** Words and entries of the text that are not understood are given back, and the rest is used. No
+  text is an error.
+- **44.5** `apply` changes what the view has and returns what it does not have. It adds no field.
+- **44.6** The value of a pin is read again from the field shown now. A pin whose place has moved more
+  than 0.001 mm in its mesh is not restored.
+- **44.7** Pins on bodies and a cut of chosen bodies are for one revision of the scene and are not
+  restored in another.
+- **44.8** Applied twice it changes nothing more, and makes no layer again.
+- **44.9** A view that is closed hands its GPU objects over to be freed, however often one is opened.
+
+## Known gaps
+
+- A saved view leaves out the layers and components hidden, the 2D view and the section view.
+- Pins on cut faces are not restored.
+- The revision a scene gets by itself starts again with the program. A host that saves views gives its
+  own.
+- A layer with several sets of samples on one mesh has no difference.
+- The difference of values on planes is made of their grids by the host (`Compatible::grids`).
+- `Scene3dView::uploads` leaves out arrows and lines.

@@ -2,7 +2,7 @@
 //!
 //! Points are in the scene's frame, millimetres with Z up and the board's midplane at Z = 0.
 
-use ecad_field::V3;
+use ecad_field::{FrameId, V3};
 
 /// Shown wherever one of these fields is.
 pub const NOTICE: &str = "Analytic test data, not a simulation result";
@@ -81,6 +81,31 @@ pub fn poles(p: V3) -> Option<V3> {
     Some(sub(of(PAD)?, of(OTHER_PAD)?))
 }
 
+/// Frames in one turn of a wave.
+pub const FRAMES: usize = 24;
+
+/// A frame of a wave: 15 degrees on from the one before.
+pub fn frame(index: usize) -> FrameId {
+    FrameId {
+        index,
+        time: None,
+        frequency: Some(2.4e9),
+        phase: Some(index as f64 * 360.0 / FRAMES as f64),
+    }
+}
+
+/// A wave that travels along x with the phase in degrees, 8 mm long, 1 at most and falling away from
+/// y = 0.
+pub fn wave([x, y, _]: V3, phase: f64) -> f64 {
+    let angle: f64 = x * TURN - phase;
+    angle.to_radians().cos() * (-(y / 6.0).powi(2)).exp()
+}
+
+/// The [`wave`] at 60 % of its height and 60 degrees later.
+pub fn echo(p: V3, phase: f64) -> f64 {
+    0.6 * wave(p, phase - 60.0)
+}
+
 /// What a field has at a point.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FieldValue {
@@ -107,17 +132,23 @@ pub enum Field {
     Swirl,
     /// [`rotating`].
     Rotating,
+    /// [`wave`], which has [`FRAMES`] frames.
+    Wave,
+    /// [`echo`], which has as many.
+    Echo,
 }
 
 impl Field {
     /// Every field, in the order of the menu.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Linear,
         Self::Bump,
         Self::Signed,
         Self::Phase,
         Self::Swirl,
         Self::Rotating,
+        Self::Wave,
+        Self::Echo,
     ];
 
     /// The name in a [`crate::State`].
@@ -129,6 +160,8 @@ impl Field {
             Self::Phase => "phase",
             Self::Swirl => "swirl",
             Self::Rotating => "rotating",
+            Self::Wave => "wave",
+            Self::Echo => "echo",
         }
     }
 
@@ -141,6 +174,8 @@ impl Field {
             Self::Phase => "Phase around U1.9",
             Self::Swirl => "Vector (-y, x, 0)",
             Self::Rotating => "Rotating phasor (1, -i, 0)",
+            Self::Wave => "Travelling wave, 24 frames",
+            Self::Echo => "Its echo, lower and later",
         }
     }
 
@@ -149,13 +184,29 @@ impl Field {
         match self {
             Self::Linear | Self::Swirl => Some("mm"),
             Self::Phase => Some("deg"),
-            Self::Bump | Self::Signed | Self::Rotating => None,
+            Self::Bump | Self::Signed | Self::Rotating | Self::Wave | Self::Echo => None,
         }
     }
 
-    /// The value at a scene point.
-    pub fn at(self, p: V3) -> FieldValue {
+    /// Its frames. Those that do not change have one without a name.
+    pub fn frames(self) -> Vec<FrameId> {
         match self {
+            Self::Wave | Self::Echo => (0..FRAMES).map(frame).collect(),
+            Self::Linear
+            | Self::Bump
+            | Self::Signed
+            | Self::Phase
+            | Self::Swirl
+            | Self::Rotating => vec![FrameId::default()],
+        }
+    }
+
+    /// The value at a scene point in a frame.
+    pub fn at(self, p: V3, of: usize) -> FieldValue {
+        let now = || frame(of).phase.unwrap_or_default();
+        match self {
+            Self::Wave => FieldValue::Scalar(wave(p, now())),
+            Self::Echo => FieldValue::Scalar(echo(p, now())),
             Self::Linear => FieldValue::Scalar(linear(p)),
             Self::Bump => FieldValue::Scalar(bump(p)),
             Self::Signed => FieldValue::Scalar(signed(p)),
@@ -207,6 +258,18 @@ mod tests {
         let v = poles(middle).unwrap();
         assert!((distance(v, [0.0; 3]) - 2.0 / (half * half)).abs() < 1e-12);
         assert!(v[0] < 0.0, "from the source to the sink");
+    }
+
+    #[test]
+    fn the_wave_travels_a_third_of_a_millimetre_with_each_frame() {
+        let on = |x: f64| [x, 0.0, 0.8];
+        assert_eq!(wave(on(0.0), 0.0), 1.0);
+        for index in 0..FRAMES {
+            let phase = frame(index).phase.unwrap();
+            let crest = on(index as f64 / 3.0);
+            assert!((wave(crest, phase) - 1.0).abs() < 1e-12, "{index}");
+            assert!((echo(on(crest[0] - 60.0 / TURN), phase) - 0.6).abs() < 1e-12);
+        }
     }
 
     #[test]

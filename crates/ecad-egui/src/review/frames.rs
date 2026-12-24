@@ -346,8 +346,11 @@ pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) 
             }
         });
         if let Some(frame) = frames.get(playback.current()) {
-            ui.monospace(format!("{} of {}", frame.label(), last + 1))
-                .on_hover_text(frame.exact());
+            ui.monospace(frame.label()).on_hover_text(format!(
+                "{}, of {} frames",
+                frame.exact(),
+                last + 1
+            ));
         }
     });
     *playback != before

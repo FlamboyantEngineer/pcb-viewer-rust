@@ -8,6 +8,7 @@ use ecad_draw::{Drawing, Owner};
 use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
 use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
 use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
+use ecad_egui::review::{CameraLink, ReviewState, same_place};
 use ecad_egui::scene3d::{Scene3dView, ViewPreset};
 use ecad_egui::section::{
     Facing, Section, SectionPlane, SectionView, layer_heights, section_controls,
@@ -21,7 +22,8 @@ use crate::board::{BoardError, BoardScene, LAYERS};
 use crate::fields::{Field, NOTICE};
 use crate::heatmap::heatmap;
 use crate::planes;
-use crate::state::{Covered, Cuts, Panes, Sampled, Source, State};
+use crate::review::{self, Frames, Loaded};
+use crate::state::{Compare, Covered, Cuts, Panes, Sampled, Source, State};
 use crate::vectors::{self, Copper, Length, Seeds, VectorField};
 
 /// A window narrower than this, in points, shows one view at a time.
@@ -92,6 +94,7 @@ struct Laid {
     slab: Option<f64>,
     plane: Sampled,
     source: Source,
+    frame: usize,
 }
 
 impl Laid {
@@ -102,8 +105,21 @@ impl Laid {
             slab: state.slab,
             plane: state.plane,
             source: state.source,
+            frame: state.frame,
         }
     }
+}
+
+/// The view as it was kept, and on its way back.
+#[derive(Debug, Default)]
+struct Kept {
+    text: Option<String>,
+    /// To be applied when the layers it names are there.
+    coming: Option<ReviewState>,
+    /// What could not be restored.
+    lost: Vec<String>,
+    /// Whether `restore=on` was done.
+    tried: bool,
 }
 
 /// The example without its window. Keep it between frames.
@@ -128,9 +144,18 @@ pub struct Viewer {
     hovered: Option<Probe>,
     pinned: Option<Probe>,
     vectors: Vectors,
-    /// Where the 3D view is, and the legend over it.
+    /// Where the 3D view is, and what lies over it: legends, and the names of a pair.
     area: egui::Rect,
-    over: [egui::Rect; 2],
+    over: [egui::Rect; 4],
+    frames: Frames,
+    /// The frame given to the views.
+    loaded: Option<Arc<Loaded>>,
+    /// The second 3D view, which shows the echo.
+    pub other: Scene3dView,
+    /// Where it is.
+    other_area: egui::Rect,
+    link: CameraLink,
+    kept: Kept,
     /// The cameras of the state are still to be given to the 3D view, the 2D view and the section.
     place: [bool; 3],
 }
@@ -152,6 +177,8 @@ impl Viewer {
         let mut scene = Scene3dView::new(Arc::clone(&board.data));
         // A highlighted pad is no reason to darken the colours of a field.
         scene.dim = 0.0;
+        let mut other = Scene3dView::new(Arc::clone(&board.data));
+        other.dim = 0.0;
         let mut drawing = DrawingView::new(Arc::clone(&drawings[0]));
         drawing.set_gpu(true);
         let copper = [Side::Top, Side::Bottom].map(|side| Copper::of(&board.data, side));
@@ -180,7 +207,13 @@ impl Viewer {
             hovered: None,
             pinned: None,
             area: egui::Rect::NOTHING,
-            over: [egui::Rect::NOTHING; 2],
+            over: [egui::Rect::NOTHING; 4],
+            frames: Frames::default(),
+            loaded: None,
+            other,
+            other_area: egui::Rect::NOTHING,
+            link: CameraLink::default(),
+            kept: Kept::default(),
             place: [true; 3],
         })
     }
@@ -195,6 +228,7 @@ impl Viewer {
         self.state = state;
         self.place = [true; 3];
         self.pinned = None;
+        self.kept = Kept::default();
     }
 
     /// Whether the last frame showed the state with its cameras in every open view, and no lines are
@@ -202,8 +236,12 @@ impl Viewer {
     pub fn settled(&self) -> bool {
         let [scene, drawing, section] = self.place;
         !self.vectors.work.is_running()
+            && self.has_frame()
+            && self.kept.coming.is_none()
+            && self.kept.tried == self.state.restore
             && self.built.as_ref() == Some(&Built::of(&self.state))
             && !match self.state.panes {
+                _ if self.state.compare == Compare::Pair => scene,
                 Panes::Both => scene || drawing,
                 Panes::Scene => scene,
                 // A narrow window shows no scene beside it.
@@ -212,16 +250,108 @@ impl Viewer {
             }
     }
 
+    /// Whether the layers of the frame in the state are there, if its field has frames.
+    fn has_frame(&self) -> bool {
+        let of = self.loaded.as_ref().map(|l| l.a.info().frame.index);
+        of == review::has_frames(&self.state).then_some(self.state.frame)
+    }
+
     /// Gives the views what changed. Neither the board nor its buffers are built again.
-    fn build(&mut self) {
+    fn build(&mut self, ctx: &egui::Context) {
+        let data = Arc::clone(&self.board.data);
+        self.frames.update(ctx, &data, &mut self.state);
         let wanted = Built::of(&self.state);
         if self.built.as_ref() != Some(&wanted) {
             self.build_scene(wanted);
         }
+        self.build_frame();
         let wanted = Laid::of(&self.state);
         if self.laid.as_ref() != Some(&wanted) {
             self.lay(wanted);
         }
+    }
+
+    /// Gives the views the frame shown, or takes the last one away while this one is on its way.
+    fn build_frame(&mut self) {
+        let now = self.frames.loaded();
+        if now.as_ref().map(Arc::as_ptr) == self.loaded.as_ref().map(Arc::as_ptr) {
+            return;
+        }
+        let compare = self.state.compare;
+        let first = now.as_ref().and_then(|l| l.first(compare));
+        let second = now.as_ref().and_then(|l| l.b.clone());
+        self.loaded = now;
+        self.give(first);
+        self.other.set_fields(second.into_iter().collect());
+    }
+
+    /// Shows a field on the surfaces in the first 3D view and the 2D view.
+    fn give(&mut self, layer: Option<Arc<FieldLayer>>) {
+        let layers: Vec<_> = layer.iter().map(Arc::clone).collect();
+        self.heatmap = layer.map(|layer| {
+            let stats = layer.stats();
+            (layer, stats)
+        });
+        self.scene.set_fields(layers.clone());
+        self.drawing.set_fields(&self.board.data, layers);
+        // The plane follows, and the pin is read again.
+        self.laid = None;
+    }
+
+    /// Keeps the view as text.
+    fn keep(&mut self) {
+        self.kept.text = Some(review::save(&self.scene, &self.frames, &self.state));
+        self.kept.lost.clear();
+    }
+
+    /// Makes the state that of the text kept. The view follows as soon as the layers are there.
+    fn come_back(&mut self) {
+        let Some(text) = &self.kept.text else {
+            return;
+        };
+        let (saved, lost) = review::read(text, &mut self.state);
+        self.kept.lost = lost;
+        self.kept.coming = Some(saved);
+        self.pinned = None;
+    }
+
+    /// Applies what was kept once the views have what it names.
+    fn restore(&mut self, ctx: &egui::Context) {
+        let ready = self.has_frame();
+        let Some(saved) = self.kept.coming.take_if(|_| ready) else {
+            return;
+        };
+        let lost = saved.apply(&mut self.scene);
+        self.kept.lost.extend(review::told(&lost));
+        self.pinned = self.scene.pins.first().map(|p| p.probe.clone());
+        self.place[0] = false;
+        self.state.orbit = camera_of(&self.scene);
+        ctx.request_repaint();
+    }
+
+    /// `restore=on`: the view as text, then another view, then back.
+    fn try_kept(&mut self, ctx: &egui::Context) {
+        let done = std::mem::replace(&mut self.kept.tried, true);
+        if done {
+            return;
+        }
+        self.keep();
+        self.scene.camera = ecad_egui::OrbitCamera::default();
+        self.scene.pins.clear();
+        self.state = State {
+            field: None,
+            frame: 0,
+            around: Surroundings::Solid,
+            cut: None,
+            slab: None,
+            plane: Sampled::Off,
+            probe: None,
+            seeds: Seeds::Line,
+            orbit: camera_of(&self.scene),
+            ..self.state.clone()
+        };
+        self.come_back();
+        ctx.request_repaint();
     }
 
     /// Puts the cut and the plane with values where they belong.
@@ -230,14 +360,15 @@ impl Viewer {
         let clip = planes::clip(data, &self.state);
         debug_assert!(clip.is_ok(), "{clip:?}");
         self.scene.clip = clip.ok().flatten();
-        let source = |l: &Laid| (l.source, l.plane != Sampled::Off);
+        let source = |l: &Laid| (l.source, l.plane != Sampled::Off, l.frame);
         if self.laid.as_ref().map(source) != Some(source(&wanted)) {
             let volume = planes::volume(data, &self.state);
             debug_assert!(volume.is_ok(), "{volume:?}");
             self.volume = volume.ok().flatten();
         }
         let made = match (&self.volume, &self.heatmap) {
-            (Some(volume), Some((layer, _))) => {
+            // The volume is of the field alone.
+            (Some(volume), Some((layer, _))) if self.state.compare != Compare::Difference => {
                 planes::plane(data, &self.state, volume, layer.scale())
             }
             _ => Ok(None),
@@ -272,16 +403,15 @@ impl Viewer {
         }
         let before = self.built.as_ref();
         if before.is_none_or(|b| (b.field, b.colours) != (wanted.field, wanted.colours)) {
-            let made = heatmap(&self.board.data, &self.state);
+            // What has frames is made beside the drawing.
+            let made = if review::has_frames(&self.state) {
+                Ok(None)
+            } else {
+                heatmap(&self.board.data, &self.state)
+            };
             debug_assert!(made.is_ok(), "{made:?}");
-            self.heatmap = made.ok().flatten().map(|layer| {
-                let stats = layer.stats();
-                (Arc::new(layer), stats)
-            });
-            let layers: Vec<_> = self.heatmap.iter().map(|(l, _)| Arc::clone(l)).collect();
-            self.scene.set_fields(layers.clone());
-            self.drawing.set_fields(&self.board.data, layers);
-            self.laid = None;
+            self.loaded = None;
+            self.give(made.ok().flatten().map(Arc::new));
         }
         self.scene.surroundings = wanted.around;
         self.built = Some(wanted);
@@ -357,10 +487,15 @@ impl Viewer {
         let narrow = ui.available_width() < NARROW;
         egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
         egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
-        self.build();
+        self.build(ui.ctx());
         self.build_vectors(ui.ctx());
+        self.restore(ui.ctx());
+        let in_place = !self.place[0];
         let before = (self.hovered.take(), self.vectors.hovered.take());
+        self.other_area = egui::Rect::NOTHING;
+        self.over[2..].fill(egui::Rect::NOTHING);
         match self.state.panes {
+            _ if self.state.compare == Compare::Pair => self.show_pair(ui, narrow),
             Panes::Both if !narrow => {
                 self.beside(ui);
                 self.show_drawing(ui);
@@ -384,6 +519,77 @@ impl Viewer {
             // The line below the views was laid out before them.
             ui.ctx().request_repaint();
         }
+        // The pin of the state is kept too, if its place was seen from the camera in place.
+        let pinned = self.pinned.is_some() != self.scene.pins.is_empty();
+        let there = in_place && pinned && self.has_frame();
+        if self.state.restore && there && self.kept.coming.is_none() {
+            self.try_kept(ui.ctx());
+        }
+    }
+
+    /// The field and its echo side by side, or one over the other in a narrow window.
+    fn show_pair(&mut self, ui: &mut Ui, narrow: bool) {
+        let panel = |size: f32| {
+            let panel = if narrow {
+                egui::Panel::top("a")
+            } else {
+                egui::Panel::left("a")
+            };
+            (panel.exact_size(size).resizable(false)).frame(egui::Frame::NONE)
+        };
+        let space = ui.available_size();
+        panel(if narrow { space.y } else { space.x } / 2.0).show(ui, |ui| self.show_scene(ui));
+        let camera = self.scene.camera;
+        // The second view is drawn with the camera that the first has now.
+        self.link.follow(&mut self.scene, &mut self.other);
+        self.show_other(ui);
+        self.link.follow(&mut self.scene, &mut self.other);
+        if self.scene.camera != camera {
+            // The second one led, after the first was drawn.
+            self.state.orbit = camera_of(&self.scene);
+            ui.ctx().request_repaint();
+        }
+        let field = self.state.field.map_or("no field", Field::label);
+        for (i, area, name) in [
+            (2, self.area, format!("A: {field}")),
+            (3, self.other_area, format!("B: {}", Field::Echo.label())),
+        ] {
+            let at = area.left_top() + egui::vec2(10.0, 8.0);
+            let font = egui::FontId::proportional(14.0);
+            let painter = ui.painter();
+            self.over[i] = painter.text(at, egui::Align2::LEFT_TOP, name, font, Color32::WHITE);
+        }
+    }
+
+    fn show_other(&mut self, ui: &mut Ui) {
+        self.other_area = ui.available_rect_before_wrap();
+        let (a, b) = (&self.scene, &mut self.other);
+        if !Arc::ptr_eq(a.data(), b.data()) {
+            b.set_data(Arc::clone(a.data()));
+        }
+        b.set_net_overlay(a.net_overlay().map(Arc::clone));
+        b.clip.clone_from(&a.clip);
+        b.surroundings = a.surroundings;
+        b.pins = a.pins.clone();
+        for i in 0..b.pins.len() {
+            // The same place, with the value it has here.
+            if let Some(probe) = same_place(&a.pins[i].probe, a, b) {
+                b.pins[i].probe = probe;
+            }
+        }
+        let events = self.other.show(ui, &BTreeSet::new());
+        let here = |probe: Probe, scene: &mut Scene3dView| same_place(&probe, &self.other, scene);
+        self.hovered =
+            (events.probe.and_then(|p| here(p, &mut self.scene))).or(self.hovered.take());
+        if let Some(probe) = events.probe_clicked.and_then(|p| here(p, &mut self.scene)) {
+            self.pin(probe, ui);
+        }
+    }
+
+    fn pin(&mut self, probe: Probe, ui: &Ui) {
+        self.state.probe = Some(probe.world);
+        self.pinned = Some(probe);
+        ui.ctx().request_repaint();
     }
 
     /// The 3D view in the left half.
@@ -493,9 +699,7 @@ impl Viewer {
             .flatten()
             .and_then(|at| self.scene.surface_at(at));
         if let Some(probe) = events.probe_clicked.or(start) {
-            self.state.probe = Some(probe.world);
-            self.pinned = Some(probe);
-            ui.ctx().request_repaint();
+            self.pin(probe, ui);
         } else if events.clicked.is_some() {
             self.state.probe = None;
             self.pinned = None;
@@ -509,18 +713,42 @@ impl Viewer {
             camera.target = orbit.target.unwrap_or(camera.target);
             ui.ctx().request_repaint();
         }
-        let camera = self.scene.camera;
-        self.state.orbit.yaw = camera.yaw;
-        self.state.orbit.pitch = camera.pitch;
-        self.state.orbit.projection = camera.projection;
-        self.state.orbit.distance = Some(camera.distance);
-        self.state.orbit.target = Some(camera.target);
+        self.pin_probe(ui);
+        self.state.orbit = camera_of(&self.scene);
         if self.scene.unavailable() {
             let at = ui.max_rect().center();
             let text = "3D needs OpenGL 3 or WebGL 2";
             let font = egui::FontId::proportional(14.0);
             ui.painter()
                 .text(at, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
+        }
+    }
+
+    /// Puts the second 3D view in the place of the first, for a check of its picture. The same again
+    /// puts them back.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn swap(&mut self) {
+        std::mem::swap(&mut self.scene, &mut self.other);
+        std::mem::swap(&mut self.area, &mut self.other_area);
+    }
+
+    /// Pins the probe of the state while frames or fields are compared, once the camera is in place and
+    /// the surface there is seen.
+    fn pin_probe(&mut self, ui: &Ui) {
+        let compares = self.loaded.is_some() && self.kept.coming.is_none();
+        let Some(at) = self
+            .state
+            .probe
+            .filter(|_| compares && self.pinned.is_none())
+        else {
+            return;
+        };
+        let on_screen = self.scene.project(at.map(|v| v as f32));
+        let found = on_screen.and_then(|at| self.scene.probe_at(at));
+        let near = |p: &Probe| (0..3).all(|k| (p.world[k] - at[k]).abs() < 0.1);
+        if let Some(probe) = found.filter(near) {
+            self.pinned = Some(probe);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -533,9 +761,17 @@ impl Viewer {
     /// The colours of the field over the lower left corner of the 3D view.
     fn legend(&mut self, ui: &Ui) {
         self.over[0] = egui::Rect::NOTHING;
+        if let Some(why) = self.missing() {
+            let at = self.area.left_bottom() + egui::vec2(14.0, -14.0);
+            let font = egui::FontId::proportional(14.0);
+            (ui.painter()).text(at, egui::Align2::LEFT_BOTTOM, why, font, Color32::ORANGE);
+        }
         let Some((layer, all)) = &self.heatmap else {
             return;
         };
+        let frame = (self.frames.sequence.as_ref())
+            .filter(|s| s.frames().len() > 1)
+            .map(|s| s.current().label());
         let height = (self.area.height() * 0.5).min(260.0);
         let shown = egui::Area::new(ui.scope_id().with("legend"))
             .fixed_pos(self.area.left_bottom() + egui::vec2(10.0, -10.0))
@@ -543,7 +779,14 @@ impl Viewer {
             .interactable(false)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let title = self.state.field.map_or("", Field::key);
+                    let title = match self.state.compare {
+                        Compare::Off => self.state.field.map_or("", Field::key),
+                        Compare::Pair => "A and B",
+                        Compare::Difference => "A − B",
+                    };
+                    if let Some(frame) = frame {
+                        ui.add(egui::Label::new(frame).extend());
+                    }
                     let on_plane = self.plane.as_ref().map(|p| p.stats());
                     let stats = on_plane.filter(|_| self.state.on == Covered::Nothing);
                     let stats = stats.as_ref().unwrap_or(all);
@@ -552,6 +795,17 @@ impl Viewer {
             });
         // Its shadow too.
         self.over[0] = shown.response.rect.expand(24.0);
+    }
+
+    /// Why the first view has no field although one was chosen.
+    fn missing(&mut self) -> Option<String> {
+        if self.frames.is_loading() {
+            let frame = self.frames.sequence.as_ref()?.current().label();
+            return Some(format!("Loading {frame}"));
+        }
+        let made = self.loaded.as_ref()?.difference.as_ref()?;
+        let why = made.as_ref().err()?;
+        (self.state.compare == Compare::Difference).then(|| format!("No difference: {why}"))
     }
 
     /// What the arrows and lines are, over the lower right corner of the 3D view.
@@ -644,6 +898,7 @@ impl Viewer {
 
     fn controls(&mut self, ui: &mut Ui, narrow: bool) {
         let state = &mut self.state;
+        let (mut keep, mut back) = (false, false);
         ui.horizontal_wrapped(|ui| {
             let mut panes = state.panes;
             if narrow {
@@ -730,10 +985,42 @@ impl Viewer {
                 ui.add(slider.integer().suffix("°").text("phase"));
             }
             section_menu(ui, state);
-            if ui.button("Copy state").clicked() {
-                ui.ctx().copy_text(state.to_string());
-            }
+            ui.menu_button("Compare", |ui| {
+                for (compare, name) in [
+                    (Compare::Off, "One field"),
+                    (Compare::Pair, "Beside the echo"),
+                    (Compare::Difference, "Less the echo"),
+                ] {
+                    ui.radio_value(&mut state.compare, compare, name);
+                }
+            });
+            ui.menu_button("Keep", |ui| {
+                if ui.button("Copy state").clicked() {
+                    ui.ctx().copy_text(state.to_string());
+                }
+                keep = ui.button("Save 3D view").clicked();
+                let kept = egui::Button::new("Restore 3D view");
+                back = ui.add_enabled(self.kept.text.is_some(), kept).clicked();
+            });
         });
+        if review::has_frames(state) || state.compare != Compare::Off {
+            // The row is there without a field too, so that pictures can be compared.
+            match &mut self.frames.sequence {
+                Some(sequence) if review::has_frames(state) => {
+                    // Otherwise the state leads: it can be of another field by now.
+                    if sequence.controls(ui) {
+                        state.frame = sequence.current().index;
+                        state.play = sequence.playback().is_playing();
+                    }
+                }
+                _ => {
+                    let first = [ecad_field::FrameId::default()];
+                    if let Ok(mut none) = ecad_field::Playback::new(1, 1.0) {
+                        ecad_egui::review::frame_controls(ui, &mut none, &first);
+                    }
+                }
+            }
+        }
         let scene = &self.board.data;
         if let Some(cut) = &mut state.cut {
             ui.push_id("cut", |ui| {
@@ -751,6 +1038,15 @@ impl Viewer {
                 });
             });
         }
+        if keep && (self.loaded.is_some() || !review::has_frames(&self.state)) {
+            self.keep();
+            if let Some(text) = &self.kept.text {
+                ui.ctx().copy_text(text.clone());
+            }
+        }
+        if back {
+            self.come_back();
+        }
     }
 
     fn readout(&self, ui: &mut Ui) {
@@ -759,6 +1055,9 @@ impl Viewer {
             if any {
                 ui.label(RichText::new(NOTICE).strong().color(Color32::ORANGE));
                 ui.separator();
+            }
+            for lost in &self.kept.lost {
+                ui.colored_label(Color32::ORANGE, format!("Not restored: {lost}"));
             }
             let v = &self.vectors;
             if let Some(probe) = v.hovered.as_ref().or(v.clicked.as_ref()) {
@@ -796,6 +1095,17 @@ impl Viewer {
                     } else {
                         "sample"
                     };
+                    let scene = &self.board.data;
+                    let both = (self.loaded.as_ref())
+                        .and_then(|l| l.difference.as_ref()?.as_ref().ok()?.read(scene, probe));
+                    if let Some(both) = both {
+                        let [a, b, less] = [both.a, both.b, both.difference].map(|r| match r {
+                            Reading::Value(v) => format!("{v:.4}"),
+                            Reading::None(why) => format!("{why:?}"),
+                        });
+                        ui.monospace(format!("a {a}, b {b}, a − b {less}"));
+                        ui.separator();
+                    }
                     ui.monospace(format!(
                         "{value} on {on} at x {x:.3}, y {y:.3}, z {z:.3} mm ({how})"
                     ));
@@ -805,6 +1115,18 @@ impl Viewer {
                 }
             }
         });
+    }
+}
+
+/// The camera of a view as the state has it.
+fn camera_of(scene: &Scene3dView) -> crate::Orbit {
+    let camera = scene.camera;
+    crate::Orbit {
+        yaw: camera.yaw,
+        pitch: camera.pitch,
+        projection: camera.projection,
+        distance: Some(camera.distance),
+        target: Some(camera.target),
     }
 }
 
@@ -924,6 +1246,113 @@ mod tests {
         // The painted shapes need a GPU; the state after the frame does not.
         let mut output = ctx.run_ui(input, |ui| viewer.show(ui));
         output.textures_delta.clear();
+    }
+
+    /// Shows frames until everything is in place, waiting for what is made beside them.
+    fn settle(viewer: &mut Viewer) {
+        let begun = std::time::Instant::now();
+        while !viewer.settled() {
+            assert!(begun.elapsed().as_secs() < 100, "it never settles");
+            frame(viewer, 1000.0);
+            std::thread::yield_now();
+        }
+    }
+
+    fn pin(v: &Viewer) -> (f64, [f64; 3]) {
+        let pin = v.pinned.as_ref().unwrap();
+        (f64::from(pin.reading.value().unwrap()), pin.world)
+    }
+
+    #[test]
+    fn the_values_belong_to_the_frame_and_the_arrows_turn_with_it() {
+        let mut v = viewer("view=3d field=wave frame=5 on=all probe=2,0,0.8 arrows=rotating");
+        let scene = Arc::clone(&v.board.data);
+        for index in [5, 6, 20, 0] {
+            v.state.frame = index;
+            settle(&mut v);
+            let now = crate::fields::frame(index);
+            assert_eq!(v.scene.fields()[0].info().frame, now);
+            assert_eq!(f64::from(v.state.phase), now.phase.unwrap());
+            assert_eq!(v.scene.outdated_vectors().count(), 0);
+            frame(&mut v, 1000.0);
+            let (value, at) = pin(&v);
+            let want = crate::fields::wave(at, now.phase.unwrap());
+            assert!((value - want).abs() < 2e-3, "{index}: {value}, {want}");
+        }
+        assert!(Arc::ptr_eq(&v.board.data, &scene));
+        // Nothing is left of the frame before while the next is on its way.
+        v.state.frame = 13;
+        frame(&mut v, 1000.0);
+        assert!(v.scene.fields().is_empty() || v.scene.fields()[0].info().frame.index == 13);
+    }
+
+    #[test]
+    fn a_pair_has_one_camera_one_scale_and_one_place() {
+        let mut v = viewer("compare=pair field=wave frame=7 on=all probe=2,0,0.8 distance=40");
+        settle(&mut v);
+        frame(&mut v, 1000.0);
+        frame(&mut v, 1000.0);
+        assert_eq!(v.scene.camera, v.other.camera);
+        assert_eq!(v.other.camera.distance, 40.0);
+        v.other.camera.preset(ViewPreset::Top);
+        frame(&mut v, 1000.0);
+        assert_eq!(v.scene.camera, v.other.camera);
+        assert_eq!(v.state.orbit.pitch, 89.9);
+        let scales = [&v.scene, &v.other].map(|s| s.fields()[0].scale().clone());
+        assert_eq!(scales[0], scales[1]);
+        assert_eq!(scales[0].range(), (-1.0, 1.0), "over all frames");
+        let (a, at) = pin(&v);
+        let b = &v.other.pins[0].probe;
+        assert_eq!(b.world, at);
+        let b = f64::from(b.reading.value().unwrap());
+        assert!((b - crate::fields::echo(at, 105.0)).abs() < 2e-3);
+        assert!((a - crate::fields::wave(at, 105.0)).abs() < 2e-3);
+        v.state.compare = Compare::Difference;
+        settle(&mut v);
+        assert!((pin(&v).0 - (a - b)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fields_of_two_quantities_have_no_difference_and_the_window_says_why() {
+        let mut v = viewer("view=3d compare=difference field=linear");
+        settle(&mut v);
+        assert!(v.scene.fields().is_empty());
+        let why = v.missing().unwrap();
+        assert!(why.ends_with("not stated to be the same"), "{why}");
+    }
+
+    #[test]
+    fn a_view_comes_back_from_its_text() {
+        for more in ["compare=difference", "plane=xy planeat=1.5", "plane=linked"] {
+            comes_back(more);
+        }
+    }
+
+    fn comes_back(more: &str) {
+        let words = "view=3d field=wave frame=9 on=all yaw=20 pitch=50 distance=30 target=1,2,0 \
+                     projection=parallel around=0.5 cut=xz cutat=-3 slab=8 probe=2,0,0.8 \
+                     lines=swirl seeds=plane";
+        let mut v = viewer(&format!("{words} {more}"));
+        settle(&mut v);
+        let (before, camera) = (v.state().clone(), v.scene.camera);
+        v.state.restore = true;
+        settle(&mut v);
+        assert_eq!(v.kept.lost, [""; 0]);
+        let mut after = v.state().clone();
+        after.restore = false;
+        let away = |s: &State| s.slab.unwrap();
+        assert!((away(&after) - away(&before)).abs() < 1e-9);
+        after.slab = before.slab;
+        after.probe = before.probe;
+        assert_eq!(after, before);
+        assert_eq!(v.scene.camera, camera);
+
+        // What this window does not know is told, and the rest comes back.
+        v.kept.text = Some("frame index=40\nlayer id=other\ncamera yaw=3".into());
+        v.come_back();
+        settle(&mut v);
+        assert_eq!(v.kept.lost.len(), 3, "{:?}", v.kept.lost);
+        assert_eq!(v.state.field, None);
     }
 
     #[test]

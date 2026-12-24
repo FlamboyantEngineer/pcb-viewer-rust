@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use ecad_egui::Uploads;
 use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
 
-use crate::state::State;
+use crate::state::{Compare, State};
 use crate::verify::{verify, verify_vectors};
 use crate::viewer::Viewer;
 
@@ -46,6 +47,8 @@ pub struct Capture {
     /// Whether pictures are compared with the probes, and the last one without a field, arrows and
     /// lines.
     verify: bool,
+    /// What the last picture showed, and what the 3D view had uploaded for it.
+    before: Option<(State, Uploads)>,
     plain: Option<Arc<ColorImage>>,
     /// The way of a picture from the graphics to the next frame.
     pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
@@ -69,6 +72,7 @@ impl Capture {
             begun: None,
             done,
             verify,
+            before: None,
             plain: None,
             pictures: channel(),
         };
@@ -90,6 +94,11 @@ impl Capture {
         let Some(shot) = self.shots.pop_front() else {
             return Ok(());
         };
+        let uploads = self.viewer.scene.uploads();
+        if self.verify {
+            self.check_uploads(&shot, uploads)?;
+        }
+        self.before = Some((shot.state.clone(), uploads));
         let vectors = (shot.state.arrows, shot.state.lines) != (None, None);
         if self.verify && shot.state.field.is_none() && !vectors {
             self.plain = Some(Arc::clone(&image));
@@ -111,12 +120,48 @@ impl Capture {
             if found.coloured == 0 || found.wrong > 0 {
                 return Err(format!("{}: the picture and the probes differ", shot.name));
             }
+            if shot.state.compare == Compare::Pair {
+                self.viewer.swap();
+                let plain = self.plain.as_deref();
+                let found = compare(&mut self.viewer, &image, shot.density, plain);
+                self.viewer.swap();
+                if found.coloured == 0 || found.wrong > 0 {
+                    return Err(format!("{}, B: {found:?} differ", shot.name));
+                }
+            }
         }
         let path = self.folder.join(shot.name).with_extension("png");
         write(&path, &image).map_err(|e| format!("{}: {e}", path.display()))?;
         self.saved.push(path);
         self.begun = None;
         self.frames = 0;
+        Ok(())
+    }
+
+    /// Another frame of the same view may upload its values and no geometry.
+    fn check_uploads(&self, shot: &Shot, now: Uploads) -> Result<(), String> {
+        let Some((state, before)) = &self.before else {
+            return Ok(());
+        };
+        let geometry = now.geometry - before.geometry;
+        let values = now.values - before.values;
+        let frame = State {
+            frame: shot.state.frame,
+            ..state.clone()
+        };
+        if frame != shot.state {
+            return Ok(());
+        }
+        #[expect(
+            clippy::print_stderr,
+            reason = "the command line shows what a frame costs"
+        )]
+        {
+            eprintln!("{}: {values} bytes of values uploaded", shot.name);
+        }
+        if geometry > 0 {
+            return Err(format!("{}: {geometry} bytes of geometry too", shot.name));
+        }
         Ok(())
     }
 

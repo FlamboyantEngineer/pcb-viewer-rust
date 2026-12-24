@@ -9,7 +9,7 @@ use ecad_field::V3;
 use ecad_model::layer::Side;
 
 use crate::board::LAYERS;
-use crate::fields::Field;
+use crate::fields::{FRAMES, Field};
 use crate::vectors::{Length, Seeds, VectorField};
 
 /// Which views are open. A narrow window shows one of them behind tabs.
@@ -53,6 +53,17 @@ pub enum Source {
     /// Level layers of samples at a few heights, as some solvers give them. Between two layers the
     /// values are interpolated.
     Layers,
+}
+
+/// Whether the field is seen beside its echo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compare {
+    /// The field alone.
+    Off,
+    /// The echo in a second 3D view with the same camera and scale.
+    Pair,
+    /// The field less the echo.
+    Difference,
 }
 
 /// The camera of the 3D view. What is `None` follows from fitting the scene to the view.
@@ -154,6 +165,14 @@ pub struct State {
     pub sec_center: Option<[f32; 2]>,
     /// See `sec_center`.
     pub sec_scale: Option<f32>,
+    /// `frame`: which frame of a wave is shown, from 0. The phase of the arrows goes with it.
+    pub frame: usize,
+    /// `play=on|off`.
+    pub play: bool,
+    /// `compare=off|pair|difference`.
+    pub compare: Compare,
+    /// `restore=on`: writes the view as text, clears it and restores it from there, once.
+    pub restore: bool,
 }
 
 impl Default for State {
@@ -198,6 +217,10 @@ impl Default for State {
             handle: true,
             sec_center: None,
             sec_scale: None,
+            frame: 0,
+            play: false,
+            compare: Compare::Off,
+            restore: false,
         }
     }
 }
@@ -447,6 +470,17 @@ impl State {
             }
             "seccenter" => self.sec_center = Some(numbers(value)?),
             "secscale" => self.sec_scale = Some(positive(value)?),
+            "frame" => self.frame = value.parse().ok().filter(|i| *i < FRAMES)?,
+            "play" => self.play = on_off(value)?,
+            "compare" => {
+                self.compare = match value {
+                    "off" => Compare::Off,
+                    "pair" => Compare::Pair,
+                    "difference" => Compare::Difference,
+                    _ => return None,
+                }
+            }
+            "restore" => self.restore = on_off(value)?,
             "handle" => self.handle = on_off(value)?,
             _ => return None,
         }
@@ -567,6 +601,17 @@ impl std::fmt::Display for State {
         if let Some(scale) = self.sec_scale {
             write!(f, " secscale={scale}")?;
         }
+        if self.frame > 0 || self.play {
+            write!(f, " frame={} play={}", self.frame, on(self.play))?;
+        }
+        match self.compare {
+            Compare::Off => {}
+            Compare::Pair => write!(f, " compare=pair")?,
+            Compare::Difference => write!(f, " compare=difference")?,
+        }
+        if self.restore {
+            write!(f, " restore=on")?;
+        }
         Ok(())
     }
 }
@@ -600,7 +645,8 @@ mod tests {
     #[test]
     fn a_section_reads_back_and_its_place_needs_a_direction_first() {
         let words = "view=section on=none cut=xz cutat=-0.75 cutflip=on cuts=lid slab=2.5 \
-                     plane=40,-120 planeat=1.25 source=layers handle=off seccenter=1,-2.5 secscale=80";
+                     plane=40,-120 planeat=1.25 source=layers handle=off seccenter=1,-2.5 secscale=80 \
+                     frame=5 play=on compare=pair restore=on";
         let state = read(words).unwrap();
         let own = SectionPlane {
             facing: Facing::Tilted {

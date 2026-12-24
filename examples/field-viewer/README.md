@@ -16,6 +16,8 @@ so what a view shows or a probe reads can be checked.
 | `phase` | 45 degrees for each millimetre from U1.9, from -180 up to 180 |
 | `swirl` | The vector (-y, x, 0) |
 | `rotating` | The phasor (1, -i, 0), which turns from X to Y as the phase grows |
+| `wave` | cos(45°·x - phase)·exp(-(y/6)²), in 24 frames of 15 degrees |
+| `echo` | 0.6 of `wave` 60 degrees later, masked within 1.6 mm of (-3.5, -3) |
 
 Arrows and lines have formulas of their own: `swirl` and `rotating` from above, `current` (a surface
 current about the middle, 0 there and 1 at most), `power` (a beam along x) and `poles` (the inverse square
@@ -29,8 +31,9 @@ The scene has its origin in the middle of the board, at half its thickness, with
 python3 scripts/clean-build.py run --locked -p field-viewer -- lid=on field=bump
 ```
 
-A click in the 2D view selects a pad in both views and places the probe. "Copy state" copies the
-words that show the same again.
+A click in the 2D view selects a pad in both views and places the probe. "Copy state" in the menu
+"Keep" copies the words that show the same again. "Save 3D view" keeps what that view
+shows as text, and "Restore 3D view" goes back to it.
 
 ## State
 
@@ -67,7 +70,11 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 | `length` | Of arrows: `direction`, `proportional` or `log` |
 | `spacing` | Millimetres between arrows, from 0.25 to 10 |
 | `ontop` | `on` draws arrows and lines over everything |
-| `probe` | `off` or a scene point `x,y,z`. In the plane of the section it is pinned |
+| `probe` | `off` or a scene point `x,y,z`. In the plane of the section and on `wave` and `echo` it is pinned |
+| `frame` | From 0 to 23, for `wave` and `echo` |
+| `play` | `on` plays them |
+| `compare` | `off`, `pair` for the field beside `echo`, or `difference` for the field less `echo`. The frames of the two are stated to be comparable; other fields are refused |
+| `restore` | `on` saves the 3D view as text, changes it and restores it. The picture is the same as with `off` |
 
 ## Pictures without a screen
 
@@ -93,7 +100,14 @@ The lid cut open, then a plane with values moved through the opening:
 ```
 
 With `--verify`, a picture with a field is compared with the last one without. Give that one the same
-camera, cut and rows of controls, and `handle=off` to both.
+camera, cut and rows of controls, and `handle=off` to both. For frames that is `field=off
+compare=difference`, and for two views side by side `field=off compare=pair`. With a pair both views are
+checked. When only the frame differs from the picture before, no geometry may be uploaded:
+
+```sh
+    --verify view=3d on=all distance=26 --shot plain field=off compare=difference \
+    --shot middle field=wave frame=7 --shot less field=wave frame=8 compare=difference
+```
 
 The virtual screen has to be larger than size times density. The names of the files are printed.
 The command fails when a picture is not taken. With `--verify` it also fails when the pixels of a
