@@ -8,6 +8,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | `return-path.png` | `ecad_raster::checks::return_path` |
 | `schematic.png` | `ecad_egui::DrawingView` |
 | `board-3d.png` | `ecad_egui::scene3d::Scene3dView` |
+| `contact-area.png`, `overlap.png` | `ecad_egui::contact` in `examples/contact-viewer` |
 | `solids-*.png` | the 3D view in `examples/analysis-viewer` |
 | `model-edit.png` | `ecad_egui::scene3d::Scene3dView`, before and after `pcb_scene3d::edit` |
 | `field-*.png` | both views in `examples/field-viewer`, with analytic test data |
@@ -19,7 +20,8 @@ Make them again from the repository root:
 python3 scripts/clean-build.py run --locked -p pcb-viewer-examples --bin pictures
 ```
 
-`solids-*.png` come from [the analysis viewer](../../examples/analysis-viewer/README.md) and
-`field-*.png` from [the field viewer](../../examples/field-viewer/README.md). `schematic.png`,
+`solids-*.png` come from [the analysis viewer](../../examples/analysis-viewer/README.md),
+`field-*.png` from [the field viewer](../../examples/field-viewer/README.md), and `contact-area.png` and
+`overlap.png` from [the contact viewer](../../examples/contact-viewer/README.md). `schematic.png`,
 `board-3d.png` and `model-edit.png` need a system EGL with OpenGL ES 3. On Linux Mesa's software renderer will do; no
 window or display is needed.

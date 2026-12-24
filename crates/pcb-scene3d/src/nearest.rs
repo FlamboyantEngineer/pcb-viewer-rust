@@ -260,19 +260,19 @@ fn walk<B>(
     limit: &mut f64,
     visit: &mut impl FnMut(Nearest, &mut f64) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    let boxes = |soup: &Soup, m: &Mat4| -> Vec<Box3> {
-        soup.nodes.iter().map(|n| moved(&n.around, m)).collect()
-    };
-    let (boxes_a, boxes_b) = (boxes(a, at_a), boxes(b, at_b));
-    let (Some(first_a), Some(first_b)) = (boxes_a.first(), boxes_b.first()) else {
+    if a.is_empty() || b.is_empty() {
         return ControlFlow::Continue(());
-    };
+    }
+    // Moved when they are come to: two large sets that meet in one place open few of their boxes.
+    let of_a = |i: usize| moved(&a.nodes[i].around, at_a);
+    let of_b = |k: usize| moved(&b.nodes[k].around, at_b);
     let size = |(low, high): &Box3| {
         let d = sub(*high, *low);
         dot(d, d)
     };
-    let mut open = vec![(apart(first_a, first_b), 0, 0)];
-    while let Some((gap, i, k)) = open.pop() {
+    let (first_a, first_b) = (of_a(0), of_b(0));
+    let mut open = vec![(apart(&first_a, &first_b), (0, first_a), (0, first_b))];
+    while let Some((gap, (i, box_a), (k, box_b))) = open.pop() {
         if gap > *limit * *limit {
             continue;
         }
@@ -283,7 +283,11 @@ fn walk<B>(
                 for (ta, place_a) in &a.triangles[a0..a1] {
                     let ta = ta.map(|p| apply(at_a, p));
                     for (tb, place_b) in &b.triangles[b0..b1] {
-                        let (p, q) = between(&ta, &tb.map(|p| apply(at_b, p)));
+                        let tb = tb.map(|p| apply(at_b, p));
+                        if are_apart(&ta, &tb, *limit) {
+                            continue;
+                        }
+                        let (p, q) = between(&ta, &tb);
                         let d = sub(p, q);
                         let found = Nearest {
                             distance: dot(d, d).sqrt(),
@@ -297,18 +301,43 @@ fn walk<B>(
                 }
                 continue;
             }
-            (Inside::Boxes(l, h), Inside::Boxes(..)) if size(&boxes_a[i]) > size(&boxes_b[k]) => {
-                [(l, k), (h, k)]
+            (Inside::Boxes(l, h), Inside::Boxes(..)) if size(&box_a) > size(&box_b) => {
+                [l, h].map(|i| ((i, of_a(i)), (k, box_b)))
             }
-            (_, Inside::Boxes(l, h)) => [(i, l), (i, h)],
-            (Inside::Boxes(l, h), Inside::Triangles(..)) => [(l, k), (h, k)],
+            (_, Inside::Boxes(l, h)) => [l, h].map(|k| ((i, box_a), (k, of_b(k)))),
+            (Inside::Boxes(l, h), Inside::Triangles(..)) => {
+                [l, h].map(|i| ((i, of_a(i)), (k, box_b)))
+            }
         };
-        let mut halves = halves.map(|(i, k)| (apart(&boxes_a[i], &boxes_b[k]), i, k));
+        let mut halves = halves.map(|(x, y)| (apart(&x.1, &y.1), x, y));
         // The last one put on the stack is the next one looked at.
         halves.sort_by(|x, y| y.0.total_cmp(&x.0));
         open.extend(halves);
     }
     ControlFlow::Continue(())
+}
+
+/// Whether two triangles are farther apart than `limit` along one of the directions that divide
+/// most of them: the normals of their planes and, within these, of their edges. A cheap no for pairs
+/// that only share a box.
+fn are_apart(a: &[V3; 3], b: &[V3; 3], limit: f64) -> bool {
+    // Rounding of the sums below must not take a pair away.
+    let limit = limit + 1e-9;
+    let gap = |axis: V3| {
+        let square = dot(axis, axis);
+        let span = |t: &[V3; 3]| {
+            let [p, q, r] = t.map(|p| dot(axis, sub(p, a[0])));
+            (p.min(q).min(r), p.max(q).max(r))
+        };
+        let ((low_a, high_a), (low_b, high_b)) = (span(a), span(b));
+        let gap = (low_a - high_b).max(low_b - high_a);
+        gap > 0.0 && gap * gap > limit * limit * square
+    };
+    [a, b].into_iter().any(|t| {
+        let edges = [sub(t[1], t[0]), sub(t[2], t[1]), sub(t[0], t[2])];
+        let normal = cross(edges[0], edges[1]);
+        gap(normal) || edges.into_iter().any(|e| gap(cross(normal, e)))
+    })
 }
 
 /// The nearest points of two triangles, the same point twice where they meet.

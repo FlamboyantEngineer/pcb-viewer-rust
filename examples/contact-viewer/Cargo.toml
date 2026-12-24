@@ -1,0 +1,27 @@
+[package]
+name = "contact-viewer"
+description = "A runnable example of the contact checks: an assembly with contacts, gaps and overlaps of known size, native and on the web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ecad-egui = { path = "../../crates/ecad-egui" }
+ecad-field = { workspace = true }
+ecad-model = { workspace = true }
+pcb-scene3d = { workspace = true }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+
+# The native program saves pictures of itself.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ecad-raster = { path = "../../crates/ecad-raster" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Window"] }
+
+[lints]
+workspace = true

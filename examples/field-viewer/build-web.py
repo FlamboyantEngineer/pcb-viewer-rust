@@ -24,7 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path)
     parser.add_argument("--cargo", action="store_true")
-    parser.add_argument("--example", choices=("field-viewer", "assembly-viewer", "measure-viewer"), default="field-viewer")
+    parser.add_argument("--example", choices=("field-viewer", "assembly-viewer", "contact-viewer", "measure-viewer"), default="field-viewer")
     options = parser.parse_args()
     out = options.out.resolve()
     example, module = options.example, options.example.replace("-", "_")

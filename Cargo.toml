@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ecad-model", "crates/ecad-project", "crates/ecad-edit", "crates/ecad-field", "crates/ecad-svg", "crates/ecad-draw", "crates/ecad-raster", "crates/ecad-egui", "crates/pcb-scene3d", "examples", "examples/analysis-viewer", "examples/assembly-viewer", "examples/field-viewer", "examples/measure-viewer"]
+members = ["crates/ecad-model", "crates/ecad-project", "crates/ecad-edit", "crates/ecad-field", "crates/ecad-svg", "crates/ecad-draw", "crates/ecad-raster", "crates/ecad-egui", "crates/pcb-scene3d", "examples", "examples/analysis-viewer", "examples/assembly-viewer", "examples/contact-viewer", "examples/field-viewer", "examples/measure-viewer"]
 
 [workspace.package]
 version = "0.1.0"
