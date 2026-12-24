@@ -359,7 +359,6 @@ dependencies = [
  "ecad-draw",
  "ecad-model",
  "miniz_oxide 0.9.1",
- "pcb-scene3d",
  "png 0.17.16",
  "resvg",
  "serde",

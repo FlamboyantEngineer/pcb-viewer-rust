@@ -5,7 +5,8 @@ use ecad_model::Board;
 use ecad_model::board::{Component, Model3d, ModelFormat, ModelSource};
 use ecad_model::geometry::{Color, Contour, Point, mm};
 use pcb_scene3d::loaders::{EmbeddedModels, LoadedModel, ModelError, ModelLoader};
-use pcb_scene3d::picture::{MAX_SIZE, Picture, PictureError, View, render};
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::picture::{MAX_SIZE, MAX_TRIANGLES, Picture, PictureError, View, render};
 
 const RED: Color = Color::rgb(220, 20, 20);
 const BLUE: Color = Color::rgb(20, 20, 220);
@@ -146,6 +147,56 @@ fn a_file_is_loaded_once_and_a_refused_one_says_why() {
     let elsewhere = refused(&board(vec![Model3d::from_path("/etc/part.stl")]));
     assert_eq!(elsewhere, PictureError::NoModel(Some(ModelError::NotFound)));
     assert_eq!(refused(&board(Vec::new())), PictureError::NoModel(None));
+}
+
+/// A loader whose models are one triangle each, with a corner at `far`, repeated `times`.
+struct Triangles {
+    far: f32,
+    times: usize,
+}
+
+impl ModelLoader for Triangles {
+    fn load(&mut self, _: &Model3d) -> Option<LoadedModel> {
+        let mut mesh = Mesh::new("model", 0);
+        for p in [[-1.0, -1.0, 1.0], [1.0, -1.0, 1.0], [0.0, self.far, 1.0]] {
+            mesh.positions.push(p);
+            mesh.normals.push([0.0, 0.0, 1.0]);
+        }
+        mesh.indices = [0, 1, 2].repeat(self.times);
+        Some(LoadedModel {
+            meshes: vec![mesh],
+            materials: Vec::new(),
+        })
+    }
+}
+
+/// PV-SCN-6.2: a damaged corner costs its triangle and not the rest of the picture.
+#[test]
+fn a_triangle_without_a_place_is_left_out() {
+    let picture = |far, models: &[Model3d]| {
+        let b = board(models.to_vec());
+        render(&b, &mut Triangles { far, times: 1 }, &[TOP], 40)
+    };
+    let file = Model3d::from_path("part.stl");
+    assert!(picture(1.0, std::slice::from_ref(&file)).is_ok());
+    for far in [f32::NAN, f32::INFINITY] {
+        let alone = picture(far, std::slice::from_ref(&file));
+        assert_eq!(alone, Err(PictureError::NoModel(None)));
+        let beside = [body(RED, 1.0, 0.0, 1.0), file.clone()];
+        assert_eq!(picture(far, &beside), picture(far, &beside[..1]), "{far}");
+    }
+}
+
+/// PV-SCN-6.4
+#[test]
+fn models_with_too_many_triangles_are_refused() {
+    let b = board(vec![Model3d::from_path("part.stl"); 3]);
+    let mut loader = Triangles {
+        far: 1.0,
+        times: MAX_TRIANGLES / 2,
+    };
+    let refused = render(&b, &mut loader, &[TOP], 10);
+    assert_eq!(refused, Err(PictureError::Triangles));
 }
 
 /// PV-SCN-6.4

@@ -15,6 +15,8 @@ use crate::{Material, SceneOptions, build_scene};
 pub const MAX_SIZE: u32 = 4096;
 /// Most views in one picture.
 pub const MAX_VIEWS: usize = 8;
+/// Most triangles of the models and the board together.
+pub const MAX_TRIANGLES: usize = 10_000_000;
 
 /// The part of a view that the models fill along their longer side.
 const FILL: f64 = 0.88;
@@ -52,6 +54,8 @@ pub enum PictureError {
     NoModel(Option<ModelError>),
     /// No view, more than [`MAX_VIEWS`], or a size of 0 or above [`MAX_SIZE`].
     Size,
+    /// More than [`MAX_TRIANGLES`].
+    Triangles,
 }
 
 impl std::fmt::Display for PictureError {
@@ -63,6 +67,7 @@ impl std::fmt::Display for PictureError {
                 f,
                 "a picture has 1 to {MAX_VIEWS} views of 1 to {MAX_SIZE} pixels"
             ),
+            Self::Triangles => write!(f, "the models have more than {MAX_TRIANGLES} triangles"),
         }
     }
 }
@@ -81,25 +86,30 @@ fn collect(
     materials: &[Material],
     place: Option<&Mat4>,
     opacity: f32,
-) {
+) -> Result<(), PictureError> {
     let mut color = materials
         .get(mesh.material)
         .map_or([0.5, 0.5, 0.5, 1.0], |m| m.color);
     color[3] *= opacity;
     // A fully transparent model is not seen.
-    if color[3] <= 0.0 {
-        return;
+    if color[3].is_nan() || color[3] <= 0.0 {
+        return Ok(());
+    }
+    if out.len() + mesh.triangle_count() > MAX_TRIANGLES {
+        return Err(PictureError::Triangles);
     }
     for face in mesh.indices.as_chunks::<3>().0 {
         let corner = |i: u32| {
             let p = mesh.positions.get(i as usize)?.map(f64::from);
-            Some(place.map_or(p, |m| apply(m, p)))
+            let p = place.map_or(p, |m| apply(m, p));
+            p.iter().all(|v| v.is_finite()).then_some(p)
         };
         if let [Some(a), Some(b), Some(c)] = face.map(corner) {
             let corners = [a, b, c];
             out.push(Triangle { corners, color });
         }
     }
+    Ok(())
 }
 
 /// Draws the models of `board`, loaded once each, in every view beside each other from left to
@@ -110,7 +120,7 @@ fn collect(
 ///
 /// # Errors
 ///
-/// When there is no model to draw, or the picture would be too large.
+/// When there is no model to draw, or the picture or the models would be too large.
 pub fn render(
     board: &Board,
     loader: &mut dyn ModelLoader,
@@ -133,7 +143,7 @@ pub fn render(
         for m in &node.models {
             let place = mul(&node.transform, &m.transform);
             if let Some(body) = &m.generated {
-                collect(&mut models, body, &scene.materials, Some(&place), 1.0);
+                collect(&mut models, body, &scene.materials, Some(&place), 1.0)?;
                 continue;
             }
             let part = board.components.get(node.component);
@@ -146,7 +156,7 @@ pub fn render(
             match loaded.entry(key).or_insert_with(|| loader.try_load(model)) {
                 Ok(file) => {
                     for mesh in &file.meshes {
-                        collect(&mut models, mesh, &file.materials, Some(&place), m.opacity);
+                        collect(&mut models, mesh, &file.materials, Some(&place), m.opacity)?;
                     }
                 }
                 Err(why) => refused = refused.or(Some(*why)),
@@ -159,7 +169,7 @@ pub fn render(
     let mut around = Vec::new();
     if views.iter().any(|v| v.board) {
         for mesh in &scene.meshes {
-            collect(&mut around, mesh, &scene.materials, None, 1.0);
+            collect(&mut around, mesh, &scene.materials, None, 1.0)?;
         }
     }
     let width = size * views.len() as u32;

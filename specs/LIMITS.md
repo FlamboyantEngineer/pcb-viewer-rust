@@ -20,7 +20,6 @@ panics. Constants named here are in the code of the crate given.
 | Fill check (`ecad-draw`) | 32 strip entries and 256 comparisons per point | the polygon is resolved by a boolean operation |
 | Captures (`ecad-raster`) | 6 images, 16 384 pixels per side, default 1568 | error `too_many_images`, `image_too_large` |
 | Size of captures (`ecad-raster`) | 16 megapixels each, 64 megapixels for one request, fixed scale 4096 px/mm | error `image_too_large` |
-| 3D pictures (`ecad-raster`) | 16 megapixels, 10 million triangles | error `image_too_large`, `scene_too_large` |
 | Courtyard outlines (`ecad-raster`) | 8192 pixels per side at the frame's scale | filled on a coarser picture of 4096 pixels |
 | Report lists (`ecad-raster`) | 50 entries by default | cut, the total is given |
 | Embedded pictures (`ecad-draw`) | 8192 pixels per side, 64 MiB decoded | no pixels; `ecad-raster` draws a crossed frame |
@@ -35,7 +34,7 @@ panics. Constants named here are in the code of the crate given.
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
 | Decoded models (`pcb-scene3d`) | the bytes the caller allows | error, model not read |
-| Pictures of models (`pcb-scene3d`) | 8 views, 4096 pixels per side | error `Size` |
+| Pictures of models (`pcb-scene3d`) | 8 views, 4096 pixels per side, 10 million triangles | error `Size` or `Triangles` |
 | Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |
 | Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Models kept decoded (`ecad-egui`) | the bytes the caller allows | the longest unused are decoded again |

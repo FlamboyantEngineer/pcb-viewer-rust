@@ -20,8 +20,9 @@
 //! - [`render_sheet`] and [`render_board`] draw one whole schematic sheet or board view at a
 //!   chosen size, for looking at.
 //!
-//! - `render_svg` (feature `svg`) reads an SVG document into pixels and `render_scene` (feature
-//!   `scene3d`) looks at a board and its 3D models, without a GPU.
+//! - `render_svg` (feature `svg`) reads an SVG document into pixels.
+//!
+//! Pictures of a board's 3D models are made by `pcb_scene3d::picture`.
 //!
 //! Everything works on in-memory data and runs on the web too.
 //!
@@ -69,8 +70,6 @@ mod picture;
 mod png;
 mod raster;
 mod renderer;
-#[cfg(feature = "scene3d")]
-mod scene;
 mod stack;
 #[cfg(feature = "svg")]
 mod svg;
@@ -87,8 +86,6 @@ pub use frame::{
 pub use picture::{PictureSpec, render_board, render_board_with, render_drawing, render_sheet};
 pub use raster::{Image, ItemKind, Mask, NetMap, board_mask, layer_mask, net_map};
 pub use renderer::{BoardRenderer, FlatBoard};
-#[cfg(feature = "scene3d")]
-pub use scene::{MAX_TRIANGLES, SceneView, render_scene};
 pub use stack::{copper_stack, reference_layers};
 #[cfg(feature = "svg")]
 pub use svg::render_svg;

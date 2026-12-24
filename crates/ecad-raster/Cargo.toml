@@ -15,8 +15,6 @@ categories = ["graphics", "rendering"]
 ecad-model = { workspace = true }
 ecad-draw = { workspace = true, features = ["liberation-fonts"] }
 miniz_oxide = "0.9"
-# The scene of `render_scene`. Its STEP reader stays off: the caller brings the loader.
-pcb-scene3d = { workspace = true, optional = true }
 resvg = { version = "0.45", default-features = false, features = ["text"], optional = true }
 serde = { workspace = true, optional = true }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
@@ -34,8 +32,6 @@ serde = ["dep:serde", "ecad-model/serde"]
 images = ["ecad-draw/images"]
 # Read SVG documents into pixels.
 svg = ["dep:resvg"]
-# Pictures of a board with its 3D models.
-scene3d = ["dep:pcb-scene3d", "pcb-scene3d/liberation-fonts"]
 
 [lints]
 workspace = true

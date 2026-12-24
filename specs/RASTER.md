@@ -21,7 +21,7 @@ Sources: `crates/ecad-raster/src/`. Tests: the test modules in those files.
 - **1.6** As JSON, a largest side that is not given is 1568 pixels, or 4096 with a fixed scale.
 - **1.7** With `y_down` the window of the request and every point of its report have Y growing
   downward, as KiCad shows coordinates. The fields of a `Frame` stay in board axes and
-  `Frame::to_axes` converts. As JSON a frame has its corners in the axes of the request, and
+  `Frame::to_axes` converts, by the rule of the model (PV-CONV-1.9). As JSON a frame has its corners in the axes of the request, and
   `mmPerPx` and `yDown`.
 
 ## PV-RAST-2 Images
@@ -87,8 +87,7 @@ Lists stop at `limit` entries, 50 when it is 0.
 
 `Error` has a `code` and a message: `no_images`, `too_many_images`, `unknown_net`, `no_nets`,
 `invalid_frame`, `empty_window`, `invalid_scale`, `image_too_large`, `no_outline`,
-`distance_too_large`, `render_failed`, `invalid_request`, `invalid_svg`, `no_models`,
-`scene_too_large`.
+`distance_too_large`, `render_failed`, `invalid_request`, `invalid_svg`.
 
 ## PV-RAST-5 Features
 
@@ -97,8 +96,7 @@ Lists stop at `limit` entries, 50 when it is 0.
   A field that the request does not have is an error that names it. `checks::Request` and `Report`
   have the check's name in `operation`: `returnPath`, `crosstalk`, `edge`, `courtyards`, `keepouts`,
   `compare`.
-- **5.3** `images` (off) draws embedded pictures (6.6), `svg` (off) adds `render_svg` (7.1), `scene3d` (off)
-  adds `render_scene` (7.2). `scene3d` does not bring a STEP reader.
+- **5.3** `images` (off) draws embedded pictures (6.6), `svg` (off) adds `render_svg` (7.1).
 
 ## PV-RAST-6 Whole drawings
 
@@ -126,11 +124,8 @@ Lists stop at `limit` entries, 50 when it is 0.
   side `max_px` long over a background colour, or see-through without one. Text is set in the
   bundled faces and the monospaced font of 6.3, never in an installed font. Files and addresses
   the document names are not opened.
-- **7.2** `render_scene(board, scene, loader, views, size)` (feature `scene3d`) draws the 3D scene of a board
-  ([SCENE.md](SCENE.md)) once for each view, side by side, fitted to the models, with or without
-  the board. The caller brings the loader. Hidden models and those the loader does not give are
-  left out; with none left the error is `no_models`. More than 10 million triangles are
-  `scene_too_large`.
+
+Pictures of a board's 3D models come from `pcb-scene3d` (PV-SCN-6).
 
 ## PV-RAST-8 Many pictures of one board
 

@@ -71,7 +71,8 @@ Rust 1.95 or newer is needed.
 | `step` | `ecad-egui`, `pcb-scene3d` | off | the `truck` geometry crates, a longer build |
 | `glb`, `kicad` | `pcb-scene3d` | off | `serde_json` |
 | `picture` | `pcb-scene3d` | off | none |
-| `images` | `ecad-egui` | off | the `image` crate |
+| `images` | `ecad-draw`, `ecad-raster`, `ecad-egui` | off | the `image` crate |
+| `svg` | `ecad-raster` | off | `resvg` |
 | `legend` | `ecad-egui` | off | `rusty-components` |
 
 ## Examples
