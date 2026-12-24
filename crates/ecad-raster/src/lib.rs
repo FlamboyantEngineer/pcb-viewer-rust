@@ -16,8 +16,13 @@
 //!   ([`checks::courtyards`], [`checks::keepouts`]) and a generic mask comparison
 //!   ([`checks::compare`]).
 //!
+//! - [`BoardRenderer`] does all of this for one board and flattens it only once.
 //! - [`render_sheet`] and [`render_board`] draw one whole schematic sheet or board view at a
 //!   chosen size, for looking at.
+//!
+//! - `render_svg` (feature `svg`) reads an SVG document into pixels.
+//!
+//! Pictures of a board's 3D models are made by `pcb_scene3d::picture`.
 //!
 //! Everything works on in-memory data and runs on the web too.
 //!
@@ -57,21 +62,33 @@ pub mod checks;
 mod color;
 mod direct;
 mod dist;
+mod embedded;
 mod frame;
+#[cfg(feature = "serde")]
+mod json;
 mod picture;
 mod png;
 mod raster;
+mod renderer;
 mod stack;
+#[cfg(feature = "svg")]
+mod svg;
 
 pub use capture::{
     CaptureRequest, Captured, ImageSpec, Look, MAX_IMAGES, Others, capture, render_mask,
     render_styled,
 };
 pub use color::{HEAT_LEGEND, heat_color};
-pub use frame::{Frame, FrameSpec};
-pub use picture::{PictureSpec, render_board, render_drawing, render_sheet};
+pub use frame::{
+    DEFAULT_SIDE, DEFAULT_SIDE_FIXED_SCALE, Frame, FrameSpec, MAX_PIXELS, MAX_PX_PER_MM, MAX_SIDE,
+    MAX_TOTAL_PIXELS,
+};
+pub use picture::{PictureSpec, render_board, render_board_with, render_drawing, render_sheet};
 pub use raster::{Image, ItemKind, Mask, NetMap, board_mask, layer_mask, net_map};
+pub use renderer::{BoardRenderer, FlatBoard};
 pub use stack::{copper_stack, reference_layers};
+#[cfg(feature = "svg")]
+pub use svg::render_svg;
 
 /// Why a capture or check could not be made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +106,11 @@ impl Error {
             code: code.to_owned(),
             message: message.into(),
         }
+    }
+
+    /// A value of a request that cannot be used, by the name of its field.
+    pub(crate) fn invalid(field: &str, why: &str) -> Self {
+        Self::new("invalid_request", format!("{field} {why}"))
     }
 }
 

@@ -12,7 +12,7 @@ use ecad_egui::review::{
     CameraLink, Difference, DifferenceError, FrameRequest, FrameSequence, FrameState, NotRestored,
     Prefetch, ReviewState, Seeds, frame_controls, same_place,
 };
-use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{Scene3dData, Scene3dView, SceneLayer, ViewPreset};
 use ecad_egui::{Clip, FieldPlane, Projection, SectionPlane, Surroundings};
 use ecad_field::arrows::at_points;
 use ecad_field::{
@@ -699,6 +699,8 @@ fn a_saved_view_comes_back_from_its_text() {
             label: label.into(),
         })
         .collect();
+    view.layers.set(SceneLayer::BottomCopper, false);
+    view.layers.set(SceneLayer::InnerCopper(2), true);
     let mut state = ReviewState::of(&view);
     state.frame = Some(FrameId {
         index: 3,
@@ -754,6 +756,7 @@ fn a_saved_view_comes_back_from_its_text() {
     assert_eq!(read.apply(&mut again), []);
     assert_eq!(again.camera, view.camera);
     assert_eq!(again.surroundings, view.surroundings);
+    assert_eq!(again.layers, view.layers);
     assert_eq!(again.pins.len(), 2);
     for (pin, saved) in again.pins.iter().zip(view.pins.clone()) {
         // Read from the fields that are shown now.

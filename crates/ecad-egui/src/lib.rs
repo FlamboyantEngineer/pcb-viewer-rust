@@ -5,6 +5,8 @@
 //!   highlighting and review-marker overlays.
 //! - `legend::layer_legend` (feature `legend`) lists a view's layers with visibility toggles, in
 //!   the `rusty-components` design system.
+//! - `item::ItemView` (feature `legend`) shows the symbol, footprint and 3D model of a library part
+//!   beside each other.
 //! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
 //!   natively and WebGL 2 on the web.
 //!
@@ -49,32 +51,100 @@ pub mod field;
 pub mod fonts;
 mod glsl;
 #[cfg(feature = "legend")]
+pub mod item;
+#[cfg(feature = "legend")]
 pub mod legend;
+pub mod navigation;
 pub mod review;
 pub mod scene3d;
 pub mod section;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    DrawingView, Highlight, LayerStyle, NET_DIM, NavigationScheme, Overlay, OverlayKind,
-    SelectionLook, ViewEvents,
+    DrawingView, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook, SelectionLook,
+    ViewEvents, ViewPadLabels, ViewState,
 };
+/// What [`DrawingView::pickable`] is made of.
+pub use ecad_draw::{OwnerKind, OwnerKinds};
 pub use field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, color_legend};
 #[cfg(feature = "legend")]
-pub use legend::layer_legend;
+pub use item::{ItemEvents, ItemView};
+#[cfg(feature = "legend")]
+pub use legend::{layer_legend, navigation_legend};
+pub use navigation::{NavigationScheme, ViewKind};
+#[cfg(feature = "legend")]
+pub use scene3d::scene_legend;
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
     OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads,
     ViewPreset,
+};
+pub use scene3d::{
+    LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,
+    SceneLayer, SceneState, triangles_text,
 };
 pub use section::{Section, SectionEvents, SectionPlane, SectionView, section_controls};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the
 /// keyboard focus do, never what is typed in a text field or meant as a shortcut of the
 /// application.
-fn takes_keys(view: &egui::Response) -> bool {
+///
+/// The views decide by it over their own keys (Home, the arrows, plus and minus). A host uses it
+/// for the keys that it adds to a view, with the response the view reported. It must not ask
+/// whether *any* widget has the focus, because a click gives the focus to the view itself:
+///
+/// ```
+/// # let ctx = egui::Context::default();
+/// # let drawing = ecad_draw::board::board_drawing(&Default::default(), &Default::default());
+/// # let mut view = ecad_egui::DrawingView::new(drawing.into());
+/// # let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+/// let events = view.show(ui, &Default::default(), &[]);
+/// let ours = events.response.as_ref().is_some_and(ecad_egui::takes_keys);
+/// if ours && ui.input(|i| i.key_pressed(egui::Key::F)) {
+///     view.fit();
+/// }
+/// # });
+/// # output.textures_delta.clear();
+/// ```
+pub fn takes_keys(view: &egui::Response) -> bool {
     let shortcut = view
         .ctx
         .input(|i| i.modifiers.ctrl || i.modifiers.command || i.modifiers.alt);
     (view.hovered() || view.has_focus()) && !shortcut && !view.ctx.text_edit_focused()
+}
+
+fn gpu_default_id() -> egui::Id {
+    egui::Id::unique("ecad-egui gpu default")
+}
+
+/// Whether 2D views shown in `ctx` keep their layers on the GPU when their host does not say
+/// otherwise with [`DrawingView::set_gpu`]. Off until this is called. Call it with `true` once
+/// the application paints with egui's `glow` renderer; the views draw nothing on another one.
+pub fn use_gpu(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(gpu_default_id(), on));
+}
+
+fn gpu_default(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(gpu_default_id())).unwrap_or(false)
+}
+
+/// Frees the buffers and textures that dropped 2D and 3D views left in `gl`. A paint of any of
+/// these views does so by itself; call this, on the thread that paints, when the last one was
+/// closed and only other content is shown. The context must be current. A host that has no access
+/// to it calls [`free_dropped_on_paint`].
+pub fn free_dropped(gl: &std::sync::Arc<egui_glow::glow::Context>) {
+    canvas::gpu::sweep(gl);
+    scene3d::free_orphans(gl);
+}
+
+/// [`free_dropped`] with the next paint of `ctx`, when egui has made the OpenGL context current.
+/// Call it once in the frame after the last view was closed.
+pub fn free_dropped_on_paint(ctx: &egui::Context) {
+    let sweep = egui_glow::CallbackFn::new(|_, painter| free_dropped(painter.gl()));
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    painter.add(egui::PaintCallback {
+        // egui leaves out a callback without an area.
+        rect: egui::Rect::from_min_size(ctx.content_rect().min, egui::Vec2::splat(1.0)),
+        callback: std::sync::Arc::new(sweep),
+    });
 }

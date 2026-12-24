@@ -8,19 +8,25 @@ use ecad_draw::{Prim, Pt, contour_pts, shape_prims, stroke_width};
 use ecad_model::board::KeepOut;
 use ecad_model::{Board, Layer, Side};
 
+use super::axes::Points;
 use super::{Canvas, NetRef, distinct, palette};
-use crate::capture::check_nets;
-use crate::raster::{ItemKind, drawing, mask_items, net_map_in, paint, shape};
+use crate::capture::{check_choice, check_net_choice};
+use crate::raster::{ItemKind, mask_items, net_map_in, paint, shape};
+use crate::renderer::BoardRenderer;
 use crate::{Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
 
 /// What to check under courtyards.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct CourtyardRequest {
     /// Frame of the measurement and the picture.
     pub frame: FrameSpec,
     /// Copper layers checked. `None`: all.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub layers: Option<Vec<Layer>>,
     /// Only these nets. `None`: all.
     pub nets: Option<BTreeSet<usize>>,
@@ -48,6 +54,7 @@ pub struct CourtyardHit {
     /// Its side.
     pub side: Side,
     /// Copper layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer: Layer,
     /// Net, `None` for copper without a net.
     pub net: Option<NetRef>,
@@ -255,13 +262,26 @@ thread_local! {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net or a frame that cannot be made.
+/// Fails on an unknown net, an empty list (`invalid_request`) or a frame that cannot be made.
 pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<CourtyardReport> {
-    if let Some(n) = &request.nets {
-        check_nets(board, n)?;
-    }
+    courtyards_in(&BoardRenderer::new(board), request)
+}
+
+/// What the colours of the picture of [`courtyards`] mean.
+pub(super) const COURTYARDS_LEGEND: &str =
+    "Courtyards yellow, copper found under them red, other copper grey";
+
+pub(super) fn courtyards_in(
+    on: &BoardRenderer<'_>,
+    request: &CourtyardRequest,
+) -> Result<CourtyardReport> {
+    let board = on.board;
+    check_net_choice(board, "nets", request.nets.as_ref())?;
+    check_choice("layers", request.layers.as_deref())?;
+    check_choice("kinds", request.kinds.as_deref())?;
+    check_choice("components", request.components.as_deref())?;
     let frame = Frame::for_board(board, &request.frame)?;
-    let d = drawing(board, Side::Top);
+    let d = on.layers();
     let kinds = request
         .kinds
         .clone()
@@ -274,7 +294,7 @@ pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<Courtyard
     );
     let maps: Vec<(Layer, NetMap)> = layers
         .iter()
-        .map(|&l| (l, net_map_in(&d, &frame, l, Some(&kinds))))
+        .map(|&l| (l, net_map_in(d, &frame, l, Some(&kinds))))
         .collect();
     let mut outlines: Vec<Prim> = Vec::new();
     let mut hit = Mask::new(&frame);
@@ -366,7 +386,8 @@ pub fn courtyards(board: &Board, request: &CourtyardRequest) -> Result<Courtyard
         hits,
         total,
         images,
-    })
+    }
+    .in_axes_of(&frame))
 }
 
 /// A keep-out: its zone, its graphic, its layer, what it forbids and its area.
@@ -378,7 +399,10 @@ type HitKey = (Option<usize>, Option<usize>, Layer, ItemKind, Option<usize>);
 /// What to check in keep-outs.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct KeepoutRequest {
     /// Frame of the measurement and the picture.
     pub frame: FrameSpec,
@@ -398,6 +422,7 @@ pub struct KeepoutHit {
     /// Keep-out graphic, by index in `Board::graphics`.
     pub graphic: Option<usize>,
     /// Copper layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer: Layer,
     /// What kind of copper.
     pub kind: ItemKind,
@@ -434,8 +459,20 @@ pub struct KeepoutReport {
 ///
 /// Fails on a frame that cannot be made.
 pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport> {
+    keepouts_in(&BoardRenderer::new(board), request)
+}
+
+/// What the colours of the picture of [`keepouts`] mean.
+pub(super) const KEEPOUTS_LEGEND: &str =
+    "Keep-outs yellow, copper they forbid red, other copper grey";
+
+pub(super) fn keepouts_in(
+    on: &BoardRenderer<'_>,
+    request: &KeepoutRequest,
+) -> Result<KeepoutReport> {
+    let board = on.board;
     let frame = Frame::for_board(board, &request.frame)?;
-    let d = drawing(board, Side::Top);
+    let d = on.layers();
     let copper = board.copper_layers();
     let mut rules: Vec<Rule> = Vec::new();
     for (i, z) in board.zones.iter().enumerate() {
@@ -477,7 +514,7 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
             for &kind in &forbidden {
                 let map = maps
                     .entry((l, kind))
-                    .or_insert_with(|| net_map_in(&d, &frame, l, Some(&[kind])));
+                    .or_insert_with(|| net_map_in(d, &frame, l, Some(&[kind])));
                 #[cfg(test)]
                 VISITED.with(|v| v.set(v.get() + area.len()));
                 for &i in &area {
@@ -515,7 +552,7 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
         c.mask(&board_mask(board, &frame), palette::BOARD);
         for l in &copper {
             c.mask(
-                &net_map_in(&d, &frame, *l, None).copper(),
+                &net_map_in(d, &frame, *l, None).copper(),
                 palette::OTHER_COPPER,
             );
         }
@@ -545,7 +582,8 @@ pub fn keepouts(board: &Board, request: &KeepoutRequest) -> Result<KeepoutReport
         hits,
         total,
         images,
-    })
+    }
+    .in_axes_of(&frame))
 }
 
 #[cfg(test)]

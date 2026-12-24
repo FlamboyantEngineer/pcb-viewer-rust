@@ -1,16 +1,18 @@
 //! Styled board images painted straight from the display list with tiny-skia, the same
 //! picture the SVG writer describes, without writing and parsing an SVG document.
 
-use ecad_draw::{DrawLayer, Drawing, Rgba};
+use ecad_draw::{DrawLayer, Drawing, Prim, Rgba};
 use tiny_skia::{BlendMode, Color, Paint, Pixmap, PixmapPaint, Shader, Transform};
 
 use crate::Frame;
+use crate::embedded;
 use crate::raster::{Image, Shape, paint_with, rings_path, shape};
 
 /// `d` on `frame`'s pixels, as `ecad_svg::render_drawing` draws it: the background, the
 /// substrate, then each layer composited at its own opacity. Within a layer, items paint
 /// over each other in order and each clear item erases what the layer drew before it.
-pub(crate) fn render(d: &Drawing, frame: &Frame) -> Option<Image> {
+/// `images` are the embedded pictures its items name.
+pub(crate) fn render(d: &Drawing, images: &[ecad_draw::Image], frame: &Frame) -> Option<Image> {
     let mut canvas = Pixmap::new(frame.width, frame.height)?;
     canvas.fill(color(d.background));
     for (rings, c) in d.substrate.iter().chain(&d.substrate_regions) {
@@ -29,7 +31,7 @@ pub(crate) fn render(d: &Drawing, frame: &Frame) -> Option<Image> {
             continue;
         };
         let to = Transform::from_translate(-(x as f32), -(y as f32));
-        paint_layer(&mut layer, l, frame, to);
+        paint_layer(&mut layer, l, images, frame, to);
         canvas.draw_pixmap(
             x,
             y,
@@ -63,7 +65,13 @@ fn layer_rect(l: &DrawLayer, frame: &Frame) -> Option<(i32, i32, u32, u32)> {
     (x1 > x0 && y1 > y0).then_some((x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32))
 }
 
-fn paint_layer(pm: &mut Pixmap, l: &DrawLayer, frame: &Frame, to: Transform) {
+fn paint_layer(
+    pm: &mut Pixmap,
+    l: &DrawLayer,
+    images: &[ecad_draw::Image],
+    frame: &Frame,
+    to: Transform,
+) {
     let ink = l.color.with_alpha(255);
     for it in &l.items {
         // A clear item is an opaque eraser (the SVG writer's black mask).
@@ -72,7 +80,9 @@ fn paint_layer(pm: &mut Pixmap, l: &DrawLayer, frame: &Frame, to: Transform) {
         } else {
             (color(it.color.unwrap_or(ink)), BlendMode::SourceOver)
         };
-        if let Some(s) = shape(&it.prim, frame) {
+        if matches!(it.prim, Prim::Image { .. }) {
+            embedded::paint(pm, &it.prim, images, &brush(c, mode), frame, to);
+        } else if let Some(s) = shape(&it.prim, frame) {
             paint_with(pm, &s, &brush(c, mode), 0.0, to);
         }
     }

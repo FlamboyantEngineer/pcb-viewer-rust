@@ -52,6 +52,24 @@ fn face(font: TextFont) -> Option<&'static Face<'static>> {
     }
 }
 
+/// The font of [`set_mono`] and its bytes.
+static MONO: OnceLock<(&'static [u8], Typeface<'static>)> = OnceLock::new();
+
+/// Sets monospace text in `font` from now on, in every picture this process makes: one static
+/// TrueType face with `glyf` outlines, since none is bundled. The first font given stays. `false`
+/// when `font` cannot be read or another one was given before.
+pub fn set_mono(font: &'static [u8]) -> bool {
+    let Some(face) = Typeface::parse(font) else {
+        return false;
+    };
+    std::ptr::eq(MONO.get_or_init(|| (font, face)).0, font)
+}
+
+/// The font given to [`set_mono`], for a renderer that reads fonts itself.
+pub fn mono() -> Option<&'static [u8]> {
+    MONO.get().map(|m| m.0)
+}
+
 /// The character outline text shows for `ch`: a tab is a space, and other control characters
 /// have no glyph and no width.
 fn drawn_char(ch: char) -> Option<char> {
@@ -253,8 +271,8 @@ pub fn text_ink(prim: &Prim) -> Option<Vec<Vec<Vec<Pt>>>> {
     text_ink_in(prim, None)
 }
 
-/// [`text_ink`] with monospace text set in `mono`. Without it, and for a character it lacks,
-/// such text is set in the bundled sans face, which is not of one width.
+/// [`text_ink`] with monospace text set in `mono`, or without one in the font of [`set_mono`].
+/// Without either, such text is set in the bundled sans face, which is not of one width.
 pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<Vec<Pt>>>> {
     let layout = prim.outline_layout(false)?;
     let Prim::Text {
@@ -275,7 +293,7 @@ pub fn text_ink_in(prim: &Prim, mono: Option<&Typeface<'_>>) -> Option<Vec<Vec<V
     if !(em.is_finite() && em > 0.0) {
         return None;
     }
-    let face = match mono {
+    let face = match mono.or(MONO.get().map(|m| &m.1)) {
         Some(mono) if *font == TextFont::Mono => &mono.0,
         _ => face(*font)?,
     };

@@ -8,7 +8,7 @@ use egui::{Painter, Pos2, Rect};
 
 use super::clip::Clip;
 use super::cut::CutFrame;
-use super::{OrbitCamera, PARALLEL_BACK, PickKey, Projection, Scene3dData, Scene3dView, Shown};
+use super::{Filter, OrbitCamera, PARALLEL_BACK, PickKey, Projection, Scene3dData, Scene3dView};
 use crate::field::gpu::FieldDraw;
 use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, read};
 use crate::field::pins;
@@ -30,7 +30,7 @@ pub(super) struct Fields {
 }
 
 /// Which pins are seen, and what that depends on.
-type PinsSeen = (OrbitCamera, Shown, Setting, Vec<Pin>, Vec<bool>);
+type PinsSeen = (OrbitCamera, Filter, Setting, Vec<Pin>, Vec<bool>);
 
 /// What a probe depends on beside the camera and the scene: the fields, the cut, what is seen
 /// through, and whether there are arrows or lines.
@@ -131,7 +131,7 @@ impl FieldFrame {
     }
 
     /// Whether the surface of `b` is seen with these parts of the scene.
-    fn shows(b: &Bound, data: &Scene3dData, shown: Shown) -> bool {
+    fn shows(b: &Bound, data: &Scene3dData, shown: &Filter) -> bool {
         b.mesh
             .is_none_or(|i| data.meshes.get(i).is_some_and(|m| shown.has(m)))
     }
@@ -150,7 +150,7 @@ impl FieldFrame {
     pub fn draws<'a>(
         &'a self,
         data: &'a Scene3dData,
-        shown: Shown,
+        shown: &Filter,
         eye: [f32; 3],
     ) -> Vec<FieldDraw<'a>> {
         let eye = eye.map(f64::from);
@@ -181,7 +181,7 @@ impl FieldFrame {
     }
 
     /// The surfaces a ray can meet: those that hide what is behind them, and those with a field.
-    pub fn candidates<'a>(&'a self, data: &'a Scene3dData, shown: Shown) -> Vec<Candidate<'a>> {
+    pub fn candidates<'a>(&'a self, data: &'a Scene3dData, shown: &Filter) -> Vec<Candidate<'a>> {
         let own = self.surroundings == Surroundings::Solid;
         let mut parts: Vec<Vec<&Bound>> = vec![Vec::new(); data.meshes.len()];
         for b in self.bound.iter().filter(|b| !b.is_own()) {
@@ -321,24 +321,16 @@ impl Scene3dView {
     /// What a probe at a screen position of the last frame gives, also without the pointer there.
     pub fn probe_at(&mut self, at: Pos2) -> Option<Probe> {
         let (rect, _) = self.last;
-        let shown = self.shown();
-        rect.contains(at).then(|| self.probe(rect, shown, at))?
+        let shown = self.filter();
+        rect.contains(at).then(|| self.probe(rect, &shown, at))?
     }
 
     /// The visible surface at a screen position of the last frame, also when the view has no field:
     /// a place to trace from, for instance.
     pub fn surface_at(&mut self, at: Pos2) -> Option<Probe> {
         let (rect, _) = self.last;
-        let shown = self.shown();
-        rect.contains(at).then(|| self.surface(rect, shown, at))?
-    }
-
-    pub(super) fn shown(&self) -> Shown {
-        Shown {
-            components: self.show_components,
-            board: self.show_board,
-            copper: self.show_copper,
-        }
+        let shown = self.filter();
+        rect.contains(at).then(|| self.surface(rect, &shown, at))?
     }
 
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
@@ -348,20 +340,20 @@ impl Scene3dView {
     }
 
     /// What is seen at a point of the view, while there are fields.
-    pub(super) fn probe(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<Probe> {
+    pub(super) fn probe(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
         if self.fields.bound(&self.data).is_empty() {
             return None;
         }
         self.surface(rect, shown, at)
     }
 
-    fn surface(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<Probe> {
+    fn surface(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
         let frame = self.field_frame(1.0);
         let key = PickKey {
             at,
             rect,
             camera: self.camera,
-            shown,
+            filter: shown.clone(),
             generation: self.data.generation,
             cut: self.cuts.serial,
         };
@@ -396,7 +388,7 @@ impl Scene3dView {
 
     /// Whether no surface hides a scene point from the eye. One less than `near` millimetres before
     /// it does not.
-    pub(super) fn sees(&mut self, frame: &FieldFrame, shown: Shown, p: V3, near: f64) -> bool {
+    pub(super) fn sees(&mut self, frame: &FieldFrame, shown: &Filter, p: V3, near: f64) -> bool {
         let (origin, dir, far) = self.sight(p);
         let candidates = frame.candidates(&self.data, shown);
         let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
@@ -417,10 +409,10 @@ impl Scene3dView {
     }
 
     /// Whether each pin and each hotspot is seen: nothing nearer to the eye hides its place.
-    fn pins_seen(&mut self, shown: Shown) -> Vec<bool> {
+    fn pins_seen(&mut self, shown: &Filter) -> Vec<bool> {
         let setting = self.setting();
         if let Some((camera, last, with, pins, seen)) = &self.fields.pins
-            && (camera, last, with) == (&self.camera, &shown, &setting)
+            && (camera, last, with) == (&self.camera, shown, &setting)
             && pins.iter().eq(self.pins.iter().chain(&self.hotspots))
         {
             return seen.clone();
@@ -429,13 +421,13 @@ impl Scene3dView {
         let pins: Vec<Pin> = self.pins.iter().chain(&self.hotspots).cloned().collect();
         let places = pins.iter().map(|p| p.probe.world);
         let seen: Vec<bool> = places.map(|p| self.sees(&frame, shown, p, NEAR)).collect();
-        let key = (self.camera, shown, setting, pins, seen.clone());
+        let key = (self.camera, shown.clone(), setting, pins, seen.clone());
         self.fields.pins = Some(key);
         seen
     }
 
     /// Whether the surface a pin is on is part of the picture.
-    fn has_surface(&self, pin: &Pin, shown: Shown) -> bool {
+    fn has_surface(&self, pin: &Pin, shown: &Filter) -> bool {
         let there = |m: &super::CpuMesh| {
             let clip = self.cuts.frame.of(m);
             shown.has(m) && clip.is_none_or(|c| !c.removes(pin.probe.world))
@@ -443,7 +435,7 @@ impl Scene3dView {
         (pin.probe.mesh).is_none_or(|id| self.data.mesh(id).is_some_and(there))
     }
 
-    pub(super) fn paint_pins(&mut self, painter: &Painter, rect: Rect, shown: Shown) {
+    pub(super) fn paint_pins(&mut self, painter: &Painter, rect: Rect, shown: &Filter) {
         if self.pins.is_empty() && self.hotspots.is_empty() {
             return;
         }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::field::{FieldLayer, Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
-use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, SceneLayer, ViewPreset};
 use ecad_egui::{DrawingView, Highlight, MeshId, Projection, Surroundings};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, Reading, Samples, Transform, V3,
@@ -247,6 +247,16 @@ fn what_hides_a_field_follows_the_surroundings_and_the_switches() {
     shown.view.surroundings = Surroundings::Solid;
     shown.view.show_components = false;
     is_linear(&shown.at(under_part).unwrap());
+
+    // A hidden layer takes its values with it, and what it hid is seen.
+    let on_top = [-8.0, 2.0, 0.8];
+    is_linear(&shown.at(on_top).unwrap());
+    shown.view.layers.set(SceneLayer::TopCopper, false);
+    assert_eq!(shown.at(on_top).unwrap().field, None);
+    shown.view.layers.isolate(SceneLayer::BottomCopper);
+    is_linear(&shown.at(on_top).unwrap());
+    assert!(shown.at(on_top).unwrap().world[2] < -0.7);
+    shown.view.layers.set_all(true);
 
     // With the top copper filtered out the values of the bottom stay those of the bottom.
     let bottom = data.filtered(|m| {

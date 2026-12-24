@@ -1,7 +1,7 @@
 //! Boards as layered display lists.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ecad_model::Board;
 use ecad_model::board::{BoardText, Drill, Pad, PadCopper, ViaProtection};
@@ -20,7 +20,14 @@ use crate::{
     text_prim,
 };
 
+mod pad_labels;
 mod regions;
+mod turn;
+
+pub use pad_labels::{PAD_LABELS_KEY, PadLabel, PadLabelLine, PadLabels, pad_labels};
+
+/// Key of the layer of drill holes.
+pub const HOLES_KEY: &str = "holes";
 
 /// Display colour of a layer: the values of KiCad's default theme, so that a board looks as it
 /// does there (recorded in `THIRD-PARTY.md`).
@@ -118,6 +125,8 @@ pub struct BoardOptions {
     pub substrate: Rgba,
     /// Margin around the board when framing, millimetres.
     pub margin: f32,
+    /// Numbers and nets written on the pads of `side`, in a layer over all others.
+    pub pad_labels: PadLabels,
 }
 
 impl Default for BoardOptions {
@@ -127,6 +136,7 @@ impl Default for BoardOptions {
             background: Rgba::hex(0x00_1023),
             substrate: Rgba::hex(0x0b_2a1a),
             margin: 2.0,
+            pad_labels: PadLabels::None,
         }
     }
 }
@@ -148,8 +158,8 @@ pub fn board_drawing_with_drill_spans(
     (drawing, spans)
 }
 
-fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(LayerSpan)) -> Drawing {
-    let front = options.side;
+/// The layers `board` can show, back to front as seen from `front`.
+fn stack_order(board: &Board, front: Side) -> Vec<Layer> {
     let back = front.flipped();
     let mut copper = board.copper_layers();
     // D4-5: copper that objects or plane settings name but the layer count leaves out (a
@@ -240,31 +250,69 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
     extra.dedup();
     order.extend(extra);
     order.push(Layer::BoardOutline);
+    order
+}
 
-    let by_layer = ByLayer::new(board);
-    let silk_graphics = by_layer
-        .graphics
-        .keys()
-        .any(|l| matches!(l, Layer::Silkscreen(_)));
-    let area = board_area(board);
-    let mut layers = Vec::new();
-    for layer in order {
-        let source = board.layers.iter().find(|i| i.layer == layer);
-        let name = source
-            .filter(|i| !i.name.is_empty())
-            .map_or_else(|| layer_name(layer), |i| i.name.clone());
-        let color = source
+/// The parts of a layer's look that depend on the side the board is seen from.
+struct Look {
+    front: Side,
+    /// The board has silkscreen artwork on either side.
+    silkscreen: bool,
+}
+
+impl Look {
+    fn new(board: &Board, front: Side) -> Look {
+        Look {
+            front,
+            silkscreen: board
+                .graphics
+                .iter()
+                .any(|g| matches!(g.layer, Layer::Silkscreen(_))),
+        }
+    }
+
+    /// Whether `layer` is shown when the drawing opens.
+    fn visible(&self, layer: Layer) -> bool {
+        layer.is_copper()
+            || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
+            || (layer == Layer::Fabrication(self.front) && !self.silkscreen)
+    }
+
+    /// The colour of `layer`: copper that is not in front lets what lies behind it through.
+    fn color(&self, board: &Board, layer: Layer) -> Rgba {
+        let color = board
+            .layers
+            .iter()
+            .find(|i| i.layer == layer)
             .and_then(|i| i.color)
             .map_or_else(|| layer_color(layer), Rgba::from);
-        let visible = layer.is_copper()
-            || matches!(layer, Layer::Silkscreen(_) | Layer::BoardOutline)
-            || (layer == Layer::Fabrication(front) && !silk_graphics);
-        let mut dl = DrawLayer::new(layer.key(), name, kind_of(layer), color, visible);
+        if layer.is_copper() && layer.side() != Some(self.front) {
+            color.with_alpha(170)
+        } else {
+            color
+        }
+    }
+}
+
+fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(LayerSpan)) -> Drawing {
+    let front = options.side;
+    let look = Look::new(board, front);
+    let by_layer = ByLayer::new(board);
+    let area = board_area(board);
+    let mut layers = Vec::new();
+    for layer in stack_order(board, front) {
+        let name = board.source_layer_name(layer);
+        let name = name.map_or_else(|| layer_name(layer), str::to_owned);
+        let mut dl = DrawLayer::new(
+            layer.key(),
+            name,
+            kind_of(layer),
+            look.color(board, layer),
+            look.visible(layer),
+        );
+        dl.layer = Some(layer);
         fill_layer(&mut dl, board, &by_layer, layer, &area);
         regions::clip(board, layer, &mut dl);
-        if layer.is_copper() && layer.side() != Some(front) {
-            dl.color = dl.color.with_alpha(170);
-        }
         if !dl.items.is_empty()
             || layer.is_copper()
             || board.stack_regions.iter().any(|r| r.contains_layer(layer))
@@ -274,7 +322,7 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
     }
 
     let mut holes = DrawLayer::new(
-        "holes",
+        HOLES_KEY,
         "Drill holes",
         LayerKind::Drill,
         Rgba::hex(HOLE),
@@ -320,10 +368,27 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
 
     let substrate =
         (!area.is_empty()).then(|| (area.iter().flatten().cloned().collect(), options.substrate));
+    let frame = board_frame(board, &layers, options.margin);
+    let targets = board_targets(board, &layers, front);
+    layers.extend(pad_labels::label_layer(board, front, options.pad_labels));
+    Drawing {
+        targets,
+        layers,
+        frame,
+        background: options.background,
+        substrate,
+        substrate_regions: regions::laminates(board, &area),
+        mirrored: front == Side::Bottom,
+        images: Vec::new(),
+    }
+}
+
+/// The board, or without one everything drawn, with `margin` around it.
+fn board_frame(board: &Board, layers: &[DrawLayer], margin: f32) -> Bounds {
     let mut frame = Bounds::EMPTY;
     let bb = board.bbox();
     if bb.is_empty() {
-        for l in &layers {
+        for l in layers {
             frame.union(&l.bounds());
         }
     } else {
@@ -336,16 +401,7 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
             max: [10.0, 10.0],
         };
     }
-    Drawing {
-        targets: board_targets(board, &layers, front),
-        layers,
-        frame: frame.expand(options.margin),
-        background: options.background,
-        substrate,
-        substrate_regions: regions::laminates(board, &area),
-        mirrored: front == Side::Bottom,
-        images: Vec::new(),
-    }
+    frame.expand(margin)
 }
 
 /// The board area in millimetres, empty without an outline. See [`board_area_with`].
@@ -414,21 +470,12 @@ pub fn board_area_with(
 // Union in the placed pad polygons and drilled holes, but never text: neither `Prim::Text`
 // nor lettering drawn as fills (TrueType ink, knockout plates, D4-3).
 fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::SelectionTargets {
-    let mut result = crate::SelectionTargets::default();
+    let mut result = crate::SelectionTargets {
+        opposite: mounted_behind(board, front),
+        ..crate::SelectionTargets::default()
+    };
     let mut boxes = vec![(Bounds::EMPTY, Bounds::EMPTY, Bounds::EMPTY); board.components.len()];
     for (i, pad) in board.pads.iter().enumerate() {
-        let mount = pad
-            .component
-            .and_then(|id| board.components.get(id))
-            .map(|c| c.side)
-            .or_else(|| {
-                pad.copper
-                    .and_then(|c| (c.from == c.to).then(|| c.from.side()))
-                    .flatten()
-            });
-        if mount.is_some_and(|side| side != front) {
-            result.opposite.insert(Owner::Pad(i));
-        }
         if let Some(c) = pad.component {
             result.members.insert(Owner::Pad(i), Owner::Component(c));
         }
@@ -473,11 +520,32 @@ fn board_targets(board: &Board, layers: &[DrawLayer], front: Side) -> crate::Sel
             bounds.include(pt(board.components[i].position));
         }
         result.bodies.insert(Owner::Component(i), bounds);
-        if board.components[i].side != front {
-            result.opposite.insert(Owner::Component(i));
-        }
     }
     result
+}
+
+/// The components and pads mounted on the side away from `front`.
+fn mounted_behind(board: &Board, front: Side) -> HashSet<Owner> {
+    let pads = board.pads.iter().enumerate().filter(|(_, pad)| {
+        let mount = pad
+            .component
+            .and_then(|id| board.components.get(id))
+            .map(|c| c.side)
+            .or_else(|| {
+                pad.copper
+                    .and_then(|c| (c.from == c.to).then(|| c.from.side()))
+                    .flatten()
+            });
+        mount.is_some_and(|side| side != front)
+    });
+    let components = board.components.iter().enumerate();
+    pads.map(|(i, _)| Owner::Pad(i))
+        .chain(
+            components
+                .filter(|(_, c)| c.side != front)
+                .map(|(i, _)| Owner::Component(i)),
+        )
+        .collect()
 }
 
 /// An angle as drawn: a non-finite one counts as 0 (CONTRACT D9).

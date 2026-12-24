@@ -68,7 +68,7 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 ## PV-FIELD-44 Saved views
 
 - **44.1** `ReviewState::of` takes from a 3D view its camera and projection, how the surroundings are
-  shown, the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
+  shown, the layers shown and hidden, the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
   pins. The host adds the frame and where lines start.
 - **44.2** It names fields, meshes and frames and holds no samples.
 - **44.3** Its text gives the same state back. Numbers keep every digit; the directions of a plane are
@@ -85,7 +85,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 
 ## Known gaps
 
-- A saved view leaves out the layers and components hidden, the 2D view and the section view.
+- A saved view leaves out `show_components`, `show_board` and `show_copper`, the 2D view and the
+  section view.
 - Pins on cut faces are not restored.
 - The revision a scene gets by itself starts again with the program. A host that saves views gives its
   own.

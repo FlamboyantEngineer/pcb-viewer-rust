@@ -466,7 +466,10 @@ fn via_depth_and_delay_agree_on_stack_order_and_missing_gaps() {
     ] {
         b.stackup = stack;
         assert!(stackup_copper_heights(&b).is_none());
-        assert_eq!(copper_heights(&b)[1].1, b.thickness as f64);
+        assert_eq!(
+            copper_heights(&b)[1],
+            (Layer::BOTTOM_COPPER, b.thickness as f64)
+        );
         assert!(DelayModel::from_board(&b).assumed);
     }
 }

@@ -6,7 +6,7 @@ use ecad_field::{ColorScale, FrameId, Mapping, Palette, Plane};
 
 use super::state::{ReviewState, SavedClip, SavedLayer, SavedPin, SavedPlane, SavedVectors, Seeds};
 use crate::field::Surroundings;
-use crate::scene3d::{MeshId, OrbitCamera, Projection};
+use crate::scene3d::{LayerVisibility, MeshId, OrbitCamera, Projection, SceneLayer};
 
 /// A name without anything that ends a word or an entry.
 struct Name<'a>(&'a str);
@@ -218,6 +218,12 @@ impl Display for ReviewState {
             Surroundings::Ghost(opacity) => write!(f, "\naround ghost={opacity:?}")?,
             Surroundings::Hidden => write!(f, "\naround hidden=on")?,
             Surroundings::Through => write!(f, "\naround through=on")?,
+        }
+        if self.shown != LayerVisibility::default() {
+            write!(f, "\nshow others={}", switch(self.shown.others()))?;
+            for (layer, shown) in self.shown.chosen() {
+                write!(f, " {}={}", layer.id(), switch(shown))?;
+            }
         }
         if let Some(clip) = &self.clip {
             write!(f, "\nclip")?;
@@ -465,6 +471,19 @@ impl ReviewState {
                     words.take("solid", on)?;
                     Surroundings::Solid
                 };
+            }
+            "show" => {
+                self.shown = LayerVisibility::default();
+                self.shown
+                    .set_all(words.take("others", on_off).unwrap_or(true));
+                words.words.retain(|word| {
+                    let read = (word.split_once('='))
+                        .and_then(|(layer, shown)| SceneLayer::from_id(layer).zip(on_off(shown)));
+                    if let Some((layer, shown)) = read {
+                        self.shown.set(layer, shown);
+                    }
+                    read.is_none()
+                });
             }
             "clip" => self.clip = Some(clip(words)?),
             "layer" => self.layers.push(SavedLayer {

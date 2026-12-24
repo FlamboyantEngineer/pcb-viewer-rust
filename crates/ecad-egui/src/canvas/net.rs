@@ -18,7 +18,11 @@ pub const NET_DIM: f32 = 0.5;
 
 /// How board layers are layered and faded. Copper is the only ink drawn as one coat per
 /// layer, so it is the only ink that can be made see-through without showing joins.
+///
+/// With the feature `serde` a field that is missing in a saved style has its default.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 pub struct LayerStyle {
     /// Opacity of every copper layer at all times (1 = opaque), so copper beneath shows
     /// through.
@@ -189,13 +193,8 @@ pub(super) fn coats(layer: &DrawLayer, nets: &[usize]) -> Vec<(usize, Option<Tes
 /// of them that can touch them, in drawing order.
 pub(super) fn net_layer(layer: &DrawLayer, on: &[usize], clears: &[(usize, Bounds)]) -> DrawLayer {
     let mut out = DrawLayer {
-        items: Vec::new(),
-        key: layer.key.clone(),
-        name: layer.name.clone(),
-        kind: layer.kind,
-        color: layer.color,
-        visible: layer.visible,
         grid_pitch: None,
+        ..layer.emptied()
     };
     // Merge the net's items with the clear operations in file order. Avoid
     // rescanning every other net's copper once per selected net.

@@ -6,8 +6,8 @@ use ecad_field::{SnapshotKey, V3};
 use egui::{Pos2, Rect};
 
 use super::fields::Setting;
-use super::marks::{MarkFrame, Marks};
-use super::{Clip, PickKey, Projection, Scene3dData, Scene3dView, Shown};
+use super::samples::{MarkFrame, Marks};
+use super::{Clip, Filter, PickKey, Projection, Scene3dData, Scene3dView};
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{self, VectorLayer, VectorProbe};
 
@@ -62,7 +62,7 @@ impl VectorFrame {
 }
 
 /// Whether a layer is part of the picture.
-fn shows((layer, now): &vectors::Shown, data: &Scene3dData, shown: Shown) -> bool {
+fn shows((layer, now): &vectors::Shown, data: &Scene3dData, shown: &Filter) -> bool {
     let on = layer.meshes();
     layer.visible
         && layer.is_current(now, data.revision())
@@ -108,11 +108,11 @@ impl Scene3dView {
     /// The arrow or line at a screen position of the last frame, also without the pointer there.
     pub fn vector_at(&mut self, at: Pos2) -> Option<VectorProbe> {
         let (rect, _) = self.last;
-        let shown = self.shown();
-        rect.contains(at).then(|| self.vector(rect, shown, at))?
+        let shown = self.filter();
+        rect.contains(at).then(|| self.vector(rect, &shown, at))?
     }
 
-    pub(super) fn vector_frame(&self, rect: Rect, shown: Shown) -> VectorFrame {
+    pub(super) fn vector_frame(&self, rect: Rect, shown: &Filter) -> VectorFrame {
         let (_, forward, _, _) = self.camera.basis();
         let eye = match self.camera.projection {
             Projection::Perspective => (self.camera.viewpoint(), 1.0),
@@ -138,7 +138,7 @@ impl Scene3dView {
         }
     }
 
-    pub(super) fn vector(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<VectorProbe> {
+    pub(super) fn vector(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<VectorProbe> {
         if !self.vectors.any() {
             return None;
         }
@@ -146,7 +146,7 @@ impl Scene3dView {
             at,
             rect,
             camera: self.camera,
-            shown,
+            filter: shown.clone(),
             generation: self.data.generation,
             cut: self.cuts.serial,
         };

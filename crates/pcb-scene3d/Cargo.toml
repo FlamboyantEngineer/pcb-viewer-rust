@@ -17,6 +17,7 @@ ecad-draw = { workspace = true }
 earcut = { workspace = true }
 i_overlay = { workspace = true }
 miniz_oxide = "0.9"
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 truck-meshalgo = { version = "0.4", default-features = false, features = ["tessellation"], optional = true }
 # STEP tests build sample solids. Keep their dependency behind the same feature
@@ -34,6 +35,16 @@ step = ["dep:truck-meshalgo", "dep:truck-modeling", "dep:truck-stepio", "dep:tru
 ## Writes a scene as glTF binary (`glb::write_glb`). Off by default: showing a scene does not
 ## need it.
 glb = ["dep:serde_json"]
+## Finds the model files that a KiCad board names: among a list of files, and in an installed
+## KiCad (`kicad`).
+kicad = ["dep:serde_json"]
+## Pictures of a board with its models, drawn without a GPU (`picture`).
+picture = []
+## Saves a `SceneLayer` by its name.
+serde = ["dep:serde"]
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
@@ -49,3 +60,11 @@ required-features = ["step"]
 [[test]]
 name = "glb"
 required-features = ["glb"]
+
+[[test]]
+name = "kicad_models"
+required-features = ["kicad"]
+
+[[test]]
+name = "picture"
+required-features = ["picture"]

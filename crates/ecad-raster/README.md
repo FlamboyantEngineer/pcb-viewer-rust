@@ -4,7 +4,8 @@ Board pictures drawn on the CPU, with highlighted nets and flat masks, and check
 pixels: return path, crosstalk, board edge, courtyards and keep-outs. Also whole schematic sheets and
 board views as pictures of a chosen size.
 
-Features: `serde` (off) for requests and reports as JSON.
+Features, all off: `serde` for requests and reports as JSON, `images` for pictures embedded in sheets
+and `svg` to draw SVG documents. For pictures of 3D models see [`pcb-scene3d`](../pcb-scene3d/README.md).
 
 - Specification: [RASTER](../../specs/RASTER.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.

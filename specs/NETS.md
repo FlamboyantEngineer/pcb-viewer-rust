@@ -105,10 +105,10 @@ Sources: `crates/ecad-project/src/connectivity.rs` and its neighbours. Tests:
 
 ## PV-NET-5 Navigation
 
-- **5.1** `label_targets_for_format` lists where a label, port or sheet entry leads on other sheets.
+- **5.1** `label_links` lists where a label, port or sheet entry of a design leads on other sheets.
   A global label also leads to the supplies of its name, and back.
-  It uses the matching of the named source format, as project analysis does. `label_targets` matches
-  exactly.
+  It uses the matching of the design's source format, as project analysis does. `label_targets_for_format`
+  takes the format apart from the schematic, and `label_targets` matches exactly.
 - **5.2** `child_instance` gives the sheet instance behind a sheet symbol.
 - **5.3** Each net lists its wires and labels with their sheet instance, so that a view can highlight
   it.

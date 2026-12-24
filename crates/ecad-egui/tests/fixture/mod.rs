@@ -1,6 +1,8 @@
 //! Drawings and a headless egui harness shared by the view tests.
 #![allow(dead_code, missing_docs, reason = "each test file uses its own part")]
 
+pub mod host;
+
 use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
@@ -276,6 +278,26 @@ impl Harness {
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
+    }
+
+    /// Any event for the next frame.
+    pub fn event(&mut self, event: egui::Event) {
+        self.events.push(event);
+    }
+
+    /// Runs one frame and returns all of its output, with the pictures left out.
+    pub fn output(&mut self, mut ui_fn: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: std::mem::take(&mut self.events),
+            ..egui::RawInput::default()
+        };
+        let mut out = self.ctx.run_ui(input, |ui| ui_fn(ui));
+        out.textures_delta.clear();
+        out
     }
 
     /// A pinch or Ctrl+wheel zoom by `factor` at the pointer.

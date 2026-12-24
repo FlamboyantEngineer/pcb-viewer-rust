@@ -3,6 +3,7 @@
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
+use crate::SceneLayer;
 use crate::math::{Mat4, apply, cross, normalize, sub};
 
 /// Most holes triangulated in one piece. Earcut joins each hole to the outline built so far,
@@ -53,6 +54,16 @@ impl Mesh {
     /// An additional foil required to show relief above the flat solder mask.
     pub fn requires_layer(&self) -> Option<&'static str> {
         requires_layer(&self.name)
+    }
+
+    /// The layer that [`Self::layer_id`] names.
+    pub fn layer(&self) -> SceneLayer {
+        SceneLayer::from_id(self.layer_id()).unwrap_or(SceneLayer::Board)
+    }
+
+    /// The layer that [`Self::requires_layer`] names.
+    pub fn requires(&self) -> Option<SceneLayer> {
+        self.requires_layer().and_then(SceneLayer::from_id)
     }
 
     /// Whether the mesh has no triangles.
