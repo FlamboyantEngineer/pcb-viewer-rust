@@ -155,6 +155,30 @@ fn a_marker_is_found_under_the_pointer_and_only_from_its_side() {
     assert_eq!(at(&mut v, [115.0, 8.0]).overlay, Some(0));
 }
 
+/// PV-V3D-6.2
+#[test]
+fn a_tap_with_a_finger_finds_the_marker() {
+    let mut h = Harness::new();
+    let mut v = view();
+    let mark = [Overlay3d::new(
+        OverlayKind::Point([103.0, 38.0]),
+        Color32::RED,
+    )];
+    frame(&mut h, &mut v, &mark);
+    let at = seen(&v, [103.0, 38.0]);
+    h.hover(at.x, at.y);
+    h.primary(at.x, at.y, true);
+    frame(&mut h, &mut v, &mark);
+    h.primary(at.x, at.y, false);
+    h.event(egui::Event::PointerGone);
+    let events = frame(&mut h, &mut v, &mark);
+    assert_eq!(events.clicked, Some(None));
+    assert_eq!(events.overlay, Some(0));
+    let ([x, y], _) = events.pointer.expect("the board point under the finger");
+    assert!((x - 103.0).abs() < 1e-3 && (y - 38.0).abs() < 1e-3);
+    assert_eq!(frame(&mut h, &mut v, &mark).overlay, None, "it is gone");
+}
+
 /// PV-V3D-6.3
 #[test]
 fn a_secondary_click_tells_what_a_menu_is_for() {

@@ -61,4 +61,5 @@ Sources: `crates/ecad-model/src/length/`. Tests: `crates/ecad-model/src/length/t
 - **4.3** `XSignal`s are measured from their first to their last pin across the parts between. A
   signal that starts and ends on one part is measured outside that part.
 - **4.4** `length::rows` lists the measurements as rows, each with the pair, signal, rule or net it belongs to. A signal of one pin
-  has no length and no row. A row gives its nets and parts and can be searched by name.
+  has no length and no row. A row gives its nets and parts and can be searched by name. `Row::touches` also finds the parts
+  on the nets of a row without measured ends.

@@ -29,7 +29,7 @@ pub use clip::Clip;
 pub use handle::PlaneDrag;
 pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
-pub use legend::scene_legend;
+pub use legend::{scene_legend, scene_legend_within};
 pub use marks::{Overlay3d, SceneContext};
 pub use net::{NetHighlighter, NetOverlay};
 pub use progressive::ComponentBatches;
@@ -845,6 +845,8 @@ pub struct Scene3dView {
     not_fitted: Option<Arc<BTreeSet<usize>>>,
     fitted: bool,
     last: (Rect, [f32; 16]),
+    /// The components that the last frame was asked to highlight.
+    selected: Arc<BTreeSet<usize>>,
     /// The component under a point, so that a resting pointer is picked once.
     last_pick: Option<(PickKey, Option<usize>)>,
     #[cfg(test)]
@@ -896,6 +898,7 @@ impl Scene3dView {
             not_fitted: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
+            selected: Arc::default(),
             last_pick: None,
             #[cfg(test)]
             picks: 0,
@@ -941,6 +944,22 @@ impl Scene3dView {
                 vectors: g.vectors.size(),
             },
         )
+    }
+
+    /// The components that are seen as selected in the last frame: of those given to
+    /// [`Self::show`], the ones that have a model on a layer that is shown.
+    pub fn shown_selection(&self) -> BTreeSet<usize> {
+        self.shown_meshes()
+            .filter_map(|m| m.component)
+            .filter(|part| self.selected.contains(part))
+            .collect()
+    }
+
+    /// The meshes of [`Self::data`] that the switches and [`Self::layers`] leave shown, wherever
+    /// the camera looks.
+    pub fn shown_meshes(&self) -> impl Iterator<Item = &CpuMesh> {
+        let filter = self.filter();
+        self.data.meshes.iter().filter(move |m| filter.has(m))
     }
 
     /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.30 or ES 3.00
@@ -1132,7 +1151,8 @@ impl Scene3dView {
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
         let look = self.look();
         let gpu = self.gpu.clone();
-        let selected = selected.clone();
+        self.selected = Arc::new(selected.clone());
+        let selected = Arc::clone(&self.selected);
         let (_, fwd, _, _) = self.camera.basis();
         let eye = self.camera.viewpoint();
         let ctx = ui.ctx().clone();
@@ -1173,7 +1193,13 @@ impl Scene3dView {
             let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));
             placed.iter().rposition(hit)
         };
-        if let Some(p) = response.hover_pos() {
+        // A finger is gone from the view in the frame in which its tap ends.
+        let tapped = || {
+            response
+                .interact_pointer_pos()
+                .filter(|_| response.clicked())
+        };
+        if let Some(p) = response.hover_pos().or_else(tapped) {
             ev.overlay = top_at(p);
             ev.pointer = self.board_point_at(p);
         }
@@ -2507,16 +2533,7 @@ impl ModelLoader for MemoryModels {
 
     /// Of several files that could hold the model, the reason is the first one's.
     fn try_load(&mut self, model: &ecad_model::board::Model3d) -> Result<LoadedModel, ModelError> {
-        let reason = std::cell::Cell::new(None);
-        let decode = |bytes: &[u8], format| match pcb_scene3d::loaders::read_bytes(bytes, format) {
-            Ok(model) => Some(model),
-            Err(e) => {
-                reason.set(reason.get().or(Some(e)));
-                None
-            }
-        };
-        self.load_with(model, decode)
-            .ok_or_else(|| reason.get().unwrap_or(ModelError::NotFound))
+        self.try_load_with(model, pcb_scene3d::loaders::read_bytes)
     }
 }
 
@@ -2528,6 +2545,37 @@ impl MemoryModels {
         model: &ecad_model::board::Model3d,
         decode: impl Fn(&[u8], ecad_model::board::ModelFormat) -> Option<LoadedModel>,
     ) -> Option<LoadedModel> {
+        self.find(model, decode)
+    }
+
+    /// [`Self::load_with`] for a decoder that says why there is no model and that can give another
+    /// form of it, such as a [`PreparedModel`] from [`ModelCache::get_or_decode`].
+    ///
+    /// # Errors
+    ///
+    /// [`ModelError::NotFound`] without a file for the model. Of several files that could hold it,
+    /// the first one's error.
+    pub fn try_load_with<T>(
+        &self,
+        model: &ecad_model::board::Model3d,
+        mut decode: impl FnMut(&[u8], ecad_model::board::ModelFormat) -> Result<T, ModelError>,
+    ) -> Result<T, ModelError> {
+        let mut reason = None;
+        let found = self.find(model, |bytes, format| match decode(bytes, format) {
+            Ok(model) => Some(model),
+            Err(e) => {
+                reason = reason.or(Some(e));
+                None
+            }
+        });
+        found.ok_or(reason.unwrap_or(ModelError::NotFound))
+    }
+
+    fn find<T>(
+        &self,
+        model: &ecad_model::board::Model3d,
+        mut decode: impl FnMut(&[u8], ecad_model::board::ModelFormat) -> Option<T>,
+    ) -> Option<T> {
         use ecad_model::board::ModelFormat;
         match &model.source {
             ModelSource::Path { path } => {
@@ -2559,7 +2607,7 @@ impl MemoryModels {
                         }
                     }
                 }
-                let read = |candidate: &str| {
+                let mut read = |candidate: &str| {
                     let bytes = self
                         .files
                         .get(candidate)
@@ -2731,6 +2779,40 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// PV-V3D-2.4
+    #[test]
+    fn a_host_decodes_the_models_it_finds_in_memory_through_a_cache() {
+        use ecad_model::board::Model3d;
+        let loader = MemoryModels {
+            files: HashMap::from([
+                ("a/part.step".into(), Arc::new(b"bad".to_vec())),
+                ("a/part.stl".into(), Arc::new(b"good".to_vec())),
+                ("a/other.step".into(), Arc::new(b"worse".to_vec())),
+            ]),
+        };
+        let cache = ModelCache::new(1 << 20);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let load = |path: &str| {
+            loader.try_load_with(&Model3d::from_path(path), |bytes, format| {
+                cache.get_or_decode(bytes, format, |bytes, _| {
+                    calls.borrow_mut().push(bytes.to_vec());
+                    match bytes {
+                        b"good" => Ok(LoadedModel::default()),
+                        b"bad" => Err(ModelError::Damaged),
+                        _ => Err(ModelError::Unsupported),
+                    }
+                })
+            })
+        };
+        for _ in 0..2 {
+            assert!(load("a/part.step").is_ok(), "its other format");
+            assert_eq!(load("a/other.step").err(), Some(ModelError::Unsupported));
+            assert_eq!(load("a/none.step").err(), Some(ModelError::NotFound));
+        }
+        let decoded: [&[u8]; 3] = [b"bad", b"good", b"worse"];
+        assert_eq!(*calls.borrow(), decoded, "each file once");
     }
 
     /// S3-15: a dropped `.wrz` (gzip VRML) answers for a model named `.wrl` and for itself.

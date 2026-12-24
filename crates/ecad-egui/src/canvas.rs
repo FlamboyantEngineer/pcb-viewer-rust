@@ -381,6 +381,9 @@ pub struct DrawingView {
     vectors: Option<vectors::CanvasVectors>,
     /// Layer visibility by key.
     pub visible: BTreeMap<String, bool>,
+    /// The layers that were switched when the board was turned over, as they were left: what a
+    /// person chose can be the default of the other side.
+    switched: BTreeMap<String, bool>,
     /// Active layer key: drawn last and at full opacity.
     pub active_layer: Option<String>,
     /// Pointer scheme.
@@ -516,6 +519,7 @@ impl DrawingView {
             vectors: None,
             camera: Camera2d::default(),
             visible,
+            switched: BTreeMap::new(),
             active_layer: None,
             navigation: NavigationScheme::default(),
             pickable: OwnerKinds::ALL,
