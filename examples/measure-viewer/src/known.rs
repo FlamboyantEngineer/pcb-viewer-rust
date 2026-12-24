@@ -41,7 +41,7 @@ fn faces(way: V3) -> impl Fn(&Shape) -> bool {
     }
 }
 
-/// The queries for a [`bench`].
+/// The queries for a [bench](bench()).
 ///
 /// # Errors
 /// [`MeasureError`] when the scene is another one.
