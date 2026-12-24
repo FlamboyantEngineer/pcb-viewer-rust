@@ -103,6 +103,8 @@ and the test modules in those files.
 - **5.5** `ModelCache` keeps decoded models by the content of their file, so that a board that is loaded
   again decodes only what changed. It also remembers files that cannot be read, but not a decoder that was
   stopped. Past its limit it lets go of the models that were not asked for the longest time.
+- **5.6** `Scene3dData::with_model` shows another model in one component
+  ([MODEL-EDIT.md](MODEL-EDIT.md), PV-REPAIR-6).
 
 ## PV-V3D-6 Places on the board
 
