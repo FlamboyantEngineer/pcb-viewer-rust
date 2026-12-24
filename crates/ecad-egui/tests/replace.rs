@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use ecad_egui::assembly::{AssemblyError, Features, Pose};
 use ecad_egui::{MemoryModels, MeshId, PreparedModel, Scene3dData, Scene3dEvents, Scene3dView};
 use ecad_field::Transform;
 use ecad_model::Board;
@@ -207,4 +208,47 @@ fn a_part_of_an_added_board_is_replaced_alone_and_the_bounds_follow() {
     let back = new.with_model(3, 0, &tower, &old).expect("shows the tower");
     assert_eq!(back.bounds, all.bounds);
     assert_eq!(back.components, all.components);
+}
+
+/// PV-REPAIR-6.1, PV-ASM-1.4, PV-ASM-4.5
+#[test]
+fn a_replaced_model_goes_along_when_its_board_is_moved() {
+    let broken = housing(false, &[]);
+    let one = scene(broken.step.as_bytes());
+    let old = Editor::open(broken.step.into_bytes(), ModelFormat::Step).expect("reads");
+    let old = PreparedModel::from(old.model().meshes().expect("triangles"));
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [4.0, 4.0, 60.0]);
+    s.face([0.0, 0.0, 1.0], &[square([0.0; 2], [4.0; 2], 60.0)]);
+    s.solid("tower", None);
+    let tower = pcb_scene3d::loaders::read_bytes(s.file(&[]).as_bytes(), ModelFormat::Step);
+    let tower = PreparedModel::from(tower.expect("reads"));
+
+    let mut all = Scene3dData::default();
+    for (instance, first) in [(1, 0), (2, 10)] {
+        all.append(&one, &Transform::IDENTITY, instance, first)
+            .expect("added");
+    }
+    let mut features = Features::default();
+    let known = features.all(&all, 2).expect("features")[0];
+    let other = features.all(&all, 1).expect("features")[0];
+    let mut new = all.with_model(2, 0, &old, &tower).expect("shows it");
+    assert_eq!(features.get(&new, known.id), Err(AssemblyError::Stale));
+    assert_eq!(features.get(&new, other.id), Ok(other));
+
+    let top = |data: &Scene3dData| data.components[&10].1;
+    let before = top(&new);
+    let pose = Pose::at([7.0, 0.0, 100.0]);
+    new.set_instance_pose(2, pose).expect("moves");
+    let after = top(&new);
+    for (k, by) in [7.0, 0.0, 100.0].into_iter().enumerate() {
+        assert!(
+            (after[k] - before[k] - by).abs() < 1e-4,
+            "{before:?} {after:?}"
+        );
+    }
+    let placed = new.with_model(2, 0, &tower, &old).expect("shows the tower");
+    let mut wanted = all;
+    wanted.set_instance_pose(2, pose).expect("moves");
+    assert_eq!(placed.bounds, wanted.bounds);
 }

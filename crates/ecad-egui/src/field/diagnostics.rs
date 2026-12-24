@@ -78,6 +78,8 @@ struct Group {
 pub struct SampleMarks {
     info: FieldInfo,
     revision: u64,
+    /// Where the instances of that scene were: the marks stay in place when one moves.
+    arrangement: u64,
     groups: Vec<Group>,
     shown: usize,
     left_out: usize,
@@ -230,6 +232,7 @@ impl SampleMarks {
         Self {
             info: info.clone(),
             revision: scene.revision(),
+            arrangement: scene.arrangement(),
             groups,
             shown,
             left_out: total - shown,
@@ -256,6 +259,11 @@ impl SampleMarks {
     /// The scene they were made for.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Whether they were made for this scene with its instances where they are.
+    pub(crate) fn is_of(&self, scene: &Scene3dData) -> bool {
+        (self.revision, self.arrangement) == (scene.revision(), scene.arrangement())
     }
 
     /// How many marks there are.

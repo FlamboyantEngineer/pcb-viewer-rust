@@ -121,6 +121,7 @@ impl Scene3dData {
             out.components.insert(shown, joined(own.map(|m| m.bounds)));
         }
         out.meshes = meshes;
+        out.instance_replaced(instance, &self.meshes);
         out.generation = next_generation();
         out.revision = next_generation();
         Some(out)

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Assembly of boards and parts</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #1b1b1b;
+        color: #dddddd;
+        font: 14px system-ui, sans-serif;
+      }
+      #board {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        outline: none;
+      }
+      #message {
+        position: relative;
+        padding: 1rem;
+      }
+      #message:empty {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="board"></canvas>
+    <p id="message">Loading…</p>
+    <script type="module">
+      import init from './assembly_viewer.js';
+      init().catch((error) => {
+        document.getElementById('message').textContent = String(error);
+      });
+    </script>
+  </body>
+</html>

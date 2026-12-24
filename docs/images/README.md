@@ -12,6 +12,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | `solids-*.png` | the 3D view in `examples/analysis-viewer` |
 | `model-edit.png` | `ecad_egui::scene3d::Scene3dView`, before and after `pcb_scene3d::edit` |
 | `field-*.png` | both views in `examples/field-viewer`, with analytic test data |
+| `assembly-*.png` | the 3D view in [the assembly viewer](../../examples/assembly-viewer/README.md) |
 
 Make them again from the repository root:
 

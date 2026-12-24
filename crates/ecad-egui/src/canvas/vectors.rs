@@ -77,7 +77,7 @@ impl DrawingView {
         };
         let shows = |(layer, now): &vectors::Shown| {
             layer.visible
-                && layer.is_current(now, v.scene.revision())
+                && layer.is_current(now, &v.scene)
                 && (layer.meshes().is_empty() || layer.meshes().iter().any(on_shown_layer))
         };
         let all = v.layers.iter().enumerate();

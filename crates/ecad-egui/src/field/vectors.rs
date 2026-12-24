@@ -364,6 +364,8 @@ pub struct VectorLayer {
     info: FieldInfo,
     snapshot: SnapshotKey,
     revision: u64,
+    /// Where the instances of that scene were: arrows and lines stay in place when one moves.
+    arrangement: u64,
     quantity: Quantity,
     paint: VectorPaint,
     on: Arc<[MeshId]>,
@@ -394,6 +396,7 @@ impl VectorLayer {
             },
             snapshot,
             revision: scene.revision(),
+            arrangement: scene.arrangement(),
             quantity: Quantity::Field,
             paint,
             on: Arc::default(),
@@ -555,9 +558,10 @@ impl VectorLayer {
         Arc::downgrade(&self.shape)
     }
 
-    /// Whether it may be shown in a scene of this revision while `now` is what the host shows.
-    pub(crate) fn is_current(&self, now: &SnapshotKey, revision: u64) -> bool {
-        self.snapshot == *now && self.revision == revision
+    /// Whether it may be shown in this scene while `now` is what the host shows.
+    pub(crate) fn is_current(&self, now: &SnapshotKey, scene: &Scene3dData) -> bool {
+        let made_for = (self.revision, self.arrangement);
+        self.snapshot == *now && made_for == (scene.revision(), scene.arrangement())
     }
 }
 

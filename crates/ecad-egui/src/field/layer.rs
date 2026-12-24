@@ -168,6 +168,8 @@ pub struct FieldLayer {
     info: FieldInfo,
     scale: ColorScale,
     revision: u64,
+    /// Where the instances of that scene were.
+    pub(crate) arrangement: u64,
     pub(crate) parts: Vec<Part>,
     /// Whether it is drawn and probed.
     pub visible: bool,
@@ -186,6 +188,7 @@ impl FieldLayer {
             info,
             scale,
             revision: scene.revision(),
+            arrangement: scene.arrangement(),
             parts: Vec::new(),
             visible: true,
             inspect: Inspect::default(),
