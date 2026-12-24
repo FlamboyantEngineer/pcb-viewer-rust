@@ -1,0 +1,80 @@
+# field-viewer
+
+A small host of the viewers that runs: an imported board
+([where it comes from](../boards/README.md)) in 3D and 2D side by side, a metal lid with a slot over
+part of it, and fields given by formulas. It runs as a native window and as a web page.
+
+The fields are analytic test data, not a simulation result. Their values are known at every point,
+so what a view shows or a probe reads can be checked.
+
+| `field=` | Value at (x, y, z) in scene millimetres |
+| --- | --- |
+| `linear` | x + 2y - 3z |
+| `bump` | 1 at pad U1.9, falling smoothly around it |
+| `signed` | The bump at U1.9 less one at C3.1 |
+| `phase` | 45 degrees for each millimetre from U1.9, from -180 up to 180 |
+| `swirl` | The vector (-y, x, 0) |
+| `rotating` | The phasor (1, -i, 0), which turns from X to Y as the phase grows |
+
+The scene has its origin in the middle of the board, at half its thickness, with Z up.
+
+## Run
+
+```sh
+python3 scripts/clean-build.py run --locked -p field-viewer -- lid=on field=bump
+```
+
+A click in the 2D view selects a pad in both views and places the probe. "Copy state" copies the
+words that show the same again.
+
+## State
+
+Everything the window shows is a `State`, set by `key=value` words after the command or in the query
+of the web page (`index.html?lid=on&field=bump`). A word that means nothing is an error.
+
+| Key | Value |
+| --- | --- |
+| `view` | `both`, `3d` or `2d`. Below 760 points of width `both` becomes tabs |
+| `side` | `top` or `bottom`, for the 2D view |
+| `camera` | `top`, `bottom`, `front` or `iso`: sets `yaw` and `pitch` |
+| `yaw`, `pitch`, `distance`, `target` | The 3D camera in degrees and millimetres; `target=x,y,z`. What is left out fits the board |
+| `projection` | `perspective` or `parallel` |
+| `center`, `scale` | The 2D camera: a board point `x,y` in millimetres, and points per millimetre |
+| `hide` | Layers joined by commas: `top_silkscreen`, `top_paste`, `top_soldermask`, `top_copper`, `board`, `vias`, `bottom_copper`, `bottom_soldermask`, `bottom_paste`, `bottom_silkscreen` |
+| `lid`, `components` | `on` or `off` |
+| `field` | `off` or a field from the table above |
+| `pad` | `off` or a pad such as `U1.9` |
+| `probe` | `off` or a scene point `x,y,z` |
+
+## Pictures without a screen
+
+`--capture DIR` opens the window, saves one PNG for each `--shot NAME` and closes it. `--size` is the
+size of the window in points and `--density` the pixels for each point. Words before the first
+`--shot` hold for all of them. On Linux this needs Xvfb, Mesa and `libxkbcommon-x11-0`:
+
+```sh
+xvfb-run -a -s "-screen 0 3840x2400x24" env LIBGL_ALWAYS_SOFTWARE=1 \
+    python3 scripts/clean-build.py run --locked -p field-viewer -- --capture /tmp/shots \
+    --size 1280x760 lid=on \
+    --shot bump field=bump probe=7.8,-0.75,0.8 \
+    --shot narrow --size 420x720 --density 2 field=linear \
+    --shot below lid=off side=bottom camera=bottom
+```
+
+The virtual screen has to be larger than size times density. The names of the files are printed.
+The command fails when a picture is not taken.
+
+## Web page
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --locked --version <the version of wasm-bindgen in Cargo.lock>
+python3 examples/field-viewer/build-web.py /tmp/field-viewer-web
+python3 -m http.server -d /tmp/field-viewer-web 8000
+```
+
+This writes `index.html`, `field_viewer.js` and `field_viewer_bg.wasm`. The page needs WebGL 2.
+
+A picture at another pixel density needs Chromium started with `--force-device-scale-factor=2`. With
+the emulated `deviceScaleFactor` of Playwright the browser reports the canvas in CSS pixels, and the
+page is drawn at half its size and stretched.

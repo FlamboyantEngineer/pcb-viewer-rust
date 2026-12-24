@@ -1,0 +1,39 @@
+//! A small host of the viewers: an imported board in 3D and 2D side by side, a metal lid to look
+//! under, and analytic fields to draw on them.
+//!
+//! The fields are formulas in [`fields`]. They are test data with a known answer, never the
+//! result of a simulation, and the window says so.
+//!
+//! Everything the window shows is a [`State`]. It is set from the command line, from the query
+//! of the web page and by the controls, so a picture can be made again from its text.
+
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::print_stderr,
+        clippy::print_stdout,
+        clippy::unwrap_in_result,
+        clippy::unwrap_used
+    )
+)]
+
+mod board;
+#[cfg(not(target_arch = "wasm32"))]
+mod capture;
+pub mod fields;
+mod lid;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
+mod state;
+mod viewer;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+pub use board::{BoardError, BoardScene, LAYERS, LayerInfo};
+pub use lid::{Lid, lid};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::run;
+pub use state::{Orbit, Panes, State, StateError};
+pub use viewer::Viewer;
+#[cfg(target_arch = "wasm32")]
+pub use web::start;
