@@ -1,0 +1,610 @@
+//! Stepping through frames and keeping the ones near the current one. Nothing here has a clock, a
+//! timer or a thread: the host says how much time went by, loads frames and brings them.
+
+use crate::FieldError;
+use crate::sample::next_version;
+
+/// What follows the last frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LoopMode {
+    /// Nothing: playing stops there.
+    Once,
+    /// The first frame.
+    #[default]
+    Repeat,
+    /// The frames in reverse, then forward again.
+    Bounce,
+}
+
+/// Which frame of a sequence is shown, and whether time moves it on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playback {
+    frames: usize,
+    current: usize,
+    backward: bool,
+    playing: bool,
+    rate: f64,
+    /// The part of the current frame's time that has gone by, in 0..1.
+    elapsed: f64,
+    /// What follows the last frame.
+    pub mode: LoopMode,
+}
+
+impl Playback {
+    /// Paused at the first of `frames`, at `rate` frames per second.
+    ///
+    /// # Errors
+    /// [`FieldError::Size`] without a frame, [`FieldError::Range`] for a rate that is not a number
+    /// above 0.
+    pub fn new(frames: usize, rate: f64) -> Result<Self, FieldError> {
+        if frames == 0 {
+            return Err(FieldError::Size);
+        }
+        let mut playback = Self {
+            frames,
+            current: 0,
+            backward: false,
+            playing: false,
+            rate: 1.0,
+            elapsed: 0.0,
+            mode: LoopMode::default(),
+        };
+        playback.set_rate(rate)?;
+        Ok(playback)
+    }
+
+    /// Number of frames.
+    #[must_use]
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+
+    /// The frame to show.
+    #[must_use]
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    /// Whether [`Self::advance`] moves on. A host asks for repaints only then.
+    #[must_use]
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Frames per second.
+    #[must_use]
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// Changes the speed.
+    ///
+    /// # Errors
+    /// [`FieldError::Range`] for a rate that is not a number above 0.
+    pub fn set_rate(&mut self, rate: f64) -> Result<(), FieldError> {
+        if !(rate.is_finite() && rate > 0.0) {
+            return Err(FieldError::Range);
+        }
+        self.rate = rate;
+        Ok(())
+    }
+
+    /// Shows a frame, playing or not. It gets its full time.
+    ///
+    /// # Errors
+    /// [`FieldError::Index`] when there is no such frame.
+    pub fn select(&mut self, index: usize) -> Result<(), FieldError> {
+        if index >= self.frames {
+            return Err(FieldError::Index {
+                index,
+                len: self.frames,
+            });
+        }
+        self.current = index;
+        self.elapsed = 0.0;
+        Ok(())
+    }
+
+    /// Starts. From the last frame of [`LoopMode::Once`] it starts over at the first.
+    pub fn play(&mut self) {
+        if self.mode == LoopMode::Once && self.current + 1 == self.frames {
+            self.current = 0;
+            self.elapsed = 0.0;
+        }
+        self.playing = true;
+    }
+
+    /// Stops at the current frame.
+    pub fn pause(&mut self) {
+        self.playing = false;
+    }
+
+    /// Lets time pass and gives the new frame when it is another one. A long time skips frames, so
+    /// the speed holds when painting is slow. A time that is not a number above 0 does nothing.
+    pub fn advance(&mut self, seconds: f64) -> Option<usize> {
+        let total = self.elapsed + seconds * self.rate;
+        if !(self.playing && seconds > 0.0 && total.is_finite()) {
+            return None;
+        }
+        // Sixty sixtieths of a second add up to a little less than one.
+        let steps = (total + 1e-9).floor();
+        self.elapsed = (total - steps).max(0.0);
+        let before = self.current;
+        let last = self.frames - 1;
+        // The remainder comes before the cast, which cuts numbers beyond the integers.
+        let within = |period: usize| (steps % period as f64) as usize;
+        match self.mode {
+            LoopMode::Once => {
+                if steps >= (last - self.current) as f64 {
+                    self.current = last;
+                    self.elapsed = 0.0;
+                    self.playing = false;
+                } else {
+                    self.current += steps as usize;
+                }
+            }
+            LoopMode::Repeat => {
+                self.current = (self.current + within(self.frames)) % self.frames;
+            }
+            LoopMode::Bounce if last > 0 => {
+                // One period is the way up and the way down as a single line.
+                let period = 2 * last;
+                let on_line = if self.backward {
+                    period - self.current
+                } else {
+                    self.current
+                };
+                let next = (on_line + within(period)) % period;
+                self.backward = next >= last;
+                self.current = if self.backward { period - next } else { next };
+            }
+            LoopMode::Bounce => {}
+        }
+        (self.current != before).then_some(self.current)
+    }
+
+    /// The frames worth having: the current one, then those that come next, each once and `limit`
+    /// at most. The same while paused, so that playing starts without a wait.
+    #[must_use]
+    pub fn wanted(&self, limit: usize) -> Vec<usize> {
+        let (current, frames) = (self.current, self.frames);
+        match self.mode {
+            LoopMode::Once => (current..frames).take(limit).collect(),
+            LoopMode::Repeat => (current..frames).chain(0..current).take(limit).collect(),
+            LoopMode::Bounce if self.backward => (0..=current)
+                .rev()
+                .chain(current + 1..frames)
+                .take(limit)
+                .collect(),
+            LoopMode::Bounce => (current..frames)
+                .chain((0..current).rev())
+                .take(limit)
+                .collect(),
+        }
+    }
+}
+
+/// Permission to bring one frame. Only the newest ticket of a frame counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ticket {
+    index: usize,
+    serial: u64,
+}
+
+impl Ticket {
+    /// The frame asked for.
+    #[must_use]
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Entry<T> {
+    index: usize,
+    value: T,
+    bytes: usize,
+    used: u64,
+}
+
+/// An answer that came while its frame stayed wanted.
+#[derive(Debug, Clone, Copy)]
+struct Answered {
+    index: usize,
+    /// Larger than the whole cache, so asking again is no use.
+    too_large: bool,
+}
+
+/// Loaded frames of one field, never more than a number of them and a number of bytes.
+///
+/// The host calls [`Self::plan`] with [`Playback::wanted`] when the frame changes, loads what the
+/// tickets say in any way it likes, and hands each result to [`Self::accept`]. When room is short
+/// the least recently used frame goes first, then the wanted one that is needed last. The current
+/// frame stays.
+#[derive(Debug, Clone)]
+pub struct FrameCache<T> {
+    max_frames: usize,
+    max_bytes: usize,
+    entries: Vec<Entry<T>>,
+    pending: Vec<Ticket>,
+    wanted: Vec<usize>,
+    answered: Vec<Answered>,
+    uses: u64,
+}
+
+impl<T> FrameCache<T> {
+    /// An empty cache for at most `max_frames` frames of together at most `max_bytes`.
+    ///
+    /// # Errors
+    /// [`FieldError::Size`] when one of them is 0.
+    pub fn new(max_frames: usize, max_bytes: usize) -> Result<Self, FieldError> {
+        if max_frames == 0 || max_bytes == 0 {
+            return Err(FieldError::Size);
+        }
+        Ok(Self {
+            max_frames,
+            max_bytes,
+            entries: Vec::new(),
+            pending: Vec::new(),
+            wanted: Vec::new(),
+            answered: Vec::new(),
+            uses: 0,
+        })
+    }
+
+    /// Says which frames are wanted, the current one first, and gives a ticket for each that is
+    /// neither here nor on its way. Tickets of frames no longer wanted become void. A frame that
+    /// found no room is not asked for again until it is current or newly wanted. Frames beyond the
+    /// number that fits are ignored.
+    pub fn plan(&mut self, wanted: &[usize]) -> Vec<Ticket> {
+        self.wanted = wanted.iter().copied().take(self.max_frames).collect();
+        let wanted = self.wanted.clone();
+        self.pending.retain(|t| wanted.contains(&t.index));
+        self.answered.retain(|a| wanted.contains(&a.index));
+        let mut tickets = Vec::new();
+        for (place, &index) in wanted.iter().enumerate() {
+            let here = self.contains(index) || self.pending.iter().any(|t| t.index == index);
+            let no_use = self
+                .answered
+                .iter()
+                .any(|a| a.index == index && (a.too_large || place > 0));
+            if !here && !no_use {
+                tickets.push(self.request(index));
+            }
+        }
+        tickets
+    }
+
+    /// A ticket for one frame, also when it is here already, as after its data changed. An earlier
+    /// ticket for it becomes void.
+    pub fn request(&mut self, index: usize) -> Ticket {
+        self.cancel(index);
+        let ticket = Ticket {
+            index,
+            serial: next_version(),
+        };
+        self.pending.push(ticket);
+        ticket
+    }
+
+    /// Voids the ticket of a frame, as when loading it failed. The next [`Self::plan`] may ask for
+    /// it again.
+    pub fn cancel(&mut self, index: usize) {
+        self.pending.retain(|t| t.index != index);
+    }
+
+    /// Whether an answer to this ticket would still be used. A worker can ask before it starts.
+    #[must_use]
+    pub fn is_open(&self, ticket: Ticket) -> bool {
+        self.pending.contains(&ticket)
+    }
+
+    /// Stores what was loaded for a ticket. `bytes` is its size. `false` when it was dropped: the
+    /// ticket is void, or there is no room for it beside frames needed sooner.
+    pub fn accept(&mut self, ticket: Ticket, value: T, bytes: usize) -> bool {
+        if !self.is_open(ticket) {
+            return false;
+        }
+        let index = ticket.index;
+        self.cancel(index);
+        self.entries.retain(|e| e.index != index);
+        let too_large = bytes > self.max_bytes;
+        self.answered.retain(|a| a.index != index);
+        if self.wanted.contains(&index) {
+            self.answered.push(Answered { index, too_large });
+        }
+        if too_large {
+            return false;
+        }
+        self.uses += 1;
+        self.entries.push(Entry {
+            index,
+            value,
+            bytes,
+            used: self.uses,
+        });
+        while self.entries.len() > self.max_frames || self.bytes() > self.max_bytes {
+            self.drop_least_needed();
+        }
+        self.contains(index)
+    }
+
+    fn drop_least_needed(&mut self) {
+        let place = |index| self.wanted.iter().position(|w| *w == index);
+        let least = (0..self.entries.len()).max_by_key(|&i| {
+            let e = &self.entries[i];
+            let place = place(e.index);
+            // Wanted frames go by their place, the others before them by their age.
+            (
+                place.unwrap_or(usize::MAX),
+                std::cmp::Reverse(place.map_or(e.used, |_| 0)),
+            )
+        });
+        if let Some(i) = least {
+            self.entries.remove(i);
+        }
+    }
+
+    /// A frame, when it is here. It counts as used now.
+    pub fn get(&mut self, index: usize) -> Option<&T> {
+        let entry = self.entries.iter_mut().find(|e| e.index == index)?;
+        self.uses += 1;
+        entry.used = self.uses;
+        Some(&entry.value)
+    }
+
+    /// Whether a frame is here. It does not count as a use.
+    #[must_use]
+    pub fn contains(&self, index: usize) -> bool {
+        self.entries.iter().any(|e| e.index == index)
+    }
+
+    /// Number of frames here.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no frame is here.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The size of all frames here, as the host gave it.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .fold(0, |sum, e| sum.saturating_add(e.bytes))
+    }
+
+    /// Drops every frame and voids every ticket, as when the field changes.
+    pub fn invalidate(&mut self) {
+        self.entries.clear();
+        self.pending.clear();
+        self.answered.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playing(frames: usize, rate: f64, mode: LoopMode) -> Playback {
+        let mut p = Playback::new(frames, rate).unwrap();
+        p.mode = mode;
+        p.play();
+        p
+    }
+
+    /// The bounce sequence walked one step at a time, as the truth for long jumps.
+    fn bounce_at(frames: usize, step: usize) -> usize {
+        let (mut at, mut up) = (0, true);
+        for _ in 0..step {
+            if at + 1 == frames {
+                up = false;
+            } else if at == 0 {
+                up = true;
+            }
+            at = if up { at + 1 } else { at - 1 };
+        }
+        at
+    }
+
+    #[test]
+    fn uneven_steps_show_the_frame_of_the_time_gone_by() {
+        let odd = [0.013, 0.031, 0.0007, 0.21, 0.0166, 1.37, 0.05];
+        for mode in [LoopMode::Repeat, LoopMode::Bounce, LoopMode::Once] {
+            let mut p = playing(7, 24.0, mode);
+            let mut time = 0.0;
+            for i in 0..500 {
+                let dt = odd[i % odd.len()];
+                let before = p.current();
+                let moved = p.advance(dt);
+                time += dt;
+                let steps = (time * 24.0_f64 + 1e-7).floor() as usize;
+                let expected = match mode {
+                    LoopMode::Repeat => steps % 7,
+                    LoopMode::Bounce => bounce_at(7, steps),
+                    LoopMode::Once => steps.min(6),
+                };
+                assert_eq!(p.current(), expected, "{mode:?} at {time}");
+                assert_eq!(moved, (expected != before).then_some(expected));
+            }
+            assert_eq!(p.is_playing(), mode != LoopMode::Once);
+        }
+    }
+
+    #[test]
+    fn sixty_paints_make_one_second() {
+        let mut p = playing(10, 1.0, LoopMode::Repeat);
+        let moves: Vec<_> = (0..120).filter_map(|_| p.advance(1.0 / 60.0)).collect();
+        assert_eq!(moves, [1, 2]);
+    }
+
+    #[test]
+    fn unusable_times_and_pauses_change_nothing() {
+        let mut p = playing(5, 10.0, LoopMode::Repeat);
+        for dt in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MAX] {
+            assert_eq!(p.advance(dt), None);
+        }
+        // Far more steps than an integer holds still end on a frame.
+        p.advance(1e300);
+        assert!(p.current() < 5);
+        p.pause();
+        let before = p.current();
+        assert_eq!(p.advance(0.15), None);
+        assert_eq!(p.current(), before);
+        assert_eq!(Playback::new(0, 1.0), Err(FieldError::Size));
+        for rate in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(Playback::new(3, rate), Err(FieldError::Range));
+        }
+        assert_eq!(p.select(5), Err(FieldError::Index { index: 5, len: 5 }));
+        for mode in [LoopMode::Once, LoopMode::Repeat, LoopMode::Bounce] {
+            assert_eq!(playing(1, 10.0, mode).advance(3.0), None);
+        }
+    }
+
+    #[test]
+    fn once_stops_at_the_end_and_plays_again_from_the_start() {
+        let mut p = playing(3, 1.0, LoopMode::Once);
+        assert_eq!(p.advance(9.0), Some(2));
+        assert!(!p.is_playing());
+        assert_eq!(p.wanted(4), [2]);
+        p.play();
+        assert_eq!((p.current(), p.is_playing()), (0, true));
+    }
+
+    #[test]
+    fn wanted_frames_are_the_ones_playing_reaches_next() {
+        for mode in [LoopMode::Once, LoopMode::Repeat, LoopMode::Bounce] {
+            for ahead in 0..12 {
+                let mut p = playing(5, 1.0, mode);
+                p.advance(f64::from(ahead));
+                let wanted = p.wanted(9);
+                assert_eq!(p.wanted(2), wanted[..wanted.len().min(2)]);
+                let mut seen = vec![p.current()];
+                for _ in 0..10 {
+                    if let Some(i) = p.advance(1.0).filter(|i| !seen.contains(i)) {
+                        seen.push(i);
+                    }
+                }
+                assert_eq!(wanted, seen, "{mode:?} after {ahead}");
+            }
+        }
+        assert_eq!(playing(5, 1.0, LoopMode::Repeat).wanted(0), [0_usize; 0]);
+    }
+
+    #[test]
+    fn bounds_hold_and_the_current_frame_stays_under_random_use() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut cache = FrameCache::new(5, 1000).unwrap();
+        let mut open: Vec<Ticket> = Vec::new();
+        let mut current = 0;
+        let (mut stored, mut late) = (0, 0);
+        for _ in 0..20_000 {
+            let had = cache.contains(current);
+            match random(5) {
+                0 => {
+                    current = random(30);
+                    let wanted: Vec<_> = (0..=random(8)).map(|k| (current + k) % 30).collect();
+                    open.extend(cache.plan(&wanted));
+                }
+                1 => open.push(cache.request(random(30))),
+                2 => {
+                    let i = random(30);
+                    assert_eq!(cache.get(i).copied().unwrap_or(i), i);
+                }
+                _ if !open.is_empty() => {
+                    // Mostly recent tickets, some of them void by now.
+                    let back = random(open.len().min(8)) + 1;
+                    let t = open.remove(open.len() - back);
+                    let is_open = cache.is_open(t);
+                    let kept = cache.accept(t, t.index(), random(500));
+                    assert!(is_open || !kept);
+                    stored += usize::from(kept);
+                    late += usize::from(!is_open);
+                    assert!(!had || cache.contains(current));
+                    assert!(t.index() != current || !is_open || kept);
+                }
+                _ => {}
+            }
+            assert!(cache.len() <= 5 && cache.bytes() <= 1000);
+        }
+        assert!(stored > 1000 && late > 1000, "{stored} stored, {late} late");
+    }
+
+    #[test]
+    fn late_answers_are_dropped() {
+        let mut cache = FrameCache::new(4, 100).unwrap();
+        let first = cache.plan(&[0, 1]);
+        assert_eq!(first.iter().map(Ticket::index).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(cache.plan(&[0, 1]), [], "both are on their way");
+        let second = cache.plan(&[1, 2]);
+        assert_eq!(second.iter().map(Ticket::index).collect::<Vec<_>>(), [2]);
+        assert!(!cache.accept(first[0], "gone by", 1));
+        assert!(cache.accept(first[1], "still wanted", 1));
+        assert!(!cache.accept(first[1], "twice", 1));
+        assert_eq!(cache.get(1), Some(&"still wanted"));
+
+        let newer = cache.request(2);
+        assert!(!cache.accept(second[0], "replaced", 1));
+        assert!(cache.accept(newer, "newer", 1));
+
+        let old_field = cache.request(3);
+        cache.invalidate();
+        assert!(cache.is_empty());
+        let new_field = cache.request(3);
+        assert!(!cache.accept(old_field, "other field", 1));
+        assert!(cache.accept(new_field, "this field", 1));
+        // A ticket of another cache, as of the other side of a comparison, is no use here.
+        let other = FrameCache::<()>::new(1, 1).unwrap().request(3);
+        cache.request(3);
+        assert!(!cache.accept(other, "other cache", 1));
+    }
+
+    #[test]
+    fn the_least_recently_used_frame_goes_first() {
+        let mut cache = FrameCache::new(3, 100).unwrap();
+        for i in 0..3 {
+            let t = cache.request(i);
+            assert!(cache.accept(t, i, 10));
+        }
+        cache.get(0);
+        let t = cache.request(3);
+        assert!(cache.accept(t, 3, 10));
+        assert_eq!(
+            [0, 1, 2, 3].map(|i| cache.contains(i)),
+            [true, false, true, true]
+        );
+    }
+
+    #[test]
+    fn what_found_no_room_is_not_loaded_over_and_over() {
+        let mut cache = FrameCache::new(8, 100).unwrap();
+        let wanted = [0, 1, 2];
+        let kept: Vec<_> = cache
+            .plan(&wanted)
+            .into_iter()
+            .map(|t| cache.accept(t, (), 50))
+            .collect();
+        assert_eq!(kept, [true, true, false]);
+        assert_eq!(cache.plan(&wanted), []);
+        let next = cache.plan(&[2, 3]);
+        assert_eq!(next.iter().map(Ticket::index).collect::<Vec<_>>(), [2, 3]);
+        // Larger than the cache: dropped, and not asked for again although it is current.
+        assert!(!cache.accept(next[0], (), 101));
+        assert_eq!(cache.plan(&[2, 3]), []);
+
+        // A load that failed may be tried again.
+        cache.cancel(3);
+        assert_eq!(cache.plan(&[2, 3]).len(), 1);
+    }
+}

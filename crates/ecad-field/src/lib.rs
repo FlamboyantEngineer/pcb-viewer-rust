@@ -9,7 +9,6 @@
 //! - [`grid`]: values on a flat grid, registered to a place.
 //! - [`scale`]: one colour scale for every view, its bounds and its ticks.
 //! - [`palette`]: the colours of a scale.
-//! - [`frame`]: which frame a field belongs to.
 //! - [`phasor`]: complex amplitudes to magnitudes, phases and the vector at a moment.
 //! - [`arrows`]: vectors at points to arrows to draw.
 //! - [`trace`]: lines that follow a vector field, and paths a host has.
@@ -17,6 +16,10 @@
 //! - [`contour`]: lines of equal value on a grid.
 //! - [`cut`]: where a plane cuts a mesh, and the faces it leaves.
 //! - [`mod@profile`]: values along a line.
+//! - [`frame`]: which frame a field belongs to.
+//! - [`playback`]: stepping through frames, and a bounded cache of them.
+//! - [`compare`]: the difference of two fields that passed the checks for one.
+//! - [`hotspot`]: the most extreme samples.
 //!
 //! Nothing here computes a field quantity, converts a unit or reads a file.
 //!
@@ -34,13 +37,16 @@
 
 pub mod arrows;
 mod chain;
+pub mod compare;
 pub mod contour;
 pub mod cut;
 pub mod frame;
 pub mod geometry;
 pub mod grid;
+pub mod hotspot;
 pub mod palette;
 pub mod phasor;
+pub mod playback;
 pub mod profile;
 pub mod sample;
 pub mod scale;
@@ -48,13 +54,16 @@ pub mod trace;
 pub mod volume;
 
 pub use arrows::{Arrow, ArrowLength, ArrowStyle, Arrows, Basis, Surface};
+pub use compare::{CompareError, Compatible, Coverage, FrameMatch, Stated};
 pub use contour::{Contour, Contours, contours};
 pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
 pub use frame::{FieldInfo, FrameId};
 pub use geometry::{Plane, Transform, V3};
 pub use grid::{Grid2, GridHit, Interpolation};
+pub use hotspot::{Extreme, Hotspot, grid_hotspots, hotspots};
 pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};
+pub use playback::{FrameCache, LoopMode, Playback, Ticket};
 pub use profile::{ProfilePoint, Spacing, profile, profile_on};
 pub use sample::{Reading, Samples, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
