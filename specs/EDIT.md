@@ -90,7 +90,8 @@ New copper and moved parts are checked against the board as it is now.
   belongs to it. The rest is applied.
 - **5.8** `Report::board` is the board as it was read last: after the burst, after it was taken back, or as it is when
   nothing fitted. `Report::changed_after` names the areas that someone else changed after the burst, such as while the
-  tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change.
+  tool's own check ran. Rounding by up to 100 nm of what the burst itself made is no change, and neither is a net that
+  the tool drops with the last item on it.
 - **5.9** `preview` goes the same way as `run`, bonded nets, planning again and 5.7 included, and stops before the first
   check and the burst. Its report has what would be applied, left out and warned about.
 
