@@ -1,8 +1,8 @@
 //! Draws the pictures of the README from the demo design into `docs/images`.
 //!
 //! `pictures [DIR]` writes `board.png` and `net.png` (`ecad-raster`), `return-path.png` (its
-//! return path check), and `schematic.png` and `board-3d.png` (the `ecad-egui` views). The
-//! views are drawn without a window: they need a system EGL with OpenGL ES 3, such as Mesa's
+//! return path check), and `schematic.png`, `board-3d.png` and `model-edit.png` (the `ecad-egui`
+//! views). The views are drawn without a window: they need a system EGL with OpenGL ES 3, such as Mesa's
 //! software renderer on Linux. Where that is missing the first three are written and the
 //! program says what is left out.
 #![expect(unsafe_code, reason = "Loading EGL and reading the frame back")]
@@ -20,6 +20,9 @@ use ecad_raster::{CaptureRequest, FrameSpec, Image, ImageSpec, capture};
 use egui_glow::glow::{self, HasContext as _};
 use pcb_scene3d::SceneOptions;
 use pcb_scene3d::loaders::NoModels;
+
+#[path = "pictures/model_edit.rs"]
+mod model_edit;
 
 type Error = Box<dyn std::error::Error>;
 
@@ -82,7 +85,7 @@ fn main() -> Result<(), Error> {
     let mut offscreen = match Offscreen::new() {
         Ok(offscreen) => offscreen,
         Err(error) => {
-            println!("no EGL with OpenGL ES 3 ({error}): schematic.png and board-3d.png left out");
+            println!("no EGL with OpenGL ES 3 ({error}): the pictures of the views are left out");
             return Ok(());
         }
     };
@@ -108,7 +111,28 @@ fn main() -> Result<(), Error> {
     let image = offscreen.draw(size, |ui| {
         view.show(ui, &BTreeSet::new());
     })?;
-    save("board-3d.png", &image)
+    save("board-3d.png", &image)?;
+
+    let [before, after] = model_edit::scenes()?;
+    let mut views = [before, after].map(|scene| Scene3dView::new(Arc::new(scene)));
+    for view in &mut views {
+        view.camera.yaw = 38.0;
+        view.camera.pitch = 34.0;
+    }
+    let show = |views: &mut [Scene3dView; 2], ui: &mut egui::Ui| {
+        ui.columns(2, |columns| {
+            for (view, ui) in views.iter_mut().zip(columns) {
+                view.show(ui, &BTreeSet::new());
+            }
+        });
+    };
+    let size = [1100.0, 420.0];
+    offscreen.draw(size, |ui| show(&mut views, ui))?;
+    for view in &mut views {
+        view.camera.distance *= 0.84;
+    }
+    let image = offscreen.draw(size, |ui| show(&mut views, ui))?;
+    save("model-edit.png", &image)
 }
 
 /// An OpenGL ES 3 context without a window, and egui on it.

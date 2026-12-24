@@ -1,7 +1,7 @@
 # 3D scene
 
 `pcb-scene3d` builds triangles for a board: body, copper, coatings and component frames. Component
-models are in [MODELS.md](MODELS.md), frames in PV-CONV-2 and PV-CONV-3.
+models are in [MODELS.md](MODELS.md), their repair in [MODEL-EDIT.md](MODEL-EDIT.md), frames in PV-CONV-2 and PV-CONV-3.
 
 Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `scene.rs`,
 `surfaces.rs`, `copper_stack.rs`, `stackup_depths.rs`, `stack_regions.rs` and `net_overlay.rs`.
