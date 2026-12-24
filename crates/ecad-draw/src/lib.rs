@@ -44,16 +44,15 @@ mod endings;
 pub mod font;
 #[cfg(feature = "liberation-fonts")]
 pub mod lettering;
-mod owner;
 pub mod sheet;
 pub mod tess;
 #[cfg(feature = "liberation-fonts")]
 mod truetype;
 
+pub use ecad_model::owner::{Owner, OwnerKind, OwnerKinds};
 #[cfg(feature = "images")]
 pub use embedded::Pixels;
 pub use endings::{body_prims, ending_prims, graphic_prims};
-pub use owner::{OwnerKind, OwnerKinds};
 
 use std::collections::HashMap;
 
@@ -180,48 +179,20 @@ impl Bounds {
     }
 }
 
-/// The model object a primitive belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Owner {
-    /// A board component, by index in `Board::components`.
-    Component(usize),
-    /// A board pad, by index in `Board::pads`.
-    Pad(usize),
-    /// A track, by index in `Board::tracks`.
-    Track(usize),
-    /// A via, by index in `Board::vias`.
-    Via(usize),
-    /// A zone, by index in `Board::zones`.
-    Zone(usize),
-    /// A schematic symbol, by index in `Sheet::symbols`.
-    Symbol(usize),
-    /// A text field on a schematic symbol.
-    Field {
-        /// Symbol index.
-        symbol: usize,
-        /// Index in the symbol's field list, including hidden fields.
-        field: usize,
-    },
-    /// A pin of a schematic symbol.
-    Pin {
-        /// Symbol index.
-        symbol: usize,
-        /// Pin index.
-        pin: usize,
-    },
-    /// A net label or port, by index in `Sheet::labels`.
-    Label(usize),
-    /// A wire, by index in `Sheet::wires`.
-    Wire(usize),
-    /// A hierarchical sheet symbol, by index in `Sheet::sheet_symbols`.
-    SheetSymbol(usize),
-    /// A pin of a hierarchical sheet symbol.
-    SheetPin {
-        /// Sheet symbol index.
-        sheet: usize,
-        /// Pin index.
-        pin: usize,
-    },
+impl Bounds {
+    /// The box around `owners`, for framing them, from the bounds of
+    /// [`Drawing::owner_bounds`](Drawing::owner_bounds). `None` when none of them is
+    /// drawn.
+    pub fn around(
+        bounds: &HashMap<Owner, Bounds>,
+        owners: impl IntoIterator<Item = Owner>,
+    ) -> Option<Bounds> {
+        let mut all = Bounds::EMPTY;
+        for b in owners.into_iter().filter_map(|o| bounds.get(&o)) {
+            all.union(b);
+        }
+        (!all.is_empty()).then_some(all)
+    }
 }
 
 /// Horizontal and vertical text anchoring.

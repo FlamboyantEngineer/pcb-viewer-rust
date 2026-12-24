@@ -1,11 +1,11 @@
 //! Lookups by name and by place, for programs that link a schematic, a board and lists.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use ecad_model::Design;
 use ecad_model::board::NetId;
+use ecad_model::{Board, Design, Owner};
 
 use crate::{LabelRef, NetRow, PinRef, Project, annotated};
 
@@ -49,6 +49,15 @@ pub enum Mention {
     Pin(usize, String),
     /// A net, by the name that [`DesignIndex`] answers with.
     Net(String),
+}
+
+/// What a drawn object stands for in the whole design, see [`DesignIndex::board_hit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hit<'a> {
+    /// Designator of the part.
+    pub part: Option<&'a str>,
+    /// The net, by the name that [`DesignIndex`] answers with.
+    pub net: Option<&'a str>,
 }
 
 impl DesignIndex {
@@ -216,6 +225,100 @@ impl DesignIndex {
     /// The pads on a board net, as indices into the board's pads.
     pub fn pads_of_net(&self, net: NetId) -> &[usize] {
         self.pads.get(&net).map_or(&[], Vec::as_slice)
+    }
+
+    /// The part and the net of an object of the board: the part of a component or pad, and the net of a pad, track, via
+    /// or zone. `board` is that of the design.
+    pub fn board_hit<'a>(&'a self, board: &'a Board, owner: Owner) -> Hit<'a> {
+        let part = match owner {
+            // The copper of a footprint is a net to whoever points at it.
+            Owner::Track(_) | Owner::Zone(_) => None,
+            _ => owner.component(board),
+        };
+        let part = part.and_then(|i| board.components.get(i));
+        Hit {
+            part: part.map(|c| &*c.designator).filter(|d| !d.is_empty()),
+            net: owner.net(board).and_then(|net| self.shown_net(net)),
+        }
+    }
+
+    /// What a click on the board selects, from the objects under it with the most specific first: a part, or without one
+    /// the net of a track, via or zone. Never both, since a part can lie over copper that has nothing to do with it. A
+    /// pad of no part is neither; it can only be selected itself.
+    pub fn board_pick<'a>(&'a self, board: &'a Board, owners: &[Owner]) -> Hit<'a> {
+        let part = owners.iter().find_map(|&o| self.board_hit(board, o).part);
+        if part.is_some() {
+            return Hit { part, net: None };
+        }
+        let copper = owners.iter().filter(|o| !matches!(o, Owner::Pad(_)));
+        let net = copper
+            .into_iter()
+            .find_map(|&o| self.board_hit(board, o).net);
+        Hit { part: None, net }
+    }
+
+    /// The part and the net of an object of a sheet instance: the part of a symbol, field or pin, and the net of a pin,
+    /// wire or label. `project` is the analysis that the index is of.
+    pub fn sheet_hit<'a>(&'a self, project: &'a Project, instance: usize, owner: Owner) -> Hit<'a> {
+        let part = |symbol| {
+            let part = self.component_of_symbol(instance, symbol)?;
+            Some(project.components.get(part)?.designator.as_str()).filter(|d| !d.is_empty())
+        };
+        let (symbol, net) = match owner {
+            Owner::Symbol(symbol) | Owner::Field { symbol, .. } => (Some(symbol), None),
+            Owner::Pin { symbol, pin } => {
+                let pin = PinRef {
+                    instance,
+                    symbol,
+                    pin,
+                };
+                (Some(symbol), self.net_of_pin(pin))
+            }
+            Owner::Wire(wire) => (None, self.net_of_wire(instance, wire)),
+            Owner::Label(label) => (None, self.net_of_label(instance, LabelRef::Label { label })),
+            _ => (None, None),
+        };
+        Hit {
+            part: symbol.and_then(part),
+            net,
+        }
+    }
+
+    /// The components of the board to highlight for parts, by designator: every place of each.
+    pub fn board_owners(&self, parts: &BTreeSet<String>) -> BTreeSet<Owner> {
+        let places = parts.iter().flat_map(|part| self.placements(part));
+        places.map(|&i| Owner::Component(i)).collect()
+    }
+
+    /// The objects of a sheet instance to highlight for parts and nets: the symbols of the parts, and the pins, wires and
+    /// labels of the nets. `project` is the analysis that the index is of.
+    pub fn sheet_owners(
+        &self,
+        project: &Project,
+        instance: usize,
+        parts: &BTreeSet<String>,
+        nets: &BTreeSet<String>,
+    ) -> BTreeSet<Owner> {
+        let chosen = project
+            .components
+            .iter()
+            .filter(|c| parts.contains(&c.designator));
+        let symbols = chosen
+            .flat_map(|c| &c.symbols)
+            .filter(|s| s.instance == instance);
+        let mut out: BTreeSet<Owner> = symbols.map(|s| Owner::Symbol(s.symbol)).collect();
+        let nets = nets.iter().filter_map(|name| self.schematic_net(name));
+        for net in nets.filter_map(|i| project.nets.get(i)) {
+            let here = |(at, item): &(usize, usize)| (*at == instance).then_some(*item);
+            let pins = net.pins.iter().filter(|p| p.instance == instance);
+            out.extend(pins.map(|p| Owner::Pin {
+                symbol: p.symbol,
+                pin: p.pin,
+            }));
+            out.extend(net.wires.iter().filter_map(here).map(Owner::Wire));
+            out.extend(net.labels.iter().filter_map(here).map(Owner::Label));
+        }
+        out
     }
 
     /// The first part, pin or net that `text` names, with its place in the text. Search again after its end for the

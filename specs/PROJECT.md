@@ -96,6 +96,9 @@ Sources: `crates/ecad-project/src/`. Tests: `crates/ecad-project/tests/`.
 - **7.4** `next_mention` finds the first part, pin or net that a text names. Names are whole and spelled as
   in the design, and the longest wins. A pin follows its part after `.`, `:`, ` pin ` or ` pad `, and
   must exist. A designator that is not final (1.3) is not found.
+- **7.5** `board_hit` and `sheet_hit` give the part and the net of an `Owner`, as the drawings name their
+  objects, and `board_owners` and `sheet_owners` the objects to highlight for parts and nets. `board_pick`
+  says what a click on the board selects: a part, or else the net of the copper there, never both.
 
 ## PV-PRJ-8 Comparing designs
 

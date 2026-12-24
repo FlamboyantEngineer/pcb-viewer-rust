@@ -30,7 +30,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   outside the outline removes and adds nothing. The drawings of boards and shapes hold such polygons
   as separate simple fills, for which every fill rule gives the same picture;
   `tess::resolve_fill` does the same for other rings.
-- **1.10** `Owner::net` and `Owner::component` give the net and the component behind a board owner: the
+- **1.10** `Owner` is a type of `ecad-model`, so that an analysis can answer for what is drawn.
+  `Owner::net` and `Owner::component` give the net and the component behind a board owner: the
   component of a pad, and of a track or zone that is part of a footprint. An index the board does
   not have, and an owner on a sheet, give `None`.
 - **1.11** With the feature `images`, `Image::pixels` reads an embedded PNG, JPEG or BMP, told by its

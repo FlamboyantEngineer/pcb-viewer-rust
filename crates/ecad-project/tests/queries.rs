@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use ecad_model::board::{Board, Component, Net, Pad, TestPoint};
+use ecad_model::board::{Board, Component, Net, Pad, TestPoint, Track};
 use ecad_model::geometry::{Point, Text, TextStyle};
 use ecad_model::schematic::{
     LabelKind, LabelShape, NetLabel, Pin, SchSymbol, Schematic, Sheet, SheetInstance, SheetSymbol,
     Wire,
 };
-use ecad_model::{Design, SourceFormat, Variant, VariantPart};
+use ecad_model::{Design, Owner, SourceFormat, Variant, VariantPart};
 use ecad_project::{
-    ChangedField, DesignIndex, LabelRef, Mention, PinRef, Project, compare, label_links,
+    ChangedField, DesignIndex, Hit, LabelRef, Mention, PinRef, Project, compare, label_links,
     label_targets,
 };
 
@@ -443,6 +443,68 @@ fn the_index_links_what_is_drawn_to_parts_and_nets() {
     assert_eq!(index.component_of_symbol(0, 1), index.component("R1"));
     assert_eq!(index.component_of_symbol(0, 0), None);
     assert_eq!(index.sheets_of(&project, "R2"), [0, 1]);
+}
+
+#[test]
+fn a_click_selects_a_part_or_a_net_in_every_view() {
+    // PV-PRJ-7.5
+    let mut design = linked();
+    let board = design.board.as_mut().unwrap();
+    let line = ecad_model::geometry::Shape::Line {
+        start: Point::ZERO,
+        end: Point::from_mm(1.0, 0.0),
+    };
+    let track = |net, component| Track {
+        layer: ecad_model::Layer::TOP_COPPER,
+        width: 1,
+        shape: line.clone(),
+        net: Some(net),
+        component,
+    };
+    board.tracks = vec![track(0, None), track(3, Some(0))];
+    let loose = Pad {
+        net: Some(3),
+        ..Pad::default()
+    };
+    board.pads.push(loose);
+    let loose = Owner::Pad(board.pads.len() - 1);
+    let project = Project::analyze(&design, None);
+    let index = DesignIndex::new(&design, &project);
+    let board = design.board.as_ref().unwrap();
+    let wired = "Net-(R1-Pad2)";
+    let hit = |part, net| Hit { part, net };
+
+    let pad = index.board_hit(board, Owner::Pad(1));
+    assert_eq!(pad, hit(Some("R1"), Some(wired)));
+    let logo = index.board_hit(board, Owner::Component(4));
+    assert_eq!(logo, hit(Some("LOGO"), None), "artwork can be selected");
+    // The track of a footprint is copper to whoever clicks it.
+    let own = index.board_hit(board, Owner::Track(1));
+    assert_eq!(own, hit(None, Some("SHIELD")));
+    assert_eq!(index.board_hit(board, Owner::Via(9)), Hit::default());
+
+    let over = [Owner::Track(0), Owner::Component(0)];
+    assert_eq!(index.board_pick(board, &over), hit(Some("R1"), None));
+    let copper = [loose, Owner::Track(0)];
+    assert_eq!(index.board_pick(board, &copper), hit(None, Some(wired)));
+    assert_eq!(index.board_pick(board, &[loose]), Hit::default());
+
+    let on_sheet = |owner| index.sheet_hit(&project, 0, owner);
+    let pin = Owner::Pin { symbol: 2, pin: 0 };
+    assert_eq!(on_sheet(pin), hit(Some("R2"), Some(wired)));
+    assert_eq!(on_sheet(Owner::Symbol(1)), hit(Some("R1"), None));
+    assert_eq!(on_sheet(Owner::Symbol(0)), Hit::default(), "a supply");
+    assert_eq!(on_sheet(Owner::Label(0)), hit(None, Some("VCC")));
+
+    let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+    let placed = index.board_owners(&names(&["R1", "R99"]));
+    assert_eq!(placed, [0, 3].map(Owner::Component).into());
+    // The board's name of a net finds the wires of the schematic too.
+    let lit = index.sheet_owners(&project, 0, &names(&["R1"]), &names(&["Net-(R2-Pad1)"]));
+    assert!(lit.contains(&Owner::Symbol(1)) && !lit.contains(&Owner::Symbol(2)));
+    assert!(lit.contains(&pin) && lit.contains(&Owner::Wire(0)));
+    let elsewhere = index.sheet_owners(&project, 7, &names(&["R1"]), &names(&[wired]));
+    assert!(elsewhere.is_empty());
 }
 
 #[test]

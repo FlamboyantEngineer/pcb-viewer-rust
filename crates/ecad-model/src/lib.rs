@@ -64,6 +64,7 @@ pub mod layer;
 pub mod length;
 mod names;
 pub mod outline;
+pub mod owner;
 pub mod schematic;
 
 #[cfg(feature = "serde")]
@@ -72,6 +73,7 @@ use serde::{Deserialize, Serialize};
 pub use board::Board;
 pub use geometry::{Coord, Point};
 pub use layer::{Layer, Side};
+pub use owner::Owner;
 pub use schematic::Schematic;
 
 use std::collections::BTreeMap;

@@ -1,11 +1,51 @@
-//! What kind of object an [`Owner`] is, which kinds can be picked, and what lies behind a
-//! board owner.
+//! Names for the objects of a board or sheet, for whoever draws, picks or selects them: the
+//! object by its index, what kind of object it is, and what lies behind it.
 
-use std::collections::HashMap;
+use crate::Board;
 
-use ecad_model::Board;
-
-use crate::{Bounds, Owner};
+/// An object of a board or of a sheet, such as the one a drawn primitive belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Owner {
+    /// A board component, by index in `Board::components`.
+    Component(usize),
+    /// A board pad, by index in `Board::pads`.
+    Pad(usize),
+    /// A track, by index in `Board::tracks`.
+    Track(usize),
+    /// A via, by index in `Board::vias`.
+    Via(usize),
+    /// A zone, by index in `Board::zones`.
+    Zone(usize),
+    /// A schematic symbol, by index in `Sheet::symbols`.
+    Symbol(usize),
+    /// A text field on a schematic symbol.
+    Field {
+        /// Symbol index.
+        symbol: usize,
+        /// Index in the symbol's field list, including hidden fields.
+        field: usize,
+    },
+    /// A pin of a schematic symbol.
+    Pin {
+        /// Symbol index.
+        symbol: usize,
+        /// Pin index.
+        pin: usize,
+    },
+    /// A net label or port, by index in `Sheet::labels`.
+    Label(usize),
+    /// A wire, by index in `Sheet::wires`.
+    Wire(usize),
+    /// A hierarchical sheet symbol, by index in `Sheet::sheet_symbols`.
+    SheetSymbol(usize),
+    /// A pin of a hierarchical sheet symbol.
+    SheetPin {
+        /// Sheet symbol index.
+        sheet: usize,
+        /// Pin index.
+        pin: usize,
+    },
+}
 
 /// The kind of object an [`Owner`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -119,21 +159,5 @@ impl Owner {
             _ => None,
         }
         .filter(|&i| i < board.components.len())
-    }
-}
-
-impl Bounds {
-    /// The box around `owners`, for framing them, from the bounds of
-    /// [`Drawing::owner_bounds`](crate::Drawing::owner_bounds). `None` when none of them is
-    /// drawn.
-    pub fn around(
-        bounds: &HashMap<Owner, Bounds>,
-        owners: impl IntoIterator<Item = Owner>,
-    ) -> Option<Bounds> {
-        let mut all = Bounds::EMPTY;
-        for b in owners.into_iter().filter_map(|o| bounds.get(&o)) {
-            all.union(b);
-        }
-        (!all.is_empty()).then_some(all)
     }
 }

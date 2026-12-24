@@ -59,7 +59,7 @@ pub use connectivity::{
     LabelRef, PinRef, SchNet, child_instance, label_links, label_targets, label_targets_for_format,
     natural_cmp, schematic_nets,
 };
-pub use index::{DesignIndex, Mention};
+pub use index::{DesignIndex, Hit, Mention};
 
 /// Net name to the names of the nets it meets on the other side.
 type NetMap<'a> = BTreeMap<&'a str, Vec<String>>;
