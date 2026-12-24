@@ -556,6 +556,13 @@ fn fan(points: &mut [[f64; 2]], out: &mut Vec<[[f64; 2]; 3]>) {
 /// `CUT` in `scene.frag`, beside the numbers of [`super::Surface`].
 pub(crate) const SHADING: i32 = 11;
 
+/// The distance between the lines of the hatch in a scene of this size, in millimetres. It is the same
+/// on all faces of a cut.
+pub(crate) fn hatch((low, high): ([f32; 3], [f32; 3])) -> f32 {
+    let sides = low.iter().zip(&high).map(|(a, b)| (b - a).max(0.0));
+    sides.map(|side| side * side).sum::<f32>().sqrt() / 100.0
+}
+
 /// The colour of a cut face: that of its body, half way to grey, so that it is not taken for the
 /// surface of the body or for a value of a field.
 pub(crate) fn muted([r, g, b, a]: [f32; 4]) -> [f32; 4] {

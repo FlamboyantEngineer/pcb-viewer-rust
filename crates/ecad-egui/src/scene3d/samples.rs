@@ -105,7 +105,7 @@ impl Scene3dView {
             sights: [with(None), with(clip)],
         };
         for (i, marks) in self.vectors.marks.list.iter().enumerate() {
-            if !marks.visible || !self.is_of_a_field(marks) {
+            if self.shows_materials() || !marks.visible || !self.is_of_a_field(marks) {
                 continue;
             }
             for (k, mesh) in marks.meshes().enumerate() {
@@ -136,7 +136,7 @@ impl Scene3dView {
     }
 
     pub(super) fn mark(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<MarkProbe> {
-        if self.vectors.marks.list.is_empty() {
+        if self.shows_materials() || self.vectors.marks.list.is_empty() {
             return None;
         }
         let key = PickKey {
