@@ -30,7 +30,7 @@ keys: view side camera yaw pitch distance target projection center scale hide li
       field on around isolines gaps range pad probe arrows lines phase retrace seeds
       length spacing ontop cut cutat cutflip cuts slab plane planeat planeflip source
       handle seccenter secscale edges onlygaps marks hotspots profile along figure
-      frame play compare restore";
+      frame play compare restore case show";
 
 /// The command line, read.
 #[derive(Debug, PartialEq)]

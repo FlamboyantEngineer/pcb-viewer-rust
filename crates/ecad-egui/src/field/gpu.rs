@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use ecad_field::cycle::Amplitudes;
+use ecad_field::geometry::{cross, dot};
 use ecad_field::{ColorScale, Cycle, Grid2, Interpolation, Palette, Samples, Stamp, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
@@ -652,11 +653,30 @@ impl FieldGpu {
                 gl.enable_vertex_attrib_array(3);
                 gl.vertex_attrib_pointer_f32(3, 3, glow::UNSIGNED_BYTE, true, flags + 4, flags);
             }
-            if apart {
-                gl.draw_arrays(glow::TRIANGLES, 0, count);
+            // A closed body seen through shows its far side behind its near side, whatever the order
+            // of its triangles is. A mirrored one winds the other way.
+            let hidden = if is_mirrored(&draw.mesh.transform) {
+                [glow::BACK, glow::FRONT]
             } else {
-                gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
+                [glow::FRONT, glow::BACK]
+            };
+            let passes: &[u32] = if draw.scale.opacity() < 1.0 {
+                gl.enable(glow::CULL_FACE);
+                &hidden
+            } else {
+                // Nothing is culled in the one pass.
+                &hidden[..1]
+            };
+            for side in passes {
+                gl.cull_face(*side);
+                if apart {
+                    gl.draw_arrays(glow::TRIANGLES, 0, count);
+                } else {
+                    gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, 0);
+                }
             }
+            gl.cull_face(glow::BACK);
+            gl.disable(glow::CULL_FACE);
             for at in 2..=4 {
                 gl.disable_vertex_attrib_array(at);
             }
@@ -711,6 +731,12 @@ impl FieldGpu {
         made.palettes.insert(Palette::Viridis, palette);
         made
     }
+}
+
+/// Whether a transform, column-major, turns a body into its mirror image.
+fn is_mirrored(m: &[f32; 16]) -> bool {
+    let column = |k: usize| [m[k], m[k + 1], m[k + 2]].map(f64::from);
+    dot(cross(column(0), column(4)), column(8)) < 0.0
 }
 
 /// A texture whose texels are read as they are. `None` when the driver refuses it.

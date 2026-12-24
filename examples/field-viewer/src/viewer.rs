@@ -22,6 +22,7 @@ use crate::board::{BoardError, BoardScene, LAYERS};
 use crate::diagnostics::{self, Checked, Data};
 use crate::fields::{FRAMES, Field, NOTICE};
 use crate::heatmap::heatmap;
+use crate::physics::stage::{self, Stage};
 use crate::planes;
 use crate::review::{self, Frames, Loaded};
 use crate::state::{Compare, Covered, Cuts, Orbit, Panes, Sampled, Source, State};
@@ -221,6 +222,7 @@ struct Kept {
 pub struct Viewer {
     /// The board and its scene.
     pub board: BoardScene,
+    stage: Stage,
     /// The 3D view.
     pub scene: Scene3dView,
     /// The 2D view.
@@ -291,6 +293,7 @@ impl Viewer {
                 hovered: None,
                 clicked: None,
             },
+            stage: Stage::default(),
             scene,
             drawing,
             drawings,
@@ -326,6 +329,7 @@ impl Viewer {
     pub fn set_state(&mut self, state: State) {
         self.state = state;
         self.place = [true; 3];
+        self.stage.place();
         self.pinned = None;
         self.kept = Kept::default();
     }
@@ -333,6 +337,9 @@ impl Viewer {
     /// Whether the last frame showed the state with its cameras in every open view, and no lines are
     /// on their way.
     pub fn settled(&self) -> bool {
+        if self.state.case.is_some() {
+            return self.stage.settled(&self.state);
+        }
         let [scene, drawing, section] = self.place;
         !self.vectors.work.is_running()
             && self.has_frame()
@@ -582,12 +589,23 @@ impl Viewer {
         // The same picture whatever theme the system or the browser has.
         ui.ctx().set_theme(egui::Theme::Dark);
         let narrow = ui.available_width() < NARROW;
+        if let Some(case) = self.state.case {
+            self.stage.show(ui, case, &mut self.state, narrow);
+            if self.state.case.is_none() {
+                // Back to the board, seen as at the start.
+                self.place[0] = true;
+            }
+            return;
+        }
         // Before the controls, so that they name the frame that the views show.
         let data = Arc::clone(&self.board.data);
         self.frames.update(ui.ctx(), &data, &mut self.state);
         if !self.state.checks.figure {
             let before = self.state.clone();
             egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
+            if self.state.case.is_some() {
+                return ui.ctx().request_repaint();
+            }
             if self.state != before {
                 self.frames.update(ui.ctx(), &data, &mut self.state);
             }
@@ -1035,6 +1053,11 @@ impl Viewer {
         let state = &mut self.state;
         let (mut keep, mut back) = (false, false);
         ui.horizontal_wrapped(|ui| {
+            if stage::picker(ui, state) {
+                self.stage.place();
+                ui.ctx().request_repaint();
+            }
+            ui.separator();
             let mut panes = state.panes;
             if narrow {
                 if panes == Panes::Both {
@@ -1663,5 +1686,25 @@ mod tests {
                 .replace("lid=on", "lid=off"),
             before
         );
+    }
+    #[test]
+    fn a_case_takes_the_window_and_gives_the_board_back() {
+        let mut v = viewer("case=charge distance=33 show=lines");
+        assert!(!v.settled());
+        frame(&mut v, 1000.0);
+        // The camera of a state is taken after the first picture.
+        frame(&mut v, 1000.0);
+        assert!(v.settled());
+        assert_eq!(v.state().orbit.distance, Some(33.0));
+        let mut wave = viewer("case=wave frame=5");
+        frame(&mut wave, 400.0);
+        assert!(wave.settled() && wave.state().play);
+        assert_eq!(wave.state().frame, 5);
+        wave.state.open(None);
+        wave.place[0] = true;
+        frame(&mut wave, 1000.0);
+        assert!(wave.settled());
+        assert_eq!((wave.state().case, wave.state().play), (None, false));
+        assert!(wave.scene.camera.distance > 40.0, "the board fits again");
     }
 }

@@ -74,6 +74,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
   are not drawn are freed.
 - **4.11** The shader works out the phase of a `Cycle`. The amplitudes are uploaded once, and another
   angle uploads nothing.
+- **4.12** Where a scale is see-through, the triangles of a surface that face away are drawn before those
+  that face the eye. A closed surface looks the same in whatever order its triangles come.
 - **4.5** A layer of another revision is not drawn and not probed until its scene is back.
 - **4.6** Meshes that load later or are filtered keep the values given for them.
 - **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of

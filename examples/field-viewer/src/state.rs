@@ -11,6 +11,7 @@ use ecad_model::layer::Side;
 use crate::board::LAYERS;
 use crate::diagnostics::Checks;
 use crate::fields::{FRAMES, Field};
+use crate::physics::Case;
 use crate::vectors::{Length, Seeds, VectorField};
 
 /// Which views are open. A narrow window shows one of them behind tabs.
@@ -95,9 +96,25 @@ pub enum Covered {
     Nothing,
 }
 
+/// What is drawn of a [`Case`] beside its bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Parts {
+    /// The colours: slices, spheres and discs.
+    pub colors: bool,
+    /// The field lines and the ways a law is summed along.
+    pub lines: bool,
+    /// The arrows.
+    pub arrows: bool,
+}
+
 /// Everything the window shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
+    /// `case=off` or one of [`Case::key`]: a small scene instead of the board. It turns the camera
+    /// to where the case is best seen from, so the words of the camera come after it.
+    pub case: Option<Case>,
+    /// `show=none` or some of `colors,lines,arrows`: what is drawn of the case.
+    pub parts: Parts,
     /// `view=both|3d|2d|section`.
     pub panes: Panes,
     /// `side=top|bottom`: the side the 2D view looks at.
@@ -182,6 +199,12 @@ impl Default for State {
     fn default() -> Self {
         let camera = OrbitCamera::default();
         Self {
+            case: None,
+            parts: Parts {
+                colors: true,
+                lines: true,
+                arrows: true,
+            },
             panes: Panes::Both,
             side: Side::Top,
             orbit: Orbit {
@@ -325,6 +348,18 @@ impl State {
         }
     }
 
+    /// Goes to a case or back to the board, with the camera and the clock where it starts.
+    pub fn open(&mut self, case: Option<Case>) {
+        let plain = Self::default();
+        self.case = case;
+        self.orbit = plain.orbit;
+        if let Some(case) = case {
+            [self.orbit.yaw, self.orbit.pitch] = case.seen_from();
+        }
+        self.frame = 0;
+        self.play = case.is_some_and(Case::moves);
+    }
+
     /// Changes one setting, given as `key=value`.
     ///
     /// # Errors
@@ -340,6 +375,24 @@ impl State {
 
     fn change(&mut self, key: &str, value: &str) -> Option<()> {
         match key {
+            "case" if value == "off" => self.open(None),
+            "case" => self.open(Some(Case::all().find(|c| c.key() == value)?)),
+            "show" => {
+                let mut parts = Parts {
+                    colors: false,
+                    lines: false,
+                    arrows: false,
+                };
+                for word in value.split(',').filter(|_| value != "none") {
+                    match word {
+                        "colors" => parts.colors = true,
+                        "lines" => parts.lines = true,
+                        "arrows" => parts.arrows = true,
+                        _ => return None,
+                    }
+                }
+                self.parts = parts;
+            }
             "view" => {
                 self.panes = match value {
                     "both" => Panes::Both,
@@ -506,6 +559,21 @@ impl std::fmt::Display for State {
             Side::Top => "top",
             Side::Bottom => "bottom",
         };
+        if let Some(case) = self.case {
+            write!(f, "case={} ", case.key())?;
+        }
+        let Parts {
+            colors,
+            lines,
+            arrows,
+        } = self.parts;
+        if !(colors && lines && arrows) {
+            let words = [(colors, "colors"), (lines, "lines"), (arrows, "arrows")];
+            let words = words.into_iter().filter(|(on, _)| *on).map(|(_, w)| w);
+            let words = words.collect::<Vec<_>>().join(",");
+            let words = if words.is_empty() { "none" } else { &words };
+            write!(f, "show={words} ")?;
+        }
         write!(f, "view={view} side={side}")?;
         write!(f, " yaw={} pitch={}", self.orbit.yaw, self.orbit.pitch)?;
         if let Some(distance) = self.orbit.distance {
@@ -644,6 +712,27 @@ mod tests {
         assert_eq!(read(&state.to_string()).unwrap(), state);
         let plain = State::default();
         assert_eq!(read(&plain.to_string()).unwrap(), plain);
+    }
+
+    #[test]
+    fn a_case_reads_back_and_starts_with_its_own_camera() {
+        for case in Case::all() {
+            let state = read(&format!("yaw=3 case={}", case.key())).unwrap();
+            assert_eq!([state.orbit.yaw, state.orbit.pitch], case.seen_from());
+            assert_eq!(state.play, case.moves());
+            assert_eq!(read(&state.to_string()).unwrap(), state);
+        }
+        let words = "case=induction show=arrows yaw=12 distance=40 frame=7 play=off";
+        let state = read(words).unwrap();
+        assert_eq!((state.orbit.yaw, state.frame, state.play), (12.0, 7, false));
+        assert_eq!(read(&state.to_string()).unwrap(), state);
+        let nothing = read("case=coil show=none").unwrap();
+        assert_eq!(read(&nothing.to_string()).unwrap(), nothing);
+        let back = read("case=wave case=off").unwrap();
+        assert_eq!(back, State::default());
+        for word in ["case=maxwell", "show=", "show=colors,smoke"] {
+            assert!(read(word).is_err(), "{word}");
+        }
     }
 
     #[test]

@@ -4,6 +4,9 @@
 //! The fields are formulas in [`fields`]. They are test data with a known answer, never the
 //! result of a simulation, and the window says so.
 //!
+//! Beside the board there are small scenes of [`physics`]: a coil, a trace, capacitors and each of
+//! Maxwell's equations, computed from the laws themselves.
+//!
 //! Everything the window shows is a [`State`]. It is set from the command line, from the query
 //! of the web page and by the controls, so a picture can be made again from its text.
 
@@ -30,6 +33,7 @@ mod heatmap;
 mod lid;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+mod physics;
 mod planes;
 mod review;
 mod state;
@@ -45,7 +49,8 @@ pub use diagnostics::{Along, Checks, Marked};
 pub use lid::{Lid, lid};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;
-pub use state::{Compare, Covered, Cuts, Orbit, Panes, Sampled, Source, State, StateError};
+pub use physics::{Case, Text};
+pub use state::{Compare, Covered, Cuts, Orbit, Panes, Parts, Sampled, Source, State, StateError};
 pub use vectors::{Copper, Length, Seeds, VectorField};
 pub use viewer::Viewer;
 #[cfg(target_arch = "wasm32")]

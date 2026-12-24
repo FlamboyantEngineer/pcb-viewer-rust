@@ -26,6 +26,28 @@ field of a source at U1.9 and a sink at C3.1). `path` is an arc that stands for 
 
 The scene has its origin in the middle of the board, at half its thickness, with Z up.
 
+## Cases
+
+The list at the top left leads from the board to small scenes that show a law of physics. Unlike the
+fields above, these are computed from that law. Beside the picture stand the law, what there is to see,
+what was left out, and both sides of the law as numbers, each worked out on its own from the field.
+
+| `case=` | Shows | Computed with |
+| --- | --- | --- |
+| `coil` | The magnetic field of a coil of eight turns with 1 A | The law of Biot and Savart along the wire |
+| `trace` | The magnetic field of 1 A in a trace on a board | The closed form of a thin strip without ends |
+| `plates` | The electric field of two square plates with 100 V | The charge on pieces of the plates (method of moments) |
+| `traces` | The electric field between two long traces on a board | The charge on the traces and on the faces of the board, in cross-section |
+| `charge` | Gauss's law, with a sphere around a charge and one beside it | A point charge |
+| `magnet` | Gauss's law for magnetism, with a sphere around a pole | The closed form of a round bar magnet |
+| `induction` | Faraday's law: a swinging field in a core and the loop around it | A long, even core |
+| `displacement` | Ampère's law with Maxwell's term: a capacitor that is being charged | An even field in the gap |
+| `wave` | All of them together: a flat wave | A plane wave in empty space |
+
+`cargo test` compares these fields with values from textbooks, such as that of a ring on its axis or the
+capacitance of flat strips by conformal mapping, and both sides of each law with each other. They are
+lessons and not a solver for a design.
+
 ## Run
 
 ```sh
@@ -43,6 +65,8 @@ of the web page (`index.html?lid=on&field=bump`). A word that means nothing is a
 
 | Key | Value |
 | --- | --- |
+| `case` | `off` for the board, or a case from the table above. It sets the camera and starts what moves, so `yaw`, `pitch`, `frame` and `play` come after it |
+| `show` | What is drawn of a case: `none`, or some of `colors`, `lines` and `arrows` joined by commas |
 | `view` | `both`, `3d`, `2d` or `section`, which is the section beside the 3D view. Below 760 points of width the views become tabs |
 | `side` | `top` or `bottom`, for the 2D view |
 | `camera` | `top`, `bottom`, `front` or `iso`: sets `yaw` and `pitch` |
