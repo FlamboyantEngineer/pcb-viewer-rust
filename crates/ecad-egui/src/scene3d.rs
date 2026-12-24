@@ -8,6 +8,7 @@ mod layers;
 #[cfg(feature = "legend")]
 mod legend;
 mod marks;
+mod motion;
 mod net;
 mod occluder;
 mod picking;
@@ -546,6 +547,9 @@ pub struct Scene3dEvents {
     pub pointer: Option<(ecad_draw::Pt, Side)>,
     /// A secondary click, for a context menu.
     pub context: Option<SceneContext>,
+    /// The view's own response, for a context menu, a tooltip or
+    /// [`takes_keys`](crate::takes_keys). `None` only in a value that no view made.
+    pub response: Option<egui::Response>,
 }
 
 /// The parts of the scene a view shows.
@@ -588,6 +592,8 @@ pub struct Scene3dView {
     gpu: Arc<Mutex<gl::Gpu>>,
     /// Camera.
     pub camera: OrbitCamera,
+    /// What the mouse buttons and the wheel do.
+    pub navigation: crate::NavigationScheme,
     /// Show component models.
     pub show_components: bool,
     /// Show the board without its copper: laminate, mask, paste and silkscreen.
@@ -636,6 +642,7 @@ impl Scene3dView {
             data,
             gpu: Arc::new(Mutex::new(gl::Gpu::default())),
             camera: OrbitCamera::default(),
+            navigation: crate::NavigationScheme::default(),
             show_components: true,
             show_board: true,
             show_copper: true,
@@ -784,7 +791,10 @@ impl Scene3dView {
         overlays: &[Overlay3d],
     ) -> Scene3dEvents {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let mut ev = Scene3dEvents::default();
+        let mut ev = Scene3dEvents {
+            response: Some(response.clone()),
+            ..Scene3dEvents::default()
+        };
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
@@ -792,37 +802,10 @@ impl Scene3dView {
         if !self.fitted {
             self.frame(aspect);
         }
-        if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
-            let d = response.drag_delta();
-            self.camera.yaw -= d.x * 0.4;
-            self.camera.pitch = (self.camera.pitch + d.y * 0.4).clamp(-89.9, 89.9);
-        }
-        if response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle)
-            || (response.dragged_by(egui::PointerButton::Primary)
-                && ui.input(|i| i.modifiers.shift))
-        {
-            let d = response.drag_delta();
-            let (_, _, r, u) = self.camera.basis();
-            let k = self.camera.distance * (self.camera.fov.to_radians() / 2.0).tan() * 2.0
-                / rect.height();
-            for i in 0..3 {
-                self.camera.target[i] += (-r[i] * d.x + u[i] * d.y) * k;
-            }
-        }
-        if response.hovered() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let f = zoom * (-scroll / 300.0).exp();
-            if (f - 1.0).abs() > 1e-4 {
-                self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
-            }
-        }
         if response.clicked() {
             response.request_focus();
         }
-        if crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home)) {
-            self.frame(aspect);
-        }
+        self.navigate(rect, &response);
         let filter = self.filter();
         // Not while the view turns or moves under the pointer, as in the 2D view.
         if let Some(p) = response.hover_pos()

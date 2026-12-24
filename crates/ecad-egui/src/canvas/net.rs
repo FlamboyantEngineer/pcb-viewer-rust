@@ -18,7 +18,11 @@ pub const NET_DIM: f32 = 0.5;
 
 /// How board layers are layered and faded. Copper is the only ink drawn as one coat per
 /// layer, so it is the only ink that can be made see-through without showing joins.
+///
+/// With the feature `serde` a field that is missing in a saved style has its default.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default, rename_all = "camelCase"))]
 pub struct LayerStyle {
     /// Opacity of every copper layer at all times (1 = opaque), so copper beneath shows
     /// through.

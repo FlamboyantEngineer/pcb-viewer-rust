@@ -41,8 +41,10 @@ and the test modules in those files.
 
 - **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
   perspective. `Projection::Parallel` has no foreshortening.
-- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits. Home
-  acts on the same view as the keys of the 2D view (PV-V2D-2.2). A drag keeps the pitch within ±89.9°.
+- **3.2** `navigation` chooses the mouse scheme, from the same table as the 2D view (PV-V2D-2). By default
+  primary drag turns, Shift, middle or right drag pans and the wheel zooms. Home fits, the arrow keys pan and
+  plus and minus zoom; they act on the same view as the keys of the 2D view (PV-V2D-2.2). A drag keeps the
+  pitch within ±89.9°. A host can move the camera with `OrbitCamera::{orbit, pan, zoom_by}`.
 - **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
   and keeps its height in view; `focus_components` does so for several. When all of them are on the side
   that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
