@@ -38,6 +38,8 @@
 )]
 
 pub mod board;
+#[cfg(feature = "images")]
+mod embedded;
 mod endings;
 pub mod font;
 #[cfg(feature = "liberation-fonts")]
@@ -47,6 +49,9 @@ pub mod tess;
 #[cfg(feature = "liberation-fonts")]
 mod truetype;
 
+pub use ecad_model::owner::{Owner, OwnerKind, OwnerKinds};
+#[cfg(feature = "images")]
+pub use embedded::Pixels;
 pub use endings::{body_prims, ending_prims, graphic_prims};
 
 use std::collections::HashMap;
@@ -55,6 +60,7 @@ use ecad_model::geometry::{
     Color, Contour, Coord, HAlign, PathSegment, Point, Polygon, Shape, Text, TextMetrics, VAlign,
     arc_steps, flatten_arc_into,
 };
+use ecad_model::layer::Layer;
 use ecad_model::outline::bezier_steps;
 
 /// A 2D point in millimetres, Y up.
@@ -173,48 +179,20 @@ impl Bounds {
     }
 }
 
-/// The model object a primitive belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Owner {
-    /// A board component, by index in `Board::components`.
-    Component(usize),
-    /// A board pad, by index in `Board::pads`.
-    Pad(usize),
-    /// A track, by index in `Board::tracks`.
-    Track(usize),
-    /// A via, by index in `Board::vias`.
-    Via(usize),
-    /// A zone, by index in `Board::zones`.
-    Zone(usize),
-    /// A schematic symbol, by index in `Sheet::symbols`.
-    Symbol(usize),
-    /// A text field on a schematic symbol.
-    Field {
-        /// Symbol index.
-        symbol: usize,
-        /// Index in the symbol's field list, including hidden fields.
-        field: usize,
-    },
-    /// A pin of a schematic symbol.
-    Pin {
-        /// Symbol index.
-        symbol: usize,
-        /// Pin index.
-        pin: usize,
-    },
-    /// A net label or port, by index in `Sheet::labels`.
-    Label(usize),
-    /// A wire, by index in `Sheet::wires`.
-    Wire(usize),
-    /// A hierarchical sheet symbol, by index in `Sheet::sheet_symbols`.
-    SheetSymbol(usize),
-    /// A pin of a hierarchical sheet symbol.
-    SheetPin {
-        /// Sheet symbol index.
-        sheet: usize,
-        /// Pin index.
-        pin: usize,
-    },
+impl Bounds {
+    /// The box around `owners`, for framing them, from the bounds of
+    /// [`Drawing::owner_bounds`](Drawing::owner_bounds). `None` when none of them is
+    /// drawn.
+    pub fn around(
+        bounds: &HashMap<Owner, Bounds>,
+        owners: impl IntoIterator<Item = Owner>,
+    ) -> Option<Bounds> {
+        let mut all = Bounds::EMPTY;
+        for b in owners.into_iter().filter_map(|o| bounds.get(&o)) {
+            all.union(b);
+        }
+        (!all.is_empty()).then_some(all)
+    }
 }
 
 /// Horizontal and vertical text anchoring.
@@ -948,6 +926,8 @@ pub enum LayerKind {
 pub struct DrawLayer {
     /// Stable key, such as `top_copper` or `holes`.
     pub key: String,
+    /// The board layer it shows. `None` for the drill holes, pad labels and sheets.
+    pub layer: Option<Layer>,
     /// Display name, from the source when it has one.
     pub name: String,
     /// What the layer holds.
@@ -973,12 +953,40 @@ impl DrawLayer {
     ) -> Self {
         Self {
             key: key.into(),
+            layer: None,
             name: name.into(),
             kind,
             color,
             visible,
             grid_pitch: None,
             items: Vec::new(),
+        }
+    }
+
+    /// A layer without items that is otherwise as this one.
+    #[must_use]
+    pub fn emptied(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            layer: self.layer,
+            name: self.name.clone(),
+            kind: self.kind,
+            color: self.color,
+            visible: self.visible,
+            grid_pitch: self.grid_pitch,
+            items: Vec::new(),
+        }
+    }
+
+    /// Whether a picture of `layers` shows this layer: one of them, or without a choice those
+    /// that are [visible](Self::visible) when a drawing opens. The drill holes follow `holes`
+    /// alone, and pad labels are shown whenever the drawing has them.
+    pub fn is_chosen(&self, layers: Option<&[Layer]>, holes: bool) -> bool {
+        match (self.key.as_str(), layers, self.layer) {
+            (board::HOLES_KEY, ..) => holes,
+            (board::PAD_LABELS_KEY, ..) | (_, None, _) => self.visible,
+            (_, Some(chosen), Some(layer)) => chosen.contains(&layer),
+            (_, Some(_), None) => false,
         }
     }
 
@@ -1072,6 +1080,11 @@ impl Drawing {
     /// The layer with `key`.
     pub fn layer(&self, key: &str) -> Option<&DrawLayer> {
         self.layers.iter().find(|l| l.key == key)
+    }
+
+    /// The layer that shows board layer `layer`.
+    pub fn layer_of(&self, layer: Layer) -> Option<&DrawLayer> {
+        self.layers.iter().find(|l| l.layer == Some(layer))
     }
 
     /// Bounds of every item, computed once for repeated pointer queries.

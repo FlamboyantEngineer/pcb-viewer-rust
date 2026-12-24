@@ -2,6 +2,7 @@
 
 use ecad_draw::{Bounds, Pt};
 use ecad_model::Board;
+use ecad_model::geometry::DesignFrame;
 
 use crate::{Error, Result};
 
@@ -10,9 +11,20 @@ use crate::{Error, Result};
 /// Pixel `(i, j)` covers board points `to_mm([i, j])` to `to_mm([i + 1, j + 1])`; its
 /// centre is [`Frame::pixel_center`]. One pixel is `1 / px_per_mm` millimetres wide and
 /// high. A mirrored frame flips left and right, as when looking at the board from below.
+///
+/// Its own corners and everything it converts are in board axes, also when the request has Y
+/// down ([`FrameSpec::y_down`]). Points of a report are in the axes of the request:
+/// [`Frame::to_axes`] converts between the two. As JSON a frame is written in the axes of the
+/// request, with the size of a pixel in `mmPerPx`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+#[cfg_attr(
+    feature = "serde",
+    serde(
+        from = "crate::json::ReportedFrame",
+        into = "crate::json::ReportedFrame"
+    )
+)]
 pub struct Frame {
     /// Lower-left corner of the window, board millimetres.
     pub min: Pt,
@@ -27,15 +39,24 @@ pub struct Frame {
     pub height: u32,
     /// Left and right are swapped: board X grows to the left.
     pub mirrored: bool,
+    /// The request, and so the report, has Y growing downward.
+    pub y_down: bool,
 }
 
 /// How to choose a [`Frame`]; agents send this.
+///
+/// As JSON, a side that is not given is at most [`DEFAULT_SIDE`] pixels, or
+/// [`DEFAULT_SIDE_FIXED_SCALE`] with `pxPerMm`. An unknown field is an error.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", from = "crate::json::SentFrameSpec")
+)]
 pub struct FrameSpec {
-    /// Board window `[x, y, width, height]` in millimetres (x, y = lower-left corner). `None`
-    /// frames the whole board plus `margin_mm`.
+    /// Board window `[x, y, width, height]` in millimetres: x and y are its least coordinates,
+    /// so the lower-left corner, or with `y_down` the upper-left one. `None` frames the whole
+    /// board plus `margin_mm`.
     pub window: Option<[f32; 4]>,
     /// Margin around the board when no window is given, millimetres.
     pub margin_mm: f32,
@@ -49,6 +70,15 @@ pub struct FrameSpec {
     /// Look from below with left and right swapped, as the viewer's bottom view does. Off
     /// by default so that top and bottom images overlay pixel for pixel.
     pub mirrored: bool,
+    /// `window` and every point of a report have Y growing downward, as KiCad shows
+    /// coordinates: the board's Y with the other sign. [`ecad_model::Design::frame`] says so of
+    /// a design.
+    pub y_down: bool,
+}
+
+/// `y` in the axes of a request, or back from them, by the model's own rule.
+fn flip(y_down: bool, y: f32) -> f32 {
+    DesignFrame { y_down }.flip(f64::from(y)) as f32
 }
 
 impl Default for FrameSpec {
@@ -56,10 +86,11 @@ impl Default for FrameSpec {
         Self {
             window: None,
             margin_mm: 2.0,
-            max_width: 1568,
-            max_height: 1568,
+            max_width: DEFAULT_SIDE,
+            max_height: DEFAULT_SIDE,
             px_per_mm: None,
             mirrored: false,
+            y_down: false,
         }
     }
 }
@@ -67,13 +98,63 @@ impl Default for FrameSpec {
 /// Largest width or height of a frame, pixels.
 pub const MAX_SIDE: u32 = 16_384;
 
+/// Most pixels of a frame made by this crate: 16 megapixels. A check holds several planes of
+/// this size at once, and a 32-bit web build has to find room for them.
+pub const MAX_PIXELS: u64 = 4096 * 4096;
+
+/// Most pixels of all pictures of one request together.
+pub const MAX_TOTAL_PIXELS: u64 = 4 * MAX_PIXELS;
+
+/// Largest fixed scale of [`FrameSpec::px_per_mm`].
+pub const MAX_PX_PER_MM: f32 = 4096.0;
+
+/// Longest side of a frame that is fitted to its window, unless the request says otherwise.
+pub const DEFAULT_SIDE: u32 = 1568;
+
+/// Longest side of a frame with a fixed scale that arrives as JSON without a size.
+pub const DEFAULT_SIDE_FIXED_SCALE: u32 = 4096;
+
+/// The error of a frame that cannot be drawn on.
+pub(crate) fn invalid_frame() -> Error {
+    Error::new(
+        "invalid_frame",
+        "The frame has no pixels, too many, or no scale",
+    )
+}
+
+/// Checks that `count` planes of `frame` stay within what one request may use, before any is
+/// made. Only pictures count against [`MAX_IMAGES`](crate::MAX_IMAGES).
+pub(crate) fn check_count(frame: &Frame, count: usize, pictures: bool) -> Result<()> {
+    if pictures && count > crate::MAX_IMAGES {
+        return Err(Error::new(
+            "too_many_images",
+            format!(
+                "{count} layer pairs need more than {} pictures; choose fewer layers or set noImages",
+                crate::MAX_IMAGES
+            ),
+        ));
+    }
+    if (frame.len() as u64).saturating_mul(count as u64) > MAX_TOTAL_PIXELS {
+        return Err(Error::new(
+            "image_too_large",
+            format!(
+                "{count} times {}×{} px is more than {} megapixels; lower maxWidth, maxHeight or pxPerMm, or ask for less at a time",
+                frame.width,
+                frame.height,
+                MAX_TOTAL_PIXELS >> 20
+            ),
+        ));
+    }
+    Ok(())
+}
+
 impl Frame {
     /// The largest scale at which `area` fits in `max_width` × `max_height` pixels. The
     /// window grows right and down by less than a pixel so that it spans whole pixels.
     ///
     /// # Errors
     ///
-    /// Fails on an empty area.
+    /// Fails on an empty area, or an image over [`MAX_PIXELS`].
     pub fn fit(area: Bounds, max_width: u32, max_height: u32) -> Result<Frame> {
         let [w, h] = area.size();
         if area.is_empty() || w <= 0.0 || h <= 0.0 {
@@ -90,7 +171,7 @@ impl Frame {
     /// # Errors
     ///
     /// Fails on an empty area, a scale that is not positive, or an image over 16 384
-    /// pixels.
+    /// pixels a side or [`MAX_PIXELS`] in all.
     pub fn with_scale(area: Bounds, px_per_mm: f32) -> Result<Frame> {
         let [w, h] = area.size();
         if area.is_empty() || w <= 0.0 || h <= 0.0 {
@@ -110,6 +191,15 @@ impl Frame {
                 ),
             ));
         }
+        if u64::from(width as u32) * u64::from(height as u32) > MAX_PIXELS {
+            return Err(Error::new(
+                "image_too_large",
+                format!(
+                    "{width}×{height} px is more than {} megapixels; lower maxWidth, maxHeight or pxPerMm",
+                    MAX_PIXELS >> 20
+                ),
+            ));
+        }
         Ok(Frame {
             // The slack goes right and below; the top-left corner stays where asked.
             min: [area.min[0], area.max[1] - height / px_per_mm],
@@ -118,6 +208,7 @@ impl Frame {
             width: width as u32,
             height: height as u32,
             mirrored: false,
+            y_down: false,
         })
     }
 
@@ -125,9 +216,18 @@ impl Frame {
     ///
     /// # Errors
     ///
-    /// Fails on an empty window, a bad scale, or a fixed scale whose image is larger than
-    /// `max_width` × `max_height`.
+    /// Fails with `invalid_request` on a margin that is negative or not finite or a side of no
+    /// pixels, on an empty window, a bad scale, a fixed scale over [`MAX_PX_PER_MM`], an image over
+    /// [`MAX_PIXELS`], or a fixed scale whose image is larger than `max_width` × `max_height`.
     pub fn for_board(board: &Board, spec: &FrameSpec) -> Result<Frame> {
+        if !(spec.margin_mm.is_finite() && spec.margin_mm >= 0.0) {
+            return Err(Error::invalid("marginMm", "must be a length of 0 or more"));
+        }
+        for (field, side) in [("maxWidth", spec.max_width), ("maxHeight", spec.max_height)] {
+            if side == 0 {
+                return Err(Error::invalid(field, "must be at least 1 pixel"));
+            }
+        }
         let area = match spec.window {
             Some([x, y, w, h]) => {
                 if !(w > 0.0 && h > 0.0 && x.is_finite() && y.is_finite()) {
@@ -136,17 +236,24 @@ impl Frame {
                         "window is [x, y, width, height] in mm with a positive size",
                     ));
                 }
+                let y = if spec.y_down { flip(true, y + h) } else { y };
                 Bounds {
                     min: [x, y],
                     max: [x + w, y + h],
                 }
             }
-            None => board_bounds(board).expand(spec.margin_mm.max(0.0)),
+            None => board_bounds(board).expand(spec.margin_mm),
         };
         let mut f = match spec.px_per_mm {
+            Some(s) if s.is_finite() && s > MAX_PX_PER_MM => {
+                return Err(Error::new(
+                    "image_too_large",
+                    format!("{s} px/mm is finer than {MAX_PX_PER_MM}; lower pxPerMm"),
+                ));
+            }
             Some(s) => {
                 let f = Self::with_scale(area, s)?;
-                if f.width > spec.max_width.max(1) || f.height > spec.max_height.max(1) {
+                if f.width > spec.max_width || f.height > spec.max_height {
                     return Err(Error::new(
                         "image_too_large",
                         format!(
@@ -160,7 +267,20 @@ impl Frame {
             None => Self::fit(area, spec.max_width, spec.max_height)?,
         };
         f.mirrored = spec.mirrored;
+        f.y_down = spec.y_down;
         Ok(f)
+    }
+
+    /// `p` in the axes of the request when it is in board axes, and the other way round: the
+    /// same point unless the frame has [`Frame::y_down`].
+    pub fn to_axes(&self, p: Pt) -> Pt {
+        [p[0], flip(self.y_down, p[1])]
+    }
+
+    /// [`Frame::to_axes`] of the least and greatest corner of a box.
+    pub(crate) fn box_to_axes(&self, [min, max]: [Pt; 2]) -> [Pt; 2] {
+        let (a, b) = (self.to_axes(min), self.to_axes(max));
+        [[a[0], a[1].min(b[1])], [b[0], a[1].max(b[1])]]
     }
 
     /// The board window as bounds.
@@ -235,6 +355,7 @@ impl Frame {
             width,
             height,
             mirrored: self.mirrored,
+            y_down: self.y_down,
         }
     }
 
@@ -329,5 +450,33 @@ mod tests {
             Frame::for_board(&b, &spec).unwrap_err().code,
             "image_too_large"
         );
+    }
+
+    /// PV-RAST-1.3: the whole picture is bounded, not only its sides, and so is the scale.
+    #[test]
+    fn a_frame_has_at_most_sixteen_megapixels() {
+        let b = Board::default();
+        let window = |size: f32, px: u32, scale| FrameSpec {
+            window: Some([0.0, 0.0, size, size]),
+            max_width: px,
+            max_height: px,
+            px_per_mm: scale,
+            ..FrameSpec::default()
+        };
+        let code = |spec| Frame::for_board(&b, &spec).unwrap_err().code;
+        assert_eq!(code(window(10.0, 16_000, None)), "image_too_large");
+        assert_eq!(code(window(60.0, 6000, Some(100.0))), "image_too_large");
+        assert_eq!(code(window(0.1, 1000, Some(5000.0))), "image_too_large");
+        let fitted = Frame::for_board(&b, &window(0.1, 1000, None)).unwrap();
+        assert_eq!(fitted.width, 1000);
+        let largest = Frame::for_board(&b, &window(10.0, 4096, None)).unwrap();
+        assert_eq!(largest.len() as u64, MAX_PIXELS);
+        // A long strip may use the whole length of a side.
+        let strip = FrameSpec {
+            window: Some([0.0, 0.0, 160.0, 5.0]),
+            max_width: 16_000,
+            ..FrameSpec::default()
+        };
+        assert_eq!(Frame::for_board(&b, &strip).unwrap().width, 16_000);
     }
 }

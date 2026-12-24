@@ -1,15 +1,16 @@
 //! The formulas put on the surfaces of the scene, as a host puts its results there.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use ecad_egui::field::FieldLayer;
-use ecad_egui::scene3d::{CpuMesh, Scene3dData};
+use ecad_egui::field::{FieldLayer, FineSurface};
+use ecad_egui::scene3d::{CpuMesh, MeshId, Scene3dData};
 use ecad_field::geometry::add;
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, Grid2, Mapping, Plane, Reading, Samples, V3, Validity,
 };
 
-use crate::fields::{Field, FieldValue, OTHER_PAD, PAD};
+use crate::fields::{Field, FieldValue, HEAT, OTHER_PAD, PAD};
 use crate::state::{Covered, State};
 
 /// Samples along the longer side of the board.
@@ -29,10 +30,10 @@ fn number(value: FieldValue) -> f64 {
 }
 
 /// The value at a point in a frame, or none in the three places where `gaps` takes it away. The echo
-/// always lacks one of its own.
+/// then lacks one more of its own.
 pub(crate) fn read(field: Field, frame: usize, gaps: bool, p: V3) -> Reading {
     let near = |x: f64, y: f64| (p[0] - x).hypot(p[1] - y) < 1.6;
-    if (gaps && near(3.5, -4.0)) || (field == Field::Echo && near(-3.5, -3.0)) {
+    if gaps && (near(3.5, -4.0) || (field == Field::Echo && near(-3.5, -3.0))) {
         Reading::None(Validity::Masked)
     } else if gaps && near(-1.5, 2.0) {
         Reading::None(Validity::Missing)
@@ -116,6 +117,7 @@ fn everywhere(scene: &Scene3dData, field: Field, frame: usize) -> ecad_field::St
     // The peaks lie between those.
     let points =
         (points.map(|[x, y, z]| [at(0, x), at(1, y), at(2, z)])).chain([PAD, OTHER_PAD, [0.0; 3]]);
+    let points = points.chain(HEAT.map(|(at, ..)| at));
     let values = points.map(|p| read(field, frame, false, p));
     ecad_field::Stats::of(values)
 }
@@ -133,14 +135,43 @@ pub fn limit_of_all_frames(scene: &Scene3dData) -> Option<f32> {
     all.range(Mapping::Symmetric).map(|(_, limit)| limit)
 }
 
+/// Millimetres between values on the sides of bodies.
+const STEP: f64 = 0.25;
+
+/// The bodies with their large triangles divided, made once for all frames.
+#[derive(Debug, Clone, Default)]
+pub struct Bodies(Arc<Mutex<Divided>>);
+
+/// By the revision of the scene and the mesh. `None` for one that needs no dividing.
+type Divided = HashMap<(u64, MeshId), Option<FineSurface>>;
+
+impl Bodies {
+    /// `None` when the triangles of the mesh are small enough.
+    fn of(&self, scene: &Scene3dData, id: MeshId) -> Result<Option<FineSurface>, FieldError> {
+        let key = (scene.revision(), id);
+        // A thread that failed leaves whole entries.
+        let mut made = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(fine) = made.get(&key) {
+            return Ok(fine.clone());
+        }
+        let fine = Some(FineSurface::of(scene, id, STEP)?).filter(FineSurface::is_divided);
+        made.insert(key, fine.clone());
+        Ok(fine)
+    }
+}
+
 /// The field of `state` on the surfaces it asks for. `None` without a field.
 ///
 /// What lies flat on a face of the board gets a grid at that height, because a field can bend
-/// within one large triangle. The rest gets a value at every vertex.
+/// within one large triangle. The sides of bodies are divided for the same reason.
 ///
 /// # Errors
 /// [`FieldError`] when the samples do not fit the scene, which would be a mistake here.
-pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>, FieldError> {
+pub fn heatmap(
+    scene: &Scene3dData,
+    state: &State,
+    bodies: &Bodies,
+) -> Result<Option<FieldLayer>, FieldError> {
     let Some(field) = state.field else {
         return Ok(None);
     };
@@ -159,6 +190,11 @@ pub fn heatmap(scene: &Scene3dData, state: &State) -> Result<Option<FieldLayer>,
             .flatten();
         if let Some(side) = side {
             layer.on_grid(scene, mesh.id, &grids[side], REACH)?;
+        } else if let Some(fine) = bodies.of(scene, mesh.id)? {
+            let values = fine
+                .points()
+                .map(|p| read(field, state.frame, state.gaps, p));
+            layer.on_fine(scene, &fine, Samples::from_readings(values))?;
         } else {
             let place = mesh.transform.map(f64::from);
             let place = ecad_field::Transform::new(place)?;

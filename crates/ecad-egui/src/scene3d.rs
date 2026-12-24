@@ -3,31 +3,49 @@
 //! The app must run eframe with the glow renderer and a depth buffer
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
+mod cache;
 mod clip;
 pub(crate) mod cut;
 mod fields;
 mod handle;
+mod layers;
+#[cfg(feature = "legend")]
+mod legend;
 mod marks;
+mod motion;
 mod net;
 pub(crate) mod occluder;
 pub(crate) mod picking;
 mod profile;
 mod progressive;
+mod samples;
+mod stream;
 mod surface;
 mod vectors;
 pub(crate) mod wire;
 
+pub use cache::{ModelCache, PreparedModel};
 pub use clip::Clip;
 pub use handle::PlaneDrag;
+pub use layers::{LayerRow, LayerVisibility, SceneState};
+#[cfg(feature = "legend")]
+pub use legend::scene_legend;
+pub use marks::{Overlay3d, SceneContext};
 pub use net::{NetHighlighter, NetOverlay};
 pub use progressive::ComponentBatches;
+pub use stream::ModelStream;
 pub use surface::Surface;
+
+pub use pcb_scene3d::SceneLayer;
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use layers::Filter;
+
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
+use ecad_model::layer::Side;
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
 use pcb_scene3d::loaders::{LoadedModel, ModelError, ModelLoader};
 use pcb_scene3d::math::{Mat4, apply, cross, dot, mul, normalize};
@@ -72,6 +90,11 @@ pub struct CpuMesh {
     pub transform: [f32; 16],
     /// Board component it belongs to.
     pub component: Option<usize>,
+    /// The layer it is shown and hidden with. With [`Self::component`] this tells what a mesh
+    /// is; its place in [`Scene3dData::meshes`] changes while models load.
+    pub layer: SceneLayer,
+    /// Another layer that must be shown too: the relief of the solder mask lies on copper.
+    pub requires: Option<SceneLayer>,
     /// Scene-space bounds.
     pub bounds: ([f32; 3], [f32; 3]),
 }
@@ -125,6 +148,8 @@ impl CpuMesh {
             roughness: 0.5,
             transform,
             component: None,
+            layer: SceneLayer::Board,
+            requires: None,
             bounds,
         }
     }
@@ -152,6 +177,8 @@ impl CpuMesh {
             color: material.map_or([0.7, 0.7, 0.7, 1.0], |m| to_srgb(m.color)),
             transform: m32(&pcb_scene3d::math::IDENTITY),
             component: None,
+            layer: if model { SceneLayer::Models } else { m.layer() },
+            requires: if model { None } else { m.requires() },
             bounds: EMPTY_BOX,
         }
     }
@@ -173,6 +200,10 @@ pub struct Scene3dData {
     pub components: HashMap<usize, ([f32; 3], [f32; 3])>,
     /// Models that could not be loaded, by path or name.
     pub missing_models: Vec<String>,
+    /// Why each of them could not.
+    reasons: HashMap<String, ModelError>,
+    /// The side each component is mounted on.
+    sides: HashMap<usize, Side>,
     // The solid board meshes and the added bodies, for occlusion during selection.
     occluders: Vec<occluder::Occluder>,
     generation: u64,
@@ -226,6 +257,8 @@ impl Scene3dData {
             generation: next_generation(),
             revision: self.revision,
             missing_models: self.missing_models.clone(),
+            reasons: self.reasons.clone(),
+            sides: self.sides.clone(),
             ..Self::default()
         };
         for (i, mesh) in self.meshes.iter().enumerate() {
@@ -355,6 +388,16 @@ impl Scene3dData {
                 placed.id = id;
             }
         }
+        // Turned over, what was on top is seen from below.
+        let is_turned = placement.matrix()[10] < 0.0;
+        for (component, side) in &other.sides {
+            let side = match (side, is_turned) {
+                (Side::Top, true) => Side::Bottom,
+                (Side::Bottom, true) => Side::Top,
+                (side, false) => *side,
+            };
+            self.sides.insert(component + first_component, side);
+        }
         let occluders = other.occluders.iter();
         self.occluders
             .extend(occluders.map(|o| occluder::Occluder::new(first + o.mesh)));
@@ -378,10 +421,44 @@ impl Scene3dData {
     pub fn triangle_count(&self) -> usize {
         self.meshes.iter().map(|m| m.indices.len() / 3).sum()
     }
+
+    /// Number of triangles of the component models, without the board.
+    /// [`triangles_text`] writes it for a person.
+    pub fn model_triangle_count(&self) -> usize {
+        let models = self.meshes.iter().filter(|m| m.component.is_some());
+        models.map(|m| m.indices.len() / 3).sum()
+    }
+
+    /// Why a model in [`Self::missing_models`] could not be loaded.
+    pub fn missing_reason(&self, name: &str) -> Option<ModelError> {
+        self.reasons.get(name).copied()
+    }
+}
+
+/// A number of triangles for a person, with its thousands grouped: `1,234 triangles`.
+pub fn triangles_text(count: usize) -> String {
+    let digits = count.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text + if count == 1 {
+        " triangle"
+    } else {
+        " triangles"
+    }
 }
 
 /// How a camera projects the scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Projection {
     /// Farther things look smaller.
     #[default]
@@ -397,6 +474,11 @@ const PARALLEL_BACK: f32 = 2_000.0;
 
 /// An orbiting camera looking at a target, Z up.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default, rename_all = "camelCase")
+)]
 pub struct OrbitCamera {
     /// Point looked at.
     pub target: [f32; 3],
@@ -639,6 +721,17 @@ pub struct Scene3dEvents {
     pub mark: Option<MarkProbe>,
     /// Where the handle of [`Scene3dView::plane_handle`] is dragged to.
     pub plane_dragged: Option<PlaneDrag>,
+    /// The marker under the pointer, by its index in the list given to
+    /// [`Scene3dView::show_with`]: the last one there, which is on top. A click on a marker is
+    /// reported as [`Self::clicked`] too, with the component behind it.
+    pub overlay: Option<usize>,
+    /// The board point under the pointer, see [`Scene3dView::board_point_at`].
+    pub pointer: Option<(ecad_draw::Pt, Side)>,
+    /// A secondary click, for a context menu.
+    pub context: Option<SceneContext>,
+    /// The view's own response, for a context menu, a tooltip or
+    /// [`takes_keys`](crate::takes_keys). `None` only in a value that no view made.
+    pub response: Option<egui::Response>,
 }
 
 /// Bytes of buffers and textures, as they were given to the driver.
@@ -683,12 +776,12 @@ pub struct Uploads {
 }
 
 /// The last pick and all that it depends on.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct PickKey {
     at: Pos2,
     rect: Rect,
     camera: OrbitCamera,
-    shown: Shown,
+    filter: Filter,
     generation: u64,
     /// [`cut::Cuts::serial`].
     cut: u64,
@@ -704,12 +797,17 @@ pub struct Scene3dView {
     gpu: Arc<Mutex<gl::Gpu>>,
     /// Camera.
     pub camera: OrbitCamera,
+    /// What the mouse buttons and the wheel do.
+    pub navigation: crate::NavigationScheme,
     /// Show component models.
     pub show_components: bool,
     /// Show the board without its copper: laminate, mask, paste and silkscreen.
     pub show_board: bool,
     /// Show the copper: lands, tracks, planes, plated holes and highlighted nets.
     pub show_copper: bool,
+    /// The layers shown and hidden, of the board and of a highlighted net alike. Changing them
+    /// uploads nothing. [`Self::layer_rows`] lists the ones the scene has.
+    pub layers: LayerVisibility,
     /// Draw component models as the edges of their triangles, seen through.
     pub wireframe: bool,
     /// Background colour.
@@ -744,6 +842,7 @@ pub struct Scene3dView {
     pub scale_bar: bool,
     fields: fields::Fields,
     vectors: vectors::Vectors,
+    not_fitted: Option<Arc<BTreeSet<usize>>>,
     fitted: bool,
     last: (Rect, [f32; 16]),
     /// The component under a point, so that a resting pointer is picked once.
@@ -772,9 +871,11 @@ impl Scene3dView {
             data,
             gpu: Arc::new(Mutex::new(gl::Gpu::default())),
             camera: OrbitCamera::default(),
+            navigation: crate::NavigationScheme::default(),
             show_components: true,
             show_board: true,
             show_copper: true,
+            layers: LayerVisibility::default(),
             wireframe: false,
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
@@ -792,6 +893,7 @@ impl Scene3dView {
             scale_bar: false,
             fields: fields::Fields::default(),
             vectors: vectors::Vectors::default(),
+            not_fitted: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
             last_pick: None,
@@ -801,7 +903,7 @@ impl Scene3dView {
     }
 
     /// Replaces the scene while retaining the current fit, camera and GL resources.
-    /// Use [`Scene3dData::filtered`] for a layer change and [`Self::fit`] to reframe.
+    /// Use [`Self::layers`] for a layer change and [`Self::fit`] to reframe.
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         self.data = data;
         self.last_pick = None;
@@ -811,8 +913,8 @@ impl Scene3dView {
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`], drawn over the
-    /// board in [`Self::net_color`] while the rest fades by [`Self::dim`]. Apply the board's
-    /// layer filter ([`Scene3dData::filtered`]) to it too. `None` ends the highlight.
+    /// board in [`Self::net_color`] while the rest fades by [`Self::dim`]. It follows
+    /// [`Self::layers`] like the board. `None` ends the highlight.
     pub fn set_net_overlay(&mut self, overlay: Option<Arc<Scene3dData>>) {
         self.net = overlay;
         self.cuts.scene_changed();
@@ -876,20 +978,10 @@ impl Scene3dView {
     }
 
     /// Centres on a component.
+    /// Centres on a component, from the side it is mounted on.
+    /// [`Self::focus_components`] with one component.
     pub fn focus_component(&mut self, c: usize) {
-        if let Some(b) = self.data.components.get(&c) {
-            self.fitted = true;
-            self.camera.target = [
-                f32::midpoint(b.0[0], b.1[0]),
-                f32::midpoint(b.0[1], b.1[1]),
-                f32::midpoint(b.0[2], b.1[2]),
-            ];
-            let size = (b.1[0] - b.0[0])
-                .max(b.1[1] - b.0[1])
-                .max(b.1[2] - b.0[2])
-                .max(2.0);
-            self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
-        }
+        self.focus_components([c]);
     }
 
     /// Frames the scene for a viewport's aspect ratio. Without meshes there is nothing to
@@ -934,41 +1026,59 @@ impl Scene3dView {
     }
 
     /// The visible component at a point of the view.
-    fn pick(&mut self, rect: Rect, shown: Shown, at: Pos2) -> Option<usize> {
-        if !shown.components {
+    fn pick(&mut self, rect: Rect, filter: &Filter, at: Pos2) -> Option<usize> {
+        if !filter.shown.components {
             return None;
         }
         let key = PickKey {
             at,
             rect,
             camera: self.camera,
-            shown,
+            filter: filter.clone(),
             generation: self.data.generation,
             cut: self.cuts.serial,
         };
-        if let Some((last, part)) = self.last_pick
-            && last == key
+        if let Some((last, part)) = &self.last_pick
+            && *last == key
         {
-            return part;
+            return *part;
         }
         #[cfg(test)]
         {
             self.picks += 1;
         }
-        let ndc = [
-            (at.x - rect.center().x) / (rect.width() / 2.0),
-            (rect.center().y - at.y) / (rect.height() / 2.0),
-        ];
-        let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
-        let part = self.data.pick_component(o, d, shown, &self.cuts.frame);
+        let (o, d) = self.ray_at(rect, at);
+        let part = self.data.pick_component(o, d, filter, &self.cuts.frame);
         self.last_pick = Some((key, part));
         part
     }
 
+    /// The ray of a point of the view, which lies in `rect`.
+    fn ray_at(&self, rect: Rect, at: Pos2) -> ([f32; 3], [f32; 3]) {
+        let ndc = [
+            (at.x - rect.center().x) / (rect.width() / 2.0),
+            (rect.center().y - at.y) / (rect.height() / 2.0),
+        ];
+        self.camera.ray(ndc, rect.width() / rect.height())
+    }
+
     /// Draws the view filling the available space, highlighting `selected` components.
     pub fn show(&mut self, ui: &mut Ui, selected: &BTreeSet<usize>) -> Scene3dEvents {
+        self.show_with(ui, selected, &[])
+    }
+
+    /// [`Self::show`] with markers over the scene. Later ones lie over earlier ones.
+    pub fn show_with(
+        &mut self,
+        ui: &mut Ui,
+        selected: &BTreeSet<usize>,
+        overlays: &[Overlay3d],
+    ) -> Scene3dEvents {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let mut ev = Scene3dEvents::default();
+        let mut ev = Scene3dEvents {
+            response: Some(response.clone()),
+            ..Scene3dEvents::default()
+        };
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
@@ -977,61 +1087,34 @@ impl Scene3dView {
         if !self.fitted {
             self.frame(aspect);
         }
+        if response.clicked() {
+            response.request_focus();
+        }
+        self.navigate(rect, &response);
         if (self.cuts).update(self.clip.as_ref(), &self.data, self.net.as_deref()) {
             // The rest of a large scene is cut in the next frames.
             ui.ctx().request_repaint();
         }
-        if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
-            let d = response.drag_delta();
-            self.camera.yaw -= d.x * 0.4;
-            self.camera.pitch = (self.camera.pitch + d.y * 0.4).clamp(-89.9, 89.9);
-        }
-        if response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle)
-            || (response.dragged_by(egui::PointerButton::Primary)
-                && ui.input(|i| i.modifiers.shift))
-        {
-            let d = response.drag_delta();
-            let (_, _, r, u) = self.camera.basis();
-            let k = self.camera.distance * (self.camera.fov.to_radians() / 2.0).tan() * 2.0
-                / rect.height();
-            for i in 0..3 {
-                self.camera.target[i] += (-r[i] * d.x + u[i] * d.y) * k;
-            }
-        }
-        if response.hovered() {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let f = zoom * (-scroll / 300.0).exp();
-            if (f - 1.0).abs() > 1e-4 {
-                self.camera.distance = (self.camera.distance / f).clamp(0.5, 1e5);
-            }
-        }
-        if response.clicked() {
-            response.request_focus();
-        }
-        if crate::takes_keys(&response) && ui.input(|i| i.key_pressed(egui::Key::Home)) {
-            self.frame(aspect);
-        }
-        let shown = self.shown();
+        let filter = self.filter();
         // Not while the view turns or moves under the pointer, as in the 2D view.
         if let Some(p) = response.hover_pos()
             && !response.dragged()
         {
-            ev.hovered = self.pick(rect, shown, p);
-            ev.probe = self.probe(rect, shown, p);
-            ev.vector = self.vector(rect, shown, p);
-            ev.mark = self.mark(rect, shown, p);
+            ev.hovered = self.pick(rect, &filter, p);
+            ev.probe = self.probe(rect, &filter, p);
+            ev.vector = self.vector(rect, &filter, p);
+            ev.mark = self.mark(rect, &filter, p);
         }
         if let Some(p) = response.interact_pointer_pos() {
             if response.clicked() {
-                ev.clicked = Some(self.pick(rect, shown, p));
-                ev.probe_clicked = self.probe(rect, shown, p);
-                ev.vector_clicked = self.vector(rect, shown, p);
+                ev.clicked = Some(self.pick(rect, &filter, p));
+                ev.probe_clicked = self.probe(rect, &filter, p);
+                ev.vector_clicked = self.vector(rect, &filter, p);
                 ev.additive =
                     ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
             }
             if response.double_clicked() {
-                ev.double_clicked = self.pick(rect, shown, p);
+                ev.double_clicked = self.pick(rect, &filter, p);
             }
         }
 
@@ -1044,7 +1127,7 @@ impl Scene3dView {
             ev.pin_clicked = self.pin_at(p);
         }
         let fields = self.field_frame(ui.ctx().pixels_per_point());
-        let vectors = self.vector_frame(rect, shown);
+        let vectors = self.vector_frame(rect, &filter);
         let data = self.data.clone();
         let net = self.net.clone().filter(|n| !n.meshes.is_empty());
         let look = self.look();
@@ -1053,6 +1136,7 @@ impl Scene3dView {
         let (_, fwd, _, _) = self.camera.basis();
         let eye = self.camera.viewpoint();
         let ctx = ui.ctx().clone();
+        let drawn = filter.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.failed;
@@ -1064,7 +1148,7 @@ impl Scene3dView {
                     look,
                     &vp,
                     &selected,
-                    shown,
+                    &drawn,
                     &fields,
                     &vectors,
                     eye,
@@ -1081,9 +1165,33 @@ impl Scene3dView {
             callback: Arc::new(cb),
         });
         self.paint_handle(&ui.painter_at(rect), rect);
-        self.paint_profile(&ui.painter_at(rect), shown);
-        self.paint_pins(&ui.painter_at(rect), rect, shown);
+        self.paint_profile(&ui.painter_at(rect), &filter);
+        self.paint_pins(&ui.painter_at(rect), rect, &filter);
         self.paint_scale_bar(&ui.painter_at(rect), rect);
+        let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
+        let top_at = |p: Pos2| {
+            let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));
+            placed.iter().rposition(hit)
+        };
+        if let Some(p) = response.hover_pos() {
+            ev.overlay = top_at(p);
+            ev.pointer = self.board_point_at(p);
+        }
+        if response.secondary_clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            ev.context = Some(SceneContext {
+                point: self.board_point_at(p),
+                component: self.pick(rect, &filter, p),
+                overlay: top_at(p),
+            });
+        }
+        let painter = ui.painter_at(rect);
+        for (i, (overlay, placed)) in overlays.iter().zip(&placed).enumerate() {
+            if let Some(placed) = placed {
+                placed.paint(&painter, overlay, ev.overlay == Some(i));
+            }
+        }
         ev
     }
 }
@@ -1259,6 +1367,8 @@ mod selection_tests {
             id: MeshId::default(),
             name: "".into(),
             component,
+            layer: component.map_or(SceneLayer::Board, |_| SceneLayer::Models),
+            requires: None,
             bounds: ([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0]),
             color: [0.2, 0.8, 0.1, 1.0],
             surface: Surface::Model,
@@ -1474,7 +1584,7 @@ fn upload_plan<'a>(
 }
 
 /// Every mesh of a frame: those of the scene, then the overlay's, then the cut faces.
-fn drawn<'a>(
+fn all<'a>(
     data: &'a Scene3dData,
     net: Option<&'a Scene3dData>,
     caps: &'a [cut::Cap],
@@ -1484,7 +1594,7 @@ fn drawn<'a>(
     data.meshes.iter().chain(overlay).chain(faces)
 }
 
-/// Whether `order` still is the buffers of what is [`drawn`]. Meshes
+/// Whether `order` still is the buffers of [`all`] meshes. Meshes
 /// can be edited in place, so the scene's generation alone does not tell.
 fn same_buffers(
     order: &[BufferKey],
@@ -1492,11 +1602,40 @@ fn same_buffers(
     net: Option<&Scene3dData>,
     caps: &[cut::Cap],
 ) -> bool {
-    let meshes = drawn(data, net, caps);
+    let meshes = all(data, net, caps);
     meshes.map(BufferKey::of).eq(order.iter().copied())
 }
 
 pub(crate) use gl::{Orphan, abandon, free_orphans};
+
+/// Whether a box lies wholly beyond one side of what a view-projection matrix shows. A box that
+/// is not finite is taken to be in view.
+fn out_of_view(vp: &[f32; 16], (low, high): &([f32; 3], [f32; 3])) -> bool {
+    // For each side, how far the corner nearest to it is inside, in clip coordinates.
+    let row = |r: usize| [vp[r], vp[4 + r], vp[8 + r], vp[12 + r]];
+    let w = row(3);
+    [0, 1, 2].into_iter().map(row).any(|axis| {
+        [1.0, -1.0].into_iter().any(|sign| {
+            let side = [0, 1, 2, 3].map(|i| w[i] + sign * axis[i]);
+            let best = [0, 1, 2].map(|i| (side[i] * low[i]).max(side[i] * high[i]));
+            best[0] + best[1] + best[2] + side[3] < 0.0
+        })
+    })
+}
+
+/// The meshes to draw: those that are shown and can be seen, each with its place in [`all`].
+fn drawn<'a>(
+    data: &'a Scene3dData,
+    net: Option<&'a Scene3dData>,
+    caps: &'a [cut::Cap],
+    filter: &Filter,
+    vp: &[f32; 16],
+) -> Vec<(usize, &'a CpuMesh)> {
+    all(data, net, caps)
+        .enumerate()
+        .filter(|(_, m)| filter.has(m) && !out_of_view(vp, &m.bounds))
+        .collect()
+}
 
 #[expect(
     unsafe_code,
@@ -1787,7 +1926,7 @@ mod gl {
         ) {
             // The overlay and the cut faces have their own buffers, so changing the highlighted net
             // or moving a plane uploads only theirs and keeps the board's resident.
-            let meshes: Vec<&super::CpuMesh> = super::drawn(data, net, caps).collect();
+            let meshes: Vec<&super::CpuMesh> = super::all(data, net, caps).collect();
             let plan = upload_plan(meshes.iter().copied(), |k| self.buffers.contains_key(k));
             unsafe {
                 // Free what the new scene no longer uses: a layer filter or a replaced
@@ -1870,7 +2009,7 @@ mod gl {
             look: super::Look,
             vp: &[f32; 16],
             selected: &BTreeSet<usize>,
-            shown: super::Shown,
+            filter: &super::Filter,
             fields: &super::fields::FieldFrame,
             vectors: &super::vectors::VectorFrame,
             eye: [f32; 3],
@@ -1906,6 +2045,7 @@ mod gl {
                 let board = data.meshes.len();
                 let bodies = board + net.map_or(0, |n| n.meshes.len());
                 let mut offset = (0.0, 0.0);
+                let meshes = super::drawn(data, net, caps, filter, vp);
                 // Resolve all opaque copper first. A thin laminate is one optical
                 // film, so blend only its near face over the far-side conductors.
                 // Translucent models come last, blended without writing depth.
@@ -1922,8 +2062,10 @@ mod gl {
                             gl.depth_mask(false);
                         }
                     }
-                    for (i, (m, key)) in super::drawn(data, net, caps).zip(&self.order).enumerate()
-                    {
+                    for &(i, m) in &meshes {
+                        let Some(key) = self.order.get(i) else {
+                            continue;
+                        };
                         let cap = i.checked_sub(bodies).and_then(|k| caps.get(k));
                         let (color, emission) = super::material(m, selected);
                         let lines = look.lines(m, color);
@@ -1944,7 +2086,7 @@ mod gl {
                             None if cap.is_some() => Pass::Opaque,
                             None => Pass::of(m),
                         };
-                        if own != pass || !shown.has(m) || ghost <= 0.0 {
+                        if own != pass || ghost <= 0.0 {
                             continue;
                         }
                         let gaps = if on_net && cap.is_none() {
@@ -2045,7 +2187,7 @@ mod gl {
                             let up = buffers.get(&BufferKey::of(m))?;
                             Some((up.vao, up.count))
                         };
-                        let draws = fields.draws(data, shown, eye);
+                        let draws = fields.draws(data, filter, eye);
                         self.fields.paint(gl, &draws, vp, fields.density, resident);
                         // As a field does, arrows and lines lie under what is see-through.
                         let below = vectors.layers(false);
@@ -2106,6 +2248,8 @@ mod gl {
                     roughness: 0.5,
                     transform: [0.0; 16],
                     component: Some(1),
+                    layer: super::super::SceneLayer::Models,
+                    requires: None,
                     bounds: ([0.0; 3], [1.0; 3]),
                 };
                 let (color, _) = material(&mesh, &selected);
@@ -2405,15 +2549,13 @@ impl MemoryModels {
                 for given in std::iter::once(path.clone()).chain(tail) {
                     let plain = without_dots(&given);
                     for base in [given, plain] {
-                        let name = base.rsplit('/').next()?;
-                        add(base.clone());
                         // The other formats, and the asked one in the other case.
-                        if let Some((_, ext)) = name.rsplit_once('.') {
-                            let stem = &base[..base.len() - ext.len() - 1];
-                            for alternate in pcb_scene3d::loaders::MODEL_EXTENSIONS {
-                                add(format!("{stem}.{alternate}"));
-                                add(format!("{stem}.{}", alternate.to_ascii_uppercase()));
-                            }
+                        if base.rsplit('/').next()?.contains('.') {
+                            pcb_scene3d::loaders::spellings(&base)
+                                .into_iter()
+                                .for_each(&mut add);
+                        } else {
+                            add(base);
                         }
                     }
                 }
@@ -2447,6 +2589,107 @@ impl MemoryModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cube(layer: SceneLayer, surface: Surface, x: f32) -> CpuMesh {
+        CpuMesh {
+            id: MeshId::default(),
+            name: "".into(),
+            vertices: Arc::default(),
+            indices: Arc::default(),
+            color: [1.0; 4],
+            surface,
+            metallic: 0.0,
+            roughness: 0.5,
+            transform: [0.0; 16],
+            component: None,
+            layer,
+            requires: None,
+            bounds: ([x, -1.0, -1.0], [x + 2.0, 1.0, 1.0]),
+        }
+    }
+
+    fn all_layers() -> Filter {
+        Filter {
+            shown: Shown {
+                components: true,
+                board: true,
+                copper: true,
+            },
+            layers: LayerVisibility::default(),
+            not_fitted: None,
+        }
+    }
+
+    /// PV-V3D-4.10
+    #[test]
+    fn a_hidden_layer_and_a_mesh_out_of_view_are_not_drawn() {
+        let top = |x| cube(SceneLayer::TopCopper, Surface::Copper, x);
+        let bottom = |x| cube(SceneLayer::BottomCopper, Surface::Copper, x);
+        let data = |meshes| Scene3dData {
+            meshes,
+            ..Scene3dData::default()
+        };
+        let board = data(vec![top(-1.0), top(1000.0), bottom(-1.0)]);
+        let net = data(vec![top(-1.0), bottom(1000.0), bottom(-1.0)]);
+        let mut camera = OrbitCamera::default();
+        camera.fit(([-10.0; 3], [10.0; 3]));
+        let mut filter = all_layers();
+        for projection in [Projection::Perspective, Projection::Parallel] {
+            camera.projection = projection;
+            let vp = camera.view_proj(1.0, 0.1, 1000.0);
+            let places = |filter: &Filter| {
+                drawn(&board, Some(&net), &[], filter, &vp)
+                    .into_iter()
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>()
+            };
+            filter.layers.set_all(true);
+            assert_eq!(places(&filter), [0, 2, 3, 5]);
+            filter.layers.set(SceneLayer::TopCopper, false);
+            assert_eq!(places(&filter), [2, 5]);
+            assert_eq!(drawn(&board, None, &[], &filter, &vp).len(), 1);
+        }
+    }
+
+    /// PV-V3D-4.10
+    #[test]
+    fn a_mesh_is_out_of_view_only_when_no_part_of_it_can_be_seen() {
+        let mut camera = OrbitCamera::default();
+        camera.fit(([-10.0; 3], [10.0; 3]));
+        for projection in [Projection::Perspective, Projection::Parallel] {
+            camera.projection = projection;
+            let vp = camera.view_proj(1.5, 0.1, 1000.0);
+            // Around the eye and everything else.
+            assert!(!out_of_view(&vp, &([-900.0; 3], [900.0; 3])));
+            for i in 0..4000 {
+                let at = [7, 31, 113].map(|k| ((i * k) % 401) as f32 / 4.0 - 50.0);
+                let seen = {
+                    let c = [0, 1, 2, 3]
+                        .map(|r| (0..3).map(|k| vp[k * 4 + r] * at[k]).sum::<f32>() + vp[12 + r]);
+                    c[3] > 0.0 && c[..3].iter().all(|v| v.abs() <= c[3])
+                };
+                let around = (at.map(|v| v - 0.5), at.map(|v| v + 0.5));
+                assert!(!(seen && out_of_view(&vp, &around)), "{at:?}");
+                assert_eq!(out_of_view(&vp, &(at, at)), !seen, "{at:?}");
+            }
+        }
+    }
+
+    /// PV-V3D-1.4
+    #[test]
+    fn what_closed_views_left_is_freed_without_a_view() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::free_dropped_on_paint(ui.ctx());
+        });
+        out.textures_delta.clear();
+        let primitives = ctx.tessellate(out.shapes, 1.0);
+        let calls = primitives.iter().filter(|p| {
+            matches!(&p.primitive, egui::epaint::Primitive::Callback(c)
+                if c.callback.is::<egui_glow::CallbackFn>())
+        });
+        assert_eq!(calls.count(), 1, "the renderer is asked to free it");
+    }
 
     #[test]
     fn memory_models_prefer_qualified_paths_even_for_sibling_formats() {

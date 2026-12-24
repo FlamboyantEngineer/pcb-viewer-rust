@@ -4,7 +4,8 @@
 OpenGL natively and WebGL 2 on the web.
 
 Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
-`crates/ecad-egui/tests/progressive.rs` and the test modules in those files.
+`crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`)
+and the test modules in those files.
 
 ## PV-V3D-1 Set-up
 
@@ -13,16 +14,28 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **1.2** `unavailable()` is true when the shaders could not be built. The view then stays empty and the
   host can say so.
 - **1.3** Shaders need GLSL 1.30 or ES 3.00.
+- **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
+  then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
+  view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
 
 ## PV-V3D-2 Data
 
 - **2.1** `Scene3dData::build(board, &options, &mut loader)` builds the scene and loads every model.
 - **2.2** `Scene3dData::board_only` gives the board first. `component_batches` then adds components
   between frames, and `load_components_parallel` decodes on threads.
-- **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer_id`).
+- **2.3** `filtered` leaves meshes out, for example by layer (`CpuMesh::layer`).
 - **2.4** `MemoryModels` loads models from bytes keyed by path, for hosts without a file system. A path
   with a variable is also looked up by the part after it, then by file name alone. As with files on
   disk, `.` and `..` are resolved and the extension matches in lower and in upper case.
+- **2.5** `CpuMesh::layer` is the layer of each mesh (PV-SCN-6), also after filtering, sorting and
+  loading. Never find a mesh by its place in the list: loading models moves them.
+- **2.6** `model_triangle_count` counts the triangles of the component models without the board.
+  `triangles_text` writes such a number in short.
+- **2.7** `Scene3dView::set_not_fitted` takes the parts that an assembly variant leaves out. Their models
+  are then on the layer of unfitted parts and all others on the layer of fitted ones, whatever the board
+  says. Nothing is loaded or uploaded again. Build the scene with `show_dnp` so that they are there.
+- **2.8** `state` and `restore` carry the camera, the layers and the switches of a view over a reload of
+  its board. With the feature `serde` the state can be saved; what a file lacks has its default.
 
 - **2.5** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
   scene built again, filtered or loaded in steps gives the same names.
@@ -35,10 +48,13 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 
 - **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
   perspective. `Projection::Parallel` has no foreshortening.
-- **3.2** Primary drag turns, Shift, middle or right drag pans, the wheel zooms and Home fits. Home
-  acts on the same view as the keys of the 2D view (PV-V2D-2.2). A drag keeps the pitch within ±89.9°.
+- **3.2** `navigation` chooses the mouse scheme, from the same table as the 2D view (PV-V2D-2). By default
+  primary drag turns, Shift, middle or right drag pans and the wheel zooms. Home fits, the arrow keys pan and
+  plus and minus zoom; they act on the same view as the keys of the 2D view (PV-V2D-2.2). A drag keeps the
+  pitch within ±89.9°. A host can move the camera with `OrbitCamera::{orbit, pan, zoom_by}`.
 - **3.3** `ViewPreset` is `Top`, `Bottom`, `Front` or `Iso`. `focus_component` moves to a part
-  and keeps its height in view. The first scene with something to show is framed by itself.
+  and keeps its height in view; `focus_components` does so for several. When all of them are on the side
+  that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
 - **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
   behind a shown part of the board is not picked; a fully transparent model never is.
   Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
@@ -59,6 +75,43 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
   bands of the order of its triangles.
+- **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
+  drawn nor picked, and switching it uploads nothing. All are shown by default. A choice also holds for a
+  layer whose meshes come later.
+- **4.8** The copper of a highlighted net follows the switches of the layers it is on. The barrels
+  of vias are on their own layer.
+- **4.9** `layer_rows` lists the layers the scene has, with their colour and whether they are shown.
+  `scene_legend` (feature `legend`) draws them as the list of the 2D view (PV-V2D-4.4), for pointer,
+  keyboard and screen reader; a click on a name shows or hides its layer.
+- **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
+
+## PV-V3D-5 Models in the background
+
+- **5.1** `ModelStream` loads the models of a board while the view is shown. `update` in each frame brings
+  what is ready into the view, and `progress` tells how many components are complete until nothing more will
+  come. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
+  per frame. The board is not copied.
+- **5.2** At the end the scene is the one that `Scene3dData::build` gives. An unfitted part stays on
+  its layer whenever its model arrives.
+- **5.3** Dropping the stream stops it. No further model is decoded, and the flag that running decoders
+  were given is set, so that they can give up.
+- **5.4** `missing_models` names the models that could not be loaded, and `missing_reason` says why.
+- **5.5** `ModelCache` keeps decoded models by the content of their file, so that a board that is loaded
+  again decodes only what changed. It also remembers files that cannot be read, but not a decoder that was
+  stopped. Past its limit it lets go of the models that were not asked for the longest time.
+
+## PV-V3D-6 Places on the board
+
+- **6.1** `board_point_at` gives the board point under a point of the view, on the face of the side that is
+  seen, also where a part or nothing is drawn. `Scene3dEvents::pointer` is that point under the pointer.
+- **6.2** `show_with` draws markers (`Overlay3d`) over the scene, at a point or around a zone. A marker of
+  one side is drawn and found only while that side is seen. `Scene3dEvents::overlay` is the one on
+  top under the pointer.
+- **6.3** `Scene3dEvents::context` reports a secondary click with its board point, component and marker, for
+  a context menu. A secondary drag that pans is not one.
+- **6.4** `focus_board` frames an area of the board, for what has no model, straight from a side or in
+  the direction the camera has. `focus_items` does so for parts and nets together, also for a net
+  without pads and a part without a model (`Board::bbox_of`).
 
 ## Desktop checks
 
@@ -67,7 +120,9 @@ an eframe `glow` host with a 24-bit depth buffer built and painted 30 successive
 one board with STEP and VRML models, alternating perspective and parallel projection.
 All models loaded and `unavailable()` stayed false. Windows reported 45.3–49.3 MiB of
 shared GPU memory for the process across the 30 samples. This run did not exercise
-context loss or a driver without shader support.
+context loss or a driver without shader support. It was made before the layer switches, markers,
+`ModelStream` and `free_dropped_on_paint` were added; those were
+drawn with Mesa's software renderer on Linux only.
 
 ## Known gaps
 

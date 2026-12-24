@@ -1,12 +1,25 @@
 //! Incremental model loading shares immutable geometry across placements and updates.
 
-use super::{CpuMesh, Scene3dData, m32, next_generation};
+use super::{PreparedModel, Scene3dData, m32, next_generation};
 use ecad_model::Board;
-use pcb_scene3d::loaders::{ModelKey, ModelLoader};
+use ecad_model::board::Model3d;
+use pcb_scene3d::SceneLayer;
+use pcb_scene3d::loaders::{ModelError, ModelKey, ModelLoader};
 use pcb_scene3d::math::{IDENTITY, mul};
 use pcb_scene3d::{ComponentNode, Scene};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// The scene so far, how many components are complete, and of how many.
+pub(super) type Snapshot = (Arc<Scene3dData>, usize, usize);
+
+/// A model's meshes, or why there are none.
+type Decoded = Result<PreparedModel, ModelError>;
+
+/// Reads the models through a loader.
+fn from_loader(loader: &mut dyn ModelLoader) -> impl FnMut(&Model3d) -> Decoded {
+    |model| loader.try_load(model).map(PreparedModel::from)
+}
 
 /// A resumable scene conversion for hosts that load models between frames.
 /// The scene and board must describe the same document. No worker or GL
@@ -26,22 +39,26 @@ impl ComponentBatches {
         loader: &mut dyn ModelLoader,
         batch_size: usize,
     ) -> Option<(Arc<Scene3dData>, usize, usize)> {
-        self.progress
-            .advance(&self.scene, &self.board, loader, batch_size)
+        self.progress.advance(
+            &self.scene,
+            &self.board,
+            &mut from_loader(loader),
+            batch_size,
+        )
     }
 }
 
-struct Progress {
+pub(super) struct Progress {
     data: Arc<Scene3dData>,
     next: Option<usize>,
     // Resolve borrowed model identities to slots once. An owned cursor can
     // outlive the call without retaining a second copy of embedded file data.
     slots: Vec<Vec<Option<usize>>>,
-    cache: Vec<Option<Vec<CpuMesh>>>,
+    cache: Vec<Option<Decoded>>,
 }
 
 impl Progress {
-    fn new(data: Arc<Scene3dData>, scene: &Scene, board: &Board) -> Self {
+    pub(super) fn new(data: Arc<Scene3dData>, scene: &Scene, board: &Board) -> Self {
         let mut ids = HashMap::new();
         let slots = scene
             .components
@@ -66,13 +83,13 @@ impl Progress {
         }
     }
 
-    fn advance(
+    pub(super) fn advance(
         &mut self,
         scene: &Scene,
         board: &Board,
-        loader: &mut dyn ModelLoader,
+        decode: &mut dyn FnMut(&Model3d) -> Decoded,
         limit: usize,
-    ) -> Option<(Arc<Scene3dData>, usize, usize)> {
+    ) -> Option<Snapshot> {
         let start = self.next?;
         let mut done = start;
         let total = scene.components.len();
@@ -87,7 +104,7 @@ impl Progress {
                 scene,
                 board,
                 &scene.components[done],
-                loader,
+                decode,
                 slots,
                 &mut self.cache,
             );
@@ -126,7 +143,8 @@ impl Scene3dData {
     /// Converts a built scene and loads each distinct model once.
     pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
         let mut progress = Progress::new(Arc::new(Self::board_only(scene)), scene, board);
-        while progress.advance(scene, board, loader, usize::MAX).is_some() {}
+        let decode = &mut from_loader(loader);
+        while progress.advance(scene, board, decode, usize::MAX).is_some() {}
         Arc::unwrap_or_clone(progress.data)
     }
 
@@ -155,7 +173,8 @@ impl Scene3dData {
     /// The final callback has equal counts, including for an empty scene.
     ///
     /// Component IDs are board indices, even when the scene omits some parts.
-    /// Apply layer filters to each snapshot before replacing the view data.
+    /// Give each snapshot to [`super::Scene3dView::set_data`] as it is: the view
+    /// keeps the layers it shows.
     pub fn load_components(
         self: Arc<Self>,
         scene: &Scene,
@@ -165,7 +184,8 @@ impl Scene3dData {
         mut publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
     ) {
         let mut progress = Progress::new(self, scene, board);
-        while let Some((data, done, total)) = progress.advance(scene, board, loader, batch_size) {
+        let decode = &mut from_loader(loader);
+        while let Some((data, done, total)) = progress.advance(scene, board, decode, batch_size) {
             if !publish(data, done, total) {
                 break;
             }
@@ -175,7 +195,10 @@ impl Scene3dData {
     /// Decode distinct models on a bounded pool. A component is published once
     /// all of its models have finished, independently of earlier components.
     /// Each snapshot lists its components, and the missing models, in the
-    /// order of [`Self::from_scene`], whichever finished first.
+    /// order of [`Self::from_scene`], whichever finished first, so a later
+    /// snapshot can have new meshes before those of an earlier one. Tell
+    /// meshes by [`super::CpuMesh::layer`] and [`super::CpuMesh::component`],
+    /// not by their place in the list.
     /// The callback runs serially on the calling thread. Returning false stops
     /// scheduling work and waits for in-flight decodes to finish.
     #[cfg(not(target_arch = "wasm32"))]
@@ -184,7 +207,25 @@ impl Scene3dData {
         scene: &Scene,
         board: &Board,
         parallelism: usize,
-        decode: impl Fn(&ecad_model::board::Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> + Sync,
+        decode: impl Fn(&Model3d) -> Option<pcb_scene3d::loaders::LoadedModel> + Sync,
+        publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
+    ) {
+        let decode = |model: &Model3d| {
+            decode(model)
+                .map(PreparedModel::from)
+                .ok_or(ModelError::Unknown)
+        };
+        self.decode_parallel(scene, board, parallelism, decode, publish);
+    }
+
+    /// [`Self::load_components_parallel`] for a decoder that says why there is no model.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn decode_parallel(
+        self: Arc<Self>,
+        scene: &Scene,
+        board: &Board,
+        parallelism: usize,
+        decode: impl Fn(&Model3d) -> Decoded + Sync,
         mut publish: impl FnMut(Arc<Self>, usize, usize) -> bool,
     ) {
         use std::sync::{
@@ -229,7 +270,8 @@ impl Scene3dData {
                     scene,
                     board,
                     &scene.components[i],
-                    &mut pcb_scene3d::loaders::NoModels,
+                    // Every model of a component that is ready has been decoded.
+                    &mut |_| Err(ModelError::Unknown),
                     &p.slots[i],
                     &mut p.cache,
                 );
@@ -253,11 +295,9 @@ impl Scene3dData {
         let decode_next = || {
             let id = next.fetch_add(1, Ordering::Relaxed);
             let model = jobs.get(id)?;
-            let meshes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                prepare_model(decode(model))
-            }))
-            .unwrap_or_default();
-            Some((id, meshes))
+            let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(model)));
+            // A file that brings a decoder down is damaged in a way the decoder did not expect.
+            Some((id, decoded.unwrap_or(Err(ModelError::Damaged))))
         };
         std::thread::scope(|scope| {
             let (tx, rx) = sync_channel(workers);
@@ -276,8 +316,8 @@ impl Scene3dData {
             drop(tx);
             // The workers leave nothing to decode here, unless none could be started.
             let results = rx.into_iter().chain(std::iter::from_fn(decode_next));
-            for (id, meshes) in results {
-                progress.cache[id] = Some(meshes);
+            for (id, decoded) in results {
+                progress.cache[id] = Some(decoded);
                 for &i in &placements[id] {
                     pending[i] -= 1;
                     if pending[i] == 0 {
@@ -297,11 +337,12 @@ impl Scene3dData {
         scene: &Scene,
         board: &Board,
         c: &ComponentNode,
-        loader: &mut dyn ModelLoader,
+        decode: &mut dyn FnMut(&Model3d) -> Decoded,
         slots: &[Option<usize>],
-        cache: &mut [Option<Vec<CpuMesh>>],
+        cache: &mut [Option<Decoded>],
     ) {
         let comp = &board.components[c.component];
+        self.sides.insert(c.component, c.side);
         let before = self.meshes.len();
         for (mn, &slot) in c.models.iter().zip(slots) {
             let model = &comp.models[mn.model];
@@ -313,14 +354,19 @@ impl Scene3dData {
             let Some(slot) = slot else {
                 continue;
             };
-            let meshes = cache[slot].get_or_insert_with(|| prepare_model(loader.load(model)));
+            let decoded = cache[slot].get_or_insert_with(|| decode(model));
+            let (meshes, reason) = match decoded {
+                Ok(model) => (&*model.0, ModelError::Empty),
+                Err(reason) => (&[][..], *reason),
+            };
             if meshes.is_empty()
                 && let Some(key) = ModelKey::new(model)
                 && !self.missing_models.iter().any(|name| name == key.name())
             {
                 self.missing_models.push(key.name().to_owned());
+                self.reasons.insert(key.name().to_owned(), reason);
             }
-            for mesh in meshes.iter() {
+            for mesh in meshes {
                 let mut mesh = mesh.clone();
                 mesh.color[3] *= mn.opacity;
                 self.place(mesh, world, Some(c.component));
@@ -331,17 +377,10 @@ impl Scene3dData {
         {
             self.push(ph, &scene.materials, m32(&c.transform), Some(c.component));
         }
+        if comp.do_not_populate {
+            for mesh in self.meshes.iter_mut().skip(before) {
+                mesh.layer = SceneLayer::NotFitted;
+            }
+        }
     }
-}
-
-fn prepare_model(model: Option<pcb_scene3d::loaders::LoadedModel>) -> Vec<CpuMesh> {
-    let Some(loaded) = model else {
-        return Vec::new();
-    };
-    loaded
-        .meshes
-        .iter()
-        .filter(|m| !m.is_empty())
-        .map(|m| CpuMesh::prepare(m, &loaded.materials, true))
-        .collect()
 }

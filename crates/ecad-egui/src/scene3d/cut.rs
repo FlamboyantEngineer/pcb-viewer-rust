@@ -459,6 +459,8 @@ fn cap(of: &CpuMesh, plane: &Plane, faces: &[[[f64; 2]; 3]]) -> Option<CpuMesh> 
         color: of.color,
         surface: of.surface,
         component: of.component,
+        layer: of.layer,
+        requires: of.requires,
         ..CpuMesh::plain(of.id, &of.name, &corners, &indices, identity)
     })
 }

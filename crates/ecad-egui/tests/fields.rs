@@ -6,9 +6,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
-use ecad_egui::field::{FieldLayer, Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
-use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, ViewPreset};
-use ecad_egui::{DrawingView, Highlight, MeshId, Projection, Surroundings};
+use ecad_egui::field::{
+    FieldLayer, FineSurface, Pin, Probe, ResultSurface, SampleId, SurfaceSamples,
+};
+use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, SceneLayer, ViewPreset};
+use ecad_egui::{Clip, DrawingView, Highlight, MeshId, Projection, Surroundings};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, Reading, Samples, Transform, V3,
     Validity,
@@ -248,6 +250,16 @@ fn what_hides_a_field_follows_the_surroundings_and_the_switches() {
     shown.view.show_components = false;
     is_linear(&shown.at(under_part).unwrap());
 
+    // A hidden layer takes its values with it, and what it hid is seen.
+    let on_top = [-8.0, 2.0, 0.8];
+    is_linear(&shown.at(on_top).unwrap());
+    shown.view.layers.set(SceneLayer::TopCopper, false);
+    assert_eq!(shown.at(on_top).unwrap().field, None);
+    shown.view.layers.isolate(SceneLayer::BottomCopper);
+    is_linear(&shown.at(on_top).unwrap());
+    assert!(shown.at(on_top).unwrap().world[2] < -0.7);
+    shown.view.layers.set_all(true);
+
     // With the top copper filtered out the values of the bottom stay those of the bottom.
     let bottom = data.filtered(|m| {
         let layer = m.requires_layer().or_else(|| m.layer_id());
@@ -260,6 +272,111 @@ fn what_hides_a_field_follows_the_surroundings_and_the_switches() {
     shown.view.show_copper = false;
     shown.view.show_board = false;
     assert_eq!(shown.at([-8.0, 2.0, -0.8]), None, "a hidden layer");
+}
+
+/// PV-FIELD-3
+#[test]
+fn a_point_is_visible_through_an_opening_and_not_behind_a_body() {
+    let data = Arc::new(scene());
+    let of_part = data.meshes.iter().filter(|m| m.component == Some(0));
+    let part: Vec<MeshId> = of_part.map(|m| m.id).collect();
+    let mut shown = Shown::new(Arc::clone(&data), Vec::new());
+    let pad = [0.0, 0.0, 0.8];
+    let beside = [-8.0, 2.0, 0.8];
+    let below = [-8.0, 2.0, -0.8];
+    let mut seen = |view: &mut dyn FnMut(&mut Scene3dView)| {
+        view(&mut shown.view);
+        shown.frame();
+        [pad, beside, below].map(|p| shown.view.is_visible(p))
+    };
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        let from_top = seen(&mut |v| {
+            v.camera.projection = projection;
+            v.camera.preset(ViewPreset::Top);
+            v.clip = None;
+            v.show_components = true;
+        });
+        assert_eq!(from_top, [false, true, false], "{projection:?}");
+        // Half of the part is cut away, with the pad below it.
+        let half = Plane::across([0.0, 0.5, 0.0], [0.0, -1.0, 0.0]).unwrap();
+        let open = seen(&mut |v| v.clip = Some(Clip::new(half).only(part.clone())));
+        assert_eq!(open, [true, true, false], "{projection:?}");
+        let no_parts = seen(&mut |v| {
+            v.clip = None;
+            v.show_components = false;
+        });
+        assert_eq!(no_parts, [true, true, false], "{projection:?}");
+        let from_below = seen(&mut |v| v.camera.preset(ViewPreset::Bottom));
+        assert_eq!(from_below, [false, false, true], "{projection:?}");
+    }
+    shown.view.camera.target = [500.0, 0.0, 0.0];
+    shown.frame();
+    assert!(!shown.view.is_visible(beside), "outside the picture");
+}
+
+/// PV-FIELD-3.6
+#[test]
+fn every_side_of_a_body_has_values_of_its_own_place() {
+    // A field that bends: corners alone would give a flat colour on each side.
+    let bends = |[x, y, z]: V3| {
+        ((x * 1.1).sin() + (y * 0.9).cos() * 2.0 + z * z + x * 0.7 + y * 0.3) as f32
+    };
+    let data = Arc::new(scene());
+    let body = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+    let fine = FineSurface::of(&data, body.id, 0.1).unwrap();
+    assert!(fine.is_divided());
+    assert_eq!(fine.mesh(), body.id);
+    let layer_at = |lift: f32| {
+        let mut layer = empty(&data);
+        let values: Vec<f32> = fine.points().map(|p| bends(p) + lift).collect();
+        layer.on_fine(&data, &fine, Samples::new(values)).unwrap();
+        layer
+    };
+    let mut shown = Shown::new(Arc::clone(&data), vec![layer_at(0.0)]);
+    let (lo, hi) = body.bounds;
+    let middle = [0, 1, 2].map(|k| f32::midpoint(lo[k], hi[k]));
+    let sides = [
+        (0, lo[0], 180.0, 5.0),
+        (0, hi[0], 0.0, 5.0),
+        (1, lo[1], -90.0, 5.0),
+        (1, hi[1], 90.0, 5.0),
+        (2, hi[2], 0.0, 89.0),
+    ];
+    let mut read = Vec::new();
+    for (axis, at, yaw, pitch) in sides {
+        (shown.view.camera.yaw, shown.view.camera.pitch) = (yaw, pitch);
+        let mut point = middle;
+        // Off the middle, where no corner and no diagonal is.
+        point = [0, 1, 2].map(|k| point[k] + (hi[k] - lo[k]) * [0.13, 0.21, 0.17][k]);
+        point[axis] = at;
+        let probe = shown.at(point).unwrap();
+        assert_eq!(probe.mesh, Some(body.id), "side {axis} at {at}");
+        let value = probe.reading.value().unwrap();
+        assert!((value - bends(probe.world)).abs() < 0.01, "{probe:?}");
+        assert!((probe.world[axis] - f64::from(at)).abs() < 1e-3);
+        read.push(value);
+    }
+    let apart = |a: &f32, b: &f32| (a - b).abs() > 0.05;
+    assert!((1..5).all(|i| read[..i].iter().all(|v| apart(v, &read[i]))));
+
+    // The next frame has other values on the same triangles.
+    let again = layer_at(1.0);
+    shown.view.set_fields(vec![Arc::new(again)]);
+    let top = [middle[0] + 0.1, middle[1] + 0.1, hi[2]];
+    let probe = shown.at(top).unwrap();
+    let value = probe.reading.value().unwrap();
+    assert!((value - 1.0 - bends(probe.world)).abs() < 0.01);
+    // It goes with its body.
+    shown.view.show_components = false;
+    assert_eq!(shown.at(top).unwrap().field, None);
+
+    assert!(!FineSurface::of(&data, body.id, 1e3).unwrap().is_divided());
+    for step in [0.0, -1.0, f64::NAN] {
+        let made = FineSurface::of(&data, body.id, step);
+        assert_eq!(made.unwrap_err(), FieldError::Range);
+    }
+    let tiny = FineSurface::of(&data, body.id, 1e-4);
+    assert_eq!(tiny.unwrap_err(), FieldError::Size);
 }
 
 #[test]

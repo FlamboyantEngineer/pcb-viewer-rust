@@ -148,7 +148,7 @@ pub struct Viewer {
     checked: Checked,
     /// Where the 3D view is, and what lies over it: legends, and the names of a pair.
     area: egui::Rect,
-    over: [egui::Rect; 4],
+    over: [egui::Rect; 5],
     frames: Frames,
     /// The frame given to the views.
     loaded: Option<Arc<Loaded>>,
@@ -210,7 +210,7 @@ impl Viewer {
             pinned: None,
             checked: Checked::default(),
             area: egui::Rect::NOTHING,
-            over: [egui::Rect::NOTHING; 4],
+            over: [egui::Rect::NOTHING; 5],
             frames: Frames::default(),
             loaded: None,
             other,
@@ -260,9 +260,7 @@ impl Viewer {
     }
 
     /// Gives the views what changed. Neither the board nor its buffers are built again.
-    fn build(&mut self, ctx: &egui::Context) {
-        let data = Arc::clone(&self.board.data);
-        self.frames.update(ctx, &data, &mut self.state);
+    fn build(&mut self) {
         let wanted = Built::of(&self.state);
         if self.built.as_ref() != Some(&wanted) {
             self.build_scene(wanted);
@@ -435,7 +433,7 @@ impl Viewer {
             let made = if review::has_frames(&self.state) {
                 Ok(None)
             } else {
-                heatmap(&self.board.data, &self.state)
+                heatmap(&self.board.data, &self.state, &self.frames.bodies)
             };
             debug_assert!(made.is_ok(), "{made:?}");
             self.loaded = None;
@@ -513,8 +511,15 @@ impl Viewer {
         // The same picture whatever theme the system or the browser has.
         ui.ctx().set_theme(egui::Theme::Dark);
         let narrow = ui.available_width() < NARROW;
+        // Before the controls, so that they name the frame that the views show.
+        let data = Arc::clone(&self.board.data);
+        self.frames.update(ui.ctx(), &data, &mut self.state);
         if !self.state.checks.figure {
+            let before = self.state.clone();
             egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
+            if self.state != before {
+                self.frames.update(ui.ctx(), &data, &mut self.state);
+            }
             egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));
         }
         if self.checked.has_plot() {
@@ -524,13 +529,14 @@ impl Viewer {
                 self.checked.plot(ui, layer, width);
             });
         }
-        self.build(ui.ctx());
+        self.build();
         self.build_vectors(ui.ctx());
         self.restore(ui.ctx());
         let in_place = !self.place[0];
         let before = (self.hovered.take(), self.vectors.hovered.take());
         self.other_area = egui::Rect::NOTHING;
         self.over[2..].fill(egui::Rect::NOTHING);
+        let views = ui.available_rect_before_wrap();
         match self.state.panes {
             _ if self.state.compare == Compare::Pair => self.show_pair(ui, narrow),
             Panes::Both if !narrow => {
@@ -551,6 +557,11 @@ impl Viewer {
                 self.area = egui::Rect::NOTHING;
                 self.show_section(ui);
             }
+        }
+        if let Some(sequence) = &mut self.frames.sequence {
+            let corner = egui::Align2::RIGHT_TOP;
+            let said = sequence.paint_loading(ui, views, corner, Color32::WHITE);
+            self.over[4] = said.unwrap_or(egui::Rect::NOTHING);
         }
         if (&self.hovered, &self.vectors.hovered) != (&before.0, &before.1) {
             // The line below the views was laid out before them.
@@ -856,10 +867,6 @@ impl Viewer {
 
     /// Why the first view has no field although one was chosen.
     fn missing(&mut self) -> Option<String> {
-        if self.frames.is_loading() {
-            let frame = self.frames.sequence.as_ref()?.current().label();
-            return Some(format!("Loading {frame}"));
-        }
         let made = self.loaded.as_ref()?.difference.as_ref()?;
         let why = made.as_ref().err()?;
         (self.state.compare == Compare::Difference).then(|| format!("No difference: {why}"))
@@ -1107,78 +1114,110 @@ impl Viewer {
         }
     }
 
+    /// The line below the views. It has the same height whatever it says, because it changes with the
+    /// pointer and would move the views: what does not fit is cut off and shown on pointing at it.
     fn readout(&self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let any = self.state.field.is_some() || !self.scene.vectors().is_empty();
-            if any {
-                ui.label(RichText::new(NOTICE).strong().color(Color32::ORANGE));
-                ui.separator();
-            }
-            for lost in &self.kept.lost {
-                ui.colored_label(Color32::ORANGE, format!("Not restored: {lost}"));
-                ui.separator();
-            }
-            if let Some(note) = self.checked.note() {
-                ui.label(note);
-                ui.separator();
-            }
-            let v = &self.vectors;
-            if let Some(probe) = v.hovered.as_ref().or(v.clicked.as_ref()) {
-                ui.monospace(vector_text(probe));
-                return;
-            }
-            if v.work.is_running() {
-                ui.label("Tracing lines");
-                return;
-            }
-            let Some(field) = self.state.field else {
-                ui.label(match self.state.seeds {
-                    Seeds::Click if self.state.lines.is_some() => {
-                        "Click the board to start lines there."
-                    }
-                    _ if any => "Point at an arrow or a line to read it.",
-                    _ => "Click the 2D view to place the probe.",
-                });
-                return;
-            };
-            ui.label(field.label());
-            ui.separator();
-            match self.hovered.as_ref().or(self.pinned.as_ref()) {
-                Some(probe) => {
-                    let [x, y, z] = probe.world;
-                    let value = match probe.reading {
-                        Reading::Value(v) => format!("{v:.4} {}", field.unit().unwrap_or_default()),
-                        Reading::None(why) if probe.field.is_some() => format!("{why:?}"),
-                        Reading::None(_) if probe.cut_face => "cut face, no field".into(),
-                        Reading::None(_) => "no field here".into(),
-                    };
-                    let on = probe.layer.as_deref().unwrap_or(&probe.name);
-                    let how = if probe.interpolated {
-                        "interpolated"
-                    } else {
-                        "sample"
-                    };
-                    let scene = &self.board.data;
-                    let both = (self.loaded.as_ref())
-                        .and_then(|l| l.difference.as_ref()?.as_ref().ok()?.read(scene, probe));
-                    if let Some(both) = both {
-                        let [a, b, less] = [both.a, both.b, both.difference].map(|r| match r {
-                            Reading::Value(v) => format!("{v:.4}"),
-                            Reading::None(why) => format!("{why:?}"),
-                        });
-                        ui.monospace(format!("a {a}, b {b}, a − b {less}"));
-                        ui.separator();
-                    }
-                    ui.monospace(format!(
-                        "{value} on {on} at x {x:.3}, y {y:.3}, z {z:.3} mm ({how})"
-                    ));
-                }
-                None => {
-                    ui.label("Point at a value to read it, click to pin.");
-                }
-            }
-        });
+        let row = |ui: &mut Ui, says: &dyn Fn(&mut Ui)| {
+            ui.horizontal(|ui| {
+                ui.set_height(ui.spacing().interact_size.y);
+                says(ui);
+            });
+        };
+        if ui.available_width() < ONE_LINE {
+            row(ui, &|ui| self.about(ui));
+            row(ui, &|ui| short(ui, self.reading()));
+        } else {
+            row(ui, &|ui| {
+                self.about(ui);
+                short(ui, self.reading());
+            });
+        }
     }
+
+    /// What the values are, each followed by a line.
+    fn about(&self, ui: &mut Ui) {
+        if self.state.field.is_some() || !self.scene.vectors().is_empty() {
+            short(ui, RichText::new(NOTICE).strong().color(Color32::ORANGE));
+            ui.separator();
+        }
+        for lost in &self.kept.lost {
+            let lost = format!("Not restored: {lost}");
+            short(ui, RichText::new(lost).color(Color32::ORANGE));
+            ui.separator();
+        }
+        if let Some(note) = self.checked.note() {
+            short(ui, note.into());
+            ui.separator();
+        }
+        if let Some(field) = self.state.field {
+            short(ui, field.label().into());
+            ui.separator();
+        }
+    }
+
+    /// What is read at the pointer or the pin, or how to read something.
+    fn reading(&self) -> RichText {
+        let v = &self.vectors;
+        if let Some(probe) = v.hovered.as_ref().or(v.clicked.as_ref()) {
+            return RichText::new(vector_text(probe)).monospace();
+        }
+        if v.work.is_running() {
+            return "Tracing lines".into();
+        }
+        let Some(field) = self.state.field else {
+            return match self.state.seeds {
+                Seeds::Click if self.state.lines.is_some() => {
+                    "Click the board to start lines there."
+                }
+                _ if !self.scene.vectors().is_empty() => "Point at an arrow or a line to read it.",
+                _ => "Click the 2D view to place the probe.",
+            }
+            .into();
+        };
+        let Some(probe) = self.hovered.as_ref().or(self.pinned.as_ref()) else {
+            return "Point at a value to read it, click to pin.".into();
+        };
+        let [x, y, z] = probe.world;
+        // As wide with a sign as without, as it changes while frames play.
+        let number = |r: Reading| match r {
+            Reading::Value(v) => format!("{v:>7.4}"),
+            Reading::None(why) => format!("{why:?}"),
+        };
+        let value = match probe.reading {
+            Reading::Value(_) => {
+                let unit = field.unit().map_or(String::new(), |u| format!(" {u}"));
+                number(probe.reading) + &unit
+            }
+            Reading::None(_) if probe.field.is_some() => number(probe.reading),
+            Reading::None(_) if probe.cut_face => "cut face, no field".into(),
+            Reading::None(_) => "no field here".into(),
+        };
+        let on = probe.layer.as_deref().unwrap_or(&probe.name);
+        let how = if probe.interpolated {
+            "interpolated"
+        } else {
+            "sample"
+        };
+        let scene = &self.board.data;
+        let both = (self.loaded.as_ref())
+            .and_then(|l| l.difference.as_ref()?.as_ref().ok()?.read(scene, probe))
+            .map_or(String::new(), |both| {
+                let [a, b, less] = [both.a, both.b, both.difference].map(number);
+                format!("a {a}, b {b}, a − b {less} | ")
+            });
+        RichText::new(format!(
+            "{both}{value} on {on} at x {x:.3}, y {y:.3}, z {z:.3} mm ({how})"
+        ))
+        .monospace()
+    }
+}
+
+/// Below this width the status takes two lines, always.
+const ONE_LINE: f32 = 1100.0;
+
+/// A text on one line, cut off where the space ends.
+fn short(ui: &mut Ui, text: RichText) {
+    ui.add(egui::Label::new(text).truncate());
 }
 
 /// The camera of a view as the state has it.
@@ -1318,6 +1357,25 @@ mod tests {
             assert!(begun.elapsed().as_secs() < 100, "it never settles");
             frame(viewer, 1000.0);
             std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn what_is_read_at_the_pointer_never_moves_the_views() {
+        let mut v = viewer("view=3d field=wave compare=pair on=all");
+        settle(&mut v);
+        frame(&mut v, 1000.0);
+        let at = v.area.center();
+        let found = v.scene.probe_at(at).unwrap();
+        for width in [500.0, 760.0, 1000.0, 1099.0, 1101.0, 1650.0, 2500.0] {
+            v.hovered = None;
+            frame(&mut v, width);
+            let without = v.area;
+            assert!(without.height() > 100.0);
+            v.pinned = Some(found.clone());
+            frame(&mut v, width);
+            assert_eq!(v.area, without, "at a width of {width}");
+            v.pinned = None;
         }
     }
 

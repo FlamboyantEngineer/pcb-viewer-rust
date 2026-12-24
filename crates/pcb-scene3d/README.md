@@ -4,7 +4,8 @@ A 3D scene from a board: body, copper, coatings and component models from STEP, 
 Writes GLB.
 
 Features, all off by default: `step` (STEP models, pulls in the `truck` crates), `glb` (GLB export),
-`liberation-fonts` (outline board text, 0.8 MB).
+`liberation-fonts` (outline board text, 0.8 MB), `kicad` (finds the model files a KiCad board names),
+`picture` (pictures of models without a graphics card), `serde` (saves layer names).
 
 - Specification: [SCENE](../../specs/SCENE.md), [MODELS](../../specs/MODELS.md)
 - Part of [PCB Viewer Rust](../../README.md), which has pictures, examples and the build steps.

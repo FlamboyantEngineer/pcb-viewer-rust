@@ -42,10 +42,12 @@ pub mod delay;
 mod graph;
 mod near;
 mod power;
+mod rows;
 
 pub use delay::{DelayModel, LayerDelay, TraceStructure};
 pub use graph::track_length;
 pub use power::is_power_net;
+pub use rows::{Row, RowKind, rows};
 
 /// Nets with more pads than this are not measured (`skipped`), see [`LengthOptions`]. Every
 /// pad pair is stored, so the output grows with the square of this (64 pads: 2,016 pairs).
@@ -87,7 +89,7 @@ pub struct Lengths {
     /// Positive and negative lengths of every [`Board::diff_pairs`] entry.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub diff_pairs: Vec<DiffPairLengths>,
-    /// Lengths of every [`Board::xsignals`] entry.
+    /// Lengths of every [`Board::xsignals`] entry with two pins or more. [`rows`] puts each beside its signal.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     pub xsignals: Vec<XSignalLength>,
     /// The delay model used, per copper layer.
@@ -182,6 +184,14 @@ pub struct NetLengths {
         serde(default, skip_serializing_if = "std::ops::Not::not")
     )]
     pub joints_limited: bool,
+}
+
+impl NetLengths {
+    /// Whether [`PadToPad::stubs`] says something about this net. An empty list means "no stubs" only then: nets with
+    /// more than [`MAX_STUB_PADS`] pads and skipped nets were not searched.
+    pub fn stubs_measured(&self) -> bool {
+        self.skipped.is_none() && self.pad_count <= MAX_STUB_PADS
+    }
 }
 
 /// The shortest routed path between two pads.
@@ -674,10 +684,7 @@ fn xsignal_lengths(board: &Board, nets: &[NetLengths], model: &DelayModel) -> Ve
             routed.from.entry(a).or_default().push((b, p));
         }
     }
-    board
-        .xsignals
-        .iter()
-        .filter(|x| x.pins.len() >= 2)
+    rows::measured_signals(board)
         .map(|x| {
             let pads_of = |pin: &PinRef| {
                 by_pin

@@ -698,7 +698,7 @@ mod tests {
             "lid",
             "lid=yes",
             "colour=red",
-            "field=heat",
+            "field=warmth",
             "around=2",
             "range=1,1",
             "distance=0",

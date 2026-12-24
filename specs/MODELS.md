@@ -2,8 +2,8 @@
 
 How `pcb-scene3d` finds and reads component models. Where a model sits is in PV-CONV-3.
 
-Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
-`crates/pcb-scene3d/tests/{step,step_parts,robustness}.rs` and the test modules in those files.
+Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
+`crates/pcb-scene3d/tests/{step,step_parts,robustness,kicad_models}.rs` and the test modules in those files.
 
 | Format | Support | Units |
 | --- | --- | --- |
@@ -23,6 +23,7 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 - **1.4** `ModelLoader::try_load` and `read_bytes` do the same and give the reason, a `ModelError`, when
   there is no model: not found, not supported, damaged, without a surface, or over a limit, which it
   names. Of several files tried, the reason is the first one's.
+- **1.5** `EmbeddedModels` loads embedded files only, so a board cannot name a file on the computer.
 
 ## PV-MOD-2 Finding files
 
@@ -77,3 +78,31 @@ Sources: `crates/pcb-scene3d/src/{loaders,step,vrml,gzip}.rs`. Tests:
 - **6.1** A damaged or hostile file gives no model, never a panic. The limits are in
   [LIMITS.md](LIMITS.md); a file that needs more is refused whole, and 1.4 says so.
 - **6.2** A model with a coordinate that is not finite is not used.
+
+## PV-MOD-7 Decoded models
+
+- **7.1** `LoadedModel::write_to` writes a decoded model in a compact binary form and `read_from` reads
+  the same model back, on any machine. The form starts with its version.
+- **7.2** `read_from` takes at most the bytes it is allowed. It refuses another version, a cut message and
+  a model that breaks a rule of `LoadedModel::validate`: materials and vertices that exist, one normal
+  per position, whole triangles, finite numbers.
+
+## PV-MOD-8 Files of a KiCad board
+
+The module `kicad` (feature `kicad`) finds files for hosts that hold a project in memory or limit what a
+board may read. It needs no file system for the files of the project.
+
+- **8.1** `ModelResolver::resolve` gives the files that can stand for a path of the board, best first: the
+  named file, then the other formats of 2.4, each in the project before the library. Each has the path
+  of the board with the extension of the file found.
+- **8.2** In the project a file is found from the board's folder, from the top folder, or by the end of its
+  path when only one fits. A path that leaves the top folder finds nothing. Text variables of the
+  project are replaced first and never name a folder of the disk.
+- **8.3** `KISYS3DMOD` and each `KICAD<n>_3DMODEL_DIR` stand for the library of version n and, for a file it
+  does not have, for the other installed versions, newest first. A folder set in KiCad comes first, then
+  the environment. No other variable of the environment is read.
+- **8.4** A path variable set in KiCad is read from the settings of `ModelLibrary::version`, or else of the
+  newest version that has it. Relative and network paths are left out.
+- **8.5** A library gives only model files that lie in its folder, also when a link points elsewhere.
+- **8.6** `Places` holds the folders and variables that are looked at. `Places::of` gives the usual ones of
+  Windows, macOS and Linux for an environment.

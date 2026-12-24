@@ -81,6 +81,21 @@ pub fn poles(p: V3) -> Option<V3> {
     Some(sub(of(PAD)?, of(OTHER_PAD)?))
 }
 
+/// Where heat is made: inside U1, U2 and D1, each time nearer to one corner. With the degrees each
+/// adds and how far it reaches.
+pub(crate) const HEAT: [(V3, f64, f64); 3] = [
+    ([7.2, -0.9, 1.7], 60.0, 1.1),
+    ([-3.9, 4.4, 1.5], 45.0, 0.9),
+    ([11.4, 4.6, 1.0], 35.0, 0.8),
+];
+
+/// Degrees that fall with the distance from three places in parts, 25 far away. It differs on every
+/// side of a part.
+pub fn heat(p: V3) -> f64 {
+    let of = |(at, rise, reach): (V3, f64, f64)| rise / (1.0 + (distance(p, at) / reach).powi(2));
+    25.0 + HEAT.into_iter().map(of).sum::<f64>()
+}
+
 /// Frames in one turn of a wave.
 pub const FRAMES: usize = 24;
 
@@ -124,6 +139,8 @@ pub enum Field {
     Linear,
     /// [`bump`].
     Bump,
+    /// [`heat`].
+    Heat,
     /// [`signed`].
     Signed,
     /// [`phase`].
@@ -140,9 +157,10 @@ pub enum Field {
 
 impl Field {
     /// Every field, in the order of the menu.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Linear,
         Self::Bump,
+        Self::Heat,
         Self::Signed,
         Self::Phase,
         Self::Swirl,
@@ -156,6 +174,7 @@ impl Field {
         match self {
             Self::Linear => "linear",
             Self::Bump => "bump",
+            Self::Heat => "heat",
             Self::Signed => "signed",
             Self::Phase => "phase",
             Self::Swirl => "swirl",
@@ -170,6 +189,7 @@ impl Field {
         match self {
             Self::Linear => "Linear: x + 2y - 3z",
             Self::Bump => "Bump at pad U1.9",
+            Self::Heat => "Heat in three parts",
             Self::Signed => "Signed: U1.9 less C3.1",
             Self::Phase => "Phase around U1.9",
             Self::Swirl => "Vector (-y, x, 0)",
@@ -184,6 +204,7 @@ impl Field {
         match self {
             Self::Linear | Self::Swirl => Some("mm"),
             Self::Phase => Some("deg"),
+            Self::Heat => Some("°C"),
             Self::Bump | Self::Signed | Self::Rotating | Self::Wave | Self::Echo => None,
         }
     }
@@ -194,6 +215,7 @@ impl Field {
             Self::Wave | Self::Echo => (0..FRAMES).map(frame).collect(),
             Self::Linear
             | Self::Bump
+            | Self::Heat
             | Self::Signed
             | Self::Phase
             | Self::Swirl
@@ -209,6 +231,7 @@ impl Field {
             Self::Echo => FieldValue::Scalar(echo(p, now())),
             Self::Linear => FieldValue::Scalar(linear(p)),
             Self::Bump => FieldValue::Scalar(bump(p)),
+            Self::Heat => FieldValue::Scalar(heat(p)),
             Self::Signed => FieldValue::Scalar(signed(p)),
             Self::Phase => FieldValue::Scalar(phase(p)),
             Self::Swirl => FieldValue::Vector(swirl(p)),

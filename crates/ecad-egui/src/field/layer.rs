@@ -43,7 +43,7 @@ impl SurfaceSamples {
         }
     }
 
-    fn check(&self, mesh: &CpuMesh) -> Result<(), FieldError> {
+    pub(super) fn check(&self, mesh: &CpuMesh) -> Result<(), FieldError> {
         let length = |expected: usize, got: usize| {
             (expected == got)
                 .then_some(())
@@ -174,7 +174,7 @@ pub struct FieldLayer {
 }
 
 /// The instance number of surfaces that a layer brings, which no scene has.
-const OWN: u32 = u32::MAX;
+pub(super) const OWN: u32 = u32::MAX;
 
 impl FieldLayer {
     /// A layer without values for `scene`. A view with a scene of another

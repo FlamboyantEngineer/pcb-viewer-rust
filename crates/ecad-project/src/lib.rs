@@ -39,22 +39,27 @@
     )
 )]
 
+mod compare;
 pub mod connectivity;
+mod index;
 
 use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use ecad_model::board::TestPoint;
 use ecad_model::schematic::{FieldRole, Schematic};
-use ecad_model::{Design, Severity, VariantPart};
+use ecad_model::{Design, Severity, VariantPart, fields};
 
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
+pub use compare::{ChangedField, PartChange, compare};
 pub use connectivity::{
-    LabelRef, PinRef, SchNet, child_instance, label_targets, label_targets_for_format, natural_cmp,
-    schematic_nets,
+    LabelRef, PinRef, SchNet, child_instance, label_links, label_targets, label_targets_for_format,
+    natural_cmp, schematic_nets,
 };
+pub use index::{DesignIndex, Hit, Mention};
 
 /// Net name to the names of the nets it meets on the other side.
 type NetMap<'a> = BTreeMap<&'a str, Vec<String>>;
@@ -112,11 +117,28 @@ pub struct ComponentRow {
     pub properties: BTreeMap<String, String>,
 }
 
+impl ComponentRow {
+    /// The manufacturer's part number ([`fields::part_number`]), of the part that the variant fits.
+    pub fn part_number(&self) -> Option<&str> {
+        fields::part_number(&self.properties)
+    }
+
+    /// The manufacturer ([`fields::manufacturer`]).
+    pub fn manufacturer(&self) -> Option<&str> {
+        fields::manufacturer(&self.properties)
+    }
+
+    /// The description ([`fields::description`]).
+    pub fn description(&self) -> Option<&str> {
+        fields::description(&self.properties)
+    }
+}
+
 /// A pin of a component, with its schematic and board nets.
 ///
 /// A number is listed once unless its pins or pads are on different nets: then there is a row for
 /// each of these nets. Pins without a number have a row each.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize))]
 pub struct PinRow {
     /// Owning component's designator.
@@ -129,6 +151,14 @@ pub struct PinRow {
     pub schematic_net: Option<String>,
     /// Board net name of the pad with the same number.
     pub board_net: Option<String>,
+    /// The part, as an index into [`Project::components`]; several parts can share a designator. `None` for a test
+    /// point of a part that has no row.
+    pub component: Option<usize>,
+    /// The drawn pins behind this row: those on `schematic_net`, and in the first row of a number those on no net.
+    pub symbol_pins: Vec<PinRef>,
+    /// The pads behind this row, as indices into the board's pads: those on `board_net`, and in the first row of a
+    /// number those on no net. Empty for a pin known only from a test point.
+    pub pads: Vec<usize>,
 }
 
 /// One line of the bill of materials.
@@ -143,6 +173,10 @@ pub struct BomRow {
     pub designators: Vec<String>,
     /// Number of parts.
     pub quantity: usize,
+    /// The manufacturer's part number that all parts of the line have, or none when they have none.
+    pub part_number: Option<String>,
+    /// The parts in the order of `designators`, as indices into [`Project::components`].
+    pub components: Vec<usize>,
 }
 
 /// A net seen across schematic and board, with the pins on it.
@@ -185,6 +219,8 @@ pub struct Project {
     pub pins: Vec<PinRow>,
     /// Schematic nets.
     pub nets: Vec<SchNet>,
+    /// Names of the board's nets, with a pin or without.
+    pub board_nets: Vec<String>,
     /// Bill of materials for the selected variant.
     pub bom: Vec<BomRow>,
     /// Findings, including the reader's diagnostics.
@@ -233,14 +269,7 @@ impl Project {
     pub fn analyze(design: &Design, variant: Option<&str>) -> Self {
         let mut out = Self::default();
         let mut notes = connectivity::Notes::default();
-        let variant = variant.and_then(|v| {
-            design.variants.iter().find(|x| x.name == v).or_else(|| {
-                design
-                    .variants
-                    .iter()
-                    .find(|x| x.name.eq_ignore_ascii_case(v))
-            })
-        });
+        let variant = variant.and_then(|v| design.variant(v));
         let mut rows: BTreeMap<String, ComponentRow> = BTreeMap::new();
         let mut identities: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
         // The first symbol that places each unit of an annotated designator, and the
@@ -250,28 +279,13 @@ impl Project {
 
         // The schematic with its instance list, borrowed when the reader built it.
         let schematic = design.schematic.as_ref().map(|s| {
-            if s.instances.is_empty() || !connectivity::valid_instances(s) {
-                if !s.instances.is_empty() {
-                    out.checks.push(check(
-                        Severity::Error,
-                        "INVALID_SHEET_INSTANCE",
-                        "The saved sheet hierarchy has invalid indices. It was rebuilt from the source sheets.".into(),
-                        None,
-                    ));
-                }
-                let mut s = s.clone();
-                if let Err(message) = connectivity::rebuild_instances(&mut s, design.source.format) {
-                    out.checks.push(check(
-                        Severity::Error,
-                        "SHEET_INSTANCE_LIMIT",
-                        message.into(),
-                        None,
-                    ));
-                }
-                Cow::Owned(s)
-            } else {
-                Cow::Borrowed(s)
+            if !s.instances.is_empty() && s.has_valid_instances() {
+                return Cow::Borrowed(s);
             }
+            let mut s = s.clone();
+            let notes = s.ensure_instances(design.source.format);
+            out.checks.extend(notes.iter().map(noted));
+            Cow::Owned(s)
         });
         if let Some(sch) = &schematic {
             for (ii, inst) in sch.instances.iter().enumerate() {
@@ -395,6 +409,11 @@ impl Project {
                     Some(des),
                 ));
             }
+        }
+
+        if let Some(board) = &design.board {
+            let names = board.nets.iter().map(|n| &n.name);
+            out.board_nets = names.filter(|n| !n.is_empty()).cloned().collect();
         }
 
         let has_schematic = schematic.as_ref().is_some_and(|s| !s.sheets.is_empty());
@@ -523,12 +542,7 @@ impl Project {
             let mismatches = out.net_mismatches();
             out.checks.extend(mismatches);
         }
-        out.checks.extend(design.diagnostics.iter().map(|d| Check {
-            severity: d.severity,
-            code: d.code.clone(),
-            message: d.message.clone(),
-            designator: None,
-        }));
+        out.checks.extend(design.diagnostics.iter().map(noted));
         out
     }
 
@@ -537,8 +551,26 @@ impl Project {
         self.components.iter().find(|c| c.designator == designator)
     }
 
+    /// The pins of one part, given as an index into [`Project::components`].
+    pub fn pins_of(&self, component: usize) -> &[PinRow] {
+        // The rows follow the order of the parts, and pins of no part come last.
+        let place = |p: &PinRow| p.component.unwrap_or(usize::MAX);
+        let start = self.pins.partition_point(|p| place(p) < component);
+        let rest = self.pins.get(start..).unwrap_or_default();
+        let len = rest.partition_point(|p| p.component == Some(component));
+        rest.get(..len).unwrap_or_default()
+    }
+
+    /// The pin or pad `number` of one part, given as an index into [`Project::components`]. It is the first row when
+    /// the number is on several nets.
+    pub fn pin(&self, component: usize, number: &str) -> Option<&PinRow> {
+        self.pins_of(component).iter().find(|p| p.number == number)
+    }
+
     /// Nets across schematic and board, grouped by schematic name (board name for pins only on
-    /// the board), with board nets that no pin carries in the schematic listed by board name.
+    /// the board). Board nets that no pin carries are listed by board name too.
+    ///
+    /// Each call builds the list again. [`DesignIndex::net_rows`] keeps it.
     ///
     /// A schematic net with a generated name (`Net-(R1-Pad2)`) that maps to exactly one board
     /// net, which in turn carries no other schematic net, is shown under the board's name: the
@@ -627,6 +659,30 @@ impl Project {
                 .or_insert_with(|| new_row(shown(&n.name), Some(n.name.clone())));
         }
         let mut out: Vec<NetRow> = rows.into_values().map(|a| a.row).collect();
+        let on_pins: HashSet<&str> = self
+            .pins
+            .iter()
+            .filter_map(|p| p.board_net.as_deref())
+            .collect();
+        let named: HashMap<String, usize> = out
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.name.clone(), i))
+            .collect();
+        let mut listed = HashSet::new();
+        for name in &self.board_nets {
+            if on_pins.contains(name.as_str()) || !listed.insert(name) {
+                continue;
+            }
+            // A schematic net of this name is the same net: one name is one row.
+            if let Some(row) = named.get(name).and_then(|&i| out.get_mut(i)) {
+                row.board_names.push(name.clone());
+            } else {
+                let mut row = new_row(name.clone(), None).row;
+                row.board_names.push(name.clone());
+                out.push(row);
+            }
+        }
         for r in &mut out {
             r.designators.sort_by(|a, b| natural_cmp(a, b));
             r.pins
@@ -764,6 +820,16 @@ fn apply_variant(row: &mut ComponentRow, part: &VariantPart, format: ecad_model:
     }
 }
 
+/// A diagnostic of the reader as a finding.
+fn noted(d: &ecad_model::Diagnostic) -> Check {
+    Check {
+        severity: d.severity,
+        code: d.code.clone(),
+        message: d.message.clone(),
+        designator: None,
+    }
+}
+
 fn check(severity: Severity, code: &str, message: String, designator: Option<&String>) -> Check {
     Check {
         severity,
@@ -794,20 +860,29 @@ fn pins(
         }
     }
     // Pads by component, once.
-    let mut pads_of: HashMap<usize, Vec<&ecad_model::board::Pad>> = HashMap::new();
+    let mut pads_of: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut points_of: BTreeMap<&str, Vec<&TestPoint>> = BTreeMap::new();
     if let Some(board) = &design.board {
-        for pad in &board.pads {
+        for (i, pad) in board.pads.iter().enumerate() {
             if let Some(c) = pad.component
                 && !pad.number.is_empty()
             {
-                pads_of.entry(c).or_default().push(pad);
+                pads_of.entry(c).or_default().push(i);
+            }
+        }
+        for point in &board.test_points {
+            if !point.designator.is_empty() && !point.pin.is_empty() {
+                points_of.entry(&point.designator).or_default().push(point);
             }
         }
     }
+    let net_name = |net: Option<usize>| {
+        let name = &design.board.as_ref()?.nets.get(net?)?.name;
+        (!name.is_empty()).then(|| name.clone())
+    };
     let mut out = Vec::new();
-    for c in components {
-        // By number; a pin without one is a contact of its own, told apart by the count.
-        let mut contacts: BTreeMap<(String, usize), Contact> = BTreeMap::new();
+    for (ci, c) in components.iter().enumerate() {
+        let mut contacts = Contacts::new();
         let mut unnumbered = 0_usize;
         let mut symbols = HashSet::new();
         if let Some(sch) = sch {
@@ -837,10 +912,16 @@ fn pins(
                                     name: pin.name.clone(),
                                     ..Contact::default()
                                 });
+                        let on_net = net.filter(|_| !again || contact.schematic.is_empty());
+                        match on_net {
+                            Some(net) => contact
+                                .schematic
+                                .entry((*net).to_owned())
+                                .or_default()
+                                .push(id),
+                            None => contact.loose_pins.push(id),
+                        }
                         match net {
-                            Some(net) if !again || contact.schematic.is_empty() => {
-                                contact.schematic.insert((*net).to_owned());
-                            }
                             // Two unannotated placements can share the same designator and
                             // number without sharing a net.
                             None if isolated.contains(&id) && annotated(&c.designator) => {
@@ -855,39 +936,92 @@ fn pins(
             }
         }
         if let (Some(board), Some(bi)) = (&design.board, c.board) {
-            for pad in pads_of.get(&bi).into_iter().flatten() {
+            for &i in pads_of.get(&bi).into_iter().flatten() {
+                let Some(pad) = board.pads.get(i) else {
+                    continue;
+                };
                 let contact = contacts.entry((pad.number.clone(), 0)).or_default();
-                if let Some(net) = pad.net.and_then(|n| board.nets.get(n))
-                    && !net.name.is_empty()
-                {
-                    contact.board.insert(net.name.clone());
+                match net_name(pad.net) {
+                    Some(net) => contact.board.entry(net).or_default().push(i),
+                    None => contact.loose_pads.push(i),
                 }
             }
         }
-        let mut list: Vec<PinRow> = Vec::new();
-        for ((number, _), mut contact) in contacts {
-            // Match KiCad XML for isolated pins, without making them wired nets. A connected
-            // unit of a shared pin takes priority.
-            if let Some(pin) = contact.isolated.take()
-                && contact.schematic.is_empty()
-            {
-                contact.schematic.insert(format!("unconnected-({pin})"));
-            }
-            let name = contact.name.clone();
-            for (schematic_net, board_net) in contact.net_pairs() {
-                list.push(PinRow {
-                    designator: c.designator.clone(),
-                    number: number.clone(),
-                    name: name.clone(),
-                    schematic_net,
-                    board_net,
-                });
-            }
-        }
-        list.sort_by(|a, b| natural_cmp(&a.number, &b.number));
-        out.extend(list);
+        // A designator that names no one part cannot say which part a test point is on. Of several parts with an
+        // annotated one the first has the points.
+        let points = annotated(&c.designator).then(|| points_of.remove(c.designator.as_str()));
+        add_points(&mut contacts, points.flatten().as_deref(), &net_name);
+        out.extend(rows_of(&c.designator, Some(ci), contacts));
+    }
+    // Points of parts that nothing else names.
+    let mut others: Vec<_> = points_of.into_iter().collect();
+    others.sort_by(|a, b| natural_cmp(a.0, b.0));
+    for (designator, points) in others {
+        let mut contacts = BTreeMap::new();
+        add_points(&mut contacts, Some(&points), &net_name);
+        out.extend(rows_of(designator, None, contacts));
     }
     out
+}
+
+/// The pins and pads of a part by number. Those without a number are told apart by the count.
+type Contacts = BTreeMap<(String, usize), Contact>;
+
+/// Adds the pins that only test points tell of. A pad says more about its pin than a test point does.
+fn add_points(
+    contacts: &mut Contacts,
+    points: Option<&[&TestPoint]>,
+    net_name: &dyn Fn(Option<usize>) -> Option<String>,
+) {
+    for point in points.unwrap_or_default() {
+        let contact = contacts.entry((point.pin.clone(), 0)).or_default();
+        let has_pad =
+            !contact.loose_pads.is_empty() || contact.board.values().any(|p| !p.is_empty());
+        if !has_pad && let Some(net) = net_name(point.net) {
+            contact.board.entry(net).or_default();
+        }
+    }
+}
+
+/// The rows of one part, by number.
+fn rows_of(designator: &str, component: Option<usize>, contacts: Contacts) -> Vec<PinRow> {
+    let mut list: Vec<PinRow> = Vec::new();
+    for ((number, _), mut contact) in contacts {
+        // Match KiCad XML for isolated pins, without making them wired nets. A connected
+        // unit of a shared pin takes priority.
+        if let Some(pin) = contact.isolated.take()
+            && contact.schematic.is_empty()
+        {
+            let pins = std::mem::take(&mut contact.loose_pins);
+            contact
+                .schematic
+                .insert(format!("unconnected-({pin})"), pins);
+        }
+        let name = std::mem::take(&mut contact.name);
+        let mut loose_pins = std::mem::take(&mut contact.loose_pins);
+        let mut loose_pads = std::mem::take(&mut contact.loose_pads);
+        for (schematic_net, board_net) in contact.net_pairs() {
+            let pins = schematic_net
+                .as_ref()
+                .and_then(|n| contact.schematic.get(n));
+            let pads = board_net.as_ref().and_then(|n| contact.board.get(n));
+            let mut row = PinRow {
+                designator: designator.to_owned(),
+                number: number.clone(),
+                name: name.clone(),
+                component,
+                symbol_pins: pins.cloned().unwrap_or_default(),
+                pads: pads.cloned().unwrap_or_default(),
+                schematic_net,
+                board_net,
+            };
+            row.symbol_pins.append(&mut loose_pins);
+            row.pads.append(&mut loose_pads);
+            list.push(row);
+        }
+    }
+    list.sort_by(|a, b| natural_cmp(&a.number, &b.number));
+    list
 }
 
 /// Where a unit of a part is placed first.
@@ -902,9 +1036,12 @@ struct Placed<'a> {
 #[derive(Default)]
 struct Contact {
     name: String,
-    /// Different nets of its pins, and of its pads.
-    schematic: BTreeSet<String>,
-    board: BTreeSet<String>,
+    /// The nets of its pins, and of its pads, with the pins and pads on each.
+    schematic: BTreeMap<String, Vec<PinRef>>,
+    board: BTreeMap<String, Vec<usize>>,
+    /// Its pins and pads that add no net.
+    loose_pins: Vec<PinRef>,
+    loose_pads: Vec<usize>,
     /// Name of its first KiCad pin that is on no net, for `unconnected-(…)`.
     isolated: Option<String>,
 }
@@ -913,10 +1050,18 @@ impl Contact {
     /// The nets of its pins and pads side by side, one pair in the usual case. Nets of one name
     /// go together, then the others in order; what is left over goes with the first net of the
     /// other side. Every net is in a pair.
-    fn net_pairs(self) -> Vec<(Option<String>, Option<String>)> {
-        let equal: Vec<String> = self.schematic.intersection(&self.board).cloned().collect();
-        let schematic: Vec<String> = self.schematic.difference(&self.board).cloned().collect();
-        let board: Vec<String> = self.board.difference(&self.schematic).cloned().collect();
+    fn net_pairs(&self) -> Vec<(Option<String>, Option<String>)> {
+        let (equal, schematic): (Vec<String>, Vec<String>) = self
+            .schematic
+            .keys()
+            .cloned()
+            .partition(|n| self.board.contains_key(n));
+        let board: Vec<String> = self
+            .board
+            .keys()
+            .filter(|n| !self.schematic.contains_key(*n))
+            .cloned()
+            .collect();
         let first = |rest: &[String]| equal.first().or_else(|| rest.first()).cloned();
         let (any_schematic, any_board) = (first(&schematic), first(&board));
         let mut out: Vec<_> = equal
@@ -943,28 +1088,40 @@ fn footprint_name(footprint: &str) -> &str {
 }
 
 fn bom(components: &[ComponentRow]) -> Vec<BomRow> {
-    // Grouped by value and footprint name; a line shows the first spelling of its footprint
-    // in component order (M4-7: `lib:name` and `name` are one part).
-    let mut groups: BTreeMap<(String, String), (String, Vec<String>)> = BTreeMap::new();
-    for c in components.iter().filter(|c| !c.dnp && !c.exclude_from_bom) {
-        groups
-            .entry((c.value.clone(), footprint_name(&c.footprint).to_owned()))
-            .or_insert_with(|| (c.footprint.clone(), Vec::new()))
-            .1
-            .push(c.designator.clone());
+    // A line shows the first spelling of its footprint in component order (M4-7: `lib:name` and
+    // `name` are one part).
+    let mut groups: BTreeMap<(&str, &str, Option<&str>), Vec<usize>> = BTreeMap::new();
+    for (i, c) in components.iter().enumerate() {
+        if !c.dnp && !c.exclude_from_bom {
+            let key = (
+                c.value.as_str(),
+                footprint_name(&c.footprint),
+                c.part_number(),
+            );
+            groups.entry(key).or_default().push(i);
+        }
     }
-    let mut rows: Vec<BomRow> = groups
-        .into_iter()
-        .map(|((value, _), (footprint, mut designators))| {
-            designators.sort_by(|a, b| natural_cmp(a, b));
+    let mut rows: Vec<(usize, BomRow)> = Vec::new();
+    for ((value, _, part_number), parts) in groups {
+        let Some((&first, row)) = parts.first().and_then(|i| Some((i, components.get(*i)?))) else {
+            continue;
+        };
+        rows.push((
+            first,
             BomRow {
-                quantity: designators.len(),
-                value,
-                footprint,
-                designators,
-            }
-        })
-        .collect();
-    rows.sort_by(|a, b| natural_cmp(&a.designators[0], &b.designators[0]));
-    rows
+                value: value.to_owned(),
+                footprint: row.footprint.clone(),
+                // The parts are in natural order already.
+                designators: parts
+                    .iter()
+                    .filter_map(|&i| Some(components.get(i)?.designator.clone()))
+                    .collect(),
+                quantity: parts.len(),
+                part_number: part_number.map(str::to_owned),
+                components: parts,
+            },
+        ));
+    }
+    rows.sort_by_key(|(first, _)| *first);
+    rows.into_iter().map(|(_, row)| row).collect()
 }

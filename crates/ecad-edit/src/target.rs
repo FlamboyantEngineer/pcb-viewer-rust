@@ -1,8 +1,11 @@
 //! The ways into a design tool, and the whole round through one.
 
+use std::collections::BTreeSet;
+
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::after::changed_after;
 use crate::merge::{Allowed, detached, merge_with};
 use crate::{Change, Conflict, Detached, ItemId, Reason, Snapshot, Violation};
 
@@ -80,6 +83,19 @@ pub trait Target {
         changes: &[Change],
     ) -> Result<Applied, ApplyError<Self::Error>>;
 
+    /// The changes that this target cannot make on `board`, by their places in the list, each with the reason for the
+    /// user, such as a footprint that turns only by quarter turns. They become conflicts, and the rest of the
+    /// burst goes on. What is not known before writing is an error of [`Target::apply`].
+    fn unsupported(&mut self, _board: &Snapshot, _changes: &[Change]) -> Vec<(usize, String)> {
+        Vec::new()
+    }
+
+    /// The board that the last [`Target::apply`] left, when the target knows it anyway. It saves [`run`] another
+    /// [`Target::read`].
+    fn written(&mut self) -> Option<Snapshot> {
+        None
+    }
+
     /// The errors of the tool's own rule check, one text for each that is the same every time. `None`
     /// when there is no such check.
     ///
@@ -115,11 +131,11 @@ impl Default for Options {
     }
 }
 
-/// What [`run`] did.
+/// What [`run`] did, or would do.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Report {
-    /// The changes that are on the board now. Empty when they were taken back.
+    /// The changes that are on the board now, or would be after a [`preview`]. Empty when they were taken back.
     pub applied: Vec<Change>,
     /// The ids of the new tracks and vias in `applied`.
     pub added: Vec<ItemId>,
@@ -133,6 +149,14 @@ pub struct Report {
     pub warnings: Vec<Violation>,
     /// The areas that someone else changed between planning and applying, such as `tracks`.
     pub changed_meanwhile: Vec<String>,
+    /// The areas that someone else changed after the burst, before this report, such as during the tool's own check. A
+    /// next plan has to look at [`Report::board`] there.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub changed_after: Vec<String>,
+    /// The board as it was read last, for the next plan: after the burst, after it was taken back, or as nothing
+    /// was done to it. `None` when it could not be read after a burst.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub board: Option<Snapshot>,
     /// How many times something was planned again.
     pub rounds: usize,
     /// Errors of the tool's own check that were not there before.
@@ -218,13 +242,84 @@ impl Open {
                 name.is_some() && owners.contains(&name)
             };
             if conflict.net.is_some() || conflict.component.is_some() {
-                return !named("net", &conflict.net) && !named("part", &conflict.component);
+                return !named("net", &conflict.net) && !named("part", &conflict.component_id);
             }
             // One change for each: nothing tells which one it is for.
             let answered = nameless > 0;
             nameless -= usize::from(answered);
             !answered
         });
+    }
+}
+
+/// A plan on its way to a board that keeps changing.
+struct Planning<'o> {
+    /// The board the changes are for by now.
+    base: Snapshot,
+    changes: Vec<Change>,
+    /// What the first plan had on its own board stays allowed, and nothing else: a planner that gives the
+    /// same changes again does not make them fit.
+    allowed: Allowed,
+    open: Open,
+    changed: BTreeSet<&'static str>,
+    options: &'o Options,
+    report: Report,
+}
+
+impl<'o> Planning<'o> {
+    fn new(base: &Snapshot, changes: Vec<Change>, options: &'o Options) -> Self {
+        Self {
+            allowed: Allowed::of(base, &changes),
+            base: base.clone(),
+            changes,
+            open: Open::default(),
+            changed: BTreeSet::new(),
+            options,
+            report: Report::default(),
+        }
+    }
+
+    /// The changes that fit on the board as it is `now`, after planning again what does not. The report has
+    /// all the rest.
+    fn fit<T: Target + ?Sized>(
+        &mut self,
+        target: &mut T,
+        now: &Snapshot,
+        plan_again: &mut impl FnMut(&Snapshot, &[Conflict]) -> Vec<Change>,
+    ) -> Vec<Change> {
+        let (allowed, bonded) = (&self.allowed, &self.options.bonded);
+        let (open, report) = (&mut self.open, &mut self.report);
+        let mut refused = |changes: &[Change]| target.unsupported(now, changes);
+        self.changed
+            .extend(now.content().differences(&self.base.content()));
+        let (base, changes) = (&self.base, &self.changes);
+        let (merged, mut kept) = merge_with(base, now, changes, allowed, bonded, &mut refused);
+        let (mut fitting, mut warnings) = (merged.changes, merged.warnings);
+        open.add(merged.conflicts, changes);
+        while !open.0.is_empty() && report.rounds < self.options.rounds {
+            let Ok(so_far) = now.with(&fitting) else {
+                break;
+            };
+            let again = plan_again(&so_far, &open.list().0);
+            if again.is_empty() {
+                break;
+            }
+            report.rounds += 1;
+            open.answered(&again, now);
+            fitting.extend(again);
+            // Planned on this very board: only its own mistakes can be conflicts now.
+            let (merged, places) = merge_with(now, now, &fitting, allowed, bonded, &mut refused);
+            open.add(merged.conflicts, &fitting);
+            (fitting, warnings, kept) = (merged.changes, merged.warnings, places);
+        }
+        for warning in &mut warnings {
+            warning.change = kept.binary_search(&warning.change).unwrap_or_default();
+        }
+        report.warnings = warnings;
+        report.changed_meanwhile = self.changed.iter().map(|s| (*s).to_owned()).collect();
+        (report.conflicts, report.left_out) = open.list();
+        report.detached = detached(now, &fitting, &report.conflicts);
+        fitting
     }
 }
 
@@ -244,50 +339,19 @@ pub fn run<T: Target + ?Sized>(
     options: &Options,
     mut plan_again: impl FnMut(&Snapshot, &[Conflict]) -> Vec<Change>,
 ) -> Result<Report, RunError<T::Error>> {
-    let mut report = Report::default();
-    let mut changed = std::collections::BTreeSet::new();
-    // What the first plan had on its own board stays allowed, and nothing else: a planner that gives the
-    // same changes again does not make them fit.
-    let allowed = Allowed::of(base, &changes);
-    let mut base = base.clone();
-    let mut changes = changes;
-    let mut open = Open::default();
+    let mut plan = Planning::new(base, changes, options);
     for _ in 0..TRIES {
         let now = target.read().map_err(RunError::Target)?;
-        changed.extend(now.content().differences(&base.content()));
-        let (merged, mut kept) = merge_with(&base, &now, &changes, &allowed, &options.bonded);
-        let (mut fitting, mut warnings) = (merged.changes, merged.warnings);
-        open.add(merged.conflicts, &changes);
-        while !open.0.is_empty() && report.rounds < options.rounds {
-            let Ok(so_far) = now.with(&fitting) else {
-                break;
-            };
-            let again = plan_again(&so_far, &open.list().0);
-            if again.is_empty() {
-                break;
-            }
-            report.rounds += 1;
-            open.answered(&again, &now);
-            fitting.extend(again);
-            // Planned on this very board: only its own mistakes can be conflicts now.
-            let (merged, places) = merge_with(&now, &now, &fitting, &allowed, &options.bonded);
-            open.add(merged.conflicts, &fitting);
-            (fitting, warnings, kept) = (merged.changes, merged.warnings, places);
-        }
-        for warning in &mut warnings {
-            warning.change = kept.binary_search(&warning.change).unwrap_or_default();
-        }
-        report.warnings = warnings;
-        report.changed_meanwhile = changed.iter().map(|s| (*s).to_owned()).collect();
-        (report.conflicts, report.left_out) = open.list();
-        report.detached = detached(&now, &fitting, &report.conflicts);
+        let fitting = plan.fit(target, &now, &mut plan_again);
         if fitting.is_empty() {
-            return Ok(report);
+            plan.report.board = Some(now);
+            return Ok(plan.report);
         }
         // Errors that someone else made while this was at work are not from the burst.
         let errors_before = target.errors().map_err(RunError::Target)?;
         match target.apply(&options.title, &now, &fitting) {
             Ok(applied) => {
+                let mut report = plan.report;
                 report.applied = fitting;
                 report.added = applied.added;
                 report.notes = applied.notes;
@@ -296,12 +360,33 @@ pub fn run<T: Target + ?Sized>(
             }
             Err(ApplyError::Failed(e)) => return Err(RunError::Target(e)),
             Err(ApplyError::Changed) => {
-                base = now;
-                changes = fitting;
+                plan.base = now;
+                plan.changes = fitting;
             }
         }
     }
     Err(RunError::Busy)
+}
+
+/// What [`run`] would do now, without doing it: the same reading, merging and planning again.
+///
+/// [`Report::applied`] has the changes that would be made, and `added` is empty. What only shows afterwards, such as
+/// the errors of the tool's own check, is not in it.
+///
+/// # Errors
+/// When the board cannot be read.
+pub fn preview<T: Target + ?Sized>(
+    target: &mut T,
+    base: &Snapshot,
+    changes: Vec<Change>,
+    options: &Options,
+    mut plan_again: impl FnMut(&Snapshot, &[Conflict]) -> Vec<Change>,
+) -> Result<Report, T::Error> {
+    let now = target.read()?;
+    let mut plan = Planning::new(base, changes, options);
+    plan.report.applied = plan.fit(target, &now, &mut plan_again);
+    plan.report.board = Some(now);
+    Ok(plan.report)
 }
 
 /// Checks the board after a burst.
@@ -312,22 +397,42 @@ fn finish<T: Target + ?Sized>(
     errors_before: Option<Vec<String>>,
     mut report: Report,
 ) -> Result<Report, T::Error> {
-    let (Some(mut known), Some(errors)) = (errors_before, target.errors()?) else {
-        return Ok(report);
-    };
-    report.new_errors = errors;
-    report.new_errors.retain(|error| {
-        let old = known.iter().position(|k| k == error);
-        old.map(|i| known.swap_remove(i)).is_none()
-    });
-    if report.new_errors.is_empty() || !options.undo_on_errors {
-        return Ok(report);
+    let errors = target.errors()?;
+    let checked = errors.is_some();
+    if let (Some(mut known), Some(errors)) = (errors_before, errors) {
+        report.new_errors = errors;
+        report.new_errors.retain(|error| {
+            let old = known.iter().position(|k| k == error);
+            old.map(|i| known.swap_remove(i)).is_none()
+        });
     }
+    if !report.new_errors.is_empty() && options.undo_on_errors {
+        return take_back(target, before, options, report);
+    }
+    // A check takes its time, and the user works on.
+    let written = if checked { None } else { target.written() };
+    // The changes are made: a board that cannot be read now is no failure.
+    if let Some(after) = written.or_else(|| target.read().ok()) {
+        let changed = changed_after(before, &report.applied, &after).into_iter();
+        report.changed_after = changed.map(str::to_owned).collect();
+        report.board = Some(after);
+    }
+    Ok(report)
+}
+
+/// Takes a burst back that the tool's own check does not like.
+fn take_back<T: Target + ?Sized>(
+    target: &mut T,
+    before: &Snapshot,
+    options: &Options,
+    mut report: Report,
+) -> Result<Report, T::Error> {
     let after = target.read()?;
     let back = match before.inverse(&report.applied, &report.added) {
         Ok(back) => back,
         Err(e) => {
             report.notes.push(format!("not taken back: {e}"));
+            report.board = Some(after);
             return Ok(report);
         }
     };
@@ -339,13 +444,15 @@ fn finish<T: Target + ?Sized>(
             report.warnings.clear();
             report.detached.clear();
             report.taken_back = true;
-            let left = target.read()?.content().differences(&before.content());
+            let now = target.read()?;
+            let left = now.content().differences(&before.content());
             if !left.is_empty() {
                 report.notes.push(format!(
                     "taken back, but not all is as before: {}",
                     left.join(", ")
                 ));
             }
+            report.board = Some(now);
         }
         Err(ApplyError::Changed) => {
             let note = "not taken back: the board was changed again in the meantime";
