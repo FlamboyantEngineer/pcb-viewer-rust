@@ -18,7 +18,8 @@ import time
 import tomllib
 from pathlib import Path
 
-ROOT = globals().get("WORKSPACE") or Path(__file__).resolve().parents[1]
+HERE = Path(__file__).absolute()
+ROOT = globals().get("WORKSPACE") or HERE.resolve().parents[1]
 STAGE = ".pcb-clean"
 LOCK = ".pcb-build.lock"
 ACTIVE = ".pcb-build.active"
@@ -67,7 +68,6 @@ ARTIFACTS = {
     ".rlo",
     ".rgu",
     ".rcgu",
-    ".profraw",
     ".gcda",
     ".gcno",
     ".def",
@@ -245,8 +245,12 @@ def command(root, output, args, *, cwd=None, capture=False):
     print(f"[{root.name}]", *cmd, flush=True)
     helper = Path(__file__).with_name("pcb_test_scratch.py")
     context = contextlib.nullcontext(env)
-    if args[0] in {"test", "t", "bench"} and info(helper):
-        context = runpy.run_path(str(helper))["test_fixtures"](root, env, globals())
+    if args[0] not in {"clean", "metadata"} and info(helper):
+        scratch = runpy.run_path(str(helper))
+        if args[0] in {"test", "t", "bench"}:
+            context = scratch["test_fixtures"](root, env, globals())
+        else:
+            scratch["recover"](root, globals())
     with context as child_env:
         subprocess.run(cmd, cwd=cwd or root, env=child_env, check=True)
 
@@ -392,15 +396,28 @@ def probe_lock(path):
 
 def check_consumers(path):
     """Detect open files before moving any candidate into cleanup staging."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        # Use the wide API for non-ASCII sample names and checkout paths.
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_file = kernel.CreateFileW
+        open_file.restype = wintypes.HANDLE
+        open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                              wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
     def probe(file):
         try:
             if os.name == "nt":
-                import _winapi
-
                 # DELETE access, no sharing, OPEN_EXISTING, OPEN_REPARSE_POINT.
                 # Opening with DELETE access never requests deletion on close.
-                handle = _winapi.CreateFile(str(file), 0x10000, 0, 0, 3, 0x00200000, 0)
-                _winapi.CloseHandle(handle)
+                handle = open_file(str(file), 0x10000, 0, None, 3, 0x00200000, None)
+                if handle == ctypes.c_void_p(-1).value:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if not kernel.CloseHandle(handle):
+                    raise ctypes.WinError(ctypes.get_last_error())
             else:
                 import fcntl
 
@@ -429,12 +446,13 @@ class Plan:
     def classify(self, path, size, base, recovery):
         rel = path.relative_to(base)
         scratch = SCRATCH.fullmatch(rel.parts[0])
-        keep = False
+        # Raw measurements cannot be reproduced from a rebuilt executable.
+        keep = path.suffix.lower() == ".profraw"
         if scratch and "target" not in rel.parts:
             tail = Path(*rel.parts[1:]).as_posix()
             if (
                 PROBE_INPUT.fullmatch(tail)
-                or path.suffix == ".log"
+                or path.suffix.lower() in {".log", ".png", ".svg", ".csv", ".json"}
                 or re.fullmatch(
                     r"connector-demo/connector-demo\.kicad_(?:pro|pcb)", tail
                 )
@@ -507,6 +525,7 @@ class Plan:
                             ".zip",
                             ".svg",
                             ".csv",
+                            ".profraw",
                         },
                         f"unknown target file {path}",
                     )
@@ -639,10 +658,15 @@ def parse(args):
         )
         flags = stage[: stage.index("--")] if "--" in stage else stage
         if stage[0] in ("rustc", "rustdoc") and "--" in stage:
-            for option in stage[stage.index("--") + 1 :]:
+            compiler = stage[stage.index("--") + 1 :]
+            for index, option in enumerate(compiler):
+                value = option
+                if option in ("-C", "--codegen") and index + 1 < len(compiler):
+                    value = "-C" + compiler[index + 1]
                 check(
-                    not option.startswith(
-                        ("-o", "--out-dir", "--emit", "-Cincremental=")
+                    not value.startswith(
+                        ("-o", "--out-dir", "--emit", "-Cincremental=", "-C=incremental=",
+                         "--codegen=incremental=")
                     ),
                     f"compiler output override is not allowed: {option}",
                 )
@@ -672,6 +696,10 @@ def parse(args):
 
 def main(*, after=None):
     start = time.monotonic()
+    # Check each component before traversal. Windows short names in TEMP
+    # expand during resolve() even when the path contains no redirect.
+    for part in reversed((HERE, *HERE.parents)):
+        check(info(part) is not None, f"missing runner path: {part}")
     preview, stages = parse(sys.argv[1:])
     check(directory(ROOT) and info(ROOT / "Cargo.toml"), f"missing checkout {ROOT}")
     check(
@@ -705,10 +733,13 @@ def main(*, after=None):
                 f"Preview only, {time.monotonic() - start:.2f}s. No build or clean performed."
             )
             return
+        free_before = shutil.disk_usage(ROOT).free
         plan.clean()
         plan.verify()
+        change = shutil.disk_usage(ROOT).free - free_before
         print(
-            f"Verified {ROOT.name}, reclaimed {plan.size:,} bytes "
+            f"Verified {ROOT.name}, removed {plan.size:,} logical bytes, "
+            f"volume free space changed by {change:+,} bytes "
             f"in {time.monotonic() - start:.2f}s",
             flush=True,
         )

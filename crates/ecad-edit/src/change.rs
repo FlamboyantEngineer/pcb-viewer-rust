@@ -512,7 +512,7 @@ fn move_components(on: &mut Snapshot, moves: &HashMap<usize, (Point, f64)>) {
         part.position = position;
         part.rotation = normalize_degrees(rotation);
         let place = move |p: Point| position + (p - from).rotated(Point::ZERO, turn);
-        for model in &mut part.models {
+        for model in part.all_models_mut() {
             if let ModelSource::Extruded { outline, .. } = &mut model.source {
                 map_contour(outline, &place);
             }

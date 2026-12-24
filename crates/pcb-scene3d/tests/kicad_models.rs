@@ -14,16 +14,44 @@ use pcb_scene3d::kicad::{
 };
 
 /// A folder of its own that goes away with the test.
-struct Scratch(PathBuf);
+struct Scratch(PathBuf, Option<fs::File>);
 
 impl Scratch {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("pcb-scene3d-kicad-{}-{n}", std::process::id());
-        let dir = std::env::temp_dir().join(name);
+        let pid = std::process::id();
+        let (dir, lease) = if let Some(run) = std::env::var_os("PCB_TEST_TMPDIR") {
+            let root = PathBuf::from(run);
+            let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap();
+            let name = root.file_name().unwrap();
+            assert_eq!(root.parent(), Some(workspace));
+            let token = name.to_str().unwrap().strip_prefix(".pcb-test-").unwrap();
+            assert!(token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert_eq!(
+                root.canonicalize().unwrap(),
+                workspace.canonicalize().unwrap().join(name)
+            );
+            for file in [".owner", ".lease"] {
+                assert!(root.join(file).symlink_metadata().unwrap().is_file());
+            }
+            // A surviving test must block recovery even if the Python runner exits.
+            let lease = fs::File::open(root.join(".lease")).unwrap();
+            lease.try_lock_shared().unwrap();
+            let owner = fs::read_to_string(root.join(".owner")).unwrap();
+            assert_eq!(owner.lines().next(), Some("pcb-test-v1"));
+            assert_eq!(owner.lines().nth(3), root.to_str());
+            (root.join(format!("job-{pid}-{n}")), Some(lease))
+        } else {
+            let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+            let name = format!("pcb-scene3d-kicad-{pid}-{n}-{nonce}");
+            (std::env::temp_dir().join(name), None)
+        };
         fs::create_dir(&dir).unwrap();
-        Self(dir)
+        Self(dir, lease)
     }
 
     fn write(&self, path: &str, text: &str) -> PathBuf {
@@ -58,7 +86,12 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // Managed jobs are inspected together after every child releases the lease.
+        if self.1.is_none()
+            && let Err(error) = fs::remove_dir_all(&self.0)
+        {
+            eprintln!("Keeping {}: {error}", self.0.display());
+        }
     }
 }
 
@@ -197,6 +230,9 @@ fn a_library_gives_only_model_files_that_lie_in_it() {
     ] {
         assert_eq!(library.find_file("KISYS3DMOD", path), None, "{path}");
     }
+    // The fixture manager refuses redirects, including test-created links.
+    #[cfg(unix)]
+    fs::remove_file(disk.0.join("shared/link.step")).unwrap();
     assert!(read_file(&outside, 6).is_err(), "over the limit");
     assert_eq!(read_file(&outside, 7).unwrap(), b"outside");
 }

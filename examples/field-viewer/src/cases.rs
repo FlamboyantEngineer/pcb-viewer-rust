@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
+use ecad_egui::field::{ResultSurface, SurfaceSamples};
 use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::{FieldLayer, Projection};
@@ -45,6 +46,13 @@ struct Step {
     /// Bytes of values that may be uploaded, where that matters.
     values: Option<u64>,
     lines: Option<Lines>,
+    against: Option<Against>,
+}
+
+/// Places that look as in the picture of the step before, or all differ from it.
+struct Against {
+    places: Vec<V3>,
+    same: bool,
 }
 
 /// Yellow lines over a scene, seen from close by.
@@ -108,6 +116,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
         places: inside.into_iter().zip(seen.map(Reading::Value)).collect(),
         values,
         lines: None,
+        against: None,
     };
     let (straight, crossed) = (cells(&same)?, cells(&turned)?);
     let next_frame = {
@@ -206,6 +215,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
             places,
             values,
             lines: None,
+            against: None,
         });
     }
     Ok(steps)
@@ -279,6 +289,7 @@ fn cycles() -> Result<Vec<Step>, Failed> {
                     places: places.collect(),
                     values: (index > 0).then_some(0),
                     lines: None,
+                    against: None,
                 });
             }
         }
@@ -372,6 +383,7 @@ fn two_boards() -> Result<Vec<Step>, Failed> {
             places: places.clone(),
             values: Some(values),
             lines: None,
+            against: None,
         })
     };
     // One texture serves every mesh of both boards.
@@ -446,7 +458,52 @@ fn lines_at_a_masked_corner() -> Result<Step, Failed> {
             places,
             around: [0.0, -1.0, 0.0],
         }),
+        against: None,
     })
+}
+
+/// A flat body over the plate that is seen through: its near face alone, then with its far face, whose
+/// triangles come after those of the near one and then before them.
+fn seen_through() -> Result<Vec<Step>, Failed> {
+    let (scene, _) = plate();
+    let [x, y] = PLATE;
+    let near = [[-x, -y, 1.0], [x, -y, 1.0], [x, y, 1.0], [-x, y, 1.0]];
+    let positions: Vec<_> = near
+        .into_iter()
+        .chain(near.map(|[x, y, _]| [x, y, 0.5]))
+        .collect();
+    let values = [[60.0; 4], [0.0; 4]].concat();
+    let (up, down) = ([0, 1, 2, 0, 2, 3], [4, 6, 5, 4, 7, 6]);
+    let step = |name: &str, indices: &[u32], same: Option<bool>| -> Result<_, Failed> {
+        let scale = ColorScale::linear(0.0, 60.0)?.with_opacity(0.5)?;
+        let mut made = layer(&scene)?.with_scale(scale);
+        let body = ResultSurface {
+            name: "body",
+            positions: &positions,
+            indices,
+            transform: Transform::default(),
+            on: None,
+        };
+        let samples = SurfaceSamples::Vertices(Samples::new(values.clone()));
+        made.on_surface(&scene, &body, samples)?;
+        Ok(Step {
+            name: name.into(),
+            scene: Arc::clone(&scene),
+            layers: vec![Arc::new(made)],
+            places: Vec::new(),
+            values: None,
+            lines: None,
+            against: same.map(|same| Against {
+                places: vec![[1.5, -1.0, 1.0], [-1.5, 1.0, 1.0]],
+                same,
+            }),
+        })
+    };
+    Ok(vec![
+        step("seen-through-near", &up, None)?,
+        step("seen-through-near-first", &[up, down].concat(), Some(false))?,
+        step("seen-through-far-first", &[down, up].concat(), Some(true))?,
+    ])
 }
 
 /// Shows the steps one after the other and closes the window.
@@ -460,6 +517,7 @@ pub struct Cases {
     before: u64,
     out: String,
     wrong: usize,
+    last: Option<Arc<ColorImage>>,
     done: Sender<Result<String, String>>,
     pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
 }
@@ -469,6 +527,7 @@ fn all() -> Result<Vec<Step>, Failed> {
     steps.extend(cycles()?);
     steps.extend(two_boards()?);
     steps.push(lines_at_a_masked_corner()?);
+    steps.extend(seen_through()?);
     Ok(steps)
 }
 
@@ -504,6 +563,7 @@ impl Cases {
             before: 0,
             out: String::new(),
             wrong: 0,
+            last: None,
             done,
             pictures: channel(),
         };
@@ -568,13 +628,24 @@ impl Cases {
                 ));
             }
         }
+        if let (Some(against), Some(last)) = (&step.against, &self.last) {
+            for place in &against.places {
+                let at = self.view.project(place.map(|v| v as f32));
+                let colours = at.map(|at| [image, &**last].map(|i| pixel(i, at, density)));
+                if colours.is_none_or(|[now, before]| close(now, before) != against.same) {
+                    let same = against.same;
+                    said.push(format!("{place:?}: {colours:?}, the same: not {same}"));
+                }
+            }
+        }
         let uploaded = self.view.uploads().values - self.before;
         if step.values.is_some_and(|most| uploaded > most) {
             said.push(format!("{uploaded} bytes of values uploaded"));
         }
         let held = self.view.gpu_memory().fields;
         let lines = step.lines.as_ref().map_or(0, |l| l.places.len());
-        let places = step.places.len() + lines;
+        let against = step.against.as_ref().map_or(0, |a| a.places.len());
+        let places = step.places.len() + lines + against;
         let state = if said.is_empty() { "ok   " } else { "WRONG" };
         writeln!(
             self.out,
@@ -594,6 +665,7 @@ impl Cases {
             && let Some(step) = self.now.take()
         {
             self.check(&step, &image, ctx.pixels_per_point())?;
+            self.last = Some(image);
         }
         if self.now.is_none() {
             self.now = self.steps.next();
@@ -645,10 +717,16 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 42);
+        assert_eq!(steps.len(), 45);
         for s in &steps {
             let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
-            assert!(s.places.len() + lines >= 2, "{}", s.name);
+            let against = s.against.as_ref().map_or(0, |a| a.places.len());
+            let is_first = s.name == "seen-through-near";
+            assert!(
+                s.places.len() + lines + against >= 2 || is_first,
+                "{}",
+                s.name
+            );
             let revision = s.scene.revision();
             assert!(
                 s.layers.iter().all(|l| l.revision() == revision),

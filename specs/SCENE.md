@@ -76,6 +76,9 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   side within 0.3 to 3 mm.
 - **4.4** `Scene::repeated_models_first` sorts the components so that the models used most often come
   first and components with the same models follow each other.
+- **4.5** `SceneOptions::models` chooses which models of the components are placed: those for rendering
+  (the default) or those for analysis (PV-BOARD-4.8). `Scene::model_set` says which set the indices of
+  the nodes count in.
 
 ## PV-SCN-5 GLB
 
