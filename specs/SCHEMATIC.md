@@ -22,6 +22,8 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **1.6** `content_bbox()` is the box of the drawn items, `page_bbox()` that of the paper, or of the items
   when the paper is unknown. Drawn items include pictures, text boxes, junctions, no-connects,
   harness connectors, label artwork and sheet entries; a text counts with its anchor.
+- **1.7** `Schematic::sheet_title` is the title of a sheet as its title block shows it, with `${NAME}` and `=Name` filled in. There
+  is none when it is empty, a placeholder, or names something unknown or itself.
 
 ## PV-SCH-2 Hierarchy
 
@@ -36,6 +38,9 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **2.4** A sheet that would contain itself is skipped.
 - **2.5** Limits: 65 536 instances, 64 MiB of names and paths and 8 million ancestor checks. Past one
   of them `try_build_instances` returns an error message and every sheet is listed once as a root.
+- **2.6** `Design::ensure_instances` builds the list again when it is empty or has invalid indices, by complete path for KiCad
+  and Altium. A valid list stays. What was wrong is a diagnostic: `INVALID_SHEET_INSTANCE`, `SHEET_INSTANCE_LIMIT`.
+- **2.7** `Design::variant` finds a variant by its exact name, then without regard to case.
 
 ## PV-SCH-3 Symbols
 
@@ -51,6 +56,10 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
 - **3.6** `Field::role` marks reference, value, footprint and datasheet. Hidden fields stay in the
   list with `text.visible == false`.
 - **3.7** `simulation` carries a SPICE model reference as read. Nothing here runs a simulation.
+- **3.8** `fields::part_number`, `manufacturer` and `description` pick the property that says so, best name first and not in the
+  order of the alphabet. Case, spaces and signs in a name do not count, and values that are empty or `~` are passed over.
+  The part number is `MPN`, then the manufacturer part number, then a plain part number. `MFN` is a manufacturer.
+- **3.9** `SchSymbol::units` gives each unit as a symbol of its own.
 
 ## PV-SCH-4 Pins
 

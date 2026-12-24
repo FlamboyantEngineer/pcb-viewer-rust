@@ -223,27 +223,6 @@ fn port_aliases<'a>(
         .collect()
 }
 
-/// A saved instance list is used as an index, including parent-first display paths.
-pub(super) fn valid_instances(s: &Schematic) -> bool {
-    s.instances
-        .iter()
-        .enumerate()
-        .all(|(i, inst)| inst.sheet < s.sheets.len() && inst.parent.is_none_or(|parent| parent < i))
-}
-
-/// Both project readers resolve references before storing them. Preserve
-/// the basename fallback for schematics of unknown origin.
-pub(super) fn rebuild_instances(
-    schematic: &mut Schematic,
-    format: SourceFormat,
-) -> Result<(), &'static str> {
-    if matches!(format, SourceFormat::KiCad | SourceFormat::Altium) {
-        schematic.try_build_instances_by_path()
-    } else {
-        schematic.try_build_instances()
-    }
-}
-
 /// Project analysis knows the source tool even when the schematic alone does not.
 pub(super) fn nets_for_format(
     schematic: &Schematic,
@@ -252,11 +231,11 @@ pub(super) fn nets_for_format(
 ) -> Vec<SchNet> {
     let built;
     let instances: &[SheetInstance] =
-        if schematic.instances.is_empty() || !valid_instances(schematic) {
+        if schematic.instances.is_empty() || !schematic.has_valid_instances() {
             let mut copy = Schematic::default();
             copy.sheets.clone_from(&schematic.sheets);
-            // Past the limit each sheet stands once, which still gives its nets.
-            let _ = rebuild_instances(&mut copy, format);
+            // Past the limit each sheet stands once, which still gives its nets. `Project::analyze` reports it.
+            let _ = copy.ensure_instances(format);
             built = copy.instances;
             &built
         } else {
@@ -869,13 +848,28 @@ pub enum LabelRef {
 /// Where a label leads: for a hierarchical label, the matching pin on its sheet symbol in the
 /// parent; for a sheet pin, the hierarchical label in the child; for a global or power label,
 /// the same name in other instances. Each target is `(instance, label)`.
-/// Uses exact spelling. Use [`label_targets_for_format`] for Altium projects.
+/// Uses exact spelling, so it misses some targets in Altium projects. [`label_links`] uses the design's own rule.
 pub fn label_targets(
     schematic: &Schematic,
     instance: usize,
     label: LabelRef,
 ) -> Vec<(usize, LabelRef)> {
     label_targets_for_format(schematic, instance, label, SourceFormat::KiCad)
+}
+
+/// Where a label, port or sheet entry leads, in sheet instance `instance` of the design: the same names that
+/// [`crate::Project::analyze`] joins into one net.
+pub fn label_links(
+    design: &ecad_model::Design,
+    instance: usize,
+    label: LabelRef,
+) -> Vec<(usize, LabelRef)> {
+    design
+        .schematic
+        .as_ref()
+        .map_or_else(Vec::new, |schematic| {
+            label_targets_for_format(schematic, instance, label, design.source.format)
+        })
 }
 
 /// Like [`label_targets`], using the source format's port matching rules from

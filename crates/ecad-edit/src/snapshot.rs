@@ -1,6 +1,6 @@
 //! A board as it was read, with the source's own ids and rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ecad_model::board::{Board, ModelSource, NetId};
@@ -131,6 +131,20 @@ impl Content {
     }
 }
 
+/// Items to leave out of a [`Content`], by index. A part goes with all that belongs to it.
+#[derive(Default)]
+pub(crate) struct Except {
+    pub(crate) parts: HashSet<usize>,
+    pub(crate) tracks: HashSet<usize>,
+    pub(crate) vias: HashSet<usize>,
+}
+
+impl Except {
+    fn has(&self, component: Option<usize>) -> bool {
+        component.is_some_and(|c| self.parts.contains(&c))
+    }
+}
+
 pub(crate) fn hashed(value: &impl std::fmt::Debug) -> u64 {
     struct Into<'a>(&'a mut DefaultHasher);
     impl std::fmt::Write for Into<'_> {
@@ -200,6 +214,11 @@ impl Snapshot {
 
     /// What the board is, for telling whether someone changed the design.
     pub fn content(&self) -> Content {
+        self.content_except(&Except::default())
+    }
+
+    /// [`Snapshot::content`] without some items.
+    pub(crate) fn content_except(&self, except: &Except) -> Content {
         let b = &self.board;
         let mut out = BTreeMap::new();
         let mut add = |area, items| {
@@ -212,7 +231,9 @@ impl Snapshot {
         add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
         let nets = b.nets.iter().map(|n| hashed(&(&n.name, &n.class)));
         add("nets", sorted(nets));
-        let components = b.components.iter().map(|c| {
+        let components = b.components.iter().enumerate();
+        let components = components.filter(|(i, _)| !except.has(Some(*i)));
+        let components = components.map(|(_, c)| {
             let models = c.models.iter().map(|m| {
                 let source = match &m.source {
                     ModelSource::Embedded { name, data } => {
@@ -233,26 +254,30 @@ impl Snapshot {
             hashed(&(name, place, &c.properties, models, flags))
         });
         add("components", sorted(components));
-        add(
-            "pads",
-            sorted((0..b.pads.len()).map(|i| hashed(&(self.pad_key(i), &b.pads[i].die)))),
-        );
-        add(
-            "tracks",
-            sorted((0..b.tracks.len()).map(|i| self.track_key(i))),
-        );
-        add("vias", sorted((0..b.vias.len()).map(|i| self.via_key(i))));
-        let zones = b.zones.iter().map(|z| {
+        let pads = b.pads.iter().enumerate();
+        let pads = pads.filter(|(_, p)| !except.has(p.component));
+        let pads = pads.map(|(i, p)| hashed(&(self.pad_key(i), &p.die)));
+        add("pads", sorted(pads));
+        let tracks = b.tracks.iter().enumerate();
+        let tracks = tracks.filter(|(i, t)| !except.tracks.contains(i) && !except.has(t.component));
+        add("tracks", sorted(tracks.map(|(i, _)| self.track_key(i))));
+        let vias = (0..b.vias.len())
+            .filter(|i| !except.vias.contains(i) && !except.has(self.via_part(*i)));
+        add("vias", sorted(vias.map(|i| self.via_key(i))));
+        let zones = b.zones.iter().filter(|z| !except.has(z.component));
+        let zones = zones.map(|z| {
             let area = (z.layer, &z.outline, &z.holes, z.priority, z.keepout);
             hashed(&(area, &z.name, self.net(z.net), self.owner(z.component)))
         });
         add("zones", sorted(zones));
-        let graphics = b.graphics.iter().map(|g| {
+        let graphics = b.graphics.iter().filter(|g| !except.has(g.component));
+        let graphics = graphics.map(|g| {
             let look = (g.layer, &g.shape, &g.stroke, g.filled, g.clear, g.keepout);
             hashed(&(look, self.net(g.net), self.owner(g.component)))
         });
         add("graphics", sorted(graphics));
-        let texts = b.texts.iter().map(|t| {
+        let texts = b.texts.iter().filter(|t| !except.has(t.component));
+        let texts = texts.map(|t| {
             let look = (t.layer, &t.text, t.role, t.knockout, t.frame);
             hashed(&(look, self.owner(t.component)))
         });

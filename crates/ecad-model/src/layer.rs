@@ -145,6 +145,117 @@ impl Layer {
     }
 }
 
+/// A text that is no [`Layer::key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownLayer;
+
+impl std::fmt::Display for UnknownLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not the key of a layer, such as top_copper or inner1_copper")
+    }
+}
+
+impl std::error::Error for UnknownLayer {}
+
+impl std::str::FromStr for Layer {
+    type Err = UnknownLayer;
+
+    /// The way back from [`Layer::key`], in any case.
+    fn from_str(key: &str) -> Result<Self, UnknownLayer> {
+        let key = key.to_ascii_lowercase();
+        let sided = |side: Side, kind: &str| {
+            Some(match kind {
+                "copper" if side == Side::Top => Layer::TOP_COPPER,
+                "copper" => Layer::BOTTOM_COPPER,
+                "silkscreen" => Layer::Silkscreen(side),
+                "solder_mask" => Layer::SolderMask(side),
+                "solder_paste" => Layer::SolderPaste(side),
+                "adhesive" => Layer::Adhesive(side),
+                "courtyard" => Layer::Courtyard(side),
+                "fabrication" => Layer::Fabrication(side),
+                _ => return None,
+            })
+        };
+        let number = |before: &str, after: &str| {
+            let digits = key.strip_prefix(before)?.strip_suffix(after)?;
+            digits.parse::<u8>().ok()
+        };
+        let layer = match key.as_str() {
+            "board_outline" => Some(Layer::BoardOutline),
+            "keep_out" => Some(Layer::KeepOut),
+            "drill" => Some(Layer::Drill),
+            other => {
+                let top = other.strip_prefix("top_").map(|kind| (Side::Top, kind));
+                let bottom = other.strip_prefix("bottom_");
+                let side = top.or(bottom.map(|kind| (Side::Bottom, kind)));
+                side.and_then(|(side, kind)| sided(side, kind))
+                    .or_else(|| number("inner", "_copper").map(Layer::Copper))
+                    .or_else(|| number("mechanical", "").map(Layer::Mechanical))
+                    .or_else(|| number("user", "").map(Layer::User))
+            }
+        };
+        // Only the exact key: `inner0_copper` and `user007` are none.
+        layer.filter(|l| l.key() == key).ok_or(UnknownLayer)
+    }
+}
+
+impl Layer {
+    /// The layer that a common name stands for, in any case: KiCad's fixed names (`F.Cu`, `In2.Cu`, `B.SilkS`), Altium's
+    /// default ones (`Top Layer`, `Bottom Overlay`), the extensions of Protel fabrication files (`gtl`, `gbs`), and
+    /// short words (`top`, `outline`, `top silk`, `inner2`).
+    ///
+    /// This says nothing about a board: use [`Board::layer_named`](crate::Board::layer_named) for one.
+    pub fn from_alias(name: &str) -> Option<Layer> {
+        use Side::{Bottom, Top};
+        let name = name.trim().to_ascii_lowercase();
+        let number = |before: &str, after: &str| {
+            let digits = name.strip_prefix(before)?.strip_suffix(after)?;
+            digits.parse::<u8>().ok()
+        };
+        // Copper is numbered from the top, and the bottom has a number of its own.
+        let inner = |n: u8| (n > 0 && n < u8::MAX).then_some(Layer::Copper(n));
+        Some(match name.as_str() {
+            "f.cu" | "top" | "top layer" | "top copper" | "gtl" => Layer::TOP_COPPER,
+            "b.cu" | "bottom" | "bottom layer" | "bottom copper" | "gbl" => Layer::BOTTOM_COPPER,
+            "f.silks" | "f.silkscreen" | "top overlay" | "top silkscreen" | "top silk" | "gto" => {
+                Layer::Silkscreen(Top)
+            }
+            "b.silks" | "b.silkscreen" | "bottom overlay" | "bottom silkscreen" | "bottom silk"
+            | "gbo" => Layer::Silkscreen(Bottom),
+            "f.mask" | "top solder" | "top solder mask" | "top mask" | "gts" => {
+                Layer::SolderMask(Top)
+            }
+            "b.mask" | "bottom solder" | "bottom solder mask" | "bottom mask" | "gbs" => {
+                Layer::SolderMask(Bottom)
+            }
+            "f.paste" | "top paste" | "top solder paste" | "gtp" => Layer::SolderPaste(Top),
+            "b.paste" | "bottom paste" | "bottom solder paste" | "gbp" => {
+                Layer::SolderPaste(Bottom)
+            }
+            "f.adhes" | "f.adhesive" | "top adhesive" => Layer::Adhesive(Top),
+            "b.adhes" | "b.adhesive" | "bottom adhesive" => Layer::Adhesive(Bottom),
+            "f.crtyd" | "f.courtyard" | "top courtyard" => Layer::Courtyard(Top),
+            "b.crtyd" | "b.courtyard" | "bottom courtyard" => Layer::Courtyard(Bottom),
+            "f.fab" | "top fabrication" => Layer::Fabrication(Top),
+            "b.fab" | "bottom fabrication" => Layer::Fabrication(Bottom),
+            "edge.cuts" | "outline" | "edge" | "board outline" | "gko" => Layer::BoardOutline,
+            "margin" => Layer::Mechanical(0),
+            "dwgs.user" | "user.drawings" => Layer::User(0),
+            "cmts.user" | "user.comments" => Layer::User(1),
+            "eco1.user" | "user.eco1" => Layer::User(2),
+            "eco2.user" | "user.eco2" => Layer::User(3),
+            "keep-out" | "keep-out layer" | "keepout" => Layer::KeepOut,
+            _ => {
+                let copper = number("in", ".cu").or_else(|| number("inner", ""));
+                let mechanical = number("user.", "").or_else(|| number("mechanical ", ""));
+                return copper
+                    .and_then(inner)
+                    .or_else(|| mechanical.filter(|n| *n > 0).map(Layer::Mechanical));
+            }
+        })
+    }
+}
+
 /// The copper layers a pad, via or hole spans, inclusive, in stack order. Both ends are copper
 /// layers; "no copper" is expressed by the owner's `Option<LayerSpan>` being `None` (there is
 /// no empty-span sentinel). A span with a non-copper end contains no layer.
@@ -274,6 +385,63 @@ mod tests {
         };
         assert!(!blind.contains(Layer::BOTTOM_COPPER));
         assert!(!LayerSpan::THROUGH.contains(Layer::Silkscreen(Side::Top)));
+    }
+
+    #[test]
+    fn every_key_leads_back_to_its_layer() {
+        // PV-CONV-6.9
+        let sides = [Side::Top, Side::Bottom];
+        let sided = [
+            Layer::Silkscreen,
+            Layer::SolderMask,
+            Layer::SolderPaste,
+            Layer::Adhesive,
+            Layer::Courtyard,
+            Layer::Fabrication,
+        ];
+        let sided = sided.iter().flat_map(|of| sides.map(of));
+        let numbered = [Layer::Copper, Layer::Mechanical, Layer::User];
+        let numbered = numbered.iter().flat_map(|of| (0..=u8::MAX).map(of));
+        let single = [Layer::BoardOutline, Layer::KeepOut, Layer::Drill];
+        for layer in sided.chain(numbered).chain(single) {
+            let key = layer.key();
+            assert_eq!(key.parse(), Ok(layer), "{key}");
+            assert_eq!(key.to_uppercase().parse(), Ok(layer), "{key}");
+        }
+        for wrong in [
+            "",
+            "copper",
+            "inner0_copper",
+            "inner_copper",
+            "user07",
+            "top",
+            "drill ",
+        ] {
+            assert_eq!(wrong.parse::<Layer>(), Err(UnknownLayer), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn common_names_of_all_tools_mean_the_same_layer() {
+        // PV-CONV-6.10
+        for name in ["F.Cu", "f.cu", "Top Layer", "top", "GTL", "Top copper"] {
+            assert_eq!(Layer::from_alias(name), Some(Layer::TOP_COPPER), "{name}");
+        }
+        for (name, layer) in [
+            ("In2.Cu", Layer::Copper(2)),
+            ("inner2", Layer::Copper(2)),
+            ("gtp", Layer::SolderPaste(Side::Top)),
+            ("Bottom Overlay", Layer::Silkscreen(Side::Bottom)),
+            ("F.Adhes", Layer::Adhesive(Side::Top)),
+            ("User.3", Layer::Mechanical(3)),
+            ("Mechanical 13", Layer::Mechanical(13)),
+            ("Edge.Cuts", Layer::BoardOutline),
+        ] {
+            assert_eq!(Layer::from_alias(name), Some(layer), "{name}");
+        }
+        for wrong in ["", "In0.Cu", "In255.Cu", "GND", "silkscreen"] {
+            assert_eq!(Layer::from_alias(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

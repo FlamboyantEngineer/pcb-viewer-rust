@@ -4,6 +4,7 @@
 //! points at its [`Component`] through `component`, so renderers never need to apply footprint
 //! transforms and tools can still group by component.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -177,6 +178,12 @@ pub struct Board {
     pub texts: Vec<BoardText>,
     /// Holes that are not part of a pad or via.
     pub holes: Vec<Hole>,
+    /// Pins of parts that the source has no pads for, from the netlist of a fabrication data set. Vias are not listed.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub test_points: Vec<TestPoint>,
     /// Solder mask color, when the source sets one.
     pub mask_color: Option<Color>,
     /// Silkscreen color, when the source sets one.
@@ -209,6 +216,22 @@ pub struct Board {
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
     )]
     pub lengths: crate::length::Lengths,
+}
+
+/// A pin that the source knows only as a place to test, without the pad: a record of an IPC-D-356 netlist.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct TestPoint {
+    /// Designator of the part.
+    pub designator: String,
+    /// Number of the pin.
+    pub pin: String,
+    /// Net.
+    pub net: Option<NetId>,
+    /// Where it is.
+    pub position: Point,
+    /// The side it can be reached from; `None` for both.
+    pub side: Option<Side>,
 }
 
 /// A differential pair.
@@ -432,6 +455,88 @@ impl Board {
             out.push(Layer::BOTTOM_COPPER);
         }
         out
+    }
+}
+
+/// Lookups by the names that people and tools use.
+impl Board {
+    /// The layer of this name, when the board has it, whatever the case: the name in the source (`F.Cu`, `Top Layer`,
+    /// a name the user gave it), [`Layer::key`], or a common name from [`Layer::from_alias`]. An exact name in the
+    /// source wins, so that layers whose names differ only in case can both be reached.
+    ///
+    /// A board has its copper layers, the layers that [`Board::layers`] and the stack-up list, and those with artwork
+    /// or pad openings on them. Every board has the drill layer.
+    pub fn layer_named(&self, name: &str) -> Option<Layer> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let sources = || {
+            let stackup = self.stackup.iter();
+            let stackup = stackup.filter_map(|e| Some((e.layer?, e.name.as_str())));
+            let layers = self.layers.iter().map(|l| (l.layer, l.name.as_str()));
+            layers.chain(stackup)
+        };
+        let exact = sources().find(|(_, n)| *n == name);
+        let any_case = || sources().find(|(_, n)| n.eq_ignore_ascii_case(name));
+        let named = exact.or_else(any_case).map(|(layer, _)| layer);
+        named
+            .or_else(|| name.parse().ok())
+            .or_else(|| Layer::from_alias(name))
+            .filter(|layer| self.has_layer(*layer))
+    }
+
+    /// The copper layer of this name. See [`Board::layer_named`].
+    pub fn copper_layer_named(&self, name: &str) -> Option<Layer> {
+        self.layer_named(name).filter(|layer| layer.is_copper())
+    }
+
+    /// The name of a layer: the one in the source, or [`Layer::key`] when the source has none.
+    /// [`Board::layer_named`] finds the layer by it.
+    pub fn layer_name(&self, layer: Layer) -> Cow<'_, str> {
+        let mut layers = self.layers.iter();
+        let info = layers.find(|l| l.layer == layer && !l.name.trim().is_empty());
+        let mut stackup = self.stackup.iter();
+        let entry = stackup.find(|e| e.layer == Some(layer) && !e.name.trim().is_empty());
+        let name = info.map(|l| &l.name).or(entry.map(|e| &e.name));
+        name.map_or_else(|| layer.key().into(), |name| name.as_str().into())
+    }
+
+    fn has_layer(&self, layer: Layer) -> bool {
+        let openings = |open: fn(&Pad, usize) -> bool, side: Side| {
+            self.pads
+                .iter()
+                .any(|p| open(p, usize::from(side == Side::Bottom)))
+        };
+        let listed = self.layers.iter().any(|l| l.layer == layer)
+            || self.stackup.iter().any(|e| e.layer == Some(layer));
+        let drawn = || {
+            self.graphics.iter().any(|g| g.layer == layer)
+                || self.texts.iter().any(|t| t.layer == layer)
+                || self.zones.iter().any(|z| z.layer == layer)
+        };
+        match layer {
+            Layer::Copper(_) => self.copper_layers().contains(&layer),
+            Layer::Drill => true,
+            Layer::BoardOutline => listed || !self.outlines.is_empty() || drawn(),
+            Layer::SolderMask(side) => listed || openings(|p, s| p.mask[s], side) || drawn(),
+            Layer::SolderPaste(side) => listed || openings(|p, s| p.paste[s], side) || drawn(),
+            Layer::Silkscreen(_)
+            | Layer::Adhesive(_)
+            | Layer::Courtyard(_)
+            | Layer::Fabrication(_)
+            | Layer::Mechanical(_)
+            | Layer::User(_)
+            | Layer::KeepOut => listed || drawn(),
+        }
+    }
+
+    /// The pads of a part with this number. A part can have several, such as the pieces of an exposed pad, and not
+    /// all of them need to be on a net.
+    pub fn pads_named(&self, component: ComponentId, number: &str) -> impl Iterator<Item = usize> {
+        let pads = self.pads.iter().enumerate();
+        let named = pads.filter(move |(_, p)| p.component == Some(component) && p.number == number);
+        named.map(|(i, _)| i)
     }
 }
 
@@ -1564,7 +1669,8 @@ impl Pad {
 impl BoardText {
     /// The estimated board-frame box of the text as drawn: [`text_bbox`], for a text with a
     /// frame at its place inside that frame, together with the plate of a framed knockout.
-    fn estimated_bbox(&self) -> BBox {
+    /// Hidden texts have one too.
+    pub fn estimated_bbox(&self) -> BBox {
         let Some(frame) = self.frame else {
             return text_bbox(&self.text);
         };
