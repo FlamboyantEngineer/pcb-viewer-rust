@@ -1,0 +1,239 @@
+//! The view of a library part, driven by the names of its titles and buttons and by the pointer.
+
+mod fixture;
+
+use std::collections::BTreeSet;
+
+use ecad_draw::Owner;
+use ecad_egui::{ItemEvents, ItemView, MemoryModels, Scene3dData};
+use ecad_model::board::{Component, Model3d, ModelSource};
+use ecad_model::geometry::{Contour, mm};
+use ecad_model::schematic::{Pin, SchGraphic, SchSymbol, UnitBody};
+use ecad_model::{Board, SourceFormat};
+use egui::accesskit::Role;
+use egui::{Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+use fixture::host::Host;
+use fixture::p;
+
+const PREVIOUS: &str = "Previous unit";
+const NEXT: &str = "Next unit";
+
+fn pin(number: &str, y: f64) -> Pin {
+    Pin {
+        number: number.into(),
+        name: format!("P{number}"),
+        position: p(0.0, y),
+        length: mm(2.54),
+        show_number: true,
+        number_size: mm(1.27),
+        ..Pin::default()
+    }
+}
+
+/// Two units. Both have the supply pin 8.
+fn dual() -> SchSymbol {
+    SchSymbol {
+        unit: 1,
+        pins: vec![pin("1", 0.0), pin("2", 10.0), pin("8", 20.0)],
+        other_units: vec![UnitBody {
+            unit: 2,
+            graphics: Vec::<SchGraphic>::new(),
+            pins: vec![pin("8", 0.0), pin("5", 10.0), pin("6", 20.0)],
+        }],
+        ..SchSymbol::default()
+    }
+}
+
+/// One part of the test board, with a model from `source`.
+fn footprint(source: ModelSource) -> Board {
+    let mut board = fixture::board(1, 1);
+    let part: &mut Component = &mut board.components[0];
+    part.footprint = "R_0603".into();
+    part.models = vec![Model3d {
+        source,
+        ..Model3d::from_path("")
+    }];
+    board
+}
+
+fn block() -> ModelSource {
+    ModelSource::Extruded {
+        outline: Contour::rect(p(3.0, 2.0), p(5.0, 4.0)),
+        standoff: 0,
+        height: mm(1.0),
+        color: None,
+    }
+}
+
+fn scene(board: &Board) -> std::sync::Arc<Scene3dData> {
+    let options = pcb_scene3d::SceneOptions::default();
+    let data = Scene3dData::build(board, &options, &mut MemoryModels::default());
+    std::sync::Arc::new(data)
+}
+
+struct Shown {
+    host: Host,
+    item: ItemView,
+    selected: BTreeSet<String>,
+}
+
+impl Shown {
+    fn new(item: ItemView) -> Self {
+        let mut shown = Self {
+            host: Host::new(),
+            item,
+            selected: BTreeSet::new(),
+        };
+        shown.settle();
+        shown
+    }
+
+    /// Shows the view until input has had its effect, and does what a host does with a click.
+    fn settle(&mut self) -> ItemEvents {
+        let mut all = ItemEvents::default();
+        for _ in 0..3 {
+            self.host.frame(|ui| {
+                let events = self.item.show(ui, &self.selected);
+                if let Some(pin) = events.pin {
+                    self.selected = pin.clone().into_iter().collect();
+                    all.pin = Some(pin);
+                }
+            });
+        }
+        all
+    }
+
+    fn select(&mut self, number: &str) {
+        self.selected = BTreeSet::from([number.to_owned()]);
+        self.settle();
+    }
+
+    fn click(&mut self, at: Pos2) -> ItemEvents {
+        self.host.press(at, PointerButton::Primary, Modifiers::NONE);
+        self.settle()
+    }
+
+    fn press(&mut self, name: &str) {
+        self.click(self.host.centre(Role::Button, name));
+    }
+
+    fn has_title(&self, name: &str) -> bool {
+        let mut nodes = self.host.nodes.iter();
+        nodes.any(|(_, n)| n.role() == Role::Label && n.value() == Some(name))
+    }
+
+    /// Where the unit on screen has its pin with this index, with the symbol in `pane`.
+    fn pin(&mut self, pane: Rect, pin: usize) -> Rect {
+        let unit = self.item.unit();
+        let view = self.item.symbol_views().nth(unit).expect("a unit");
+        let bounds = view.owner_bounds()[&Owner::Pin { symbol: 0, pin }];
+        view.screen_rect(pane, &bounds)
+    }
+}
+
+/// The whole window of the host, without the line around a pane.
+fn window() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)).shrink(1.0)
+}
+
+/// PV-V2D-5.1 and 5.2: each pane has a title for a screen reader, and only what there is has one.
+#[test]
+fn the_panes_are_named_for_a_screen_reader() {
+    let board = footprint(block());
+    let whole = ItemView::new(SourceFormat::KiCad)
+        .with_symbol(&dual())
+        .with_footprint(&board)
+        .with_model(scene(&board));
+    let mut shown = Shown::new(whole);
+    assert!(
+        shown.has_title("Symbol, unit 1 of 2"),
+        "{:?}",
+        shown.host.nodes
+    );
+    assert!(shown.has_title("R_0603"));
+    assert!(shown.has_title("3D model"));
+    assert!(shown.has_title("12 triangles"));
+    let footprint = shown.item.footprint_view().expect("a footprint");
+    assert_eq!(footprint.origin, Some([4.0, 3.0]));
+    assert!(footprint.pad_labels.is_some());
+
+    let absent = footprint_without_file();
+    let shown = Shown::new(ItemView::new(SourceFormat::Altium).with_model(scene(&absent)));
+    assert!(shown.has_title("3D outline (model file not loaded)"));
+    let mut nodes = shown.host.nodes.iter();
+    assert!(!nodes.any(|(_, n)| n.value().is_some_and(|v| v.contains("triangle"))));
+    assert!(!shown.has_title("Symbol"));
+}
+
+fn footprint_without_file() -> Board {
+    footprint(Model3d::from_path("absent.step").source)
+}
+
+/// PV-V2D-5.2: the buttons go through the units and stop at both ends.
+#[test]
+fn buttons_show_the_other_units() {
+    let mut shown = Shown::new(ItemView::new(SourceFormat::KiCad).with_symbol(&dual()));
+    assert_eq!(shown.item.unit_count(), 2);
+    assert!(shown.host.named(Role::Button, PREVIOUS).is_disabled());
+    shown.press(NEXT);
+    assert_eq!(shown.item.unit(), 1);
+    assert!(shown.has_title("Symbol, unit 2 of 2"));
+    assert!(shown.host.named(Role::Button, NEXT).is_disabled());
+    shown.press(PREVIOUS);
+    assert_eq!(shown.item.unit(), 0);
+    shown.item.set_unit(9);
+    assert_eq!(shown.item.unit(), 1, "the last one");
+
+    let single = SchSymbol {
+        pins: vec![pin("1", 0.0)],
+        ..SchSymbol::default()
+    };
+    let shown = Shown::new(ItemView::new(SourceFormat::KiCad).with_symbol(&single));
+    assert!(shown.has_title("Symbol"));
+    let mut nodes = shown.host.nodes.iter();
+    assert!(!nodes.any(|(_, n)| n.label() == Some(NEXT)));
+}
+
+/// PV-V2D-5.3: a click names the pin of the unit on screen, or none beside the pins.
+#[test]
+fn a_click_names_the_pin() {
+    let mut shown = Shown::new(ItemView::new(SourceFormat::KiCad).with_symbol(&dual()));
+    let second = shown.pin(window(), 1).center();
+    assert_eq!(shown.click(second).pin, Some(Some("2".into())));
+    shown.press(NEXT);
+    assert_eq!(shown.click(second).pin, Some(Some("5".into())));
+    let beside = pos2(780.0, 300.0);
+    assert_eq!(shown.click(beside).pin, Some(None));
+    assert!(shown.selected.is_empty());
+}
+
+/// PV-V2D-5.4: a new selection brings its unit and its pin into view, and only a new one does.
+#[test]
+fn a_selected_pin_comes_into_view() {
+    let mut shown = Shown::new(ItemView::new(SourceFormat::KiCad).with_symbol(&dual()));
+    shown.select("6");
+    assert_eq!(shown.item.unit(), 1);
+    shown.select("8");
+    assert_eq!(shown.item.unit(), 1, "this unit has the pin too");
+    shown.select("1");
+    assert_eq!(shown.item.unit(), 0);
+
+    let zoom = |shown: &mut Shown, factor| {
+        let view = shown.item.symbol_views().next().expect("a unit");
+        view.set_zoom_factor(factor);
+        shown.settle();
+    };
+    zoom(&mut shown, 0.9);
+    shown.select("2");
+    let factor = shown.item.symbol_views().next().map(|v| v.zoom_factor());
+    let factor = factor.expect("a unit");
+    assert!((factor - 0.9).abs() < 0.01, "the pin was in view: {factor}");
+    zoom(&mut shown, 20.0);
+    assert!(!window().contains_rect(shown.pin(window(), 0)));
+    shown.select("1");
+    assert!(window().contains_rect(shown.pin(window(), 0)));
+    zoom(&mut shown, 20.0);
+    assert!(!window().contains_rect(shown.pin(window(), 0)), "stays put");
+    shown.press(NEXT);
+    assert_eq!(shown.item.unit(), 1, "the choice of a person holds");
+}

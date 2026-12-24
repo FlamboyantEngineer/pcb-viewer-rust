@@ -4,23 +4,29 @@ use std::collections::{BTreeSet, HashMap};
 
 use ecad_draw::board::board_area;
 use ecad_draw::{Bounds, Pt};
-use ecad_model::{Board, Layer, Side};
+use ecad_model::{Board, Layer};
 
+use super::axes::Points;
 use super::{Canvas, NetRef, palette};
-use crate::capture::check_nets;
+use crate::capture::{check_choice, check_length, check_net_choice};
 use crate::color::heat_color;
 use crate::dist::distance_to;
-use crate::raster::{ItemKind, drawing, net_map_in};
+use crate::raster::{ItemKind, net_map_in};
+use crate::renderer::BoardRenderer;
 use crate::{Error, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask};
 
 /// What to check.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct EdgeRequest {
     /// Frame of the measurement and the picture.
     pub frame: FrameSpec,
     /// Copper layers. `None`: all.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub layers: Option<Vec<Layer>>,
     /// Only these nets. `None`: every net and copper without a net.
     pub nets: Option<BTreeSet<usize>>,
@@ -42,6 +48,7 @@ pub struct EdgeNet {
     /// Net, `None` for copper without a net.
     pub net: Option<NetRef>,
     /// Layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer: Layer,
     /// Distance from the copper to the nearest board edge or cut-out. With `capped`, a lower
     /// bound: the distance to the border of the frame.
@@ -80,8 +87,18 @@ pub struct EdgeReport {
 ///
 /// # Errors
 ///
-/// Fails without a board outline or with one that encloses no area, on an unknown net or a frame that cannot be made.
+/// Fails without a board outline or with one that encloses no area, on an unknown net, a value
+/// that cannot be used (`invalid_request`) or a frame that cannot be made.
 pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
+    edge_in(&BoardRenderer::new(board), request)
+}
+
+/// What the colours of the picture mean.
+pub(super) const LEGEND: &str = "Copper from red at the board edge to blue at heatScaleMm or more, \
+     the bare board dark green, outside black";
+
+pub(super) fn edge_in(on: &BoardRenderer<'_>, request: &EdgeRequest) -> Result<EdgeReport> {
+    let board = on.board;
     if board.outlines.is_empty() {
         return Err(Error::new("no_outline", "The board has no outline"));
     }
@@ -95,11 +112,12 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
             "The board outline encloses no area",
         ));
     }
-    if let Some(n) = &request.nets {
-        check_nets(board, n)?;
-    }
+    check_net_choice(board, "nets", request.nets.as_ref())?;
+    check_choice("layers", request.layers.as_deref())?;
+    check_choice("kinds", request.kinds.as_deref())?;
+    check_length("heatScaleMm", request.heat_scale_mm, false)?;
     let frame = Frame::for_board(board, &request.frame)?;
-    let d = drawing(board, Side::Top);
+    let d = on.layers();
     let inside = board_mask(board, &frame);
     let outside = Mask {
         width: inside.width,
@@ -110,7 +128,7 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     let px = frame.mm_per_px();
     // With the whole board in the frame, all that lies past the border is off the board.
     let whole = frame.shows(&extent);
-    let scale = request.heat_scale_mm.filter(|s| *s > 0.0).unwrap_or(1.0);
+    let scale = request.heat_scale_mm.unwrap_or(1.0);
     let layers = request
         .layers
         .clone()
@@ -119,7 +137,7 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
     let mut best: HashMap<(Option<usize>, Layer), (bool, f32, usize)> = HashMap::new();
     let mut heat: Option<Vec<Option<f32>>> = (!request.no_images).then(|| vec![None; frame.len()]);
     for &l in &layers {
-        let map = net_map_in(&d, &frame, l, request.kinds.as_deref());
+        let map = net_map_in(d, &frame, l, request.kinds.as_deref());
         for (i, &id) in map.ids.iter().enumerate() {
             if id == 0 {
                 continue;
@@ -188,7 +206,8 @@ pub fn edge(board: &Board, request: &EdgeRequest) -> Result<EdgeReport> {
         nets,
         total,
         images,
-    })
+    }
+    .in_axes_of(&frame))
 }
 
 #[cfg(test)]

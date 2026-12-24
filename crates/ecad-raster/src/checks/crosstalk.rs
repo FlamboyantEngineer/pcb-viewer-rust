@@ -3,11 +3,14 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ecad_draw::Pt;
-use ecad_model::{Board, Layer, Side};
+use ecad_model::{Board, Layer};
 
+use super::axes::Points;
 use super::{Canvas, NetRef, palette};
-use crate::capture::check_nets;
-use crate::raster::{ItemKind, drawing, net_map_in};
+use crate::capture::{check_choice, check_length, check_net_choice};
+use crate::frame::check_count;
+use crate::raster::{ItemKind, net_map_in};
+use crate::renderer::BoardRenderer;
 use crate::{Error, Frame, FrameSpec, Image, Mask, NetMap, Result, board_mask, copper_stack};
 
 /// Largest coupling distance, in pixels of the frame.
@@ -16,12 +19,16 @@ pub const MAX_DISTANCE_PX: f32 = 32.0;
 /// What to check.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase", default))]
+#[cfg_attr(
+    feature = "serde",
+    serde(rename_all = "camelCase", default, deny_unknown_fields)
+)]
 pub struct CrosstalkRequest {
     /// Frame of the measurement and the pictures.
     pub frame: FrameSpec,
     /// Check the neighbouring layer pairs that include one of these. `None`: every pair of
     /// neighbouring copper layers.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::chosen_layers"))]
     pub layers: Option<Vec<Layer>>,
     /// Only pairs where one side is one of these nets. `None`: all nets.
     pub nets: Option<BTreeSet<usize>>,
@@ -43,8 +50,10 @@ pub struct CrosstalkRequest {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct CrosstalkPair {
     /// Upper layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer_a: Layer,
     /// Lower layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer_b: Layer,
     /// Net on the upper layer.
     pub net_a: NetRef,
@@ -64,8 +73,10 @@ pub struct CrosstalkPair {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct CheckedPair {
     /// Upper layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer_a: Layer,
     /// Lower layer.
+    #[cfg_attr(feature = "serde", serde(with = "crate::json::layer"))]
     pub layer_b: Layer,
     /// Index of its picture.
     pub image: Option<usize>,
@@ -176,14 +187,29 @@ impl NetRuns {
 ///
 /// # Errors
 ///
-/// Fails on an unknown net, a distance over 32 pixels, or a frame that
-/// cannot be made.
+/// Fails on an unknown net, a value that cannot be used (`invalid_request`), a distance over 32
+/// pixels, a frame that cannot be made, or, before anything is drawn, on more layer pairs than
+/// one request may have pictures ([`MAX_IMAGES`](crate::MAX_IMAGES), not with `no_images`) or
+/// pixels ([`MAX_TOTAL_PIXELS`](crate::MAX_TOTAL_PIXELS)).
 pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkReport> {
-    if let Some(n) = &request.nets {
-        check_nets(board, n)?;
-    }
+    crosstalk_in(&BoardRenderer::new(board), request)
+}
+
+/// What the colours of the pictures mean.
+pub(super) const LEGEND: &str = "Upper copper red, lower copper blue, coupled copper white; when \
+     nets are chosen, the copper of others dark red and dark blue";
+
+pub(super) fn crosstalk_in(
+    on: &BoardRenderer<'_>,
+    request: &CrosstalkRequest,
+) -> Result<CrosstalkReport> {
+    let board = on.board;
+    check_net_choice(board, "nets", request.nets.as_ref())?;
+    check_choice("layers", request.layers.as_deref())?;
+    check_choice("kinds", request.kinds.as_deref())?;
+    check_length("distanceMm", Some(request.distance_mm), true)?;
     let frame = Frame::for_board(board, &request.frame)?;
-    let r_px = request.distance_mm.max(0.0) * frame.px_per_mm;
+    let r_px = request.distance_mm * frame.px_per_mm;
     if r_px > MAX_DISTANCE_PX {
         return Err(Error::new(
             "distance_too_large",
@@ -192,7 +218,6 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
             ),
         ));
     }
-    let d = drawing(board, Side::Top);
     let kinds = request
         .kinds
         .clone()
@@ -208,6 +233,8 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
                 .is_none_or(|ls| ls.contains(a) || ls.contains(b))
         })
         .collect();
+    check_count(&frame, pairs.len(), !request.no_images)?;
+    let d = on.layers();
     let wanted = |a: Option<usize>, b: Option<usize>| -> bool {
         match (a, b) {
             (Some(a), Some(b)) if a != b => request
@@ -228,9 +255,9 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
     for (la, lb) in pairs {
         let a = match previous.take() {
             Some((layer, map)) if layer == la => map,
-            _ => net_map_in(&d, &frame, la, Some(&kinds)),
+            _ => net_map_in(d, &frame, la, Some(&kinds)),
         };
-        let b = net_map_in(&d, &frame, lb, Some(&kinds));
+        let b = net_map_in(d, &frame, lb, Some(&kinds));
         let mut acc: HashMap<(usize, usize), Acc> = HashMap::new();
         let mut hit = board_area.as_ref().map(|_| Mask::new(&frame));
         let upper = NetRuns::new(&a);
@@ -318,7 +345,8 @@ pub fn crosstalk(board: &Board, request: &CrosstalkRequest) -> Result<CrosstalkR
         pairs: found,
         total,
         images,
-    })
+    }
+    .in_axes_of(&frame))
 }
 
 #[cfg(test)]

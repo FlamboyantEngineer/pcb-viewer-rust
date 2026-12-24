@@ -4,7 +4,8 @@
 //! points at its [`Component`] through `component`, so renderers never need to apply footprint
 //! transforms and tools can still group by component.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 #[cfg(feature = "serde")]
@@ -177,6 +178,12 @@ pub struct Board {
     pub texts: Vec<BoardText>,
     /// Holes that are not part of a pad or via.
     pub holes: Vec<Hole>,
+    /// Pins of parts that the source has no pads for, from the netlist of a fabrication data set. Vias are not listed.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub test_points: Vec<TestPoint>,
     /// Solder mask color, when the source sets one.
     pub mask_color: Option<Color>,
     /// Silkscreen color, when the source sets one.
@@ -209,6 +216,22 @@ pub struct Board {
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
     )]
     pub lengths: crate::length::Lengths,
+}
+
+/// A pin that the source knows only as a place to test, without the pad: a record of an IPC-D-356 netlist.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct TestPoint {
+    /// Designator of the part.
+    pub designator: String,
+    /// Number of the pin.
+    pub pin: String,
+    /// Net.
+    pub net: Option<NetId>,
+    /// Where it is.
+    pub position: Point,
+    /// The side it can be reached from; `None` for both.
+    pub side: Option<Side>,
 }
 
 /// A differential pair.
@@ -378,40 +401,47 @@ impl Board {
             if let Some(drill) = p.drill {
                 drill.include_bounds(&mut b, p.position, p.rotation);
             }
-            // A top override can be smaller than the default used on the other layers.
-            let base = PadCopper {
-                shape: p.shape.clone(),
-                size: p.size,
-                offset: Point::ZERO,
-            };
-            for copper in std::iter::once(&base).chain(p.layer_overrides.iter().map(|(_, c)| c)) {
-                for poly in p.placed_polygons(copper, 0) {
-                    b.union(&poly.outline.bbox());
-                }
-            }
+            p.include_copper(&mut b);
         }
         for t in &self.tracks {
-            b.union(&grown(t.shape.bbox(), t.width / 2));
+            t.include_bounds(&mut b);
         }
         for v in &self.vias {
-            let widest = v
-                .layer_diameters
-                .iter()
-                .filter(|(layer, _)| v.span.contains(*layer))
-                .map(|(_, d)| *d)
-                .fold(v.diameter.max(v.drill), Coord::max);
-            b.include_circle(v.position, widest.max(0) / 2);
+            v.include_bounds(&mut b);
         }
         for g in &self.graphics {
             b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
         }
         for z in &self.zones {
-            let fills = z.fill.iter().map(|poly| &poly.outline);
-            for c in std::iter::once(&z.outline).chain(fills) {
-                if !c.is_empty() {
-                    b.union(&c.bbox());
-                }
-            }
+            z.include_bounds(&mut b);
+        }
+        b
+    }
+
+    /// The box around the copper of some parts and nets, for looking at them: the pads of both, and the tracks, vias,
+    /// graphics and zones of the nets. A part counts with its position too, so that one without pads is found. Empty
+    /// when the board has none of them.
+    pub fn bbox_of(&self, parts: &BTreeSet<ComponentId>, nets: &BTreeSet<NetId>) -> BBox {
+        let mut b = BBox::EMPTY;
+        let on = |net: Option<NetId>| net.is_some_and(|n| nets.contains(&n));
+        let of = |part: Option<ComponentId>| part.is_some_and(|c| parts.contains(&c));
+        for part in parts.iter().filter_map(|&i| self.components.get(i)) {
+            b.include(part.position);
+        }
+        for p in self.pads.iter().filter(|p| on(p.net) || of(p.component)) {
+            p.include_copper(&mut b);
+        }
+        for t in self.tracks.iter().filter(|t| on(t.net)) {
+            t.include_bounds(&mut b);
+        }
+        for v in self.vias.iter().filter(|v| on(v.net)) {
+            v.include_bounds(&mut b);
+        }
+        for g in self.graphics.iter().filter(|g| on(g.net)) {
+            b.union(&grown(g.shape.bbox(), g.stroke.width.max(0) / 2));
+        }
+        for z in self.zones.iter().filter(|z| on(z.net)) {
+            z.include_bounds(&mut b);
         }
         b
     }
@@ -432,6 +462,95 @@ impl Board {
             out.push(Layer::BOTTOM_COPPER);
         }
         out
+    }
+}
+
+/// Lookups by the names that people and tools use.
+impl Board {
+    /// The layer of this name, when the board has it, whatever the case: the name in the source (`F.Cu`, `Top Layer`,
+    /// a name the user gave it), [`Layer::key`], or a common name from [`Layer::from_alias`]. An exact name in the
+    /// source wins, so that layers whose names differ only in case can both be reached.
+    ///
+    /// A board has its copper layers, the layers that [`Board::layers`] and the stack-up list, and those with artwork
+    /// or pad openings on them. Every board has the drill layer.
+    pub fn layer_named(&self, name: &str) -> Option<Layer> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let sources = || {
+            let stackup = self.stackup.iter();
+            let stackup = stackup.filter_map(|e| Some((e.layer?, e.name.as_str())));
+            let layers = self.layers.iter().map(|l| (l.layer, l.name.as_str()));
+            layers.chain(stackup)
+        };
+        let exact = sources().find(|(_, n)| *n == name);
+        let any_case = || sources().find(|(_, n)| n.eq_ignore_ascii_case(name));
+        let named = exact.or_else(any_case).map(|(layer, _)| layer);
+        named
+            .or_else(|| name.parse().ok())
+            .or_else(|| Layer::from_alias(name))
+            .filter(|layer| self.has_layer(*layer))
+    }
+
+    /// The copper layer of this name. See [`Board::layer_named`].
+    pub fn copper_layer_named(&self, name: &str) -> Option<Layer> {
+        self.layer_named(name).filter(|layer| layer.is_copper())
+    }
+
+    /// The name of a layer: the one in the source, or [`Layer::key`] when the source has none.
+    /// [`Board::layer_named`] finds the layer by it.
+    pub fn layer_name(&self, layer: Layer) -> Cow<'_, str> {
+        let name = self.source_layer_name(layer);
+        name.map_or_else(|| layer.key().into(), Cow::from)
+    }
+
+    /// The name that the source gives a layer, in [`Board::layers`] or else in the stack-up. For a list that has words
+    /// of its own for a layer without one.
+    pub fn source_layer_name(&self, layer: Layer) -> Option<&str> {
+        let mut layers = self.layers.iter();
+        let info = layers.find(|l| l.layer == layer && !l.name.trim().is_empty());
+        let mut stackup = self.stackup.iter();
+        let entry = stackup.find(|e| e.layer == Some(layer) && !e.name.trim().is_empty());
+        let name = info.map(|l| &l.name).or(entry.map(|e| &e.name));
+        name.map(String::as_str)
+    }
+
+    fn has_layer(&self, layer: Layer) -> bool {
+        let openings = |open: fn(&Pad, usize) -> bool, side: Side| {
+            self.pads
+                .iter()
+                .any(|p| open(p, usize::from(side == Side::Bottom)))
+        };
+        let listed = self.layers.iter().any(|l| l.layer == layer)
+            || self.stackup.iter().any(|e| e.layer == Some(layer));
+        let drawn = || {
+            self.graphics.iter().any(|g| g.layer == layer)
+                || self.texts.iter().any(|t| t.layer == layer)
+                || self.zones.iter().any(|z| z.layer == layer)
+        };
+        match layer {
+            Layer::Copper(_) => self.copper_layers().contains(&layer),
+            Layer::Drill => true,
+            Layer::BoardOutline => listed || !self.outlines.is_empty() || drawn(),
+            Layer::SolderMask(side) => listed || openings(|p, s| p.mask[s], side) || drawn(),
+            Layer::SolderPaste(side) => listed || openings(|p, s| p.paste[s], side) || drawn(),
+            Layer::Silkscreen(_)
+            | Layer::Adhesive(_)
+            | Layer::Courtyard(_)
+            | Layer::Fabrication(_)
+            | Layer::Mechanical(_)
+            | Layer::User(_)
+            | Layer::KeepOut => listed || drawn(),
+        }
+    }
+
+    /// The pads of a part with this number. A part can have several, such as the pieces of an exposed pad, and not
+    /// all of them need to be on a net.
+    pub fn pads_named(&self, component: ComponentId, number: &str) -> impl Iterator<Item = usize> {
+        let pads = self.pads.iter().enumerate();
+        let named = pads.filter(move |(_, p)| p.component == Some(component) && p.number == number);
+        named.map(|(i, _)| i)
     }
 }
 
@@ -1188,6 +1307,54 @@ fn offset_custom(poly: &Polygon, margin: Coord, tolerance: f64) -> Vec<Polygon> 
         .collect()
 }
 
+impl Pad {
+    /// Adds the placed copper of every layer.
+    fn include_copper(&self, bounds: &mut BBox) {
+        // A top override can be smaller than the default used on the other layers.
+        let base = PadCopper {
+            shape: self.shape.clone(),
+            size: self.size,
+            offset: Point::ZERO,
+        };
+        let others = self.layer_overrides.iter().map(|(_, c)| c);
+        for copper in std::iter::once(&base).chain(others) {
+            for poly in self.placed_polygons(copper, 0) {
+                bounds.union(&poly.outline.bbox());
+            }
+        }
+    }
+}
+
+impl Track {
+    fn include_bounds(&self, bounds: &mut BBox) {
+        bounds.union(&grown(self.shape.bbox(), self.width / 2));
+    }
+}
+
+impl Via {
+    /// Adds the widest land.
+    fn include_bounds(&self, bounds: &mut BBox) {
+        let lands = self.layer_diameters.iter();
+        let widest = lands
+            .filter(|(layer, _)| self.span.contains(*layer))
+            .map(|(_, d)| *d)
+            .fold(self.diameter.max(self.drill), Coord::max);
+        bounds.include_circle(self.position, widest.max(0) / 2);
+    }
+}
+
+impl Zone {
+    /// Adds the outline and the fill.
+    fn include_bounds(&self, bounds: &mut BBox) {
+        let fills = self.fill.iter().map(|poly| &poly.outline);
+        for c in std::iter::once(&self.outline).chain(fills) {
+            if !c.is_empty() {
+                bounds.union(&c.bbox());
+            }
+        }
+    }
+}
+
 impl Drill {
     /// Centre of the drilled aperture in board coordinates, including its rotated offset.
     pub fn center(&self, position: Point, rotation: f64) -> Point {
@@ -1564,7 +1731,8 @@ impl Pad {
 impl BoardText {
     /// The estimated board-frame box of the text as drawn: [`text_bbox`], for a text with a
     /// frame at its place inside that frame, together with the plate of a framed knockout.
-    fn estimated_bbox(&self) -> BBox {
+    /// Hidden texts have one too.
+    pub fn estimated_bbox(&self) -> BBox {
         let Some(frame) = self.frame else {
             return text_bbox(&self.text);
         };

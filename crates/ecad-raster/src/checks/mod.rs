@@ -5,20 +5,28 @@
 //! (and onto any capture made with the same frame settings). Distances are millimetres,
 //! measured on the pixel grid: they are good to about one pixel
 //! ([`Frame::mm_per_px`]); ask for a smaller window or a larger image for finer results.
+//!
+//! Points of a report are in board axes, or with
+//! [`FrameSpec::y_down`](crate::FrameSpec::y_down) in those of the request. [`Request`] holds any
+//! of the checks, for a caller that is told by name which to run.
 
+mod axes;
 mod compare;
 mod courtyard;
 mod crosstalk;
 mod edge;
+mod request;
 mod return_path;
 
-pub use compare::{CompareReport, compare};
+pub use compare::{CompareReport, CompareRequest, MaskSpec, compare, compare_layers};
 pub use courtyard::{
     CourtyardHit, CourtyardReport, CourtyardRequest, KeepoutHit, KeepoutReport, KeepoutRequest,
     courtyards, keepouts,
 };
 pub use crosstalk::{CheckedPair, CrosstalkPair, CrosstalkReport, CrosstalkRequest, crosstalk};
 pub use edge::{EdgeNet, EdgeReport, EdgeRequest, edge};
+pub(crate) use request::run;
+pub use request::{Outcome, Report, Request};
 pub use return_path::{
     Gap, GapKind, LayerPair, NearestReturn, NetSummary, ReturnPathReport, ReturnPathRequest, Route,
     SideStats, Stitch, return_path,

@@ -139,6 +139,9 @@ pub struct SheetInstance {
     pub symbol: Option<usize>,
 }
 
+/// Longest sheet title that is still taken for one, in bytes.
+const MAX_TITLE: usize = 4096;
+
 impl Schematic {
     /// Builds [`Schematic::instances`] by walking sheet symbols from the root, matching each
     /// symbol's file name against [`Sheet::file_name`]. A unique basename is accepted
@@ -180,6 +183,85 @@ impl Schematic {
     /// Uses the same limits and fallback as [`Self::try_build_instances`].
     pub fn try_build_instances_by_path(&mut self) -> Result<(), &'static str> {
         self.build_checked(false)
+    }
+
+    /// Whether [`Schematic::instances`] can be used as indices: every entry names a sheet, and a parent that comes
+    /// before it.
+    pub fn has_valid_instances(&self) -> bool {
+        self.instances.iter().enumerate().all(|(i, inst)| {
+            inst.sheet < self.sheets.len() && inst.parent.is_none_or(|parent| parent < i)
+        })
+    }
+
+    /// Builds [`Schematic::instances`] when it is empty or invalid, by the rule for the source: complete paths for
+    /// KiCad and Altium, whose readers resolve them, and file names too for others. A valid list stays as it is.
+    ///
+    /// Gives an `INVALID_SHEET_INSTANCE` error when the list was invalid, and a `SHEET_INSTANCE_LIMIT` error when the
+    /// hierarchy is too large ([`Schematic::try_build_instances`]).
+    pub fn ensure_instances(&mut self, format: crate::SourceFormat) -> Vec<crate::Diagnostic> {
+        use crate::SourceFormat::{Altium, Gerber, KiCad, OdbPlusPlus, Other};
+        let mut notes = Vec::new();
+        if !self.has_valid_instances() {
+            notes.push(crate::Diagnostic::error(
+                "INVALID_SHEET_INSTANCE",
+                "The saved sheet hierarchy has invalid indices. It was rebuilt from the source sheets.",
+            ));
+        } else if !self.instances.is_empty() {
+            return notes;
+        }
+        let built = match format {
+            KiCad | Altium => self.try_build_instances_by_path(),
+            Gerber | OdbPlusPlus | Other => self.try_build_instances(),
+        };
+        if let Err(message) = built {
+            notes.push(crate::Diagnostic::error("SHEET_INSTANCE_LIMIT", message));
+        }
+        notes
+    }
+
+    /// The title that the title block of a sheet shows, with KiCad's `${NAME}` and Altium's `=Name` filled in from the
+    /// other fields of the title block. `FILENAME`, `SHEETNAME` and `PROJECTNAME` are the sheet's file and name and
+    /// `project`.
+    ///
+    /// `None` when the sheet has no title, only the placeholders `*` or `-`, or one with a name that nothing explains.
+    pub fn sheet_title(&self, instance: usize, project: &str) -> Option<String> {
+        let inst = self.instances.get(instance)?;
+        let sheet = self.sheets.get(inst.sheet)?;
+        let file = sheet
+            .file_name
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default();
+        let name = Some(inst.name.as_str()).filter(|n| !n.trim().is_empty());
+        let lookup = |key: &str| match key.to_ascii_uppercase().as_str() {
+            "FILENAME" => Some(file),
+            "SHEETNAME" => Some(name.unwrap_or(file)),
+            "PROJECTNAME" => Some(project),
+            _ => {
+                let mut fields = sheet.title_block.iter();
+                let field = fields.find(|(k, _)| k.eq_ignore_ascii_case(key));
+                field.map(|(_, v)| v.trim())
+            }
+        };
+        let mut title = lookup("title")?.to_owned();
+        // A field can name the next one, and in a broken file itself.
+        for _ in 0..16 {
+            let next = if let Some(key) = title.strip_prefix('=') {
+                lookup(key.trim())?.to_owned()
+            } else if let Some((before, rest)) = title.split_once("${") {
+                let (key, after) = rest.split_once('}')?;
+                format!("{before}{}{after}", lookup(key)?)
+            } else {
+                let title = title.trim();
+                return (!matches!(title, "" | "*" | "-")).then(|| title.to_owned());
+            };
+            // Each round could double a text that names itself twice.
+            if next.len() > MAX_TITLE {
+                return None;
+            }
+            title = next;
+        }
+        None
     }
 
     fn build_checked(&mut self, allow_basename: bool) -> Result<(), &'static str> {
@@ -963,6 +1045,23 @@ impl SchSymbol {
             return None;
         }
         self.other_units.iter().find(|b| b.unit == unit)
+    }
+
+    /// Each unit of the part as a symbol of its own, this one first, without [`SchSymbol::other_units`]. For a
+    /// library symbol these are all its units.
+    pub fn units(&self) -> impl Iterator<Item = SchSymbol> {
+        let own = |body: Option<&UnitBody>| {
+            let mut unit = self.clone();
+            unit.other_units = Vec::new();
+            if let Some(body) = body {
+                unit.unit = body.unit;
+                unit.graphics.clone_from(&body.graphics);
+                unit.pins.clone_from(&body.pins);
+            }
+            unit
+        };
+        let others = self.other_units.iter().map(Some);
+        std::iter::once(None).chain(others).map(own)
     }
 
     /// The pins of the unit shown in sheet instance `path`. Pin indices (for example in

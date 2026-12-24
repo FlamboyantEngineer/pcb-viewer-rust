@@ -1,0 +1,311 @@
+//! Places on the board in the 3D view: markers, the point under the pointer and framing.
+
+use std::collections::BTreeSet;
+
+use ecad_draw::Pt;
+use ecad_model::Board;
+use ecad_model::layer::Side;
+use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke};
+
+use super::{EMPTY_BOX, Scene3dView, ViewPreset, grow};
+use crate::canvas::OverlayKind;
+
+/// Radius of a marker's head, in screen points.
+const HEAD: f32 = 9.0;
+/// How far from its middle a marker's head still takes the pointer.
+const REACH: f32 = 11.0;
+/// Radius of the ring around a marker that is active or under the pointer.
+const RING: f32 = 13.0;
+/// Room left around a framed area, in millimetres.
+const AROUND: f32 = 6.0;
+
+/// A marker on a face of the board, such as a review finding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overlay3d {
+    /// Where it is, in board millimetres as in the 2D view.
+    pub kind: OverlayKind,
+    /// The side it is on: it is drawn and picked only while that side is seen. `None` for a
+    /// marker of both sides.
+    pub side: Option<Side>,
+    /// Height above the middle of the board, millimetres. `None` for the face of its side.
+    pub height: Option<f32>,
+    /// Colour of the outline and of the ring.
+    pub color: Color32,
+    /// Colour inside, [`Self::color`] when `None`.
+    pub fill: Option<Color32>,
+    /// Short label, such as a finding number.
+    pub label: Option<String>,
+    /// Drawn emphasised.
+    pub active: bool,
+}
+
+impl Overlay3d {
+    /// A marker of both sides without a label.
+    pub fn new(kind: OverlayKind, color: Color32) -> Self {
+        Self {
+            kind,
+            side: None,
+            height: None,
+            color,
+            fill: None,
+            label: None,
+            active: false,
+        }
+    }
+}
+
+/// What a secondary click of the 3D view hit, for a context menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SceneContext {
+    /// The board point, see [`Scene3dView::board_point_at`].
+    pub point: Option<(Pt, Side)>,
+    /// The component.
+    pub component: Option<usize>,
+    /// The marker, by its index in the list given to [`Scene3dView::show_with`].
+    pub overlay: Option<usize>,
+}
+
+/// Whether `p` is in the four-sided figure itself: the box around it has large corners outside
+/// a zone that is seen at an angle.
+fn inside(corners: &[Pos2; 4], p: Pos2) -> bool {
+    let [a, b, c, d] = *corners;
+    let turns = [(a, b), (b, c), (c, d), (d, a)].map(|(from, to)| {
+        let (edge, to_p) = (to - from, p - from);
+        edge.x * to_p.y - edge.y * to_p.x
+    });
+    turns.iter().any(|t| *t > 0.001) != turns.iter().any(|t| *t < -0.001)
+}
+
+/// A marker on the screen.
+pub(super) struct Placed {
+    center: Pos2,
+    zone: Option<[Pos2; 4]>,
+}
+
+impl Placed {
+    pub fn is_hit(&self, p: Pos2) -> bool {
+        p.distance(self.center) <= REACH || self.zone.is_some_and(|z| inside(&z, p))
+    }
+
+    pub fn paint(&self, painter: &Painter, o: &Overlay3d, hovered: bool) {
+        let fill = o.fill.unwrap_or(o.color);
+        if let Some(corners) = self.zone {
+            let (opacity, width) = if o.active { (0.3, 3.0) } else { (0.15, 1.5) };
+            painter.add(Shape::convex_polygon(
+                corners.into(),
+                fill.gamma_multiply(opacity),
+                Stroke::new(width, o.color),
+            ));
+        }
+        if o.active || hovered {
+            painter.circle_stroke(self.center, RING, Stroke::new(2.0, o.color));
+        }
+        painter.circle(self.center, HEAD, fill, Stroke::new(2.0, Color32::WHITE));
+        if let Some(label) = &o.label {
+            // A long number becomes smaller rather than leaving the head.
+            let size = 27.0 / label.chars().count().max(1) as f32;
+            painter.text(
+                self.center,
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(size.min(10.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+impl Scene3dView {
+    /// The side of the board the camera looks at.
+    pub fn viewed_side(&self) -> Side {
+        if self.camera.pitch < 0.0 {
+            Side::Bottom
+        } else {
+            Side::Top
+        }
+    }
+
+    /// Height of a face of the board above its middle.
+    fn face(&self, side: Side) -> f32 {
+        let half = self.data.thickness / 2.0;
+        match side {
+            Side::Top => half,
+            Side::Bottom => -half,
+        }
+    }
+
+    /// The point of the board's face, in board millimetres, that a point of the view shows, and
+    /// the side of that face. It is on the plane of the face also where a tall part or nothing is
+    /// seen, so a place does not move with what stands on it. `None` outside the view of the last
+    /// frame and where the view looks past the plane.
+    pub fn board_point_at(&self, pos: Pos2) -> Option<(Pt, Side)> {
+        let (rect, _) = self.last;
+        if !rect.is_positive() || !rect.contains(pos) {
+            return None;
+        }
+        let side = self.viewed_side();
+        let (from, along) = self.ray_at(rect, pos);
+        let toward = match side {
+            Side::Top => -along[2],
+            Side::Bottom => along[2],
+        };
+        if toward <= 1e-5 {
+            return None;
+        }
+        let z = self.face(side);
+        let t = (z - from[2]) / along[2];
+        if !t.is_finite() || t <= 0.0 {
+            return None;
+        }
+        let at = [from[0] + t * along[0], from[1] + t * along[1], z];
+        let [x, y, _] = self.data.to_board(at);
+        Some(([x, y], side))
+    }
+
+    /// Where a marker is seen in the last frame; `None` when it is not.
+    pub(super) fn place_overlay(&self, o: &Overlay3d) -> Option<Placed> {
+        let viewed = self.viewed_side();
+        if o.side.is_some_and(|side| side != viewed) {
+            return None;
+        }
+        let z = o.height.unwrap_or_else(|| self.face(viewed));
+        let project = |x: f32, y: f32| {
+            let p = [x, y, z];
+            let finite = p.iter().all(|v| v.is_finite());
+            finite
+                .then(|| self.project(self.data.from_board(p)))
+                .flatten()
+        };
+        match o.kind {
+            OverlayKind::Point([x, y]) => Some(Placed {
+                center: project(x, y)?,
+                zone: None,
+            }),
+            OverlayKind::Zone(b) => {
+                if b.is_empty() {
+                    return None;
+                }
+                let [x, y] = b.center();
+                let corners = [
+                    project(b.min[0], b.min[1]),
+                    project(b.max[0], b.min[1]),
+                    project(b.max[0], b.max[1]),
+                    project(b.min[0], b.max[1]),
+                ];
+                let zone = match corners {
+                    [Some(a), Some(b), Some(c), Some(d)] => Some([a, b, c, d]),
+                    _ => None,
+                };
+                Some(Placed {
+                    center: project(x, y)?,
+                    zone,
+                })
+            }
+        }
+    }
+
+    /// Turns the camera to a side of the board, keeping its angle to the board, unless it looks
+    /// at that side already.
+    pub fn turn_to(&mut self, side: Side) {
+        if self.viewed_side() != side {
+            self.camera.pitch = -self.camera.pitch;
+        }
+    }
+
+    /// Centres on components. When all are mounted on the side that is not seen, the camera
+    /// turns to it: they would be behind the board. Returns whether any of them has a model;
+    /// without one nothing moves, and [`Self::focus_board`] can show their pads.
+    pub fn focus_components(&mut self, parts: impl IntoIterator<Item = usize>) -> bool {
+        let mut around = EMPTY_BOX;
+        let mut sides = [false; 2];
+        for part in parts {
+            if let Some((low, high)) = self.data.components.get(&part) {
+                grow(&mut around, *low);
+                grow(&mut around, *high);
+                match self.data.sides.get(&part) {
+                    Some(Side::Top) => sides[0] = true,
+                    Some(Side::Bottom) => sides[1] = true,
+                    None => {}
+                }
+            }
+        }
+        let (low, high) = around;
+        if low[0] > high[0] {
+            return false;
+        }
+        match sides {
+            [true, false] => self.turn_to(Side::Top),
+            [false, true] => self.turn_to(Side::Bottom),
+            _ => {}
+        }
+        self.fitted = true;
+        self.camera.target = [0, 1, 2].map(|i| f32::midpoint(low[i], high[i]));
+        let size = [0, 1, 2]
+            .map(|i| high[i] - low[i])
+            .into_iter()
+            .fold(2.0, f32::max);
+        self.camera.distance = self.camera.distance.min(size * 8.0).max(size * 3.0);
+        true
+    }
+
+    /// Frames parts and nets of `board`, of which this is the scene, together: with their pads and
+    /// copper ([`Board::bbox_of`]), so that a net without pads and a part without a model are found.
+    /// As [`Self::focus_board`] does with a `side`. Returns whether the board has any of them.
+    pub fn focus_items(
+        &mut self,
+        board: &Board,
+        parts: &BTreeSet<usize>,
+        nets: &BTreeSet<usize>,
+        side: Option<Side>,
+    ) -> bool {
+        let b = board.bbox_of(parts, nets);
+        let found = !b.is_empty();
+        if found {
+            let [min, max] = [b.min, b.max].map(ecad_draw::pt);
+            self.focus_board(&ecad_draw::Bounds { min, max }, side);
+        }
+        found
+    }
+
+    /// Frames an area of the board, given in board millimetres, for something without a model such
+    /// as a pad, a net or a marker. With a `side` the camera looks straight at that side; without
+    /// one it keeps its direction. An empty area moves nothing.
+    pub fn focus_board(&mut self, area: &ecad_draw::Bounds, side: Option<Side>) {
+        let corners = area.min.iter().chain(&area.max);
+        if area.is_empty() || !corners.into_iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let mut camera = self.camera;
+        camera.fit(self.data.bounds);
+        match side {
+            Some(Side::Top) => camera.preset(ViewPreset::Top),
+            Some(Side::Bottom) => camera.preset(ViewPreset::Bottom),
+            None => {}
+        }
+        let z = self.face(side.unwrap_or(self.viewed_side()));
+        let [x, y] = area.center();
+        camera.target = self.data.from_board([x, y, z]);
+        let width = (area.max[0] - area.min[0]).max(area.max[1] - area.min[1]);
+        camera.distance = camera.distance.min((width + AROUND) * 2.5);
+        self.restore_camera(camera);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inside;
+    use egui::{Pos2, pos2};
+
+    #[test]
+    fn a_zone_seen_at_an_angle_does_not_have_the_corners_of_its_box() {
+        let zone = [
+            pos2(5.0, 0.0),
+            pos2(10.0, 3.0),
+            pos2(5.0, 6.0),
+            pos2(0.0, 3.0),
+        ];
+        assert!(inside(&zone, pos2(7.0, 3.0)));
+        assert!(!inside(&zone, pos2(1.0, 1.0)));
+        assert!(!inside(&[Pos2::ZERO; 4], Pos2::ZERO));
+    }
+}

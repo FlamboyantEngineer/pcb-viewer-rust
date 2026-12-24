@@ -2,7 +2,8 @@
 
 use pcb_scene3d::math::{apply, cross, dot, sub};
 
-use super::{CpuMesh, Scene3dData, Shown, Surface, ray_box};
+use super::layers::Filter;
+use super::{CpuMesh, Scene3dData, Surface, ray_box};
 
 type V = [f32; 3];
 
@@ -60,16 +61,16 @@ fn slack(distance: f32) -> f32 {
 impl Scene3dData {
     /// The nearest component on the ray that is not behind a part of the board that is `shown`.
     /// Of parts at the same place it is the last one, whose pixels are the ones seen.
-    pub(super) fn pick_component(&self, origin: V, dir: V, shown: Shown) -> Option<usize> {
+    pub(super) fn pick_component(&self, origin: V, dir: V, shown: &Filter) -> Option<usize> {
         let mut closest = f32::INFINITY;
         let mut selected = None;
         for mesh in &self.meshes {
             let Some(id) = mesh.component else {
                 continue;
             };
-            // A fully transparent model contributes no pixels or depth. It must
+            // A hidden or fully transparent model contributes no pixels or depth. It must
             // not intercept clicks meant for the visible component behind it.
-            if mesh.color[3] <= 0.0 {
+            if mesh.color[3] <= 0.0 || !shown.has(mesh) {
                 continue;
             }
             if ray_box(origin, dir, &mesh.bounds)
@@ -117,7 +118,8 @@ impl Scene3dData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene3d::m32;
+    use crate::scene3d::layers::LayerVisibility;
+    use crate::scene3d::{Shown, m32};
     use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
 
     const ALL: Shown = Shown {
@@ -125,6 +127,15 @@ mod tests {
         board: true,
         copper: true,
     };
+
+    /// All layers of the parts of the picture in `shown`.
+    fn with(shown: Shown) -> Filter {
+        Filter {
+            shown,
+            layers: LayerVisibility::default(),
+            not_fitted: None,
+        }
+    }
 
     fn rectangle(name: &str, x0: f32, x1: f32, z: f32) -> Mesh {
         let mut m = Mesh::new(name, 0);
@@ -153,27 +164,39 @@ mod tests {
         d.push(&rectangle("near", -3.0, -2.0, 1.0), &[], identity, Some(2));
         let down = [0.0, 0.0, -1.0];
         let up = [0.0, 0.0, 1.0];
-        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, ALL), None);
-        assert_eq!(d.pick_component([1.0, 0.0, -5.0], up, ALL), Some(1));
-        assert_eq!(d.pick_component([-2.5, 0.0, -5.0], up, ALL), None);
-        assert_eq!(d.pick_component([-2.5, 0.0, 5.0], down, ALL), Some(2));
-        assert_eq!(d.pick_component([0.0, 0.0, 5.0], down, ALL), Some(1));
-        assert_eq!(d.pick_component([5.5, 0.0, 5.0], down, ALL), Some(1));
+        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, &with(ALL)), None);
+        assert_eq!(d.pick_component([1.0, 0.0, -5.0], up, &with(ALL)), Some(1));
+        assert_eq!(d.pick_component([-2.5, 0.0, -5.0], up, &with(ALL)), None);
         assert_eq!(
-            d.pick_component([5.5, 0.0, 5.0], [-0.5, 0.0, -1.0], ALL),
+            d.pick_component([-2.5, 0.0, 5.0], down, &with(ALL)),
+            Some(2)
+        );
+        assert_eq!(d.pick_component([0.0, 0.0, 5.0], down, &with(ALL)), Some(1));
+        assert_eq!(d.pick_component([5.5, 0.0, 5.0], down, &with(ALL)), Some(1));
+        assert_eq!(
+            d.pick_component([5.5, 0.0, 5.0], [-0.5, 0.0, -1.0], &with(ALL)),
             None
         );
         let no_board = Shown {
             board: false,
             ..ALL
         };
-        assert_eq!(d.pick_component([1.0, 0.0, 5.0], down, no_board), Some(1));
+        assert_eq!(
+            d.pick_component([1.0, 0.0, 5.0], down, &with(no_board)),
+            Some(1)
+        );
         let bare = d.filtered(|m| m.bounds.0[2] < 0.05);
-        assert_eq!(bare.pick_component([1.0, 0.0, 5.0], down, ALL), None);
+        assert_eq!(bare.pick_component([1.0, 0.0, 5.0], down, &with(ALL)), None);
         let hidden = d.filtered(|m| m.component.is_some() || m.bounds.0[2] > 0.05);
-        assert_eq!(hidden.pick_component([1.0, 0.0, 5.0], down, ALL), Some(1));
+        assert_eq!(
+            hidden.pick_component([1.0, 0.0, 5.0], down, &with(ALL)),
+            Some(1)
+        );
         let models_off = d.filtered(|m| m.component.is_none());
-        assert_eq!(models_off.pick_component([0.0, 0.0, 5.0], down, ALL), None);
+        assert_eq!(
+            models_off.pick_component([0.0, 0.0, 5.0], down, &with(ALL)),
+            None
+        );
     }
 
     #[test]
@@ -192,10 +215,16 @@ mod tests {
             );
             d.push(&rectangle("model", -1.0, 1.0, -1.0), &[], identity, Some(1));
             let down = [0.0, 0.0, -1.0];
-            assert_eq!(d.pick_component([0.5, 0.0, 2.0], down, ALL), None);
-            assert_eq!(d.pick_component([-0.5, 0.0, 2.0], down, ALL), Some(1));
+            assert_eq!(d.pick_component([0.5, 0.0, 2.0], down, &with(ALL)), None);
+            assert_eq!(
+                d.pick_component([-0.5, 0.0, 2.0], down, &with(ALL)),
+                Some(1)
+            );
             let bare = d.filtered(|m| m.component.is_some());
-            assert_eq!(bare.pick_component([0.5, 0.0, 2.0], down, ALL), Some(1));
+            assert_eq!(
+                bare.pick_component([0.5, 0.0, 2.0], down, &with(ALL)),
+                Some(1)
+            );
         }
     }
 
@@ -208,11 +237,11 @@ mod tests {
         let origin = [0.2, 0.0, 4.0];
         let down = [0.0, 0.0, -1.0];
         d.meshes[1].color[3] = 0.5;
-        assert_eq!(d.pick_component(origin, down, ALL), Some(2));
+        assert_eq!(d.pick_component(origin, down, &with(ALL)), Some(2));
         d.meshes[1].color[3] = 0.0;
-        assert_eq!(d.pick_component(origin, down, ALL), Some(1));
+        assert_eq!(d.pick_component(origin, down, &with(ALL)), Some(1));
         d.meshes[0].color[3] = 0.0;
-        assert_eq!(d.pick_component(origin, down, ALL), None);
+        assert_eq!(d.pick_component(origin, down, &with(ALL)), None);
     }
 
     #[test]
@@ -224,7 +253,7 @@ mod tests {
         transform[12] = 10.0;
         d.push(&mesh, &[], transform, Some(3));
         let down = [0.0, 0.0, -1.0];
-        assert_eq!(d.pick_component([10.5, -0.5, 2.0], down, ALL), None);
-        assert_eq!(d.pick_component([9.5, 0.5, 2.0], down, ALL), Some(3));
+        assert_eq!(d.pick_component([10.5, -0.5, 2.0], down, &with(ALL)), None);
+        assert_eq!(d.pick_component([9.5, 0.5, 2.0], down, &with(ALL)), Some(3));
     }
 }
