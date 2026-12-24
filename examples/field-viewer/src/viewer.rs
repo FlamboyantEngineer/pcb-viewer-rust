@@ -135,6 +135,8 @@ impl Viewer {
 
     /// Draws everything into the space of `ui`.
     pub fn show(&mut self, ui: &mut Ui) {
+        // The same picture whatever theme the system or the browser has.
+        ui.ctx().set_theme(egui::Theme::Dark);
         let narrow = ui.available_width() < NARROW;
         egui::Panel::top("controls").show(ui, |ui| self.controls(ui, narrow));
         egui::Panel::bottom("readout").show(ui, |ui| self.readout(ui));

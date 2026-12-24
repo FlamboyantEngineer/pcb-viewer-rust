@@ -74,3 +74,7 @@ python3 -m http.server -d /tmp/field-viewer-web 8000
 ```
 
 This writes `index.html`, `field_viewer.js` and `field_viewer_bg.wasm`. The page needs WebGL 2.
+
+A picture at another pixel density needs Chromium started with `--force-device-scale-factor=2`. With
+the emulated `deviceScaleFactor` of Playwright the browser reports the canvas in CSS pixels, and the
+page is drawn at half its size and stretched.
