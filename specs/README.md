@@ -12,6 +12,7 @@ Start with [CONVENTIONS.md](CONVENTIONS.md) when you write a reader or a rendere
 | [BOARD.md](BOARD.md) | The board model | `ecad-model` |
 | [SCHEMATIC.md](SCHEMATIC.md) | The schematic model and sheet hierarchy | `ecad-model` |
 | [LENGTHS.md](LENGTHS.md) | Track lengths and delays | `ecad-model` |
+| [RATSNEST.md](RATSNEST.md) | Missing connections and jumper wires | `ecad-model`, `ecad-draw`, `ecad-egui` |
 | [JSON.md](JSON.md) | Saved designs | `ecad-model` |
 | [NETS.md](NETS.md) | Schematic nets, buses and navigation | `ecad-project` |
 | [PROJECT.md](PROJECT.md) | Components, variants, bill of materials, checks | `ecad-project` |

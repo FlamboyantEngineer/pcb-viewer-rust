@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use ecad_draw::board::RatsnestLines;
 use ecad_draw::tess::Mesh2;
 use ecad_draw::{
     Bounds, DrawLayer, Drawing, Item, ItemBounds, Owner, OwnerKinds, Prim, Pt, Rgba, TextFont,
@@ -28,6 +29,7 @@ mod overlay;
 #[cfg(feature = "images")]
 mod picture;
 mod prepare;
+mod ratsnest;
 mod selection;
 mod side;
 mod state;
@@ -403,6 +405,10 @@ pub struct DrawingView {
     /// The world point marked with a cross of constant screen size, for the origin of a library
     /// symbol or footprint. `None` (the default) marks nothing.
     pub origin: Option<Pt>,
+    /// How missing connections are drawn, for a drawing that has them
+    /// ([`BoardOptions::ratsnest`](ecad_draw::board::BoardOptions::ratsnest)). `None` (the default)
+    /// leaves the lines as the drawing has them.
+    pub ratsnest_lines: Option<RatsnestLines>,
     pending: Pending,
     screen: Option<(u64, Vec<Shape>)>,
     /// The font atlas fill ratio at the end of the last [`DrawingView::show`]. egui clears
@@ -531,6 +537,7 @@ impl DrawingView {
             atlas_fill: 0.0,
             selection_look: SelectionLook::default(),
             origin: None,
+            ratsnest_lines: None,
             highlight_cache: None,
             selection_tess: None,
             selection_tessellations: 0,
@@ -1041,6 +1048,7 @@ impl DrawingView {
         self.visible.hash(&mut s);
         self.active_layer.hash(&mut s);
         self.style.hash(&mut s);
+        self.ratsnest_lines.hash(&mut s);
         // Changing selection alone does not change the document artwork; a highlighted
         // net does.
         let nets = self.board_nets(h);
@@ -1169,6 +1177,7 @@ impl DrawingView {
         let missing: Vec<usize> = (0..self.drawing.layers.len())
             .filter(|&i| {
                 self.meshes.get(i).is_some_and(Option::is_none)
+                    && !ratsnest::is_ratsnest(&self.drawing.layers[i])
                     && self.is_visible(&self.drawing.layers[i].key)
             })
             .collect();
@@ -1316,6 +1325,10 @@ impl DrawingView {
                 shapes.append(&mut lit);
             }
             if !self.visible.get(&layer.key).copied().unwrap_or(true) {
+                continue;
+            }
+            if ratsnest::is_ratsnest(layer) {
+                self.ratsnest_shapes(rect, layer, net, &mut shapes);
                 continue;
             }
             if let Some(pitch) = layer.grid_pitch {

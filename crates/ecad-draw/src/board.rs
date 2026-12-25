@@ -21,10 +21,12 @@ use crate::{
 };
 
 mod pad_labels;
+mod ratsnest;
 mod regions;
 mod turn;
 
 pub use pad_labels::{PAD_LABELS_KEY, PadLabel, PadLabelLine, PadLabels, pad_labels};
+pub use ratsnest::{JUMPERS_KEY, RATSNEST_KEY, RatsnestLines};
 
 /// Key of the layer of drill holes.
 pub const HOLES_KEY: &str = "holes";
@@ -127,6 +129,9 @@ pub struct BoardOptions {
     pub margin: f32,
     /// Numbers and nets written on the pads of `side`, in a layer over all others.
     pub pad_labels: PadLabels,
+    /// Draws the missing connections with such lines, and jumper wires, in layers over all others.
+    /// `None` draws neither.
+    pub ratsnest: Option<RatsnestLines>,
 }
 
 impl Default for BoardOptions {
@@ -137,6 +142,7 @@ impl Default for BoardOptions {
             substrate: Rgba::hex(0x0b_2a1a),
             margin: 2.0,
             pad_labels: PadLabels::None,
+            ratsnest: None,
         }
     }
 }
@@ -370,6 +376,7 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
         (!area.is_empty()).then(|| (area.iter().flatten().cloned().collect(), options.substrate));
     let frame = board_frame(board, &layers, options.margin);
     let targets = board_targets(board, &layers, front);
+    layers.extend(ratsnest::layers(board, options.ratsnest));
     layers.extend(pad_labels::label_layer(board, front, options.pad_labels));
     Drawing {
         targets,
@@ -388,7 +395,8 @@ fn board_frame(board: &Board, layers: &[DrawLayer], margin: f32) -> Bounds {
     let mut frame = Bounds::EMPTY;
     let bb = board.bbox();
     if bb.is_empty() {
-        for l in layers {
+        // The ratsnest runs between copper that is drawn, so it adds nothing.
+        for l in layers.iter().filter(|l| l.kind != LayerKind::Ratsnest) {
             frame.union(&l.bounds());
         }
     } else {

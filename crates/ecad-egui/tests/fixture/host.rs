@@ -37,6 +37,11 @@ impl Host {
         &node.unwrap_or_else(|| panic!("no {role:?} {name:?}")).1
     }
 
+    pub fn has(&self, role: Role, name: &str) -> bool {
+        let mut nodes = self.nodes.iter();
+        nodes.any(|(_, n)| n.role() == role && n.label() == Some(name))
+    }
+
     pub fn centre(&self, role: Role, name: &str) -> Pos2 {
         let r = self.named(role, name).bounds().expect("bounds");
         pos2(

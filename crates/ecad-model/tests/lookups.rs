@@ -2,8 +2,9 @@
 use std::collections::BTreeMap;
 
 use ecad_model::board::{
-    Board, Component, DiffPair, Net, Pad, PinRef, TestPoint, ValueSource, XSignal,
+    Board, Component, DiffPair, Jumper, Net, Pad, PinRef, TestPoint, ValueSource, XSignal,
 };
+use ecad_model::geometry::Color;
 use ecad_model::layer::{LayerInfo, StackEntry};
 use ecad_model::length::{NetLengths, Row, RowKind, SkipReason, rows};
 use ecad_model::schematic::{Pin, SchSymbol, Schematic, Sheet, UnitBody};
@@ -269,6 +270,28 @@ fn a_sheet_title_is_shown_with_its_fields_filled_in() {
         assert_eq!(title(&[("title", nothing)]), None, "{nothing}");
     }
     assert_eq!(title(&[]), None);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn jumpers_and_the_look_of_nets_are_saved_and_left_out_when_plain() {
+    // PV-JSON-1.5, PV-BOARD-10.4
+    let mut design = ecad_model::Design {
+        board: Some(Board::default()),
+        ..ecad_model::Design::default()
+    };
+    let plain = serde_json::to_string(&design).unwrap();
+    assert!(!plain.contains("jumpers") && !plain.contains("net_display"));
+    let board = design.board.as_mut().unwrap();
+    board.jumpers = vec![Jumper {
+        pads: vec![3, 4],
+        drawn: true,
+    }];
+    board.net_display.colors.insert(2, Color::rgba(1, 2, 3, 4));
+    board.net_display.hidden.insert(5);
+    let json = serde_json::to_string(&design).unwrap();
+    let back: ecad_model::Design = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, design);
 }
 
 #[cfg(feature = "serde")]

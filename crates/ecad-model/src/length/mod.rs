@@ -46,6 +46,8 @@ mod rows;
 
 pub use delay::{DelayModel, LayerDelay, TraceStructure};
 pub use graph::track_length;
+pub(crate) use graph::{Sets, endpoints};
+pub(crate) use near::half;
 pub use power::is_power_net;
 pub use rows::{Row, RowKind, rows};
 

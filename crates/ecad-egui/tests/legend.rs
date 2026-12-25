@@ -2,7 +2,7 @@
 
 mod fixture;
 
-use ecad_draw::board::{BoardOptions, board_drawing};
+use ecad_draw::board::{BoardOptions, RatsnestLines, board_drawing};
 use ecad_egui::legend::{LegendOptions, layer_legend_with};
 use ecad_egui::{DrawingView, NavigationScheme, ViewKind, navigation_legend};
 use ecad_model::layer::{Layer, Side};
@@ -165,4 +165,35 @@ fn the_navigation_legend_names_the_gestures_and_changes_the_scheme() {
     let kicad = host.centre(Role::MenuItemCheckBox, "KiCad");
     host.press(kicad, PointerButton::Primary, Modifiers::NONE);
     assert_eq!(settle(&mut host), NavigationScheme::KiCad);
+}
+
+/// PV-RAT-3.3: a board with missing connections has a button that bends their lines.
+#[test]
+fn a_button_bends_the_ratsnest() {
+    let name = "Curved ratsnest";
+    let mut host = Host::new();
+    let mut whole = view(Side::Top);
+    settle(&mut host, &mut whole, LegendOptions::default());
+    assert!(!host.has(Role::Button, name), "nothing to bend");
+
+    let mut b = board(4, 3);
+    b.tracks.clear();
+    let options = BoardOptions {
+        ratsnest: Some(RatsnestLines::Straight),
+        ..BoardOptions::default()
+    };
+    let mut v = DrawingView::new(arc(board_drawing(&b, &options)));
+    settle(&mut host, &mut v, LegendOptions::default());
+    for lines in [RatsnestLines::Curved, RatsnestLines::Straight] {
+        let button = host.centre(Role::Button, name);
+        host.press(button, PointerButton::Primary, Modifiers::NONE);
+        assert!(settle(&mut host, &mut v, LegendOptions::default()));
+        assert_eq!(v.shown_ratsnest_lines(), lines);
+    }
+    let plain = LegendOptions {
+        plain: true,
+        ..LegendOptions::default()
+    };
+    settle(&mut host, &mut v, plain);
+    assert!(!host.has(Role::Button, name));
 }
