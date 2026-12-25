@@ -4,6 +4,7 @@ mod fixture;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ecad_egui::assembly::Pose;
@@ -1394,4 +1395,96 @@ fn a_view_saved_before_it_was_shown_is_fitted_when_it_comes_back() {
     again.camera.yaw = 77.0;
     state.apply(&mut again);
     assert_eq!(shown(&mut again).yaw, 77.0);
+}
+
+/// PV-FIELD-41.8
+#[test]
+fn a_field_that_swings_is_loaded_once_and_made_once_for_each_moment() {
+    let mut frames = sequence::<FrameId>(24, Prefetch::default());
+    let made = Arc::new(AtomicUsize::new(0));
+    let make = |made: &Arc<AtomicUsize>| {
+        let made = Arc::clone(made);
+        move |frame: &FrameId| {
+            made.fetch_add(1, Ordering::Relaxed);
+            Some(*frame)
+        }
+    };
+    let mut window = Window::default();
+    let (asked, _) = window.update(0.0, &mut frames);
+    assert!(!frames.accept_cycle(asked[0].ticket, |_| None), "it stands");
+    assert!(frames.is_open(asked[0].ticket));
+    assert!(frames.accept_cycle(asked[0].ticket, make(&made)));
+    assert!(asked.iter().all(|w| !frames.is_open(w.ticket)));
+    assert!(!frames.accept(asked[1].ticket, phase(9), 1), "it is void");
+    assert_eq!(made.load(Ordering::Relaxed), 1);
+
+    frames.control(Playback::play);
+    let mut seen = BTreeSet::new();
+    for _ in 0..200 {
+        let (more, delay) = window.update(0.017, &mut frames);
+        assert_eq!((more, delay), (Vec::new(), Duration::ZERO));
+        let moment = frames.moment();
+        for _ in 0..3 {
+            assert_eq!(frames.state(), FrameState::Ready(&moment));
+        }
+        seen.insert(moment.exact());
+    }
+    // The first picture is that of the frame that was loaded.
+    assert_eq!((made.load(Ordering::Relaxed), seen.len()), (200, 200));
+    frames.control(Playback::pause);
+    let moment = frames.moment();
+    for _ in 0..50 {
+        window.update(0.1, &mut frames);
+        assert_eq!(frames.state(), FrameState::Ready(&moment));
+    }
+    assert_eq!(made.load(Ordering::Relaxed), 200, "none while it is paused");
+    frames.select(&phase(5)).unwrap();
+    assert_eq!(frames.state(), FrameState::Ready(&phase(5)));
+    assert!(!frames.is_waiting());
+
+    // Another field may not swing.
+    frames.invalidate();
+    assert_eq!(frames.state(), FrameState::Loading);
+    assert!(!frames.playback().smooth);
+    assert_eq!(indices(&window.update(0.1, &mut frames).0), [5, 6, 7, 8, 9]);
+
+    // A cycle has one frequency.
+    let of = |index: usize| FrameId {
+        frequency: Some(1e9 * (index + 1) as f64),
+        ..phase(index)
+    };
+    let several = [of(0), of(1)];
+    let mut frames = FrameSequence::new(several, 10.0, Prefetch::default()).unwrap();
+    let (asked, _) = window.update(0.1, &mut frames);
+    assert!(!frames.accept_cycle(asked[0].ticket, make(&made)));
+
+    let mut alone = FrameSequence::of_cycle([phase(0), phase(1)], 10.0, make(&made)).unwrap();
+    assert_eq!(window.update(0.1, &mut alone).0, []);
+    assert_eq!(alone.state(), FrameState::Ready(&phase(0)));
+}
+
+/// PV-FIELD-40.5: the room for the name is that of the longest one, wherever that is in the list.
+#[test]
+fn the_name_of_a_frame_has_room_for_the_longest_of_many() {
+    let mut frames: Vec<_> = (0..5000).map(phase).collect();
+    frames[2501].time = Some(1.234_56e-9);
+    let longest = frames[2501].label().chars().count();
+    let mut playback = Playback::new(frames.len(), 10.0).unwrap();
+    let mut window = Window::default();
+    let mut width = |playback: &mut Playback, frames: &[FrameId]| {
+        window.frame(0.1, |ui| {
+            frame_controls(ui, playback, frames);
+        });
+        let texts = window.texts();
+        let name = texts.iter().find(|t| t.starts_with('#')).unwrap();
+        name.chars().count()
+    };
+    for frame in [0, 2501, 4999, 4999] {
+        playback.select(frame).unwrap();
+        assert_eq!(width(&mut playback, &frames), longest);
+    }
+    // Another list in the same place.
+    frames[2501].time = None;
+    let shorter = width(&mut playback, &frames);
+    assert_eq!(shorter, frames[4999].label().chars().count());
 }

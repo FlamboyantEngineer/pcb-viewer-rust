@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::field::color_legend;
-use ecad_egui::review::frame_controls;
+use ecad_egui::review::{FrameSequence, FrameState};
 use ecad_egui::scene3d::{Projection, Scene3dData, Scene3dView};
-use ecad_field::{FrameId, Playback, Reading};
+use ecad_field::Reading;
 use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Ui, vec2};
 
 use super::Case;
@@ -27,11 +27,7 @@ const TEXT: f32 = 330.0;
 pub struct Stage {
     view: Scene3dView,
     made: Option<(Case, Result<Arc<Lesson>, String>)>,
-    playback: Option<Playback>,
-    /// When time last passed, on the clock of egui.
-    last: Option<f64>,
-    /// The instant shown, made once however long it stands still.
-    now: Option<(FrameId, Moment)>,
+    sequence: Option<FrameSequence<Moment>>,
     /// Whether the camera of the state is yet to be taken.
     place: bool,
     /// What the colours say under the pointer.
@@ -45,9 +41,7 @@ impl Default for Stage {
         Self {
             view,
             made: None,
-            playback: None,
-            last: None,
-            now: None,
+            sequence: None,
             place: true,
             read: None,
         }
@@ -118,46 +112,37 @@ impl Stage {
             let made = lesson(case).map(Arc::new).map_err(|e| e.to_string());
             if let Ok(made) = &made {
                 self.view.set_data(Arc::clone(&made.scene));
-                self.playback = Playback::new(made.frames.len(), RATE).ok();
+                let moments = made.moments.clone();
+                let at = move |frame: &_| {
+                    let made = moments.at(frame);
+                    debug_assert!(made.is_ok(), "{made:?}");
+                    made.ok()
+                };
+                let sequence = FrameSequence::of_cycle(made.frames.clone(), RATE, at);
+                debug_assert!(sequence.is_ok(), "{sequence:?}");
+                self.sequence = sequence.ok();
             }
-            if let Some(playback) = &mut self.playback {
-                playback.smooth = true;
-            }
-            (self.last, self.now) = (None, None);
             self.made = Some((case, made));
             self.place = true;
         }
-        let Some(playback) = &mut self.playback else {
+        let Some(sequence) = &mut self.sequence else {
             return;
         };
-        state.frame = state.frame.min(playback.frames() - 1);
-        if state.frame != playback.current() {
-            let there = playback.select(state.frame);
+        let frames = sequence.frames().len();
+        state.frame = state.frame.min(frames - 1);
+        if state.frame != sequence.current().index {
+            let there = sequence.control(|p| p.select(state.frame));
             debug_assert!(there.is_ok(), "{there:?}");
         }
-        state.play &= playback.frames() > 1;
-        let now = ctx.input(|i| i.time);
-        let last = self.last.take();
-        if state.play {
-            playback.play();
-            // By the clock, whose time also passes when the window is painted seldom.
-            playback.advance(now - last.unwrap_or(now));
-            self.last = Some(now);
-        } else {
-            playback.pause();
+        state.play &= frames > 1;
+        if state.play != sequence.playback().is_playing() {
+            sequence.control(|p| if state.play { p.play() } else { p.pause() });
         }
-        if let Some(wait) = playback.until_next() {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-        }
-        state.frame = playback.current();
-        if let Some((_, Ok(lesson))) = &self.made {
-            let frame = playback.moment(&lesson.frames);
-            if self.now.as_ref().is_none_or(|(made, _)| *made != frame) {
-                let made = lesson.moments.at(&frame);
-                debug_assert!(made.is_ok(), "{made:?}");
-                self.now = made.ok().map(|made| (frame, made));
-            }
-        }
+        // Nothing is asked for: every instant is made here.
+        let asked = sequence.update(ctx);
+        debug_assert!(asked.is_empty(), "{asked:?}");
+        state.frame = sequence.current().index;
+        state.play = sequence.playback().is_playing();
     }
 
     /// Shows the case of the state in the whole of `ui`.
@@ -171,8 +156,10 @@ impl Stage {
             }
             None => return,
         };
-        let moment = self.now.as_ref().map(|(_, m)| m.clone());
-        let moment = moment.unwrap_or_default();
+        let moment = match self.sequence.as_mut().map(FrameSequence::state) {
+            Some(FrameState::Ready(moment)) => moment.clone(),
+            Some(FrameState::Loading | FrameState::Unavailable) | None => Moment::default(),
+        };
         if !state.checks.figure {
             egui::Panel::top("case controls")
                 .show(ui, |ui| self.controls(ui, &lesson, &moment, state));
@@ -225,11 +212,11 @@ impl Stage {
                 self.place = true;
             }
         });
-        if let Some(playback) = self.playback.as_mut().filter(|p| p.frames() > 1)
-            && frame_controls(ui, playback, &lesson.frames)
+        if let Some(sequence) = self.sequence.as_mut().filter(|s| s.frames().len() > 1)
+            && sequence.controls(ui)
         {
-            state.frame = playback.current();
-            state.play = playback.is_playing();
+            state.frame = sequence.current().index;
+            state.play = sequence.playback().is_playing();
         }
     }
 

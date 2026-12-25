@@ -53,6 +53,10 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **41.6** A frame that failed or is larger than all that may be kept is `Unavailable`. Playing passes
   over it, and it is asked for again only after `retry`.
 - **41.7** `invalidate` drops every frame and voids every request.
+- **41.8** `FrameSequence::accept_cycle` takes one loaded frame of a field that swings for all of them: no
+  other is asked for, the playback is smooth, and `state` has the value of `moment`, made once for each
+  moment. `FrameSequence::of_cycle` is such a sequence without any loading. Frames of several frequencies
+  are loaded one by one.
 
 ## PV-FIELD-42 Side by side
 
