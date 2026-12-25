@@ -162,9 +162,34 @@ files.
 - **10.2** `xsignals` are signals from pin to pin that may cross series parts.
 - **10.3** Clearance, width and other design rules are not part of the model.
 
+## PV-BOARD-11 Stack-up
+
+- **11.1** `Board::stack()` gives the build of the board as a `Stackup`: the layers from top to bottom, the finish of both
+  sides, the plating, the build options and the spans that vias can have. `StackLayer::was` is the index that a layer
+  had there, and `None` for a layer that was added since: a writer goes by it to tell a changed layer from a new one.
+- **11.2** Without a stack-up in the source it is `Stackup::standard` for the thickness and the number of copper layers, marked
+  `assumed`. A finish that the source only names is on both sides.
+- **11.3** `Stackup::issues` finds errors (structural layers without a thickness, a layer over 10 mm, a permittivity
+  below 1, a loss tangent outside 0 to 1, a coating between copper layers, two copper layers with nothing between them, no
+  copper or more than 32 layers of it) and warnings (an odd number of copper layers, a build that is not symmetric). `check_change`
+  refuses a change that brings a new error, that moves or removes an outer copper layer, that names a layer
+  twice or one that is not there, or that turns copper into something else. Errors that the board had before do not block.
+- **11.4** After copper was added or removed, `renumber` numbers the copper layers from the top, `moved_copper` tells where
+  the old ones went and `moved_span` where a via span goes. `Board::items_on_copper` counts what is in the way of
+  removing a layer.
+- **11.5** `Board::via_types` groups the vias by span, kind, hole, land, protection and mask, the most common first, and then
+  lists the spans that the source allows and no via uses. A via is a micro via when the source lists its span as such, or
+  when its hole is at most 0.15 mm wide and the layers between its ends are at most 0.25 mm thick and no
+  thicker than the hole is wide. Otherwise its ends say whether it is a through, blind or buried via.
+- **11.6** A dielectric can be a core or a prepreg. Every layer has the name of its material, can be locked, and holds
+  the other electrical, thermal and mechanical figures of the source in `MaterialProperties`; what has no field goes into `other`
+  by its own name. `StackEntry::known_material` finds published figures by the name of the material. They are never
+  part of the design.
+
 ## Known gaps
 
-- The material of a via fill (resin or conductive paste) is not kept.
+- The material of a via fill (resin or conductive paste) is kept for the whole board (`Plating::fill`), not per via, and
+  no reader sets it.
 - Teardrops, dimensions and tables have no type of their own. Readers
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.

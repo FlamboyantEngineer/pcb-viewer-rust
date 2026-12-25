@@ -176,6 +176,24 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   the layer `pad_labels` over all others: white with a dark rim, readable from that side, and not
   pickable.
 
+## PV-DRAW-8 Stack-up from the side
+
+- **8.1** `stackup::side_view(stack, vias, options)` draws the layers of a `Stackup` one below the other. A core has a
+  diagonal hatch and a prepreg a dashed line. Copper, coatings and the finish have their own colours, or those of the source. A bare
+  pad at the left shows the finish on both sides.
+- **8.2** A thick layer is higher than a thin one, but all are high enough for a line of text. With `true_scale` the heights
+  are in the ratio of the thicknesses, and the text beside them is moved apart and joined to its layer by a line.
+- **8.3** Each make of vias (PV-BOARD-11.5) goes from its first to its last copper layer, with its plating, fill, cap, plugs,
+  lands and mask openings. A micro via narrows and stops on the copper it reaches. Below it are its kind, copper layers,
+  hole, land, protection and count.
+- **8.4** The table has a column for each thing that at least one layer has. Below it are the total thickness, the
+  finish, the plating and the build options.
+- **8.5** With `typical`, gaps in the table are filled with published figures of the material, in italics and with a note that
+  they are not from the design.
+- **8.6** At most `max_vias` makes of vias are drawn, and a note counts the others.
+- **8.7** A layer is owned by `Owner::StackLayer` with its index in the stack-up, in the picture and in the table. A make of
+  vias is owned by `Owner::Via` with one via of it.
+
 ## Known gaps
 
 - Solder mask is drawn as openings, not as a film.

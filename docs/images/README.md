@@ -1,11 +1,12 @@
 # Pictures
 
-All pictures show the demo design in `examples/`, drawn by the crates of this repository.
+All pictures show the demo designs in `examples/`, drawn by the crates of this repository.
 
 | File | Drawn by |
 | --- | --- |
 | `board.png`, `net.png` | `ecad_raster::capture` |
 | `return-path.png` | `ecad_raster::checks::return_path` |
+| `stackup.png`, `stackup-dark.png` | `ecad_draw::stackup::side_view`, `ecad_raster::render_drawing` |
 | `schematic.png` | `ecad_egui::DrawingView` |
 | `board-3d.png` | `ecad_egui::scene3d::Scene3dView` |
 

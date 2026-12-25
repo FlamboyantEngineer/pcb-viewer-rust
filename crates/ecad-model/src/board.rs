@@ -190,6 +190,34 @@ pub struct Board {
     pub silkscreen_color: Option<Color>,
     /// Surface finish name, such as `ENIG`.
     pub finish: Option<String>,
+    /// The finish on the copper of the top and the bottom side, where the source describes it as a layer. Its name is
+    /// that of [`Board::finish`] when both sides have the same.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::stackup::no_finish")
+    )]
+    pub finish_layers: [Option<crate::stackup::SurfaceFinish>; 2],
+    /// What the source says about how the board is built beside its layers.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "crate::stackup::BuildOptions::is_unset"
+        )
+    )]
+    pub build: crate::stackup::BuildOptions,
+    /// The spans that the source allows vias to have, such as those of a layer stack. Empty when it lists none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub via_spans: Vec<crate::stackup::ViaSpan>,
+    /// Thickness of plated copper and the material in filled holes, where the source has them.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Plating::is_unknown")
+    )]
+    pub plating: Plating,
     /// Differential pairs: explicit in the source (Altium) or inferred from net names (KiCad).
     #[cfg_attr(
         feature = "serde",
@@ -216,6 +244,39 @@ pub struct Board {
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
     )]
     pub lengths: crate::length::Lengths,
+}
+
+/// What a filled hole is filled with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum HoleFill {
+    /// Resin or another insulator.
+    Insulating,
+    /// Conductive paste or plated copper.
+    Conductive,
+}
+
+/// Fabrication data of plated copper that holds for the whole board. `None` is unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct Plating {
+    /// Thickness of the copper on the walls of plated holes.
+    pub hole_wall: Option<Coord>,
+    /// Thickness of the copper that closes a capped hole.
+    pub cap: Option<Coord>,
+    /// Thickness of the copper on plated edges that give none of their own.
+    pub edge: Option<Coord>,
+    /// The material in filled and plugged holes.
+    pub fill: Option<HoleFill>,
+}
+
+impl Plating {
+    /// Whether the source gives none of it.
+    pub fn is_unknown(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A pin that the source knows only as a place to test, without the pad: a record of an IPC-D-356 netlist.
