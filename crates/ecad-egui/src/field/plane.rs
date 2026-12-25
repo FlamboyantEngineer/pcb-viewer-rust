@@ -300,7 +300,7 @@ impl FieldPlane {
 /// rows of the slice.
 const PER_CELL: f64 = 4.0;
 
-/// A slice in steps of the volume's own, or in larger ones to stay within `side` samples.
+/// A slice in steps of the volume's own along each side, or in larger ones to stay within `side` samples.
 fn sample(
     volume: &dyn Volume<f32>,
     plane: &Plane,
@@ -311,7 +311,8 @@ fn sample(
         return Ok(None);
     };
     let middle = plane.point([0, 1].map(|k| f64::midpoint(from[k], to[k])));
-    let steps = [0, 1].map(|k| (to[k] - from[k]) / volume.spacing(middle));
+    let along = [plane.u(), plane.v()];
+    let steps = [0, 1].map(|k| (to[k] - from[k]) / volume.spacing_along(middle, along[k]));
     let places = match volume.interpolation() {
         Interpolation::Linear => steps.map(|n| (n - 1e-6).ceil() + 1.0),
         // Along the cells there is a whole number of them, and one place shows each as it is.
@@ -320,12 +321,7 @@ fn sample(
         }
         Interpolation::Nearest => steps.map(|n| (n * PER_CELL).ceil()),
     };
-    // The places lie as far apart along both sides when there are too many of them.
-    let most = places[0].max(places[1]);
-    let count = places.map(|n| {
-        let part = (side as f64 / most).min(1.0);
-        ((n * part).ceil() as usize).clamp(2, side)
-    });
+    let count = places.map(|n| (n as usize).clamp(2, side));
     slice(volume, plane, from, to, count, keep_going)
 }
 

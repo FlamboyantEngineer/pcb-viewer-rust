@@ -111,7 +111,7 @@ fn arrows(
     VectorLayer::arrows(scene, info(), key, made, colours())
 }
 
-fn traced(f: impl Fn(V3) -> Reading<[f32; 3]>, seeds: &[V3]) -> StreamLines {
+fn traced(f: impl Fn(V3) -> Reading<[f32; 3]> + Send + Sync, seeds: &[V3]) -> StreamLines {
     let source = from_fn(([-14.0, -9.0, -4.0], [14.0, 9.0, 4.0]), 0.5, f);
     trace(&source, seeds, &Tracing::default(), NOW, &|| true).unwrap()
 }

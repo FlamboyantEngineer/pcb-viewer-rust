@@ -100,7 +100,8 @@ points to.
   it too.
 - **25.8** A mesh that does not lie in the plane it is given for is refused.
 - **25.9** `read_again` reads the place of a probe in the volume, also when the plane has moved on.
-- **25.10** A slice along the cells of a volume shows each cell as it is. One across them has four places
+- **25.10** The places of a slice are as far apart along each side as the samples of the volume are in
+  that direction, or farther to stay within the limit. A slice along the cells of a volume shows each cell as it is. One across them has four places
   for each cell along a side, as far as the limit allows.
 
 ## PV-FIELD-26 The controls of a section

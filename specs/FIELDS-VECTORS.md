@@ -39,7 +39,8 @@ computes a field quantity.
 ## PV-FIELD-32 Lines
 
 - **32.1** `trace` follows the direction of a field with fourth-order Runge-Kutta steps. A step is a
-  part of the local sample spacing, at most half, and gets smaller where the line bends.
+  part of the local sample spacing along the line, at most half, and gets smaller where the line bends.
+  Thin layers do not shorten the steps of a line that runs along them.
 - **32.2** A constant field gives straight lines. The field (-y, x, 0) gives circles that close, with
   a radial drift under 0.001 mm for radii of 0.7 to 9 mm at a spacing of 1 mm.
 - **32.3** A line ends at the end of the box, at a place without a value, where the magnitude is no

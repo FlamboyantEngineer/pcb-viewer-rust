@@ -50,6 +50,13 @@ pub trait Volume<T: Value>: Send + Sync {
     /// that one.
     fn spacing(&self, p: V3) -> f64;
 
+    /// The distance between samples near `p` in the direction `along`, which is one long. It is more
+    /// than [`Self::spacing`] where the samples lie farther apart that way, as in thin layers, and
+    /// never less. Lines step by it, and the places of a slice follow it.
+    fn spacing_along(&self, p: V3, _along: V3) -> f64 {
+        self.spacing(p)
+    }
+
     /// What is known of the straight stretch between two points of the scene. A volume that knows
     /// its cells looks at each on the way, so nothing without a value is passed over. The answer
     /// for one point, given twice, is that of [`Self::sample`]. A line that is traced ends by it.
@@ -91,6 +98,10 @@ macro_rules! forward {
 
             fn spacing(&self, p: V3) -> f64 {
                 (**self).spacing(p)
+            }
+
+            fn spacing_along(&self, p: V3, along: V3) -> f64 {
+                (**self).spacing_along(p, along)
             }
 
             fn stretch(&self, from: V3, to: V3) -> Stretch {
@@ -140,7 +151,8 @@ pub struct Grid3<T = f32> {
     /// From sample numbers to the scene.
     place: Transform,
     back: Transform,
-    spacing: f64,
+    /// The least and the greatest distance from one plane of samples to the next.
+    spacing: [f64; 2],
     samples: Samples<T>,
     /// How values between samples are found.
     pub interpolation: Interpolation,
@@ -178,11 +190,12 @@ impl<T: Value> Grid3<T> {
         let volume = dot(a, cross(b, c)).abs();
         let spans = volume > length(a) * length(b) * length(c) * 1e-9;
         // From one plane of samples to the next, which in a slanted grid is less than a step.
-        let spacing = [cross(b, c), cross(c, a), cross(a, b)]
-            .map(|n| volume / length(n))
-            .into_iter()
-            .fold(f64::INFINITY, f64::min);
-        if !(spans && spacing.is_finite() && spacing > 0.0) {
+        let between = [cross(b, c), cross(c, a), cross(a, b)].map(|n| volume / length(n));
+        let spacing = [
+            between.into_iter().fold(f64::INFINITY, f64::min),
+            between.into_iter().fold(0.0, f64::max),
+        ];
+        if !(spans && spacing[1].is_finite() && spacing[0] > 0.0) {
             return Err(FieldError::Transform);
         }
         Ok(Self {
@@ -281,7 +294,13 @@ impl<T: Value> Volume<T> for Grid3<T> {
     }
 
     fn spacing(&self, _: V3) -> f64 {
-        self.spacing
+        self.spacing[0]
+    }
+
+    fn spacing_along(&self, _: V3, along: V3) -> f64 {
+        let [least, most] = self.spacing;
+        // The length in steps of the grid. A step as long as one of them is one sample on.
+        (1.0 / length(self.back.direction(along))).clamp(least, most)
     }
 
     fn stretch(&self, from: V3, to: V3) -> Stretch {
@@ -479,6 +498,24 @@ impl<T: Value> PlaneStack<T> {
         }
     }
 
+    fn gap(&self, around: (Option<usize>, Option<usize>)) -> Option<f64> {
+        Some(self.offsets[around.1?] - self.offsets[around.0?])
+    }
+
+    /// The least and the greatest distance from one row of samples or one plane to the next.
+    fn spacings(&self, p: V3) -> [f64; 2] {
+        let around = self.around(self.height(p));
+        let rows = [around.0, around.1].into_iter().flatten().flat_map(|k| {
+            let [u, v] = self.planes[k].step();
+            // Less than a step in a slanted grid.
+            [u, v].map(|side| length(cross(u, v)) / length(side))
+        });
+        let all = rows.chain(self.gap(around));
+        all.fold([f64::INFINITY, 0.0], |[least, most], v| {
+            [least.min(v), most.max(v)]
+        })
+    }
+
     fn read(&self, k: usize, p: V3) -> VolumeHit<T> {
         let grid = &self.planes[k];
         let hit = grid.read(grid.locate(p).0);
@@ -568,20 +605,19 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
     }
 
     fn spacing(&self, p: V3) -> f64 {
-        let (below, above) = self.around(self.height(p));
-        let gap = match (below, above) {
-            (Some(a), Some(b)) => self.offsets[b] - self.offsets[a],
-            _ => f64::INFINITY,
-        };
-        [below, above]
-            .into_iter()
-            .flatten()
-            .map(|k| {
-                let [u, v] = self.planes[k].step();
-                // From one row of samples to the next, less than a step in a slanted grid.
-                length(cross(u, v)) / length(u).max(length(v))
-            })
-            .fold(gap, f64::min)
+        self.spacings(p)[0]
+    }
+
+    fn spacing_along(&self, p: V3, along: V3) -> f64 {
+        let around = self.around(self.height(p));
+        // The length in steps of the grids and in gaps between them, as for a `Grid3`.
+        let rise = (self.gap(around)).map_or(0.0, |gap| dot(along, self.normal) / gap);
+        let steps = [around.0, around.1].into_iter().flatten().map(|k| {
+            let [a, b, _] = (self.planes[k].rows()).map(|r| dot([r[0], r[1], r[2]], along));
+            length([a, b, rise])
+        });
+        let [least, most] = self.spacings(p);
+        (1.0 / steps.fold(0.0, f64::max)).clamp(least, most)
     }
 
     fn given_on(&self, plane: &Plane) -> Option<&Grid2<T>> {
@@ -730,6 +766,11 @@ mod tests {
     fn a_linear_field_is_exact_on_sections_through_a_turned_grid() {
         let grid = turned();
         assert!((grid.spacing([0.0; 3]) - 0.5).abs() < 1e-12);
+        // The steps are 1, 1.5 and 0.5 mm.
+        for (step, long) in grid.step().into_iter().zip([1.0, 1.5, 0.5]) {
+            let along = scaled(step, 1.0 / length(step));
+            assert!((grid.spacing_along([0.0; 3], along) - long).abs() < 1e-12);
+        }
         let middle = [12.0, -7.0, 3.0];
         for normal in [
             [0.0, 0.0, 1.0],
@@ -838,6 +879,13 @@ mod tests {
         assert_eq!(stack.position(80), None);
         assert!((stack.spacing([1.0, 1.0, 0.0]) - 0.2).abs() < 1e-12);
         assert!((stack.spacing([1.0, 1.0, 9.0]) - 1.0).abs() < 1e-12);
+        let middle = [1.0, 1.0, 0.0];
+        assert!((stack.spacing_along(middle, [1.0, 0.0, 0.0]) - 1.0).abs() < 1e-12);
+        assert!((stack.spacing_along(middle, [0.0, 0.0, 1.0]) - 0.2).abs() < 1e-12);
+        for along in [[0.0, 0.0, 1.0], [0.01, 0.0, 1.0]] {
+            let beyond = stack.spacing_along([1.0, 1.0, 9.0], along);
+            assert!((beyond - 1.0).abs() < 1e-12);
+        }
 
         let joined = stack.with_max_gap(0.3).unwrap();
         let p = [1.5, 2.25, 0.03];

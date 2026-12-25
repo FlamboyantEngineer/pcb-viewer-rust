@@ -598,7 +598,7 @@ impl<S: Volume<[f32; 3]> + ?Sized> Walk<'_, S> {
             if path.len() >= room {
                 return End::StepLimit;
             }
-            let spacing = self.source.spacing(spot.at);
+            let spacing = self.source.spacing_along(spot.at, spot.along);
             if !(spacing.is_finite() && spacing > 0.0) {
                 return End::Gap(Validity::NotFinite);
             }
@@ -877,6 +877,71 @@ mod tests {
                 assert!(stopped > 5, "{stopped} lines met a gap");
             }
         }
+    }
+
+    /// 1 mm between samples in the plane and `high` mm across it.
+    fn layers(size: [usize; 3], high: f64, f: impl Fn(V3) -> V3) -> Grid3<[f32; 3]> {
+        let half = size.map(|n| (n - 1) as f64 / 2.0);
+        let count = size.iter().product();
+        let place = Grid3::new(
+            size,
+            [-half[0], -half[1], -half[2] * high],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, high]],
+            Samples::new(vec![0.0_f32; count]),
+        );
+        let place = place.unwrap();
+        let vectors = (0..count).map(|i| f(place.position(i).unwrap()).map(|v| v as f32));
+        let vectors = Samples::new(vectors.collect::<Vec<_>>());
+        place.with_samples(vectors).unwrap()
+    }
+
+    /// PV-FIELD-32.1
+    #[test]
+    fn thin_layers_do_not_shorten_the_steps_along_them() {
+        let grid = layers([101, 101, 21], 0.05, |_| [1.0, 0.3, 0.0]);
+        let seeds = line_seeds([-40.0, -45.0, 0.31], [40.0, 45.0, -0.2], 200).unwrap();
+        let how = Tracing::default();
+        let made = trace(&grid, &seeds, &how, SnapshotKey::default(), &|| true).unwrap();
+        assert_eq!(made.untraced, 0);
+        let ends = made.lines.iter().map(|l| l.ends.unwrap());
+        assert!(ends.into_iter().all(|e| e == [End::Boundary; 2]));
+        let points: usize = made.lines.iter().map(|l| l.points.len()).sum();
+        assert!(points < 150_000, "{points}");
+    }
+
+    /// PV-FIELD-32.1, PV-FIELD-32.2
+    #[test]
+    fn lines_through_thin_layers_are_as_exact_as_others() {
+        let circles = layers([21, 21, 21], 0.05, |p| [-p[1], p[0], 0.0]);
+        for radius in [0.7, 3.3, 9.0] {
+            let line = run(&circles, [radius, 0.0, 0.13], forward());
+            assert_eq!(line.ends, Some([End::Seed, End::Loop]), "{radius}");
+            let radii = line.points.iter().map(|p| p[0].hypot(p[1]));
+            let drift = radii.map(|r| (r - radius).abs()).fold(0.0, f64::max);
+            assert!(drift < 1e-3, "{radius}: {drift}");
+        }
+        // Upright circles pass from one direction to the other. The field is linear, so exact.
+        let upright = layers([9, 5, 121], 0.05, |p| [-p[2], 0.0, p[0]]);
+        let line = run(&upright, [2.0, 0.3, 0.0], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Loop]));
+        let radii = line.points.iter().map(|p| p[0].hypot(p[2]));
+        let drift = radii.map(|r| (r - 2.0).abs()).fold(0.0, f64::max);
+        assert!(drift < 1e-3, "{drift}");
+        // A wall between samples that a line comes down on at a low angle is not passed.
+        let mut walled = layers([21, 21, 21], 0.05, |_| [1.0, 0.1, -0.02]);
+        let readings = walled.samples().iter().enumerate().map(|(i, r)| {
+            if i / 441 == 6 && i % 21 > 12 {
+                Reading::None(Validity::Masked)
+            } else {
+                r
+            }
+        });
+        walled = walled
+            .with_samples(Samples::from_readings(readings))
+            .unwrap();
+        let line = run(&walled, [-8.0, -2.0, 0.05], forward());
+        assert_eq!(line.ends, Some([End::Seed, End::Gap(Validity::Masked)]));
+        stays_in(&walled, &line);
     }
 
     #[test]

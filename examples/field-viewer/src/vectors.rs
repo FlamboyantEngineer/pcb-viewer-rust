@@ -1,15 +1,12 @@
 //! Arrows and lines of the formulas, as a host makes them from its results.
 
-
 use ecad_egui::field::vectors::{LineStyle, Quantity, VectorLayer, VectorPaint};
 use ecad_egui::review;
 use ecad_egui::scene3d::Scene3dData;
 use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points, on_grid};
 use ecad_field::geometry::{add, cross, length, scaled, sub, unit};
 use ecad_field::phasor::{Phasor, TimeSign, instant};
-use ecad_field::trace::{
-    Origin, TraceJob, from_fn, grid_seeds, line_seeds, plane_seeds,
-};
+use ecad_field::trace::{Origin, TraceJob, from_fn, grid_seeds, line_seeds, plane_seeds};
 use ecad_field::{
     Basis, ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, PlaneStack, Reading, Samples,
     SnapshotKey, StreamLines, Tracing, V3, Validity, Volume,
