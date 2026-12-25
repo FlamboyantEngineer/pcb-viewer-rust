@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Materials of an assembly</title>
+    <title>{title}</title>
     <style>
       html,
       body {
@@ -14,7 +14,7 @@
         color: #dddddd;
         font: 14px system-ui, sans-serif;
       }
-      #board {
+      #{canvas} {
         position: absolute;
         inset: 0;
         width: 100%;
@@ -31,10 +31,10 @@
     </style>
   </head>
   <body>
-    <canvas id="board"></canvas>
+    <canvas id="{canvas}"></canvas>
     <p id="message">Loading…</p>
     <script type="module">
-      import init from './material_viewer.js';
+      import init from './{script}';
       init().catch((error) => {
         document.getElementById('message').textContent = String(error);
       });

@@ -17,15 +17,31 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 TRIPLE = "wasm32-unknown-unknown"
+# The title of the page and the id of the canvas, which the example looks for as it starts.
+PAGES = {
+    "field-viewer": ("Board fields: analytic test data", "board"),
+    "assembly-viewer": ("Assembly of boards and parts", "board"),
+    "contact-viewer": ("Contacts, gaps and overlaps of an assembly", "assembly"),
+    "material-viewer": ("Materials of an assembly", "board"),
+    "measure-viewer": ("Measuring bodies of known dimensions", "bench"),
+}
+
+
+def page(example):
+    """The page of an example, made from the one template."""
+    title, canvas = PAGES[example]
+    text = (ROOT / "examples" / "shell" / "web" / "index.html").read_text(encoding="utf-8")
+    words = {"title": title, "canvas": canvas, "script": example.replace("-", "_") + ".js"}
+    for word, value in words.items():
+        text = text.replace("{" + word + "}", value)
+    return text
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out", type=Path)
     parser.add_argument("--cargo", action="store_true")
-    examples = ("field-viewer", "assembly-viewer", "contact-viewer", "material-viewer",
-                "measure-viewer")
-    parser.add_argument("--example", choices=examples, default=examples[0])
+    parser.add_argument("--example", choices=PAGES, default="field-viewer")
     options = parser.parse_args()
     example, stem = options.example, options.example.replace("-", "_")
     out = options.out.resolve()
@@ -49,7 +65,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run([found, target / TRIPLE / "web" / f"{example}.wasm", "--target", "web", "--no-typescript",
                     "--remove-name-section", "--out-dir", out, "--out-name", stem], check=True)
-    shutil.copyfile(ROOT / "examples" / example / "web" / "index.html", out / "index.html")
+    (out / "index.html").write_text(page(example), encoding="utf-8", newline="\n")
     for name in ("index.html", f"{stem}.js", f"{stem}_bg.wasm"):
         print(out / name, (out / name).stat().st_size)
 
