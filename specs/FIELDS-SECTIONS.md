@@ -107,6 +107,8 @@ points to.
 - **25.10** The places of a slice are as far apart along each side as the samples of the volume are in
   that direction, or farther to stay within the limit. A slice along the cells of a volume shows each cell as it is. One across them has four places
   for each cell along a side, as far as the limit allows.
+- **25.11** `with_samples` and `turned` show other values on the same surface, whose geometry is neither made
+  nor uploaded again. Another number of samples is refused.
 
 ## PV-FIELD-26 The controls of a section
 
@@ -133,6 +135,9 @@ points to.
 - **27.7** An instance that was moved, also in the same `Scene3dData`, is cut where it is now.
 - **27.8** The cut faces are drawn from buffers that are uploaded once for a cut. Pan and zoom upload none
   of them again. Where the shaders do not build, egui draws the faces.
+- **27.9** Where the values cannot be drawn from buffers, egui gets a picture of them with the same colours
+  and a pattern for each reason. It is made of at most 20 000 places, at least 3 points wide, and again only when
+  the view or the values change. `field_unavailable` tells that it is so.
 
 ## Known gaps
 
