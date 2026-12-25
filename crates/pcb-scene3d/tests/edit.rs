@@ -1,13 +1,14 @@
 //! Repairing models from code: fetch a part, give back other geometry, check and accept it.
 #![cfg(feature = "step")]
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use ecad_model::board::ModelFormat;
 use pcb_scene3d::edit::{
-    CheckKind, Edit, EditError, Editor, Fate, Frame, Geometry, Model, Operation, State,
+    Candidate, CheckKind, Edit, EditError, Editor, Fate, Frame, Geometry, Model, Operation, State,
 };
 use pcb_scene3d::feature::{Feature, Revision};
 use pcb_scene3d::loaders::{ModelError, read_bytes};
@@ -32,8 +33,49 @@ fn edit(editor: &Editor, operation: Operation) -> Edit {
     }
 }
 
-fn stage(editor: &Editor, operation: Operation) -> Result<pcb_scene3d::edit::Candidate, EditError> {
-    editor.stage(&edit(editor, operation), &AtomicBool::new(false))
+/// Stages an operation. Whatever comes out names only what is in the file.
+fn stage(editor: &Editor, operation: Operation) -> Result<Candidate, EditError> {
+    let candidate = editor.stage(&edit(editor, operation), &AtomicBool::new(false))?;
+    assert_eq!(unknown(candidate.model().bytes()), [""; 0]);
+    Ok(candidate)
+}
+
+/// The names in a file that no entity of it has. The fixtures write one entity on a line.
+fn unknown(step: &[u8]) -> Vec<String> {
+    let text: String = step.iter().map(|b| char::from(*b)).collect();
+    // A file of triangles has none.
+    let data = text.split_once("DATA;").map_or("", |(_, data)| data);
+    let name = |s: &str| -> String { s.chars().take_while(char::is_ascii_digit).collect() };
+    let lines = || data.lines().filter_map(|l| l.strip_prefix('#'));
+    let there: BTreeSet<String> = lines().map(name).collect();
+    let named = lines().flat_map(|l| l.split('#').skip(1)).map(name);
+    named
+        .filter(|n| !n.is_empty() && !there.contains(n))
+        .collect()
+}
+
+/// The red parts of the colours of a body's faces, in order.
+fn reds(model: &Model, body: u64) -> Vec<Option<f32>> {
+    let source = model.source().expect("exact geometry");
+    let faces = source.faces_of(Feature::Body(body));
+    let reds = faces.iter().map(|f| source.faces()[f].color.map(|c| c[0]));
+    let mut reds: Vec<_> = reds.collect();
+    reds.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
+    reds
+}
+
+/// The one body of a model.
+fn only_body(model: &Model) -> u64 {
+    let bodies = model.source().expect("exact geometry").bodies();
+    assert_eq!(bodies.len(), 1);
+    *bodies.keys().next().expect("a body")
+}
+
+/// The edges whose ends both pass.
+fn edges_at(model: &Model, meets: impl Fn(&[f64; 3]) -> bool) -> Vec<u64> {
+    let edges = model.source().expect("exact geometry").edges();
+    let found = edges.iter().filter(|(_, e)| e.ends.iter().all(&meets));
+    found.map(|(id, _)| *id).collect()
 }
 
 fn geometry(step: impl Into<Vec<u8>>, frame: Frame) -> Geometry {
@@ -78,7 +120,7 @@ fn an_inventory_tells_a_hole_from_an_opening_and_from_a_face_that_cannot_be_draw
     let broken = housing(false, &[]);
     let model = Model::read(broken.step.clone().into_bytes(), ModelFormat::Step).expect("reads");
     let inventory = model.inventory().expect("an inventory");
-    assert!(inventory.capabilities.has_exact_geometry);
+    assert!(inventory.has_exact_geometry);
     assert_eq!(inventory.totals.bounds, ([0.0; 3], [32.0, 14.0, 6.0]));
     let names: Vec<_> = (inventory.bodies.iter())
         .map(|b| (b.id, b.name.as_str(), b.kind, b.is_closed))
@@ -277,7 +319,7 @@ fn a_face_from_outside_is_sewn_in_where_the_model_puts_it() {
         panic!("a face")
     };
     assert_eq!(faces[&new].loops[0].edges.len(), 4);
-    let sewn: std::collections::BTreeSet<u64> = faces[&new].edges().map(|e| e.edge).collect();
+    let sewn: BTreeSet<u64> = faces[&new].edges().map(|e| e.edge).collect();
     assert_eq!(
         sewn,
         edges.iter().copied().collect(),
@@ -539,7 +581,7 @@ fn a_fused_seal_and_plate_become_two_solids_along_the_given_edges() {
     assert_eq!(seal.totals.bounds, ([2.0, 2.0, 4.0], [28.0, 18.0, 5.5]));
     // The two share no edge, so that each can be moved or removed alone.
     let source = candidate.model().source().expect("exact geometry");
-    let edges_of = |body: u64| -> std::collections::BTreeSet<u64> {
+    let edges_of = |body: u64| -> BTreeSet<u64> {
         let faces = source.faces_of(Feature::Body(body));
         faces
             .iter()
@@ -745,7 +787,7 @@ fn a_whole_model_is_replaced_in_any_format_that_reads() {
     );
     editor.accept(candidate).expect("accepted");
     let inventory = editor.model().inventory().expect("an inventory");
-    assert!(!inventory.capabilities.has_exact_geometry);
+    assert!(!inventory.has_exact_geometry);
     assert_eq!(inventory.bodies[0].kind, BodyKind::Triangles);
     let edit = stage(
         &editor,
@@ -910,4 +952,604 @@ fn the_fixture_writes_round_outlines() {
     let model = Model::read(s.file(&[]).into_bytes(), ModelFormat::Step).expect("reads");
     let is = volume(&model, pin).expect("a volume");
     assert!((is - 2.0 * std::f64::consts::PI).abs() < 0.1, "{is}");
+}
+
+/// A plate of 20 x 10 x 2 mm with posts of 2 x 2 x 5 mm on it, all one solid.
+fn posts(at: &[[f64; 2]]) -> String {
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [20.0, 10.0, 2.0]);
+    let mut top = vec![square([0.0; 2], [20.0, 10.0], 2.0)];
+    for &[x, y] in at {
+        let (from, to) = ([x, y], [x + 2.0, y + 2.0]);
+        top.push(turned(square(from, to, 2.0)));
+        s.sides(from, to, [2.0, 7.0], false);
+        s.face(UP, &[square(from, to, 7.0)]);
+    }
+    s.face(UP, &top);
+    s.solid("comb", Some([0.1, 0.2, 0.3]));
+    s.file(&[])
+}
+
+/// PV-REPAIR-3.6: what hangs together only by the plate is not one thing without it.
+#[test]
+fn a_cut_around_two_posts_gives_a_solid_for_each() {
+    let editor = open(&posts(&[[2.0, 4.0], [10.0, 4.0]]));
+    let body = only_body(editor.model());
+    let is_foot = |p: &[f64; 3]| (p[2] - 2.0).abs() < 1e-9 && p[0] > 1.0 && p[0] < 13.0;
+    let split = Operation::Split {
+        body,
+        edges: edges_at(editor.model(), is_foot),
+        names: Vec::new(),
+    };
+    let candidate = stage(&editor, split).expect("a candidate");
+    let report = candidate.report();
+    assert!(report.is_acceptable(), "{:#?}", report.checks);
+    for kind in [CheckKind::Closed, CheckKind::Volume, CheckKind::Overlap] {
+        assert_eq!(report.state(kind), Some(State::Passed), "{kind:?}");
+    }
+    let bodies = candidate.model().inventory().expect("an inventory").bodies;
+    let volumes: Vec<f64> = (bodies.iter())
+        .map(|b| b.totals.volume.expect("a volume").round())
+        .collect();
+    assert_eq!(volumes, [400.0, 20.0, 20.0]);
+    assert_eq!(bodies[0].id, body, "the plate, on which the others stood");
+    assert!(bodies.iter().all(|b| b.color.map(|c| c[2]) == Some(0.3)));
+    let fate = candidate.mapping().get(Feature::Body(body));
+    assert!(matches!(fate, Some(Fate::Split(parts)) if parts.len() == 3));
+    // No two of them share an edge.
+    let source = candidate.model().source().expect("exact geometry");
+    let of = |b: u64| source.faces_of(Feature::Body(b)).into_iter();
+    let edges = |b: u64| of(b).flat_map(|f| source.faces()[&f].edges().map(|e| e.edge));
+    let each: Vec<BTreeSet<u64>> = bodies.iter().map(|b| edges(b.id).collect()).collect();
+    let all: BTreeSet<u64> = each.iter().flatten().copied().collect();
+    assert_eq!(all.len(), each.iter().map(BTreeSet::len).sum::<usize>());
+}
+
+/// PV-REPAIR-4.4: a file whose faces do not quite meet keeps its volume when it is split elsewhere.
+#[test]
+fn a_small_gap_between_drawn_faces_does_not_change_the_volume_of_a_split() {
+    let whole = posts(&[[2.0, 4.0]]);
+    // The plane of the front of the post leans away from its upper edge, by 0.005 mm there.
+    let mut faces = whole.lines().filter(|l| l.contains("ADVANCED_FACE"));
+    let front = faces.nth(5).expect("a face");
+    let entity = |id: &str| {
+        let start = format!("#{id}=");
+        let found = whole.lines().find(|l| l.starts_with(&start));
+        found.expect("an entity")
+    };
+    let last = |line: &str, nth: usize| {
+        let names: Vec<&str> = line.split('#').collect();
+        let name = names[names.len() - 1 - nth];
+        name.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .map(str::to_owned)
+            .expect("a name")
+    };
+    let frame = entity(&last(entity(&last(front, 0)), 0));
+    let axis = entity(&last(frame, 1));
+    let leaning = axis.replace("(0.0,-1.0,0.0)", "(0.0,-1.0,0.001)");
+    assert_ne!(axis, leaning);
+    let editor = open(&whole.replace(axis, &leaning));
+    let is_foot = |p: &[f64; 3]| (p[2] - 2.0).abs() < 1e-9 && p[0] > 1.0 && p[0] < 5.0;
+    let split = Operation::Split {
+        body: only_body(editor.model()),
+        edges: edges_at(editor.model(), is_foot),
+        names: Vec::new(),
+    };
+    let candidate = stage(&editor, split).expect("a candidate");
+    let report = candidate.report();
+    let gap = report.state(CheckKind::Watertight);
+    assert_eq!(gap, Some(State::Warning), "{:#?}", report.checks);
+    let volume = report.state(CheckKind::Volume);
+    assert_eq!(volume, Some(State::Passed), "{:#?}", report.checks);
+}
+
+/// A green cube of 2 mm, one side of it with a red over the green.
+fn marked() -> (String, u64) {
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [2.0; 3]);
+    let top = s.face(UP, &[square([0.0; 2], [2.0; 2], 2.0)]);
+    s.solid("marked", Some([0.0, 0.5, 0.0]));
+    s.color_over(top, [0.9, 0.0, 0.0]);
+    (s.file(&[]), top)
+}
+
+/// PV-REPAIR-3.3, PV-REPAIR-3.4
+#[test]
+fn a_face_with_a_colour_over_that_of_its_body_leaves_the_other_faces_theirs() {
+    let (step, top) = marked();
+    let editor = open(&step);
+    let body = only_body(editor.model());
+    let before = reds(editor.model(), body);
+    assert_eq!(
+        (before.len(), before[4], before[5]),
+        (6, Some(0.0), Some(0.9))
+    );
+    let close = Operation::Close {
+        faces: vec![top],
+        edges: Vec::new(),
+    };
+    let candidate = stage(&editor, close).expect("a candidate");
+    let report = candidate.report();
+    assert!(report.is_acceptable(), "{:#?}", report.checks);
+    assert_eq!(reds(candidate.model(), body), before);
+}
+
+/// PV-REPAIR-3.5, PV-REPAIR-3.7: geometry from outside comes with its colours, however they are
+/// given.
+#[test]
+fn given_geometry_keeps_its_colours() {
+    let (step, top) = marked();
+    // The colour of the body as one that goes over nothing in this file.
+    let over_only = step.replace("STYLED_ITEM('',(", "OVER_RIDING_STYLED_ITEM('',(");
+    let over_only = over_only.replace("OVER_RIDING_OVER_RIDING_", "OVER_RIDING_");
+    for step in [&step, &over_only] {
+        let editor = open(step);
+        let body = only_body(editor.model());
+        let before = reds(editor.model(), body);
+        let taken = editor.model().step_of(&[Feature::Body(body)]);
+        let back = Operation::ReplaceBodies {
+            bodies: vec![body],
+            with: geometry(taken.expect("a file"), Frame::Model),
+        };
+        let candidate = stage(&editor, back).expect("a candidate");
+        assert_eq!(
+            reds(candidate.model(), only_body(candidate.model())),
+            before
+        );
+        // A face alone has its own colour too, and goes back with it.
+        let face = editor
+            .model()
+            .step_of(&[Feature::Face(top)])
+            .expect("a file");
+        assert_eq!(unknown(&face), [""; 0]);
+        let alone = Model::read(face.clone(), ModelFormat::Step).expect("reads");
+        assert_eq!(reds(&alone, only_body(&alone)), [Some(0.9)]);
+        let back = Operation::Patch {
+            faces: vec![top],
+            edges: Vec::new(),
+            with: geometry(face, Frame::Model),
+        };
+        let candidate = stage(&editor, back).expect("a candidate");
+        assert!(candidate.report().is_acceptable());
+        assert_eq!(reds(candidate.model(), body), before);
+    }
+
+    // A patch that is coloured as a whole.
+    let broken = housing(false, &[]);
+    let editor = open(&broken.step);
+    let mut s = Solid::new();
+    let side = [
+        [20.0, 0.0, 0.0],
+        [20.0, 14.0, 0.0],
+        [20.0, 14.0, 6.0],
+        [20.0, 0.0, 6.0],
+    ];
+    s.face([1.0, 0.0, 0.0], &[side.to_vec()]);
+    s.surface("patch", Some([0.9, 0.0, 0.0]));
+    let patch = Operation::Patch {
+        faces: Vec::new(),
+        edges: hole(editor.model()),
+        with: geometry(s.file(&[]), Frame::Body),
+    };
+    let candidate = stage(&editor, patch).expect("a candidate");
+    let Feature::Face(new) = candidate.changed()[0] else {
+        panic!("a face")
+    };
+    let faces = candidate.model().source().expect("exact geometry").faces();
+    assert_eq!(faces[&new].color.map(|c| c[0]), Some(0.9));
+}
+
+/// PV-REPAIR-1.3, PV-REPAIR-3.7
+#[test]
+fn names_of_other_alphabets_go_into_a_file_in_an_old_one() {
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [2.0; 3]);
+    s.face(UP, &[square([0.0; 2], [2.0; 2], 2.0)]);
+    s.solid("Geh\u{e4}use", None);
+    let old: Vec<u8> = s.file(&[]).chars().map(|c| c as u8).collect();
+    assert!(std::str::from_utf8(&old).is_err());
+    let editor = Editor::open(old, ModelFormat::Step).expect("reads");
+    let body = only_body(editor.model());
+    // The low byte of the second is a quote.
+    for name in ["\u{4e2d}\u{5fc3}", "\u{5427}", "\u{e4}"] {
+        let mut s = Solid::new();
+        block(&mut s, [0.0; 3], [2.0; 3]);
+        s.face(UP, &[square([0.0; 2], [2.0; 2], 2.0)]);
+        s.solid(name, None);
+        let replace = Operation::ReplaceBodies {
+            bodies: vec![body],
+            with: geometry(s.file(&[]), Frame::Body),
+        };
+        let candidate = stage(&editor, replace).expect("a candidate");
+        assert!(candidate.report().is_acceptable());
+        let bodies = candidate.model().inventory().expect("an inventory").bodies;
+        assert_eq!(bodies[0].name, name);
+    }
+}
+
+/// PV-REPAIR-4.4: what a file from outside has always had is told, and does not keep it out.
+#[test]
+fn a_defect_of_a_given_file_is_a_warning() {
+    let fused = sealed();
+    let editor = open(&fused.step);
+    // Cut around its outside alone, the seal becomes a tub with a floor of no thickness.
+    let split = Operation::Split {
+        body: fused.body,
+        edges: edges_at(editor.model(), |p| {
+            let on_outline = |v: f64, from: f64, to: f64| ((v - from) * (v - to)).abs() < 1e-9;
+            (p[2] - 4.0).abs() < 1e-9 && on_outline(p[0], 2.0, 28.0) && on_outline(p[1], 2.0, 18.0)
+        }),
+        names: Vec::new(),
+    };
+    let tub = stage(&editor, split).expect("a candidate");
+    let crossing = |c: &Candidate| c.report().state(CheckKind::Crossing);
+    assert_eq!(crossing(&tub), Some(State::Failed), "the edit made it");
+    let bytes = Arc::clone(tub.model().bytes());
+
+    let mut editor = Editor::open(Arc::clone(&bytes), ModelFormat::Step).expect("reads");
+    let same = Operation::ReplaceModel {
+        bytes: Arc::clone(&bytes),
+        format: ModelFormat::Step,
+    };
+    let candidate = stage(&editor, same).expect("a candidate");
+    assert_eq!(crossing(&candidate), Some(State::Warning));
+    assert!(candidate.report().is_acceptable());
+    let bodies: Vec<u64> = candidate.report().bodies.clone();
+    let taken = bodies.iter().map(|b| {
+        let step = editor.model().step_of(&[Feature::Body(*b)]);
+        (*b, step.expect("a file"))
+    });
+    let states: Vec<_> = taken
+        .map(|(body, step)| {
+            let back = Operation::ReplaceBodies {
+                bodies: vec![body],
+                with: geometry(step, Frame::Model),
+            };
+            let candidate = stage(&editor, back).expect("a candidate");
+            assert!(candidate.report().is_acceptable());
+            crossing(&candidate)
+        })
+        .collect();
+    assert!(states.contains(&Some(State::Warning)), "{states:?}");
+    editor.accept(candidate).expect("accepted");
+
+    // A side that faces the wrong way, and one that cannot be drawn.
+    let whole = housing(true, &[]);
+    let line = |id: u64| {
+        let start = format!("#{id}=");
+        let found = whole.step.lines().find(|l| l.starts_with(&start));
+        found.expect("a line")
+    };
+    let side = line(whole.side);
+    let bound = side.split(['#', ')']).nth(2).expect("a bound");
+    let bound = line(bound.parse().expect("a number"));
+    let turned = whole.step.replace(bound, &bound.replace(".T.", ".F."));
+    for (step, kind) in [
+        (turned, CheckKind::Orientation),
+        (undrawable(&whole.step, whole.side), CheckKind::Drawn),
+    ] {
+        let given = Operation::ReplaceModel {
+            bytes: Arc::new(step.into_bytes()),
+            format: ModelFormat::Step,
+        };
+        let candidate = stage(&open(&whole.step), given).expect("a candidate");
+        let report = candidate.report();
+        assert_eq!(report.state(kind), Some(State::Warning), "{report:#?}");
+        assert!(report.is_acceptable());
+    }
+}
+
+/// PV-REPAIR-3.4: which loop is a hole of which does not depend on where a loop starts.
+#[test]
+fn loops_in_one_plane_are_nested_by_what_they_enclose() {
+    // A tube with thin walls whose outline starts in the middle of a side.
+    let mut s = Solid::new();
+    let (inner, height) = (([-4.8, -4.8], [4.8, 4.8]), [0.0, 5.0]);
+    let outline = |z: f64| {
+        let corners = [
+            [0.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, -5.0],
+            [5.0, -5.0],
+            [5.0, 5.0],
+        ];
+        corners.map(|[x, y]| [x, y, z]).to_vec()
+    };
+    let hole = |z: f64| turned(square(inner.0, inner.1, z));
+    let end = s.face(UP, &[outline(5.0), hole(5.0)]);
+    s.face(
+        [0.0, 0.0, -1.0],
+        &[0.0]
+            .map(outline)
+            .map(turned)
+            .into_iter()
+            .chain([turned(hole(0.0))])
+            .collect::<Vec<_>>(),
+    );
+    let (low, high) = (outline(0.0), outline(5.0));
+    let normals = [[0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0]];
+    for (k, [x, y]) in normals.into_iter().enumerate() {
+        let next = (k + 1) % 5;
+        s.face([x, y, 0.0], &[vec![low[k], low[next], high[next], high[k]]]);
+    }
+    s.sides(inner.0, inner.1, height, true);
+    let tube = s.solid("tube", None);
+    let editor = open(&s.file(&[]));
+    let close = |faces: Vec<u64>| Operation::Close {
+        faces,
+        edges: Vec::new(),
+    };
+    let candidate = stage(&editor, close(vec![end])).expect("a candidate");
+    assert!(
+        candidate.report().is_acceptable(),
+        "{:#?}",
+        candidate.report().checks
+    );
+    assert_eq!(candidate.changed().len(), 1);
+    let is = volume(candidate.model(), tube).expect("a volume");
+    assert!((is - 5.0 * (100.0 - 9.6 * 9.6)).abs() < 1e-9, "{is}");
+
+    // A post in the middle of a ring, both on one plate and of one height.
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [20.0, 20.0, 2.0]);
+    let (ring, room, post) = (
+        ([2.0; 2], [18.0; 2]),
+        ([4.0; 2], [16.0; 2]),
+        ([8.0; 2], [12.0; 2]),
+    );
+    let around = |(a, b): ([f64; 2], [f64; 2]), z: f64| square(a, b, z);
+    s.face(
+        UP,
+        &[square([0.0; 2], [20.0; 2], 2.0), turned(around(ring, 2.0))],
+    );
+    s.face(UP, &[around(room, 2.0), turned(around(post, 2.0))]);
+    s.sides(ring.0, ring.1, [2.0, 5.0], false);
+    s.sides(room.0, room.1, [2.0, 5.0], true);
+    s.sides(post.0, post.1, [2.0, 5.0], false);
+    let tops = vec![
+        s.face(UP, &[around(ring, 5.0), turned(around(room, 5.0))]),
+        s.face(UP, &[around(post, 5.0)]),
+    ];
+    let body = s.solid("ring and post", None);
+    let editor = open(&s.file(&[]));
+    let candidate = stage(&editor, close(tops)).expect("a candidate");
+    assert!(
+        candidate.report().is_acceptable(),
+        "{:#?}",
+        candidate.report().checks
+    );
+    assert_eq!(candidate.changed().len(), 2);
+    let is = volume(candidate.model(), body);
+    let was = volume(editor.model(), body);
+    assert!(
+        is.zip(was).is_some_and(|(a, b)| (a - b).abs() < 1e-9),
+        "{is:?} {was:?}"
+    );
+}
+
+/// PV-REPAIR-3.3
+#[test]
+fn a_hidden_part_goes_with_the_note_that_hides_it() {
+    let broken = housing(false, &[]);
+    let styled: Vec<&str> = (broken.step.lines())
+        .filter(|l| l.contains("=STYLED_ITEM("))
+        .collect();
+    let name = |l: &str| l.split_once('=').expect("an entity").0.to_owned();
+    let hidden: Vec<String> = styled.iter().map(|l| name(l)).collect();
+    let notes = format!(
+        "#9001=INVISIBILITY(({}));\n#9002=INVISIBILITY(({}));\n\
+         #9003=CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM('',(#9004),#{},{},(#2));\n\
+         #9004=PRESENTATION_STYLE_ASSIGNMENT((NULL_STYLE(.NULL.)));\nENDSEC;\nEND-ISO",
+        hidden[0],
+        hidden.join(","),
+        broken.body,
+        hidden[0],
+    );
+    let editor = open(&broken.step.replace("ENDSEC;\nEND-ISO", &notes));
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [2.0; 3]);
+    s.face(UP, &[square([0.0; 2], [2.0; 2], 2.0)]);
+    s.solid("other", None);
+    let replace = Operation::ReplaceBodies {
+        bodies: vec![broken.body],
+        with: geometry(s.file(&[]), Frame::Body),
+    };
+    let candidate = stage(&editor, replace).expect("a candidate");
+    assert!(candidate.report().is_acceptable());
+    let text = String::from_utf8(candidate.model().bytes().to_vec()).expect("text");
+    assert!(text.contains(&format!("#9002=INVISIBILITY(({}));", hidden[1])));
+    assert!(!text.contains("#9001=") && !text.contains("#9003=") && !text.contains("#9004="));
+    let peg = editor.model().step_of(&[Feature::Body(broken.peg)]);
+    assert_eq!(unknown(&peg.expect("a file")), [""; 0]);
+}
+
+/// PV-REPAIR-3.5
+#[test]
+fn a_wall_of_a_void_takes_a_patch() {
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [10.0; 3]);
+    s.face(UP, &[square([0.0; 2], [10.0; 2], 10.0)]);
+    block(&mut s, [3.0; 3], [7.0; 3]);
+    let wall = s.face(UP, &[square([3.0; 2], [7.0; 2], 7.0)]);
+    let body = s.hollow("cheese", 6);
+    let editor = open(&s.file(&[]));
+    assert_eq!(volume(editor.model(), body).map(f64::round), Some(936.0));
+    let taken = editor
+        .model()
+        .step_of(&[Feature::Face(wall)])
+        .expect("a file");
+    let patch = Operation::Patch {
+        faces: vec![wall],
+        edges: Vec::new(),
+        with: geometry(taken, Frame::Model),
+    };
+    let candidate = stage(&editor, patch).expect("a candidate");
+    let report = candidate.report();
+    assert!(report.is_acceptable(), "{:#?}", report.checks);
+    assert_eq!(volume(candidate.model(), body).map(f64::round), Some(936.0));
+}
+
+/// PV-REPAIR-3.7
+#[test]
+fn bodies_of_an_assembly_come_in_where_it_puts_them() {
+    let two = |places: &[[f64; 3]]| {
+        let mut s = Solid::new();
+        for name in ["one", "other"] {
+            block(&mut s, [0.0; 3], [2.0, 1.0, 1.0]);
+            s.face(UP, &[square([0.0; 2], [2.0, 1.0], 1.0)]);
+            s.solid(name, None);
+        }
+        s.apart(places)
+    };
+    let given = two(&[[0.0; 3], [10.0, 0.0, 3.0]]);
+    let shown = Model::read(given.clone().into_bytes(), ModelFormat::Step).expect("reads");
+    let shown = shown.inventory().expect("an inventory").totals.bounds;
+    assert_eq!(shown, ([-1.0, 0.0, 0.0], [10.0, 2.0, 4.0]));
+    // Into a file that is not placed, and into one that is.
+    for places in [&[][..], &[[5.0, 5.0, 5.0]]] {
+        let broken = housing(true, places);
+        let editor = open(&broken.step);
+        for frame in [Frame::Model, Frame::Body] {
+            let replace = Operation::ReplaceBodies {
+                bodies: vec![broken.body, broken.peg],
+                with: geometry(given.clone(), frame),
+            };
+            let candidate = stage(&editor, replace).expect("a candidate");
+            assert!(candidate.report().is_acceptable());
+            let is = candidate.model().inventory().expect("an inventory");
+            assert_eq!(is.bodies.len(), 2);
+            if frame == Frame::Model || places.is_empty() {
+                let off =
+                    |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).sum::<f64>();
+                let bounds = is.totals.bounds;
+                assert!(
+                    off(bounds.0, shown.0) + off(bounds.1, shown.1) < 1e-9,
+                    "{bounds:?}"
+                );
+            }
+        }
+    }
+    // Two that stand apart and have a direction in common cannot both be moved.
+    let up = "=DIRECTION('',(0.0,0.0,1.0));";
+    let (one, other) = given.split_once("'one'").expect("the first body");
+    let last = |text: &str| {
+        let line = text
+            .lines()
+            .rfind(|l| l.ends_with(up))
+            .expect("a direction");
+        line.trim_end_matches(up).to_owned()
+    };
+    let body = other.split_once("'other'").expect("the second body").0;
+    let (kept, shared) = (last(one), last(body));
+    let given = given.replace(&format!("{shared},"), &format!("{kept},"));
+    let editor = open(&housing(true, &[]).step);
+    let replace = Operation::ReplaceBodies {
+        bodies: vec![editor.model().inventory().expect("an inventory").bodies[0].id],
+        with: geometry(given, Frame::Model),
+    };
+    let refused = stage(&editor, replace);
+    assert!(
+        matches!(&refused, Err(EditError::Unsupported(why)) if why.contains(&kept)),
+        "{refused:?}"
+    );
+    // One body in two places is not one body of the target.
+    let mut s = Solid::new();
+    block(&mut s, [0.0; 3], [1.0; 3]);
+    s.face(UP, &[square([0.0; 2], [1.0; 2], 1.0)]);
+    let twice = s.solid("twice", None);
+    let editor = open(&housing(true, &[]).step);
+    let replace = Operation::ReplaceBodies {
+        bodies: vec![editor.model().inventory().expect("an inventory").bodies[0].id],
+        with: geometry(s.file(&[[0.0; 3], [5.0, 0.0, 0.0]]), Frame::Model),
+    };
+    let refused = stage(&editor, replace);
+    assert!(
+        matches!(&refused, Err(EditError::Unsupported(why)) if why.contains(&format!("#{twice}"))),
+        "{refused:?}"
+    );
+}
+
+/// PV-REPAIR-2.4, PV-REPAIR-3.4
+#[test]
+fn holes_that_touch_in_a_corner_are_two() {
+    let mut s = Solid::new();
+    // A cube whose top is four faces that meet in the middle.
+    let c = square([0.0; 2], [2.0; 2], 0.0);
+    let normals = [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]];
+    for (k, [x, y]) in normals.into_iter().enumerate() {
+        let (a, b) = (c[k], c[(k + 1) % 4]);
+        let up = |[x, y, _]: [f64; 3]| [x, y, 2.0];
+        let middle = [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), 2.0];
+        s.face([x, y, 0.0], &[vec![a, b, up(b), middle, up(a)]]);
+    }
+    s.face([0.0, 0.0, -1.0], &[turned(c)]);
+    let mut top = Vec::new();
+    // The far one first, so that its edges in the middle have lower numbers.
+    for [x, y] in [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]] {
+        top.push(s.face(UP, &[square([x, y], [x + 1.0, y + 1.0], 2.0)]));
+    }
+    let body = s.solid("cube", None);
+    let editor = open(&s.file(&[]));
+    let source = editor.model().source().expect("exact geometry");
+    let shell = source.bodies()[&body].shells[0];
+    for pair in [[top[0], top[2]], [top[1], top[3]]] {
+        let loops = source.open_loops_without(shell, &pair.into());
+        let sizes: Vec<_> = loops.iter().map(|l| (l.is_closed, l.edges.len())).collect();
+        assert_eq!(sizes, [(true, 4), (true, 4)]);
+        for open in loops {
+            let own: BTreeSet<u64> = open.edges.iter().map(|e| e.edge).collect();
+            let is_one = |f: &u64| {
+                let face = source.faces()[f].edges().map(|e| e.edge);
+                face.collect::<BTreeSet<u64>>() == own
+            };
+            assert!(pair.iter().any(is_one));
+        }
+        let close = Operation::Close {
+            faces: pair.to_vec(),
+            edges: Vec::new(),
+        };
+        let candidate = stage(&editor, close).expect("a candidate");
+        assert!(candidate.report().is_acceptable());
+        assert_eq!(candidate.changed().len(), 2);
+        let is = volume(candidate.model(), body).expect("a volume");
+        assert!((is - 8.0).abs() < 1e-9, "{is}");
+    }
+}
+
+/// PV-REPAIR-2.2: a face without a width is not a hole, not a plate and nothing to repair.
+#[test]
+fn a_sliver_is_drawn_as_nothing() {
+    let mut s = Solid::new();
+    s.face(UP, &[square([0.0; 2], [5.0, 3.0], 1.0)]);
+    let edge = [[5.0, 0.0, 1.0], [0.0, 0.0, 1.0]];
+    let sliver = s.sliver([0.0, -1.0, 0.0], edge, [2.5, 0.0, 0.996]);
+    block(&mut s, [0.0; 3], [5.0, 3.0, 1.0]);
+    let body = s.solid("block", None);
+    let step = s.file(&[]);
+    let model = Model::read(step.clone().into_bytes(), ModelFormat::Step).expect("reads");
+    let inventory = model.inventory().expect("an inventory");
+    assert_eq!(inventory.totals.bounds, ([0.0; 3], [5.0, 3.0, 1.0]));
+    let is = volume(&model, body).expect("a volume");
+    assert!((is - 15.0).abs() < 1e-2, "{is}");
+    assert_eq!(inventory.findings, []);
+    let source = model.source().expect("exact geometry");
+    assert_eq!(source.triangles(sliver).expect("triangles").len(), 0);
+    let shown = model.meshes().expect("triangles");
+    let points = shown.meshes.iter().flat_map(|m| &m.positions);
+    let highest = points.map(|p| p[2]).fold(0.0, f32::max);
+    assert!(highest <= 1.0, "{highest}");
+    let same = Operation::ReplaceModel {
+        bytes: Arc::new(step.into_bytes()),
+        format: ModelFormat::Step,
+    };
+    let editor = open(&housing(true, &[]).step);
+    let candidate = stage(&editor, same).expect("a candidate");
+    for kind in [CheckKind::Drawn, CheckKind::Crossing, CheckKind::Watertight] {
+        assert_eq!(
+            candidate.report().state(kind),
+            Some(State::Passed),
+            "{kind:?}"
+        );
+    }
 }

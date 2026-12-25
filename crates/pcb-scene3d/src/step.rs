@@ -14,6 +14,8 @@ pub(crate) mod surgery;
 mod tessellation;
 pub(crate) mod text;
 
+#[cfg(test)]
+pub(crate) use exchange::READS;
 use parts::Products;
 pub use parts::{StepPart, parts, recolor};
 
@@ -24,8 +26,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use truck_meshalgo::prelude::*;
 use truck_stepio::r#in::Table;
-use truck_stepio::r#in::alias::Surface as StepSurface;
+use truck_stepio::r#in::alias::{ElementarySurface, Surface as StepSurface};
 use truck_stepio::r#in::ruststep::ast::{DataSection, EntityInstance, Name, Parameter, Record};
+use truck_topology::compress::CompressedFace;
 
 use crate::Material;
 use crate::loaders::{LoadedModel, ModelError};
@@ -54,13 +57,31 @@ pub fn parse_with_tolerance(text: &str, tolerance_mm: f64) -> Option<LoadedModel
 
 /// [`parse_with_tolerance`], with the reason when the file is refused.
 pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelError> {
-    let mut out = LoadedModel::default();
-    let mut by_color: HashMap<[u32; 4], usize> = HashMap::new();
-    read_shells(text, tolerance_mm, |_, shell| {
-        for face in &shell.faces {
+    let mut out = Loading::default();
+    let records = Records::read(text)?;
+    mesh_shells(&records, tolerance_mm, |_, shell| {
+        out.add(&shell);
+        Ok(())
+    })?;
+    (!out.model.is_empty())
+        .then_some(out.model)
+        .ok_or(ModelError::Empty)
+}
+
+/// A model under construction, with a mesh for each colour.
+#[derive(Default)]
+struct Loading {
+    model: LoadedModel,
+    by_color: HashMap<[u32; 4], usize>,
+}
+
+impl Loading {
+    fn add(&mut self, shell: &ShellMesh) {
+        let out = &mut self.model;
+        for face in shell.faces.iter().filter(|f| !f.is_thin) {
             let color = face.color.unwrap_or(DEFAULT_COLOR);
             let key = color.map(|v| (v * 1000.0) as u32);
-            let mi = *by_color.entry(key).or_insert_with(|| {
+            let mi = *self.by_color.entry(key).or_insert_with(|| {
                 out.materials.push(Material::from_srgb_f32(
                     &format!("step{}", out.materials.len()),
                     color,
@@ -82,9 +103,7 @@ pub(crate) fn read(text: &str, tolerance_mm: f64) -> Result<LoadedModel, ModelEr
                 );
             }
         }
-        Ok(())
-    })?;
-    (!out.is_empty()).then_some(out).ok_or(ModelError::Empty)
+    }
 }
 
 /// A tessellated face of a shell.
@@ -95,6 +114,8 @@ struct FaceMesh<'a> {
     /// In the file's units, before placement.
     mesh: &'a PolygonMesh,
     orientation: bool,
+    /// Whether it is too narrow to have triangles.
+    is_thin: bool,
 }
 
 /// A tessellated shell and where it stands.
@@ -106,45 +127,54 @@ struct ShellMesh<'a> {
     instances: &'a [Instance],
 }
 
-/// The records of a STEP file in the form the geometry kernel reads, and the edges whose curve may
-/// go on beyond their vertices.
-fn sound_records(text: &str) -> Result<(DataSection, HashSet<u64>), ModelError> {
-    let mut data = exchange::read(text).ok_or(ModelError::Damaged)?;
-    let trimmed = repair::simplify_curves(&mut data.entities);
-    if !exchange::geometry_is_sound(&data.entities) {
-        return Err(ModelError::Damaged);
-    }
-    repair::normalize_cone_angles(&mut data.entities);
-    repair::normalize_directions(&mut data.entities);
-    Ok((data, trimmed))
+/// The records of a STEP file in the form the geometry kernel reads.
+#[derive(Debug)]
+struct Records {
+    data: DataSection,
+    /// The edges whose curve may go on beyond their vertices.
+    trimmed: HashSet<u64>,
 }
 
-/// Reads and tessellates every shell of a STEP file, in the order of their ids. An error of `each`
-/// ends it.
-fn read_shells(
-    text: &str,
+impl Records {
+    fn read(text: &str) -> Result<Self, ModelError> {
+        let mut data = exchange::read(text).ok_or(ModelError::Damaged)?;
+        let trimmed = repair::simplify_curves(&mut data.entities);
+        if !exchange::geometry_is_sound(&data.entities) {
+            return Err(ModelError::Damaged);
+        }
+        repair::normalize_cone_angles(&mut data.entities);
+        repair::normalize_directions(&mut data.entities);
+        Ok(Self { data, trimmed })
+    }
+}
+
+/// Tessellates every shell of a STEP file, in the order of their ids. An error of `each` ends it.
+fn mesh_shells(
+    records: &Records,
     tolerance_mm: f64,
     mut each: impl FnMut(&Index, ShellMesh) -> Result<(), ModelError>,
 ) -> Result<(), ModelError> {
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
         return Err(ModelError::Unknown);
     }
-    let (data, trimmed) = sound_records(text)?;
+    let Records { data, trimmed } = records;
     let index = Index::new(&data.entities);
     let fallback = index.length_scale();
     // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
-    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(&data)))
+    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(data)))
         .map_err(|_| ModelError::Damaged)?;
     let colors = index.colors();
     let placements = index
         .shell_placements(fallback)
         .ok_or(ModelError::TooLarge("assembly placements"))?;
     let mut triangles = 0usize;
+    let nothing = PolygonMesh::default();
 
     let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
     shell_ids.sort_unstable();
     for &id in shell_ids {
-        let converted = shell::convert(&table, &index, &trimmed, id);
+        let converted = shell::convert(&table, &index, trimmed, id);
+        let outlines = flat_outlines(&converted.shell);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
         // Tessellate once at the finest tolerance required by any instance.
@@ -172,7 +202,19 @@ fn read_shells(
         let turned = index.turned_shells.contains(&id);
         let mut faces = Vec::with_capacity(meshed.faces.len());
         for (fi, face) in meshed.faces.iter().enumerate() {
-            let Some(poly) = &face.surface else { continue };
+            let outline = outlines[kept[fi]]
+                .iter()
+                .flatten()
+                .flat_map(|e| meshed.edges[*e].curve.as_slice());
+            let is_beyond = |poly: &PolygonMesh| {
+                Reach::of(outline.clone(), tol).is_some_and(|r| !r.contains(poly.positions()))
+            };
+            let (poly, is_thin) = match &face.surface {
+                Some(poly) if !is_beyond(poly) => (poly, false),
+                // Between edges with the same chords there is nothing to trim a plane by.
+                _ if is_line(outline.clone(), tol) => (&nothing, true),
+                _ => continue,
+            };
             // A face whose trim was lost is meshed over its whole parameter range, which
             // for an extrusion with a long direction vector reaches far outside the part.
             if reach.is_some_and(|r| !r.contains(poly.positions())) {
@@ -184,6 +226,7 @@ fn read_shells(
                 color: colors.get(&id).copied().or(shell_color),
                 mesh: poly,
                 orientation: face.orientation != turned,
+                is_thin,
             });
             let count = poly.faces().triangle_iter().count();
             triangles = triangles.saturating_add(count.saturating_mul(instances.len()));
@@ -203,9 +246,37 @@ fn read_shells(
     Ok(())
 }
 
-/// Bounds of a meshed shell's vertices and edge polylines, grown by one diagonal of
-/// those bounds: a face mesh may bulge past its trim (a dome, a cylinder) but never
-/// this far.
+/// The edges of each flat face, which has no point beyond them; `None` for a face of another form.
+fn flat_outlines<C>(
+    shell: &truck_topology::compress::CompressedShell<Point3, C, StepSurface>,
+) -> Vec<Option<Vec<usize>>> {
+    let is_flat = |surface: &StepSurface| match surface {
+        StepSurface::ElementarySurface(e) => matches!(**e, ElementarySurface::Plane(_)),
+        _ => false,
+    };
+    let edges = |face: &CompressedFace<StepSurface>| {
+        let edges = face.boundaries.iter().flatten();
+        is_flat(&face.surface).then(|| edges.map(|e| e.index).collect())
+    };
+    shell.faces.iter().map(edges).collect()
+}
+
+/// Whether all points lie on one straight line. Not when there are none.
+fn is_line<'a>(points: impl Iterator<Item = &'a Point3> + Clone, tolerance: f64) -> bool {
+    let Some(first) = points.clone().next() else {
+        return false;
+    };
+    let away = |p: &&Point3| p.distance2(*first);
+    let Some(last) = points.clone().max_by(|a, b| away(a).total_cmp(&away(b))) else {
+        return false;
+    };
+    let along = last - first;
+    let length = along.magnitude();
+    let mut points = points;
+    length > 0.0 && points.all(|p| along.cross(p - first).magnitude() <= tolerance * length)
+}
+
+/// A box that the points of a mesh stay in.
 #[derive(Clone, Copy)]
 struct Reach {
     lo: [f64; 3],
@@ -213,6 +284,24 @@ struct Reach {
 }
 
 impl Reach {
+    /// The box around some points, with a margin. `None` without a point.
+    fn of<'a>(points: impl Iterator<Item = &'a Point3>, margin: f64) -> Option<Self> {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in points {
+            for k in 0..3 {
+                if p[k].is_finite() {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+            }
+        }
+        (0..3).all(|k| lo[k] <= hi[k]).then(|| Self {
+            lo: lo.map(|v| v - margin),
+            hi: hi.map(|v| v + margin),
+        })
+    }
+
     fn contains(self, points: &[Point3]) -> bool {
         points
             .iter()
@@ -220,6 +309,8 @@ impl Reach {
     }
 }
 
+/// The box around the vertices and edges of a meshed shell, grown by its diagonal: a face mesh may
+/// bulge past its trim (a dome, a cylinder) but never this far.
 fn shell_reach(
     shell: &truck_topology::compress::CompressedShell<
         Point3,
@@ -227,30 +318,14 @@ fn shell_reach(
         Option<PolygonMesh>,
     >,
 ) -> Option<Reach> {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
     let points = shell
         .vertices
         .iter()
         .chain(shell.edges.iter().flat_map(|e| e.curve.0.iter()));
-    for p in points {
-        for k in 0..3 {
-            if p[k].is_finite() {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-    }
-    if lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2] {
-        return None;
-    }
+    let Reach { lo, hi } = Reach::of(points.clone(), 0.0)?;
     let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
     // A shell made of one tiny feature still gets some room.
-    let margin = diagonal.max(1e-3);
-    Some(Reach {
-        lo: lo.map(|v| v - margin),
-        hi: hi.map(|v| v + margin),
-    })
+    Reach::of(points, diagonal.max(1e-3))
 }
 
 /// Whether `v` can serve as a direction: finite and not (nearly) zero.
