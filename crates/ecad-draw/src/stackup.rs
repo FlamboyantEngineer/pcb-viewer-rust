@@ -9,7 +9,8 @@ use ecad_model::board::HoleFill;
 use ecad_model::geometry::{Coord, HAlign, TextMetrics, VAlign};
 use ecad_model::layer::{Layer, StackEntry, StackMaterial};
 use ecad_model::stackup::{
-    DielectricKind, DielectricModel, EdgeConnector, Stackup, SurfaceFinish, ViaKind, ViaType,
+    DielectricKind, DielectricModel, EdgeConnector, KnownMaterial, Stackup, SurfaceFinish, ViaKind,
+    ViaType,
 };
 
 use crate::board::hole_color;
@@ -26,7 +27,7 @@ pub const VIAS_KEY: &str = "stack_vias";
 pub const TEXT_KEY: &str = "stack_text";
 
 /// How [`side_view`] draws.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StackOptions {
     /// Light ink on a dark ground.
     pub dark: bool,
@@ -41,6 +42,8 @@ pub struct StackOptions {
     pub mils: bool,
     /// The most makes of vias to draw. A note counts the rest.
     pub max_vias: usize,
+    /// Materials with figures that go before the published ones, by the name that a layer gives.
+    pub materials: Vec<KnownMaterial>,
 }
 
 impl Default for StackOptions {
@@ -52,6 +55,7 @@ impl Default for StackOptions {
             typical: true,
             mils: false,
             max_vias: 8,
+            materials: Vec::new(),
         }
     }
 }
@@ -416,7 +420,9 @@ fn table(stack: &Stackup, options: &StackOptions) -> Vec<Column> {
     let known: Vec<_> = entries
         .iter()
         .map(|e| {
-            let material = e.known_material().filter(|_| options.typical)?;
+            let material = e
+                .material_among(&options.materials)
+                .filter(|_| options.typical)?;
             Some(figures(&StackEntry {
                 material: e.material,
                 dielectric_constant: material.dielectric_constant,
@@ -989,7 +995,7 @@ pub fn side_view(stack: &Stackup, vias: &[ViaType], options: &StackOptions) -> D
         notes.push(more);
     }
     if any_typical {
-        notes.push("Italic: published figures of the material, not from the design".to_owned());
+        notes.push("Italic: typical figures of the material, not from the design".to_owned());
     }
     if options.true_scale {
         notes.push("Layers are to scale, vias and widths are not".to_owned());

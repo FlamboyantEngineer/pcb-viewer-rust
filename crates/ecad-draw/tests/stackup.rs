@@ -36,9 +36,9 @@ fn board() -> Board {
     }
 }
 
-fn draw(options: StackOptions) -> Drawing {
+fn draw(options: &StackOptions) -> Drawing {
     let b = board();
-    side_view(&b.stack(), &b.via_types(), &options)
+    side_view(&b.stack(), &b.via_types(), options)
 }
 
 fn texts(d: &Drawing) -> Vec<(String, Bounds)> {
@@ -64,7 +64,7 @@ fn extent(d: &Drawing, key: &str, owner: Owner) -> Bounds {
 /// PV-DRAW-8.1, PV-DRAW-8.3
 #[test]
 fn layers_lie_on_each_other_and_vias_reach_their_ends() {
-    let d = draw(StackOptions::default());
+    let d = draw(&StackOptions::default());
     let stack = board().stack();
     // The pen of the hatch reaches a little over its layer.
     let mut last = f32::MAX;
@@ -86,7 +86,7 @@ fn layers_lie_on_each_other_and_vias_reach_their_ends() {
 /// PV-DRAW-8.2
 #[test]
 fn true_scale_keeps_the_ratio_of_thicknesses() {
-    let d = draw(StackOptions {
+    let d = draw(&StackOptions {
         true_scale: true,
         ..StackOptions::default()
     });
@@ -102,7 +102,7 @@ fn true_scale_keeps_the_ratio_of_thicknesses() {
 #[test]
 fn texts_say_what_is_there_and_do_not_overlap() {
     for true_scale in [false, true] {
-        let d = draw(StackOptions {
+        let d = draw(&StackOptions {
             true_scale,
             ..StackOptions::default()
         });
@@ -132,7 +132,7 @@ fn texts_say_what_is_there_and_do_not_overlap() {
 #[test]
 fn published_figures_are_italic_and_can_be_left_out() {
     let count = |typical| {
-        let d = draw(StackOptions {
+        let d = draw(&StackOptions {
             typical,
             ..StackOptions::default()
         });
@@ -142,6 +142,19 @@ fn published_figures_are_italic_and_can_be_left_out() {
             .count()
     };
     assert!(count(true) > 10);
+    let own = ecad_model::stackup::KnownMaterial {
+        name: "FR4".into(),
+        properties: ecad_model::stackup::MaterialProperties {
+            density_g_cm3: Some(1.777),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let d = draw(&StackOptions {
+        materials: vec![own],
+        ..StackOptions::default()
+    });
+    assert!(texts(&d).iter().any(|(t, _)| t == "1.777"));
     assert_eq!(count(false), 0);
 }
 
@@ -150,7 +163,7 @@ fn published_figures_are_italic_and_can_be_left_out() {
 fn an_empty_stack_and_too_many_vias_draw() {
     let empty = side_view(&Stackup::default(), &[], &StackOptions::default());
     assert!(!empty.frame.is_empty());
-    let d = draw(StackOptions {
+    let d = draw(&StackOptions {
         max_vias: 1,
         table: false,
         mils: true,
