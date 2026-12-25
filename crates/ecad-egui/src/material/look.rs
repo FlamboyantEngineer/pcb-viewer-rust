@@ -26,16 +26,24 @@ const PALETTE: [[u8; 3]; 12] = [
     [0xdd, 0xcc, 0x99],
 ];
 
+/// How each round of the palette differs from the first: toward black or white, and by which share.
+const ROUNDS: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.0, 0.4),
+    (255.0, 0.5),
+    (0.0, 0.2),
+    (255.0, 0.25),
+    (0.0, 0.6),
+    (255.0, 0.75),
+];
+
 /// The colour of a slot. After each round of the palette the next one is darker or lighter.
 fn slot_color(slot: usize) -> Color32 {
     let [r, g, b] = PALETTE[slot % PALETTE.len()];
+    let (toward, share) = ROUNDS[slot / PALETTE.len() % ROUNDS.len()];
     let shade = |v: u8| {
         let v = f32::from(v);
-        (match slot / PALETTE.len() % 3 {
-            0 => v,
-            1 => v * 0.6,
-            _ => v + (255.0 - v) * 0.5,
-        }) as u8
+        (v + (toward - v) * share) as u8
     };
     Color32::from_rgb(shade(r), shade(g), shade(b))
 }
@@ -287,11 +295,11 @@ mod tests {
     /// PV-MAT-3.2
     #[test]
     fn colours_differ_and_stay_when_a_material_is_appended() {
-        let ids: Vec<String> = (0..36).map(|i| format!("material-{i}")).collect();
+        let ids: Vec<String> = (0..84).map(|i| format!("material-{i}")).collect();
         let all = colors(&materials(&ids), Coloring::Distinct);
         let different: BTreeSet<_> = all.iter().map(Color32::to_array).collect();
-        assert_eq!(different.len(), 36);
-        for n in 0..36 {
+        assert_eq!(different.len(), 84);
+        for n in 0..84 {
             assert_eq!(colors(&materials(&ids[..n]), Coloring::Distinct), all[..n]);
         }
     }

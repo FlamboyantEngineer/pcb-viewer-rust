@@ -1,10 +1,12 @@
 //! Names for the solids and faces of a scene, and which geometry they had.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
+use ecad_field::V3;
 use ecad_field::geometry::{cross, length, sub};
 use pcb_scene3d::SceneLayer;
+use pcb_scene3d::math::apply;
 
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 
@@ -96,11 +98,21 @@ const SEED: u64 = 0xcbf2_9ce4_8422_2325;
 type Print = (Weak<[f32]>, Weak<[u32]>, u64, f64);
 
 /// The area of some triangles of a mesh, in its own unit.
-pub(crate) fn area(mesh: &CpuMesh, indices: &[u32]) -> f64 {
+fn area(mesh: &CpuMesh, indices: &[u32]) -> f64 {
+    area_at(mesh, indices, |p| p)
+}
+
+/// The area of some triangles of a mesh in the scene, in square millimetres.
+pub(crate) fn area_in_scene(mesh: &CpuMesh, indices: &[u32]) -> f64 {
+    let place = mesh.transform.map(f64::from);
+    area_at(mesh, indices, |p| apply(&place, p))
+}
+
+fn area_at(mesh: &CpuMesh, indices: &[u32], place: impl Fn(V3) -> V3) -> f64 {
     let vertices = mesh.vertices.as_chunks::<6>().0;
     let at = |i: u32| {
         let vertex = vertices.get(i as usize)?;
-        Some([vertex[0], vertex[1], vertex[2]].map(f64::from))
+        Some(place([vertex[0], vertex[1], vertex[2]].map(f64::from)))
     };
     let triangles = indices.as_chunks::<3>().0.iter();
     let doubled = triangles.filter_map(|&[a, b, c]| {
@@ -190,7 +202,7 @@ impl Fingerprints {
 }
 
 /// The region that a mesh is of without a word of the host.
-pub(super) fn own_region(mesh: &CpuMesh) -> RegionId {
+fn own_region(mesh: &CpuMesh) -> RegionId {
     // An added body has no board material, and is no laminate although it has its layer.
     let feature = if mesh.id.component.is_none() && mesh.surface != Surface::Model {
         Feature::Layer(mesh.layer)
@@ -214,29 +226,40 @@ pub(super) fn own_name(mesh: &CpuMesh) -> Arc<str> {
     }
 }
 
+/// The regions that the scene shows by itself, in its order, each with the places of its meshes. A mesh
+/// without a visible pixel has none.
+pub(super) fn own_regions(scene: &Scene3dData) -> Vec<(RegionId, Vec<usize>)> {
+    let mut places: HashMap<RegionId, usize> = HashMap::new();
+    let mut found: Vec<(RegionId, Vec<usize>)> = Vec::new();
+    for (i, mesh) in scene.meshes.iter().enumerate() {
+        if mesh.color[3] <= 0.0 {
+            continue;
+        }
+        let id = own_region(mesh);
+        let at = *places.entry(id).or_insert_with(|| {
+            found.push((id, Vec::new()));
+            found.len() - 1
+        });
+        if let Some((_, meshes)) = found.get_mut(at) {
+            meshes.push(i);
+        }
+    }
+    found
+}
+
 impl Scene3dData {
     /// The solids that the scene shows by itself, in its order: each layer of a board, each mesh of a
     /// component and each added body. A mesh without a visible pixel is left out.
     pub fn regions(&self) -> Vec<Region> {
-        let mut places: BTreeMap<RegionId, usize> = BTreeMap::new();
-        let mut found: Vec<(RegionId, Arc<str>, Vec<Part>)> = Vec::new();
-        for mesh in self.meshes.iter().filter(|m| m.color[3] > 0.0) {
-            let id = own_region(mesh);
-            let at = *places.entry(id).or_insert_with(|| {
-                found.push((id, own_name(mesh), Vec::new()));
-                found.len() - 1
-            });
-            if let Some((_, _, parts)) = found.get_mut(at) {
-                parts.push(mesh.id.into());
-            }
-        }
         let index = self.index();
         let find = |id: MeshId| self.meshes.get(*index.get(&id)?);
         let mut prints = Fingerprints::default();
-        let regions = found.into_iter().filter_map(|(id, name, parts)| {
+        let regions = own_regions(self).into_iter().filter_map(|(id, meshes)| {
+            let own = || meshes.iter().filter_map(|i| self.meshes.get(*i));
+            let parts: Vec<Part> = own().map(|m| m.id.into()).collect();
             Some(Region {
                 id,
-                name,
+                name: own_name(own().next()?),
                 geometry: prints.parts(&parts, find)?,
                 parts,
             })

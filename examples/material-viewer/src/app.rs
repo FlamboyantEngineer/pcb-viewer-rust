@@ -134,15 +134,7 @@ impl App {
             Assembly::new(LIDS[usize::from(self.second_lid)])?,
         );
         // What is as it was keeps its buffers, so that the view uploads only the lid.
-        for mesh in &mut self.assembly.data.meshes {
-            if let Some(old) = before.data.mesh(mesh.id)
-                && old.vertices == mesh.vertices
-                && old.indices == mesh.indices
-            {
-                mesh.vertices = Arc::clone(&old.vertices);
-                mesh.indices = Arc::clone(&old.indices);
-            }
-        }
+        self.assembly.data.reuse_buffers(&before.data);
         self.view.set_data(Arc::new(self.assembly.data.clone()));
         let fields = if self.view.fields().is_empty() {
             Vec::new()

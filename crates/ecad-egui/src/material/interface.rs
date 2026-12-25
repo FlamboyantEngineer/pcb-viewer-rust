@@ -91,7 +91,10 @@ impl ContactPatch {
     ) -> Self {
         Self {
             polygons,
-            places: places(scene, sides),
+            places: places(scene, sides).and_then(|[a, b]| {
+                let place = |i: usize| scene.meshes.get(i).map(|m| m.transform);
+                Some([place(a)?, place(b)?])
+            }),
         }
     }
 
@@ -107,40 +110,41 @@ impl ContactPatch {
         f64::from(period(sizes.sum()))
     }
 
-    /// Whether the sides are where they were.
-    pub(super) fn holds(&self, scene: &Scene3dData, sides: &[InterfaceSide; 2]) -> bool {
-        let (Some(then), Some(now)) = (self.places, places(scene, sides)) else {
-            return false;
-        };
-        let mut pairs = then.as_flattened().iter().zip(now.as_flattened());
-        pairs.all(|(a, b)| (a - b).abs() <= SAME_PLACE)
+    /// Whether the sides, which are at `now`, are where they were.
+    pub(super) fn holds(&self, now: &[[f32; 16]; 2]) -> bool {
+        self.places.is_some_and(|then| {
+            let mut pairs = then.as_flattened().iter().zip(now.as_flattened());
+            pairs.all(|(a, b)| (a - b).abs() <= SAME_PLACE)
+        })
     }
 }
 
-/// Where a side is: the place of its first face. Without faces it is the place of the mesh that the
-/// region names, or of the first one of its component or instance.
-fn place_of(scene: &Scene3dData, side: &InterfaceSide) -> Option<[f32; 16]> {
+/// The mesh that tells where a side is: that of its first face. Without faces it is the mesh that the
+/// region names, or the first one of its component or instance.
+fn place_of(scene: &Scene3dData, side: &InterfaceSide) -> Option<usize> {
     let RegionId {
         instance,
         component,
         feature,
     } = side.region;
-    let mesh = match (side.faces.first(), feature) {
-        (Some(face), _) => scene.mesh(face.mesh),
-        (None, Feature::Mesh(index)) => scene.mesh(MeshId {
-            instance,
-            component,
-            index,
+    let mut meshes = scene.meshes.iter();
+    match (side.faces.first(), feature) {
+        (Some(face), _) => meshes.position(|m| m.id == face.mesh),
+        (None, Feature::Mesh(index)) => meshes.position(|m| {
+            m.id == MeshId {
+                instance,
+                component,
+                index,
+            }
         }),
         (None, Feature::Layer(_) | Feature::Solid(_) | Feature::Face(_)) => {
-            let mut meshes = scene.meshes.iter();
-            meshes.find(|m| (m.id.instance, m.id.component) == (instance, component))
+            meshes.position(|m| (m.id.instance, m.id.component) == (instance, component))
         }
-    };
-    mesh.map(|m| m.transform)
+    }
 }
 
-fn places(scene: &Scene3dData, sides: &[InterfaceSide; 2]) -> Option<[[f32; 16]; 2]> {
+/// The places in the scene of the meshes that tell where both sides are.
+pub(super) fn places(scene: &Scene3dData, sides: &[InterfaceSide; 2]) -> Option<[usize; 2]> {
     Some([place_of(scene, &sides[0])?, place_of(scene, &sides[1])?])
 }
 

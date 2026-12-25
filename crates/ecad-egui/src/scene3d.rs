@@ -1023,10 +1023,16 @@ impl Scene3dView {
 
     /// Forgets what was worked out for the scene as it was.
     fn scene_changed(&mut self) {
+        self.materials.scene_changed(&self.data);
+        self.instances_moved();
+    }
+
+    /// Forgets what depends on where the instances of the scene are.
+    fn instances_moved(&mut self) {
         self.last_pick.forget();
         self.cuts.scene_changed();
         self.fields.scene_changed();
-        self.materials.scene_changed();
+        self.materials.scene_moved(&self.data);
         self.vectors.changed();
     }
 

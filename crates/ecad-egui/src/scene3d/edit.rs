@@ -273,7 +273,7 @@ impl Scene3dView {
             return Err(AssemblyError::Busy);
         }
         Arc::make_mut(&mut self.data).set_instance_pose(instance, pose)?;
-        self.scene_changed();
+        self.instances_moved();
         // What it is aligned with may just have moved.
         self.solve_again();
         Ok(())
@@ -372,7 +372,7 @@ impl Scene3dView {
         if data.place_instance(instance, place, pose, is_last).is_err() {
             return;
         }
-        self.scene_changed();
+        self.instances_moved();
         if before != Some(pose) && !is_last {
             let event = AssemblyEvent::Previewed { instance, pose };
             self.assembly_events.push(event);
