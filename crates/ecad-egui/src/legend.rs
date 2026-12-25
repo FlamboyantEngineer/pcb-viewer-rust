@@ -2,7 +2,6 @@
 //! and colours, and what the mouse does in it.
 
 use ecad_draw::LayerKind;
-use ecad_draw::board::RatsnestLines;
 use ecad_model::Board;
 use egui::{Align, Color32, Layout, Response, ScrollArea, Sense, Ui, UiBuilder, Vec2, vec2};
 use rusty_components::{
@@ -208,13 +207,12 @@ pub struct LegendOptions<'a> {
     pub stack: Option<&'a Board>,
     /// Scrolls the rows when they are higher than this, in points.
     pub max_height: Option<f32>,
-    /// Leaves out the buttons `Copper`, `Defaults` and `Curved ratsnest`.
+    /// Leaves out the buttons `Copper` and `Defaults`.
     pub plain: bool,
 }
 
 /// Lists the view's layers. Clicking a name makes the layer active, the eye toggles it,
-/// Alt-click (or the context menu) shows only that layer. A board with missing connections has a
-/// button that bends their lines. Returns whether anything changed.
+/// Alt-click (or the context menu) shows only that layer. Returns whether anything changed.
 pub fn layer_legend(ui: &mut Ui, view: &mut DrawingView) -> bool {
     layer_legend_with(ui, view, LegendOptions::default())
 }
@@ -246,8 +244,7 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
     if let Some(height) = options.max_height {
         list = list.max_height(height);
     }
-    let curved = view.shown_ratsnest_lines() == RatsnestLines::Curved;
-    let (mut copper, mut defaults, mut bend) = (false, false, false);
+    let (mut copper, mut defaults) = (false, false);
     let asked = list.show_with(ui, |ui| {
         if options.plain {
             return;
@@ -257,9 +254,6 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
             copper = ui.add(small("Copper")).clicked();
         }
         defaults = ui.add(small("Defaults")).clicked();
-        if view.has_ratsnest() {
-            bend = ui.add(small("Curved ratsnest").selected(curved)).clicked();
-        }
     });
     let drawing = view.drawing().clone();
     let show = |view: &mut DrawingView, shown: &dyn Fn(usize) -> bool| {
@@ -273,13 +267,6 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
                 drawing.layers[i].kind,
                 LayerKind::Copper | LayerKind::Outline | LayerKind::Drill
             )
-        });
-    }
-    if bend {
-        view.ratsnest_lines = Some(if curved {
-            RatsnestLines::Straight
-        } else {
-            RatsnestLines::Curved
         });
     }
     if defaults {
@@ -302,7 +289,7 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
         }
         None => {}
     }
-    copper || defaults || bend || asked.is_some()
+    copper || defaults || asked.is_some()
 }
 
 /// Names the mouse gestures of a view, from the table the view acts on, and lets a person choose

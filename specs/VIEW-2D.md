@@ -109,8 +109,7 @@ The same schemes in the 3D view (PV-V3D-3.2):
   returns whether something changed. The list is one tab stop with the
   arrow keys between its rows; a name makes its layer active, the eye shows or hides it, and Alt-click or
   the row's menu, which Shift+F10 opens, shows only that layer. `LegendOptions::stack` lists the layers from the
-  top face down whichever side is viewed. The button `Curved ratsnest` is there when the drawing has a
-  ratsnest (PV-RAT-3.3). `LayerList` is the same list for the layers of any other view.
+  top face down whichever side is viewed. `LayerList` is the same list for the layers of any other view.
 - **4.5** Views on the same OpenGL context share one offscreen layer target per pixel size.
   When a view changes size, switches to CPU layers or closes, the next layer target request,
   or the next paint of a 3D view, frees any sizes that no view still uses. `free_dropped` does so

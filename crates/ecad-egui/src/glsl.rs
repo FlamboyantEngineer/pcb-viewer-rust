@@ -38,6 +38,96 @@ impl PartialEq for ContextId {
     }
 }
 
+/// Defines the places of a program's uniforms, one field for each. The field `vp` is `u_vp`.
+macro_rules! uniforms {
+    ($(#[$doc:meta])* $name:ident { $($field:ident),* $(,)? }) => {
+        $(#[$doc])*
+        pub(crate) struct $name {
+            $(pub $field: Option<glow::UniformLocation>),*
+        }
+
+        impl $crate::glsl::Uniforms for $name {
+            fn of(at: &dyn Fn(&str) -> Option<glow::UniformLocation>) -> Self {
+                Self { $($field: at(concat!("u_", stringify!($field)))),* }
+            }
+        }
+    };
+}
+pub(crate) use uniforms;
+
+/// The places of the uniforms of a program, looked up once.
+pub(crate) trait Uniforms {
+    /// `at` gives the place of a name, or `None` when the program does not use it.
+    fn of(at: &dyn Fn(&str) -> Option<glow::UniformLocation>) -> Self;
+}
+
+/// A linked program with the places of its uniforms.
+pub(crate) struct Program<U> {
+    pub handle: glow::Program,
+    pub at: U,
+}
+
+impl<U: Uniforms> Program<U> {
+    /// As [`compile`].
+    pub(crate) fn new(
+        gl: &glow::Context,
+        name: &str,
+        [vertex, fragment]: [&str; 2],
+        attributes: &[&str],
+    ) -> Option<Self> {
+        let handle = compile(gl, name, vertex, fragment, attributes)?;
+        let at = U::of(&|name| unsafe { gl.get_uniform_location(handle, name) });
+        Some(Self { handle, at })
+    }
+}
+
+/// What is made at its first use, once: when the driver refuses it, it is not asked again.
+#[derive(Default)]
+pub(crate) enum Once<T> {
+    #[default]
+    New,
+    Refused,
+    Made(T),
+}
+
+impl<T> Once<T> {
+    /// Makes it unless that was tried before.
+    pub(crate) fn get_or(&mut self, make: impl FnOnce() -> Option<T>) -> Option<&T> {
+        if matches!(self, Self::New) {
+            *self = make().map_or(Self::Refused, Self::Made);
+        }
+        self.get()
+    }
+
+    pub(crate) fn get(&self) -> Option<&T> {
+        match self {
+            Self::Made(made) => Some(made),
+            Self::New | Self::Refused => None,
+        }
+    }
+
+    pub(crate) fn is_refused(&self) -> bool {
+        matches!(self, Self::Refused)
+    }
+
+    pub(crate) fn take(&mut self) -> Option<T> {
+        match std::mem::take(self) {
+            Self::Made(made) => Some(made),
+            Self::New | Self::Refused => None,
+        }
+    }
+}
+
+/// A buffer with these bytes, bound to `target`.
+pub(crate) fn filled(gl: &glow::Context, target: u32, bytes: &[u8]) -> Option<glow::Buffer> {
+    unsafe {
+        let buffer = gl.create_buffer().ok()?;
+        gl.bind_buffer(target, Some(buffer));
+        gl.buffer_data_u8_slice(target, bytes, glow::STATIC_DRAW);
+        Some(buffer)
+    }
+}
+
 /// Compiles and links a program for the GLSL version of `gl`, with `attributes` bound to
 /// locations 0, 1, 2… Logs what the driver says and frees everything when a step fails.
 pub(crate) fn compile(
@@ -101,8 +191,19 @@ pub(crate) fn compile(
 
 #[cfg(test)]
 mod tests {
-    use super::ContextId;
+    use super::{ContextId, Once};
     use std::sync::Arc;
+
+    #[test]
+    fn what_the_driver_refused_is_not_asked_for_again() {
+        let mut made = Once::default();
+        assert!(!made.is_refused());
+        assert_eq!(made.get_or(|| None::<u8>), None);
+        assert_eq!(made.get_or(|| Some(1)), None);
+        assert!(made.is_refused() && made.take().is_none());
+        assert_eq!(made.get_or(|| Some(2)), Some(&2));
+        assert_eq!(made.get_or(|| None), Some(&2));
+    }
 
     #[test]
     fn a_new_context_is_never_taken_for_a_dead_one() {

@@ -1,10 +1,8 @@
-//! The board meshes that hide components from a pick, indexed so that a pick tests the few
-//! triangles along its ray instead of every one of the board's.
+//! The triangles of a mesh indexed by where they are, so that a pick tests the few along its ray
+//! instead of all of them.
 
-use std::sync::{Arc, OnceLock};
-
-use super::CpuMesh;
 use super::picking::face;
+use super::{CpuMesh, EMPTY_BOX, grow};
 
 type V = [f32; 3];
 
@@ -16,53 +14,12 @@ const MAX_CELLS: usize = 1024;
 /// lie in many cells.
 const ENTRIES_PER_FACE: u64 = 4;
 
-/// A mesh of the scene that hides what is behind it.
-#[derive(Debug, Clone)]
-pub(super) struct Occluder {
-    /// Index of the mesh in the scene.
-    pub mesh: usize,
-    /// Built by the first pick that needs it. It depends only on the mesh's shared buffers, so
-    /// filtered scenes and progressive snapshots share it as they share those.
-    grid: Arc<OnceLock<Grid>>,
-}
-
-impl Occluder {
-    pub fn new(mesh: usize) -> Self {
-        Self {
-            mesh,
-            grid: Arc::default(),
-        }
-    }
-
-    /// The same mesh at another index of a filtered scene.
-    pub fn moved(&self, mesh: usize) -> Self {
-        Self {
-            mesh,
-            grid: Arc::clone(&self.grid),
-        }
-    }
-
-    /// The triangles that can meet the ray between distances `near` and `far`, some of them
-    /// more than once. `mesh` is the one this occluder was made for.
-    pub fn faces_along(
-        &self,
-        mesh: &CpuMesh,
-        origin: V,
-        dir: V,
-        near: f32,
-        far: f32,
-    ) -> impl Iterator<Item = [u32; 3]> {
-        let grid = self.grid.get_or_init(|| Grid::new(mesh));
-        let faces = mesh.indices.as_chunks::<3>().0;
-        grid.cells_along(origin, dir, near, far)
-            .flat_map(move |cell| grid.cell(cell))
-            .filter_map(move |&i| faces.get(i as usize).copied())
-    }
-}
-
-/// Triangles by the cells of the board plane their boxes touch.
+/// Triangles by the cells of the mesh's own XY plane that their boxes touch. It depends on the
+/// buffers of the mesh alone, so all its placements share it.
 #[derive(Debug)]
-struct Grid {
+pub(crate) struct Grid {
+    /// The box of the vertices in the frame of the mesh.
+    pub bounds: (V, V),
     min: [f32; 2],
     /// Cells per millimetre along X and Y.
     scale: [f32; 2],
@@ -73,15 +30,19 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(mesh: &CpuMesh) -> Self {
+    pub fn new(mesh: &CpuMesh) -> Self {
         let count = mesh.indices.len() / 3;
-        let (lo, hi) = mesh.bounds;
+        let mut bounds = EMPTY_BOX;
+        for p in mesh.positions() {
+            grow(&mut bounds, p);
+        }
+        let (lo, hi) = bounds;
         let extent = [0, 1].map(|i| (hi[i] - lo[i]).max(1e-3));
         let cells = (count / FACES_PER_CELL).max(1) as f32;
         let side = (extent[0] * extent[1] / cells).sqrt();
         let mut size = extent.map(|e| ((e / side).ceil() as usize).clamp(1, MAX_CELLS));
         let spans: Vec<[usize; 4]> = loop {
-            let grid = Self::empty(&mesh.bounds, extent, size);
+            let grid = Self::empty(&bounds, extent, size);
             let mut entries = 0u64;
             let spans = mesh
                 .indices
@@ -101,7 +62,7 @@ impl Grid {
             }
             size = size.map(|n| n.div_ceil(2));
         };
-        let mut grid = Self::empty(&mesh.bounds, extent, size);
+        let mut grid = Self::empty(&bounds, extent, size);
         // Count the entries of each cell, turn the counts into ends, then fill backwards.
         for &span in &spans {
             for cell in cells_of(span, size[0]) {
@@ -125,6 +86,7 @@ impl Grid {
 
     fn empty(bounds: &(V, V), extent: [f32; 2], size: [usize; 2]) -> Self {
         Self {
+            bounds: *bounds,
             min: [bounds.0[0], bounds.0[1]],
             scale: [0, 1].map(|i| size[i] as f32 / extent[i]),
             size,
@@ -148,6 +110,13 @@ impl Grid {
             self.at(1, low(1)),
             self.at(1, high(1)),
         ]
+    }
+
+    /// The index of each triangle that can meet a ray in the frame of the mesh between two distances
+    /// along it, some of them more than once.
+    pub fn along(&self, origin: V, dir: V, near: f32, far: f32) -> impl Iterator<Item = u32> {
+        let cells = self.cells_along(origin, dir, near, far);
+        cells.flat_map(|cell| self.cell(cell)).copied()
     }
 
     fn cell(&self, cell: usize) -> &[u32] {
@@ -196,8 +165,9 @@ fn ordered(a: f32, b: f32) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{picking, ray_box};
+    use super::super::ray_box;
     use super::*;
+    use crate::field::pick::intersect;
     use crate::scene3d::m32;
     use pcb_scene3d::math::{IDENTITY, normalize};
     use pcb_scene3d::mesh::Mesh;
@@ -212,10 +182,12 @@ mod tests {
         }
     }
 
-    fn occluder(mesh: &Mesh) -> (CpuMesh, Occluder) {
+    fn indexed(mesh: &Mesh) -> (CpuMesh, Grid) {
         let mut data = crate::scene3d::Scene3dData::default();
         data.push(mesh, &[], m32(&IDENTITY), None);
-        (data.meshes.remove(0), Occluder::new(0))
+        let mesh = data.meshes.remove(0);
+        let grid = Grid::new(&mesh);
+        (mesh, grid)
     }
 
     /// Small triangles, slivers across the board and upright walls, off the origin.
@@ -242,7 +214,7 @@ mod tests {
 
     #[test]
     fn the_index_finds_every_triangle_a_ray_hits() {
-        let (mesh, occluder) = occluder(&scattered());
+        let (mesh, grid) = indexed(&scattered());
         let mut r = Random(3);
         let mut hits = 0;
         for i in 0..4000 {
@@ -259,13 +231,12 @@ mod tests {
             let Some((near, far)) = ray_box(origin, dir, &mesh.bounds) else {
                 continue;
             };
-            let found: Vec<_> = occluder
-                .faces_along(&mesh, origin, dir, near, far)
-                .collect();
-            for f in mesh.indices.as_chunks::<3>().0 {
-                if picking::hit(&mesh, *f, origin, dir).is_some() {
+            let found: Vec<_> = grid.along(origin, dir, near, far).collect();
+            for (k, f) in (0..).zip(mesh.indices.as_chunks::<3>().0) {
+                let corners = face(&mesh, *f).unwrap().map(|p| p.map(f64::from));
+                if intersect(origin.map(f64::from), dir.map(f64::from), corners).is_some() {
                     hits += 1;
-                    assert!(found.contains(f), "ray {i} misses a triangle it hits");
+                    assert!(found.contains(&k), "ray {i} misses a triangle it hits");
                 }
             }
         }
@@ -283,10 +254,10 @@ mod tests {
                 m.triangle(at(0, 0), at(1, 1), at(0, 1));
             }
         }
-        let (mesh, few) = occluder(&m);
+        let (mesh, few) = indexed(&m);
         let count = mesh.indices.len() / 3;
         assert!(count > 100_000);
-        let down = few.faces_along(&mesh, [40.1, 40.2, 5.0], [0.0, 0.0, -1.0], 4.9, 5.1);
+        let down = few.along([40.1, 40.2, 5.0], [0.0, 0.0, -1.0], 4.9, 5.1);
         let tested = down.count();
         assert!((1..count / 100).contains(&tested), "{tested} of {count}");
         // Slivers that all cross the whole board cannot make the index large.
@@ -299,14 +270,9 @@ mod tests {
                 [100.0, 100.1 - y, 0.0],
             );
         }
-        let (mesh, slivers) = occluder(&m);
-        assert!(
-            slivers
-                .faces_along(&mesh, [50.0, 50.0, 5.0], [0.0, 0.0, -1.0], 4.9, 5.1)
-                .count()
-                > 0
-        );
-        let grid = slivers.grid.get().unwrap();
-        assert!(grid.faces.len() as u64 <= 2000 * ENTRIES_PER_FACE);
+        let (_, slivers) = indexed(&m);
+        let down = slivers.along([50.0, 50.0, 5.0], [0.0, 0.0, -1.0], 4.9, 5.1);
+        assert!(down.count() > 0);
+        assert!(slivers.faces.len() as u64 <= 2000 * ENTRIES_PER_FACE);
     }
 }

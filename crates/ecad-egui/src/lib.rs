@@ -10,6 +10,13 @@
 //! - [`scene3d::Scene3dView`] shows a board in 3D with its component models, using OpenGL
 //!   natively and WebGL 2 on the web.
 //!
+//! - [`field`] puts sampled fields on the surfaces of both views and reads them back.
+//! - [`section`] cuts a scene open with a plane and shows what lies in it.
+//! - [`contact`] lists what touches, nearly touches or overlaps in an assembly, and shows it.
+//! - [`material`] colours a scene by the materials a host gives and shows its interfaces.
+//! - [`review`] plays frames, compares two fields and keeps a view for later.
+//! - [`assembly`] places boards and parts, by hand in the 3D view or by calculation.
+//! - [`measure`] measures distances, clearances, angles, radii and areas in a 3D scene.
 //! - [`fonts`] adds outline fonts metric-compatible with Arial and Times New Roman.
 //!
 //! A host keeps a view and shows it every frame:
@@ -42,16 +49,24 @@
     )
 )]
 
+pub mod assembly;
 pub mod camera;
 pub mod canvas;
+pub mod contact;
+pub mod field;
 pub mod fonts;
 mod glsl;
 #[cfg(feature = "legend")]
 pub mod item;
 #[cfg(feature = "legend")]
 pub mod legend;
+pub mod material;
+pub mod measure;
 pub mod navigation;
+mod plate;
+pub mod review;
 pub mod scene3d;
+pub mod section;
 
 pub use camera::Camera2d;
 pub use canvas::{
@@ -60,14 +75,17 @@ pub use canvas::{
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
+pub use field::{FieldLayer, FieldPlane, Pin, Probe, SurfaceMesh, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
 pub use legend::{layer_legend, navigation_legend};
+pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
-    ComponentBatches, MemoryModels, NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, Projection,
-    Scene3dData, Scene3dEvents, Scene3dView, ViewPreset,
+    Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
+    NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneDrag, Projection, Scene3dData,
+    Scene3dEvents, Scene3dView, Uploads, ViewPreset,
 };
 pub use scene3d::{
     LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,
@@ -75,6 +93,7 @@ pub use scene3d::{
 };
 #[cfg(feature = "legend")]
 pub use scene3d::{scene_legend, scene_legend_within};
+pub use section::{Section, SectionEvents, SectionPlane, SectionView, section_controls};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the
 /// keyboard focus do, never what is typed in a text field or meant as a shortcut of the

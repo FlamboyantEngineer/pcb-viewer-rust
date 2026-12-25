@@ -190,10 +190,19 @@ files.
   part of the design. `StackEntry::material_among` takes a list of a program's own materials first, by the whole name
   without regard to case, spaces and signs, and the published figures where those leave a gap.
 
+## PV-BOARD-12 Plating
+
+- **12.1** `plated_edges` lists the plated parts of the routed edge. `EdgeContour` names an outline or a cut-out by index, `part` the
+  two ends in the direction the contour is drawn, `None` for all of it. The contour is the finished edge: the copper lies inside it.
+- **12.2** Its net, span and thickness are those the source gives. A net is not derived from the copper that meets the edge.
+- **12.3** A castellated hole is a plated hole that the outline cuts. The model keeps the whole hole.
+- **12.4** `plating` holds the thickness of copper on hole walls, caps and edges, and whether fills conduct. `None` is
+  unknown and never a default. `Plating::is_unknown()` tells that there is none of it.
+
 ## Known gaps
 
-- The material of a via fill (resin or conductive paste) is kept for the whole board (`Plating::fill`), not per via, and
-  no reader sets it.
+- One material and one thickness hold for the fills, walls and caps of the whole board. No reader sets them, or
+  `plated_edges`, yet ([plating-readers.md](../docs/plating-readers.md)).
 - Teardrops, dimensions and tables have no type of their own. Readers
   turn them into graphics, text and polygons.
 - There is no copper pour engine and no design rule check.

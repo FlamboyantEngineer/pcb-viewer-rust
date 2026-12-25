@@ -53,12 +53,6 @@ impl DrawingView {
         }
     }
 
-    /// Whether the drawing has missing connections to show.
-    #[cfg(feature = "legend")]
-    pub(crate) fn has_ratsnest(&self) -> bool {
-        self.drawing.layer(RATSNEST_KEY).is_some()
-    }
-
     /// The lines in use: those chosen for the view, else those of the drawing.
     pub fn shown_ratsnest_lines(&self) -> RatsnestLines {
         self.ratsnest_lines.unwrap_or_else(|| {

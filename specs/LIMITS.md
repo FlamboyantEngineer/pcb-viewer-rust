@@ -25,6 +25,7 @@ panics. Constants named here are in the code of the crate given.
 | Embedded pictures (`ecad-draw`) | 8192 pixels per side, 64 MiB decoded | no pixels; `ecad-raster` draws a crossed frame |
 | Pictures on sheets (`ecad-egui`) | 8192 pixels per side, 64 MiB decoded | placeholder frame |
 | Coordinates in 3D (`pcb-scene3d`) | 1 km from the scene's origin | moved to that distance |
+| Circles in solids for analysis (`pcb-scene3d`) | 720 sides | coarser circle |
 | Compressed models (`pcb-scene3d`) | 256 MiB unpacked | model not loaded |
 | VRML (`pcb-scene3d`) | depth 256, 100 steps per byte, 20 million steps | model not loaded |
 | VRML shading (`pcb-scene3d`) | the same steps again for `creaseAngle` and for cutting faces | shape drawn flat, face drawn as a fan |
@@ -33,12 +34,16 @@ panics. Constants named here are in the code of the crate given.
 | STEP meshes (`pcb-scene3d`) | 256 chords per spline edge or extruded or turned spline, 4096 per circle, spheres and tori to 1/100 000 of their size | coarser mesh |
 | STEP coordinates (`pcb-scene3d`) | 1 km from the origin | face left out |
 | STEP assemblies (`pcb-scene3d`) | 200 000 placement steps, nesting 32, 10 million triangles | model not loaded |
+| Checks of edited models (`pcb-scene3d`) | 50 million pairs of triangles per body or pair of bodies, 256 places in a body | the check is `NotChecked`; the largest triangles are tried |
 | Decoded models (`pcb-scene3d`) | the bytes the caller allows | error, model not read |
 | Pictures of models (`pcb-scene3d`) | 8 views, 4096 pixels per side, 10 million triangles | error `Size` or `Triangles` |
 | Overlap tests on sheets (`ecad-egui`) | 1024 boxes compared one by one | their common box decides: more meshes, same picture |
 | Highlighted nets on the GPU (`ecad-egui`) | net ids below 2^24 | a net with a larger id is not lit |
 | Models kept decoded (`ecad-egui`) | the bytes the caller allows | the longest unused are decoded again |
 | Highlighted nets in 3D (`ecad-egui`) | 20 000 triangles per call, 8 nets cached | built over several frames |
+| Field grids (`ecad-field`) | 4096 samples per side | refused, `FieldError::Size` |
+| Isolines (`ecad-field`) | 1000 lines on one scale | refused, `FieldError::Range` |
+| Bounds of a colour scale (`ecad-field`) | ±4e37 | refused, `FieldError::Range` |
 
 - **PV-LIMIT-1.1** Numbers that are not finite never reach a picture: angles and sizes count as 0,
   scales as 1, and a 3D model with such coordinates is not drawn. Coordinates stop at the ends of the
