@@ -106,7 +106,13 @@ pub fn standoff_features() -> Vec<SuppliedFeature> {
 pub fn scene() -> Result<(Scene3dData, Vec<Part>), SceneError> {
     let design: Design = serde_json::from_str(SNAPSHOT).map_err(SceneError::Json)?;
     let board = design.board.ok_or(SceneError::NoBoard)?;
-    let one = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    let all = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
+    // The boxes that stand for mounting holes and test points would cover them.
+    let has_body = |c: usize| {
+        let pads = board.pads.iter().filter(|p| p.component == Some(c));
+        pads.count() > 1
+    };
+    let one = all.filtered(|mesh| mesh.component.is_none_or(has_body));
     let (enclosure, standoff) = (enclosure(), standoff());
     let mut parts = Vec::new();
     let mut placed = Vec::new();
