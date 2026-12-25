@@ -38,6 +38,16 @@ impl LayerVisibility {
         self.chosen.get(&layer).copied().unwrap_or(self.others)
     }
 
+    /// Whether the layers that were not set one by one are shown.
+    pub fn others(&self) -> bool {
+        self.others
+    }
+
+    /// The layers that were set one by one, and whether each is shown.
+    pub fn chosen(&self) -> impl Iterator<Item = (SceneLayer, bool)> {
+        self.chosen.iter().map(|(layer, shown)| (*layer, *shown))
+    }
+
     /// Shows or hides a layer.
     pub fn set(&mut self, layer: SceneLayer, visible: bool) {
         self.chosen.insert(layer, visible);

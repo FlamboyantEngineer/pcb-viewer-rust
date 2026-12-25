@@ -15,9 +15,10 @@ use std::ops::Range;
 use truck_meshalgo::prelude::PolygonMesh;
 use truck_meshalgo::prelude::*;
 
+use super::text::Draft;
 use super::{FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, args, as_ref, refs};
-use super::{exchange, is_representation, read_shells};
-use crate::math::{dot, normalize};
+use super::{Records, exchange, is_representation, mesh_shells};
+use crate::math::{dot, length, normalize};
 use crate::mesh::Mesh;
 
 /// A part of a STEP model: a solid, or a feature standing on one of its faces.
@@ -33,7 +34,7 @@ pub struct StepPart {
     /// Its surface in millimetres, every instance of it.
     pub mesh: Mesh,
     /// Its `ADVANCED_FACE`s.
-    faces: Vec<u64>,
+    pub(super) faces: Vec<u64>,
 }
 
 /// Lists the parts of a STEP file, or `None` when it does not read.
@@ -43,9 +44,10 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
     // The place of each solid's body in `out`, and the walls of the voids in it.
     let mut bodies: HashMap<u64, usize> = HashMap::new();
     let mut voids: Vec<(u64, Mesh, Vec<u64>)> = Vec::new();
-    read_shells(text, TOLERANCE_MM, |index, shell| {
+    let records = Records::read(text).ok()?;
+    mesh_shells(&records, TOLERANCE_MM, |index, shell| {
         if shell.faces.is_empty() {
-            return;
+            return Ok(());
         }
         let solid = index.solid_of_shell.get(&shell.id).copied();
         if let Some(solid) = solid
@@ -59,7 +61,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
             }
             let faces = shell.faces.iter().map(|f| f.id).collect();
             voids.push((solid, mesh, faces));
-            return;
+            return Ok(());
         }
         solids += 1;
         bodies.insert(solid.unwrap_or(shell.id), out.len());
@@ -89,6 +91,7 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
                 faces: group.iter().map(|&i| shell.faces[i].id).collect(),
             });
         }
+        Ok(())
     })
     .ok()?;
     for (solid, wall, faces) in voids {
@@ -107,9 +110,9 @@ pub fn parts(text: &str) -> Option<Vec<StepPart>> {
 }
 
 /// Writes sRGB colours for parts of a STEP file (from [`parts`]) into its text, and leaves
-/// everything else in it as it was. `None` when the file does not read or has no
-/// representation to attach a colour to, or when a part has no faces
-/// or a colour is not finite. Colours are clamped to 0..=1.
+/// everything else in it as it was. `None` when the file does not read, gives two entities one
+/// number or has no representation to attach a colour to, or when a part has no faces or a
+/// colour is not finite. Colours are clamped to 0..=1.
 pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
     let unusable = |(part, color): &(&StepPart, [f32; 4])| {
         part.faces.is_empty() || !color.iter().all(|v| v.is_finite())
@@ -119,7 +122,7 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
     }
     let data = exchange::read(text)?;
     let index = Index::new(&data.entities);
-    let statements = statements(text)?;
+    let mut draft = Draft::new(text)?;
     let context = index.records.keys().find_map(|&id| {
         let r = index.records[&id].iter().find(|r| is_representation(r))?;
         let context = as_ref(args(r).get(2)?)?;
@@ -139,91 +142,50 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
             }
         }
     }
-    // Free ids, more than any file has faces to colour.
-    let last = *index.records.keys().next_back()?;
-    last.checked_add(u64::from(u32::MAX))?;
-    let mut next = last + 1;
-    let mut added = String::new();
-    let mut changed: BTreeMap<usize, String> = BTreeMap::new();
     let mut items = Vec::new();
-    let mut new = |added: &mut String, entity: String| {
-        let id = next;
-        next += 1;
-        let _ = writeln!(added, "#{id}={entity};");
-        id
-    };
     for (part, color) in colors {
         // A STEP real has a decimal point and no lower case exponent.
         let [r, g, b, a] = color.map(|v| v.clamp(0.0, 1.0));
-        let rgb = new(&mut added, format!("COLOUR_RGB('',{r:.9},{g:.9},{b:.9})"));
-        let fill = new(&mut added, format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
-        let fill = new(&mut added, format!("FILL_AREA_STYLE('',(#{fill}))"));
-        let mut side = format!(
-            "#{}",
-            new(&mut added, format!("SURFACE_STYLE_FILL_AREA(#{fill})"))
-        );
+        let rgb = draft.add(&format!("COLOUR_RGB('',{r:.9},{g:.9},{b:.9})"));
+        let fill = draft.add(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
+        let fill = draft.add(&format!("FILL_AREA_STYLE('',(#{fill}))"));
+        let fill = draft.add(&format!("SURFACE_STYLE_FILL_AREA(#{fill})"));
+        let mut side = format!("#{fill}");
         if a < 1.0 {
-            let clear = new(
-                &mut added,
-                format!("SURFACE_STYLE_TRANSPARENT({:.9})", 1.0 - a),
-            );
-            let shade = format!(
+            let clear = draft.add(&format!("SURFACE_STYLE_TRANSPARENT({:.9})", 1.0 - a));
+            let shade = draft.add(&format!(
                 "SURFACE_STYLE_RENDERING_WITH_PROPERTIES(.NORMAL_SHADING.,#{rgb},(#{clear}))"
-            );
-            let _ = write!(side, ",#{}", new(&mut added, shade));
+            ));
+            let _ = write!(side, ",#{shade}");
         }
-        let side = new(&mut added, format!("SURFACE_SIDE_STYLE('',({side}))"));
-        let usage = new(&mut added, format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
-        let style = new(
-            &mut added,
-            format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"),
-        );
+        let side = draft.add(&format!("SURFACE_SIDE_STYLE('',({side}))"));
+        let usage = draft.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+        let style = draft.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
         for face in &part.faces {
+            let entity = format!("STYLED_ITEM('',(#{style}),#{face})");
             match styled.get(face) {
                 Some(ids) => {
                     for id in ids {
-                        let entity = format!("#{id}=STYLED_ITEM('',(#{style}),#{face});");
-                        changed.insert(statements.at(*id)?, entity);
+                        draft.set(*id, format!("#{id}={entity};"));
                     }
                 }
-                None => items.push(new(
-                    &mut added,
-                    format!("STYLED_ITEM('',(#{style}),#{face})"),
-                )),
+                None => items.push(format!("#{}", draft.add(&entity))),
             }
         }
     }
     if !items.is_empty() {
-        let list: Vec<String> = items.iter().map(|i| format!("#{i}")).collect();
         // Lines of a STEP file are kept short.
-        let list = list
-            .chunks(10)
-            .map(|c| c.join(","))
-            .collect::<Vec<_>>()
-            .join(",\n");
-        new(
-            &mut added,
-            format!(
-                "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({list}),#{context})"
-            ),
-        );
+        let list = items.chunks(10).map(|c| c.join(",")).collect::<Vec<_>>();
+        draft.add(&format!(
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{context})",
+            list.join(",\n")
+        ));
     }
-    let mut out = String::with_capacity(text.len() + added.len());
-    let mut from = 0;
-    for (i, entity) in changed {
-        let span = &statements.spans[i].1;
-        out.push_str(&text[from..span.start]);
-        out.push_str(&entity);
-        from = span.end;
-    }
-    out.push_str(&text[from..statements.end]);
-    out.push_str(&added);
-    out.push_str(&text[statements.end..]);
-    Some(out)
+    Some(draft.finish())
 }
 
 /// Groups the faces of a shell into its body, first, and the features that stand on it.
-fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
+pub(super) fn features(index: &Index, faces: &[FaceMesh]) -> Vec<Vec<usize>> {
     // The edges of each face; those of a flat face's inner loops apart.
     let mut around: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut inside: Vec<(usize, Vec<u64>)> = Vec::new();
@@ -463,7 +425,7 @@ fn area(mesh: &PolygonMesh) -> f64 {
     (mesh.faces().triangle_iter())
         .map(|t| {
             let n = cross_of(t.map(|v| positions[v.pos]));
-            dot(n, n).sqrt() / 2.0
+            length(n) / 2.0
         })
         .sum()
 }
@@ -513,7 +475,7 @@ impl Index<'_> {
     }
 
     /// The name of the solid a shell belongs to, or of the product it represents.
-    fn name_of_shell(&self, shell: u64) -> String {
+    pub(super) fn name_of_shell(&self, shell: u64) -> String {
         let text = |r: &Record, i: usize| match args(r).get(i) {
             Some(Parameter::String(s)) if !s.trim().is_empty() => Some(decoded(s.trim())),
             _ => None,
@@ -529,9 +491,13 @@ impl Index<'_> {
 
     /// The product whose shape holds an item.
     fn product_of(&self, item: u64) -> Option<&Record> {
+        self.record(self.product_id_of(item)?, "PRODUCT")
+    }
+
+    pub(super) fn product_id_of(&self, item: u64) -> Option<u64> {
         let products = self.products.get_or_init(|| Products::new(self));
         let shapes = products.shapes_of(item)?;
-        self.record(products.of_shapes(self, shapes)?, "PRODUCT")
+        products.of_shapes(self, shapes)
     }
 }
 
@@ -619,7 +585,7 @@ impl Products {
 }
 
 /// The product of a product definition shape.
-fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
+pub(super) fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
     // Definition shape, definition, formation, product.
     let mut at = vec![shape];
     for _ in 0..4 {
@@ -637,7 +603,7 @@ fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
 
 /// The text of a string whose characters outside ASCII are written as control directives of
 /// ISO 10303-21. A directive that is not complete stays as it is written.
-fn decoded(text: &str) -> String {
+pub(super) fn decoded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('\\') {
@@ -700,21 +666,15 @@ fn hex(digits: &str) -> Option<u32> {
 }
 
 /// Where the entities of the first data section stand in the text.
-struct Statements {
-    spans: Vec<(u64, Range<usize>)>,
+pub(super) struct Statements {
+    pub(super) spans: Vec<(u64, Range<usize>)>,
     /// Where the section ends.
-    end: usize,
-}
-
-impl Statements {
-    fn at(&self, id: u64) -> Option<usize> {
-        self.spans.iter().position(|(i, _)| *i == id)
-    }
+    pub(super) end: usize,
 }
 
 /// Finds the statements of the first data section: from `#` to `;`, outside strings and
 /// comments.
-fn statements(text: &str) -> Option<Statements> {
+pub(super) fn statements(text: &str) -> Option<Statements> {
     let bytes = text.as_bytes();
     let mut spans = Vec::new();
     let mut in_data = false;

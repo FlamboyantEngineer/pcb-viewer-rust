@@ -41,8 +41,14 @@
     )
 )]
 
+pub mod analysis;
+pub mod contact;
 mod copper;
 mod drills;
+mod edges;
+#[cfg(feature = "step")]
+pub mod edit;
+pub mod feature;
 #[cfg(feature = "glb")]
 pub mod glb;
 pub mod gzip;
@@ -54,12 +60,14 @@ mod levels;
 pub mod loaders;
 pub mod math;
 pub mod mesh;
+pub mod nearest;
 #[cfg(feature = "picture")]
 pub mod picture;
 mod regions;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;
+mod sweep;
 pub mod vrml;
 
 pub use layer::SceneLayer;
@@ -136,6 +144,22 @@ pub fn srgb_to_linear(v: f32) -> f32 {
         v / 12.92
     } else {
         ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// One component of linear light in `[0, 1]` to sRGB.
+///
+/// ```
+/// # use pcb_scene3d::{linear_to_srgb, srgb_to_linear};
+/// for v in [0.0, 0.02, 0.5, 1.0] {
+///     assert!((linear_to_srgb(srgb_to_linear(v)) - v).abs() < 1e-5);
+/// }
+/// ```
+pub fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
     }
 }
 
@@ -367,6 +391,8 @@ pub fn build_scene(board: &Board, options: &SceneOptions) -> Scene {
 #[derive(Clone, Copy)]
 enum Overlay<'a> {
     Net(&'a NetFilter),
+    /// The copper of one net or, with `None`, the copper that has no net.
+    Conductor(Option<NetId>),
     Pads(&'a BTreeSet<usize>),
 }
 
@@ -400,7 +426,28 @@ struct Builder<'a> {
     /// fabrication files often carry) are left out.
     limit: Option<BBox>,
     overlay: Option<Overlay<'a>>,
+    /// Whether true dimensions are asked for: every arc keeps the tolerance, and what has no
+    /// width is left out. A picture limits the corners and shows a hairline.
+    for_analysis: bool,
+    plating: Plate,
 }
+
+/// Thickness of plated copper.
+#[derive(Clone, Copy)]
+struct Plate {
+    /// On the walls of holes, nanometres. A picture has walls without thickness.
+    hole_wall: Option<i64>,
+    /// On edges that give none, millimetres.
+    edge: f64,
+}
+
+/// Most sides of a circle in a picture.
+const PICTURE_SIDES: usize = 96;
+/// Most sides of the round end of a stroke in a picture.
+const PICTURE_END_SIDES: usize = 12;
+/// Most sides of a circle for analysis: the chord of a hole of 100 mm still stays within a
+/// micrometre.
+const ANALYSIS_SIDES: usize = 720;
 
 impl<'a> Builder<'a> {
     fn new(board: &'a Board, options: &'a SceneOptions, overlay: Option<Overlay<'a>>) -> Self {
@@ -410,7 +457,7 @@ impl<'a> Builder<'a> {
             ecad_model::layer::DEFAULT_BOARD_THICKNESS
         };
         let materials = surface::materials(board, options);
-        let levels = levels::Levels::board(board);
+        let levels = levels::Levels::board(board, levels::DEFAULT_COPPER);
         Self {
             board,
             region: None,
@@ -434,6 +481,11 @@ impl<'a> Builder<'a> {
                 (!b.is_empty()).then_some(b)
             },
             overlay,
+            for_analysis: false,
+            plating: Plate {
+                hole_wall: None,
+                edge: edges::DEFAULT_PLATING,
+            },
         }
     }
 
@@ -457,6 +509,7 @@ impl<'a> Builder<'a> {
         match self.overlay {
             None => true,
             Some(Overlay::Net(filter)) => net == Some(filter.net),
+            Some(Overlay::Conductor(wanted)) => net == wanted,
             Some(Overlay::Pads(_)) => false,
         }
     }
@@ -505,7 +558,22 @@ impl<'a> Builder<'a> {
     }
 
     fn circle_segments(&self, radius_mm: f64) -> usize {
-        arc_steps(radius_mm * 1e6, 360.0, self.tol_nm).clamp(8, 96)
+        let most = if self.for_analysis {
+            ANALYSIS_SIDES
+        } else {
+            PICTURE_SIDES
+        };
+        arc_steps(radius_mm * 1e6, 360.0, self.tol_nm).clamp(8, most)
+    }
+
+    /// The sides of the half circle at the end of a stroke.
+    fn end_segments(&self, width_mm: f64) -> usize {
+        let sides = self.circle_segments(width_mm / 2.0);
+        if self.for_analysis {
+            sides.div_ceil(2)
+        } else {
+            (sides / 2).clamp(3, PICTURE_END_SIDES)
+        }
     }
 
     /// Whether a shape stroked `width` wide lies wholly outside the board's outlines.
@@ -542,7 +610,7 @@ impl<'a> Builder<'a> {
         }
         if width > 0 {
             let w = width as f64 / 1e6;
-            let half = (self.circle_segments(w / 2.0) / 2).clamp(3, 12);
+            let half = self.end_segments(w);
             for path in &paths {
                 let n = path.len();
                 if n == 1 {
@@ -554,7 +622,7 @@ impl<'a> Builder<'a> {
                     out.push(vec![stadium(a, b, w, half)]);
                 }
             }
-        } else if width == 0 && !(filled && closed) {
+        } else if width == 0 && !(filled && closed) && !self.for_analysis {
             // A hairline: give it a visible width of 0.05 mm. Below 0 there is no stroke.
             for path in &paths {
                 let n = path.len();

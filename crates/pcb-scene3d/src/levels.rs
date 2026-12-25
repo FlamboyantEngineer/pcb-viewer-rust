@@ -61,8 +61,9 @@ fn coat<'a>(rows: impl IntoIterator<Item = &'a StackEntry>, side: Side) -> Optio
 }
 
 impl Levels {
-    /// The heights of the uniform board.
-    pub(crate) fn board(board: &Board) -> Self {
+    /// The heights of the uniform board, with this thickness for outer copper that the stack-up
+    /// gives none, mm.
+    pub(crate) fn board(board: &Board, default_copper: f64) -> Self {
         let total = mm(if board.thickness > 0 {
             board.thickness
         } else {
@@ -73,7 +74,7 @@ impl Levels {
                 r.material == StackMaterial::Copper && r.layer.and_then(Layer::side) == Some(side)
             }))
         };
-        let copper = [Side::Top, Side::Bottom].map(|s| outer(s).unwrap_or(DEFAULT_COPPER));
+        let copper = [Side::Top, Side::Bottom].map(|s| outer(s).unwrap_or(default_copper));
         let mask = [Side::Top, Side::Bottom].map(|s| {
             coat(
                 board
@@ -224,7 +225,7 @@ mod tests {
             thickness: nm(1.6),
             ..Board::default()
         };
-        let l = Levels::board(&board);
+        let l = Levels::board(&board, DEFAULT_COPPER);
         assert!(near(l.mask(Side::Top) - l.mask(Side::Bottom), 1.6));
         assert!(near(
             l.copper(Side::Top) - l.laminate(Side::Top),
@@ -250,13 +251,16 @@ mod tests {
             assert!(near(l.seat(side), l.paste(side)));
         }
         // A board too thin for the default coats keeps some laminate.
-        let thin = Levels::board(&Board {
-            thickness: nm(0.1),
-            ..Board::default()
-        });
+        let thin = Levels::board(
+            &Board {
+                thickness: nm(0.1),
+                ..Board::default()
+            },
+            DEFAULT_COPPER,
+        );
         assert!(near(thin.body(), 0.025));
         // A board with no thickness uses the default one.
-        let default = Levels::board(&Board::default());
+        let default = Levels::board(&Board::default(), DEFAULT_COPPER);
         assert!(near(
             default.mask(Side::Top) - default.mask(Side::Bottom),
             1.6
@@ -283,7 +287,7 @@ mod tests {
             ],
             ..Board::default()
         };
-        let l = Levels::board(&board);
+        let l = Levels::board(&board, DEFAULT_COPPER);
         assert!(near(l.laminate(Side::Top), 0.755_099));
         assert!(near(l.laminate(Side::Bottom), -0.755_099));
         assert!(near(l.copper(Side::Top), 0.790_099));
@@ -293,7 +297,7 @@ mod tests {
         let mut heavy = board;
         heavy.stackup[1].thickness = nm(0.07);
         heavy.stackup.pop();
-        let l = Levels::board(&heavy);
+        let l = Levels::board(&heavy, DEFAULT_COPPER);
         assert!(near(l.copper(Side::Top) - l.laminate(Side::Top), 0.07));
         assert!(near(
             l.laminate(Side::Bottom) - l.copper(Side::Bottom),
@@ -308,7 +312,7 @@ mod tests {
     #[test]
     fn a_region_seats_its_outer_foils_inside_its_structural_bounds() {
         use StackMaterial::{Copper, Coverlay, Dielectric};
-        let board = Levels::board(&Board::default());
+        let board = Levels::board(&Board::default(), DEFAULT_COPPER);
         let region = StackRegion {
             name: String::new(),
             stack_name: String::new(),

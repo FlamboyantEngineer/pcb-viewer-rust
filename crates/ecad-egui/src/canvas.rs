@@ -20,6 +20,7 @@ use crate::camera::Camera2d;
 pub use crate::navigation::NavigationScheme;
 use crate::navigation::{self, Motion, ViewKind};
 
+mod field;
 mod framing;
 pub(crate) mod gpu;
 mod labels;
@@ -32,6 +33,7 @@ mod ratsnest;
 mod selection;
 mod side;
 mod state;
+mod vectors;
 pub use labels::ViewPadLabels;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
 pub use selection::SelectionLook;
@@ -148,6 +150,14 @@ pub struct ViewEvents {
     pub context_overlay: Option<usize>,
     /// Whether Shift, Ctrl or Cmd was held on the click or box release (add to selection).
     pub additive: bool,
+    /// What the fields say under the pointer ([`DrawingView::set_fields`]).
+    pub probe: Option<crate::field::Probe>,
+    /// The same where the view was clicked.
+    pub probe_clicked: Option<crate::field::Probe>,
+    /// The arrow or line under the pointer ([`DrawingView::set_vectors`]).
+    pub vector: Option<crate::field::vectors::VectorProbe>,
+    /// The same where the view was clicked.
+    pub vector_clicked: Option<crate::field::vectors::VectorProbe>,
     /// The view's own response, for a context menu, a tooltip or
     /// [`takes_keys`](crate::takes_keys). `None` only in a value that no view made.
     pub response: Option<Response>,
@@ -369,6 +379,8 @@ pub struct DrawingView {
     gpu_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Camera.
     pub camera: Camera2d,
+    fields: Option<field::CanvasFields>,
+    vectors: Option<vectors::CanvasVectors>,
     /// Layer visibility by key.
     pub visible: BTreeMap<String, bool>,
     /// The layers that were switched when the board was turned over, as they were left: what a
@@ -509,6 +521,8 @@ impl DrawingView {
             gpu_substrate: None,
             net_mask: None,
             gpu_failed: Arc::default(),
+            fields: None,
+            vectors: None,
             camera: Camera2d::default(),
             visible,
             switched: BTreeMap::new(),
@@ -807,6 +821,8 @@ impl DrawingView {
             ev.pointer = Some(w);
             ev.overlay = self.overlay_at(rect, overlays, p);
             if !response.dragged() {
+                ev.probe = self.probe_at(w);
+                ev.vector = self.vector_at(p);
                 // The answer only changes with the point, the zoom or the visible layers.
                 let key = (
                     [w[0].to_bits(), w[1].to_bits()],
@@ -829,6 +845,8 @@ impl DrawingView {
             response.request_focus();
             if let Some(p) = response.interact_pointer_pos() {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
+                ev.probe_clicked = self.probe_at(self.camera.to_world(rect, p));
+                ev.vector_clicked = self.vector_at(p);
                 ev.overlay = self.overlay_at(rect, overlays, p);
                 ev.additive = additive;
             }
@@ -877,6 +895,8 @@ impl DrawingView {
         if let Some((_, shapes)) = &self.screen {
             painter.extend(shapes.iter().cloned());
         }
+        self.paint_fields(&painter, rect);
+        self.paint_vectors(&painter, rect);
         self.paint_feedback(&painter, rect, key, highlight, ev.hovered);
         self.paint_pad_labels(&painter, rect);
         self.paint_origin(&painter, rect);

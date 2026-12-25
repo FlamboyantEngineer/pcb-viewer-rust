@@ -44,32 +44,16 @@ impl Mesh {
     /// Visibility group for a board mesh from [`crate::Scene::meshes`].
     ///
     /// Inner copper uses one-based `inner_copper_N` IDs in stack order. Annular lands
-    /// belong to their foil; plated walls and via fill belong to `vias`. A coating can also
+    /// belong to their foil; plated walls, plated edges and via fill belong to `vias`. A coating can also
     /// require a second visible layer, see [`Self::requires_layer`].
     /// Components are grouped by their component nodes, outside this list.
     pub fn layer_id(&self) -> &str {
-        match self.name.as_str() {
-            "hole_plating" | "via_barrels" | "via_fill" => "vias",
-            "mask_top" | "mask_relief_top" => "top_soldermask",
-            "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
-            "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
-            "copper_bottom" | "copper_edges_bottom" | "finish_bottom" => "bottom_copper",
-            "paste_top" => "top_paste",
-            "paste_bottom" => "bottom_paste",
-            "silkscreen_top" => "top_silkscreen",
-            "silkscreen_bottom" => "bottom_silkscreen",
-            name if name.starts_with("inner_copper_") => name,
-            _ => "board",
-        }
+        layer_id(&self.name)
     }
 
     /// An additional foil required to show relief above the flat solder mask.
     pub fn requires_layer(&self) -> Option<&'static str> {
-        match self.name.as_str() {
-            "mask_relief_top" => Some("top_copper"),
-            "mask_relief_bottom" => Some("bottom_copper"),
-            _ => None,
-        }
+        requires_layer(&self.name)
     }
 
     /// The layer that [`Self::layer_id`] names.
@@ -237,6 +221,14 @@ impl Mesh {
         }
     }
 
+    /// A closed block between its lowest and its highest corner.
+    pub fn block(name: impl Into<String>, low: [f64; 3], high: [f64; 3]) -> Self {
+        let mut mesh = Self::new(name, 0);
+        let ring = rectangle([low[0], low[1]], [high[0], high[1]]);
+        mesh.prism(&[ring], low[2], high[2]);
+        mesh
+    }
+
     /// Transforms positions and normals in place, retaining outward winding.
     pub fn transform(&mut self, m: &Mat4) {
         let (normal, reversed) = crate::math::normal_transform(m);
@@ -318,7 +310,7 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
         } else {
             (lo[0] - margin, hi[0] + margin, a, b)
         };
-        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        rectangle([x0, y0], [x1, y1])
     };
     let mut boundary: Vec<Vec<Xy>> = vec![rings[0].clone()];
     let mut sides: [Vec<&Vec<Xy>>; 2] = [Vec::new(), Vec::new()];
@@ -362,7 +354,7 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
 
 /// Whether `p` lies inside `ring` (even-odd rule).
 // anti-slop: allow(copied-block) -- in f64 for cutting meshes; ecad-draw has it in f32 for picking
-fn contains(ring: &[Xy], p: Xy) -> bool {
+pub(crate) fn contains(ring: &[Xy], p: Xy) -> bool {
     let mut inside = false;
     let n = ring.len();
     let mut j = n.wrapping_sub(1);
@@ -376,6 +368,32 @@ fn contains(ring: &[Xy], p: Xy) -> bool {
         j = i;
     }
     inside
+}
+
+/// [`Mesh::layer_id`] of a board mesh with this name.
+pub fn layer_id(name: &str) -> &str {
+    match name {
+        "hole_plating" | "via_barrels" | "via_fill" | "edge_plating" => "vias",
+        "mask_top" | "mask_relief_top" => "top_soldermask",
+        "mask_bottom" | "mask_relief_bottom" => "bottom_soldermask",
+        "copper_top" | "copper_edges_top" | "finish_top" => "top_copper",
+        "copper_bottom" | "copper_edges_bottom" | "finish_bottom" => "bottom_copper",
+        "paste_top" => "top_paste",
+        "paste_bottom" => "bottom_paste",
+        "silkscreen_top" => "top_silkscreen",
+        "silkscreen_bottom" => "bottom_silkscreen",
+        name if name.starts_with("inner_copper_") => name,
+        _ => "board",
+    }
+}
+
+/// [`Mesh::requires_layer`] of a board mesh with this name.
+pub fn requires_layer(name: &str) -> Option<&'static str> {
+    match name {
+        "mask_relief_top" => Some("top_copper"),
+        "mask_relief_bottom" => Some("bottom_copper"),
+        _ => None,
+    }
 }
 
 /// Signed area of a ring, positive when counter-clockwise.
@@ -406,6 +424,11 @@ pub fn stadium(a: Xy, b: Xy, width: f64, segments_per_half: usize) -> Vec<Xy> {
         }
     }
     out
+}
+
+/// A rectangle as a counter-clockwise ring, from its lowest to its highest corner.
+pub fn rectangle([x0, y0]: Xy, [x1, y1]: Xy) -> Vec<Xy> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
 /// A circle as a ring.
@@ -453,8 +476,29 @@ mod tests {
     }
 
     #[test]
+    fn a_block_is_closed_and_has_the_volume_of_its_sides() {
+        use crate::math::dot;
+        let mesh = Mesh::block("block", [-1.0, 2.0, 0.5], [3.0, 4.0, 3.0]);
+        assert_eq!(mesh.bounds(), Some(([-1.0, 2.0, 0.5], [3.0, 4.0, 3.0])));
+        let mut volume = 0.0;
+        let mut sides = std::collections::HashMap::<_, i32>::new();
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let t = t.map(|i| mesh.positions[i as usize]);
+            for k in 0..3 {
+                let (from, to) = (t[k].map(f32::to_bits), t[(k + 1) % 3].map(f32::to_bits));
+                *sides.entry((from, to)).or_default() += 1;
+                *sides.entry((to, from)).or_default() -= 1;
+            }
+            let [a, b, c] = t.map(|p| p.map(f64::from));
+            volume += dot(a, cross(b, c)) / 6.0;
+        }
+        assert!(sides.values().all(|n| *n == 0));
+        assert!((volume - 4.0 * 2.0 * 2.5).abs() < 1e-9, "{volume}");
+    }
+
+    #[test]
     fn square_with_hole_prism() {
-        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let outer = rectangle([0.0, 0.0], [10.0, 10.0]);
         let hole = circle([5.0, 5.0], 2.0, 16);
         let mut m = Mesh::new("t", 0);
         m.prism(&[outer, hole], 0.0, 1.6);

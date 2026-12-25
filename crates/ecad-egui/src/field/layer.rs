@@ -1,0 +1,451 @@
+//! A field bound to surfaces.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
+use ecad_field::{
+    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, V3, Validity, blend,
+};
+
+use super::{Inspect, ResultSurface, SampleId, SurfaceMesh};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
+
+/// Samples and how they belong to the surface they are on.
+#[derive(Debug, Clone)]
+pub enum SurfaceSamples {
+    /// One value per vertex, in the order of [`CpuMesh::positions`], mixed over each triangle. A
+    /// triangle with a corner without a value has none anywhere.
+    Vertices(Samples),
+    /// One value per triangle, the same all over it.
+    Triangles(Samples),
+    /// The value of the cell each triangle belongs to.
+    Cells {
+        /// One value per cell.
+        values: Samples,
+        /// The cell of each triangle.
+        of_triangle: Arc<[u32]>,
+    },
+    /// The grid where the surface comes within `reach` millimetres of it.
+    Grid {
+        /// The values, placed in the scene.
+        grid: Arc<Grid2>,
+        /// How far the surface may lie from the plane of the grid.
+        reach: f64,
+    },
+}
+
+impl SurfaceSamples {
+    /// The values.
+    pub fn samples(&self) -> &Samples {
+        match self {
+            Self::Vertices(s) | Self::Triangles(s) | Self::Cells { values: s, .. } => s,
+            Self::Grid { grid, .. } => grid.samples(),
+        }
+    }
+
+    pub(super) fn check(&self, mesh: &CpuMesh) -> Result<(), FieldError> {
+        let length = |expected: usize, got: usize| {
+            (expected == got)
+                .then_some(())
+                .ok_or(FieldError::Length { expected, got })
+        };
+        let triangles = mesh.indices.len() / 3;
+        match self {
+            Self::Vertices(s) => length(mesh.positions().len(), s.len()),
+            Self::Triangles(s) => length(triangles, s.len()),
+            Self::Cells {
+                values,
+                of_triangle,
+            } => {
+                length(triangles, of_triangle.len())?;
+                match of_triangle.iter().find(|c| **c as usize >= values.len()) {
+                    Some(&cell) => Err(FieldError::Index {
+                        index: cell as usize,
+                        len: values.len(),
+                    }),
+                    None => Ok(()),
+                }
+            }
+            Self::Grid { reach, .. } => (reach.is_finite() && *reach >= 0.0)
+                .then_some(())
+                .ok_or(FieldError::Range),
+        }
+    }
+
+    /// What the samples say at a place of triangle `primitive`: its corners' weights and the
+    /// scene point.
+    pub(crate) fn read(
+        &self,
+        mesh: &CpuMesh,
+        primitive: usize,
+        weights: [f64; 3],
+        at: V3,
+        scale: &ColorScale,
+    ) -> (Reading, Option<SampleId>, bool) {
+        match self {
+            Self::Vertices(s) => {
+                let corners = mesh.indices.as_chunks::<3>().0.get(primitive);
+                let corners = corners.copied().unwrap_or([u32::MAX; 3]);
+                let mut parts = [(Reading::None(Validity::Missing), 0.0); 3];
+                let mut nearest = 0;
+                for k in 0..3 {
+                    // Within rounding of a corner or an edge, the others do not count.
+                    let w = if weights[k] < 1e-6 { 0.0 } else { weights[k] };
+                    parts[k] = (s.get(corners[k] as usize), w as f32);
+                    if weights[k] > weights[nearest] {
+                        nearest = k;
+                    }
+                }
+                let mixed = parts.iter().filter(|(_, w)| *w > 0.0).count() > 1;
+                (
+                    blend(&parts),
+                    Some(SampleId::Vertex(corners[nearest])),
+                    mixed,
+                )
+            }
+            Self::Triangles(s) => (
+                s.get(primitive),
+                Some(SampleId::Triangle(primitive as u32)),
+                false,
+            ),
+            Self::Cells {
+                values,
+                of_triangle,
+            } => {
+                let cell = of_triangle.get(primitive).copied().unwrap_or(u32::MAX);
+                (values.get(cell as usize), Some(SampleId::Cell(cell)), false)
+            }
+            Self::Grid { grid, reach } => {
+                let hit = if scale.coefficients().wrap {
+                    grid.sample_cyclic(at, *reach, scale.range().into())
+                } else {
+                    grid.sample(at, *reach)
+                };
+                (
+                    hit.reading,
+                    hit.sample.map(SampleId::Grid),
+                    hit.interpolated,
+                )
+            }
+        }
+    }
+}
+
+/// Where a part of a layer is drawn.
+#[derive(Debug, Clone)]
+pub(crate) enum Place {
+    /// On a mesh of the scene.
+    Mesh(MeshId),
+    /// On a surface of its own, shown as long as the named mesh is.
+    Own {
+        mesh: Arc<CpuMesh>,
+        on: Option<MeshId>,
+    },
+}
+
+impl Place {
+    /// The surface that a layer brings.
+    pub fn own(&self) -> Option<&CpuMesh> {
+        match self {
+            Self::Own { mesh, .. } => Some(mesh),
+            Self::Mesh(_) => None,
+        }
+    }
+
+    /// The mesh of the scene it is on or belongs to.
+    pub fn on(&self) -> Option<MeshId> {
+        match self {
+            Self::Mesh(id) => Some(*id),
+            Self::Own { on, .. } => *on,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Part {
+    pub place: Place,
+    pub samples: SurfaceSamples,
+}
+
+/// One field on some surfaces of one scene, with its colour scale. Making one copies no geometry
+/// and no samples, so a new frame is a new layer.
+#[derive(Debug, Clone)]
+pub struct FieldLayer {
+    info: FieldInfo,
+    scale: ColorScale,
+    revision: u64,
+    /// Where the instances of that scene were.
+    pub(crate) arrangement: u64,
+    pub(crate) parts: Vec<Part>,
+    /// Whether it is drawn and probed.
+    pub visible: bool,
+    /// What of its data is shown beside or in place of the values.
+    pub inspect: Inspect,
+}
+
+impl FieldLayer {
+    /// A layer without values for `scene`. A view with a scene of another
+    /// [revision](Scene3dData::revision) does not show it.
+    pub fn new(scene: &Scene3dData, info: FieldInfo, scale: ColorScale) -> Self {
+        Self {
+            info,
+            scale,
+            revision: scene.revision(),
+            arrangement: scene.arrangement(),
+            parts: Vec::new(),
+            visible: true,
+            inspect: Inspect::default(),
+        }
+    }
+
+    /// What the field is.
+    pub fn info(&self) -> &FieldInfo {
+        &self.info
+    }
+
+    /// Its colours and bounds.
+    pub fn scale(&self) -> &ColorScale {
+        &self.scale
+    }
+
+    /// The same values in other colours. Nothing is uploaded again.
+    #[must_use]
+    pub fn with_scale(mut self, scale: ColorScale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// The same values under another name.
+    #[must_use]
+    pub(crate) fn with_info(mut self, info: FieldInfo) -> Self {
+        self.info = info;
+        self
+    }
+
+    /// The layer as if it was visible.
+    pub(crate) fn switched_on(&self) -> Arc<Self> {
+        let mut layer = self.clone();
+        layer.visible = true;
+        Arc::new(layer)
+    }
+
+    /// The surfaces it brings itself.
+    pub(crate) fn own_surfaces(&self) -> impl Iterator<Item = &CpuMesh> {
+        self.parts.iter().filter_map(|p| p.place.own())
+    }
+
+    /// The scene it was made for.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Counts and bounds of all samples given. Of the moment of a [`Cycle`](ecad_field::Cycle)
+    /// those of the whole cycle, so that one scale fits every moment.
+    pub fn stats(&self) -> Stats {
+        let mut seen = std::collections::BTreeSet::new();
+        let sets = self.parts.iter().map(|p| p.samples.samples());
+        sets.filter(|s| seen.insert(s.stamp().number()))
+            .map(|s| match s.cycle() {
+                Some((cycle, _)) => cycle.stats(),
+                None => Stats::of(s.iter()),
+            })
+            .reduce(Stats::union)
+            .unwrap_or_else(|| Stats::of([]))
+    }
+
+    /// The layer at another moment of the cycles it was made of, the phase of `frame`. No sample is
+    /// read or copied, and a view that has shown any moment uploads nothing for this one.
+    ///
+    /// # Errors
+    /// [`FieldError::Phase`] when `frame` has no phase or some of the samples are not of a
+    /// [`Cycle`](ecad_field::Cycle).
+    pub fn turned(&self, frame: &FrameId) -> Result<Self, FieldError> {
+        let degrees = frame.phase.ok_or(FieldError::Phase)?;
+        let info = FieldInfo {
+            frame: *frame,
+            ..self.info.clone()
+        };
+        self.changed(info, |s| s.turned(degrees).ok_or(FieldError::Phase))
+    }
+
+    /// The same surfaces with what `change` gives in place of their samples, as many as there were.
+    pub(super) fn changed(
+        &self,
+        info: FieldInfo,
+        change: impl Fn(&Samples) -> Result<Samples, FieldError>,
+    ) -> Result<Self, FieldError> {
+        let change = |old: &Samples| {
+            let new = change(old)?;
+            let (expected, got) = (old.len(), new.len());
+            (expected == got)
+                .then_some(new)
+                .ok_or(FieldError::Length { expected, got })
+        };
+        // One grid lies on many meshes, and stays one.
+        let mut grids: HashMap<*const Grid2, Arc<Grid2>> = HashMap::new();
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            let samples = match &part.samples {
+                SurfaceSamples::Vertices(s) => SurfaceSamples::Vertices(change(s)?),
+                SurfaceSamples::Triangles(s) => SurfaceSamples::Triangles(change(s)?),
+                SurfaceSamples::Cells {
+                    values,
+                    of_triangle,
+                } => SurfaceSamples::Cells {
+                    values: change(values)?,
+                    of_triangle: Arc::clone(of_triangle),
+                },
+                SurfaceSamples::Grid { grid, reach } => {
+                    let grid = match grids.entry(Arc::as_ptr(grid)) {
+                        Entry::Occupied(made) => Arc::clone(made.get()),
+                        Entry::Vacant(place) => {
+                            let made = grid.with_samples(change(grid.samples())?)?;
+                            Arc::clone(place.insert(Arc::new(made)))
+                        }
+                    };
+                    SurfaceSamples::Grid {
+                        grid,
+                        reach: *reach,
+                    }
+                }
+            };
+            parts.push(Part {
+                place: part.place.clone(),
+                samples,
+            });
+        }
+        Ok(Self {
+            info,
+            scale: self.scale.clone(),
+            parts,
+            ..*self
+        })
+    }
+
+    fn put(
+        &mut self,
+        scene: &Scene3dData,
+        id: MeshId,
+        samples: SurfaceSamples,
+    ) -> Result<(), FieldError> {
+        if scene.revision() != self.revision {
+            return Err(FieldError::Revision);
+        }
+        let mesh = scene.mesh(id).ok_or(FieldError::Index {
+            index: id.index as usize,
+            len: scene.meshes.len(),
+        })?;
+        samples.check(mesh)?;
+        self.parts.push(Part {
+            place: Place::Mesh(id),
+            samples,
+        });
+        Ok(())
+    }
+
+    /// Puts one value on every vertex of a mesh of the scene.
+    ///
+    /// # Errors
+    /// [`FieldError::Revision`] for another scene, [`FieldError::Index`] when it has no such mesh,
+    /// [`FieldError::Length`] when there is not one value per vertex.
+    pub fn on_vertices(
+        &mut self,
+        scene: &Scene3dData,
+        mesh: MeshId,
+        values: Samples,
+    ) -> Result<(), FieldError> {
+        self.put(scene, mesh, SurfaceSamples::Vertices(values))
+    }
+
+    /// Puts one value on every triangle of a mesh of the scene.
+    ///
+    /// # Errors
+    /// As [`Self::on_vertices`], with one value per triangle.
+    pub fn on_triangles(
+        &mut self,
+        scene: &Scene3dData,
+        mesh: MeshId,
+        values: Samples,
+    ) -> Result<(), FieldError> {
+        self.put(scene, mesh, SurfaceSamples::Triangles(values))
+    }
+
+    /// Puts the value of a cell on each triangle of a mesh of the scene. `of_triangle` names the
+    /// cell of every triangle.
+    ///
+    /// # Errors
+    /// As [`Self::on_vertices`], and [`FieldError::Index`] for a cell that has no value.
+    pub fn on_cells(
+        &mut self,
+        scene: &Scene3dData,
+        mesh: MeshId,
+        values: Samples,
+        of_triangle: impl Into<Arc<[u32]>>,
+    ) -> Result<(), FieldError> {
+        let of_triangle = of_triangle.into();
+        let samples = SurfaceSamples::Cells {
+            values,
+            of_triangle,
+        };
+        self.put(scene, mesh, samples)
+    }
+
+    /// Puts a grid on every part of a mesh within `reach` millimetres of it. The mesh's holes and
+    /// clearances stay open. This is the way for a field that bends within a large triangle, as
+    /// those of a copper plane are.
+    ///
+    /// # Errors
+    /// As [`Self::on_vertices`], and [`FieldError::Range`] when `reach` is not usable.
+    pub fn on_grid(
+        &mut self,
+        scene: &Scene3dData,
+        mesh: MeshId,
+        grid: &Arc<Grid2>,
+        reach: f64,
+    ) -> Result<(), FieldError> {
+        let grid = Arc::clone(grid);
+        self.put(scene, mesh, SurfaceSamples::Grid { grid, reach })
+    }
+
+    /// Puts samples on a [`SurfaceMesh`]. Layers that use one share its triangles, so new samples
+    /// upload themselves only. It lies a trace nearer to the eye than a surface of the scene at the
+    /// same place. One that belongs to a mesh is shown, hidden and cut with it, and its probes name
+    /// that mesh.
+    ///
+    /// # Errors
+    /// [`FieldError::Revision`] for another scene, and what [`Self::on_vertices`],
+    /// [`Self::on_cells`] or [`Self::on_grid`] refuses for samples of that kind.
+    pub fn on(
+        &mut self,
+        scene: &Scene3dData,
+        surface: &SurfaceMesh,
+        samples: SurfaceSamples,
+    ) -> Result<(), FieldError> {
+        if [surface.revision, scene.revision()] != [self.revision; 2] {
+            return Err(FieldError::Revision);
+        }
+        samples.check(&surface.mesh)?;
+        self.parts.push(Part {
+            place: Place::Own {
+                mesh: Arc::clone(&surface.mesh),
+                on: surface.on,
+            },
+            samples,
+        });
+        Ok(())
+    }
+
+    /// Puts samples on a surface that is used once: [`SurfaceMesh::new`] and [`Self::on`].
+    ///
+    /// # Errors
+    /// As those two.
+    pub fn on_surface(
+        &mut self,
+        scene: &Scene3dData,
+        surface: &ResultSurface<'_>,
+        samples: SurfaceSamples,
+    ) -> Result<(), FieldError> {
+        self.on(scene, &SurfaceMesh::new(scene, surface)?, samples)
+    }
+}

@@ -1,7 +1,7 @@
 # 3D view
 
 `ecad_egui::scene3d::Scene3dView` shows the scene of [SCENE.md](SCENE.md) in an egui application, with
-OpenGL natively and WebGL 2 on the web.
+OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASURE.md).
 
 Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
 `crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`)
@@ -39,6 +39,25 @@ and the test modules in those files.
 - **2.8** `state` and `restore` carry the camera, the layers and the switches of a view over a reload of
   its board. With the feature `serde` the state can be saved; what a file lacks has its default.
 
+- **2.5** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
+  scene built again, filtered or loaded in steps gives the same names.
+- **2.6** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
+  steps. A host that knows two builds to be alike says so with `with_revision`.
+- **2.7** `append` puts another scene beside this one, moved and turned, with its own instance number.
+- **2.8** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
+- **2.9** The instances that `append` adds can be moved, by the host and with handles
+  ([ASSEMBLY.md](ASSEMBLY.md)).
+- **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
+  gives a scene whose box is that of what was added. `assembled` appends several scenes and numbers their
+  components on.
+- **2.11** The materials of its solids and the interfaces between them are in [MATERIALS.md](MATERIALS.md).
+- **2.12** `reuse_buffers` gives a scene that was built again the buffers of the meshes that are as they were, so
+  that a view uploads only what is new.
+- **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
+  and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
+  bodies (PV-CONTACT-6.4).
+- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material.
+
 ## PV-V3D-3 Camera and input
 
 - **3.1** `OrbitCamera` turns about a target. Defaults: yaw −60°, pitch 45°, field of view 35°,
@@ -52,10 +71,16 @@ and the test modules in those files.
   that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
 - **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
   behind a shown part of the board is not picked; a fully transparent model never is.
+  Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).
   Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
 - **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and
   `to_board` convert between board and scene.
+
+- **3.6** The handles and the align mode of assembly editing take the pointer before the camera
+  (PV-ASM-3.4). It is off by default, and then no input goes there.
+- **3.7** A pan ends where the target is about the size of the scene and half the view beside it. A camera
+  that the host puts farther out stays there.
 
 ## PV-V3D-4 Look
 
@@ -96,6 +121,8 @@ and the test modules in those files.
 - **5.5** `ModelCache` keeps decoded models by the content of their file, so that a board that is loaded
   again decodes only what changed. It also remembers files that cannot be read, but not a decoder that was
   stopped. Past its limit it lets go of the models that were not asked for the longest time.
+- **5.6** `Scene3dData::with_model` shows another model in one component
+  ([MODEL-EDIT.md](MODEL-EDIT.md), PV-REPAIR-6).
 
 ## PV-V3D-6 Places on the board
 
@@ -123,5 +150,5 @@ drawn with Mesa's software renderer on Linux only.
 
 ## Known gaps
 
-- No shadows, and no measuring.
+- No shadows.
 - The view cannot be used with egui's `wgpu` renderer.

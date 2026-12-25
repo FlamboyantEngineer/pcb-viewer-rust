@@ -1,0 +1,19 @@
+[package]
+name = "contact-viewer"
+description = "A runnable example of the contact checks: an assembly with contacts, gaps and overlaps of known size, native and on the web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ecad-egui = { path = "../../crates/ecad-egui" }
+ecad-field = { workspace = true }
+pcb-scene3d = { workspace = true }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+viewer-shell = { path = "../shell" }
+
+[lints]
+workspace = true

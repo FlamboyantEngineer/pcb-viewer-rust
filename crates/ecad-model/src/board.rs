@@ -212,6 +212,13 @@ pub struct Board {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub via_spans: Vec<crate::stackup::ViaSpan>,
+    /// Edges with copper plated on them. Only what the source says is plated: copper that is
+    /// drawn up to an edge plates nothing.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub plated_edges: Vec<PlatedEdge>,
     /// Thickness of plated copper and the material in filled holes, where the source has them.
     #[cfg_attr(
         feature = "serde",
@@ -256,6 +263,48 @@ pub struct Board {
         serde(default, skip_serializing_if = "crate::length::Lengths::is_empty")
     )]
     pub lengths: crate::length::Lengths,
+}
+
+/// A contour of the board that an edge belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(tag = "kind", content = "index", rename_all = "snake_case")
+)]
+pub enum EdgeContour {
+    /// By index in [`Board::outlines`].
+    Outline(usize),
+    /// By index in [`Board::cutouts`].
+    Cutout(usize),
+}
+
+/// Copper plated on the routed edge of the board, over a contour or a part of it.
+///
+/// The contour is the finished edge, as the diameter of a [`Drill`] is the finished hole: the
+/// copper lies inside the outline and takes the place of laminate and foil there.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct PlatedEdge {
+    /// The contour.
+    pub contour: EdgeContour,
+    /// The plated part, from the first point to the second in the direction the contour is
+    /// drawn. Both lie on the contour. `None` for the whole contour.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub part: Option<[Point; 2]>,
+    /// Net, when the source gives one. It is not derived from the copper that meets the edge.
+    pub net: Option<NetId>,
+    /// The copper layers between which the edge is plated.
+    pub span: LayerSpan,
+    /// Thickness of the copper. `None` leaves it to [`Plating::edge`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub thickness: Option<Coord>,
 }
 
 /// What a filled hole is filled with.
@@ -3580,5 +3629,31 @@ mod tests {
         board.negative_planes.push(Layer::Copper(2));
         let stored = serde_json::to_value(&board).unwrap();
         assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
+    }
+
+    /// PV-BOARD-12.1, PV-BOARD-12.4, PV-JSON-1.5
+    #[cfg(feature = "serde")]
+    #[test]
+    fn plating_is_saved_and_missing_plating_stays_unknown() {
+        let mut board = Board::default();
+        let plain = serde_json::to_string(&board).unwrap();
+        assert!(!plain.contains("plat"), "{plain}");
+        let read: Board = serde_json::from_str(&plain).unwrap();
+        assert!(read.plated_edges.is_empty() && read.plating.is_unknown());
+
+        board.plated_edges.push(PlatedEdge {
+            contour: EdgeContour::Cutout(1),
+            part: Some([Point::ZERO, Point::from_mm(1.0, 0.0)]),
+            net: Some(2),
+            span: LayerSpan::THROUGH,
+            thickness: None,
+        });
+        board.plating.fill = Some(HoleFill::Conductive);
+        let text = serde_json::to_string(&board).unwrap();
+        assert!(
+            text.contains(r#""contour":{"kind":"cutout","index":1}"#),
+            "{text}"
+        );
+        assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), board);
     }
 }

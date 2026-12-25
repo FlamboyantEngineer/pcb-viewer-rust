@@ -171,6 +171,31 @@ pub fn sub<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// Sum `a + b` of two 3D vectors.
+pub fn add<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// `v` made `k` times as long.
+pub fn scaled<T: Real>(v: [T; 3], k: T) -> [T; 3] {
+    v.map(|c| c * k)
+}
+
+/// The length of a vector.
+pub fn length<T: Real>(v: [T; 3]) -> T {
+    dot(v, v).sqrt()
+}
+
+/// The point at `t` on the way from `a` (0) to `b` (1).
+pub fn lerp<T: Real>(a: [T; 3], b: [T; 3], t: T) -> [T; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// Turns a direction by a matrix: [`apply`] without the translation.
+pub fn direction<T: Real>(m: &[T; 16], v: [T; 3]) -> [T; 3] {
+    std::array::from_fn(|i| m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2])
+}
+
 /// Dot product.
 pub fn dot<T: Real>(a: [T; 3], b: [T; 3]) -> T {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -187,12 +212,28 @@ pub fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
 
 /// The unit vector along `v`, or +Z for a (near) zero vector.
 pub fn normalize<T: Real>(v: [T; 3]) -> [T; 3] {
-    let l = dot(v, v).sqrt();
+    let l = length(v);
     if l < T::TINY {
         [T::ZERO, T::ZERO, T::ONE]
     } else {
         v.map(|c| c / l)
     }
+}
+
+/// The part of a flat convex polygon where `side` is not negative. `side` has to be linear, such as the
+/// height over a plane. A corner on the line stays, and comes once.
+pub fn clip_convex(polygon: &[[f64; 3]], side: impl Fn([f64; 3]) -> f64) -> Vec<[f64; 3]> {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    for (&p, &q) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let (at_p, at_q) = (side(p), side(q));
+        if at_p >= 0.0 {
+            kept.push(p);
+        }
+        if (at_p > 0.0 && at_q < 0.0) || (at_p < 0.0 && at_q > 0.0) {
+            kept.push(lerp(p, q, at_p / (at_p - at_q)));
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -201,6 +242,29 @@ mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_shape_is_cut_through_its_corners_and_its_edges() {
+        let square = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        // The line goes through two corners: each is there once and no other point beside it.
+        let half = clip_convex(&square, |[x, y, _]| x - y);
+        assert_eq!(half.len(), 3);
+        for corner in [square[0], square[1], square[2]] {
+            assert!(half.iter().any(|p| close(*p, corner)));
+        }
+        let strip = clip_convex(&square, |[x, _, _]| 0.5 - x);
+        assert_eq!(strip.len(), 4);
+        assert!(strip.iter().any(|p| close(*p, [0.5, 2.0, 0.0])));
+        // An edge on the line stays, a shape beyond it does not.
+        assert_eq!(clip_convex(&square, |[x, _, _]| x).len(), 4);
+        assert_eq!(clip_convex(&square, |[x, _, _]| -1.0 - x).len(), 0);
+        assert_eq!(clip_convex(&[], |_| 1.0).len(), 0);
     }
 
     /// S3-16: the viewer draws in `f32` with the same helpers the scene uses in `f64`.
@@ -227,6 +291,16 @@ mod tests {
         assert!(close(n32, [0.0, 0.0, 1.0]), "{n32:?}");
         assert!(close(normalize([0.0f32; 3]), [0.0, 0.0, 1.0]));
         assert!((dot(sub([3.0f32, 4.0, 0.0], [0.0; 3]), [3.0, 4.0, 0.0]) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vectors_add_scale_and_turn() {
+        let (a, b) = ([1.0, 2.0, 2.0], [3.0, -2.0, 0.0]);
+        assert!(close(add(a, b), [4.0, 0.0, 2.0]) && close(scaled(a, 3.0), [3.0, 6.0, 6.0]));
+        assert!((length(a) - 3.0).abs() < 1e-12);
+        assert!(close(lerp(a, b, 0.25), [1.5, 1.0, 1.5]));
+        let m = mul(&translate(5.0, 5.0, 5.0), &rotate_z(90.0));
+        assert!(close(direction(&m, a), [-2.0, 1.0, 2.0]));
     }
 
     #[test]

@@ -39,12 +39,21 @@ keeps the same lease and the files produced by its earlier stages.
 | Compile benchmark targets | `python scripts/clean-build.py bench --locked --workspace --no-run` |
 | Run STEP model regressions | `python scripts/clean-build.py test --locked -p pcb-scene3d --features step` |
 | Convert a component to GLB | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --features step,glb --example model2glb -- "part.step" "part.glb"` |
+| Repair models from code | `python scripts/clean-build.py run --locked -p pcb-scene3d --features step --example modeledit -- "OUTPUT_DIR"` |
 | Build optimized libraries | `python scripts/clean-build.py build --locked --release --workspace --all-features` |
+| Run the example on an imported board | `python scripts/clean-build.py run --locked -p field-viewer -- lid=on field=bump` |
+| Run the example of materials and interfaces | `python scripts/clean-build.py run --locked -p material-viewer` |
+| Run the example of an assembly | `python scripts/clean-build.py run --locked -p assembly-viewer` |
+| Run the example of the solids for analysis | `python scripts/clean-build.py run --locked -p analysis-viewer -- --report` |
+| Look at the contacts of an example assembly | `python scripts/clean-build.py run --locked -p contact-viewer` |
+| Measure contact checks of large assemblies | `python scripts/clean-build.py run --locked --release -p pcb-scene3d --example contacts` |
+| Measure bodies of known dimensions, in a window or as a check | `python scripts/clean-build.py run --locked -p measure-viewer`, with `-- --check` for the check |
 | Compile for WebGL 2 | `python scripts/clean-build.py build --locked -p ecad-egui --all-features --target wasm32-unknown-unknown` |
 | Build API documentation | `python scripts/clean-build.py doc --locked --workspace --no-deps --all-features` |
 
 The native interactive viewer and the WebGL 2 viewer are libraries. The application
-embedding the viewer owns launch and packaging. Install the web target with
+embedding the viewer owns launch and packaging. [The example](../examples/field-viewer/README.md) has
+its own window, pictures and web page. Install the web target with
 `rustup target add wasm32-unknown-unknown`. The web build resolves to
 `target/wasm32-unknown-unknown/debug/`, including `libecad_egui.rlib`.
 The model converter writes the specified output file. Choose an unused destination
@@ -57,9 +66,10 @@ editing the expected values. The table is evidence, never a cleanup input.
 
 ## Workspace ownership
 
-The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-draw`,
-`ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d` and the examples package. For standalone builds both Cargo target and build
-directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
+The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-field`, `ecad-draw`,
+`ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d`, the examples package and the runnable examples
+`analysis-viewer`, `assembly-viewer`, `contact-viewer`, `field-viewer`, `material-viewer` and
+`measure-viewer`, with `examples/shell` for the window, the pictures and the web start they share. For standalone builds both Cargo target and build directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.
 The GitHub Actions workflow runs lint, tests and the web build as one invocation.
 It restores no target cache. Formatting with `cargo fmt --all --check` does not

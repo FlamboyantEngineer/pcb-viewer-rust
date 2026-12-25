@@ -1,0 +1,21 @@
+[package]
+name = "analysis-viewer"
+description = "A runnable example of the solids for analysis: a window with a view for each question, a text report and pictures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ecad-egui = { path = "../../crates/ecad-egui" }
+ecad-field = { workspace = true }
+ecad-model = { workspace = true, features = ["serde"] }
+pcb-scene3d = { workspace = true }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+serde_json = { workspace = true }
+viewer-shell = { path = "../shell" }
+
+[lints]
+workspace = true

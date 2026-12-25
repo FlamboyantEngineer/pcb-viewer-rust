@@ -9,13 +9,18 @@ use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::{clip::FloatClip, single::SingleFloatOverlay};
 use i_overlay::string::clip::ClipRule;
 
+use crate::analysis::HoleRef;
 use crate::copper::Foil;
+use crate::edges::Band;
 use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
 use crate::surface::{Region, around, bounds, clipped, face};
+use crate::sweep::sweep;
 use crate::{Builder, mat};
 
 pub(super) struct Bore {
+    /// What it was drilled for.
+    pub hole: HoleRef,
     /// Finished aperture shared by the copper foils and shaft wall.
     pub ring: Vec<Xy>,
     pub span: LayerSpan,
@@ -23,8 +28,9 @@ pub(super) struct Bore {
     draw_plating: bool,
     /// Whether the hole belongs to a via.
     pub(super) via: bool,
-    /// A plated hole needs a slightly wider opening in the laminate.
-    clearance: Option<Vec<Xy>>,
+    /// A plated hole needs a wider opening in the laminate: slightly wider for a picture, by
+    /// the thickness of the plating for analysis ([`crate::Plate::hole_wall`]).
+    pub(super) clearance: Option<Vec<Xy>>,
     /// What closes the hole.
     pub(super) protection: ViaProtection,
     /// The foils at the two ends of a capped hole, which the cap closes.
@@ -41,33 +47,44 @@ impl Bore {
     /// single foil (a one-sided flexible tail) is drilled from that foil through its
     /// laminate.
     fn depths(&self, stack: &[Foil], levels: &Levels) -> Option<(f64, f64)> {
-        self.span_depths(stack, levels, false)
+        span_depths(self.span, stack, levels, false)
     }
 
     /// The depth cut in the body: [`Bore::depths`], except that a through hole pierces the
     /// whole laminate of the section, structural layers outside its outer foils included
     /// (a stiffener or a bare film over the first foil of a stack region).
     fn cut_depths(&self, stack: &[Foil], levels: &Levels) -> Option<(f64, f64)> {
-        let through =
-            self.span.contains(Layer::TOP_COPPER) && self.span.contains(Layer::BOTTOM_COPPER);
-        self.span_depths(stack, levels, through)
+        span_depths(self.span, stack, levels, is_through(self.span))
     }
+}
 
-    fn span_depths(&self, stack: &[Foil], levels: &Levels, whole: bool) -> Option<(f64, f64)> {
-        let mut crossed = stack.iter().filter(|f| self.span.contains(f.layer));
-        let top = crossed.next()?.z;
-        let (bottom, top) = match crossed.next_back() {
-            Some(bottom) if !whole => (bottom.z, top),
-            last => {
-                let bottom = last.map_or(top, |f| f.z);
-                (
-                    levels.laminate(Side::Bottom).min(bottom),
-                    levels.laminate(Side::Top).max(top),
-                )
-            }
-        };
-        (bottom < top).then_some((bottom, top))
-    }
+/// Whether a span goes from one outer layer to the other.
+pub(super) fn is_through(span: LayerSpan) -> bool {
+    span.contains(Layer::TOP_COPPER) && span.contains(Layer::BOTTOM_COPPER)
+}
+
+/// The depths between the outermost foils a span crosses, or of the `whole` section. A span that
+/// goes through everything has the whole section too where that has a single foil. Of any other
+/// span with one foil here there is nothing between foils.
+fn span_depths(
+    span: LayerSpan,
+    stack: &[Foil],
+    levels: &Levels,
+    whole: bool,
+) -> Option<(f64, f64)> {
+    let mut crossed = stack.iter().filter(|f| span.contains(f.layer));
+    let top = crossed.next()?.z;
+    let last = crossed.next_back();
+    let bottom = last.map_or(top, |f| f.z);
+    let (bottom, top) = if whole || (stack.len() == 1 && is_through(span)) {
+        (
+            levels.laminate(Side::Bottom).min(bottom),
+            levels.laminate(Side::Top).max(top),
+        )
+    } else {
+        (bottom, top)
+    };
+    (bottom < top).then_some((bottom, top))
 }
 
 /// How far fill stays below a cap or an inner foil, millimetres, so that their faces do not
@@ -97,46 +114,25 @@ pub(super) fn widest_disc(via: &Via) -> i64 {
         .unwrap_or(0)
 }
 
-/// For each ring, whether its box overlaps the box of another ring. A sweep along the axis
-/// on which the rings are spread wider.
+/// For each ring, whether its box overlaps the box of another ring.
 fn crowded(rings: &[&Vec<Xy>]) -> Vec<bool> {
     let boxes: Vec<_> = rings
         .iter()
         .map(|r| bounds(std::slice::from_ref(*r)).unwrap_or([0.0; 4]))
         .collect();
-    let spread = |k: usize| {
-        let (lo, hi) = boxes
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| {
-                (lo.min(b[k]), hi.max(b[k]))
-            });
-        hi - lo
-    };
-    let (along, across) = if spread(1) > spread(0) {
-        (1, 0)
-    } else {
-        (0, 1)
-    };
-    let mut order: Vec<usize> = (0..boxes.len()).collect();
-    order.sort_unstable_by(|&a, &b| boxes[a][along].total_cmp(&boxes[b][along]));
     let mut out = vec![false; boxes.len()];
-    for (at, &i) in order.iter().enumerate() {
-        let a = &boxes[i];
-        for &j in &order[at + 1..] {
-            let b = &boxes[j];
-            if b[along] >= a[along + 2] {
-                break;
-            }
-            if a[across] < b[across + 2] && b[across] < a[across + 2] {
-                out[i] = true;
-                out[j] = true;
-            }
+    sweep(&boxes, 0.0, |i, j| {
+        let (a, b) = (&boxes[i], &boxes[j]);
+        // Boxes that only touch do not overlap.
+        if (0..2).all(|k| a[k] < b[k + 2] && b[k] < a[k + 2]) {
+            out[i] = true;
+            out[j] = true;
         }
-    }
+    });
     out
 }
 
-fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
+pub(super) fn ccw(mut ring: Vec<Xy>) -> Vec<Xy> {
     if ring_area(&ring) < 0.0 {
         ring.reverse();
     }
@@ -154,7 +150,8 @@ impl Builder<'_> {
                     .iter()
                     .all(|&l| stack.iter().any(|f| f.layer == l))
         };
-        let mut add = |drill: Drill,
+        let mut add = |hole: HoleRef,
+                       drill: Drill,
                        position: Point,
                        rotation: f64,
                        plated: bool,
@@ -176,7 +173,7 @@ impl Builder<'_> {
             let clearance = plated.then(|| {
                 // Grow both dimensions of a slot equally. This leaves the two
                 // arc centres and the straight section in their original places.
-                let extra = 2 * clearance(drill.diameter);
+                let extra = 2 * self.wall_of(drill.diameter);
                 let cut = Drill {
                     diameter: drill.diameter.saturating_add(extra),
                     slot_length: drill.slot_length.map(|n| n.saturating_add(extra)),
@@ -192,6 +189,7 @@ impl Builder<'_> {
                     .collect())
             });
             bores.push(Bore {
+                hole,
                 ring,
                 span,
                 draw_plating: plated && show,
@@ -204,6 +202,7 @@ impl Builder<'_> {
         for (i, p) in self.board.pads.iter().enumerate() {
             if let Some(d) = p.drill {
                 add(
+                    HoleRef::Pad(i),
                     d,
                     p.position,
                     p.rotation,
@@ -229,7 +228,7 @@ impl Builder<'_> {
         // A missing endpoint in a flex section does not invalidate a span
         // declared for the whole board. Apply the same depth rule as vias.
         let board_layers = self.region.map(|_| self.board.copper_layers());
-        for h in &self.board.holes {
+        for (i, h) in self.board.holes.iter().enumerate() {
             let span = h
                 .span
                 .filter(|s| {
@@ -243,6 +242,7 @@ impl Builder<'_> {
                 .unwrap_or(LayerSpan::THROUGH);
             if self.region.is_none() || crosses_section(span) {
                 add(
+                    HoleRef::Hole(i),
                     h.drill,
                     h.position,
                     0.0,
@@ -253,7 +253,7 @@ impl Builder<'_> {
                 );
             }
         }
-        for v in &self.board.vias {
+        for (i, v) in self.board.vias.iter().enumerate() {
             // Missing or coincident endpoints cannot identify a drilled depth.
             let drilled = if self.region.is_some() {
                 crosses_section(v.span)
@@ -265,8 +265,9 @@ impl Builder<'_> {
                 if bounds(std::slice::from_ref(&ring)).is_none_or(|b| self.off_board(&b)) {
                     continue;
                 }
-                let cut = v.drill.saturating_add(2 * clearance(v.drill));
+                let cut = v.drill.saturating_add(2 * self.wall_of(v.drill));
                 bores.push(Bore {
+                    hole: HoleRef::Via(i),
                     ring,
                     span: v.span,
                     draw_plating: self.on_net(v.net),
@@ -285,6 +286,13 @@ impl Builder<'_> {
             });
         }
         bores
+    }
+
+    /// How much wider than the hole the opening in the laminate is, on each side.
+    fn wall_of(&self, diameter: i64) -> i64 {
+        self.plating
+            .hole_wall
+            .unwrap_or_else(|| clearance(diameter))
     }
 
     /// A disc around a via: its land on a layer ([`Via::land_on`], as in 2D), its mask
@@ -315,7 +323,7 @@ impl Builder<'_> {
         ecad_draw::board::board_area_with(board, |c| self.ring(c))
     }
 
-    pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
+    pub(super) fn body(&mut self, stack: &[Foil], bores: &[Bore], bands: &[Band], area: &Region) {
         let top_face = self.levels.laminate(Side::Top);
         let bottom_face = self.levels.laminate(Side::Bottom);
         let substrate = if self.region.is_some_and(|r| r.is_flex) {
@@ -340,43 +348,64 @@ impl Builder<'_> {
                 }
             }
         }
+        // Plating takes the place of the laminate at the edge.
+        let mut set_back = Vec::new();
+        for band in bands {
+            if let Some((bottom, top)) = self.band_depths(band, stack) {
+                levels.extend([bottom, top]);
+                set_back.push((bottom, top, &band.region));
+            }
+        }
         levels.sort_unstable_by(f64::total_cmp);
         levels.dedup();
-        let mut previous: Vec<Vec<Vec<Xy>>> = Vec::new();
+        let mut sections = Vec::new();
         for &[lo, hi] in levels.array_windows::<2>() {
             let holes: Vec<_> = cuts
                 .iter()
                 .filter(|(a, b, _)| *a < hi && *b > lo)
                 .map(|(_, _, ring)| (*ring).clone())
                 .collect();
-            let current = area.overlay(&holes, OverlayRule::Difference, FillRule::NonZero);
-            // At a change in the drilled section only its exposed floors and
-            // ceilings get end faces. No internal sheets span the solid core.
-            if previous.is_empty() {
-                for shape in &current {
-                    faces.flat(shape, lo, false);
-                }
-            } else {
-                for shape in previous.overlay(&current, OverlayRule::Difference, FillRule::NonZero)
-                {
-                    faces.flat(&shape, lo, true);
-                }
-                for shape in current.overlay(&previous, OverlayRule::Difference, FillRule::NonZero)
-                {
-                    faces.flat(&shape, lo, false);
-                }
+            let mut current = area.overlay(&holes, OverlayRule::Difference, FillRule::NonZero);
+            let plated: Region = (set_back.iter())
+                .filter(|(a, b, _)| *a < hi && *b > lo)
+                .flat_map(|(_, _, region)| (*region).clone())
+                .collect();
+            if !plated.is_empty() {
+                current = current.overlay(&plated, OverlayRule::Difference, FillRule::NonZero);
             }
-            for shape in &current {
-                for (i, ring) in shape.iter().enumerate() {
-                    edges.wall(ring, lo, hi, i == 0);
-                }
-            }
-            previous = current;
+            sections.push((lo, hi, current));
         }
-        for shape in &previous {
-            faces.flat(shape, top_face, true);
-        }
+        stacked(&mut faces, &mut edges, &sections);
         self.scene.meshes.extend([faces, edges]);
+    }
+
+    /// The depths of a plated edge within the laminate.
+    fn band_depths(&self, band: &Band, stack: &[Foil]) -> Option<(f64, f64)> {
+        let whole = is_through(band.span);
+        let (bottom, top) = span_depths(band.span, stack, &self.levels, whole)?;
+        let bottom = bottom.max(self.levels.laminate(Side::Bottom));
+        let top = top.min(self.levels.laminate(Side::Top));
+        (bottom < top).then_some((bottom, top))
+    }
+
+    /// The plated edges between the outer foils, which reach over them ([`Builder::surface`]).
+    pub(super) fn edge_plating(
+        &mut self,
+        stack: &[Foil],
+        bores: &[Bore],
+        bands: &[Band],
+        area: &Region,
+    ) {
+        let mut plating = Mesh::new("edge_plating", mat::COPPER);
+        let holes: Region = bores.iter().map(|b| vec![b.ring.clone()]).collect();
+        for band in bands {
+            if let Some((bottom, top)) = self.band_depths(band, stack) {
+                for shape in clipped(band.region.clone(), area, &holes) {
+                    plating.prism(&shape, bottom, top);
+                }
+            }
+        }
+        self.scene.meshes.push(plating);
     }
 
     pub(super) fn barrels(&mut self, stack: &[Foil], bores: &[Bore], area: &[Vec<Vec<Xy>>]) {
@@ -507,6 +536,36 @@ impl Builder<'_> {
             face(&mut fill, &clipped(discs, &area, &Vec::new()), z, up);
         }
         self.scene.meshes.push(fill);
+    }
+}
+
+/// A body given as its sections from the bottom up: walls into `edges`, the rest into `faces`.
+/// Where the section changes, only the floors and ceilings that show get a face; no sheet spans
+/// the solid.
+pub(super) fn stacked(faces: &mut Mesh, edges: &mut Mesh, sections: &[(f64, f64, Region)]) {
+    let mut previous: Option<(f64, &Region)> = None;
+    for (lo, hi, current) in sections {
+        let below = previous.filter(|(top, below)| top.total_cmp(lo).is_eq() && !below.is_empty());
+        if let Some((top, region)) = previous.filter(|_| below.is_none()) {
+            face(faces, region, top, true);
+        }
+        if let Some((_, below)) = below {
+            let less =
+                |a: &Region, b: &Region| a.overlay(b, OverlayRule::Difference, FillRule::NonZero);
+            face(faces, &less(below, current), *lo, true);
+            face(faces, &less(current, below), *lo, false);
+        } else {
+            face(faces, current, *lo, false);
+        }
+        for shape in current {
+            for (i, ring) in shape.iter().enumerate() {
+                edges.wall(ring, *lo, *hi, i == 0);
+            }
+        }
+        previous = Some((*hi, current));
+    }
+    if let Some((top, region)) = previous {
+        face(faces, region, top, true);
     }
 }
 

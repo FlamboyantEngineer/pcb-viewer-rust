@@ -16,6 +16,11 @@ and Gerber live in sibling repositories and fill the same model.
 
 ![Schematic sheet with power supply, microcontroller, memory, LEDs and a header](docs/images/schematic.png)
 
+![Board before and after a model edit: a housing lacks a side, then is closed, and a seal is split from its plate](docs/images/model-edit.png)
+
+Left, two housings lack a side, and a plate is one solid with its seal. Right, one housing was closed and the seal is
+a body of its own, both through [the model editing API](specs/MODEL-EDIT.md).
+
 ![Stack-up of an eight-layer board from the side, with micro, blind, buried and through vias and a table of materials](docs/images/stackup.png)
 
 All pictures come from the demo designs in `examples/`; see [how to make them](docs/images/README.md).
@@ -31,7 +36,8 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 | [`ecad-svg`](crates/ecad-svg/README.md) | Boards and sheets as SVG |
 | [`ecad-raster`](crates/ecad-raster/README.md) | PNG captures and pixel checks, without a GPU |
 | [`ecad-egui`](crates/ecad-egui/README.md) | Interactive 2D and 3D views for egui, on the desktop and the web |
-| [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, component model loaders, GLB export |
+| [`ecad-field`](crates/ecad-field/README.md) | Sampled fields on a board, without a renderer: validity, grids, colour scales |
+| [`pcb-scene3d`](crates/pcb-scene3d/README.md) | 3D scene, closed solids for analysis, contacts and clashes of bodies, component model loaders, GLB export |
 
 ## What is supported
 
@@ -41,8 +47,10 @@ All pictures come from the demo designs in `examples/`; see [how to make them](d
 | Boards | Any layer count, blind vias, filled, capped and plugged vias, slots, negative planes, flexible regions, knockout text | Pouring copper, design rule checks |
 | Schematics | Hierarchy, repeated sheets, multi-unit parts, buses, harnesses, variants | Electrical rule checks, simulation |
 | Component models | STEP (feature `step`), VRML 2.0, STL, extruded shapes | VRML 1.0, OBJ and glTF as input |
-| Export | SVG, PNG, GLB, JSON | PDF, STEP, fabrication files |
+| Model repair | STEP in parts: fetch, close, sew, split, replace; any format whole | Curved faces without a CAD program |
+| Export | SVG, PNG, GLB, JSON, repaired STEP models | PDF, STEP of boards, fabrication files |
 | Text | Stroke font, two bundled outline fonts | Chinese, Japanese and Korean stroke glyphs, kerning |
+| Assemblies | Contacts, gaps and overlaps of bodies, with areas and depths | Bonds, forces, thermal contact |
 | Views | egui with the `glow` renderer, WebGL 2 | egui with `wgpu`; editing |
 
 ## Install
@@ -164,6 +172,8 @@ with `depth_buffer: 24`.
 ## Documentation
 
 - [Specifications](specs/README.md): what each crate promises, with limits and known gaps.
+- [Analysis viewer](examples/analysis-viewer/README.md): a board as closed solids, with plated edges and castellations.
+- [Measure viewer](examples/measure-viewer/README.md): distances, clearances, angles, radii and areas of known bodies in 3D.
 - [Model conventions](specs/CONVENTIONS.md): units, axes, bottom-side parts, text rotation, polarity.
   Read this first when you write a reader or a renderer.
 - API documentation: `python3 scripts/clean-build.py doc --locked --workspace --no-deps --all-features`,

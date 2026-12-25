@@ -1,5 +1,7 @@
 in vec3 v_normal;
 in vec3 v_position;
+in vec3 v_own;
+in vec3 v_own_normal;
 uniform vec4 u_color;
 uniform vec3 u_emissive;
 // A highlighted net's colour and strength; the background and how far to fade toward it.
@@ -9,6 +11,15 @@ uniform vec3 u_view;
 uniform vec3 u_eye;
 uniform int u_surface;
 uniform vec2 u_finish;
+// How much of a surface around a field is seen, and the width in pixels of the gaps that let a
+// field show through a highlight; 0 without gaps.
+uniform float u_ghost;
+uniform float u_gaps;
+// What is known of the material (Sign in material/look.rs); 0 for a plain colour.
+uniform int u_pattern;
+// The size of a pattern on its surface, in the unit of the mesh or, on cut faces and interfaces, in
+// millimetres of the scene.
+uniform float u_period;
 out vec4 out_color;
 
 const int MODEL = 0;
@@ -22,6 +33,7 @@ const int SILKSCREEN = 7;
 const int SOLDER_PASTE = 8;
 const int FLEX_LAMINATE = 9;
 const int VIA_FILL = 10;
+const int CUT = 11;
 
 const float TAU = 6.28318530718;
 
@@ -196,10 +208,81 @@ vec3 boardColor(vec3 n, float pixelsize) {
     return displayRGB(color);
 }
 
+// Where a point is on its surface, in patterns: along the two axes that the surface faces least. The
+// small differences keep a face at 45 degrees from changing between two of them.
+vec2 onSurface(vec3 p, vec3 n) {
+    vec3 facing = abs(n) * vec3(1.0, 1.001, 1.002);
+    vec2 at = facing.z >= max(facing.x, facing.y) ? p.xy : facing.y >= facing.x ? p.xz : p.yz;
+    return at / max(u_period, 1e-6);
+}
+
+// How much of a pixel lies in a band around the middle of each unit. Bands finer than the pixels
+// become their mean, so that nothing flickers from afar.
+float band(float x, float width) {
+    float pixel = max(fwidth(x), 1e-6);
+    float cover = clamp((0.5 * width - abs(fract(x) - 0.5)) / pixel + 0.5, 0.0, 1.0);
+    return mix(cover, width, smoothstep(0.3, 0.7, pixel));
+}
+
+float dots(vec2 at, float radius) {
+    float pixel = max(max(fwidth(at.x), fwidth(at.y)), 1e-6);
+    float cover = clamp((radius - length(fract(at) - 0.5)) / pixel + 0.5, 0.0, 1.0);
+    return mix(cover, 0.5 * TAU * radius * radius, smoothstep(0.3, 0.7, pixel));
+}
+
+// A cut face is flat, without light, and hatched as in a section drawing.
+vec3 cutColor(vec3 n) {
+    vec2 at = onSurface(v_position, n);
+    return u_color.rgb * (1.0 - 0.28 * band(at.x + at.y, 0.14));
+}
+
+const int ESTIMATED = 1;
+const int MISSING = 2;
+const int CONFLICTING = 3;
+const int STALE = 4;
+const int FIRST_SIDE = 5;
+const int SECOND_SIDE = 6;
+
+// Signs that lie on the surface as a print does, lit as it is.
+vec3 signed(vec3 color, vec3 n) {
+    vec2 at = onSurface(v_own, v_own_normal);
+    float light = dot(u_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float shade = 0.6 + 0.4 * abs(dot(n, u_view));
+    vec3 ink = vec3(light > 0.45 ? 0.08 : 0.92);
+    float cover = 0.0;
+    if (u_pattern == ESTIMATED) {
+        cover = dots(at, 0.23);
+    } else if (u_pattern == MISSING) {
+        ink = vec3(0.26);
+        cover = band(0.7 * (at.x + at.y), 0.3);
+    } else if (u_pattern == CONFLICTING) {
+        ink = vec3(0.82, 0.10, 0.18);
+        cover = max(band(0.7 * (at.x + at.y), 0.22), band(0.7 * (at.x - at.y), 0.22));
+    } else if (u_pattern == STALE) {
+        ink = vec3(1.0, 0.74, 0.18);
+        float row = floor(at.y * 1.5);
+        // Every other row starts half a dash later.
+        float along = abs(fract(0.75 * at.x + 0.5 * mod(row, 2.0)) - 0.5);
+        float pixel = max(0.75 * fwidth(at.x), 1e-6);
+        float dash = clamp((0.3 - along) / pixel + 0.5, 0.0, 1.0);
+        cover = band(at.y * 1.5, 0.36) * mix(dash, 0.6, smoothstep(0.3, 0.7, pixel));
+    }
+    return mix(color, ink * shade, cover);
+}
+
 void main() {
+    // The two sides of an interface lie on each other: each leaves every other stripe to the other.
+    if (u_pattern >= FIRST_SIDE) {
+        vec2 at = onSurface(v_position, v_normal);
+        float stripe = fract(at.x + at.y);
+        if ((stripe < 0.5) != (u_pattern == FIRST_SIDE)) discard;
+    }
+    if (u_gaps > 0.0 && fract((gl_FragCoord.x + gl_FragCoord.y) / (3.0 * u_gaps)) > 0.34) discard;
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
-    vec3 color = u_surface == MODEL ? modelColor(n) : boardColor(n, pixelsize);
+    if (clipped(v_position)) discard;
+    vec3 color = u_surface == MODEL ? modelColor(n) : u_surface == CUT ? cutColor(n) : boardColor(n, pixelsize);
+    if (u_pattern > 0 && u_surface == MODEL) color = signed(color, n);
     if (u_tint.a > 0.0) {
         // Keep the surface's light and shade under the net's colour.
         float shade = dot(color, vec3(0.2126, 0.7152, 0.0722));
@@ -209,5 +292,6 @@ void main() {
     // egui's blend function expects premultiplied display colours.
     // Models keep their material alpha (VRML transparency, STEP transparency, model opacity).
     float opacity = (u_surface == FLEX_LAMINATE || u_surface == MODEL) ? u_color.a : 1.0;
+    opacity *= u_ghost;
     out_color = vec4(color * opacity, opacity);
 }
