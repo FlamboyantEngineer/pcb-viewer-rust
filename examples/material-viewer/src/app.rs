@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ecad_egui::material::{Channel, Group, MaterialEvent, Others, RegionId, material_legend};
 use ecad_egui::{Clip, FieldLayer, Scene3dView, color_legend};
-use ecad_field::{ColorScale, FieldError, FieldInfo, Plane, Samples, Transform};
+use ecad_field::{ColorScale, FieldError, FieldInfo, Plane, Samples};
 use eframe::egui::{Panel, Rect, ScrollArea, Ui};
 
 use crate::assembly::Assembly;
@@ -251,9 +251,7 @@ fn height(assembly: &Assembly) -> Result<FieldLayer, FieldError> {
         if !["housing", "lid"].contains(&&*mesh.name) {
             continue;
         }
-        let place = Transform::new(mesh.transform.map(f64::from))?;
-        let heights = mesh.positions().map(|p| place.point(p.map(f64::from))[2]);
-        let values: Vec<f32> = heights.map(|z| z as f32).collect();
+        let values: Vec<f32> = mesh.scene_points().map(|p| p[2] as f32).collect();
         layer.on_vertices(&assembly.data, mesh.id, Samples::new(values))?;
     }
     Ok(layer)

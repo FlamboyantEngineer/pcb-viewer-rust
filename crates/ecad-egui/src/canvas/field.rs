@@ -10,7 +10,7 @@ use super::DrawingView;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind};
-use crate::field::{FieldLayer, Probe};
+use crate::field::{FieldLayer, Probe, same_layers};
 use crate::scene3d::{CpuMesh, Scene3dData};
 
 /// The fields of a 2D view.
@@ -20,6 +20,20 @@ pub(super) struct CanvasFields {
     bound: Arc<Vec<Bound>>,
     gpu: Arc<Mutex<FieldGpu>>,
     picker: Picker,
+    /// Whether the picker has none of the surfaces of layers or scenes that are gone.
+    swept: bool,
+}
+
+impl CanvasFields {
+    /// The picker without the surfaces that are gone. Frames that play bring new ones each time.
+    fn picker(&mut self) -> &mut Picker {
+        if !self.swept {
+            self.swept = true;
+            let own = self.layers.iter().flat_map(|l| l.own_surfaces());
+            self.picker.retain(self.scene.meshes.iter().chain(own));
+        }
+        &mut self.picker
+    }
 }
 
 /// The key of the drawing's layer that a mesh belongs to. `None` for the laminate and the hole
@@ -43,34 +57,27 @@ impl DrawingView {
     /// Shows fields on the board drawn, the last on top, under the selection and the overlays.
     /// `scene` is the board's scene, as the 3D view has it. Its layers follow this view's own
     /// switches; components and added bodies are not shown. Needs egui's `glow` renderer; without
-    /// it ([`Self::fields_unavailable`]) the probes still work. An empty list ends it.
+    /// it ([`Self::fields_unavailable`]) the probes still work. An empty list shows none, and keeps
+    /// what is on the GPU for as long as the host holds the samples.
     pub fn set_fields(&mut self, scene: &Arc<Scene3dData>, layers: Vec<Arc<FieldLayer>>) {
-        if layers.is_empty() {
-            self.fields = None;
+        let Some(f) = &mut self.fields else {
+            self.fields = (!layers.is_empty()).then(|| CanvasFields {
+                scene: Arc::clone(scene),
+                bound: Arc::new(bind(scene, &layers)),
+                layers,
+                gpu: Arc::default(),
+                picker: Picker::default(),
+                swept: true,
+            });
+            return;
+        };
+        if Arc::ptr_eq(&f.scene, scene) && same_layers(&f.layers, &layers) {
             return;
         }
-        if let Some(f) = &mut self.fields {
-            let same_scene = Arc::ptr_eq(&f.scene, scene);
-            let same = f.layers.len() == layers.len()
-                && f.layers.iter().zip(&layers).all(|(a, b)| Arc::ptr_eq(a, b));
-            if same_scene && same {
-                return;
-            }
-            if !same_scene {
-                f.picker.retain(&scene.meshes);
-                f.scene = Arc::clone(scene);
-            }
-            f.bound = Arc::new(bind(scene, &layers));
-            f.layers = layers;
-            return;
-        }
-        self.fields = Some(CanvasFields {
-            scene: Arc::clone(scene),
-            bound: Arc::new(bind(scene, &layers)),
-            layers,
-            gpu: Arc::default(),
-            picker: Picker::default(),
-        });
+        f.bound = Arc::new(bind(scene, &layers));
+        f.scene = Arc::clone(scene);
+        f.layers = layers;
+        f.swept = false;
     }
 
     /// Whether fields cannot be drawn on this machine. Known after the first frame with one.
@@ -112,6 +119,7 @@ impl DrawingView {
     /// fields only: what the drawing has there does not matter.
     pub fn probe_at(&mut self, at: Pt) -> Option<Probe> {
         let mut f = self.fields.take()?;
+        f.picker();
         let [x, y] = [at[0] - f.scene.origin[0], at[1] - f.scene.origin[1]].map(f64::from);
         // Outside of any board, looking at it.
         let side = if self.camera.mirrored { -1.0 } else { 1.0 };
@@ -166,4 +174,47 @@ pub(super) fn view_proj(camera: &Camera2d, rect: Rect, origin: [f32; 2]) -> [f32
     m[13] = (origin[1] - camera.center[1]) * sy;
     m[15] = 1.0;
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::{ResultSurface, SurfaceSamples};
+    use ecad_draw::board::{BoardOptions, board_drawing};
+    use ecad_field::{ColorScale, FieldInfo, Samples, Transform};
+
+    fn frame(scene: &Scene3dData, value: f32) -> Arc<FieldLayer> {
+        let scale = ColorScale::linear(0.0, 10.0).unwrap();
+        let mut layer = FieldLayer::new(scene, FieldInfo::default(), scale);
+        let surface = ResultSurface {
+            name: "result",
+            positions: &[[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+            indices: &[0, 1, 2],
+            transform: Transform::default(),
+            on: None,
+        };
+        let samples = SurfaceSamples::Triangles(Samples::new(vec![value]));
+        layer.on_surface(scene, &surface, samples).unwrap();
+        Arc::new(layer)
+    }
+
+    /// PV-FIELD-4.10
+    #[test]
+    fn surfaces_of_frames_that_are_gone_are_forgotten() {
+        let board = ecad_model::Board::default();
+        let drawing = board_drawing(&board, &BoardOptions::default());
+        let mut view = DrawingView::new(Arc::new(drawing));
+        let scene = Arc::new(Scene3dData::default());
+        for value in [1.0, 2.0, 3.0, 4.0, 5.0] {
+            view.set_fields(&scene, vec![frame(&scene, value)]);
+            let probe = view.probe_at([1.0, 1.0]).unwrap();
+            assert_eq!(probe.reading.value(), Some(value));
+            assert_eq!(view.fields.as_mut().unwrap().picker().len(), 1);
+        }
+        let gpu = Arc::clone(&view.fields.as_ref().unwrap().gpu);
+        view.set_fields(&scene, Vec::new());
+        assert_eq!(view.probe_at([1.0, 1.0]), None);
+        view.set_fields(&scene, vec![frame(&scene, 1.0)]);
+        assert!(Arc::ptr_eq(&gpu, &view.fields.as_ref().unwrap().gpu));
+    }
 }

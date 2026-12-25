@@ -52,15 +52,19 @@ modules in those files, and `field-viewer --verify` for the pixels.
   position.
 - **3.3** `on_vertices` mixes over each triangle, `on_triangles` and `on_cells` give flat colours,
   `on_grid` reads a grid at each point no farther than `reach` from it.
-- **3.4** `on_surface` takes a mesh of the host with its own triangles and a transform. With `on` it is
-  shown and hidden with that mesh.
+- **3.4** `SurfaceMesh::new` takes a mesh of the host with its own triangles and a transform. With `on` it
+  is shown and hidden with that mesh. It is made once: layers that put samples `on` it share its
+  triangles. `on_surface` does both for a surface that is used once.
 - **3.5** `FieldInfo` has the field, its name, its unit and its frame. A frame is matched by every bit of
   its index, time, frequency and phase.
-- **3.6** `FineSurface` divides the large triangles of a body until no edge is longer than a step, so
-  that `on_fine` can give every side values of its own. Triangles beside each other are divided at the
+- **3.6** `SurfaceMesh::divided` divides the large triangles of a body until no edge is longer than a step, so
+  that `on` can give every side values of its own. Triangles beside each other are divided at the
   same points. It is made once and shared by the layers of all frames.
 - **3.7** `FieldLayer::turned` gives the layer of a `Cycle` at the phase of another frame, with the same
   scale. Samples that are not of a cycle and a frame without a phase are refused.
+- **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
+  layers at one height, a divided surface for other large triangles, and else the vertices. It keeps the
+  divided surfaces while the scene has the same revision.
 
 ## PV-FIELD-4 Drawing
 
@@ -73,7 +77,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **4.4** Another scale, camera or visibility uploads no samples and no mesh, and neither does a grid that
   only moved. New samples upload only themselves. The same samples under another map of cells, on
   triangles in place of cells or in rows of another length are uploaded again: what is drawn is always
-  what a probe reads.
+  what a probe reads. Values on triangles or cells serve every mesh with that many triangles.
 - **4.10** Values that are not drawn stay on the GPU while the host holds their `Samples`, so a frame
   that comes round again uploads nothing. A view keeps at most 128 MiB each of values in buffers, of
   grids and of arrows and lines that it does not draw, the least recently drawn go first. Meshes that
@@ -118,6 +122,6 @@ modules in those files, and `field-viewer --verify` for the pixels.
 ## Known gaps
 
 - With `on_vertices` a field that bends within one large triangle is drawn and read as if it did not.
-  Use a grid there.
+  Use a grid or a `Sampler` there.
 - Where many surfaces of one height overlap in the 2D view, the last one drawn is seen; the 3D view
   has them at their own depths.

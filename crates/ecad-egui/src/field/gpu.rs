@@ -559,6 +559,9 @@ impl FieldGpu {
         flat: bool,
         resident: impl Fn(&CpuMesh) -> Option<(glow::VertexArray, i32)>,
     ) {
+        if self.context.is_none() && draws.is_empty() {
+            return;
+        }
         self.adopt(ContextId::of(gl));
         self.sweep(gl, draws);
         if draws.is_empty() {

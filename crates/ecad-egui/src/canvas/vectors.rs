@@ -7,10 +7,11 @@ use egui::{Pos2, Rect};
 
 use super::DrawingView;
 use super::field::{drawing_layer, view_proj};
+use crate::camera::Camera2d;
 use crate::field::vectors::gpu::VectorGpu;
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{self, VectorLayer, VectorProbe};
-use crate::scene3d::Scene3dData;
+use crate::scene3d::{Remembered, Scene3dData};
 
 /// The arrows and lines of a 2D view.
 pub(super) struct CanvasVectors {
@@ -19,7 +20,13 @@ pub(super) struct CanvasVectors {
     /// How far from the faces of the board something is still shown.
     reach: f32,
     gpu: Arc<Mutex<VectorGpu>>,
+    /// The last answer of [`DrawingView::vector_at`].
+    last: Remembered<Asked, Option<VectorProbe>>,
 }
+
+/// What the answer depends on beside the layers given: the place, the camera, where the view is and
+/// which layers are shown.
+type Asked = (Pos2, Camera2d, Rect, Vec<usize>);
 
 impl DrawingView {
     /// Shows arrows and lines over the fields, the last on top, under the selection and the
@@ -29,15 +36,14 @@ impl DrawingView {
     ///
     /// Each layer comes with the snapshot its field shows now, as in
     /// [`Scene3dView::set_vectors`](crate::Scene3dView::set_vectors). Needs egui's `glow` renderer.
-    /// An empty list ends it.
+    /// An empty list shows none, and keeps what is on the GPU for as long as the host holds the layers.
     pub fn set_vectors(
         &mut self,
         scene: &Arc<Scene3dData>,
         layers: Vec<(Arc<VectorLayer>, SnapshotKey)>,
         reach: f32,
     ) {
-        if layers.is_empty() {
-            self.vectors = None;
+        if self.vectors.is_none() && layers.is_empty() {
             return;
         }
         let old = self.vectors.take();
@@ -47,6 +53,7 @@ impl DrawingView {
             layers: same.map_or_else(|| Arc::new(layers), |v| Arc::clone(&v.layers)),
             reach,
             gpu: old.map(|v| v.gpu).unwrap_or_default(),
+            last: Remembered::default(),
         });
     }
 
@@ -86,12 +93,18 @@ impl DrawingView {
 
     /// The arrow or line at a screen position of the last frame, also without the pointer there. The
     /// board hides none.
-    pub fn vector_at(&self, at: Pos2) -> Option<VectorProbe> {
+    pub fn vector_at(&mut self, at: Pos2) -> Option<VectorProbe> {
         let v = self.vectors.as_ref()?;
-        let sight = self.vector_sight(v, self.last_rect);
         let shown = self.shown_vectors(v);
-        let layers = shown.iter().map(|i| (*i, &*v.layers[*i].0));
-        pick(&sight, layers, at, |_, _| true).map(|p| p.0)
+        let key = (at, self.camera, self.last_rect, shown);
+        if let Some(known) = v.last.get(&key) {
+            return known;
+        }
+        let sight = self.vector_sight(v, self.last_rect);
+        let layers = key.3.iter().map(|i| (*i, &*v.layers[*i].0));
+        let probe = pick(&sight, layers, at, |_, _| true).map(|p| p.0);
+        let v = self.vectors.as_mut()?;
+        v.last.put(key, probe)
     }
 
     pub(super) fn paint_vectors(&self, painter: &egui::Painter, rect: Rect) {

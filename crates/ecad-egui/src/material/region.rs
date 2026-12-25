@@ -97,16 +97,10 @@ type Print = (Weak<[f32]>, Weak<[u32]>, u64, f64);
 
 /// The area of some triangles of a mesh, in its own unit.
 pub(crate) fn area(mesh: &CpuMesh, indices: &[u32]) -> f64 {
-    let vertices = mesh.vertices.as_chunks::<6>().0;
-    let at = |i: u32| {
-        let vertex = vertices.get(i as usize)?;
-        Some([vertex[0], vertex[1], vertex[2]].map(f64::from))
-    };
     let triangles = indices.as_chunks::<3>().0.iter();
-    let doubled = triangles.filter_map(|&[a, b, c]| {
-        let origin = at(a)?;
-        Some(length(cross(sub(at(b)?, origin), sub(at(c)?, origin))))
-    });
+    let doubled = triangles
+        .filter_map(|t| mesh.corners(*t))
+        .map(|[a, b, c]| length(cross(sub(b, a), sub(c, a))));
     doubled.sum::<f64>() / 2.0
 }
 

@@ -5,11 +5,10 @@ use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use ecad_field::{
-    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, Transform, V3,
-    Validity, blend,
+    ColorScale, FieldError, FieldInfo, FrameId, Grid2, Reading, Samples, Stats, V3, Validity, blend,
 };
 
-use super::{Inspect, SampleId};
+use super::{Inspect, ResultSurface, SampleId, SurfaceMesh};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Samples and how they belong to the surface they are on.
@@ -184,9 +183,6 @@ pub struct FieldLayer {
     /// What of its data is shown beside or in place of the values.
     pub inspect: Inspect,
 }
-
-/// The instance number of surfaces that a layer brings, which no scene has.
-pub(super) const OWN: u32 = u32::MAX;
 
 impl FieldLayer {
     /// A layer without values for `scene`. A view with a scene of another
@@ -396,86 +392,44 @@ impl FieldLayer {
         self.put(scene, mesh, SurfaceSamples::Grid { grid, reach })
     }
 
-    /// Adds a surface with its own triangles, for results on another mesh than the one drawn. It
-    /// lies a trace nearer to the eye than a surface of the scene at the same place. With `on` it
-    /// is shown only while that mesh is, and its probes name that mesh.
+    /// Puts samples on a [`SurfaceMesh`]. Layers that use one share its triangles, so new samples
+    /// upload themselves only. It lies a trace nearer to the eye than a surface of the scene at the
+    /// same place. One that belongs to a mesh is shown, hidden and cut with it, and its probes name
+    /// that mesh.
     ///
     /// # Errors
-    /// [`FieldError::Index`] for an index without a position or an `on` the scene lacks,
-    /// [`FieldError::Transform`] for a position that is not finite, and as [`Self::on_vertices`].
-    pub fn on_surface(
+    /// [`FieldError::Revision`] for another scene, and what [`Self::on_vertices`],
+    /// [`Self::on_cells`] or [`Self::on_grid`] refuses for samples of that kind.
+    pub fn on(
         &mut self,
         scene: &Scene3dData,
-        surface: &ResultSurface<'_>,
+        surface: &SurfaceMesh,
         samples: SurfaceSamples,
     ) -> Result<(), FieldError> {
-        if scene.revision() != self.revision {
+        if [surface.revision, scene.revision()] != [self.revision; 2] {
             return Err(FieldError::Revision);
         }
-        if let Some(id) = surface.on.filter(|id| scene.mesh(*id).is_none()) {
-            return Err(FieldError::Index {
-                index: id.index as usize,
-                len: scene.meshes.len(),
-            });
-        }
-        let mesh = surface.mesh(self.parts.len() as u32)?;
-        samples.check(&mesh)?;
+        samples.check(&surface.mesh)?;
         self.parts.push(Part {
             place: Place::Own {
-                mesh: Arc::new(mesh),
+                mesh: Arc::clone(&surface.mesh),
                 on: surface.on,
             },
             samples,
         });
         Ok(())
     }
-}
 
-/// Triangles that carry results and are not a mesh of the scene.
-#[derive(Debug, Clone, Copy)]
-pub struct ResultSurface<'a> {
-    /// A name for probes.
-    pub name: &'a str,
-    /// Corners, in a frame of their own.
-    pub positions: &'a [[f32; 3]],
-    /// Triangles.
-    pub indices: &'a [u32],
-    /// From that frame to the scene.
-    pub transform: Transform,
-    /// The mesh of the scene the results belong to.
-    pub on: Option<MeshId>,
-}
-
-impl ResultSurface<'_> {
-    fn mesh(&self, index: u32) -> Result<CpuMesh, FieldError> {
-        let len = self.positions.len();
-        if let Some(&i) = self.indices.iter().find(|i| **i as usize >= len) {
-            return Err(FieldError::Index {
-                index: i as usize,
-                len,
-            });
-        }
-        if !self.indices.len().is_multiple_of(3) {
-            return Err(FieldError::Length {
-                expected: self.indices.len().next_multiple_of(3),
-                got: self.indices.len(),
-            });
-        }
-        if !self.positions.as_flattened().iter().all(|v| v.is_finite()) {
-            return Err(FieldError::Transform);
-        }
-        let id = MeshId {
-            instance: OWN,
-            component: None,
-            index,
-        };
-        let transform = self.transform.matrix().map(|v| v as f32);
-        Ok(CpuMesh::plain(
-            id,
-            self.name,
-            self.positions,
-            self.indices,
-            transform,
-        ))
+    /// Puts samples on a surface that is used once: [`SurfaceMesh::new`] and [`Self::on`].
+    ///
+    /// # Errors
+    /// As those two.
+    pub fn on_surface(
+        &mut self,
+        scene: &Scene3dData,
+        surface: &ResultSurface<'_>,
+        samples: SurfaceSamples,
+    ) -> Result<(), FieldError> {
+        self.on(scene, &SurfaceMesh::new(scene, surface)?, samples)
     }
 }

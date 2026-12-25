@@ -9,7 +9,8 @@ use ecad_field::{
 };
 
 use super::Inspect;
-use super::layer::{FieldLayer, ResultSurface, SurfaceSamples};
+use super::layer::{FieldLayer, SurfaceSamples};
+use super::surface::ResultSurface;
 use crate::scene3d::Scene3dData;
 
 /// How far the values of a flat mesh may lie from the plane it is given for, in millimetres.

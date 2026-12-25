@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::field::{
-    FieldLayer, FineSurface, Pin, Probe, ResultSurface, SampleId, SurfaceSamples,
+    FieldLayer, Pin, Probe, ResultSurface, SampleId, Sampler, SurfaceMesh, SurfaceSamples,
 };
 use ecad_egui::scene3d::{CpuMesh, Scene3dData, Scene3dView, SceneLayer, ViewPreset};
 use ecad_egui::{Clip, DrawingView, Highlight, MeshId, Projection, Surroundings};
@@ -128,11 +128,7 @@ fn at_vertices(
 ) -> FieldLayer {
     let mut layer = empty(scene);
     for m in scene.meshes.iter().filter(|m| on(m)) {
-        let place = Transform::new(m.transform.map(f64::from)).unwrap();
-        let values: Vec<f32> = m
-            .positions()
-            .map(|p| f(place.point(p.map(f64::from))))
-            .collect();
+        let values: Vec<f32> = m.scene_points().map(&f).collect();
         layer
             .on_vertices(scene, m.id, Samples::new(values))
             .unwrap();
@@ -314,6 +310,66 @@ fn a_point_is_visible_through_an_opening_and_not_behind_a_body() {
     assert!(!shown.view.is_visible(beside), "outside the picture");
 }
 
+/// PV-FIELD-3.8
+#[test]
+fn a_function_that_bends_is_read_everywhere_on_copper_and_on_bodies() {
+    let bends = |[x, y, z]: V3| ((x * 1.1).sin() + (y * 0.9).cos() * 2.0 + z * z) as f32;
+    let data = Arc::new(scene());
+    let sampler = Sampler::new(601, 0.1);
+    let mut asked = 0;
+    let mut made = |lift: f32| {
+        let on = |m: &&CpuMesh| copper(m) || m.component.is_some();
+        let on = data.meshes.iter().filter(on).map(|m| m.id);
+        let mut layer = empty(&data);
+        let values = |points: &mut dyn ExactSizeIterator<Item = V3>| {
+            asked += 1;
+            Samples::new(points.map(|p| bends(p) + lift).collect::<Vec<f32>>())
+        };
+        sampler.put(&mut layer, &data, on, values).unwrap();
+        layer
+    };
+    let layer = made(0.0);
+    let mut shown = Shown::new(Arc::clone(&data), vec![layer]);
+    let body = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+    let (lo, hi) = body.bounds;
+    let side = [
+        hi[0],
+        f32::midpoint(lo[1], hi[1]) + 0.07,
+        f32::midpoint(lo[2], hi[2]),
+    ];
+    let places = [
+        ([-8.0, 2.0, 0.8], 89.0),
+        ([7.0, -3.0, 0.8], 40.0),
+        (side, 5.0),
+    ];
+    for lift in [0.0, 1.0] {
+        shown.view.set_fields(vec![Arc::new(made(lift))]);
+        for (place, pitch) in places {
+            (shown.view.camera.yaw, shown.view.camera.pitch) = (0.0, pitch);
+            let probe = shown.at(place).unwrap();
+            let value = probe.reading.value().unwrap();
+            assert!(
+                (value - lift - bends(probe.world)).abs() < 0.01,
+                "{probe:?}"
+            );
+        }
+    }
+    let on_faces = ["top_copper", "bottom_copper"];
+    let grids = data.meshes.iter().filter_map(|m| m.layer_id());
+    let flat = grids.filter(|l| on_faces.contains(l)).count();
+    let others = data
+        .meshes
+        .iter()
+        .filter(|m| copper(m) || m.component.is_some());
+    assert!(
+        asked <= 3 * (others.count() - flat + 2),
+        "one grid for each face: {asked}"
+    );
+    let nowhere = [MeshId::default(); 1].map(|m| MeshId { index: 999, ..m });
+    let put = sampler.put(&mut empty(&data), &data, nowhere, |_| Samples::new(vec![]));
+    assert!(matches!(put, Err(FieldError::Index { .. })));
+}
+
 /// PV-FIELD-3.6
 #[test]
 fn every_side_of_a_body_has_values_of_its_own_place() {
@@ -323,13 +379,15 @@ fn every_side_of_a_body_has_values_of_its_own_place() {
     };
     let data = Arc::new(scene());
     let body = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
-    let fine = FineSurface::of(&data, body.id, 0.1).unwrap();
+    let fine = SurfaceMesh::divided(&data, body.id, 0.1).unwrap();
     assert!(fine.is_divided());
-    assert_eq!(fine.mesh(), body.id);
+    assert_eq!(fine.mesh(), Some(body.id));
     let layer_at = |lift: f32| {
         let mut layer = empty(&data);
         let values: Vec<f32> = fine.points().map(|p| bends(p) + lift).collect();
-        layer.on_fine(&data, &fine, Samples::new(values)).unwrap();
+        layer
+            .on(&data, &fine, SurfaceSamples::Vertices(Samples::new(values)))
+            .unwrap();
         layer
     };
     let mut shown = Shown::new(Arc::clone(&data), vec![layer_at(0.0)]);
@@ -370,12 +428,16 @@ fn every_side_of_a_body_has_values_of_its_own_place() {
     shown.view.show_components = false;
     assert_eq!(shown.at(top).unwrap().field, None);
 
-    assert!(!FineSurface::of(&data, body.id, 1e3).unwrap().is_divided());
+    assert!(
+        !SurfaceMesh::divided(&data, body.id, 1e3)
+            .unwrap()
+            .is_divided()
+    );
     for step in [0.0, -1.0, f64::NAN] {
-        let made = FineSurface::of(&data, body.id, step);
+        let made = SurfaceMesh::divided(&data, body.id, step);
         assert_eq!(made.unwrap_err(), FieldError::Range);
     }
-    let tiny = FineSurface::of(&data, body.id, 1e-4);
+    let tiny = SurfaceMesh::divided(&data, body.id, 1e-4);
     assert_eq!(tiny.unwrap_err(), FieldError::Size);
 }
 
@@ -765,11 +827,15 @@ fn a_pin_keeps_its_place_when_the_triangles_change() {
     let data = Arc::new(scene());
     let body = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
     let fine = |step: f64| {
-        let surface = FineSurface::of(&data, body.id, step).unwrap();
+        let surface = SurfaceMesh::divided(&data, body.id, step).unwrap();
         let values: Vec<f32> = surface.points().map(linear).collect();
         let mut layer = empty(&data);
         layer
-            .on_fine(&data, &surface, Samples::new(values))
+            .on(
+                &data,
+                &surface,
+                SurfaceSamples::Vertices(Samples::new(values)),
+            )
             .unwrap();
         Arc::new(layer)
     };

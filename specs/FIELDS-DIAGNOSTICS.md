@@ -45,7 +45,7 @@ Places are in the scene, in millimetres with Z up.
 - **47.1** `Inspect::only_gaps` leaves out the values and shows each place without one by its reason.
   Missing data, which is otherwise not drawn, is striped blue.
 - **47.2** `FieldLayer::gaps` and `FieldPlane::gaps` list regions: samples side by side without a value
-  for the same reason. The largest come first.
+  for the same reason, also where the triangles do not share vertices. The largest come first.
 - **47.3** A region has its number of samples, its box, and as its place the sample nearest to its
   middle.
 - **47.4** The list has at most as many regions as asked for and says how many more there are.

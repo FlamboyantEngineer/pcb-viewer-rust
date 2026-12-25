@@ -48,10 +48,11 @@ pub use surface::Surface;
 pub use pcb_scene3d::SceneLayer;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use layers::Filter;
 
+use ecad_field::V3;
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use ecad_model::layer::Side;
@@ -126,6 +127,35 @@ impl CpuMesh {
         vertices.map(|&[x, y, z, ..]| [x, y, z])
     }
 
+    /// The same places in the scene.
+    pub fn scene_points(&self) -> impl ExactSizeIterator<Item = V3> {
+        let m = self.transform.map(f64::from);
+        self.positions().map(move |p| {
+            let [x, y, z] = p.map(f64::from);
+            [0, 1, 2].map(|k| m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k])
+        })
+    }
+
+    /// The corners of a triangle given by its indices, in the mesh's own frame.
+    pub(crate) fn corners(&self, indices: [u32; 3]) -> Option<[V3; 3]> {
+        Some(picking::face(self, indices)?.map(|p| p.map(f64::from)))
+    }
+
+    /// The corners of triangle `i`, in the mesh's own frame.
+    pub(crate) fn triangle(&self, i: usize) -> Option<[V3; 3]> {
+        self.corners(*self.indices.as_chunks::<3>().0.get(i)?)
+    }
+
+    /// For each vertex the first one at the same place. The triangles of most models have vertices of
+    /// their own, also where they touch.
+    pub(crate) fn first_at_place(&self) -> Vec<u32> {
+        let mut first = HashMap::new();
+        let places = (0..).zip(self.positions());
+        places
+            .map(|(i, p)| *first.entry(place_key(p)).or_insert(i))
+            .collect()
+    }
+
     /// A mesh that only carries samples: it has a place and no appearance.
     pub(crate) fn plain(
         id: MeshId,
@@ -188,6 +218,11 @@ impl CpuMesh {
     }
 }
 
+/// The same for two places that are one, as -0 and 0 are.
+pub(crate) fn place_key(p: [f32; 3]) -> [u32; 3] {
+    p.map(|v| (v + 0.0).to_bits())
+}
+
 /// A 3D scene snapshot. Clones share immutable vertex and index buffers.
 #[derive(Debug, Clone, Default)]
 pub struct Scene3dData {
@@ -215,6 +250,8 @@ pub struct Scene3dData {
     instances: BTreeMap<u32, instance::Instance>,
     /// Names where the instances are.
     arrangement: u64,
+    /// Where each mesh was in the list when it was first asked for.
+    index: OnceLock<HashMap<MeshId, usize>>,
 }
 
 fn to_srgb(c: [f32; 4]) -> [f32; 4] {
@@ -319,6 +356,7 @@ impl Scene3dData {
         mesh.bounds = b;
         // The meshes of one component, and those of the board, are pushed together.
         let same = self.meshes.iter().rev();
+        self.index = OnceLock::new();
         mesh.id = MeshId {
             instance: 0,
             component,
@@ -343,7 +381,20 @@ impl Scene3dData {
 
     /// The mesh with a name.
     pub fn mesh(&self, id: MeshId) -> Option<&CpuMesh> {
-        self.meshes.iter().find(|m| m.id == id)
+        self.meshes.get(self.mesh_index(id)?)
+    }
+
+    /// The place of a mesh in [`Self::meshes`].
+    pub(crate) fn mesh_index(&self, id: MeshId) -> Option<usize> {
+        let index = self.index.get_or_init(|| {
+            let ids = self.meshes.iter().enumerate();
+            // Of two with one name the first.
+            ids.rev().map(|(i, m)| (m.id, i)).collect()
+        });
+        let is_it = |i: &usize| self.meshes.get(*i).is_some_and(|m| m.id == id);
+        // The list is public and may have changed since.
+        let known = index.get(&id).copied().filter(is_it);
+        known.or_else(|| self.meshes.iter().position(|m| m.id == id))
     }
 
     /// Adds `other` again at another place, for an assembly of boards. Its meshes get `instance`
@@ -835,7 +886,7 @@ struct PickKey {
 
 /// The last answer to a question that is asked again in every frame, and what it depends on.
 #[derive(Debug)]
-struct Remembered<K, T>(Option<(K, T)>);
+pub(crate) struct Remembered<K, T>(Option<(K, T)>);
 
 impl<K, T> Default for Remembered<K, T> {
     fn default() -> Self {
@@ -844,18 +895,18 @@ impl<K, T> Default for Remembered<K, T> {
 }
 
 impl<K: PartialEq, T: Clone> Remembered<K, T> {
-    fn get(&self, key: &K) -> Option<T> {
+    pub(crate) fn get(&self, key: &K) -> Option<T> {
         let last = self.0.as_ref().filter(|(last, _)| last == key);
         last.map(|(_, answer)| answer.clone())
     }
 
     /// Keeps an answer in place of the last one, and gives it back.
-    fn put(&mut self, key: K, answer: T) -> T {
+    pub(crate) fn put(&mut self, key: K, answer: T) -> T {
         self.0 = Some((key, answer.clone()));
         answer
     }
 
-    fn forget(&mut self) {
+    pub(crate) fn forget(&mut self) {
         self.0 = None;
     }
 }
@@ -3063,6 +3114,32 @@ mod tests {
             requires: None,
             bounds: ([x, -1.0, -1.0], [x + 2.0, 1.0, 1.0]),
         }
+    }
+
+    #[test]
+    fn a_mesh_is_found_by_its_name_also_after_the_list_was_edited() {
+        let mut data = Scene3dData::default();
+        for i in 0..4 {
+            let mut mesh = cube(SceneLayer::Board, Surface::Model, 0.0);
+            mesh.id.index = i;
+            data.meshes.push(mesh);
+        }
+        let place = |data: &Scene3dData, index| {
+            let id = MeshId {
+                index,
+                ..MeshId::default()
+            };
+            assert!(data.mesh(id).is_none_or(|m| m.id == id));
+            data.mesh_index(id)
+        };
+        assert_eq!([0, 3, 9].map(|i| place(&data, i)), [Some(0), Some(3), None]);
+        data.meshes.swap(0, 3);
+        data.meshes.remove(1);
+        let mut late = cube(SceneLayer::Board, Surface::Model, 0.0);
+        late.id.index = 9;
+        data.meshes.push(late);
+        let now = [0, 1, 2, 3, 9].map(|i| place(&data, i));
+        assert_eq!(now, [Some(2), None, Some(1), Some(0), Some(3)]);
     }
 
     fn all_layers() -> Filter {

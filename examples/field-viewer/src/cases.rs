@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
-use ecad_egui::field::{ResultSurface, SurfaceSamples};
+use ecad_egui::field::{ResultSurface, SurfaceMesh, SurfaceSamples};
 use ecad_egui::review::Difference;
-use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, Surface, ViewPreset};
+use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, Surface, Uploads, ViewPreset};
 use ecad_egui::{Camera2d, DrawingView, FieldLayer, Highlight, Projection};
 use ecad_field::phasor::Complex;
 use ecad_field::trace::trace;
@@ -60,6 +60,8 @@ struct Step {
     places: Vec<(V3, Reading)>,
     /// Bytes of values that may be uploaded, where that matters.
     values: Option<u64>,
+    /// Whether nothing of a surface may be uploaded.
+    keeps_geometry: bool,
     lines: Option<Lines>,
     against: Option<Against>,
     seen: Seen,
@@ -640,6 +642,41 @@ fn drawing_of_nothing(side: Side) -> DrawingView {
     DrawingView::new(Arc::new(board_drawing(&Board::default(), &options)))
 }
 
+/// Two frames on one surface of the host over the plate. The second uploads its values only.
+fn on_a_prepared_surface() -> Result<Vec<Step>, Failed> {
+    let (scene, _) = plate();
+    let [x, y] = PLATE;
+    let surface = SurfaceMesh::new(
+        &scene,
+        &ResultSurface {
+            name: "result",
+            positions: &[[-x, -y, 0.2], [x, -y, 0.2], [x, y, 0.2], [-x, y, 0.2]],
+            indices: &[0, 1, 2, 0, 2, 3],
+            transform: Transform::default(),
+            on: None,
+        },
+    )?;
+    let step = |name: &str, seen: [f32; 2], keeps_geometry| -> Result<_, Failed> {
+        let mut made = layer(&scene)?;
+        let samples = SurfaceSamples::Triangles(Samples::new(seen.to_vec()));
+        made.on(&scene, &surface, samples)?;
+        let places = [[1.5, -1.0, 0.2], [-1.5, 1.0, 0.2]].into_iter();
+        Ok(Step {
+            name: name.into(),
+            scene: Arc::clone(&scene),
+            layers: vec![Arc::new(made)],
+            places: places.zip(seen.map(Reading::Value)).collect(),
+            values: Some(48),
+            keeps_geometry,
+            ..Step::default()
+        })
+    };
+    Ok(vec![
+        step("prepared-surface", [10.0, 50.0], false)?,
+        step("prepared-surface-again", [50.0, 20.0], true)?,
+    ])
+}
+
 /// Shows the steps one after the other and closes the window.
 pub struct Cases {
     steps: std::vec::IntoIter<Step>,
@@ -648,8 +685,8 @@ pub struct Cases {
     flat: DrawingView,
     folder: PathBuf,
     frames: u32,
-    /// Bytes of values uploaded before this step.
-    before: u64,
+    /// What was uploaded before this step.
+    before: Uploads,
     out: String,
     wrong: usize,
     last: Option<Arc<ColorImage>>,
@@ -667,6 +704,7 @@ fn all() -> Result<Vec<Step>, Failed> {
     steps.extend(seen_through()?);
     steps.extend(at_the_bounds()?);
     steps.extend(both_sides()?);
+    steps.extend(on_a_prepared_surface()?);
     Ok(steps)
 }
 
@@ -699,7 +737,7 @@ impl Cases {
             flat: drawing_of_nothing(Side::Top),
             folder,
             frames: 0,
-            before: 0,
+            before: Uploads::default(),
             out: String::new(),
             wrong: 0,
             last: None,
@@ -744,7 +782,7 @@ impl Cases {
         let lines = lines.map(|l| (Arc::clone(&l.layer), l.layer.snapshot()));
         self.view.set_vectors(lines.collect());
         self.frames = 0;
-        self.before = self.view.uploads().values;
+        self.before = self.view.uploads();
     }
 
     fn check(&mut self, step: &Step, image: &ColorImage, density: f32) -> Result<(), Failed> {
@@ -799,7 +837,11 @@ impl Cases {
                 }
             }
         }
-        let uploaded = self.view.uploads().values - self.before;
+        let uploads = self.view.uploads();
+        let uploaded = uploads.values - self.before.values;
+        if step.keeps_geometry && uploads.geometry != self.before.geometry {
+            said.push("triangles uploaded".into());
+        }
         if step.values.is_some_and(|most| uploaded > most) {
             said.push(format!("{uploaded} bytes of values uploaded"));
         }
@@ -875,7 +917,7 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 52);
+        assert_eq!(steps.len(), 54);
         for s in &steps {
             let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
             let against = s.against.as_ref().map_or(0, |a| a.places.len());

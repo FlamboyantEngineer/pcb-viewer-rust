@@ -49,9 +49,7 @@ fn materials() -> Vec<Material> {
 /// The triangles of a mesh whose corners and whose side in the scene `which` accepts.
 fn faces(mesh: &CpuMesh, which: impl Fn([V3; 3], V3) -> bool) -> Part {
     let place = Transform::new(mesh.transform.map(f64::from)).unwrap_or(Transform::IDENTITY);
-    let points: Vec<V3> = (mesh.positions())
-        .map(|p| place.point(p.map(f64::from)))
-        .collect();
+    let points: Vec<V3> = mesh.scene_points().collect();
     let normals = mesh.vertices.as_chunks::<6>().0.iter();
     let normals: Vec<V3> = normals
         .map(|v| place.direction([v[3], v[4], v[5]].map(f64::from)))

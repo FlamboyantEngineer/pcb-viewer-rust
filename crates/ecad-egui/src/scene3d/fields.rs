@@ -16,7 +16,7 @@ use super::{
 use crate::field::gpu::FieldDraw;
 use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, read};
 use crate::field::pins;
-use crate::field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings};
+use crate::field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, same_layers};
 
 /// The layers of a view and what follows from them, kept until it changes.
 #[derive(Default)]
@@ -284,12 +284,7 @@ impl Scene3dView {
     /// samples are, stay on the GPU. Layers made for a scene of another revision wait until it is
     /// shown ([`Self::field_is_current`]).
     pub fn set_fields(&mut self, layers: Vec<Arc<FieldLayer>>) {
-        let same = layers.len() == self.fields.layers.len()
-            && layers
-                .iter()
-                .zip(&self.fields.layers)
-                .all(|(a, b)| Arc::ptr_eq(a, b));
-        if !same {
+        if !same_layers(&layers, &self.fields.layers) {
             self.fields.layers = layers;
             self.fields.changed();
         }
@@ -298,10 +293,7 @@ impl Scene3dView {
     /// Shows values on planes of their own, over the fields of the surfaces where both are. It takes
     /// a view neither its camera nor its buffers, so a plane can move with every frame.
     pub fn set_field_planes(&mut self, planes: Vec<Arc<FieldPlane>>) {
-        let now = &self.fields.planes;
-        let same =
-            planes.len() == now.len() && planes.iter().zip(now).all(|(a, b)| Arc::ptr_eq(a, b));
-        if !same {
+        if !same_layers(&planes, &self.fields.planes) {
             self.fields.planes = planes;
             self.fields.changed();
         }
@@ -361,10 +353,7 @@ impl Scene3dView {
                 return plane.read_at(probe);
             }
         }
-        let index = probe.mesh.and_then(|id| {
-            let mut meshes = self.data.meshes.iter();
-            meshes.position(|m| m.id == id)
-        });
+        let index = probe.mesh.and_then(|id| self.data.mesh_index(id));
         // A probe on a surface of a layer names that surface, not the mesh it belongs to.
         let own = bound.iter().rev().filter(|b| b.is_own()).filter_map(|b| {
             let mesh = b.surface(&self.data)?;

@@ -8,7 +8,7 @@ use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
 use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 
 use super::layer::{FieldLayer, Place};
-use super::places::{corners, mixed};
+use super::places::mixed;
 use super::plane::{FieldPlane, NOTHING};
 use crate::scene3d::grid::Grid;
 use crate::scene3d::{BufferKey, Clip, CpuMesh, MeshId, Scene3dData, ray_box};
@@ -107,12 +107,7 @@ pub(crate) fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound
         .iter()
         .filter(|l| l.visible && l.revision() == scene.revision());
     let mut bound = Vec::new();
-    let mut index: Option<HashMap<MeshId, usize>> = None;
     for layer in shown {
-        let index = index.get_or_insert_with(|| {
-            let ids = scene.meshes.iter().enumerate();
-            ids.map(|(i, m)| (m.id, i)).collect()
-        });
         for (part, p) in layer.parts.iter().enumerate() {
             // A surface of its own does not go along when the instance of its mesh moves.
             if matches!(p.place, Place::Own { on: Some(_), .. })
@@ -121,8 +116,8 @@ pub(crate) fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound
                 continue;
             }
             let mesh = match p.place {
-                Place::Mesh(id) | Place::Own { on: Some(id), .. } => match index.get(&id) {
-                    Some(&i) => Some(i),
+                Place::Mesh(id) | Place::Own { on: Some(id), .. } => match scene.mesh_index(id) {
+                    Some(i) => Some(i),
                     None => continue,
                 },
                 Place::Own { on: None, .. } => None,
@@ -210,6 +205,12 @@ impl Picker {
         self.keep(|key| used.contains(key));
     }
 
+    /// How many surfaces it has indexed.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.grids.len()
+    }
+
     /// Forgets all surfaces but those whose buffers `is_used` knows.
     pub fn keep(&mut self, is_used: impl Fn(&BufferKey) -> bool) {
         self.grids.retain(|key, _| is_used(key));
@@ -239,7 +240,7 @@ impl Picker {
         let far = far.min(limit as f32);
         let mut best: Option<Hit> = None;
         for i in (met.grid).along(single(origin), single(dir), near, far) {
-            let Some(corners) = corners(mesh, i as usize) else {
+            let Some(corners) = mesh.triangle(i as usize) else {
                 continue;
             };
             if let Some((distance, weights)) = intersect(origin, dir, corners)
@@ -372,7 +373,10 @@ pub(crate) fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(
     let place = Transform::new(mesh.transform.map(f64::from)).ok()?;
     let off = |c: [V3; 3], weights| length(sub(place.point(mixed(c, weights)), at));
     let (primitive, weights) = known;
-    if corners(mesh, primitive as usize).is_some_and(|c| off(c, weights) <= SAME) {
+    if mesh
+        .triangle(primitive as usize)
+        .is_some_and(|c| off(c, weights) <= SAME)
+    {
         return Some(known);
     }
     let back = place.inverse();
@@ -381,7 +385,7 @@ pub(crate) fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(
     let reach = (axes.iter()).fold(0.0, |sum, e| sum + SAME * length(back.direction(*e)));
     let mut best: Option<(f64, usize, [f64; 3])> = None;
     for i in 0..mesh.indices.len() / 3 {
-        let Some(corners) = corners(mesh, i) else {
+        let Some(corners) = mesh.triangle(i) else {
             continue;
         };
         let beside = (0..3).any(|k| {
@@ -432,7 +436,7 @@ pub(crate) fn read(
     primitive: u32,
     weights: [f64; 3],
 ) -> Option<Probe> {
-    let local = mixed(corners(mesh, primitive as usize)?, weights);
+    let local = mixed(mesh.triangle(primitive as usize)?, weights);
     let world = Transform::new(mesh.transform.map(f64::from)).map_or(local, |t| t.point(local));
     let mut probe = Probe {
         mesh: Some(mesh.id),

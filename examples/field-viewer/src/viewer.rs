@@ -576,7 +576,7 @@ impl Viewer {
             let made = if review::has_frames(&self.state) {
                 Ok(None)
             } else {
-                heatmap(&self.board.data, &self.state, &self.frames.bodies)
+                heatmap(&self.board.data, &self.state, &self.frames.sampler)
             };
             debug_assert!(made.is_ok(), "{made:?}");
             self.loaded = None;

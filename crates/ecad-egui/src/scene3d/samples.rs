@@ -10,7 +10,7 @@ use super::{Clip, Filter, PickKey, Remembered, Scene3dView};
 use crate::field::diagnostics::LARGEST;
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{VectorItem, VectorLayer};
-use crate::field::{MarkProbe, SampleMarks};
+use crate::field::{MarkProbe, SampleMarks, same_layers};
 
 /// Most millimetres by which marks are drawn nearer to the eye than they are.
 const MOST_LIFT: f32 = 0.5;
@@ -55,10 +55,7 @@ impl Scene3dView {
     /// that no layer and no plane of the view has, also when switched off, are not shown. Buffers of
     /// marks given again stay on the GPU.
     pub fn set_sample_marks(&mut self, marks: Vec<Arc<SampleMarks>>) {
-        let now = &self.vectors.marks.list;
-        let same =
-            marks.len() == now.len() && marks.iter().zip(now).all(|(a, b)| Arc::ptr_eq(a, b));
-        if !same {
+        if !same_layers(&marks, &self.vectors.marks.list) {
             self.vectors.marks.list = marks;
             self.vectors.changed();
         }

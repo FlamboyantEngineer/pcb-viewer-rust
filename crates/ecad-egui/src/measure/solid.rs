@@ -9,7 +9,7 @@ use pcb_scene3d::nearest::Soup;
 
 use super::{BodyId, BodyPart, MeasureError};
 use crate::assembly::{Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, Topology};
-use crate::scene3d::{BufferKey, CpuMesh, Scene3dData, Surface, picking};
+use crate::scene3d::{BufferKey, CpuMesh, Scene3dData, Surface};
 
 /// What `f64` leaves of a coordinate, millimetres.
 pub(super) const DIGITS: f64 = 1e-9;
@@ -299,9 +299,9 @@ impl Solid {
         for mesh in meshes {
             let place = scene.place_in_instance(mesh);
             let first = triangles.len();
-            let corners = |t: &[u32; 3]| picking::face(mesh, *t);
-            let faces = mesh.indices.as_chunks::<3>().0.iter().filter_map(corners);
-            triangles.extend(faces.map(|t| t.map(|p| place.point(p.map(f64::from)))));
+            let faces = mesh.indices.as_chunks::<3>().0.iter();
+            let faces = faces.filter_map(|t| mesh.corners(*t));
+            triangles.extend(faces.map(|t| t.map(|p| place.point(p))));
             fine = fine.max(rounding(triangles[first..].as_flattened()));
             if !crate::assembly::is_body(mesh) {
                 chord = chord.max(BOARD_CURVES);

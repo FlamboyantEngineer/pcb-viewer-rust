@@ -74,7 +74,7 @@ pub use canvas::{
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
-pub use field::{FieldLayer, FieldPlane, FineSurface, Pin, Probe, Surroundings, color_legend};
+pub use field::{FieldLayer, FieldPlane, Pin, Probe, SurfaceMesh, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
