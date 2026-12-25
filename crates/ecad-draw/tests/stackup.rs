@@ -1,0 +1,162 @@
+//! The side view of a stack-up.
+
+use ecad_draw::stackup::{LAYERS_KEY, StackOptions, TEXT_KEY, VIAS_KEY, side_view};
+use ecad_draw::{Bounds, Drawing, Owner, Prim};
+use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
+use ecad_model::geometry::{Point, mm};
+use ecad_model::layer::{Layer, LayerSpan};
+use ecad_model::stackup::Stackup;
+
+fn board() -> Board {
+    let via = |from, to, filled| Via {
+        position: Point::ZERO,
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span: LayerSpan { from, to },
+        net: None,
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+        protection: ViaProtection {
+            filled,
+            capped: filled,
+            ..ViaProtection::default()
+        },
+    };
+    let stack = Stackup::standard(4, mm(1.6));
+    Board {
+        thickness: mm(1.6),
+        stackup: stack.layers.into_iter().map(|l| l.entry).collect(),
+        copper_layer_count: 4,
+        finish: Some("ENIG".to_owned()),
+        vias: vec![
+            via(Layer::TOP_COPPER, Layer::BOTTOM_COPPER, false),
+            via(Layer::Copper(1), Layer::Copper(2), true),
+        ],
+        ..Board::default()
+    }
+}
+
+fn draw(options: StackOptions) -> Drawing {
+    let b = board();
+    side_view(&b.stack(), &b.via_types(), &options)
+}
+
+fn texts(d: &Drawing) -> Vec<(String, Bounds)> {
+    let items = d.layer(TEXT_KEY).unwrap().items.iter();
+    items
+        .filter_map(|i| match &i.prim {
+            Prim::Text { text, .. } => Some((text.clone(), i.bounds())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn extent(d: &Drawing, key: &str, owner: Owner) -> Bounds {
+    let mut out = Bounds::EMPTY;
+    for i in &d.layer(key).unwrap().items {
+        if i.owner == Some(owner) {
+            out.union(&i.bounds());
+        }
+    }
+    out
+}
+
+/// PV-DRAW-8.1, PV-DRAW-8.3
+#[test]
+fn layers_lie_on_each_other_and_vias_reach_their_ends() {
+    let d = draw(StackOptions::default());
+    let stack = board().stack();
+    // The pen of the hatch reaches a little over its layer.
+    let mut last = f32::MAX;
+    for i in 0..stack.layers.len() {
+        let b = extent(&d, LAYERS_KEY, Owner::StackLayer(i));
+        assert!(b.max[1] <= last + 0.15, "layer {i} overlaps the one above");
+        last = b.min[1];
+    }
+    let copper = stack.copper();
+    let row = |n: usize| extent(&d, LAYERS_KEY, Owner::StackLayer(copper[n]));
+    let through = extent(&d, VIAS_KEY, Owner::Via(0));
+    assert!((through.max[1] - row(0).max[1]).abs() < 0.1);
+    assert!((through.min[1] - row(3).min[1]).abs() < 0.1);
+    let buried = extent(&d, VIAS_KEY, Owner::Via(1));
+    assert!((buried.max[1] - row(1).max[1]).abs() < 0.1);
+    assert!((buried.min[1] - row(2).min[1]).abs() < 0.1);
+}
+
+/// PV-DRAW-8.2
+#[test]
+fn true_scale_keeps_the_ratio_of_thicknesses() {
+    let d = draw(StackOptions {
+        true_scale: true,
+        ..StackOptions::default()
+    });
+    let stack = board().stack();
+    let copper = stack.copper()[0];
+    let height = |i| extent(&d, LAYERS_KEY, Owner::StackLayer(i)).size()[1];
+    let drawn = height(copper + 1) / height(copper);
+    let real = stack.layers[copper + 1].entry.thickness as f32 / mm(0.035) as f32;
+    assert!((drawn / real - 1.0).abs() < 0.02, "{drawn} {real}");
+}
+
+/// PV-DRAW-8.4, PV-DRAW-8.5
+#[test]
+fn texts_say_what_is_there_and_do_not_overlap() {
+    for true_scale in [false, true] {
+        let d = draw(StackOptions {
+            true_scale,
+            ..StackOptions::default()
+        });
+        let texts = texts(&d);
+        let has = |s: &str| texts.iter().any(|(t, _)| t == s);
+        for wanted in [
+            "Buried",
+            "L2 to L3",
+            "Hole 300 µm",
+            "filled, capped",
+            "Finish: ENIG",
+            "35 µm",
+            "1.0 oz",
+            "Prepreg",
+        ] {
+            assert!(has(wanted), "{wanted} is missing");
+        }
+        for (i, (a, box_a)) in texts.iter().enumerate() {
+            for (b, box_b) in &texts[i + 1..] {
+                assert!(!box_a.intersects(box_b), "{a} lies over {b}");
+            }
+        }
+    }
+}
+
+/// PV-DRAW-8.5
+#[test]
+fn published_figures_are_italic_and_can_be_left_out() {
+    let count = |typical| {
+        let d = draw(StackOptions {
+            typical,
+            ..StackOptions::default()
+        });
+        let items = d.layer(TEXT_KEY).unwrap().items.iter();
+        items
+            .filter(|i| matches!(i.prim, Prim::Text { italic: true, .. }))
+            .count()
+    };
+    assert!(count(true) > 10);
+    assert_eq!(count(false), 0);
+}
+
+/// PV-DRAW-8.6
+#[test]
+fn an_empty_stack_and_too_many_vias_draw() {
+    let empty = side_view(&Stackup::default(), &[], &StackOptions::default());
+    assert!(!empty.frame.is_empty());
+    let d = draw(StackOptions {
+        max_vias: 1,
+        table: false,
+        mils: true,
+        ..StackOptions::default()
+    });
+    let texts = texts(&d);
+    assert!(texts.iter().any(|(t, _)| t.starts_with("1 more make")));
+    assert!(texts.iter().any(|(t, _)| t == "Hole 11.81 mil"));
+}

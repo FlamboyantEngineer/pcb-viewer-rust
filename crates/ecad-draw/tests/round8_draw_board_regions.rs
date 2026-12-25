@@ -30,6 +30,7 @@ fn region(outline: Contour, layers: &[Layer], is_flex: bool) -> StackRegion {
                 color: None,
                 dielectric_constant: None,
                 loss_tangent: None,
+                ..StackEntry::default()
             })
             .collect(),
         materials: vec![],

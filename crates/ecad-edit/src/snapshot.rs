@@ -228,7 +228,8 @@ impl Snapshot {
         };
         let shape = (&b.outlines, &b.cutouts, &b.stack_regions, b.thickness);
         let look = (&b.mask_color, &b.silkscreen_color, &b.finish);
-        let stack = (&b.stackup, b.copper_layer_count, &b.negative_planes);
+        let build = (&b.finish_layers, &b.build, &b.via_spans);
+        let stack = (&b.stackup, b.copper_layer_count, &b.negative_planes, build);
         let edges = b.plated_edges.iter().map(|e| {
             let place = (e.contour, e.part, e.span, e.thickness);
             hashed(&(place, self.net(e.net)))

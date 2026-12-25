@@ -21,7 +21,9 @@ and Gerber live in sibling repositories and fill the same model.
 Left, two housings lack a side, and a plate is one solid with its seal. Right, one housing was closed and the seal is
 a body of its own, both through [the model editing API](specs/MODEL-EDIT.md).
 
-All pictures come from the demo design in `examples/`; see [how to make them](docs/images/README.md).
+![Stack-up of an eight-layer board from the side, with micro, blind, buried and through vias and a table of materials](docs/images/stackup.png)
+
+All pictures come from the demo designs in `examples/`; see [how to make them](docs/images/README.md).
 
 ## Crates
 

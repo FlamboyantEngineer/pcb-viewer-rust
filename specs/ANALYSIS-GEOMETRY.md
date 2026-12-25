@@ -35,7 +35,7 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   edge of the board or another hole opens it, the wall is open too. A plated hole cut open by the edge
   is a castellation: it is taken as plated before it was cut, so its cut has no copper of its own. The
   border of a stack region is no edge: a hole on it is whole, with a part of its wall in each section.
-- **3.3** A plated edge (PV-BOARD-11.1) is a band inside the contour, as thick as the copper, between the
+- **3.3** A plated edge (PV-BOARD-12.1) is a band inside the contour, as thick as the copper, between the
   outer faces of the copper layers of its span. It is never made from a net, a pad, a hole or copper that reaches
   the edge. Where it turns a corner of a cut-out, it is round on the outside. In a stack region with one
   layer of its span it has the height of that layer, unless it goes through the whole board.

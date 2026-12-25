@@ -19,9 +19,11 @@ mod board;
 mod pour;
 mod routes;
 mod sheet;
+mod stack;
 
 pub use board::board;
 pub use sheet::schematic;
+pub use stack::hdi_board;
 
 use ecad_model::{Design, SourceInfo};
 

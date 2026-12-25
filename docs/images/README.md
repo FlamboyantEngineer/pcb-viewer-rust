@@ -6,6 +6,7 @@ The pictures show the designs in `examples/`, drawn by the crates of this reposi
 | --- | --- |
 | `board.png`, `net.png` | `ecad_raster::capture` |
 | `return-path.png` | `ecad_raster::checks::return_path` |
+| `stackup.png`, `stackup-dark.png` | `ecad_draw::stackup::side_view`, `ecad_raster::render_drawing` |
 | `schematic.png` | `ecad_egui::DrawingView` |
 | `board-3d.png` | `ecad_egui::scene3d::Scene3dView` |
 | `contact-area.png`, `overlap.png` | `ecad_egui::contact` in `examples/contact-viewer` |
