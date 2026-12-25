@@ -75,6 +75,7 @@ fn board() -> Board {
             designator: format!("U{x}"),
             position: p(x, -30.0),
             side,
+            height: Some(mm(0.8)),
             ..Component::default()
         });
         let layer = if side == Side::Top {

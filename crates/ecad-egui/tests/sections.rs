@@ -79,6 +79,7 @@ fn scene() -> Scene3dData {
         b.components.push(Component {
             position: p(x, -30.0),
             side,
+            height: Some(mm(0.64)),
             ..Component::default()
         });
         b.pads.push(Pad {
