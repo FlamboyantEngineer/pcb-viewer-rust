@@ -394,7 +394,8 @@ impl Builder<'_> {
     /// endings or a dashed outline is drawn as the 2D drawing draws it: its body
     /// shortened under the endings and split into dashes, then the ending figures.
     pub(super) fn graphic_polygons(&self, g: &ecad_model::board::Graphic) -> Region {
-        if !g.stroke.has_endings() && g.stroke.dash == Dash::Solid {
+        let is_plain = !g.stroke.has_endings() && g.stroke.dash == Dash::Solid;
+        if is_plain || (self.for_analysis && g.stroke.width == 0) {
             return self.shape_polygons(&g.shape, g.filled, g.stroke.width);
         }
         let width = ecad_draw::stroke_width(g.stroke.width);
@@ -429,7 +430,7 @@ impl Builder<'_> {
                     if !(w > 0.0 && w.is_finite()) {
                         continue;
                     }
-                    let half = (self.circle_segments(w / 2.0) / 2).clamp(3, 12);
+                    let half = self.end_segments(w);
                     let path: Vec<Xy> = points.iter().map(xy).collect();
                     if let [only] = path.as_slice() {
                         out.push(vec![crate::mesh::circle(*only, w / 2.0, half * 2)]);

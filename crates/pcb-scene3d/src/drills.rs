@@ -63,7 +63,9 @@ pub(super) fn is_through(span: LayerSpan) -> bool {
     span.contains(Layer::TOP_COPPER) && span.contains(Layer::BOTTOM_COPPER)
 }
 
-/// The depths between the outermost foils a span crosses, or of the `whole` section.
+/// The depths between the outermost foils a span crosses, or of the `whole` section. A span that
+/// goes through everything has the whole section too where that has a single foil. Of any other
+/// span with one foil here there is nothing between foils.
 fn span_depths(
     span: LayerSpan,
     stack: &[Foil],
@@ -72,15 +74,15 @@ fn span_depths(
 ) -> Option<(f64, f64)> {
     let mut crossed = stack.iter().filter(|f| span.contains(f.layer));
     let top = crossed.next()?.z;
-    let (bottom, top) = match crossed.next_back() {
-        Some(bottom) if !whole => (bottom.z, top),
-        last => {
-            let bottom = last.map_or(top, |f| f.z);
-            (
-                levels.laminate(Side::Bottom).min(bottom),
-                levels.laminate(Side::Top).max(top),
-            )
-        }
+    let last = crossed.next_back();
+    let bottom = last.map_or(top, |f| f.z);
+    let (bottom, top) = if whole || (stack.len() == 1 && is_through(span)) {
+        (
+            levels.laminate(Side::Bottom).min(bottom),
+            levels.laminate(Side::Top).max(top),
+        )
+    } else {
+        (bottom, top)
     };
     (bottom < top).then_some((bottom, top))
 }

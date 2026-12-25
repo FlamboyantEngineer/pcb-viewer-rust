@@ -221,14 +221,6 @@ impl Mesh {
         }
     }
 
-    /// Adds the triangles of `other`.
-    pub fn append(&mut self, other: &Self) {
-        let first = self.positions.len() as u32;
-        self.positions.extend_from_slice(&other.positions);
-        self.normals.extend_from_slice(&other.normals);
-        self.indices.extend(other.indices.iter().map(|i| first + i));
-    }
-
     /// Transforms positions and normals in place, retaining outward winding.
     pub fn transform(&mut self, m: &Mat4) {
         let (normal, reversed) = crate::math::normal_transform(m);

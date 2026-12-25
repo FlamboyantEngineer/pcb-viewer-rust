@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use ecad_model::board::ValueSource;
 use ecad_model::geometry::Color;
 
-use super::{Analysis, Role, Solid};
+use super::{Analysis, Role, Solid, SolidId};
+use crate::mesh::Mesh;
 use crate::{Material, Scene};
 
 /// What the colours of [`Analysis::scene`] mean.
@@ -114,22 +115,29 @@ impl Analysis {
             });
             let mut mesh = solid.mesh(material);
             if solid.role == Role::Dielectric {
-                let (bottom, top) = solid.depths();
-                let middle = f64::midpoint(bottom, top) as f32;
+                let middle = f64::midpoint(solid.bottom, solid.top) as f32;
                 for [_, _, z] in &mut mesh.positions {
                     *z += if *z > middle { -INSET } else { INSET };
                 }
             }
             meshes.push(mesh);
         }
-        let materials = colors
-            .into_iter()
-            .map(|c| Material::srgb(&format!("analysis_{}", c.hex()), c, 0.0, 0.6))
-            .collect();
+        self.scene_of(colors, meshes)
+    }
+
+    /// One solid as a scene, coloured by its role, for showing it over [`Analysis::scene`]. It does
+    /// not make the other solids.
+    pub fn solid_scene(&self, id: SolidId) -> Option<Scene> {
+        let solid = self.solid(id)?;
+        Some(self.scene_of(vec![role_color(solid.role)], vec![solid.mesh(0)]))
+    }
+
+    fn scene_of(&self, colors: Vec<Color>, meshes: Vec<Mesh>) -> Scene {
+        let material = |c: Color| Material::srgb(&format!("analysis_{}", c.hex()), c, 0.0, 0.6);
         Scene {
             origin: self.origin,
             thickness: self.thickness,
-            materials,
+            materials: colors.into_iter().map(material).collect(),
             meshes,
             ..Scene::default()
         }

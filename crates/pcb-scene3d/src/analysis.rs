@@ -52,9 +52,9 @@ pub use finding::{EdgeProblem, Finding, Severity, Thickness};
 pub use view::AnalysisView;
 
 use crate::feature::Revision;
-use crate::mesh::{Mesh, ring_area};
+use crate::mesh::{Mesh, Xy, contains, ring_area};
 use crate::surface::Region;
-use crate::{drills, edges, levels};
+use crate::{edges, levels};
 
 /// How to build the solids. The thicknesses are used where the board gives none.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,11 +97,7 @@ pub enum HoleRef {
 
 impl fmt::Display for HoleRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Pad(i) => write!(f, "pad:{i}"),
-            Self::Via(i) => write!(f, "via:{i}"),
-            Self::Hole(i) => write!(f, "hole:{i}"),
-        }
+        Origin::from(*self).fmt(f)
     }
 }
 
@@ -227,6 +223,23 @@ pub enum Origin {
     StackRow(usize),
 }
 
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, i) = match self {
+            Self::Pad(i) => ("pad", i),
+            Self::Via(i) => ("via", i),
+            Self::Hole(i) => ("hole", i),
+            Self::Track(i) => ("track", i),
+            Self::Zone(i) => ("zone", i),
+            Self::Graphic(i) => ("graphic", i),
+            Self::Text(i) => ("text", i),
+            Self::PlatedEdge(i) => ("plated edge", i),
+            Self::StackRow(i) => ("stack row", i),
+        };
+        write!(f, "{name}:{i}")
+    }
+}
+
 impl From<HoleRef> for Origin {
     fn from(hole: HoleRef) -> Self {
         match hole {
@@ -237,29 +250,16 @@ impl From<HoleRef> for Origin {
     }
 }
 
-/// A section that is the same from `bottom` to `top`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Prism {
-    /// Lower end, millimetres.
-    pub bottom: f64,
-    /// Upper end, millimetres.
-    pub top: f64,
-    /// Areas, each an outline counter-clockwise followed by its holes clockwise.
-    pub region: Region,
-}
-
 fn region_area(region: &Region) -> f64 {
     region.iter().flatten().map(|ring| ring_area(ring)).sum()
 }
 
-impl Prism {
-    /// Area of the section, mm².
-    pub fn area(&self) -> f64 {
-        region_area(&self.region)
-    }
+/// Whether a point is in the area between an outline and its holes.
+fn holds<'a>(rings: impl Iterator<Item = &'a Vec<Xy>>, p: Xy) -> bool {
+    rings.filter(|ring| contains(ring, p)).count() % 2 == 1
 }
 
-/// One closed body of the board.
+/// One closed body of the board: a prism with vertical walls.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Solid {
     /// Its name.
@@ -278,43 +278,35 @@ pub struct Solid {
     /// [`ValueSource::File`] when the board gives that thickness, [`ValueSource::Estimate`] when
     /// it comes from [`AnalysisOptions`] or from dividing up the board.
     pub thickness_source: ValueSource,
-    /// The body, in scene millimetres (PV-SCN-1), from the bottom up. They meet at their ends.
-    pub prisms: Vec<Prism>,
+    /// Its lower end, in scene millimetres (PV-SCN-1).
+    pub bottom: f64,
+    /// Its upper end.
+    pub top: f64,
+    /// Its section in scene millimetres: the outline counter-clockwise, then its holes clockwise.
+    pub rings: Vec<Vec<Xy>>,
 }
 
 impl Solid {
     /// Volume, mm³.
     pub fn volume(&self) -> f64 {
-        let prisms = self.prisms.iter();
-        prisms.map(|p| p.area() * (p.top - p.bottom)).sum()
-    }
-
-    /// Lowest and highest point, millimetres.
-    pub fn depths(&self) -> (f64, f64) {
-        let ends = |(lo, hi): (f64, f64), p: &Prism| (lo.min(p.bottom), hi.max(p.top));
-        (self.prisms.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), ends)
+        let area: f64 = self.rings.iter().map(|ring| ring_area(ring)).sum();
+        area * self.height()
     }
 
     /// Extent along Z, millimetres.
     pub fn height(&self) -> f64 {
-        let (lo, hi) = self.depths();
-        (hi - lo).max(0.0)
+        self.top - self.bottom
     }
 
     /// Whether a point is inside.
     pub fn contains(&self, [x, y, z]: [f64; 3]) -> bool {
-        (self.prisms.iter()).any(|p| p.bottom < z && z < p.top && solids::inside(&p.region, [x, y]))
+        self.bottom < z && z < self.top && holds(self.rings.iter(), [x, y])
     }
 
     /// Its closed surface with normals to the outside, named by its id.
     pub fn mesh(&self, material: usize) -> Mesh {
         let mut mesh = Mesh::new(self.id.to_string(), material);
-        let mut walls = Mesh::default();
-        let sections: Vec<_> = (self.prisms.iter())
-            .map(|p| (p.bottom, p.top, p.region.clone()))
-            .collect();
-        drills::stacked(&mut mesh, &mut walls, &sections);
-        mesh.append(&walls);
+        mesh.prism(&self.rings, self.bottom, self.top);
         mesh
     }
 }
