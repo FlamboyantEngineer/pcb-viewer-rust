@@ -1,16 +1,17 @@
 //! Measure mode: what the pointer picks, the value that is shown before it is taken, and the
 //! dimensions that stay on the picture.
 
-use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
 
 use super::edit::FeatureFilter;
-use super::gizmo::{along_segment, box_lines};
-use super::{EMPTY_BOX, Filter, PickKey, Remembered, Scene3dView, grow};
+use super::gizmo::box_lines;
+use super::instance::joined;
+use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
 use crate::assembly::{Feature, FeatureId, LengthUnit, Shape};
 use crate::measure::{
     Anchor, BodyId, BodyPart, MeasureError, Measurement, Measurer, Quantity, Query, Spot, Subject,
+    stretch,
 };
 
 /// How near to the end or the middle of an edge a pick takes that place, in points.
@@ -132,6 +133,18 @@ pub(super) struct Measuring {
     known_for: Option<u64>,
     last: Remembered<(PickKey, PickFilter), Found>,
     pub events: Vec<MeasureEvent>,
+}
+
+impl Measuring {
+    /// Everything that was measured or found is asked for again: the names of features stay, and what
+    /// they name is another shape.
+    pub fn features_changed(&mut self) {
+        self.known_for = None;
+        self.last.forget();
+        if let Some(session) = &mut self.session {
+            session.preview = None;
+        }
+    }
 }
 
 fn suited(filter: PickFilter, quantity: Quantity) -> (PickFilter, FeatureFilter) {
@@ -427,28 +440,19 @@ impl Scene3dView {
     fn point_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
         let edge = self.feature_under(rect, shown, at, FeatureFilter::Edges)?;
         if let Some(edge) = edge {
-            let mut spots = Vec::new();
-            match edge.shape {
-                Shape::Circle { .. } => return Ok(Some(Subject::Spot(edge.id, Spot::Center))),
-                Shape::Line { from, to } => {
-                    spots.push((from, Spot::Start));
-                    spots.push((to, Spot::End));
-                    spots.push((scaled(add(from, to), 0.5), Spot::Middle));
-                }
-                Shape::Plane { .. }
-                | Shape::Cylinder { .. }
-                | Shape::Freeform
-                | Shape::Ambiguous => {}
+            if matches!(edge.shape, Shape::Circle { .. }) {
+                return Ok(Some(Subject::Spot(edge.id, Spot::Center)));
             }
-            let near = spots.into_iter().filter_map(|(p, spot)| {
-                let far = self.project(p.map(|v| v as f32))?.distance(at);
+            let spots = [Spot::Start, Spot::End, Spot::Middle];
+            let near = spots.into_iter().filter_map(|spot| {
+                let far = self.seen(spot.of(&edge.shape)?)?.distance(at);
                 (far <= SPOT_REACH).then_some((far, spot))
             });
             if let Some((_, spot)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) {
                 return Ok(Some(Subject::Spot(edge.id, spot)));
             }
             if let Some(on) = self.place_on(&edge, at) {
-                return Ok(self.anchored(edge.id.mesh.instance, on, Some(edge.id)));
+                return Ok(self.anchored(edge.id.mesh, on, Some(edge.id), false));
             }
         }
         let Some(hit) = self.solid(rect, shown, at) else {
@@ -459,16 +463,30 @@ impl Scene3dView {
         };
         let face = self.feature_under(rect, shown, at, FeatureFilter::Faces);
         let face = face.ok().flatten().map(|f| f.id);
-        Ok(self.anchored(mesh.instance, hit.world, face))
+        Ok(self.anchored(mesh, hit.world, face, !hit.cut_face))
     }
 
-    fn anchored(&mut self, instance: u32, at: V3, on: Option<FeatureId>) -> Option<Subject> {
-        let features = &mut self.finder.features;
-        let slack = on.and_then(|id| self.measuring.measurer.slack(&self.data, features, id));
-        // Without a face the rounding of single precision is all that is known of the place.
+    /// A point of the scene fixed to the instance of a mesh. It is on a feature, or else on the surface of
+    /// the mesh or on a cut through it.
+    fn anchored(
+        &mut self,
+        mesh: MeshId,
+        at: V3,
+        on: Option<FeatureId>,
+        is_surface: bool,
+    ) -> Option<Subject> {
+        let (data, features) = (&self.data, &mut self.finder.features);
+        let measurer = &mut self.measuring.measurer;
+        let slack = on.and_then(|id| measurer.slack(data, features, id));
+        let slack = slack.or_else(|| {
+            let mesh = data.mesh(mesh).filter(|_| is_surface)?;
+            Some(measurer.mesh_slack(data, features, mesh))
+        });
+        // The rounding of single precision where it is in the scene, brought into the instance.
         let largest = at.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
-        let rounded = largest * 4.0 * f64::from(f32::EPSILON);
-        let anchor = Anchor::new(&self.data, instance, at)?;
+        let back = data.instance_transform(mesh.instance).inverse();
+        let rounded = largest * 4.0 * f64::from(f32::EPSILON) * stretch(&back);
+        let anchor = Anchor::new(data, mesh.instance, at)?;
         Some(Subject::Point(Anchor {
             tolerance: slack.unwrap_or(0.0).max(rounded),
             ..anchor
@@ -479,21 +497,12 @@ impl Scene3dView {
     fn place_on(&mut self, edge: &Feature, at: Pos2) -> Option<V3> {
         let drawn = self.drawn(edge.id);
         let place = self.data.instance_transform(edge.id.mesh.instance);
-        let mut best: Option<(f32, V3)> = None;
-        for part in drawn.lines.iter().flat_map(|l| l.windows(2)) {
-            let [a, b] = [part[0], part[1]].map(|p| place.point(p));
-            let (Some((p, near)), Some((q, far))) = (self.seen_at(a), self.seen_at(b)) else {
-                continue;
-            };
-            let (on, t) = along_segment(at, p, q);
-            // Even steps on the screen are longer in space where it is farther.
-            let t = f64::from(t * near / ((1.0 - t) * far + t * near));
-            let off = on.distance(at);
-            if best.is_none_or(|(least, _)| off < least) {
-                best = Some((off, add(a, scaled(sub(b, a), t))));
-            }
-        }
-        best.map(|(_, on)| on)
+        let places = drawn
+            .lines
+            .iter()
+            .filter_map(|l| self.nearest_on(l, &place, at));
+        let nearest = places.min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.map(|(_, on)| on)
     }
 
     /// What the pointer and the keys do in Measure mode, once the camera is where it is in this frame.
@@ -659,12 +668,7 @@ impl Scene3dView {
                 };
                 self.paint_feature(painter, &feature, color);
                 let spot = match (subject, feature.shape) {
-                    (Subject::Spot(_, Spot::Start), Shape::Line { from, .. }) => from,
-                    (Subject::Spot(_, Spot::End), Shape::Line { to, .. }) => to,
-                    (Subject::Spot(_, Spot::Middle), Shape::Line { from, to }) => {
-                        scaled(add(from, to), 0.5)
-                    }
-                    (Subject::Spot(..), Shape::Circle { center, .. }) => center,
+                    (Subject::Spot(_, spot), shape) => spot.of(&shape),
                     (
                         Subject::Axis(_),
                         Shape::Circle {
@@ -683,30 +687,19 @@ impl Scene3dView {
                         self.segment(painter, ends.0, ends.1, 1.5, color);
                         return;
                     }
-                    _ => return,
+                    _ => None,
                 };
-                self.dot(painter, spot, color);
+                if let Some(spot) = spot {
+                    self.dot(painter, spot, color);
+                }
             }
             Subject::Body(body) => {
-                let mut around = EMPTY_BOX;
-                let own = self.data.meshes.iter().filter(|m| {
-                    m.id.instance == body.instance
-                        && match body.part {
-                            BodyPart::Whole => true,
-                            BodyPart::Board => m.id.component.is_none(),
-                            BodyPart::Component(c) => m.id.component == Some(c),
-                        }
-                });
-                for mesh in own {
-                    grow(&mut around, mesh.bounds.0);
-                    grow(&mut around, mesh.bounds.1);
-                }
+                let around = joined(body.meshes(&self.data).map(|m| &m.bounds));
                 if around.0[0] > around.1[0] {
                     return;
                 }
-                let place = Transform::IDENTITY;
                 let (low, high) = (around.0.map(f64::from), around.1.map(f64::from));
-                for [a, b] in box_lines(|p| place.point(p), low, high) {
+                for [a, b] in box_lines(|p| p, low, high) {
                     self.segment(painter, a, b, 1.0, color);
                 }
             }
@@ -743,10 +736,9 @@ impl Scene3dView {
             _ => None,
         };
         if measurement.query.quantity == Quantity::Distance
-            && let Some([x, y, z]) = measurement.components
+            && let Some(parts) = measurement.components_text(unit)
         {
-            let [x, y, z] = [x, y, z].map(|v| unit.number(v));
-            text = format!("{text}\nX {x}  Y {y}  Z {z}");
+            text = format!("{text}\n{parts}");
         }
         if measurement.is_touching() {
             text += "\ntouching or crossing";

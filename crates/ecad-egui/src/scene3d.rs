@@ -252,6 +252,8 @@ pub struct Scene3dData {
     arrangement: u64,
     /// Where each mesh was in the list when it was first asked for.
     index: OnceLock<HashMap<MeshId, usize>>,
+    /// What it was before meshes were left out.
+    whole: Option<instance::Whole>,
 }
 
 fn to_srgb(c: [f32; 4]) -> [f32; 4] {
@@ -318,6 +320,8 @@ impl Scene3dData {
             }
             result.meshes.push(mesh.clone());
         }
+        let is_less = self.whole.is_some() || result.meshes.len() < self.meshes.len();
+        result.whole = is_less.then(|| self.whole());
         result
     }
 
@@ -473,6 +477,7 @@ impl Scene3dData {
         };
         self.instances.insert(instance, added);
         self.arrangement = instance::arrangement(&self.instances);
+        self.bounds_changed();
         self.generation = next_generation();
         self.revision = next_generation();
         Ok(())

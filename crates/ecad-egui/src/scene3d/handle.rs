@@ -4,6 +4,7 @@ use ecad_field::geometry::{V3, add, dot, scaled, sub};
 use ecad_field::{Plane, plane_box};
 use egui::{Color32, CursorIcon, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
 
+use super::instance::corners;
 use super::{Scene3dData, Scene3dView};
 
 /// How far from its middle the handle can be taken hold of, in points.
@@ -46,8 +47,7 @@ fn frame(plane: &Plane, scene: &Scene3dData) -> Option<[V3; 4]> {
         // Beside the scene: its shadow on the plane.
         let mut from = [f64::INFINITY; 2];
         let mut to = [f64::NEG_INFINITY; 2];
-        for i in 0..8 {
-            let corner = std::array::from_fn(|k| if i >> k & 1 == 0 { low[k] } else { high[k] });
+        for corner in corners(low, high) {
             let at = plane.project(corner);
             from = [0, 1].map(|k| from[k].min(at[k]));
             to = [0, 1].map(|k| to[k].max(at[k]));

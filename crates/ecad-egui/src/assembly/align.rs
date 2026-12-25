@@ -20,38 +20,44 @@ pub struct Alignment {
     pub reversed: bool,
 }
 
-/// What of a shape is aligned.
-enum Datum {
-    Plane { point: V3, normal: V3 },
-    Edge { point: V3, along: V3 },
-    Axis { point: V3, along: V3 },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plane,
+    Edge,
+    Axis,
+}
+
+/// What of a shape is aligned: a point and a direction, square to a plane and along the others.
+struct Datum {
+    kind: Kind,
+    point: V3,
+    along: V3,
 }
 
 fn datum(shape: &Shape) -> Result<Datum, AssemblyError> {
-    let direction = |v: V3| {
-        let finite = v.iter().all(|c| c.is_finite());
-        unit(v).filter(|_| finite).ok_or(AssemblyError::Range)
-    };
-    Ok(match *shape {
-        Shape::Plane { point, normal } => Datum::Plane {
-            point,
-            normal: direction(normal)?,
-        },
-        Shape::Line { from, to } => Datum::Edge {
-            point: from,
-            along: direction(sub(to, from))?,
-        },
-        Shape::Circle { center, axis, .. } => Datum::Axis {
-            point: center,
-            along: direction(axis)?,
-        },
-        Shape::Cylinder { point, axis, .. } => Datum::Axis {
-            point,
-            along: direction(axis)?,
-        },
+    let (kind, point, along) = match *shape {
+        Shape::Plane { point, normal } => (Kind::Plane, point, normal),
+        Shape::Line { from, to } => (Kind::Edge, from, sub(to, from)),
+        Shape::Circle { center, axis, .. } => (Kind::Axis, center, axis),
+        Shape::Cylinder { point, axis, .. } => (Kind::Axis, point, axis),
         Shape::Freeform => return Err(AssemblyError::Unsupported),
         Shape::Ambiguous => return Err(AssemblyError::Ambiguous),
-    })
+    };
+    let is_finite = along.iter().all(|c| c.is_finite());
+    let along = unit(along)
+        .filter(|_| is_finite)
+        .ok_or(AssemblyError::Range)?;
+    Ok(Datum { kind, point, along })
+}
+
+/// The data of two shapes that can be aligned with each other.
+fn pair(source: &Shape, target: &Shape) -> Result<(Datum, Datum), AssemblyError> {
+    let (source, target) = (datum(source)?, datum(target)?);
+    if source.kind == target.kind {
+        Ok((source, target))
+    } else {
+        Err(AssemblyError::Incompatible)
+    }
 }
 
 /// The smallest turn that takes direction `from` to `to`, as an axis and an angle in degrees.
@@ -76,14 +82,7 @@ fn smallest_turn(from: V3, to: V3) -> Option<(V3, f64)> {
 
 /// Whether the two can be aligned with each other.
 pub(super) fn fits(source: &Shape, target: &Shape) -> Result<(), AssemblyError> {
-    match (datum(source)?, datum(target)?) {
-        (Datum::Plane { .. }, Datum::Plane { .. })
-        | (Datum::Edge { .. }, Datum::Edge { .. })
-        | (Datum::Axis { .. }, Datum::Axis { .. }) => Ok(()),
-        (Datum::Plane { .. } | Datum::Edge { .. } | Datum::Axis { .. }, _) => {
-            Err(AssemblyError::Incompatible)
-        }
-    }
+    pair(source, target).map(|_| ())
 }
 
 /// Where a part at `pose` goes for its feature `source` to be aligned with `target`. Both are where
@@ -112,61 +111,23 @@ pub fn align(
     if !(how.offset.is_finite() && pose.is_finite() && pivot.iter().all(|v| v.is_finite())) {
         return Err(AssemblyError::Range);
     }
-    fits(source, target)?;
-    let nearer = |from: V3, to: V3| {
-        let runs_along = dot(from, to) >= 0.0;
-        scaled(
-            to,
-            if runs_along == how.reversed {
-                -1.0
-            } else {
-                1.0
-            },
-        )
+    let (source, target) = pair(source, target)?;
+    let runs_along = match target.kind {
+        Kind::Plane => how.reversed,
+        // The nearer way round.
+        Kind::Edge | Kind::Axis => (dot(source.along, target.along) >= 0.0) != how.reversed,
     };
-    let (at, on, from, to, normal) = match (datum(source)?, datum(target)?) {
-        (
-            Datum::Plane { point, normal },
-            Datum::Plane {
-                point: on,
-                normal: facing,
-            },
-        ) => {
-            let to = scaled(facing, if how.reversed { 1.0 } else { -1.0 });
-            (point, on, normal, to, Some(facing))
-        }
-        (
-            Datum::Edge { point, along } | Datum::Axis { point, along },
-            Datum::Edge {
-                point: on,
-                along: line,
-            }
-            | Datum::Axis {
-                point: on,
-                along: line,
-            },
-        ) => (point, on, along, nearer(along, line), None),
-        (Datum::Plane { .. } | Datum::Edge { .. } | Datum::Axis { .. }, _) => {
-            return Err(AssemblyError::Incompatible);
-        }
-    };
-    let turn = smallest_turn(from, to).map(|(axis, angle)| rotation(axis, angle));
-    let (turned, at) = turn.map_or((*pose, at), |turn| {
-        let moved = add(pivot, turn.direction(sub(at, pivot)));
+    let to = scaled(target.along, if runs_along { 1.0 } else { -1.0 });
+    let turn = smallest_turn(source.along, to).map(|(axis, angle)| rotation(axis, angle));
+    let (turned, at) = turn.map_or((*pose, source.point), |turn| {
+        let moved = add(pivot, turn.direction(sub(source.point, pivot)));
         (pose.turned_by(&turn, pivot), moved)
     });
-    let gap = sub(on, at);
-    let step = if let Some(normal) = normal {
-        scaled(normal, dot(gap, normal) + how.offset)
-    } else {
-        let line = match datum(target)? {
-            Datum::Plane { normal, .. } => normal,
-            Datum::Edge { along, .. } | Datum::Axis { along, .. } => along,
-        };
-        add(
-            sub(gap, scaled(line, dot(gap, line))),
-            scaled(line, how.offset),
-        )
+    let gap = sub(target.point, at);
+    let (line, far) = (target.along, dot(gap, target.along));
+    let step = match target.kind {
+        Kind::Plane => scaled(line, far + how.offset),
+        Kind::Edge | Kind::Axis => add(sub(gap, scaled(line, far)), scaled(line, how.offset)),
     };
     let placed = Pose {
         position: add(turned.position, step),

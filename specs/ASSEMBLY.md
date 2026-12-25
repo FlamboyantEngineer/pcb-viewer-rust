@@ -20,7 +20,8 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
   angles turn counter-clockwise seen from the tip of the axis, about the fixed axes, X first, then Y,
   then Z. The matrix is `T(position) · Rz · Ry · Rx`, for column vectors and stored by columns.
 - **1.3** `Pose::from_transform` gives the angles of a matrix within half a turn of 0, and
-  `from_transform_near` those nearest to others. With Ry at a quarter turn Rz stays as it was.
+  `from_transform_near` those nearest to others, also beyond half a turn: a turn by 5 degrees takes a typed
+  270 to 275. With Ry at a quarter turn Rz stays as it was.
   Matrices that scale, shear or mirror have no pose.
 - **1.4** A move uploads nothing and reads no mesh again. The transforms, boxes, picking and highlights of
   the instance follow, the revision of the scene stays (PV-V3D-2.10), and values on its surfaces go along.
@@ -29,7 +30,7 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
   with a scale cannot be moved either (`NotRigid`). Both can be selected, and instance 0 can be aligned with.
 - **1.6** Arrows, lines, marks, probes and planes with values that were made in coordinates of the scene are
   not shown while the instances are arranged differently than when they were made. They come back when the
-  arrangement does. A pin on a surface goes along with it.
+  arrangement does, so also after an undo, whatever matrix the instance was added with. A pin on a surface goes along with it.
 
 ## PV-ASM-2 Units and steps
 
@@ -62,14 +63,16 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 - **3.5** `Scene3dEvents::assembly` tells `Began`, any number of `Previewed`, and one `Committed` with the
   poses before and after, which is one step for an undo history. A drag that moved nothing ends as
   `Cancelled`.
-- **3.6** Escape and `cancel_gesture` put the instance back exactly. What the pointer does until the
+- **3.6** Escape and `cancel_gesture` put the instance back exactly, and the bounds of the scene with it, also
+  in a scene without some of its meshes (`filtered`). What the pointer does until the
   button is let go then means nothing.
 - **3.7** The view writes how far a drag has gone beside its handle, in the unit chosen. `drag_state` tells
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have
   no handles, and refuse a pose. One that is locked during its gesture goes back to where it began.
 - **3.9** `set_data` with another scene ends a drag as cancelled and shows the instances where that scene has
-  them. A selected instance that it lacks is no longer selected.
+  them. One that was made from the scene shown, and has the dragged instance where the drag showed it, does
+  not decide where that instance is: it goes back to where the drag began. A selected instance that it lacks is no longer selected.
 - **3.10** With editing off, which is the default, the view takes no input and draws nothing for it.
   While it is on, components are still hovered and clicked as before, except in align mode.
 
@@ -84,7 +87,8 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 - **4.3** A plane faces out of its body. The rim of a flat face faces the way that face does.
 - **4.4** Chords that turn by more than 30 and up to 46 degrees, as those of a prism with eight sides, fit a
   circle and a polygon. Such a shape is `Ambiguous`, unless the mesh is shaded as round. Fewer sides are
-  flat faces. Curved surfaces of other kinds are `Freeform`. Neither can be aligned.
+  flat faces. Curved surfaces of other kinds, such as a countersink, a drafted post or a ball, are one
+  `Freeform` face each. Neither can be aligned.
 - **4.5** A `FeatureId` names the mesh, its instance and the revision of the instance's geometry. It stays
   through moves, layer changes and `filtered`. When the scene of the instance is built anew it is
   refused as `Stale`, unless the host gave the new scene the old revision (`with_revision`). A model
@@ -106,6 +110,9 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 
 - **5.3** A number that is there twice, or a shape without a size or direction, refuses the whole list and
   keeps the one before. The features hold for the geometry the instance has at that time (4.5).
+- **5.4** Another list can be given at any time. An alignment under way is worked out again with the new
+  shapes, and dimensions (PV-MEAS-2.3) are measured again. A source or target that is not in the list is
+  dropped. Without a result the instance is shown where it was.
 
 ## PV-ASM-6 Alignment
 
@@ -135,7 +142,7 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
   time (`align_again`), and the camera moves as always.
 - **7.4** With both chosen the instance is shown where it goes, worked out from where it was at the start.
   `apply_align` ends the mode with one `Committed`. Escape and `cancel_gesture` put the instance back at
-  every step. Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
+  every step, also after `set_data` with a scene that was made from the one shown (3.9). Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
   the target moves later, the aligned instance stays.
 - **7.5** Offset and direction (`set_alignment`) can change at every step.
 - **7.6** While the mode is on, `begin_align` and moves of the instance by the host are refused as `Busy`.

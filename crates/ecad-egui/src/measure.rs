@@ -25,14 +25,15 @@
 mod solid;
 mod solve;
 
+pub(crate) use solid::stretch;
 pub use solve::Measurer;
 
 pub use crate::scene3d::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 
-use ecad_field::geometry::V3;
+use ecad_field::geometry::{V3, add, scaled};
 
-use crate::assembly::{AssemblyError, FeatureId, LengthUnit, trimmed};
-use crate::scene3d::Scene3dData;
+use crate::assembly::{AssemblyError, FeatureId, LengthUnit, Shape, trimmed};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// What is measured.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -104,6 +105,19 @@ pub enum Spot {
     Center,
 }
 
+impl Spot {
+    /// Where it is, if the shape has it.
+    pub(crate) fn of(self, shape: &Shape) -> Option<V3> {
+        match (self, *shape) {
+            (Self::Start, Shape::Line { from, .. }) => Some(from),
+            (Self::End, Shape::Line { to, .. }) => Some(to),
+            (Self::Middle, Shape::Line { from, to }) => Some(scaled(add(from, to), 0.5)),
+            (Self::Center, Shape::Circle { center, .. }) => Some(center),
+            _ => None,
+        }
+    }
+}
+
 /// A point fixed to an instance. It goes along when the instance is moved.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Anchor {
@@ -142,6 +156,18 @@ pub enum BodyPart {
     Component(usize),
 }
 
+impl BodyPart {
+    /// Whether a mesh, by the component it belongs to in its own board, is in this part.
+    #[must_use]
+    pub fn has(self, component: Option<usize>) -> bool {
+        match self {
+            Self::Whole => true,
+            Self::Board => component.is_none(),
+            Self::Component(c) => component == Some(c),
+        }
+    }
+}
+
 /// Names a body. As with a [`FeatureId`], moving keeps the name and replacing the geometry makes it
 /// [`MeasureError::Stale`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -169,6 +195,12 @@ impl BodyId {
             revision: scene.instance_revision(instance)?,
             part,
         })
+    }
+
+    /// The meshes that are measured: not those that are fully clear.
+    pub(crate) fn meshes(self, scene: &Scene3dData) -> impl Iterator<Item = &CpuMesh> {
+        let is_own = move |id: &MeshId| id.instance == self.instance && self.part.has(id.component);
+        (scene.meshes.iter()).filter(move |m| is_own(&m.id) && m.color[3] > 0.0)
     }
 }
 
@@ -298,6 +330,9 @@ pub struct Measurement {
     /// From the first subject to the second along X, Y and Z of the scene. For lengths between two
     /// subjects.
     pub components: Option<V3>,
+    /// Whether what a clearance was measured between comes together, as near as single precision tells.
+    /// How far a curve reaches past its triangles does not count here, only in [`Self::tolerance`].
+    pub touches: bool,
 }
 
 impl Measurement {
@@ -310,7 +345,7 @@ impl Measurement {
     /// Whether a clearance is none: the surfaces touch or cross.
     #[must_use]
     pub fn is_touching(&self) -> bool {
-        self.query.quantity == Quantity::Clearance && self.value <= self.tolerance
+        self.query.quantity == Quantity::Clearance && self.touches
     }
 
     /// Twice the radius that was measured.
@@ -319,33 +354,47 @@ impl Measurement {
         (self.query.quantity == Quantity::Radius).then_some(self.value * 2.0)
     }
 
+    /// The tolerance of what [`Self::text`] writes, which can be a diameter.
+    fn off(&self) -> f64 {
+        self.tolerance * if self.diameter().is_some() { 2.0 } else { 1.0 }
+    }
+
+    /// The decimals that the tolerance leaves meaning to.
+    fn decimals(&self, unit: LengthUnit) -> usize {
+        let most = self.unit.decimals(unit);
+        if self.is_exact() {
+            most
+        } else {
+            first_digit(self.unit.number(self.off(), unit), most)
+        }
+    }
+
     /// The value for a person, with `≈` before one that is not exact and no digits that the
     /// tolerance makes meaningless: `≈ 10 mm`, `Ø 3.2 mm`.
     #[must_use]
     pub fn text(&self, unit: LengthUnit) -> String {
-        let most = self.unit.decimals(unit);
-        let decimals = first_digit(self.unit.number(self.tolerance, unit), most);
-        let (sign, decimals) = if self.is_exact() {
-            ("", most)
-        } else {
-            ("≈ ", decimals)
-        };
+        let sign = if self.is_exact() { "" } else { "≈ " };
         let (round, value) = match self.diameter() {
             Some(diameter) => ("Ø ", diameter),
             None => ("", self.value),
         };
-        format!("{sign}{round}{}", self.unit.written(value, unit, decimals))
+        let number = self.unit.written(value, unit, self.decimals(unit));
+        format!("{sign}{round}{number}")
+    }
+
+    /// [`Self::components`] for a person, with as many digits as the value has: `X 10  Y 3  Z -4`.
+    #[must_use]
+    pub fn components_text(&self, unit: LengthUnit) -> Option<String> {
+        let decimals = self.decimals(unit);
+        let [x, y, z] = (self.components?).map(|v| trimmed(unit.from_mm(v), decimals));
+        Some(format!("X {x}  Y {y}  Z {z}"))
     }
 
     /// The tolerance for a person, to one digit and rounded up: `± 0.02 mm`. With a diameter in
     /// [`Self::text`] it is that of the diameter.
     #[must_use]
     pub fn tolerance_text(&self, unit: LengthUnit) -> String {
-        let off = if self.diameter().is_some() {
-            self.tolerance * 2.0
-        } else {
-            self.tolerance
-        };
+        let off = self.off();
         let decimals = first_digit(self.unit.number(off, unit), 12);
         // Up by half of the last digit, which rounding to the nearest takes away again.
         let step = self.unit.number(1.0, unit);

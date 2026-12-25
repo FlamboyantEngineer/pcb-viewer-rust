@@ -1,18 +1,8 @@
 //! Another model for one placed component, while the scene is shown.
 
 use super::cache::PreparedModel;
-use super::{CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, next_generation};
-use pcb_scene3d::math::apply;
-
-type Bounds = ([f32; 3], [f32; 3]);
-
-fn joined(boxes: impl Iterator<Item = Bounds>) -> Bounds {
-    boxes.fold(EMPTY_BOX, |mut all, b| {
-        grow(&mut all, b.0);
-        grow(&mut all, b.1);
-        all
-    })
-}
+use super::instance::{exact, joined};
+use super::{CpuMesh, MeshId, Scene3dData, next_generation};
 
 fn is_same(a: &CpuMesh, b: &CpuMesh) -> bool {
     a.vertices == b.vertices && a.indices == b.indices
@@ -27,12 +17,7 @@ fn placed_like(new: &CpuMesh, old: &CpuMesh, prepared: &CpuMesh) -> CpuMesh {
     if prepared.color[3] > 0.0 {
         mesh.color[3] *= old.color[3] / prepared.color[3];
     }
-    mesh.bounds = joined(
-        (mesh.vertices.as_chunks::<6>().0.iter()).map(|&[x, y, z, ..]| {
-            let p = apply(&old.transform, [x, y, z]);
-            (p, p)
-        }),
-    );
+    mesh.bounds = exact(&mesh, &old.transform);
     mesh
 }
 
@@ -99,11 +84,11 @@ impl Scene3dData {
         }
         let mut out = self.clone();
         // A scene without some of its layers keeps the bounds of the whole.
-        let all = joined(meshes.iter().map(|m| m.bounds));
-        out.bounds = if joined(self.meshes.iter().map(|m| m.bounds)) == self.bounds {
+        let all = joined(meshes.iter().map(|m| &m.bounds));
+        out.bounds = if joined(self.meshes.iter().map(|m| &m.bounds)) == self.bounds {
             all
         } else {
-            joined([self.bounds, all].into_iter())
+            joined([&self.bounds, &all])
         };
         let shown = meshes
             .iter()
@@ -111,10 +96,11 @@ impl Scene3dData {
             .and_then(|m| m.component);
         if let Some(shown) = shown {
             let own = meshes.iter().filter(|m| m.component == Some(shown));
-            out.components.insert(shown, joined(own.map(|m| m.bounds)));
+            out.components.insert(shown, joined(own.map(|m| &m.bounds)));
         }
         out.meshes = meshes;
         out.index = std::sync::OnceLock::new();
+        out.bounds_changed();
         out.instance_replaced(instance, &self.meshes);
         out.generation = next_generation();
         out.revision = next_generation();
