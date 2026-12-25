@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ecad_field::{FieldError, FrameCache, FrameId, LoopMode, Playback, Ticket};
+use egui::cache::ComputerMut;
 use egui::{Align2, Color32, ComboBox, FontId, Rect, Slider, Ui, vec2};
 
 /// How much of a sequence is loaded ahead and kept.
@@ -48,12 +49,34 @@ pub enum FrameState<'a, T> {
     Unavailable,
 }
 
+/// What makes the value of any instant.
+type Make<T> = dyn Fn(&FrameId) -> Option<T> + Send + Sync;
+
+/// A field that is known at every instant, so that nothing more is loaded.
+#[derive(Clone)]
+struct Turning<T> {
+    make: Arc<Make<T>>,
+    /// The last instant asked for, made once however long it stands still.
+    now: Option<(FrameId, T)>,
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Turning<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Turning")
+            .field("now", &self.now)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The frames of a field, or of several that go together, played and loaded around the current one.
 /// `T` is what the host shows for one frame, such as an `Arc<FieldLayer>`.
 ///
 /// The name of the current frame and its values always go together. While playing, a frame stays
 /// until the next is here. One that is chosen by hand is current at once, and
 /// [`FrameState::Loading`] until it is here.
+///
+/// Of a field that swings one frame is enough: [`Self::accept_cycle`] and [`Self::of_cycle`] take what
+/// makes any instant of it, and [`Self::state`] then has the value of [`Self::moment`].
 ///
 /// ```
 /// use ecad_egui::review::{FrameSequence, FrameState, Prefetch};
@@ -84,8 +107,8 @@ pub struct FrameSequence<T> {
     last: Option<f64>,
     ahead: usize,
     cache: FrameCache<T>,
-    /// The characters of the longest name of a frame, and of an instant between two.
-    widest: [usize; 2],
+    /// In place of the cache, once it is known.
+    cycle: Option<Turning<T>>,
     /// Since when a view has seen it wait, on the clock of egui.
     waits_since: Option<f64>,
 }
@@ -111,14 +134,33 @@ impl<T> FrameSequence<T> {
         }
         Ok(Self {
             playback: Playback::new(frames.len(), rate)?,
-            widest: [false, true].map(|smooth| Playback::widest_label(&frames, smooth)),
             waits_since: None,
             frames,
             next: None,
             last: None,
             ahead: prefetch.ahead,
             cache: FrameCache::new(prefetch.frames, prefetch.bytes)?,
+            cycle: None,
         })
+    }
+
+    /// A sequence that loads nothing: `make` gives the value of any instant, as from a
+    /// [`Cycle`](ecad_field::Cycle), and `None` for one that cannot be had. The playback is smooth.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn of_cycle(
+        frames: impl Into<Arc<[FrameId]>>,
+        rate: f64,
+        make: impl Fn(&FrameId) -> Option<T> + Send + Sync + 'static,
+    ) -> Result<Self, FieldError> {
+        let mut made = Self::new(frames, rate, Prefetch::default())?;
+        made.cycle = Some(Turning {
+            make: Arc::new(make),
+            now: None,
+        });
+        made.playback.smooth = true;
+        Ok(made)
     }
 
     /// Every frame.
@@ -136,14 +178,23 @@ impl<T> FrameSequence<T> {
     }
 
     /// The instant to show, by [`Playback::moment`]: [`Self::current`] unless the playback is smooth.
-    /// The values of the current frame lead to it when they are of a [`Cycle`](ecad_field::Cycle), as
-    /// with [`FieldLayer::turned`](crate::field::FieldLayer::turned).
+    /// [`Self::state`] has the value of it after [`Self::accept_cycle`]. A host that makes the instants
+    /// itself makes this one.
     pub fn moment(&self) -> FrameId {
         self.playback.moment(&self.frames)
     }
 
-    /// What there is of [`Self::current`].
+    /// What there is of [`Self::current`], or of [`Self::moment`] when any instant can be made. That is
+    /// done here, once for each moment.
     pub fn state(&mut self) -> FrameState<'_, T> {
+        if let Some(cycle) = &mut self.cycle {
+            let moment = self.playback.moment(&self.frames);
+            if cycle.now.as_ref().is_none_or(|(made, _)| *made != moment) {
+                cycle.now = (cycle.make)(&moment).map(|value| (moment, value));
+            }
+            let now = cycle.now.as_ref();
+            return now.map_or(FrameState::Unavailable, |(_, v)| FrameState::Ready(v));
+        }
         let index = self.playback.current();
         let refused = self.cache.is_refused(index);
         match self.cache.get(index) {
@@ -193,6 +244,9 @@ impl<T> FrameSequence<T> {
         {
             ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or(Duration::MAX));
         }
+        if self.cycle.is_some() {
+            return Vec::new();
+        }
         let current = self.playback.current();
         let aim = self.next.as_ref().unwrap_or(&self.playback);
         let mut wanted = aim.wanted(self.ahead.saturating_add(1));
@@ -213,7 +267,7 @@ impl<T> FrameSequence<T> {
     }
 
     fn is_answered(&self, index: usize) -> bool {
-        self.cache.contains(index) || self.cache.is_refused(index)
+        self.cycle.is_some() || self.cache.contains(index) || self.cache.is_refused(index)
     }
 
     fn pass(&mut self, now: f64) {
@@ -258,6 +312,56 @@ impl<T> FrameSequence<T> {
         self.cache.accept(ticket, value, bytes)
     }
 
+    /// Takes the answer to a request for all frames at once, when what was loaded swings: `make` gives
+    /// its value at any instant, as [`FieldLayer::turned`](crate::field::FieldLayer::turned) or
+    /// [`Difference::turned`](super::Difference::turned) of it does. Every other request is void, no more
+    /// are made, and the playback is smooth.
+    ///
+    /// Gives `false` and changes nothing when the request is void, when `make` has nothing for its
+    /// frame, or when the frames are of several frequencies, as a cycle has one. The value is then one for
+    /// [`Self::accept`].
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use ecad_egui::field::FieldLayer;
+    /// # use ecad_egui::review::{FrameRequest, FrameSequence};
+    /// fn loaded(
+    ///     frames: &mut FrameSequence<Arc<FieldLayer>>,
+    ///     request: FrameRequest,
+    ///     layer: Arc<FieldLayer>,
+    ///     bytes: usize,
+    /// ) {
+    ///     let first = Arc::clone(&layer);
+    ///     let turned = move |frame: &_| first.turned(frame).ok().map(Arc::new);
+    ///     if !frames.accept_cycle(request.ticket, turned) {
+    ///         frames.accept(request.ticket, layer, bytes);
+    ///     }
+    /// }
+    /// ```
+    pub fn accept_cycle(
+        &mut self,
+        ticket: Ticket,
+        make: impl Fn(&FrameId) -> Option<T> + Send + Sync + 'static,
+    ) -> bool {
+        let Some(frame) = self.frames.get(ticket.index()).copied() else {
+            return false;
+        };
+        let one = |f: &FrameId| f.frequency == frame.frequency;
+        if !self.cache.is_open(ticket) || !self.frames.iter().all(one) {
+            return false;
+        }
+        let Some(value) = make(&frame) else {
+            return false;
+        };
+        self.invalidate();
+        self.cycle = Some(Turning {
+            make: Arc::new(make),
+            now: Some((frame, value)),
+        });
+        self.playback.smooth = true;
+        true
+    }
+
     /// Says that a request cannot be answered. Its frame is [`FrameState::Unavailable`], playing
     /// passes over it, and it is not asked for again until [`Self::retry`].
     pub fn fail(&mut self, ticket: Ticket) {
@@ -272,10 +376,14 @@ impl<T> FrameSequence<T> {
     /// Drops every value and voids every request, as when the field is another one.
     pub fn invalidate(&mut self) {
         self.cache.invalidate();
+        if self.cycle.take().is_some() {
+            // Frames that are loaded one by one have nothing between them.
+            self.playback.smooth = false;
+        }
         self.next = None;
     }
 
-    /// The frames kept and their size, never more than [`Prefetch`] says.
+    /// The frames kept and their size, never more than [`Prefetch`] says. None of a cycle.
     pub fn kept(&self) -> (usize, usize) {
         (self.cache.len(), self.cache.bytes())
     }
@@ -283,8 +391,7 @@ impl<T> FrameSequence<T> {
     /// [`frame_controls`] for this sequence. Returns whether something changed.
     pub fn controls(&mut self, ui: &mut Ui) -> bool {
         let frames = Arc::clone(&self.frames);
-        let widest = self.widest[usize::from(self.playback.smooth)];
-        self.control(|p| controls_row(ui, p, &frames, widest))
+        self.control(|p| frame_controls(ui, p, &frames))
     }
 
     /// Writes in a corner of `view` that the frame is loading, once that takes longer than a moment,
@@ -299,7 +406,10 @@ impl<T> FrameSequence<T> {
     ) -> Option<Rect> {
         let waits = self.is_waiting();
         let text = match self.state() {
-            FrameState::Unavailable => "Not available",
+            FrameState::Unavailable => {
+                self.waits_since = None;
+                "Not available"
+            }
             FrameState::Ready(_) if !waits => {
                 self.waits_since = None;
                 return None;
@@ -320,15 +430,6 @@ impl<T> FrameSequence<T> {
     }
 }
 
-/// Controls for a sequence: one frame back, play or pause, one frame on, how fast time passes, what
-/// follows the last one, a slider that stops at frames only, and the name of the current frame. Pointing at the name gives it
-/// with every digit. Returns whether something changed. `frames` are the names, in order. The row
-/// is as wide in every frame.
-pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) -> bool {
-    let widest = Playback::widest_label(frames, playback.smooth);
-    controls_row(ui, playback, frames, widest)
-}
-
 /// The speeds to choose from.
 const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 
@@ -336,8 +437,26 @@ const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 /// coming one by one would make the word flicker.
 const PATIENCE: f64 = 0.4;
 
-fn controls_row(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId], widest: usize) -> bool {
+/// Counts the characters of the longest name, which takes long for many frames.
+#[derive(Default)]
+struct Widest;
+
+impl ComputerMut<(&[FrameId], bool), usize> for Widest {
+    fn compute(&mut self, (frames, smooth): (&[FrameId], bool)) -> usize {
+        Playback::widest_label(frames, smooth)
+    }
+}
+
+/// Controls for a sequence: one frame back, play or pause, one frame on, how fast time passes, what
+/// follows the last one, a slider that stops at frames only, and the name of the current frame. Pointing at the name gives it
+/// with every digit. Returns whether something changed. `frames` are the names, in order. The row
+/// is as wide in every frame.
+pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) -> bool {
     let before = playback.clone();
+    let widest = ui.memory_mut(|m| {
+        let cache = m.caches.cache::<egui::cache::FrameCache<usize, Widest>>();
+        *cache.get((frames, before.smooth))
+    });
     let last = playback.frames() - 1;
     ui.horizontal_wrapped(|ui| {
         ui.add_enabled_ui(last > 0, |ui| {

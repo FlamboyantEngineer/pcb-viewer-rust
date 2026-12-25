@@ -37,7 +37,7 @@ pub(crate) struct FieldDraw<'a> {
 }
 
 /// Vertices of a mesh with their buffers.
-pub(super) struct Surface {
+pub(crate) struct Surface {
     _vertices: Weak<[f32]>,
     _indices: Weak<[u32]>,
     pub vao: glow::VertexArray,

@@ -220,6 +220,13 @@ impl FieldLayer {
         self
     }
 
+    /// The same values under another name.
+    #[must_use]
+    pub(crate) fn with_info(mut self, info: FieldInfo) -> Self {
+        self.info = info;
+        self
+    }
+
     /// The layer as if it was visible.
     pub(crate) fn switched_on(&self) -> Arc<Self> {
         let mut layer = self.clone();

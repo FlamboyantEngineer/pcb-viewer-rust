@@ -6,7 +6,7 @@ use ecad_field::{ColorScale, FrameId, Mapping, Palette, Plane};
 
 use super::state::{ReviewState, SavedClip, SavedLayer, SavedPin, SavedPlane, SavedVectors, Seeds};
 use crate::field::Surroundings;
-use crate::scene3d::{LayerVisibility, MeshId, OrbitCamera, Projection, SceneLayer};
+use crate::scene3d::{MeshId, OrbitCamera, Projection, SceneLayer, SceneState};
 
 /// A name without anything that ends a word or an entry.
 struct Name<'a>(&'a str);
@@ -203,7 +203,7 @@ impl Display for ReviewState {
                 }
             }
         }
-        if let Some(camera) = &self.camera {
+        if let Some(camera) = &self.view.camera {
             let projection = match camera.projection {
                 Projection::Perspective => "perspective",
                 Projection::Parallel => "parallel",
@@ -219,11 +219,16 @@ impl Display for ReviewState {
             Surroundings::Hidden => write!(f, "\naround hidden=on")?,
             Surroundings::Through => write!(f, "\naround through=on")?,
         }
-        if self.shown != LayerVisibility::default() {
-            write!(f, "\nshow others={}", switch(self.shown.others()))?;
-            for (layer, shown) in self.shown.chosen() {
-                write!(f, " {}={}", layer.id(), switch(shown))?;
-            }
+        let (mut view, mut new) = (self.view.clone(), SceneState::default());
+        let is_new = view.layers == new.layers;
+        let layers = self.view.layers.chosen();
+        let mut words: Vec<_> = layers.map(|(layer, on)| (layer.id(), on)).collect();
+        let changed = switches(&mut view).into_iter().zip(switches(&mut new));
+        let changed = changed.filter(|((_, on), (_, usual))| on != usual);
+        words.extend(changed.map(|((name, on), _)| (name.into(), *on)));
+        if !(is_new && words.is_empty()) {
+            write!(f, "\nshow others={}", switch(self.view.layers.others()))?;
+            (words.iter()).try_for_each(|(name, on)| write!(f, " {name}={}", switch(*on)))?;
         }
         if let Some(clip) = &self.clip {
             write!(f, "\nclip")?;
@@ -265,6 +270,16 @@ impl Display for ReviewState {
         }
         self.seeds.iter().try_for_each(|s| write_seeds(f, s))
     }
+}
+
+/// The switches of a view with their names.
+fn switches(of: &mut SceneState) -> [(&'static str, &mut bool); 4] {
+    [
+        ("show_components", &mut of.show_components),
+        ("show_board", &mut of.show_board),
+        ("show_copper", &mut of.show_copper),
+        ("wireframe", &mut of.wireframe),
+    ]
 }
 
 fn write_seeds(f: &mut Formatter<'_>, seeds: &Seeds) -> Written {
@@ -457,7 +472,7 @@ impl ReviewState {
                 words.words.is_empty().then_some(())?;
                 self.frame = Some(frame);
             }
-            "camera" => self.camera = Some(camera(words)?),
+            "camera" => self.view.camera = Some(camera(words)?),
             "around" => {
                 let on = |v| on_off(v).filter(|on| *on);
                 let ghost = |v: &str| number(v).filter(|v| (0.0..=1.0).contains(v));
@@ -473,17 +488,24 @@ impl ReviewState {
                 };
             }
             "show" => {
-                self.shown = LayerVisibility::default();
-                self.shown
-                    .set_all(words.take("others", on_off).unwrap_or(true));
+                let mut view = SceneState {
+                    camera: self.view.camera,
+                    ..SceneState::default()
+                };
+                let layers = &mut view.layers;
+                layers.set_all(words.take("others", on_off).unwrap_or(true));
                 words.words.retain(|word| {
                     let read = (word.split_once('='))
                         .and_then(|(layer, shown)| SceneLayer::from_id(layer).zip(on_off(shown)));
                     if let Some((layer, shown)) = read {
-                        self.shown.set(layer, shown);
+                        layers.set(layer, shown);
                     }
                     read.is_none()
                 });
+                for (name, on) in switches(&mut view) {
+                    *on = words.take(name, on_off).unwrap_or(*on);
+                }
+                self.view = view;
             }
             "clip" => self.clip = Some(clip(words)?),
             "layer" => self.layers.push(SavedLayer {

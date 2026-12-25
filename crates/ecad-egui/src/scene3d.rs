@@ -260,6 +260,11 @@ fn next_generation() -> u64 {
 }
 
 impl Scene3dData {
+    /// Another number after each change of its meshes or their places.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Returns a scene with only the requested meshes and a fresh GPU generation.
     /// The scene frame stays stable when layers change. Only retained meshes
     /// contribute to component picking, including partially hidden components.
