@@ -1016,14 +1016,14 @@ struct Path<'a> {
 }
 
 /// Nodes grouped by what joins them.
-struct Sets(Vec<usize>);
+pub(crate) struct Sets(Vec<usize>);
 
 impl Sets {
-    fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         Self((0..count).collect())
     }
 
-    fn find(&mut self, mut n: usize) -> usize {
+    pub(crate) fn find(&mut self, mut n: usize) -> usize {
         while self.0[n] != n {
             self.0[n] = self.0[self.0[n]];
             n = self.0[n];
@@ -1032,7 +1032,7 @@ impl Sets {
     }
 
     /// Puts `a` and `b` in one group. `false` when they were in one already.
-    fn join(&mut self, a: usize, b: usize) -> bool {
+    pub(crate) fn join(&mut self, a: usize, b: usize) -> bool {
         let (a, b) = (self.find(a), self.find(b));
         self.0[a.max(b)] = a.min(b);
         a != b
@@ -1072,7 +1072,7 @@ fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
 }
 
 /// Start and end of a track's centre line.
-fn endpoints(shape: &Shape) -> (Point, Point) {
+pub(crate) fn endpoints(shape: &Shape) -> (Point, Point) {
     match *shape {
         Shape::Line { start, end } => (start, end),
         Shape::Arc {

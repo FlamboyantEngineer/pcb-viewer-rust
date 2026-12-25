@@ -223,6 +223,6 @@ impl Class {
 }
 
 /// Half of a width, zero for a negative one.
-pub(super) fn half(width: Coord) -> f64 {
+pub(crate) fn half(width: Coord) -> f64 {
     width.max(0) as f64 / 2.0
 }

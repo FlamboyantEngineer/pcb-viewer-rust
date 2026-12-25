@@ -236,6 +236,18 @@ pub struct Board {
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
     pub xsignals: Vec<XSignal>,
+    /// Pads that a part joins by a wire or inside its body.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub jumpers: Vec<Jumper>,
+    /// How the source tool shows the connections of nets, see [`crate::ratsnest`].
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "NetDisplay::is_plain")
+    )]
+    pub net_display: NetDisplay,
     /// Routed lengths and delays, from [`crate::length::compute`]. Readers fill it after
     /// reading; call [`Board::update_lengths`] after changing the board or a pad's
     /// [`Pad::die`].
@@ -376,6 +388,38 @@ pub struct LengthRule {
     pub enabled: bool,
     /// Priority as the source gives it (Altium: 1 is highest).
     pub priority: Option<i64>,
+}
+
+/// Pads that hang together without copper on the board, such as those of a wire jumper. Only pads
+/// on one net count as joined.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Jumper {
+    /// The pads, by index into [`Board::pads`].
+    pub pads: Vec<usize>,
+    /// Whether the source tool shows the wire, as a curved line (Altium Designer does).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub drawn: bool,
+}
+
+/// What a person chose in the source tool about the lines of the ratsnest.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct NetDisplay {
+    /// Lines of nets with a colour of their own.
+    pub colors: BTreeMap<NetId, Color>,
+    /// Nets whose missing connections are not shown.
+    pub hidden: BTreeSet<NetId>,
+    /// The whole ratsnest is switched off.
+    pub all_hidden: bool,
+}
+
+impl NetDisplay {
+    /// Whether nothing was chosen.
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A pin of a placed component, by designator and pad number.

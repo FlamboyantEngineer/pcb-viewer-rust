@@ -916,6 +916,8 @@ pub enum LayerKind {
     Outline,
     /// Drill holes.
     Drill,
+    /// Lines between copper that is not joined, or joined by a jumper.
+    Ratsnest,
     /// Other mechanical or user layers.
     Other,
     /// A schematic sheet.
@@ -927,7 +929,7 @@ pub enum LayerKind {
 pub struct DrawLayer {
     /// Stable key, such as `top_copper` or `holes`.
     pub key: String,
-    /// The board layer it shows. `None` for the drill holes, pad labels and sheets.
+    /// The board layer it shows. `None` for the drill holes, the ratsnest, pad labels and sheets.
     pub layer: Option<Layer>,
     /// Display name, from the source when it has one.
     pub name: String,
