@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, apply, cross, dot, length, normal_transform, scaled, sub};
+use crate::math::{Mat4, add, apply, cross, dot, length, normal_transform, scaled, sub};
 use crate::mesh::Mesh;
 use crate::nearest::{Box3, Soup, around, moved, normal_of};
 
@@ -103,8 +103,9 @@ pub struct Geometry {
     stated: Option<f32>,
     /// Greatest angle between each triangle and its neighbours on the same surface, radians.
     bends: Vec<f32>,
-    /// One triangle of each separate shell, with the bounds of the shell.
     shells: Vec<Shell>,
+    /// Which of the shells each triangle is in; one without an area may name none.
+    shell_of: Vec<u32>,
     validity: Validity,
     bounds: Box3,
 }
@@ -112,6 +113,7 @@ pub struct Geometry {
 /// A connected part of the surface.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Shell {
+    /// The first triangle of it.
     pub triangle: usize,
     pub bounds: Box3,
 }
@@ -151,7 +153,7 @@ fn weld(points: &[V3], reach: f64) -> Vec<u32> {
 }
 
 /// The root of a set, shortening the way to it.
-fn root(parents: &mut [u32], mut i: u32) -> u32 {
+pub(super) fn root(parents: &mut [u32], mut i: u32) -> u32 {
     while parents[i as usize] != i {
         let up = parents[parents[i as usize] as usize];
         parents[i as usize] = up;
@@ -160,7 +162,7 @@ fn root(parents: &mut [u32], mut i: u32) -> u32 {
     i
 }
 
-fn join(parents: &mut [u32], a: u32, b: u32) {
+pub(super) fn join(parents: &mut [u32], a: u32, b: u32) {
     let (a, b) = (root(parents, a), root(parents, b));
     parents[a.max(b) as usize] = a.min(b);
 }
@@ -290,22 +292,25 @@ impl Geometry {
                 join(&mut parents, pair[0].0, pair[1].0);
             }
         }
-        let mut shells: HashMap<u32, Shell> = HashMap::new();
+        let mut shells: Vec<Shell> = Vec::new();
+        let mut shell_of = vec![u32::MAX; triangles.len()];
+        let mut numbers: HashMap<u32, u32> = HashMap::new();
         for (t, corners) in triangles.iter().enumerate() {
             if is_zero(normals[t]) {
                 continue;
             }
             let (low, high) = around(*corners);
-            let shell = shells
-                .entry(root(&mut parents, t as u32))
-                .or_insert_with(|| Shell {
+            let number = *(numbers.entry(root(&mut parents, t as u32))).or_insert_with(|| {
+                shells.push(Shell {
                     triangle: t,
                     bounds: (low, high),
                 });
+                shells.len() as u32 - 1
+            });
+            shell_of[t] = number;
+            let shell = &mut shells[number as usize];
             shell.bounds = around([shell.bounds.0, shell.bounds.1, low, high]);
         }
-        let mut shells: Vec<Shell> = shells.into_values().collect();
-        shells.sort_unstable_by_key(|s| s.triangle);
 
         let soup = Soup::new(triangles);
         let mut geometry = Self {
@@ -318,6 +323,7 @@ impl Geometry {
             stated: None,
             bends: Vec::new(),
             shells,
+            shell_of,
             validity,
             bounds,
         };
@@ -459,6 +465,18 @@ impl Geometry {
         &self.shells
     }
 
+    /// The shell a triangle is in.
+    pub(super) fn shell_of(&self, triangle: usize) -> usize {
+        self.shell_of[triangle] as usize
+    }
+
+    /// Whether the true surface may come within `limit` of a point in the frame of the body: each
+    /// triangle by as much as it may be off.
+    pub(super) fn may_reach(&self, p: V3, limit: f64) -> bool {
+        let widest = limit + self.deviation();
+        (self.soup).is_near(p, widest, |t| limit + self.deviation_of(t))
+    }
+
     pub(super) fn all_triangles(&self) -> impl Iterator<Item = ([V3; 3], V3)> {
         let corners = self.places.iter().map(|&at| self.soup.at(at));
         corners.zip(self.normals.iter().copied())
@@ -468,15 +486,9 @@ impl Geometry {
     fn face_outward(&mut self) {
         match self.validity {
             Validity::Closed => {
-                let volume: f64 = (self.all_triangles())
-                    .map(|([a, b, c], _)| {
-                        let o = self.bounds.0;
-                        dot(sub(a, o), cross(sub(b, o), sub(c, o)))
-                    })
-                    .sum();
-                // The whole body was wound inside out.
-                if volume < 0.0 {
-                    for n in &mut self.normals {
+                let is_inverted = self.inverted_shells();
+                for (n, shell) in self.normals.iter_mut().zip(&self.shell_of) {
+                    if is_inverted.get(*shell as usize) == Some(&true) {
                         *n = n.map(|v| -v);
                     }
                 }
@@ -488,10 +500,13 @@ impl Geometry {
                         // Tilted a little more each time the line passes along an edge.
                         let tilted =
                             |k: f64| [n[0] + 0.013 * k, n[1] - 0.007 * k, n[2] + 0.003 * k];
-                        let crossings = [0.0, 1.0, 2.0, 3.0, 5.0, 8.0]
-                            .into_iter()
-                            .find_map(|k| self.crossings(middle, tilted(k), Some(t)));
-                        crossings.is_some_and(|(count, _)| count % 2 == 1)
+                        let crossings = [0.0, 1.0, 2.0, 3.0, 5.0, 8.0].into_iter().find_map(|k| {
+                            let mut count = 0;
+                            let is_clear =
+                                self.crossings(middle, tilted(k), Some(t), |_| count += 1);
+                            is_clear.then_some(count)
+                        });
+                        crossings.is_some_and(|count| count % 2 == 1)
                     })
                     .collect();
                 for (n, inward) in self.normals.iter_mut().zip(inward) {
@@ -555,10 +570,60 @@ impl Geometry {
         self.settle_deviations();
     }
 
-    /// How often a ray from `p` crosses the surface, and the sum of the crossings outward less those
-    /// inward. `None` when it passes too close to an edge to tell.
-    fn crossings(&self, p: V3, dir: V3, but: Option<usize>) -> Option<(usize, i32)> {
-        let (mut count, mut sum) = (0, 0);
+    /// The shells of a closed body whose triangles were wound inside out.
+    ///
+    /// A shell and all that lies in it were made together, so the outermost one tells for them: a void
+    /// in a solid stays one, and of two solids beside each other either may be the wrong one.
+    fn inverted_shells(&self) -> Vec<bool> {
+        let mut volumes = vec![0.0; self.shells.len()];
+        let o = self.bounds.0;
+        for ((corners, _), shell) in self.all_triangles().zip(&self.shell_of) {
+            if let Some(volume) = volumes.get_mut(*shell as usize) {
+                let [a, b, c] = corners.map(|p| sub(p, o));
+                *volume += dot(a, cross(b, c));
+            }
+        }
+        let is_negative: Vec<bool> = volumes.iter().map(|v| *v < 0.0).collect();
+        if self.shells.len() == 1 || !is_negative.contains(&true) {
+            return is_negative;
+        }
+        let reach = WELD + length(sub(self.bounds.1, o)) * WELD_SHARE;
+        let outermost = |i: usize| {
+            // A little within the shell, as another may lie on it from outside.
+            let first = self.shells[i].triangle;
+            let (corners, normal) = (self.triangle(first), self.normals[first]);
+            let step = 4.0 * reach * if is_negative[i] { 1.0 } else { -1.0 };
+            let [a, b, c] = corners.unwrap_or_default();
+            let middle = scaled(add(add(a, b), c), 1.0 / 3.0);
+            let p = add(middle, scaled(normal, step));
+            let around = DIRECTIONS.into_iter().find_map(|dir| {
+                let mut odd = HashSet::new();
+                let is_clear = self.crossings(p, dir, None, |t| {
+                    let shell = self.shell_of(t);
+                    if !odd.remove(&shell) {
+                        odd.insert(shell);
+                    }
+                });
+                is_clear.then_some(odd)
+            });
+            let all = around.unwrap_or_default().into_iter().chain([i]);
+            let volume = |i: &usize| volumes[*i].abs();
+            all.max_by(|a, b| volume(a).total_cmp(&volume(b)).then(b.cmp(a)))
+        };
+        (0..self.shells.len())
+            .map(|i| outermost(i).is_some_and(|o| is_negative[o]))
+            .collect()
+    }
+
+    /// Gives the triangles that a ray from `p` goes through. `false` when it passes too close to an
+    /// edge to tell, and then not all of them were given.
+    fn crossings(
+        &self,
+        p: V3,
+        dir: V3,
+        but: Option<usize>,
+        mut through: impl FnMut(usize),
+    ) -> bool {
         // A box edge that the ray only grazes may bound a triangle it meets.
         let slack = 1e-9 * (1.0 + length(sub(self.bounds.1, self.bounds.0)));
         let meets = |(low, high): &Box3| {
@@ -584,18 +649,11 @@ impl Geometry {
             match ray(p, dir, *corners) {
                 Crossing::None => {}
                 Crossing::Edge => return ControlFlow::Break(()),
-                Crossing::Through => {
-                    count += 1;
-                    sum += if dot(self.normals[t], dir) > 0.0 {
-                        1
-                    } else {
-                        -1
-                    };
-                }
+                Crossing::Through => through(t),
             }
             ControlFlow::Continue(())
         });
-        all_clear.is_continue().then_some((count, sum))
+        all_clear.is_continue()
     }
 
     /// Whether a point in the frame of the body is in its material. A void within it is not.
@@ -607,7 +665,16 @@ impl Geometry {
             return false;
         }
         for dir in DIRECTIONS {
-            if let Some((_, sum)) = self.crossings(p, dir, None) {
+            // The crossings outward less those inward.
+            let mut sum = 0;
+            let is_clear = self.crossings(p, dir, None, |t| {
+                sum += if dot(self.normals[t], dir) > 0.0 {
+                    1
+                } else {
+                    -1
+                };
+            });
+            if is_clear {
                 return sum > 0;
             }
         }

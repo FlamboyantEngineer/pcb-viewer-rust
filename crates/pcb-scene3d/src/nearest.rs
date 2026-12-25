@@ -207,9 +207,15 @@ impl Soup {
 
     /// Whether a triangle comes within `limit` of `p`, both in their own frame.
     pub(crate) fn is_within(&self, p: V3, limit: f64) -> bool {
-        let meets = |around: &Box3| apart(around, &(p, p)) <= limit * limit;
-        let end = self.search(meets, |t, _| {
-            let way = sub(on_triangle(p, t), p);
+        self.is_near(p, limit, |_| limit)
+    }
+
+    /// Whether a triangle comes as near to `p` as `limit_of` says for its place in the list given,
+    /// which is never more than `widest`.
+    pub(crate) fn is_near(&self, p: V3, widest: f64, limit_of: impl Fn(usize) -> f64) -> bool {
+        let meets = |around: &Box3| apart(around, &(p, p)) <= widest * widest;
+        let end = self.search(meets, |t, place| {
+            let (way, limit) = (sub(on_triangle(p, t), p), limit_of(place));
             if dot(way, way) <= limit * limit {
                 ControlFlow::Break(())
             } else {
@@ -333,7 +339,7 @@ pub fn pairs_within<B>(
 
 /// Goes through the pairs whose boxes are within `limit`, nearer boxes first. `visit` may lower
 /// it.
-fn walk<B>(
+pub(crate) fn walk<B>(
     (a, at_a): (&Soup, &Mat4),
     (b, at_b): (&Soup, &Mat4),
     limit: &mut f64,

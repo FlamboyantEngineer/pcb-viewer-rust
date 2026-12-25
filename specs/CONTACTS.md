@@ -15,13 +15,16 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **1.2** `Validity` says whether the triangles bound a volume. `Closed`: every edge joins triangles that
   agree on the inside. `Rewound`: the edges join, but some triangles were wound the other way; the inside is
   then where a line has crossed the surface an odd number of times. `Open`: some edges have one side only,
-  and there is no inside. A corner of one triangle on the edge of another joins them.
+  and there is no inside. A corner of one triangle on the edge of another joins them. A solid that was wound
+  inside out, alone or beside others in one body, has its material on the inside all the same; what lies
+  within a solid is a void when it is wound against it.
 - **1.3** `with_faces` takes a number for every triangle, such as the face of a STEP file, and results name
   these numbers as `Surface::Supplied`. Without them, triangles that join at less than 30 degrees are one
   surface, `Surface::Inferred`, with a number that holds for this geometry only.
 - **1.4** Seams between triangles are not surfaces: a face has one patch however it was cut into triangles.
 - **1.5** How far the true surface may lie from the triangles is estimated from the angle between neighbours
-  on one surface, and is 0 on flat ones. `with_deviation` replaces the estimate by what the host knows.
+  on one surface, and is 0 on flat ones. `with_deviation` replaces the estimate by what the host knows, also
+  for faces that are named afterwards.
 - **1.6** `from_meshes` and `from_parts` join meshes, each moved by a matrix that may scale and mirror.
   `ecad_egui::contact::geometry_of` takes the geometry of a body from meshes of a scene.
 
@@ -41,13 +44,15 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 
 - **2.3** Boxes that overlap are never a contact by themselves. A body in the void of another one is
   apart from it, one in its material overlaps it, whether or not surfaces cross.
-- **2.4** `Reason::OpenSurface`: a body without an inside comes within `touch` of the other or lies within
-  its box. Distance and contacts are still given.
+- **2.4** `Reason::OpenSurface`: a body without an inside comes within `touch` of the other, lies within its
+  material, or has it within its box. Distance and contacts are still given.
 - **2.5** `Reason::Approximation`: round surfaces cross by no more than their triangles may be off, such as
-  those of a pin in a hole of its own size.
+  those of a pin in a hole of its own size. Only the surfaces that take part count, not a coarser one elsewhere
+  on the same body.
 - **2.6** `separation` is the least distance between the surfaces, 0 where they meet, with the point on each
-  body (`witness`) and the surfaces these are on. `uncertainty` is how far round surfaces may put it off, and
-  `is_certain` whether the class is the same over that range.
+  body (`witness`) and the surfaces these are on. `uncertainty` is how far round surfaces may put it off, as far
+  as they face the other body, and `is_certain` whether the class is the same over that range. A round fit
+  beside a flat face that is nearer counts too.
 - **2.7** Turning and moving both bodies together does not change the answer.
 
 ## PV-CONTACT-3 Where bodies touch
@@ -57,8 +62,9 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **3.2** `Face` has the area shared by two surfaces, in mm², and convex pieces that make it up. The faces
   look at each other within half a degree, and two round ones within half the angle between their facets.
   `Contact::triangles` gives the pieces as triangles.
-- **3.3** `Line` has a length and straight segments; a strip narrower than `touch` is a line. `Point` is a
-  place shorter than 20 times `touch`, and pieces of lines no farther apart than that are joined.
+- **3.3** `Line` has a length and straight segments; a strip narrower than `touch` is a line, each strip by itself.
+  `Point` is a place shorter than 20 times `touch`, and pieces of lines no farther apart than that are joined.
+  Where the surfaces of an unresolved pair cross, the line in which they do is listed.
 - **3.4** Lines and points at the border of an area are part of it and not listed again, and so are pieces
   beside a longer line.
 
@@ -66,8 +72,9 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 
 - **4.1** `Overlap::thickness` is the diameter of the largest ball found in the material of both, and
   `Overlap::at` its middle. The search is not exhaustive: there may be a thicker place.
-- **4.2** `Overlap::volume` is an estimate on a grid. `spread` is how far the grids along three axes
-  disagree. It shows the quality of the estimate and is no bound of the error.
+- **4.2** `Overlap::volume` is an estimate on a grid, laid around the overlap however large the bodies are.
+  `spread` is how far the grids along three axes disagree. It shows the quality of the estimate and is no
+  bound of the error. An overlap too thin for the grid has no volume and not 0.
 - **4.3** `Overlap::crossing` is the line in which the surfaces cross, in at most 20,000 pieces. It is empty
   for a body that lies within the other.
 

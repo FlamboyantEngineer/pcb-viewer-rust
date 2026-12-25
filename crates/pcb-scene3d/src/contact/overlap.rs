@@ -1,7 +1,7 @@
 //! How much of two bodies is in the same place.
 
 use crate::math::{Mat4, add, cross, dot, length, lerp, scaled, sub};
-use crate::nearest::{around, moved, normal_of};
+use crate::nearest::{Box3, around, moved, normal_of};
 
 use super::V3;
 use super::patch::Placed;
@@ -19,7 +19,7 @@ pub struct Overlap {
     pub thickness: f64,
     /// The middle of that ball.
     pub at: V3,
-    /// The volume in both bodies. `None` when no column of the grid could be read.
+    /// The volume in both bodies. `None` when it is too thin for the grid.
     pub volume: Option<OverlapVolume>,
     /// Where the two surfaces cross, in pieces. Empty when one body lies wholly within the
     /// material of the other or the surfaces only lie on each other.
@@ -294,28 +294,46 @@ fn measure(a: Placed<'_>, b: Placed<'_>, area: (V3, V3), axis: usize) -> Option<
 }
 
 /// Measures the overlap of two closed bodies that are known to overlap. `area` is the box both are
-/// in and `known` are places near the overlap, for one too small for the grid.
+/// in, `part` one around something of the overlap where that is known, and `known` a place near it.
 pub(super) fn overlap(
     a: Placed<'_>,
     b: Placed<'_>,
     area: (V3, V3),
-    known: &[V3],
+    part: Option<Box3>,
+    known: V3,
     crossing: Vec<[V3; 2]>,
 ) -> Overlap {
     // Looks again at the part of the box where there was something.
-    let mut area = area;
-    for axis in 0..3 {
-        if let Some(found) = measure(a, b, area, axis)
-            && found.volume > 0.0
-        {
-            area = found.bounds;
+    let shrunk = |whole: Box3| {
+        let mut small = None;
+        for axis in 0..3 {
+            if let Some(found) = measure(a, b, small.unwrap_or(whole), axis)
+                && found.volume > 0.0
+            {
+                // Columns far apart may have met one end of the overlap only.
+                let (low, high) = part.unwrap_or(found.bounds);
+                small = Some(around([found.bounds.0, found.bounds.1, low, high]));
+            }
         }
-    }
+        small
+    };
+    let area = shrunk(area)
+        .or_else(|| {
+            // It lies between the columns, but near what is known of it.
+            let (low, high) = part?;
+            let wide = length(sub(high, low)) / 2.0;
+            let around: Box3 = (
+                std::array::from_fn(|i| (low[i] - wide).max(area.0[i])),
+                std::array::from_fn(|i| (high[i] + wide).min(area.1[i])),
+            );
+            Some(shrunk(around).unwrap_or(around))
+        })
+        .unwrap_or(area);
     let grids: Vec<Measured> = (0..3)
         .filter_map(|axis| measure(a, b, area, axis))
         .collect();
     let volumes = || grids.iter().map(|g| g.volume);
-    let volume = (!grids.is_empty()).then(|| OverlapVolume {
+    let volume = (volumes().sum::<f64>() > 0.0).then(|| OverlapVolume {
         value: volumes().sum::<f64>() / grids.len() as f64,
         spread: (volumes().fold(0.0, f64::max) - volumes().fold(f64::INFINITY, f64::min)) / 2.0,
     });
@@ -339,7 +357,7 @@ pub(super) fn overlap(
                 .map(|(_, p)| (room(*p), *p)),
         );
     }
-    starts.extend(known.iter().map(|p| (room(*p), *p)));
+    starts.push((room(known), known));
     starts.sort_by(|p, q| q.0.total_cmp(&p.0));
     starts.truncate(3);
     let size = length(sub(area.1, area.0));

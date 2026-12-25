@@ -738,6 +738,232 @@ fn an_area_with_a_round_rim_is_one_contact() {
     }
 }
 
+/// Swaps the winding of a mesh.
+fn inverted(mut mesh: Mesh) -> Mesh {
+    for t in mesh.indices.as_chunks_mut::<3>().0 {
+        t.swap(1, 2);
+    }
+    mesh
+}
+
+fn joined(meshes: &[Mesh]) -> Geometry {
+    Geometry::from_meshes(meshes.iter().map(|m| (m, &IDENTITY))).unwrap()
+}
+
+/// PV-CONTACT-4.2: the grid is laid where the overlap is, however large the bodies around it are.
+#[test]
+fn a_small_overlap_of_large_bodies_has_its_volume() {
+    let board = block([-75.0, -75.0, 0.0], [75.0, 75.0, 1.6]);
+    // A tray over the board, with one boss that is a little too long.
+    let boss = |x: f64, y: f64| {
+        joined(&[
+            block_mesh([-80.0, -80.0, 5.0], [80.0, 80.0, 6.0]),
+            block_mesh([-80.0, -80.0, -4.0], [-78.0, 80.0, 5.0]),
+            block_mesh([x, y, 1.1], [x + 1.0, y + 1.0, 5.0]),
+        ])
+    };
+    for k in 0..40 {
+        let k = f64::from(k);
+        let (x, y) = (-71.0 + 3.53 * k, 62.0 - 3.117 * k);
+        let found = check(&board, &IDENTITY, &boss(x, y), &IDENTITY);
+        assert_eq!(found.class, Class::Overlapping);
+        let overlap = found.overlap.unwrap();
+        near(overlap.volume.unwrap().value, 0.5, 0.05);
+        near(overlap.thickness, 0.5, 0.01);
+    }
+    let rod = block([-150.0, -0.5, -0.5], [150.0, 0.5, 0.5]);
+    for k in 0..40 {
+        let way = -120.0 + 6.07 * f64::from(k);
+        let other = mul(&rotate_z(135.0), &translate(way, 11.3, 0.0));
+        let found = check(&rod, &rotate_z(45.0), &rod, &other);
+        assert_eq!(found.class, Class::Overlapping);
+        let overlap = found.overlap.unwrap();
+        near(overlap.volume.unwrap().value, 1.0, 0.1);
+        near(overlap.thickness, 1.0, 0.02);
+    }
+    // Wholly within the board, so that no surfaces cross.
+    let loose = joined(&[
+        block_mesh([-80.0, -80.0, 5.0], [80.0, 80.0, 6.0]),
+        block_mesh([31.3, 20.1, 0.5], [31.8, 20.6, 1.0]),
+    ]);
+    let found = check(&loose, &IDENTITY, &board, &IDENTITY);
+    assert_eq!(found.class, Class::Overlapping);
+    near(found.overlap.unwrap().volume.unwrap().value, 0.125, 0.01);
+}
+
+/// PV-CONTACT-1.2: each solid of a body has its material on the inside, whichever way it is wound.
+#[test]
+fn a_solid_wound_inside_out_beside_another_has_its_material() {
+    let large = block_mesh([0.0; 3], [10.0; 3]);
+    let small = block_mesh([20.0, 0.0, 0.0], [25.0, 5.0, 5.0]);
+    for meshes in [
+        [large.clone(), inverted(small.clone())],
+        [inverted(small.clone()), large.clone()],
+        [inverted(large.clone()), small.clone()],
+        [inverted(large.clone()), inverted(small.clone())],
+    ] {
+        let both = joined(&meshes);
+        assert_eq!(both.validity(), Validity::Closed);
+        assert!(both.contains([5.0; 3]) && both.contains([22.0, 2.0, 2.0]));
+        assert!(!both.contains([15.0, 2.0, 2.0]));
+        let chip = block([0.0; 3], [2.0, 2.0, 1.0]);
+        let at = |z: f64| check(&both, &IDENTITY, &chip, &translate(21.0, 1.0, z));
+        assert_eq!(at(2.0).class, Class::Overlapping);
+        let sunk = at(4.5).overlap.unwrap();
+        near(sunk.thickness, 0.5, 0.01);
+        near(sunk.volume.unwrap().value, 2.0, 0.05);
+        let on_top = at(5.0);
+        assert_eq!(on_top.class, Class::Touching, "{on_top:?}");
+        near(on_top.area(), 4.0, 1e-3);
+        assert_eq!(on_top.contacts.len(), 1);
+    }
+    // A void stays one, also when all of the body is turned inside out or another solid lies beside it.
+    let void = block_mesh([3.0; 3], [7.0; 3]);
+    for meshes in [
+        vec![large.clone(), inverted(void.clone())],
+        vec![inverted(large.clone()), void.clone()],
+        vec![large, inverted(void), inverted(small)],
+    ] {
+        let body = joined(&meshes);
+        assert!(body.contains([1.0; 3]) && !body.contains([5.0; 3]));
+    }
+}
+
+/// PV-CONTACT-2.5: only the surfaces that take part make a fit uncertain.
+#[test]
+fn a_coarse_hole_elsewhere_does_not_make_a_flat_overlap_uncertain() {
+    let square = vec![[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]];
+    let plate = |holes: &[Vec<[f64; 2]>]| {
+        let mut mesh = Mesh::new("plate", 0);
+        let rings: Vec<_> = std::iter::once(square.clone())
+            .chain(holes.iter().cloned())
+            .collect();
+        mesh.prism(&rings, 0.0, 1.6);
+        one(&mesh)
+    };
+    let foot = bar(3.0, 48, 5.0);
+    for holes in [
+        vec![],
+        vec![circle([25.0, 25.0], 3.0, 16)],
+        vec![circle([25.0, 25.0], 3.0, 8)],
+    ] {
+        let at = translate(-20.0, -20.0, 1.56);
+        let found = check(&plate(&holes), &IDENTITY, &foot, &at);
+        assert_eq!(found.class, Class::Overlapping, "{found:?}");
+        near(found.overlap.unwrap().thickness, 0.04, 1e-4);
+    }
+}
+
+/// PV-CONTACT-2.6: a round fit beside the nearest place counts too.
+#[test]
+fn a_flat_gap_is_not_certain_when_a_round_fit_beside_it_is_finer() {
+    let settings = Settings::default();
+    let square = |half: f64| {
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        corners.map(|p: [f64; 2]| p.map(|v| v * half)).to_vec()
+    };
+    let pinned = |pin: Vec<[f64; 2]>, hole: Vec<[f64; 2]>| {
+        let mut plate = Mesh::new("plate", 0);
+        plate.prism(&[square(5.0), hole], 0.0, 1.6);
+        let (mut pin_mesh, mut flange) = (Mesh::new("pin", 0), Mesh::new("flange", 0));
+        pin_mesh.prism(&[pin], 0.2, 1.6);
+        flange.prism(&[square(3.0)], 1.6, 2.6);
+        (one(&plate), joined(&[pin_mesh, flange]))
+    };
+    let round = pinned(circle([0.0; 2], 1.03, 16), circle([0.0; 2], 1.05, 16));
+    let flat = pinned(square(1.03), square(1.05));
+    for (up, class) in [(0.01, Class::WithinTolerance), (0.0, Class::Touching)] {
+        for ((plate, pin), is_certain) in [(&round, false), (&flat, true)] {
+            let found = check(plate, &IDENTITY, pin, &translate(0.0, 0.0, up));
+            assert_eq!(found.class, class);
+            near(found.separation, up, 1e-6);
+            assert_eq!(found.is_certain(&settings), is_certain, "{up}: {found:?}");
+        }
+    }
+    // The wall of a round foot stands across the plate, which its rounding does not bring nearer.
+    let plate = block([-5.0, -5.0, 0.0], [5.0, 5.0, 1.0]);
+    for up in [0.0, 0.05] {
+        let found = check(
+            &plate,
+            &IDENTITY,
+            &bar(1.0, 16, 2.0),
+            &translate(0.0, 0.0, 1.0 + up),
+        );
+        assert!(found.is_certain(&settings), "{found:?}");
+    }
+}
+
+/// PV-CONTACT-2.4: a sheet has no material that could be in the other body.
+#[test]
+fn an_open_surface_within_a_body_is_not_an_overlap() {
+    let mut lidless = block_mesh([4.0; 3], [6.0; 3]);
+    lidless.indices.truncate(lidless.indices.len() - 6);
+    let open = one(&lidless);
+    for found in [
+        check(&cube(), &IDENTITY, &open, &IDENTITY),
+        check(&open, &IDENTITY, &cube(), &IDENTITY),
+    ] {
+        assert_eq!(found.class, Class::Unresolved);
+        assert_eq!(found.reason, Some(Reason::OpenSurface));
+        assert_eq!(found.overlap, None);
+        near(found.separation, 4.0, 1e-6);
+    }
+}
+
+/// PV-CONTACT-3.3: where the surfaces of an unresolved pair cross is a line.
+#[test]
+fn an_open_surface_through_a_body_is_marked_along_its_outline() {
+    // A post without one of its walls.
+    let mut post = block_mesh([4.0, 4.0, 5.0], [6.0, 6.0, 15.0]);
+    post.indices.truncate(post.indices.len() - 6);
+    for view in views() {
+        let found = check(&cube(), &view, &one(&post), &view);
+        assert_eq!(found.reason, Some(Reason::OpenSurface));
+        let lengths = found.contacts.iter().map(|c| match &c.shape {
+            ContactShape::Line { length, .. } => *length,
+            shape => panic!("a line, not {shape:?}"),
+        });
+        near(lengths.sum(), 6.0, 0.01);
+        assert_eq!(found.contacts.len(), 3);
+    }
+}
+
+/// PV-CONTACT-3.3: only a strip narrower than `touch` is a line, however far apart the areas lie.
+#[test]
+fn small_areas_far_apart_on_one_surface_are_faces() {
+    let ring = vec![
+        [0.0, 0.0],
+        [100.2, 0.0],
+        [100.2, 10.0],
+        [100.0, 10.0],
+        [100.0, 1.0],
+        [0.2, 1.0],
+        [0.2, 10.0],
+        [0.0, 10.0],
+    ];
+    let mut arms = Mesh::new("arms", 0);
+    arms.prism(&[ring], 0.0, 5.0);
+    let arms = one(&arms);
+    // The two ends as one face, as a host may name them.
+    let faces: Vec<u64> = (0..arms.triangle_count())
+        .map(|t| {
+            let is_end = arms.triangle(t).unwrap().iter().all(|p| p[1] > 9.99);
+            if is_end { 1 } else { 100 + t as u64 }
+        })
+        .collect();
+    let arms = arms.with_faces(&faces).unwrap();
+    let across = block([0.0, 10.0, 2.0], [100.2, 11.0, 2.2]);
+    for view in views() {
+        let found = check(&arms, &view, &across, &view);
+        assert_eq!(found.class, Class::Touching);
+        let [contact] = found.contacts.as_slice() else {
+            panic!("one contact, not {:?}", found.contacts);
+        };
+        assert!(matches!(contact.shape, ContactShape::Face { .. }));
+        near(found.area(), 0.08, 1e-3);
+    }
+}
+
 /// PV-CONTACT-1.5: what the host states holds in whichever order the geometry is made.
 #[test]
 fn a_stated_deviation_stays_when_faces_are_named() {
@@ -760,4 +986,164 @@ fn an_index_past_the_end_of_one_mesh_is_refused() {
     let made = |meshes: [&Mesh; 2]| Geometry::from_meshes(meshes.map(|m| (m, &IDENTITY)));
     assert_eq!(made([&wrong, &right]).unwrap_err(), GeometryError::Index);
     assert_eq!(made([&right, &wrong]).unwrap_err(), GeometryError::Index);
+}
+
+/// A ball of radius 1 around the origin whose first triangles are those at its top.
+fn ball(segments: u32) -> Geometry {
+    let rings = segments / 2;
+    let point = |ring: u32, k: u32| {
+        let (down, around) = (
+            PI * f64::from(ring) / f64::from(rings),
+            2.0 * PI * f64::from(k % segments) / f64::from(segments),
+        );
+        let wide = if ring == rings { 0.0 } else { down.sin() };
+        [wide * around.cos(), wide * around.sin(), down.cos()]
+    };
+    let mut positions = Vec::new();
+    for ring in 0..rings {
+        for k in 0..segments {
+            let [a, b] = [point(ring, k), point(ring, k + 1)];
+            let [c, d] = [point(ring + 1, k), point(ring + 1, k + 1)];
+            if ring > 0 {
+                positions.extend([a, d, b]);
+            }
+            if ring + 1 < rings {
+                positions.extend([a, c, d]);
+            }
+        }
+    }
+    let indices: Vec<u32> = (0..positions.len() as u32).collect();
+    Geometry::new(&positions, &indices).unwrap()
+}
+
+/// PV-CONTACT-2.3: a body in the material overlaps it, also when all that is near the skin is so fine
+/// that it lies on it.
+#[test]
+fn a_ball_that_touches_the_skin_from_inside_overlaps() {
+    for segments in [64, 128] {
+        let ball = ball(segments);
+        assert_eq!(ball.validity(), Validity::Closed);
+        let found = check(&cube(), &IDENTITY, &ball, &translate(5.0, 5.0, 9.0));
+        assert_eq!(found.class, Class::Overlapping, "{segments}");
+        near(found.overlap.unwrap().thickness, 2.0, 0.01);
+    }
+}
+
+/// Numbers that look random and are the same on every run.
+struct Numbers(u64);
+
+impl Numbers {
+    /// One of `0..below`.
+    fn next(&mut self, below: i32) -> i32 {
+        self.0 = (self.0)
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % below as u64) as i32
+    }
+}
+
+/// Steps of random height, 1 mm wide, as a body and as the lowest corners of the unit cubes in it.
+fn stairs(numbers: &mut Numbers) -> (Geometry, Vec<[i32; 3]>) {
+    let heights: Vec<i32> = (0..=numbers.next(4)).map(|_| 1 + numbers.next(4)).collect();
+    let deep = 1 + numbers.next(3);
+    let mut ring = vec![[0.0, 0.0], [heights.len() as f64, 0.0]];
+    for (i, &h) in heights.iter().enumerate().rev() {
+        ring.extend([i + 1, i].map(|x| [x as f64, f64::from(h)]));
+    }
+    // Two steps of one height have no corner between them.
+    let last = ring.len();
+    let ring = (0..last)
+        .filter(|&i| {
+            let ([a, b, c], y) = (
+                [ring[(i + last - 1) % last], ring[i], ring[(i + 1) % last]],
+                1,
+            );
+            a != b && !(a[y] == b[y] && b[y] == c[y])
+        })
+        .map(|i| ring[i])
+        .collect();
+    let mut mesh = Mesh::new("stairs", 0);
+    mesh.prism(&[ring], 0.0, f64::from(deep));
+    let cells = heights
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &h)| (0..h).flat_map(move |j| (0..deep).map(move |k| [i as i32, j, k])));
+    (one(&mesh), cells.collect())
+}
+
+/// Class, gap, area and volume of bodies made of unit cubes, against those counted cube by cube.
+#[test]
+fn stairs_in_random_places_agree_with_their_unit_cubes() {
+    let settings = Settings::default();
+    let mut numbers = Numbers(85);
+    let mut seen = [0; 4];
+    for round in 0..400 {
+        let (a, cells_a) = stairs(&mut numbers);
+        let (b, cells_b) = stairs(&mut numbers);
+        // The second one upside down, at whole millimetres and up to a twentieth beside them.
+        let whole = [0, 1, 2].map(|_| numbers.next(9) - 4);
+        let shift = [0.0, 0.0005, -0.0005, 0.003, -0.003, 0.05, -0.05][numbers.next(7) as usize];
+        let mut moved = [whole[0].into(), f64::from(whole[1]) + 5.0, whole[2].into()];
+        moved[round % 3] += shift;
+        let over = mul(&translate(moved[0], moved[1], moved[2]), &rotate_x(180.0));
+        let (mut gap, mut volume, mut depth, mut area) = (f64::INFINITY, 0.0, 0.0_f64, 0.0);
+        for p in &cells_a {
+            for q in &cells_b {
+                let low = [
+                    f64::from(q[0]) + moved[0],
+                    moved[1] - f64::from(q[1]) - 1.0,
+                    moved[2] - f64::from(q[2]) - 1.0,
+                ];
+                // How far the two reach over each other along each axis, negative for a gap.
+                let over: V3 = std::array::from_fn(|i| {
+                    let d = low[i] - f64::from(p[i]);
+                    1.0 - d.abs()
+                });
+                let away = over.map(|v| (-v).max(0.0));
+                gap = away.iter().map(|v| v * v).sum::<f64>().sqrt().min(gap);
+                let least = over.into_iter().fold(f64::INFINITY, f64::min);
+                if least > 1e-9 {
+                    volume += over.iter().product::<f64>();
+                    depth = depth.max(least);
+                }
+                if over.iter().filter(|v| v.abs() < 1e-9).count() == 1
+                    && over.iter().filter(|v| **v > 1e-9).count() == 2
+                {
+                    area += over.iter().filter(|v| **v > 1e-9).product::<f64>();
+                }
+            }
+        }
+        let class = if depth > settings.touch {
+            Class::Overlapping
+        } else if gap <= settings.touch {
+            Class::Touching
+        } else if gap <= settings.gap {
+            Class::WithinTolerance
+        } else {
+            Class::Separated
+        };
+        let view = views()[round % 3];
+        let found = check(&a, &view, &b, &mul(&view, &over));
+        assert_eq!(found.class, class, "{round}: {depth} {gap} {found:?}");
+        match class {
+            Class::Overlapping => {
+                seen[0] += 1;
+                let overlap = found.overlap.unwrap();
+                near(overlap.volume.unwrap().value, volume, volume * 0.05);
+                assert!(overlap.thickness > depth.min(1.0) * 0.95, "{round}");
+            }
+            Class::Touching => {
+                seen[1] += 1;
+                if shift == 0.0 {
+                    near(found.area(), area, 0.01);
+                }
+            }
+            Class::WithinTolerance | Class::Separated => {
+                seen[2 + usize::from(class == Class::Separated)] += 1;
+                near(found.separation, gap, 1e-6);
+            }
+            Class::Unresolved => panic!("{round}: {found:?}"),
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 5), "{seen:?}");
 }
