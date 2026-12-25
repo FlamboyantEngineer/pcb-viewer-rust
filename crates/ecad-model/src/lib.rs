@@ -21,8 +21,8 @@
 //! The full rules are in the [conventions](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/CONVENTIONS.md).
 //!
 //! A [`Design`] holds a [`Board`], a [`Schematic`] or both. [`geometry`] has points, shapes and text,
-//! [`layer`] the layers and the stack-up, [`outline`] builds closed outlines, and [`length`] measures
-//! routed nets.
+//! [`layer`] the layers and the stack-up, [`outline`] builds closed outlines, [`length`] measures
+//! routed nets and [`ratsnest`] finds the connections that are missing.
 //!
 //! ```
 //! use ecad_model::board::{Board, Component};
@@ -65,6 +65,7 @@ pub mod length;
 mod names;
 pub mod outline;
 pub mod owner;
+pub mod ratsnest;
 pub mod schematic;
 pub mod stackup;
 

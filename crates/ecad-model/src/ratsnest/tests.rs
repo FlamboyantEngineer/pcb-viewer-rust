@@ -1,0 +1,396 @@
+use super::*;
+use crate::board::{
+    Drill, Graphic, Jumper, Net, Pad, PadKind, Track, Via, ViaMask, ViaProtection, Zone,
+};
+use crate::geometry::{Contour, Polygon, Shape, Size, Stroke, mm};
+use crate::layer::{Layer, LayerSpan};
+
+const TOP: Layer = Layer::TOP_COPPER;
+const BOTTOM: Layer = Layer::BOTTOM_COPPER;
+
+fn at(x: f64, y: f64) -> Point {
+    Point::from_mm(x, y)
+}
+
+/// A pad of 1 mm on one layer.
+fn pad(layer: Layer, x: f64, y: f64) -> Pad {
+    Pad {
+        kind: PadKind::Smd,
+        position: at(x, y),
+        size: Size::new(mm(1.0), mm(1.0)),
+        copper: Some(LayerSpan {
+            from: layer,
+            to: layer,
+        }),
+        net: Some(0),
+        ..Pad::default()
+    }
+}
+
+/// A pad through the board with a hole of 0.5 mm.
+fn through(x: f64, y: f64, plated: bool) -> Pad {
+    Pad {
+        copper: Some(LayerSpan::THROUGH),
+        drill: Some(Drill {
+            diameter: mm(0.5),
+            plated,
+            ..Drill::default()
+        }),
+        ..pad(TOP, x, y)
+    }
+}
+
+fn track(layer: Layer, start: Point, end: Point) -> Track {
+    Track {
+        layer,
+        width: mm(0.2),
+        shape: Shape::Line { start, end },
+        net: Some(0),
+        component: None,
+    }
+}
+
+fn via(x: f64, y: f64, span: LayerSpan) -> Via {
+    Via {
+        position: at(x, y),
+        diameter: mm(0.6),
+        drill: mm(0.3),
+        span,
+        net: Some(0),
+        mask: [ViaMask::Covered; 2],
+        layer_diameters: Vec::new(),
+        protection: ViaProtection::default(),
+    }
+}
+
+fn square(from: (f64, f64), to: (f64, f64)) -> Polygon {
+    Polygon {
+        outline: Contour::rect(at(from.0, from.1), at(to.0, to.1)),
+        holes: Vec::new(),
+    }
+}
+
+fn pour(layer: Layer, fill: Vec<Polygon>) -> Zone {
+    Zone {
+        layer,
+        net: Some(0),
+        outline: Contour::rect(at(-50.0, -50.0), at(50.0, 50.0)),
+        holes: Vec::new(),
+        fill,
+        priority: 0,
+        keepout: None,
+        component: None,
+        name: None,
+    }
+}
+
+fn board(pads: Vec<Pad>) -> Board {
+    let net = |name: &str| Net {
+        name: name.into(),
+        class: None,
+    };
+    Board {
+        copper_layer_count: 4,
+        nets: vec![net("A"), net("B")],
+        pads,
+        ..Board::default()
+    }
+}
+
+fn open(board: &Board) -> Vec<(Point, Point)> {
+    let lines = Ratsnest::of(board).open;
+    lines.iter().map(|c| (c.from, c.to)).collect()
+}
+
+/// PV-RAT-1.1: a line leads to the nearest copper, of the same net only.
+#[test]
+fn pads_without_copper_between_them_are_joined_by_the_shortest_lines() {
+    let mut b = board(vec![
+        pad(TOP, 0.0, 0.0),
+        pad(BOTTOM, 9.0, 0.0),
+        pad(TOP, 4.0, 0.0),
+        pad(TOP, 4.0, 3.0),
+    ]);
+    b.pads[3].net = Some(1);
+    let first = (at(0.0, 0.0), at(4.0, 0.0));
+    assert_eq!(open(&b), [first, (at(4.0, 0.0), at(9.0, 0.0))]);
+    b.pads[2].net = None;
+    assert_eq!(open(&b), [(at(0.0, 0.0), at(9.0, 0.0))]);
+}
+
+/// PV-RAT-1.2: a line starts at the loose end of a track, and a routed net has none.
+#[test]
+fn a_track_shortens_the_line_and_a_whole_one_removes_it() {
+    let mut b = board(vec![pad(TOP, 0.0, 0.0), pad(TOP, 9.0, 0.0)]);
+    b.tracks.push(track(TOP, at(0.0, 0.0), at(6.0, 0.0)));
+    assert_eq!(open(&b), [(at(6.0, 0.0), at(9.0, 0.0))]);
+    b.tracks.push(track(BOTTOM, at(6.0, 0.0), at(9.0, 0.0)));
+    assert_eq!(open(&b).len(), 2, "copper on the other side joins nothing");
+    b.tracks[1].layer = TOP;
+    assert_eq!(open(&b), []);
+    // It touches the pad's edge, not its centre.
+    b.tracks[1] = track(TOP, at(6.0, 0.0), at(8.45, 0.0));
+    assert_eq!(open(&b), []);
+    b.tracks[1] = track(TOP, at(6.0, 0.0), at(8.35, 0.0));
+    assert_eq!(open(&b), [(at(8.35, 0.0), at(9.0, 0.0))]);
+}
+
+/// PV-RAT-1.2: an arc is copper along its curve.
+#[test]
+fn an_arc_joins_what_it_passes() {
+    let mut b = board(vec![
+        pad(TOP, 5.0, 0.0),
+        pad(TOP, 0.0, 5.0),
+        pad(TOP, -5.0, 0.0),
+    ]);
+    b.tracks.push(Track {
+        shape: Shape::Arc {
+            center: at(0.0, 0.0),
+            radius: mm(5.0),
+            start_angle: 0.0,
+            sweep: 180.0,
+        },
+        ..track(TOP, at(0.0, 0.0), at(0.0, 0.0))
+    });
+    assert_eq!(open(&b), []);
+}
+
+/// PV-RAT-1.3: a via joins the layers of its span and no other.
+#[test]
+fn a_via_joins_the_layers_that_it_reaches() {
+    let mut b = board(vec![pad(TOP, 0.0, 0.0), pad(BOTTOM, 9.0, 0.0)]);
+    b.tracks.push(track(TOP, at(0.0, 0.0), at(5.0, 0.0)));
+    b.tracks.push(track(BOTTOM, at(5.0, 0.0), at(9.0, 0.0)));
+    let middle = at(5.0, 0.0);
+    assert_eq!(open(&b), [(middle, middle)], "a line without length");
+    b.vias.push(via(5.0, 0.0, LayerSpan::THROUGH));
+    assert_eq!(open(&b), []);
+    b.vias[0].span = LayerSpan {
+        from: TOP,
+        to: Layer::Copper(1),
+    };
+    assert_eq!(open(&b), [(middle, middle)]);
+}
+
+/// PV-RAT-1.3: only a plated hole joins the lands of a pad.
+#[test]
+fn an_unplated_hole_joins_nothing() {
+    let mut b = board(vec![
+        through(0.0, 0.0, true),
+        pad(TOP, 5.0, 0.0),
+        pad(BOTTOM, 0.0, 5.0),
+    ]);
+    b.copper_layer_count = 2;
+    b.tracks.push(track(TOP, at(0.0, 0.0), at(5.0, 0.0)));
+    b.tracks.push(track(BOTTOM, at(0.0, 0.0), at(0.0, 5.0)));
+    assert_eq!(open(&b), []);
+    b.pads[0] = through(0.0, 0.0, false);
+    assert_eq!(open(&b), [(at(0.0, 0.0), at(0.0, 0.0))]);
+}
+
+/// PV-RAT-1.4: a pour joins what lies on its copper, each island for itself.
+#[test]
+fn the_islands_of_a_pour_are_pieces_of_their_own() {
+    let mut b = board(vec![
+        pad(TOP, 0.0, 0.0),
+        pad(TOP, 9.0, 9.0),
+        pad(TOP, 20.0, 5.0),
+    ]);
+    b.zones
+        .push(pour(TOP, vec![square((-1.0, -1.0), (10.0, 10.0))]));
+    assert_eq!(open(&b), [(at(10.0, 10.0), at(20.0, 5.0))]);
+    // The pour goes round the pad without touching it.
+    b.zones[0].fill[0]
+        .holes
+        .push(Contour::rect(at(8.0, 8.0), at(9.9, 9.9)));
+    assert_eq!(open(&b).len(), 2);
+    b.zones[0].fill = vec![
+        square((-1.0, -1.0), (4.0, 4.0)),
+        square((6.0, 6.0), (21.0, 10.0)),
+    ];
+    assert_eq!(open(&b).len(), 2);
+    b.zones[0].fill = Vec::new();
+    assert_eq!(open(&b).len(), 2, "an outline alone is no copper");
+}
+
+/// PV-RAT-1.4: an island that nothing else is on misses no connection.
+#[test]
+fn pours_alone_ask_for_no_connection() {
+    let mut b = board(vec![pad(TOP, 0.0, 0.0), pad(TOP, 9.0, 0.0)]);
+    b.tracks.push(track(TOP, at(0.0, 0.0), at(9.0, 0.0)));
+    let island = square((20.0, 20.0), (25.0, 25.0));
+    b.zones.push(pour(TOP, vec![island]));
+    b.zones
+        .push(pour(TOP, vec![square((24.0, 24.0), (30.0, 30.0))]));
+    assert_eq!(open(&b), []);
+    b.vias.push(via(22.0, 22.0, LayerSpan::THROUGH));
+    assert_eq!(open(&b).len(), 1);
+}
+
+/// PV-RAT-1.4: a negative plane is copper as far as its outline, and lines on it are gaps.
+#[test]
+fn a_negative_plane_joins_the_holes_through_it() {
+    let plane = Layer::Copper(1);
+    let mut b = board(vec![through(0.0, 0.0, true), through(9.0, 0.0, true)]);
+    b.zones.push(pour(plane, Vec::new()));
+    assert_eq!(open(&b).len(), 1);
+    b.negative_planes.push(plane);
+    assert_eq!(open(&b), []);
+    b.zones.clear();
+    b.tracks.push(track(plane, at(0.0, 0.0), at(9.0, 0.0)));
+    assert_eq!(open(&b).len(), 1);
+}
+
+/// PV-RAT-1.5: copper graphics with a net carry it, filled or as lines.
+#[test]
+fn graphics_on_copper_join_too() {
+    let mut b = board(vec![pad(TOP, 0.0, 0.0), pad(TOP, 9.0, 0.0)]);
+    let graphic = |shape, filled| Graphic {
+        layer: TOP,
+        shape,
+        stroke: Stroke {
+            width: mm(0.2),
+            ..Stroke::default()
+        },
+        filled,
+        component: None,
+        net: Some(0),
+        clear: false,
+        keepout: None,
+    };
+    let circle = Shape::Circle {
+        center: at(4.5, 0.0),
+        radius: mm(4.5),
+    };
+    let shapes = [
+        circle.clone(),
+        Shape::Rect {
+            min: at(-1.0, -1.0),
+            max: at(10.0, 1.0),
+            corner_radius: 0,
+        },
+        Shape::Ellipse {
+            center: at(4.5, 0.0),
+            radius_x: mm(4.5),
+            radius_y: mm(2.0),
+            rotation: 0.0,
+        },
+        Shape::Polygon(square((0.0, -1.0), (9.0, 1.0))),
+        Shape::Polyline {
+            points: vec![at(0.0, 0.0), at(4.0, 4.0), at(9.0, 0.0)],
+        },
+        Shape::Bezier {
+            points: [at(0.0, 0.0), at(3.0, 4.0), at(6.0, 4.0), at(9.0, 0.0)],
+        },
+    ];
+    for shape in shapes {
+        b.graphics = vec![graphic(shape.clone(), true)];
+        assert_eq!(open(&b), [], "{shape:?}");
+        b.graphics[0].clear = true;
+        assert_eq!(open(&b).len(), 1, "a gap in the copper: {shape:?}");
+    }
+    // The line of an open circle passes over the pads at its sides, not over one in its middle.
+    b.graphics = vec![graphic(circle, false)];
+    assert_eq!(open(&b), []);
+    b.pads.push(pad(TOP, 4.5, 0.0));
+    assert_eq!(open(&b).len(), 1);
+}
+
+/// PV-RAT-1.6: a jumper joins its pads. Its wire is shown where the source tool shows it.
+#[test]
+fn jumpers_join_their_pads_and_have_lines_of_their_own() {
+    let mut b = board(vec![
+        pad(TOP, 0.0, 0.0),
+        pad(TOP, 9.0, 0.0),
+        pad(TOP, 0.0, 3.0),
+        pad(TOP, 9.0, 3.0),
+    ]);
+    b.pads[2].net = Some(1);
+    b.pads[3].net = Some(1);
+    b.jumpers.push(Jumper {
+        pads: vec![0, 1, 2, 3, 99],
+        drawn: false,
+    });
+    assert_eq!(Ratsnest::of(&b), Ratsnest::default());
+    b.jumpers[0].drawn = true;
+    let wire = |net, y| Connection {
+        net,
+        from: at(0.0, y),
+        to: at(9.0, y),
+    };
+    let lines = Ratsnest::of(&b);
+    assert_eq!(lines.open, []);
+    assert_eq!(lines.jumpers, [wire(0, 0.0), wire(1, 3.0)]);
+}
+
+/// PV-RAT-1.1: the lines have the least total length, whatever the order of the copper.
+#[test]
+fn the_lines_are_a_shortest_tree() {
+    // A plain generator, so that a failure can be repeated.
+    let mut seed = 7_u64;
+    let mut next = |range: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % range
+    };
+    let length = |a: Point, b: Point| ((a.x - b.x) as f64).hypot((a.y - b.y) as f64);
+    for count in [2, 3, 9, 40, 300] {
+        // On a grid, so that many lines have one length.
+        let places: Vec<Point> = (0..count)
+            .map(|_| at(next(40) as f64 * 2.0, next(40) as f64 * 2.0))
+            .collect();
+        let mut b = board(
+            places
+                .iter()
+                .map(|p| pad(TOP, p.x as f64 / 1e6, p.y as f64 / 1e6))
+                .collect(),
+        );
+        let lines = open(&b);
+        // Prim's way, with pads at one place as one.
+        let mut left: Vec<Point> = places;
+        left.sort_unstable();
+        left.dedup();
+        let mut tree = vec![left.remove(0)];
+        let mut least = 0.0;
+        let pieces = left.len();
+        while !left.is_empty() {
+            let near = |p: &Point| tree.iter().map(|q| length(*p, *q)).fold(f64::MAX, f64::min);
+            let (i, d) = left
+                .iter()
+                .map(near)
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            tree.push(left.remove(i));
+            least += d;
+        }
+        assert_eq!(lines.len(), pieces);
+        let total: f64 = lines.iter().map(|(a, b)| length(*a, *b)).sum();
+        assert!((total - least).abs() < 1.0, "{count}: {total} for {least}");
+        b.pads.reverse();
+        assert_eq!(open(&b), lines, "the order of the pads does not matter");
+    }
+}
+
+/// PV-RAT-1.7: a board without nets or copper has no lines, and odd figures do no harm.
+#[test]
+fn empty_and_damaged_boards_have_no_lines() {
+    assert_eq!(Ratsnest::of(&Board::default()), Ratsnest::default());
+    let mut b = board(vec![pad(TOP, 0.0, 0.0), pad(TOP, 0.0, 0.0)]);
+    b.pads[1].size = Size::new(0, 0);
+    b.pads[1].rotation = f64::NAN;
+    b.zones.push(pour(TOP, vec![Polygon::default()]));
+    b.graphics.push(Graphic {
+        layer: TOP,
+        shape: Shape::Polyline { points: Vec::new() },
+        stroke: Stroke::default(),
+        filled: false,
+        component: None,
+        net: Some(0),
+        clear: false,
+        keepout: None,
+    });
+    let lines = open(&b);
+    assert!(lines.iter().all(|(a, b)| a == b), "{lines:?}");
+}

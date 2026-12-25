@@ -44,7 +44,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   margin of 2 mm around it.
 - **2.2** From back to front: silkscreen, fabrication, courtyard, paste and mask of the far side; the
   copper, far side first; mask, paste, courtyard, fabrication and silkscreen of the near side; other
-  layers; the outline; the holes.
+  layers; the outline; the holes; the ratsnest (PV-RAT-2), when asked for.
 - **2.3** Layers without items are left out, except copper.
 - **2.4** Visible by default: copper, silkscreen, outline and holes. When the board has no silkscreen
   graphics on either side, the near side's fabrication layer is shown too.
@@ -67,8 +67,8 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
 - **2.14** `Drawing::seen_from(board, &options)` turns a drawing into what `board_drawing` gives with
   these options, such as the other side. The layers change order, opacity and default visibility;
   their items are neither made again nor copied.
-- **2.15** `DrawLayer::layer` is the board layer a drawing layer shows, `None` for the holes, the pad
-  labels and a sheet; `Drawing::layer_of` finds it. `DrawLayer::is_chosen` says whether a picture
+- **2.15** `DrawLayer::layer` is the board layer a drawing layer shows, `None` for the holes, the ratsnest,
+  the pad labels and a sheet; `Drawing::layer_of` finds it. `DrawLayer::is_chosen` says whether a picture
   of some layers shows it: the holes follow their own switch, and without a choice the layers
   visible by default are shown. A layer has the name the source gives it (PV-BOARD-1.7), or words
   such as `Top copper`.
