@@ -1,10 +1,10 @@
 //! Draws the pictures of the README from the demo design into `docs/images`.
 //!
 //! `pictures [DIR]` writes `board.png` and `net.png` (`ecad-raster`), `return-path.png` (its
-//! return path check), and `schematic.png`, `board-3d.png` and `model-edit.png` (the `ecad-egui`
-//! views). The views are drawn without a window: they need a system EGL with OpenGL ES 3, such as Mesa's
-//! software renderer on Linux. Where that is missing the first three are written and the
-//! program says what is left out.
+//! return path check), `stackup.png` and `stackup-dark.png` (a stack-up from the side), and
+//! `schematic.png`, `board-3d.png` and `model-edit.png` (the `ecad-egui` views). The views are drawn
+//! without a window: they need a system EGL with OpenGL ES 3, such as Mesa's software renderer on Linux.
+//! Where that is missing the others are written and the program says what is left out.
 #![expect(unsafe_code, reason = "Loading EGL and reading the frame back")]
 
 use std::collections::BTreeSet;
@@ -12,11 +12,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
+use ecad_draw::stackup::{StackOptions, side_view};
 use ecad_egui::scene3d::{Scene3dData, Scene3dView};
 use ecad_egui::{DrawingView, Highlight};
 use ecad_model::layer::Layer;
 use ecad_raster::checks::{ReturnPathRequest, return_path};
-use ecad_raster::{CaptureRequest, FrameSpec, Image, ImageSpec, capture};
+use ecad_raster::{
+    CaptureRequest, FrameSpec, Image, ImageSpec, PictureSpec, capture, render_drawing,
+};
 use egui_glow::glow::{self, HasContext as _};
 use pcb_scene3d::SceneOptions;
 use pcb_scene3d::loaders::NoModels;
@@ -80,6 +83,20 @@ fn main() -> Result<(), Error> {
     )?;
     if let Some(image) = report.images.first() {
         save("return-path.png", image)?;
+    }
+
+    let hdi = pcb_viewer_examples::hdi_board();
+    for (name, dark) in [("stackup.png", false), ("stackup-dark.png", true)] {
+        let options = StackOptions {
+            dark,
+            ..StackOptions::default()
+        };
+        let drawing = side_view(&hdi.stack(), &hdi.via_types(), &options);
+        let spec = PictureSpec {
+            max_px: 3000,
+            ..PictureSpec::default()
+        };
+        save(name, &render_drawing(&drawing, &|_| true, &spec)?)?;
     }
 
     let mut offscreen = match Offscreen::new() {

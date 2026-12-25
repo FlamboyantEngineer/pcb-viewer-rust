@@ -19,6 +19,28 @@ pub fn color_legend(
     stats: Option<&Stats>,
     height: f32,
 ) -> Response {
+    let notes = stats.map_or_else(Vec::new, |s| notes(scale, s));
+    bar(ui, title, scale, notes, height)
+}
+
+/// The same for what is drawn also where it has no data.
+pub(crate) fn full_legend(
+    ui: &mut Ui,
+    title: &str,
+    scale: &ColorScale,
+    stats: &Stats,
+    height: f32,
+) -> Response {
+    bar(ui, title, scale, full_notes(scale, stats), height)
+}
+
+fn bar(
+    ui: &mut Ui,
+    title: &str,
+    scale: &ColorScale,
+    notes: Vec<(Sign, String)>,
+    height: f32,
+) -> Response {
     let ink = ui.visuals().text_color();
     let font = FontId::proportional(12.0);
     let layout = |text: String| ui.painter().layout_no_wrap(text, font.clone(), ink);
@@ -31,7 +53,7 @@ pub fn color_legend(
     let marks: Vec<_> = (scale.ticks((height / 28.0) as usize).into_iter())
         .map(|t| (t.position, layout(t.label)))
         .collect();
-    let notes: Vec<_> = (notes(scale, stats).into_iter())
+    let notes: Vec<_> = (notes.into_iter())
         .map(|(sign, text)| (sign, layout(text)))
         .collect();
     let wide = |list: &mut dyn Iterator<Item = f32>| list.fold(0.0_f32, f32::max);
@@ -110,29 +132,38 @@ pub(crate) enum Sign {
     Above([u8; 3]),
     NotPositive,
     Masked,
-    /// Drawn only where the values are left out.
+    /// Not drawn on a surface that shows its values.
     Missing,
     NotFinite,
 }
 
-fn notes(scale: &ColorScale, stats: Option<&Stats>) -> Vec<(Sign, String)> {
+fn full_notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, String)> {
+    let mut notes = notes(scale, stats);
+    if stats.missing > 0 {
+        notes.push((Sign::Missing, "no data".into()));
+    }
+    notes
+}
+
+fn notes(scale: &ColorScale, stats: &Stats) -> Vec<(Sign, String)> {
     let mut notes = Vec::new();
-    let Some(stats) = stats else {
-        return notes;
-    };
     if let Some((least, most)) = stats.bounds
         && !matches!(scale.mapping(), Mapping::Cyclic { .. })
     {
-        let (lo, hi) = scale.range();
         let least = if scale.mapping() == Mapping::Log {
-            stats.smallest_positive.unwrap_or(f32::INFINITY)
+            let least = [stats.smallest_positive, stats.swings_down_to];
+            (least.into_iter().flatten()).fold(f32::INFINITY, f32::min)
         } else {
             least
         };
-        if most > hi {
+        if scale.position(most) == Position::Above {
             notes.push((Sign::Above(scale.palette().color(1.0)), "above".into()));
         }
-        if least < lo {
+        // A swing that gets down to 0 passes everything below a logarithmic scale.
+        if matches!(
+            scale.position(least),
+            Position::Below | Position::NotPositive
+        ) {
             notes.push((Sign::Below(scale.palette().color(0.0)), "below".into()));
         }
     }
@@ -205,13 +236,13 @@ impl Sign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_field::Samples;
+    use ecad_field::{Cycle, Reading, Samples, TimeSign, Validity};
 
     #[test]
     fn a_legend_names_only_what_the_samples_have() {
         let stats = |v: Vec<f32>| Stats::of(Samples::new(v).iter());
         let texts = |scale: &ColorScale, v| {
-            let list = notes(scale, Some(&stats(v))).into_iter();
+            let list = notes(scale, &stats(v)).into_iter();
             list.map(|(_, text)| text).collect::<Vec<_>>()
         };
         let linear = ColorScale::linear(0.0, 1.0).unwrap();
@@ -221,6 +252,22 @@ mod tests {
         let log = ColorScale::log(1.0, 10.0).unwrap();
         assert_eq!(texts(&log, vec![0.0, 2.0]), ["zero or less"]);
         assert_eq!(texts(&log, vec![0.5, 2.0]), ["below"]);
+        // PV-FIELD-2.7: at some moments of a swing there are values below the scale.
+        let swings = Cycle::number(&Samples::new(vec![[5.0, 0.0]]), TimeSign::Plus);
+        let list = notes(&log, &swings.stats()).into_iter();
+        let texts: Vec<_> = list.map(|(_, text)| text).collect();
+        assert_eq!(texts, ["below", "zero or less"]);
+    }
+
+    /// PV-FIELD-34.1: a line goes on where its magnitude is missing, and a surface does not.
+    #[test]
+    fn what_is_drawn_without_data_has_a_sign_in_the_legend() {
+        let scale = ColorScale::linear(0.0, 1.0).unwrap();
+        let readings = [Reading::Value(0.5), Reading::None(Validity::Missing)];
+        let stats = Stats::of(readings);
+        assert_eq!(notes(&scale, &stats), []);
+        let full = full_notes(&scale, &stats);
+        assert_eq!(full, [(Sign::Missing, "no data".to_owned())]);
     }
 
     #[test]

@@ -15,10 +15,8 @@ use ecad_field::{
     ArrowLength, ArrowStyle, Basis, ColorScale, Cycle, FieldError, FieldInfo, FrameId, Grid2,
     Plane, Reading, Samples, SnapshotKey, TimeSign, V3, Validity,
 };
-use ecad_model::board::Board;
-use pcb_scene3d::loaders::NoModels;
+use pcb_scene3d::Material;
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Material, SceneOptions, build_scene};
 
 /// sRGB colours that mean the same in every case.
 pub const ELECTRIC: [u8; 3] = [255, 176, 64];
@@ -100,17 +98,11 @@ pub type Body = (Mesh, [f32; 4]);
 
 /// A scene of these bodies that is framed as the box from `low` to `high`.
 pub fn scene(bodies: Vec<Body>, [low, high]: [V3; 2]) -> Arc<Scene3dData> {
-    let board = Board::default();
-    let mut scene = build_scene(&board, &SceneOptions::default());
-    scene.materials.clear();
-    scene.meshes.clear();
-    for (mut mesh, color) in bodies {
-        mesh.material = scene.materials.len();
-        let made = Material::from_srgb_f32(&mesh.name, color, 0.1, 0.55);
-        scene.materials.push(made);
-        scene.meshes.push(mesh);
-    }
-    let mut data = Scene3dData::from_scene(&scene, &board, &mut NoModels);
+    let bodies = bodies.into_iter().map(|(mesh, color)| {
+        let material = Material::from_srgb_f32(&mesh.name, color, 0.1, 0.55);
+        (mesh, material)
+    });
+    let mut data = Scene3dData::from_meshes(bodies);
     data.bounds = [low, high].map(|p| p.map(|v| v as f32)).into();
     Arc::new(data)
 }
@@ -153,47 +145,24 @@ pub fn slice(
     )?))
 }
 
-/// A flat box whose colours swing.
-#[derive(Debug, Clone)]
-pub struct Swing {
-    info: FieldInfo,
-    scale: ColorScale,
-    grid: Grid2,
-    cycle: Cycle,
-}
-
-impl Swing {
-    pub fn at(&self, scene: &Scene3dData, frame: &FrameId) -> Result<Arc<FieldPlane>, FieldError> {
-        let samples = self.cycle.at(frame.phase.unwrap_or(0.0));
-        let info = FieldInfo {
-            frame: *frame,
-            ..self.info.clone()
-        };
-        let grid = Arc::new(self.grid.with_samples(samples)?);
-        FieldPlane::grid(scene, info, self.scale.clone(), &grid).map(Arc::new)
-    }
-}
-
-/// A [`slice`] at every moment of a turn, from the parts that go with the cosine and the sine.
+/// A [`slice`] to be [turned](FieldPlane::turned) to any moment, from the parts that go with the cosine
+/// and the sine.
 pub fn swinging_slice(
+    scene: &Scene3dData,
     info: FieldInfo,
     scale: &ColorScale,
     plane: &Plane,
     [from, to]: [[f64; 2]; 2],
     value: impl Fn(V3) -> [f64; 2],
-) -> Result<Swing, FieldError> {
+) -> Result<FieldPlane, FieldError> {
     let mut parts = Vec::new();
     let grid = Grid2::over(plane, from, to, [FINE, FINE], |p| {
         parts.push(value(p).map(|v| v as f32));
         Reading::Value(0.0_f32)
     })?;
     let cycle = Cycle::number(&Samples::<Complex>::new(parts), TimeSign::Minus);
-    Ok(Swing {
-        info,
-        scale: scale.clone(),
-        grid,
-        cycle,
-    })
+    let grid = Arc::new(grid.with_samples(cycle.at(0.0))?);
+    FieldPlane::grid(scene, info, scale.clone(), &grid)
 }
 
 /// A surface of its own triangles with a value at each corner.
@@ -255,7 +224,7 @@ pub fn lines(
     color: [u8; 3],
     [low, high]: [V3; 2],
     seeds: &[V3],
-    vector: impl Fn(V3) -> Option<V3>,
+    vector: impl Fn(V3) -> Option<V3> + Send + Sync,
 ) -> Result<Vectors, FieldError> {
     let source = from_fn((low, high), 1.0, |p| {
         vector(p).map_or(Reading::None(Validity::Missing), |v| {

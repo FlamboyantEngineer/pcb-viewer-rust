@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use ecad_egui::field::FieldLayer;
+use ecad_egui::field::{FieldLayer, Sampler};
 use ecad_egui::review::{
     Difference, FrameRequest, FrameSequence, FrameState, NotRestored, Prefetch, ReviewState, Seeds,
 };
@@ -13,7 +13,7 @@ use ecad_field::{FieldError, FrameId, FrameMatch, Stated, Ticket};
 use eframe::egui;
 
 use crate::fields::Field;
-use crate::heatmap::{Bodies, heatmap, limit_of_all_frames};
+use crate::heatmap::{heatmap, limit_of_all_frames, sampler};
 use crate::state::{Compare, Covered, Cuts, Sampled, State};
 use crate::vectors;
 
@@ -85,8 +85,8 @@ impl Loaded {
 }
 
 /// Makes the layers of one frame. It runs beside the drawing.
-fn load(scene: &Scene3dData, state: &State, bodies: &Bodies) -> Result<Loaded, FieldError> {
-    let a = Arc::new(heatmap(scene, state, bodies)?.ok_or(FieldError::Size)?);
+fn load(scene: &Scene3dData, state: &State, sampler: &Sampler) -> Result<Loaded, FieldError> {
+    let a = Arc::new(heatmap(scene, state, sampler)?.ok_or(FieldError::Size)?);
     if state.compare == Compare::Off {
         return Ok(Loaded {
             a,
@@ -98,7 +98,7 @@ fn load(scene: &Scene3dData, state: &State, bodies: &Bodies) -> Result<Loaded, F
         field: Some(Field::Echo),
         ..state.clone()
     };
-    let b = Arc::new(heatmap(scene, &echo, bodies)?.ok_or(FieldError::Size)?);
+    let b = Arc::new(heatmap(scene, &echo, sampler)?.ok_or(FieldError::Size)?);
     // The host knows these. A formula of millimetres or degrees is another quantity than the echo.
     let stated = Stated {
         same_quantity: matches!(state.field, Some(Field::Wave | Field::Echo)),
@@ -124,18 +124,27 @@ pub(crate) fn has_frames(state: &State) -> bool {
 type Answer = Result<Loaded, FieldError>;
 
 /// The sequence of the field shown and its loading, one frame at a time.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Frames {
     from: Option<From>,
     pub sequence: Option<FrameSequence<Arc<Loaded>>>,
     limit: Option<f32>,
-    pub bodies: Bodies,
+    pub sampler: Sampler,
     waiting: Vec<FrameRequest>,
     busy: Option<(Ticket, Receiver<Answer>)>,
-    /// The first frame that was made, which all others follow from when the field swings.
-    first: Option<Arc<Loaded>>,
-    /// The instant shown, when it lies between two frames.
-    between: Option<Arc<Loaded>>,
+}
+
+impl Default for Frames {
+    fn default() -> Self {
+        Self {
+            from: None,
+            sequence: None,
+            limit: None,
+            sampler: sampler(),
+            waiting: Vec::new(),
+            busy: None,
+        }
+    }
 }
 
 impl Frames {
@@ -145,7 +154,7 @@ impl Frames {
         let Some(field) = state.field.filter(|_| has_frames(state)) else {
             *self = Self {
                 limit: self.limit,
-                bodies: self.bodies.clone(),
+                sampler: self.sampler.clone(),
                 ..Self::default()
             };
             state.play = false;
@@ -165,7 +174,6 @@ impl Frames {
             // What is still being made for the old field has no ticket in this one.
             self.sequence = made.ok();
             self.waiting.clear();
-            (self.first, self.between) = (None, None);
             self.from = Some(from);
         }
         if self.limit.is_none() {
@@ -193,11 +201,11 @@ impl Frames {
                         Ok(made) => {
                             let bytes = made.bytes();
                             let made = Arc::new(made);
-                            if sequence.accept(ticket, Arc::clone(&made), bytes) {
-                                let first = self.first.get_or_insert(made);
-                                // What swings is known at every instant, not at its frames only.
-                                let swings = first.turned(&crate::fields::frame(0)).is_some();
-                                sequence.control(|p| p.smooth = swings);
+                            let first = Arc::clone(&made);
+                            // What swings is known at every instant, not at its frames only.
+                            let turned = move |frame: &_| first.turned(frame).map(Arc::new);
+                            if !sequence.accept_cycle(ticket, turned) {
+                                sequence.accept(ticket, made, bytes);
                             }
                         }
                         Err(_) => sequence.fail(ticket),
@@ -213,30 +221,10 @@ impl Frames {
         let asked = sequence.update(ctx);
         self.waiting.extend(asked);
         self.waiting.retain(|w| sequence.is_open(w.ticket));
-        if let Some(first) = &self.first {
-            // Another moment costs no work and no memory of its own.
-            self.waiting.retain(|w| match first.turned(&w.frame) {
-                Some(made) => !sequence.accept(w.ticket, Arc::new(made), 0),
-                None => true,
-            });
-        }
-        let moment = sequence.moment();
-        self.between = match &self.first {
-            Some(_) if moment == sequence.current() => None,
-            Some(first)
-                if self
-                    .between
-                    .as_ref()
-                    .is_none_or(|b| b.a.info().frame != moment) =>
-            {
-                first.turned(&moment).map(Arc::new)
-            }
-            _ => self.between.take(),
-        };
         let current = sequence.current().index;
         state.frame = current;
         state.play = sequence.playback().is_playing();
-        if let Some(phase) = moment.phase {
+        if let Some(phase) = sequence.moment().phase {
             // The arrows turn with the wave.
             state.phase = phase as f32;
         }
@@ -267,12 +255,12 @@ impl Frames {
             },
             ..state.clone()
         };
-        let bodies = self.bodies.clone();
+        let sampler = self.sampler.clone();
         let (done, answer) = channel();
         let (scene, waiting) = (Arc::clone(scene), ctx.clone());
         let run = Arc::new(move || {
             // The receiver is gone when the field was changed meanwhile.
-            if done.send(load(&scene, &of, &bodies)).is_ok() {
+            if done.send(load(&scene, &of, &sampler)).is_ok() {
                 waiting.request_repaint();
             }
         });
@@ -287,9 +275,6 @@ impl Frames {
 
     /// The layers of the instant shown, once they are there.
     pub fn loaded(&mut self) -> Option<Arc<Loaded>> {
-        if let Some(between) = &self.between {
-            return Some(Arc::clone(between));
-        }
         match self.sequence.as_mut()?.state() {
             FrameState::Ready(loaded) => Some(Arc::clone(loaded)),
             FrameState::Loading | FrameState::Unavailable => None,

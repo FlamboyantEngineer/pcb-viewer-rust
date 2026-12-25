@@ -4,7 +4,6 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use ecad_egui::field::{Inspect, MarkChoice, Pin, ProfileMark, SampleMarks};
@@ -19,9 +18,10 @@ use ecad_model::Board;
 use ecad_model::board::{Track, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Contour, Point, Shape, mm};
 use ecad_model::layer::{Layer, LayerSpan};
-use eframe::egui::{Ui, ViewportCommand};
+use eframe::egui::Ui;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{SceneOptions, build_scene};
+use viewer_shell::Script;
 
 /// The size of the board, millimetres.
 const BOARD: [u16; 2] = [160, 120];
@@ -456,7 +456,6 @@ pub struct Bench {
     last: Instant,
     whole: Vec<f64>,
     changes: Vec<f64>,
-    done: Sender<Result<String, String>>,
 }
 
 /// The middle one, or 0 of none.
@@ -466,12 +465,11 @@ fn middle(times: &mut [f64]) -> f64 {
 }
 
 impl Bench {
-    /// Builds the board and the fields. The table is sent as the window closes.
-    pub fn new() -> Result<(Self, Receiver<Result<String, String>>), String> {
+    /// Builds the board and the fields.
+    pub fn new() -> Result<Self, String> {
         let mut out = String::new();
         let rig = Rig::new(&mut out).map_err(|e| e.to_string())?;
-        let (done, table) = channel();
-        let bench = Self {
+        Ok(Self {
             rig,
             out,
             step: 0,
@@ -479,9 +477,7 @@ impl Bench {
             last: Instant::now(),
             whole: Vec::new(),
             changes: Vec::new(),
-            done,
-        };
-        Ok((bench, table))
+        })
     }
 
     fn head(&mut self, frame: &eframe::Frame) -> std::fmt::Result {
@@ -561,20 +557,13 @@ impl Bench {
     }
 }
 
-impl eframe::App for Bench {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        let outcome = match self.advance(frame) {
-            Ok(true) => {
-                self.rig.view.show(ui, &BTreeSet::new());
-                ui.ctx().request_repaint();
-                return;
-            }
-            Ok(false) => Ok(std::mem::take(&mut self.out)),
-            Err(e) => Err(e.to_string()),
-        };
-        // Without a receiver nobody waits for the table.
-        let _ = self.done.send(outcome);
-        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+impl Script for Bench {
+    fn step(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) -> Result<Option<String>, String> {
+        if self.advance(frame).map_err(|e| e.to_string())? {
+            self.rig.view.show(ui, &BTreeSet::new());
+            return Ok(None);
+        }
+        Ok(Some(std::mem::take(&mut self.out)))
     }
 }
 

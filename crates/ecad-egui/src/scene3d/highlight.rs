@@ -1,0 +1,187 @@
+//! Some meshes in colours of their own, with the rest of the scene faded, as every other part of the
+//! view sees them: painting, cut faces and picking.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::Color32;
+
+use super::fields::FieldFrame;
+use super::materials::{Look, Piece};
+use super::{CpuMesh, MeshId, Scene3dView, is_drawn_as_lines};
+
+/// How a mesh of a [`MeshHighlight`] is shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HighlightedMesh {
+    /// Its colour, taken as opaque.
+    pub color: Color32,
+    /// How much of it is seen, from 0 to 1.
+    pub presence: f32,
+}
+
+/// Which meshes stand out in a [`Scene3dView`], and how much is seen of the rest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshHighlight {
+    /// The meshes that stand out. One that the scene shows without a pixel stays unseen.
+    pub meshes: HashMap<MeshId, HighlightedMesh>,
+    /// How much is seen of every other mesh, from 0 to 1. Below 1, clicks go through them.
+    pub rest: f32,
+}
+
+impl Default for MeshHighlight {
+    /// Nothing stands out and nothing fades.
+    fn default() -> Self {
+        Self {
+            meshes: HashMap::new(),
+            rest: 1.0,
+        }
+    }
+}
+
+/// From 0 to 1; not a number shows nothing.
+pub(super) fn share(opacity: f32) -> f32 {
+    if opacity > 0.0 { opacity.min(1.0) } else { 0.0 }
+}
+
+impl MeshHighlight {
+    /// How much is left of a mesh that is seen by `own` without the highlight.
+    fn presence(&self, mesh: MeshId, own: f32) -> f32 {
+        let named = self.meshes.get(&mesh);
+        named.map_or_else(|| own * share(self.rest), |h| share(h.presence))
+    }
+}
+
+impl FieldFrame {
+    /// How much of a mesh of the scene, or of the cut face in it, is seen.
+    pub fn presence(&self, mesh: usize, id: MeshId) -> f32 {
+        let own = self.surrounded(mesh);
+        let highlight = self.highlight.as_ref();
+        highlight.map_or(own, |h| h.presence(id, own))
+    }
+
+    /// Whether the pointer finds a mesh that it finds `without` a highlight. It goes through what is
+    /// faded, and finds what stands out also when that is see-through.
+    pub fn finds(&self, id: MeshId, without: bool) -> bool {
+        self.highlight
+            .as_ref()
+            .map_or(without, |h| match h.meshes.get(&id) {
+                Some(named) => share(named.presence) > 0.0,
+                None => without && share(h.rest) >= 1.0,
+            })
+    }
+
+    /// Whether a mesh, or the cut face `drawn` in it, hides the fields behind it.
+    pub fn blocks(&self, mesh: usize, drawn: &CpuMesh) -> bool {
+        // A fully transparent model has no pixels to hide anything with.
+        if drawn.color[3] <= 0.0 {
+            return false;
+        }
+        if let Some(materials) = &self.materials {
+            // What the materials show see-through hides nothing either.
+            return self.finds(drawn.id, materials.is_solid(mesh));
+        }
+        !self.shows_through()
+            && !is_drawn_as_lines(self.wireframe, drawn)
+            && self.finds(drawn.id, self.surrounded(mesh) >= 1.0)
+    }
+
+    /// The pieces to draw of a mesh of the scene, or of the cut face `drawn` in it: `None` is all of it
+    /// with its own surface. `dim` is how far the scene fades toward the background.
+    pub fn pieces(
+        &self,
+        mesh: usize,
+        drawn: &CpuMesh,
+        is_cut: bool,
+        dim: f32,
+    ) -> Vec<Option<Piece>> {
+        let highlight = self.highlight.as_ref();
+        let named = highlight.and_then(|h| h.meshes.get(&drawn.id));
+        if let Some(named) = named.filter(|_| drawn.color[3] > 0.0) {
+            let look = Look::plain(named.color, share(named.presence), dim);
+            return vec![Some(Piece {
+                look,
+                indices: None,
+            })];
+        }
+        let mut pieces = match &self.materials {
+            None => return vec![None],
+            Some(all) if is_cut => all.cut_face(mesh).into_iter().map(Piece::from).collect(),
+            Some(all) => all.pieces(mesh),
+        };
+        for piece in &mut pieces {
+            let left = &mut piece.look.presence;
+            *left = highlight.map_or(*left, |h| h.presence(drawn.id, *left));
+        }
+        pieces.into_iter().map(Some).collect()
+    }
+}
+
+impl Scene3dView {
+    /// Shows some meshes in colours of their own and fades the rest, whatever their surface is, cut
+    /// faces included. The scene stays as it is and nothing is uploaded; layers, fields and materials
+    /// that are shown go on. It stays for another scene, by the names of the meshes. `None` ends it.
+    pub fn set_highlight(&mut self, highlight: Option<Arc<MeshHighlight>>) {
+        if self.highlight != highlight {
+            self.highlight = highlight;
+            self.highlight_serial += 1;
+        }
+    }
+
+    /// What stands out.
+    pub fn highlight(&self) -> Option<&Arc<MeshHighlight>> {
+        self.highlight.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pcb_scene3d::math::IDENTITY;
+    use pcb_scene3d::mesh::Mesh;
+
+    use super::super::cut::CutFrame;
+    use super::super::{Scene3dData, Surface, m32};
+    use super::*;
+
+    /// PV-CONTACT-6.4
+    #[test]
+    fn every_surface_fades_with_its_cut_faces_and_keeps_its_own_look() {
+        let mut data = Scene3dData::default();
+        for name in ["board_faces", "copper_top", "mask_top", "part"] {
+            let mut mesh = Mesh::new(name, 0);
+            mesh.triangle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            data.push(&mesh, &[], m32(&IDENTITY), None);
+        }
+        let surfaces = [Surface::Laminate, Surface::Copper, Surface::Mask];
+        for (mesh, surface) in data.meshes.iter_mut().zip(surfaces) {
+            mesh.surface = surface;
+        }
+        let part = data.meshes[3].id;
+        let own = HighlightedMesh {
+            color: Color32::from_rgb(255, 0, 0),
+            presence: 0.6,
+        };
+        let mut frame = FieldFrame::plain(CutFrame::default());
+        frame.highlight = Some(Arc::new(MeshHighlight {
+            meshes: [(part, own)].into(),
+            rest: 0.25,
+        }));
+        for (i, mesh) in data.meshes[..3].iter().enumerate() {
+            assert!((frame.presence(i, mesh.id) - 0.25).abs() < 1e-6);
+            for is_cut in [false, true] {
+                assert!(matches!(frame.pieces(i, mesh, is_cut, 0.0)[..], [None]));
+            }
+            assert!(!frame.blocks(i, mesh));
+        }
+        assert!(frame.blocks(3, &data.meshes[3]));
+        for is_cut in [false, true] {
+            let pieces = frame.pieces(3, &data.meshes[3], is_cut, 0.5);
+            let [Some(piece)] = pieces.as_slice() else {
+                panic!("{pieces:?}");
+            };
+            assert_eq!(piece.look, Look::plain(own.color, 0.6, 0.5));
+        }
+        data.meshes[3].color[3] = 0.0;
+        let pieces = frame.pieces(3, &data.meshes[3], false, 0.0);
+        assert!(matches!(pieces[..], [None]), "it stays unseen");
+    }
+}

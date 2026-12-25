@@ -1,13 +1,12 @@
 //! The native window, and pictures of it without anyone at the screen.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::path::PathBuf;
 
 use ecad_egui::material::{Group, Others};
 use ecad_field::FieldError;
-use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
+use eframe::egui::{self, ColorImage, Ui};
+use viewer_shell::{Outcome, Pictures, Script};
 
 use crate::app::{App, SHOTS};
 
@@ -22,57 +21,37 @@ material-viewer --verify
 /// Frames before a picture: the first ones fit the camera and place the texts.
 const FRAMES: u32 = 6;
 
-/// Opens the window, or takes the pictures.
+/// Opens the window, or takes the pictures. Nothing is left to print then.
 ///
 /// # Errors
 /// A message for the terminal.
-pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
+pub fn run(args: impl Iterator<Item = String>) -> Outcome {
     let args: Vec<String> = args.collect();
     let mut app = App::new().map_err(|e| e.to_string())?;
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Materials of an assembly")
-            .with_inner_size([1280.0, 760.0]),
-        depth_buffer: 24,
-        renderer: eframe::Renderer::Glow,
-        ..eframe::NativeOptions::default()
-    };
-    let shown: Box<dyn eframe::App> = match words[..] {
-        [] => Box::new(app),
-        ["--capture", folder] => {
-            let folder = PathBuf::from(folder);
-            std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-            return pictures(native, app, Job::Save(folder));
-        }
+    let native = viewer_shell::options("Materials of an assembly", [1280.0, 760.0]);
+    let job = match words[..] {
+        [] => None,
+        ["--capture", folder] => Some(Job::Save(viewer_shell::folder(folder)?)),
         ["--verify"] => {
             app.show_state("field").map_err(|e| e.to_string())?;
-            return pictures(native, app, Job::Compare(Vec::new()));
+            Some(Job::Compare(Vec::new()))
         }
-        [state] if app.show_state(state).map_err(|e| e.to_string())? => Box::new(app),
+        [state] if app.show_state(state).map_err(|e| e.to_string())? => None,
         _ => return Err(format!("{USAGE}\n\nstates: {}", SHOTS.join(" "))),
     };
-    open(native, shown)
-}
-
-fn open(options: eframe::NativeOptions, app: Box<dyn eframe::App>) -> Result<(), String> {
-    eframe::run_native("material-viewer", options, Box::new(|_| Ok(app))).map_err(|e| e.to_string())
-}
-
-fn pictures(options: eframe::NativeOptions, app: App, job: Job) -> Result<(), String> {
-    let (done, result) = channel();
+    let Some(job) = job else {
+        viewer_shell::open("material-viewer", native, app)?;
+        return Ok(String::new());
+    };
     let capture = Capture {
         app,
         job,
         next: 0,
         frames: 0,
-        done,
-        pictures: channel(),
+        pictures: Pictures::default(),
     };
-    open(options, Box::new(capture))?;
-    result
-        .try_recv()
-        .map_err(|_| "the window closed before every picture was taken".to_owned())?
+    viewer_shell::run("material-viewer", native, capture)
 }
 
 /// A change of the view, and what it may cost.
@@ -206,8 +185,7 @@ struct Capture {
     job: Job,
     next: usize,
     frames: u32,
-    done: Sender<Result<(), String>>,
-    pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
+    pictures: Pictures,
 }
 
 impl Capture {
@@ -225,23 +203,19 @@ impl Capture {
     }
 
     /// Gives whether there is more to do.
-    fn step(&mut self, ctx: &egui::Context) -> Result<bool, String> {
+    fn advance(&mut self, ctx: &egui::Context) -> Result<bool, String> {
         if self.frames == 0 && !self.begin()? {
             return Ok(false);
         }
         self.frames += 1;
         if self.frames == FRAMES {
-            let taken = self.pictures.0.clone();
-            ctx.request_screenshot(move |image| {
-                // The window was closed meanwhile, and nobody waits for the picture.
-                let _ = taken.send(image);
-            });
+            self.pictures.request(ctx);
         }
-        if let Ok(image) = self.pictures.1.try_recv() {
+        if let Some(image) = self.pictures.take()? {
             match &mut self.job {
                 Job::Save(folder) => {
                     let name = SHOTS.get(self.next).copied().unwrap_or_default();
-                    save(&folder.join(name).with_extension("png"), &image)?;
+                    viewer_shell::save(folder, name, &image)?;
                 }
                 Job::Compare(before) => {
                     let scale = ctx.pixels_per_point();
@@ -300,27 +274,11 @@ fn compare(
     Ok(())
 }
 
-fn save(path: &Path, image: &ColorImage) -> Result<(), String> {
-    let [width, height] = image.resolution().map(|v| v as u32);
-    let picture = ecad_raster::Image {
-        width,
-        height,
-        rgba: image.as_raw().to_vec(),
-    };
-    let bytes = picture.to_png().map_err(|e| e.to_string())?;
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-impl eframe::App for Capture {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+impl Script for Capture {
+    fn step(&mut self, ui: &mut Ui, _: &mut eframe::Frame) -> Result<Option<String>, String> {
         let ctx = ui.ctx().clone();
-        let more = self.step(&ctx);
+        let has_more = self.advance(&ctx)?;
         self.app.show(ui);
-        ctx.request_repaint();
-        if more != Ok(true) {
-            // Without a receiver nobody waits for the outcome.
-            let _ = self.done.send(more.map(|_| ()));
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        }
+        Ok((!has_more).then(String::new))
     }
 }

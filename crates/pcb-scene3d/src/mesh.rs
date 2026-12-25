@@ -221,12 +221,12 @@ impl Mesh {
         }
     }
 
-    /// Adds the triangles of `other`.
-    pub fn append(&mut self, other: &Self) {
-        let first = self.positions.len() as u32;
-        self.positions.extend_from_slice(&other.positions);
-        self.normals.extend_from_slice(&other.normals);
-        self.indices.extend(other.indices.iter().map(|i| first + i));
+    /// A closed block between its lowest and its highest corner.
+    pub fn block(name: impl Into<String>, low: [f64; 3], high: [f64; 3]) -> Self {
+        let mut mesh = Self::new(name, 0);
+        let ring = rectangle([low[0], low[1]], [high[0], high[1]]);
+        mesh.prism(&[ring], low[2], high[2]);
+        mesh
     }
 
     /// Transforms positions and normals in place, retaining outward winding.
@@ -310,7 +310,7 @@ fn split(rings: &[&Vec<Xy>]) -> Option<Vec<Vec<Vec<Xy>>>> {
         } else {
             (lo[0] - margin, hi[0] + margin, a, b)
         };
-        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        rectangle([x0, y0], [x1, y1])
     };
     let mut boundary: Vec<Vec<Xy>> = vec![rings[0].clone()];
     let mut sides: [Vec<&Vec<Xy>>; 2] = [Vec::new(), Vec::new()];
@@ -426,6 +426,11 @@ pub fn stadium(a: Xy, b: Xy, width: f64, segments_per_half: usize) -> Vec<Xy> {
     out
 }
 
+/// A rectangle as a counter-clockwise ring, from its lowest to its highest corner.
+pub fn rectangle([x0, y0]: Xy, [x1, y1]: Xy) -> Vec<Xy> {
+    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
 /// A circle as a ring.
 pub fn circle(center: Xy, radius: f64, segments: usize) -> Vec<Xy> {
     let n = segments.max(6);
@@ -471,8 +476,29 @@ mod tests {
     }
 
     #[test]
+    fn a_block_is_closed_and_has_the_volume_of_its_sides() {
+        use crate::math::dot;
+        let mesh = Mesh::block("block", [-1.0, 2.0, 0.5], [3.0, 4.0, 3.0]);
+        assert_eq!(mesh.bounds(), Some(([-1.0, 2.0, 0.5], [3.0, 4.0, 3.0])));
+        let mut volume = 0.0;
+        let mut sides = std::collections::HashMap::<_, i32>::new();
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let t = t.map(|i| mesh.positions[i as usize]);
+            for k in 0..3 {
+                let (from, to) = (t[k].map(f32::to_bits), t[(k + 1) % 3].map(f32::to_bits));
+                *sides.entry((from, to)).or_default() += 1;
+                *sides.entry((to, from)).or_default() -= 1;
+            }
+            let [a, b, c] = t.map(|p| p.map(f64::from));
+            volume += dot(a, cross(b, c)) / 6.0;
+        }
+        assert!(sides.values().all(|n| *n == 0));
+        assert!((volume - 4.0 * 2.0 * 2.5).abs() < 1e-9, "{volume}");
+    }
+
+    #[test]
     fn square_with_hole_prism() {
-        let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let outer = rectangle([0.0, 0.0], [10.0, 10.0]);
         let hole = circle([5.0, 5.0], 2.0, 16);
         let mut m = Mesh::new("t", 0);
         m.prism(&[outer, hole], 0.0, 1.6);

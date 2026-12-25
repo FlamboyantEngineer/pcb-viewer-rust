@@ -4,7 +4,7 @@ use ecad_field::Stats;
 use egui::{Color32, Response, RichText, Sense, Stroke, Ui, vec2};
 
 use super::{VectorKind, VectorLayer, VectorPaint};
-use crate::field::color_legend;
+use crate::field::legend::full_legend;
 
 /// Shows what each layer is, the snapshot it belongs to and its colours. Layers after one another
 /// that show one field in the same colours share a bar of `height` points; a single colour needs
@@ -29,7 +29,8 @@ pub fn vector_legend(ui: &mut Ui, layers: &[&VectorLayer], height: f32) -> Respo
             if let Some(scale) = first.paint().scale() {
                 ui.label(RichText::new(format!("Snapshot {frame}")).small());
                 let stats = group.iter().map(|l| l.stats()).reduce(Stats::union);
-                color_legend(ui, &info.name, scale, stats.as_ref(), height);
+                let stats = stats.unwrap_or_else(|| first.stats());
+                full_legend(ui, &info.name, scale, &stats, height);
             } else {
                 let text = format!("{}, snapshot {frame}", info.name);
                 ui.label(RichText::new(text).small());

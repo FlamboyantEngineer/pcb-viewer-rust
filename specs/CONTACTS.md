@@ -15,14 +15,18 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **1.2** `Validity` says whether the triangles bound a volume. `Closed`: every edge joins triangles that
   agree on the inside. `Rewound`: the edges join, but some triangles were wound the other way; the inside is
   then where a line has crossed the surface an odd number of times. `Open`: some edges have one side only,
-  and there is no inside. A corner of one triangle on the edge of another joins them.
+  and there is no inside. A corner of one triangle on the edge of another joins them. A solid that was wound
+  inside out, alone or beside others in one body, has its material on the inside all the same; what lies
+  within a solid is a void when it is wound against it.
 - **1.3** `with_faces` takes a number for every triangle, such as the face of a STEP file, and results name
   these numbers as `Surface::Supplied`. Without them, triangles that join at less than 30 degrees are one
   surface, `Surface::Inferred`, with a number that holds for this geometry only.
 - **1.4** Seams between triangles are not surfaces: a face has one patch however it was cut into triangles.
 - **1.5** How far the true surface may lie from the triangles is estimated from the angle between neighbours
-  on one surface, and is 0 on flat ones. `with_deviation` replaces the estimate by what the host knows.
-- **1.6** `ecad_egui::contact::geometry_of` takes the geometry of a body from meshes of a scene.
+  on one surface, and is 0 on flat ones. `with_deviation` replaces the estimate by what the host knows, also
+  for faces that are named afterwards.
+- **1.6** `from_meshes` and `from_parts` join meshes, each moved by a matrix that may scale and mirror.
+  `ecad_egui::contact::geometry_of` takes the geometry of a body from meshes of a scene.
 
 ## PV-CONTACT-2 Classes
 
@@ -40,13 +44,15 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 
 - **2.3** Boxes that overlap are never a contact by themselves. A body in the void of another one is
   apart from it, one in its material overlaps it, whether or not surfaces cross.
-- **2.4** `Reason::OpenSurface`: a body without an inside comes within `touch` of the other or lies within
-  its box. Distance and contacts are still given.
+- **2.4** `Reason::OpenSurface`: a body without an inside comes within `touch` of the other, lies within its
+  material, or has it within its box. Distance and contacts are still given.
 - **2.5** `Reason::Approximation`: round surfaces cross by no more than their triangles may be off, such as
-  those of a pin in a hole of its own size.
+  those of a pin in a hole of its own size. Only the surfaces that take part count, not a coarser one elsewhere
+  on the same body.
 - **2.6** `separation` is the least distance between the surfaces, 0 where they meet, with the point on each
-  body (`witness`) and the surfaces these are on. `uncertainty` is how far round surfaces may put it off, and
-  `is_certain` whether the class is the same over that range.
+  body (`witness`) and the surfaces these are on. `uncertainty` is how far round surfaces may put it off, as far
+  as they face the other body, and `is_certain` whether the class is the same over that range. A round fit
+  beside a flat face that is nearer counts too.
 - **2.7** Turning and moving both bodies together does not change the answer.
 
 ## PV-CONTACT-3 Where bodies touch
@@ -56,8 +62,9 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **3.2** `Face` has the area shared by two surfaces, in mm², and convex pieces that make it up. The faces
   look at each other within half a degree, and two round ones within half the angle between their facets.
   `Contact::triangles` gives the pieces as triangles.
-- **3.3** `Line` has a length and straight segments; a strip narrower than `touch` is a line. `Point` is a
-  place shorter than 20 times `touch`, and pieces of lines no farther apart than that are joined.
+- **3.3** `Line` has a length and straight segments; a strip narrower than `touch` is a line, each strip by itself.
+  `Point` is a place shorter than 20 times `touch`, and pieces of lines no farther apart than that are joined.
+  Where the surfaces of an unresolved pair cross, the line in which they do is listed.
 - **3.4** Lines and points at the border of an area are part of it and not listed again, and so are pieces
   beside a longer line.
 
@@ -65,8 +72,9 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 
 - **4.1** `Overlap::thickness` is the diameter of the largest ball found in the material of both, and
   `Overlap::at` its middle. The search is not exhaustive: there may be a thicker place.
-- **4.2** `Overlap::volume` is an estimate on a grid. `spread` is how far the grids along three axes
-  disagree. It shows the quality of the estimate and is no bound of the error.
+- **4.2** `Overlap::volume` is an estimate on a grid, laid around the overlap however large the bodies are.
+  The grids along three axes count by how many columns met it, and `spread` is how far they disagree: the quality
+  of the estimate, and no bound of the error. An overlap too thin for the grid has no volume and not 0.
 - **4.3** `Overlap::crossing` is the line in which the surfaces cross, in at most 20,000 pieces. It is empty
   for a body that lies within the other.
 
@@ -90,32 +98,41 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 ## PV-CONTACT-6 In the 3D view
 
 - **6.1** `ContactPanel` lists the pairs of a report: overlaps from the thickest, unresolved ones, contacts
-  from the largest, then gaps from the smallest. It lists 500 at most and counts the rest.
-- **6.2** `ContactFilter` leaves out pairs by class, body, gap and thickness of the overlap. Pairs that are
+  from the largest, then gaps from the smallest. It lists all, and lays out those in view.
+- **6.2** `ContactFilter` leaves out pairs by class, body, gap and thickness of the overlap. The largest gap
+  holds for small gaps and for pairs that are apart, not for those that touch or are unresolved. Pairs that are
   apart are left out until asked for. A picked pair stays picked while a filter hides it.
 - **6.3** A click on a row picks the pair; a second one, or **Focus**, asks the host to bring it into view.
-  Below the list are the numbers of the pair, the pairs not checked yet, open bodies and those
-  without geometry.
-- **6.4** `PairLook::colored` gives the two bodies their own colours and fades the others. The buffers are
-  shared with the scene, so nothing is uploaded again.
+  Below the list are the numbers of the pair, the pairs not checked yet, and how many bodies are
+  open or without geometry, with their names in a list that opens. A picked pair without a result is not
+  checked yet, not in the assembly, without geometry or not near, and the panel says which.
+- **6.4** `PairLook::highlight` gives the two bodies their own colours and fades the others, for
+  `Scene3dView::set_highlight`. It holds for every surface, a board with its copper and mask too, and for
+  cut faces. Clicks and probes find the two bodies, also through what is faded. The scene stays as it is: its
+  layers and materials go on, and nothing is uploaded again.
 - **6.5** `PairLook::paint` draws areas, lines, points, the crossing of an overlap, or the shortest way with its
-  length, over the scene and through what is in front. `PairLook::focus` moves the camera there and keeps its
+  length, over the scene and through what is in front. What goes past the eye or the borders of the view is
+  cut there, and the length stays within the view. `PairLook::focus` moves the camera there and keeps its
   direction.
 - **6.6** What is drawn has no part in what is checked: a hidden body stays in the report.
+- **6.7** `ContactPanel::unit` and `PairLook::unit` choose what is written in: millimetres, inches or mils.
+  Lengths and areas have the digits that count, as in [MEASURE.md](MEASURE.md).
 
 ## PV-CONTACT-7 Size
 
 `crates/pcb-scene3d/examples/contacts.rs` builds boards with holes, pins and round parts and checks them.
-Figures of 2026-12-24 with 4 threads of a virtual machine, release build:
+Figures of 2026-12-25 with 4 threads of a virtual machine that others use too, release build:
 
 | Bodies | Triangles | Pairs near, of all | Check | After one body moved | Unresolved | Memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| 201 | 172,224 | 253 of 20,100 | 0.4 s | 12 ms | 2 | 28 MB |
-| 2,052 | 1,763,168 | 2,684 of 2.1 million | 5.3 s | 78 ms | 24 | 203 MB |
-| 10,008 | 8,610,352 | 12,968 of 50 million | 23 s | 290 ms | 104 | 866 MB |
+| 201 | 172,224 | 253 of 20,100 | 0.2 s | 4 ms | 2 | 19 MB |
+| 2,052 | 1,763,168 | 2,684 of 2.1 million | 2.5 s | 6 ms | 24 | 88 MB |
+| 10,008 | 8,610,352 | 12,968 of 50 million | 12 s | 13 ms | 104 | 347 MB |
 
-- **7.1** `check` uses up to 8 threads, and one in a browser, where the host should stop it after each frame's
-  share of time, as the example does.
+- **7.1** `check` uses up to 8 threads, and one in a browser, where the host calls `check_some` with each frame
+  until the report is finished. It ends after asking a number of times whether to go on, without a clock. When
+  no pair was done in one call, the next gets twice as much, so that a large pair ends too.
+- **7.2** Results that stay are shared by the assembly and its reports and not copied.
 
 ## PV-CONTACT-8 Limits
 

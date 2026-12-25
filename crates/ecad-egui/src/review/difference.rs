@@ -8,6 +8,7 @@ use ecad_field::{
     Interpolation, Mapping, Reading, Registered, Samples, Stated, Validity,
 };
 
+use crate::field::pick::locate;
 use crate::field::{FieldLayer, Part, Probe, SurfaceSamples};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
@@ -19,7 +20,8 @@ pub enum DifferenceError {
     /// A field has a cyclic scale. Phases differ by a part of a turn, not by their numbers: take the
     /// difference of the phasors.
     Phase,
-    /// A layer was made for another revision of the scene.
+    /// A layer was made for another revision of the scene, or the surfaces of the two for other places of
+    /// its instances.
     Revision,
     /// The samples belong to this mesh in different ways, such as to its vertices and to its
     /// triangles, or to different cells or surfaces.
@@ -198,10 +200,30 @@ fn same_surface(a: Option<&CpuMesh>, b: Option<&CpuMesh>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
             let place = |m: &CpuMesh| m.transform.map(f32::to_bits);
-            a.vertices == b.vertices && a.indices == b.indices && place(a) == place(b)
+            // Fields on one surface share its lists, which can be large.
+            let shared =
+                Arc::ptr_eq(&a.vertices, &b.vertices) && Arc::ptr_eq(&a.indices, &b.indices);
+            place(a) == place(b) && (shared || a.vertices == b.vertices && a.indices == b.indices)
         }
         (None, None) => true,
         _ => false,
+    }
+}
+
+/// What the difference of two fields is called. Each has its frame beside its name when they differ.
+fn info_of(x: &FieldInfo, y: &FieldInfo) -> FieldInfo {
+    let name = |of: &FieldInfo| {
+        if x.frame == y.frame {
+            of.name.clone()
+        } else {
+            format!("{} ({})", of.name, of.frame.label())
+        }
+    };
+    FieldInfo {
+        id: format!("{} − {}", x.id, y.id),
+        name: format!("{} − {}", name(x), name(y)),
+        unit: x.unit.clone(),
+        frame: x.frame,
     }
 }
 
@@ -244,6 +266,11 @@ impl Difference {
                 continue;
             };
             let (x, y) = (&a.parts[i], &b.parts[j]);
+            // A surface that belongs to a mesh is shown while the instances are where they were.
+            let stays = x.place.own().is_some() && x.place.on().is_some();
+            if stays && a.arrangement != b.arrangement {
+                return Err(DifferenceError::Revision);
+            }
             if !same_surface(x.place.own(), y.place.own()) {
                 return Err(DifferenceError::Association(title(scene, &key)));
             }
@@ -282,26 +309,15 @@ impl Difference {
         b: &FieldLayer,
         made: Vec<(usize, SurfaceSamples)>,
     ) -> Result<FieldLayer, DifferenceError> {
-        let (x, y) = (a.info(), b.info());
-        let name = |of: &FieldInfo| {
-            if x.frame == y.frame {
-                of.name.clone()
-            } else {
-                format!("{} ({})", of.name, of.frame.label())
-            }
-        };
-        let info = FieldInfo {
-            id: format!("{} − {}", x.id, y.id),
-            name: format!("{} − {}", name(x), name(y)),
-            unit: x.unit.clone(),
-            frame: x.frame,
-        };
+        let info = info_of(a.info(), b.info());
         let usable = |e: FieldError| match e {
             FieldError::Revision => DifferenceError::Revision,
             _ => DifferenceError::Association(info.name.clone()),
         };
-        let scale = |limit| ColorScale::symmetric(limit).map(|s| s.with_unit(x.unit.as_str()));
+        let scale = |limit| ColorScale::symmetric(limit).map(|s| s.with_unit(info.unit.as_str()));
         let mut layer = FieldLayer::new(scene, info.clone(), scale(1.0).map_err(usable)?);
+        // Where the instances were when the fields were made, which may not be where they are.
+        layer.arrangement = a.arrangement;
         for (i, samples) in made {
             let place = a.parts[i].place.clone();
             layer.parts.push(Part { place, samples });
@@ -326,16 +342,27 @@ impl Difference {
     }
 
     /// The two fields and their difference at another moment of the cycles they were made of, as
-    /// [`FieldLayer::turned`] gives it. Nothing is compared or subtracted again.
+    /// [`FieldLayer::turned`] gives it. Nothing is compared or subtracted again. When the frames of the
+    /// fields differ, `frame` is that of the first and the second keeps all of its own but the phase.
     ///
     /// # Errors
     /// [`FieldError::Phase`] when `frame` has no phase or the samples are not all of a cycle. The
     /// difference of two lengths is not. Make it with [`Self::new`] then.
     pub fn turned(&self, frame: &FrameId) -> Result<Self, FieldError> {
         let [a, b] = &self.fields;
+        let of_b = if a.info().frame == b.info().frame {
+            *frame
+        } else {
+            FrameId {
+                phase: frame.phase,
+                ..b.info().frame
+            }
+        };
+        let (a, b) = (a.turned(frame)?, b.turned(&of_b)?);
+        let info = info_of(a.info(), b.info());
         Ok(Self {
-            fields: [Arc::new(a.turned(frame)?), Arc::new(b.turned(frame)?)],
-            layer: Arc::new(self.layer.turned(frame)?),
+            layer: Arc::new(self.layer.turned(frame)?.with_info(info)),
+            fields: [Arc::new(a), Arc::new(b)],
             ..*self
         })
     }
@@ -368,6 +395,7 @@ impl Difference {
         if probe.cut_face || scene.revision() != self.layer.revision() {
             return None;
         }
+        let at = probe.place(scene)?;
         let read = |layer: &FieldLayer| {
             let own = |p: &&Part| {
                 p.place.own().is_some_and(|m| m.name == probe.name) && p.place.on() == probe.mesh
@@ -379,8 +407,9 @@ impl Difference {
                 Some(mesh) => mesh,
                 None => scene.mesh(probe.mesh?)?,
             };
-            let primitive = probe.primitive as usize;
-            let (weights, at, scale) = (probe.weights, probe.world, layer.scale());
+            // Each layer may divide the surface into triangles of its own.
+            let (primitive, weights) = locate(mesh, at, (probe.primitive, probe.weights))?;
+            let (primitive, scale) = (primitive as usize, layer.scale());
             Some(part.samples.read(mesh, primitive, weights, at, scale).0)
         };
         let [a, b] = &self.fields;

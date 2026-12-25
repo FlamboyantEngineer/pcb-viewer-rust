@@ -1,11 +1,10 @@
 //! Where on a surface each sample lies.
 
-use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
+use ecad_field::geometry::{add, cross, dot, length, scaled, sub, unit};
 use ecad_field::{Grid2, Interpolation, Transform, V3};
 
 use super::layer::SurfaceSamples;
-use crate::scene3d::CpuMesh;
-use crate::scene3d::picking::face;
+use crate::scene3d::{BufferKey, CpuMesh};
 
 /// The triangle of a sample that lies on none.
 const NONE: u32 = u32::MAX;
@@ -13,9 +12,11 @@ const NONE: u32 = u32::MAX;
 const EDGE: f64 = 1e-6;
 
 /// The place of every sample that has a say on a surface.
-pub(crate) struct Places<'a> {
-    mesh: &'a CpuMesh,
-    samples: &'a SurfaceSamples,
+#[derive(Debug, Clone)]
+pub(crate) struct Places {
+    mesh: CpuMesh,
+    /// Of these only how they belong to the surface counts here, not their values.
+    samples: SurfaceSamples,
     to_scene: Transform,
     /// The triangle each sample lies on.
     on: Vec<u32>,
@@ -26,12 +27,7 @@ pub(crate) struct Places<'a> {
     cells: Vec<[f64; 3]>,
 }
 
-fn corners(mesh: &CpuMesh, triangle: usize) -> Option<[V3; 3]> {
-    let indices = mesh.indices.as_chunks::<3>().0.get(triangle)?;
-    Some(face(mesh, *indices)?.map(|p| p.map(f64::from)))
-}
-
-fn mixed(corners: [V3; 3], weights: [f64; 3]) -> V3 {
+pub(super) fn mixed(corners: [V3; 3], weights: [f64; 3]) -> V3 {
     (0..3).fold([0.0; 3], |sum, k| add(sum, scaled(corners[k], weights[k])))
 }
 
@@ -75,12 +71,23 @@ fn whole(low: f64, high: f64, count: usize) -> std::ops::Range<usize> {
     from.min(count)..to.min(count)
 }
 
-impl<'a> Places<'a> {
-    pub fn of(mesh: &'a CpuMesh, samples: &'a SurfaceSamples) -> Option<Self> {
+/// Where a grid begins and where its steps end.
+pub(super) fn frame(grid: &Grid2) -> [V3; 3] {
+    [(0, 0), (1, 0), (0, 1)].map(|(i, j)| grid.position(i, j))
+}
+
+/// Whether two meshes are the same triangles at the same place.
+pub(super) fn is_same_surface(a: &CpuMesh, b: &CpuMesh) -> bool {
+    let place = |m: &CpuMesh| m.transform.map(f32::to_bits);
+    BufferKey::of(a) == BufferKey::of(b) && place(a) == place(b)
+}
+
+impl Places {
+    pub fn of(mesh: &CpuMesh, samples: &SurfaceSamples) -> Option<Self> {
         let count = samples.samples().len();
         let mut places = Self {
-            mesh,
-            samples,
+            mesh: mesh.clone(),
+            samples: samples.clone(),
             to_scene: Transform::new(mesh.transform.map(f64::from)).ok()?,
             on: vec![NONE; count],
             used: Vec::new(),
@@ -115,6 +122,29 @@ impl<'a> Places<'a> {
         Some(places)
     }
 
+    /// Whether samples given in this way on this mesh have the same places, whatever their values.
+    pub fn fits(&self, mesh: &CpuMesh, samples: &SurfaceSamples) -> bool {
+        let alike = match (&self.samples, samples) {
+            (SurfaceSamples::Vertices(_), SurfaceSamples::Vertices(_))
+            | (SurfaceSamples::Triangles(_), SurfaceSamples::Triangles(_)) => true,
+            (
+                SurfaceSamples::Cells { of_triangle: a, .. },
+                SurfaceSamples::Cells { of_triangle: b, .. },
+            ) => a == b,
+            (
+                SurfaceSamples::Grid { grid: a, reach: x },
+                SurfaceSamples::Grid { grid: b, reach: y },
+            ) => {
+                (a.size(), a.interpolation, x) == (b.size(), b.interpolation, y)
+                    && frame(a) == frame(b)
+            }
+            _ => false,
+        };
+        alike
+            && self.samples.samples().len() == samples.samples().len()
+            && is_same_surface(&self.mesh, mesh)
+    }
+
     /// The middle of each cell, or of its triangle nearest to that when it lies on none.
     fn find_cells(&mut self, of_triangle: &[u32]) {
         let mut sums = vec![([0.0; 3], 0.0); self.on.len()];
@@ -122,7 +152,7 @@ impl<'a> Places<'a> {
         self.cells = vec![MIDDLE; self.on.len()];
         let all = || {
             let triangles = of_triangle.iter().enumerate();
-            triangles.filter_map(|(t, c)| Some((t, *c as usize, corners(self.mesh, t)?)))
+            triangles.filter_map(|(t, c)| Some((t, *c as usize, self.mesh.triangle(t)?)))
         };
         for (_, cell, [a, b, c]) in all() {
             let area = length(cross(sub(b, a), sub(c, a)));
@@ -150,7 +180,7 @@ impl<'a> Places<'a> {
 
     /// Notes the samples of a grid that triangle `t` lies on or beside, row by row.
     fn lay(&mut self, grid: &Grid2, reach: f64, t: usize) {
-        let Some(corners) = corners(self.mesh, t) else {
+        let Some(corners) = self.mesh.triangle(t) else {
             return;
         };
         let found = corners.map(|p| grid.locate(self.to_scene.point(p)));
@@ -207,7 +237,7 @@ impl<'a> Places<'a> {
     /// that lies beside the surface.
     pub fn on_surface(&self, sample: usize) -> Option<(u32, [f64; 3])> {
         let triangle = *self.on.get(sample).filter(|t| **t != NONE)?;
-        let weights = match self.samples {
+        let weights = match &self.samples {
             SurfaceSamples::Vertices(_) => {
                 let indices = self
                     .mesh
@@ -227,7 +257,7 @@ impl<'a> Places<'a> {
                 };
                 let width = grid.size()[0];
                 let p = [(sample % width) as f64, (sample / width) as f64, 0.0];
-                weights(corners(self.mesh, triangle as usize)?.map(at), p)?
+                weights(self.mesh.triangle(triangle as usize)?.map(at), p)?
             }
         };
         Some((triangle, weights))
@@ -235,37 +265,54 @@ impl<'a> Places<'a> {
 
     /// Where a sample lies in the scene. `None` when it has no say on the surface.
     pub fn place(&self, sample: usize) -> Option<V3> {
-        if let SurfaceSamples::Grid { grid, .. } = self.samples {
+        if let SurfaceSamples::Grid { grid, .. } = &self.samples {
             let width = grid.size()[0];
             let used = self.used.get(sample).is_some_and(|u| *u);
             return used.then(|| grid.position(sample % width, sample / width));
         }
         let (triangle, weights) = self.on_surface(sample)?;
-        let corners = corners(self.mesh, triangle as usize)?;
+        let corners = self.mesh.triangle(triangle as usize)?;
         Some(self.to_scene.point(mixed(corners, weights)))
     }
 
-    /// The pairs of samples that lie side by side.
+    /// The direction across the surface at a sample, or 0 where it has none.
+    pub fn normal(&self, sample: usize) -> V3 {
+        let corners = match &self.samples {
+            SurfaceSamples::Grid { grid, .. } => Some(frame(grid)),
+            _ => (self.on.get(sample))
+                .and_then(|t| self.mesh.triangle(*t as usize))
+                .map(|corners| corners.map(|p| self.to_scene.point(p))),
+        };
+        let across = corners.and_then(|[a, b, c]| unit(cross(sub(b, a), sub(c, a))));
+        across.unwrap_or_default()
+    }
+
+    /// The pairs of samples that lie side by side, also when the triangles there do not share their
+    /// vertices.
     pub fn links(&self) -> Vec<[usize; 2]> {
-        let triangles = self.mesh.indices.as_chunks::<3>().0;
-        let sample_of = |t: u32| match self.samples {
+        let sample_of = |t: u32| match &self.samples {
             SurfaceSamples::Cells { of_triangle, .. } => of_triangle
                 .get(t as usize)
                 .map_or(usize::MAX, |c| *c as usize),
             _ => t as usize,
         };
-        match self.samples {
+        match &self.samples {
             SurfaceSamples::Grid { grid, .. } => {
                 ecad_field::gaps::grid_links(grid.size()).collect()
             }
-            SurfaceSamples::Vertices(_) => (triangles.iter().flatten().zip(
-                // The next corner of the same triangle.
-                (triangles.iter()).flat_map(|[a, b, c]| [b, c, a]),
-            ))
-            .map(|(a, b)| [*a as usize, *b as usize])
-            .collect(),
+            SurfaceSamples::Vertices(_) => {
+                let triangles = self.mesh.indices.as_chunks::<3>().0.iter();
+                let sides = triangles.flat_map(|[a, b, c]| [[a, b], [b, c], [c, a]]);
+                let sides = sides.map(|side| side.map(|i| *i as usize));
+                let first = self.mesh.first_at_place().into_iter().enumerate();
+                let twins = first.map(|(i, first)| [i, first as usize]);
+                sides.chain(twins.filter(|[i, first]| i != first)).collect()
+            }
             SurfaceSamples::Triangles(_) | SurfaceSamples::Cells { .. } => {
-                let edges = crate::scene3d::wire::shared_edges(&self.mesh.indices);
+                let first = self.mesh.first_at_place();
+                let at = |i: &u32| first.get(*i as usize).copied().unwrap_or(*i);
+                let indices: Vec<u32> = self.mesh.indices.iter().map(at).collect();
+                let edges = crate::scene3d::wire::shared_edges(&indices);
                 let pairs = edges.windows(2).filter(|w| w[0].0 == w[1].0);
                 pairs
                     .map(|w| [sample_of(w[0].1), sample_of(w[1].1)])
@@ -279,7 +326,7 @@ impl<'a> Places<'a> {
 mod tests {
     use super::*;
     use crate::scene3d::MeshId;
-    use ecad_field::{Plane, Reading, Samples};
+    use ecad_field::{Plane, Reading, Samples, Validity, gap_regions};
     use std::sync::Arc;
 
     /// A triangle and a thin strip beside it, 1 mm above the origin, moved by 10 along x.
@@ -350,7 +397,7 @@ mod tests {
             let (t, w) = places.on_surface(sample).unwrap();
             let there = places
                 .to_scene
-                .point(mixed(corners(&mesh, t as usize).unwrap(), w));
+                .point(mixed(mesh.triangle(t as usize).unwrap(), w));
             assert!(length(sub(there, places.place(sample).unwrap())) < 1e-6);
         }
     }
@@ -382,5 +429,39 @@ mod tests {
         let places = Places::of(&mesh, &apart).unwrap();
         let (t, w) = places.on_surface(0).unwrap();
         assert_eq!((t, w), (0, MIDDLE));
+    }
+
+    /// PV-FIELD-47.2: the triangles of a loaded model have vertices of their own.
+    #[test]
+    fn triangles_side_by_side_are_one_gap_without_shared_vertices() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 0.0, -0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let identity = Transform::IDENTITY.matrix().map(|v| v as f32);
+        let indices = [0, 1, 2, 3, 4, 5];
+        let mesh = CpuMesh::plain(MeshId::default(), "m", &points, &indices, identity);
+        let masked = |n| Samples::from_readings(vec![Reading::None(Validity::Masked); n]);
+        let regions = |samples: SurfaceSamples| {
+            let places = Places::of(&mesh, &samples).unwrap();
+            let place = |i| places.place(i);
+            let found = gap_regions(samples.samples(), place, places.links(), 9);
+            found.regions.iter().map(|r| r.samples).collect::<Vec<_>>()
+        };
+        assert_eq!(regions(SurfaceSamples::Vertices(masked(6))), [6]);
+        assert_eq!(regions(SurfaceSamples::Triangles(masked(2))), [2]);
+        let of_triangle = Arc::new([1, 0]);
+        let values = masked(2);
+        assert_eq!(
+            regions(SurfaceSamples::Cells {
+                values,
+                of_triangle
+            }),
+            [2]
+        );
     }
 }

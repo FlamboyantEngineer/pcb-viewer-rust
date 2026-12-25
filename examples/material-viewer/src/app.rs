@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ecad_egui::material::{Channel, Group, MaterialEvent, Others, RegionId, material_legend};
 use ecad_egui::{Clip, FieldLayer, Scene3dView, color_legend};
-use ecad_field::{ColorScale, FieldError, FieldInfo, Plane, Samples, Transform};
+use ecad_field::{ColorScale, FieldError, FieldInfo, Plane, Samples};
 use eframe::egui::{Panel, Rect, ScrollArea, Ui};
 
 use crate::assembly::Assembly;
@@ -134,15 +134,7 @@ impl App {
             Assembly::new(LIDS[usize::from(self.second_lid)])?,
         );
         // What is as it was keeps its buffers, so that the view uploads only the lid.
-        for mesh in &mut self.assembly.data.meshes {
-            if let Some(old) = before.data.mesh(mesh.id)
-                && old.vertices == mesh.vertices
-                && old.indices == mesh.indices
-            {
-                mesh.vertices = Arc::clone(&old.vertices);
-                mesh.indices = Arc::clone(&old.indices);
-            }
-        }
+        self.assembly.data.reuse_buffers(&before.data);
         self.view.set_data(Arc::new(self.assembly.data.clone()));
         let fields = if self.view.fields().is_empty() {
             Vec::new()
@@ -251,9 +243,7 @@ fn height(assembly: &Assembly) -> Result<FieldLayer, FieldError> {
         if !["housing", "lid"].contains(&&*mesh.name) {
             continue;
         }
-        let place = Transform::new(mesh.transform.map(f64::from))?;
-        let heights = mesh.positions().map(|p| place.point(p.map(f64::from))[2]);
-        let values: Vec<f32> = heights.map(|z| z as f32).collect();
+        let values: Vec<f32> = mesh.scene_points().map(|p| p[2] as f32).collect();
         layer.on_vertices(&assembly.data, mesh.id, Samples::new(values))?;
     }
     Ok(layer)

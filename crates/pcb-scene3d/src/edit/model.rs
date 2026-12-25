@@ -3,12 +3,12 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ecad_model::board::ModelFormat;
 
 use super::EditError;
 use super::overlap::reaches;
-use crate::Material;
 use crate::feature::{Feature, FeatureRef, Revision};
 use crate::loaders::{LoadedModel, ModelError, read_bytes};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, sub};
@@ -17,16 +17,7 @@ use crate::step::source::{
     Body, BodyKind, Bounds, Edge, Face, Finding, Group, OpenLoop, Product, Source, Vec3, bounds,
 };
 use crate::step::surgery;
-
-/// What can be done with a model of its format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Capabilities {
-    /// Whether bodies, faces and edges can be fetched, edited and written on their own. A model
-    /// without this can be replaced whole.
-    pub has_exact_geometry: bool,
-    /// The format in which an edited model comes back.
-    pub export: ModelFormat,
-}
+use crate::{Material, linear_to_srgb};
 
 /// Sizes of a model or a body.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,7 +30,8 @@ pub struct Totals {
     pub triangles: usize,
     /// The box around it, millimetres. Of a body in its own coordinates.
     pub bounds: Bounds,
-    /// Volume in cubic millimetres, by the triangles, of what is a closed solid.
+    /// Volume in cubic millimetres, by the triangles, of what is a closed solid. An estimate where
+    /// these leave gaps.
     pub volume: Option<f64>,
 }
 
@@ -71,8 +63,9 @@ pub struct Inventory {
     pub revision: Revision,
     /// The format of the file.
     pub format: ModelFormat,
-    /// What can be done with it.
-    pub capabilities: Capabilities,
+    /// Whether bodies, faces and edges can be fetched, edited and written on their own. A model
+    /// without this can be replaced whole. What was edited comes back in the same format.
+    pub has_exact_geometry: bool,
     /// Millimetres per unit of the file. Everything here is in millimetres.
     pub mm_per_unit: f64,
     /// The whole model in its own coordinates.
@@ -176,7 +169,7 @@ impl Model {
     /// An edited text of this model as bytes, in the characters that the file is written in.
     pub(super) fn encode(&self, text: &str) -> Vec<u8> {
         if self.is_latin {
-            // Every character came from one byte, and what edits add is ASCII.
+            // Every character came from one byte, and all that edits add is in ASCII.
             text.chars().map(|c| c as u8).collect()
         } else {
             text.as_bytes().to_vec()
@@ -206,14 +199,19 @@ impl Model {
         }
     }
 
-    /// The model as it is shown: what a loader makes of the same bytes.
+    /// The model as it is shown: what a loader makes of the same bytes. The first call takes what was
+    /// made with the triangles; a later one reads the file again.
     ///
     /// # Errors
     ///
     /// Why nothing can be shown.
     pub fn meshes(&self) -> Result<LoadedModel, ModelError> {
         match &self.contents {
-            Contents::Exact(_) => read_bytes(&self.bytes, self.format),
+            Contents::Exact(source) => {
+                source.shape(&AtomicBool::new(false))?;
+                let shown = source.take_shown().filter(can_be_shown);
+                shown.map_or_else(|| read_bytes(&self.bytes, self.format), Ok)
+            }
             Contents::Triangles(model) => Ok(model.clone()),
         }
     }
@@ -236,10 +234,7 @@ impl Model {
         let mut out = Inventory {
             revision: self.revision,
             format: self.format,
-            capabilities: Capabilities {
-                has_exact_geometry: self.source().is_some(),
-                export: self.format,
-            },
+            has_exact_geometry: self.source().is_some(),
             mm_per_unit: 1.0,
             totals: self.totals()?,
             bodies: Vec::new(),
@@ -500,16 +495,18 @@ impl Model {
     }
 }
 
+/// What a loader asks of a model.
+fn can_be_shown(model: &LoadedModel) -> bool {
+    let mut coordinates = model
+        .meshes
+        .iter()
+        .flat_map(|m| m.positions.iter().flatten());
+    !model.is_empty() && coordinates.all(|v| v.is_finite())
+}
+
 fn srgb(material: &Material) -> [f32; 4] {
     let [r, g, b, a] = material.color;
-    let encode = |v: f32| {
-        if v <= 0.003_130_8 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    [encode(r), encode(g), encode(b), a]
+    [linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(b), a]
 }
 
 /// Whether every edge of a body has a face on both sides.
@@ -542,23 +539,89 @@ pub(super) fn body_totals(source: &Source, body: u64) -> Result<Totals, ModelErr
         .flat_map(|f| source.faces()[f].edges().map(|e| e.edge))
         .collect();
     let around = bounds(triangles.iter().flat_map(|(_, t)| *t));
-    let is_drawn = |f: &u64| source.triangles(*f).is_ok_and(|t| !t.is_empty());
-    let is_solid = source
-        .bodies()
-        .get(&body)
-        .is_some_and(|b| b.kind == BodyKind::Solid);
-    let is_whole = is_solid && is_closed(source, body) && faces.iter().all(is_drawn);
-    // By the divergence theorem, from a point near the body to keep the digits.
-    let from = around.map_or([0.0; 3], |b| b.0);
-    let volume = triangles.iter().map(|(_, t)| {
-        let [a, b, c] = t.map(|p| sub(p, from));
-        dot(a, cross(b, c)) / 6.0
-    });
+    let around = around.unwrap_or_default();
     Ok(Totals {
         faces: faces.len(),
         edges: edges.len(),
         triangles: triangles.len(),
-        bounds: around.unwrap_or_default(),
-        volume: is_whole.then(|| volume.sum()),
+        bounds: around,
+        // From a point near the body to keep the digits.
+        volume: volume_from(source, body, around.0)?,
     })
+}
+
+/// The volume that the triangles of a body enclose, by the divergence theorem seen from a point.
+/// `None` for one that is no solid, not closed or not wholly drawn.
+pub(super) fn volume_from(
+    source: &Source,
+    body: u64,
+    from: Vec3,
+) -> Result<Option<f64>, ModelError> {
+    let is_solid = |b: &Body| b.kind == BodyKind::Solid;
+    if !source.bodies().get(&body).is_some_and(is_solid) || !is_closed(source, body) {
+        return Ok(None);
+    }
+    let mut sum = 0.0;
+    for face in source.faces_of(Feature::Body(body)) {
+        if !source.is_drawn(face)? {
+            return Ok(None);
+        }
+        for t in source.triangles(face)? {
+            let [a, b, c] = t.map(|p| sub(p, from));
+            sum += dot(a, cross(b, c)) / 6.0;
+        }
+    }
+    Ok(Some(sum))
+}
+
+#[cfg(test)]
+#[allow(dead_code, reason = "the test here uses a part of it")]
+#[path = "../../tests/support/solid.rs"]
+mod solid;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::edit::{Edit, Editor, Operation};
+    use crate::step::READS;
+
+    /// PV-REPAIR-2.6
+    #[test]
+    fn a_file_is_read_once_for_all_that_is_asked_of_it() {
+        let reads = |work: &mut dyn FnMut()| {
+            let before = READS.get();
+            work();
+            READS.get() - before
+        };
+        let whole = solid::housing(true, &[]);
+        let step = whole.step.into_bytes();
+        let shown = read_bytes(&step, ModelFormat::Step).expect("reads");
+        let mut editor = None;
+        let count = reads(&mut || {
+            let open = Editor::open(step.clone(), ModelFormat::Step).expect("reads");
+            open.model().inventory().expect("an inventory");
+            assert_eq!(open.model().meshes(), Ok(shown.clone()));
+            editor = Some(open);
+        });
+        assert_eq!(count, 1);
+        let editor = editor.expect("just made");
+        let edit = Edit {
+            revision: editor.model().revision(),
+            occurrence: None,
+            operation: Operation::Close {
+                faces: vec![whole.side],
+                edges: Vec::new(),
+            },
+        };
+        let count = reads(&mut || {
+            let candidate = editor.stage(&edit, &AtomicBool::new(false));
+            let candidate = candidate.expect("a candidate");
+            candidate.model().meshes().expect("triangles");
+        });
+        assert_eq!(count, 1);
+        // What was handed out is made again.
+        assert_eq!(editor.model().meshes(), Ok(shown));
+    }
 }

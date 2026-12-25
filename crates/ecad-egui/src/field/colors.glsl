@@ -23,6 +23,16 @@ float stripe(vec2 across, float period) {
     return step(0.5, fract(x));
 }
 
+// A value that is past a bound by no more than interpolation and arithmetic leave is at the bound.
+// ecad_field::ColorScale::position does the same.
+float settled(float value) {
+    float widest = max(abs(u_low), abs(u_high));
+    vec2 slack = 1e-6 * (u_log == 1 ? vec2(abs(u_low), abs(u_high)) : vec2(widest));
+    if (value < u_low && value >= u_low - slack.x) return u_low;
+    if (value > u_high && value <= u_high + slack.y) return u_high;
+    return value;
+}
+
 bool inScale(float value) {
     return !(u_log == 1 && value <= 0.0) && value >= u_low && value <= u_high;
 }

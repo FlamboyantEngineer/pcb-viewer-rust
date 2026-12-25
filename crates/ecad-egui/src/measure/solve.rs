@@ -6,13 +6,13 @@ use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::nearest::{Soup, nearest};
 
-use super::solid::{DIGITS, Solid, Solids, stretch};
+use super::solid::{DIGITS, Solid, Solids, rounding, stretch};
 use super::{
-    Anchor, BodyId, BodyPart, Direction, MeasureError, Measurement, Method, Quantity, Query, Spot,
+    Anchor, BodyId, BodyPart, Direction, MeasureError, Measurement, Method, Quantity, Query,
     Subject,
 };
 use crate::assembly::{Certainty, Feature, FeatureId, Features, Shape};
-use crate::scene3d::Scene3dData;
+use crate::scene3d::{CpuMesh, Scene3dData};
 
 /// Sine below which two directions count as parallel, for a corner between them would be anywhere.
 const PARALLEL: f64 = 1e-7;
@@ -112,12 +112,14 @@ impl Measurer {
             tolerance: found.tolerance,
             witnesses: found.witnesses,
             components: found.components,
+            touches: found.touches,
         })
     }
 }
 
 impl Measurer {
-    /// Whether a quantity can be measured of a subject, whatever the other one is.
+    /// Whether a quantity can be measured of a subject, whatever the other one is. The triangles of a
+    /// body are put in order only for a value.
     ///
     /// # Errors
     /// Those of [`Self::measure`] that come from this subject.
@@ -141,6 +143,7 @@ impl Measurer {
             }
             Quantity::Clearance => match subject {
                 Subject::Axis(id) => ask.axis(*id).map(|_| ()),
+                Subject::Body(id) => Solids::meshes(scene, *id).map(|_| ()),
                 _ => ask.solid(subject).map(|_| ()),
             },
             Quantity::Angle => ask.side(subject).map(|_| ()),
@@ -159,6 +162,17 @@ impl Measurer {
         let (_, solid) = self.solids.feature(scene, features, id).ok()?;
         Some(solid.grain + solid.chord)
     }
+
+    /// The same for the triangles of a mesh, whose features need not be known.
+    pub(crate) fn mesh_slack(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        mesh: &CpuMesh,
+    ) -> f64 {
+        let (grain, chord) = self.solids.slack(scene, features, mesh);
+        grain + chord
+    }
 }
 
 struct Found {
@@ -167,6 +181,7 @@ struct Found {
     tolerance: f64,
     witnesses: Vec<V3>,
     components: Option<V3>,
+    touches: bool,
 }
 
 impl Found {
@@ -177,6 +192,7 @@ impl Found {
             tolerance,
             witnesses: vec![a, b],
             components: Some(sub(b, a)),
+            touches: value <= tolerance,
         }
     }
 }
@@ -186,11 +202,7 @@ fn overlap(a: &Subject, b: &Subject) -> bool {
     let within = |body: &BodyId, part: &FeatureId| {
         let of = part.mesh;
         (body.instance, body.revision) == (of.instance, part.revision)
-            && match body.part {
-                BodyPart::Whole => true,
-                BodyPart::Board => of.component.is_none(),
-                BodyPart::Component(c) => of.component == Some(c),
-            }
+            && body.part.has(of.component)
     };
     match (a, b) {
         (Subject::Body(a), Subject::Body(b)) => {
@@ -216,9 +228,20 @@ fn between_lines((p, d): Line, (q, e): Line) -> (V3, V3) {
     (on, add(q, scaled(e, dot(sub(on, q), e))))
 }
 
+/// How far a line may be off at `p`, when its direction may be by `tilt` degrees.
+fn swing((on, along): Line, p: V3, tilt: f64) -> f64 {
+    dot(sub(p, on), along).abs() * tilt.to_radians().tan()
+}
+
 /// The angle between two directions whichever way they run, degrees.
 fn acute(a: V3, b: V3) -> f64 {
     length(cross(a, b)).atan2(dot(a, b).abs()).to_degrees()
+}
+
+/// Whether two directions count as parallel that may be off by `tilt` degrees together and whose angle
+/// has this sine. `least` is below what no two can be told apart.
+fn is_parallel(sine: f64, tilt: f64, least: f64) -> bool {
+    sine < least.max(tilt.to_radians().sin())
 }
 
 /// `v` without its part along `normal`, with length 1.
@@ -263,7 +286,7 @@ impl Ask<'_> {
         let known = Known {
             is: (),
             method: Method::Fitted,
-            tolerance: solid.grain,
+            tolerance: solid.fit,
         };
         Ok((feature, known, tilt.to_degrees()))
     }
@@ -296,16 +319,10 @@ impl Ask<'_> {
             Subject::Point(anchor) => self.anchor(anchor),
             Subject::Spot(id, spot) => {
                 let (feature, known, _) = self.shape(*id)?;
-                let at = match (feature.shape, spot) {
-                    (Shape::Line { from, .. }, Spot::Start) => from,
-                    (Shape::Line { to, .. }, Spot::End) => to,
-                    (Shape::Line { from, to }, Spot::Middle) => scaled(add(from, to), 0.5),
-                    (Shape::Circle { center, .. }, Spot::Center) => center,
-                    _ => return Err(MeasureError::Unsupported),
-                };
+                let at = spot.of(&feature.shape).ok_or(MeasureError::Unsupported)?;
                 let mut point = known.with(at);
                 // The end of an edge is a corner of the mesh, not a fit.
-                if point.method == Method::Fitted && *spot != Spot::Center {
+                if point.method == Method::Fitted && matches!(feature.shape, Shape::Line { .. }) {
                     point.method = Method::Triangles;
                 }
                 Ok(point)
@@ -337,6 +354,7 @@ impl Ask<'_> {
         let given = |at: V3, known: &Known<V3>| {
             let solid = Solid {
                 soup: Soup::new([[at; 3]]),
+                grain: known.tolerance.min(DIGITS + rounding([&at])),
                 ..Solid::default()
             };
             (Arc::new(solid), known.with(Transform::IDENTITY))
@@ -405,13 +423,17 @@ impl Ask<'_> {
             at_b.is.matrix(),
         )
         .ok_or(MeasureError::NoGeometry)?;
-        Ok(Found::between(
+        let mut between = Found::between(
             found.distance,
             found.a,
             found.b,
             at_a.method.max(at_b.method),
             at_a.tolerance + at_b.tolerance,
-        ))
+        );
+        // Where the two are nearest there may be no curve near.
+        let grain = solid_a.grain * stretch(&at_a.is) + solid_b.grain * stretch(&at_b.is);
+        between.touches = found.distance <= grain;
+        Ok(between)
     }
 
     /// From an endless line to a point or to another one.
@@ -419,11 +441,15 @@ impl Ask<'_> {
         let (p, q, method, tolerance) = match (a, b) {
             (Subject::Axis(a), Subject::Axis(b)) => {
                 let ((one, tilt), (two, other)) = (self.axis(*a)?, self.axis(*b)?);
-                let is_parallel = {
-                    let sine = length(cross(one.is.1, two.is.1));
-                    sine < SQUARE.max((tilt + other).to_radians().sin())
+                let method = one.method.max(two.method);
+                // What the host gave is as it says, however little it is off.
+                let least = if method == Method::Analytic {
+                    PARALLEL
+                } else {
+                    SQUARE
                 };
-                let (p, q) = if is_parallel {
+                let sine = length(cross(one.is.1, two.is.1));
+                let (p, q) = if is_parallel(sine, tilt + other, least) {
                     // Where nearly parallel lines meet says nothing about the two holes.
                     let (on, along) = one.is;
                     (
@@ -433,8 +459,11 @@ impl Ask<'_> {
                 } else {
                     between_lines(one.is, two.is)
                 };
-                let method = one.method.max(two.method);
-                (p, q, method, one.tolerance + two.tolerance)
+                let tolerance = one.tolerance
+                    + two.tolerance
+                    + swing(one.is, p, tilt)
+                    + swing(two.is, q, other);
+                (p, q, method, tolerance)
             }
             (Subject::Axis(id), point) | (point, Subject::Axis(id)) => {
                 let (line, tilt) = self.axis(*id)?;
@@ -442,8 +471,7 @@ impl Ask<'_> {
                 let (on, along) = line.is;
                 let far = dot(sub(point.is, on), along);
                 let foot = add(on, scaled(along, far));
-                let swing = far.abs() * tilt.to_radians().tan();
-                let tolerance = line.tolerance + point.tolerance + swing;
+                let tolerance = line.tolerance + point.tolerance + swing(line.is, foot, tilt);
                 let method = line.method.max(point.method);
                 if matches!(a, Subject::Axis(_)) {
                     (foot, point.is, method, tolerance)
@@ -602,7 +630,8 @@ impl Ask<'_> {
         };
         let (corner, ends, first, second) = witnesses;
         let tolerance = tilt + other_tilt;
-        let is_parallel = value.to_radians().sin() < PARALLEL;
+        // A corner that only the rounding of the two makes would be kilometres away.
+        let is_parallel = is_parallel(value.to_radians().sin(), tolerance, PARALLEL);
         let witnesses = if is_parallel || !corner.iter().all(|v| v.is_finite()) {
             vec![first, second]
         } else {
@@ -618,6 +647,7 @@ impl Ask<'_> {
             tolerance,
             witnesses,
             components: None,
+            touches: false,
         })
     }
 
@@ -645,8 +675,7 @@ impl Ask<'_> {
         let solid = self.solids.feature(self.scene, self.features, *id);
         let toward = solid.ok().and_then(|(_, solid)| {
             let place = self.place(id.mesh.instance);
-            let on = solid.soup.nearest_to(solid.middle, f64::INFINITY)?;
-            flat(sub(place.point(on.b), center), axis)
+            flat(sub(place.point(solid.middle), center), axis)
         });
         let way = toward
             .or_else(|| flat([1.0, 0.0, 0.0], axis))
@@ -658,6 +687,7 @@ impl Ask<'_> {
             tolerance: known.tolerance,
             witnesses: vec![center, add(center, scaled(way, radius))],
             components: None,
+            touches: false,
         })
     }
 
@@ -668,6 +698,7 @@ impl Ask<'_> {
             tolerance: 0.0,
             witnesses: Vec::new(),
             components: None,
+            touches: false,
         };
         for (i, subject) in faces.iter().enumerate() {
             let Subject::Feature(id) = subject else {

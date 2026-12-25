@@ -7,7 +7,7 @@
 //! Between samples, blend the phasors and then ask for a phase. Phases themselves do not
 //! blend: halfway between 179° and -179° lies 180°, not 0°.
 
-use crate::cycle::parts;
+use crate::cycle::{axes, halves, parts};
 use crate::{Reading, Samples, Validity, Value};
 
 /// A complex number: real part, imaginary part.
@@ -162,16 +162,8 @@ pub(crate) fn moment(a: f32, b: f32, [cos, sin]: [f64; 2]) -> f32 {
 #[must_use]
 pub fn peak(phasors: &Samples<Phasor>) -> Samples<f32> {
     each(phasors, |p| {
-        // The squared length is S/2 plus a part of amplitude |p·p|/2 at twice the frequency,
-        // S being the squared length of the complex vector.
-        let (re, im) = p.iter().fold((0.0, 0.0), |(re, im), z| {
-            let [a, b] = z.map(f64::from);
-            (re + a * a - b * b, im + 2.0 * a * b)
-        });
-        Reading::Value(root(f64::midpoint(
-            squares(p.as_flattened()),
-            f64::hypot(re, im),
-        )))
+        let [_, most] = axes(halves(p, TimeSign::Plus));
+        Reading::Value(most as f32)
     })
 }
 

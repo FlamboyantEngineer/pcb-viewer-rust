@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use ecad_egui::contact::{ContactPanel, PairLook};
 use ecad_egui::scene3d::{Scene3dData, Scene3dView};
@@ -15,14 +14,12 @@ use crate::model::{CONNECTOR, LID, Part, parts};
 
 /// The body whose model could not be had.
 const MISSING: BodyId = 22;
-/// How often a check may ask whether to go on in the first frame. It asks after every few hundred
-/// pairs of triangles, so this keeps the window answering.
-const PATIENCE: u32 = 2_000;
+/// How often a check may ask whether to go on in one frame. This keeps the window answering.
+const ASKS: u32 = 2_000;
 
-/// What the picture is made of; another one is made when this changes.
+/// What the scene is made of; another one is made when this changes.
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
-    selected: Option<[BodyId; 2]>,
     hidden: BTreeSet<BodyId>,
     shift: f64,
 }
@@ -33,7 +30,6 @@ pub struct Viewer {
     parts: Vec<Part>,
     assembly: Assembly,
     report: Report,
-    patience: u32,
     /// The list and its filters.
     pub panel: ContactPanel,
     /// The scene.
@@ -68,7 +64,6 @@ impl Viewer {
             parts,
             assembly,
             report,
-            patience: PATIENCE,
             panel: ContactPanel::default(),
             view,
             hidden: BTreeSet::from([LID]),
@@ -98,20 +93,6 @@ impl Viewer {
         }
     }
 
-    /// Goes on with the check for a while. A pair that takes longer than a frame gets more time in the
-    /// next one.
-    fn advance(&mut self) {
-        let asked = AtomicU32::new(0);
-        let patience = self.patience;
-        let report = (self.assembly).check(&|_| asked.fetch_add(1, Ordering::Relaxed) < patience);
-        self.patience = if report.computed == 0 && !report.is_finished() {
-            patience.saturating_mul(2)
-        } else {
-            PATIENCE
-        };
-        self.report = report;
-    }
-
     /// Puts the scene together: the geometry of a part is uploaded once however often it is placed.
     fn scene(&self) -> Result<Scene3dData, ecad_field::FieldError> {
         let mut scene = Scene3dData::default();
@@ -127,18 +108,21 @@ impl Viewer {
                 mesh.component = Some(part.id as usize);
             }
         }
-        let pair = self.panel.selected;
-        Ok(match pair {
-            None => scene,
-            Some(pair) => self.look.colored(&scene, |mesh| {
+        Ok(scene)
+    }
+
+    /// Shows the picked pair in its colours. The scene stays as it is.
+    fn highlight(&mut self) {
+        let highlight = self.panel.selected.map(|pair| {
+            self.look.highlight(self.view.data(), |mesh| {
                 pair.iter().position(|b| *b == BodyId::from(mesh.instance))
-            }),
-        })
+            })
+        });
+        self.view.set_highlight(highlight.map(Arc::new));
     }
 
     fn settle(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let now = Shown {
-            selected: self.panel.selected,
             hidden: self.hidden.clone(),
             shift: self.shift,
         };
@@ -149,9 +133,10 @@ impl Viewer {
             }
             self.view.set_data(Arc::new(self.scene()?));
             self.shown = Some(now);
-            self.advance();
+            self.report = self.assembly.check_some(ASKS);
+            self.highlight();
         } else if !self.report.is_finished() {
-            self.advance();
+            self.report = self.assembly.check_some(ASKS);
         }
         Ok(())
     }
@@ -182,6 +167,9 @@ impl Viewer {
             let name = |id| Self::name(parts, id);
             let events = self.panel.show(ui, &self.report, name);
             self.focus |= events.focus.is_some();
+            if events.changed {
+                self.highlight();
+            }
         });
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let events = self.view.show(ui, &BTreeSet::new());
@@ -198,10 +186,11 @@ impl Viewer {
                 }
             }
         });
-        let now = (self.panel.selected, &self.hidden, self.shift.to_bits());
-        let is_same = self.shown.as_ref().is_some_and(|s| {
-            (s.selected, &s.hidden, s.shift.to_bits()) == now && self.report.is_finished()
-        });
+        let now = (&self.hidden, self.shift.to_bits());
+        let is_same = self
+            .shown
+            .as_ref()
+            .is_some_and(|s| (&s.hidden, s.shift.to_bits()) == now && self.report.is_finished());
         if !is_same {
             ui.ctx().request_repaint();
         }
@@ -224,6 +213,7 @@ impl Viewer {
             (named(s, a) && named(t, b)) || (named(s, b) && named(t, a))
         });
         self.panel.selected = found.map(|p| p.bodies);
+        self.highlight();
     }
 }
 

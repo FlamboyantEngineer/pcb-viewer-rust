@@ -5,10 +5,10 @@ use std::f64::consts::TAU;
 use ecad_egui::assembly::{FeatureKind, Pose, Shape, SuppliedFeature};
 use ecad_egui::scene3d::Scene3dData;
 use ecad_field::FieldError;
-use ecad_model::{Board, Design};
+use ecad_model::Design;
 use pcb_scene3d::loaders::NoModels;
-use pcb_scene3d::mesh::{Mesh, Xy, circle};
-use pcb_scene3d::{Material, Scene, SceneOptions, build_scene};
+use pcb_scene3d::mesh::{Mesh, circle, rectangle};
+use pcb_scene3d::{Material, SceneOptions};
 
 use crate::document::Part;
 
@@ -50,22 +50,15 @@ impl std::fmt::Display for SceneError {
 
 impl std::error::Error for SceneError {}
 
-fn rectangle(x: f64, y: f64) -> Vec<Xy> {
-    vec![[-x, -y], [x, -y], [x, y], [-x, y]]
-}
-
 fn body(mesh: Mesh, color: [f32; 4], metallic: f32) -> Scene3dData {
-    let scene = Scene {
-        materials: vec![Material::from_srgb_f32("body", color, metallic, 0.45)],
-        meshes: vec![mesh],
-        ..Scene::default()
-    };
-    Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels)
+    let material = Material::from_srgb_f32("body", color, metallic, 0.45);
+    Scene3dData::from_meshes([(mesh, material)])
 }
 
 /// An open box around a board, with its frame in the middle of its floor.
 fn enclosure() -> Scene3dData {
-    let (outer, inner) = (rectangle(21.0, 14.5), rectangle(19.0, 12.5));
+    let ring = |[x, y]: [f64; 2]| rectangle([-x, -y], [x, y]);
+    let (outer, inner) = (ring([21.0, 14.5]), ring([19.0, 12.5]));
     let mut mesh = Mesh::new("enclosure", 0);
     mesh.wall(&outer, -2.0, 11.0, true);
     mesh.wall(&inner, 0.0, 11.0, false);
@@ -113,18 +106,16 @@ pub fn standoff_features() -> Vec<SuppliedFeature> {
 pub fn scene() -> Result<(Scene3dData, Vec<Part>), SceneError> {
     let design: Design = serde_json::from_str(SNAPSHOT).map_err(SceneError::Json)?;
     let board = design.board.ok_or(SceneError::NoBoard)?;
-    let built = build_scene(&board, &SceneOptions::default());
-    let all = Scene3dData::from_scene(&built, &board, &mut NoModels);
+    let all = Scene3dData::build(&board, &SceneOptions::default(), &mut NoModels);
     // The boxes that stand for mounting holes and test points would cover them.
     let has_body = |c: usize| {
         let pads = board.pads.iter().filter(|p| p.component == Some(c));
         pads.count() > 1
     };
     let one = all.filtered(|mesh| mesh.component.is_none_or(has_body));
-    let count = board.components.len();
     let (enclosure, standoff) = (enclosure(), standoff());
-    let mut scene = Scene3dData::default();
     let mut parts = Vec::new();
+    let mut placed = Vec::new();
     for (instance, name, data, position) in [
         (BOARD_1, "Board 1", &one, [-20.0, 20.0, 0.0]),
         (BOARD_2, "Board 2", &one, [20.0, 20.0, 0.0]),
@@ -132,9 +123,7 @@ pub fn scene() -> Result<(Scene3dData, Vec<Part>), SceneError> {
         (STANDOFF, "Standoff", &standoff, [32.0, -12.0, 0.0]),
     ] {
         let pose = Pose::at(position);
-        let place = pose.transform().map_err(SceneError::Place)?;
-        let first = count * instance as usize;
-        (scene.append(data, &place, instance, first)).map_err(SceneError::Place)?;
+        placed.push((instance, data, pose.transform().map_err(SceneError::Place)?));
         parts.push(Part {
             instance,
             name,
@@ -142,5 +131,6 @@ pub fn scene() -> Result<(Scene3dData, Vec<Part>), SceneError> {
             locked: false,
         });
     }
+    let scene = Scene3dData::assembled(placed).map_err(SceneError::Place)?;
     Ok((scene, parts))
 }

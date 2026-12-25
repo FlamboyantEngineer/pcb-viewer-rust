@@ -185,8 +185,9 @@ pub struct PairResult {
     pub contacts: Vec<Contact>,
     /// What is in both, for [`Class::Overlapping`].
     pub overlap: Option<Overlap>,
-    /// How far the distance may be off because round surfaces are given as triangles, millimetres.
-    /// 0 when only flat surfaces take part.
+    /// How far the distance may be off because round surfaces are given as triangles, millimetres:
+    /// also by a round place that is farther apart than [`Self::separation`] by less than it may be
+    /// off. 0 when only flat surfaces take part.
     pub uncertainty: f64,
 }
 

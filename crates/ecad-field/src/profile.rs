@@ -59,18 +59,7 @@ pub fn profile_on<T: Value>(
     path: &[V3],
     spacing: Spacing,
 ) -> Result<Vec<ProfilePoint<T>>, FieldError> {
-    profile_with(path, spacing, |p| {
-        let (at, height) = grid.locate(p);
-        if height.abs() > reach || !grid.covers(at) {
-            return VolumeHit::OUTSIDE;
-        }
-        let hit = grid.read(at);
-        VolumeHit {
-            reading: hit.reading,
-            sample: Some(hit.sample),
-            interpolated: hit.interpolated,
-        }
-    })
+    profile_with(path, spacing, |p| grid.sample(p, reach))
 }
 
 /// As [`profile()`], with a value from `read` at each place, for what is neither a volume nor a grid.

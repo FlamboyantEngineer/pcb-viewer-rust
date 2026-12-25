@@ -14,6 +14,7 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 - **1.2** `AnalysisOptions::tolerance` is the largest distance of a chord from its arc, 1 µm by default,
   with at most 720 sides for a circle. It is independent of `SceneOptions::tolerance`. Chords lie inside
   the arc: a hole of 1 mm has about 0.3 % less area at the default. A smaller tolerance comes closer.
+  The round ends and joints of tracks and strokes keep it too.
 - **1.3** The caller owns materials, what conducts, boundary conditions and meshing. The triangles of
   `Solid::mesh` are a closed surface to show and to measure. Their quality is not checked for a solver.
 
@@ -21,7 +22,8 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 
 - **2.1** Every point inside the board is in one solid at most. The solids fill the finished board, less its
   holes and what lies beside the outer copper.
-- **2.2** A solid is a stack of prisms with vertical walls. A cross-section holds, from the first that claims
+- **2.2** A solid is one prism with vertical walls: `rings`, an outline and its holes, from `bottom` to `top`.
+  What changes with depth is several solids that touch. A cross-section holds, from the first that claims
   it: open holes, copper on hole walls, copper on edges, foil, then dielectric.
 - **2.3** `Solid::mesh` is closed, its normals point outwards, and it encloses `Solid::volume()`.
 
@@ -31,15 +33,19 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   is several solids, told apart by `SolidId::piece`.
 - **3.2** The wall of a plated hole is a tube around the finished hole, over the span of the hole. Where the
   edge of the board or another hole opens it, the wall is open too. A plated hole cut open by the edge
-  is a castellation: it is taken as plated before it was cut, so its cut has no copper of its own.
-- **3.3** A plated edge (PV-BOARD-11.1) is a band inside the contour, as thick as the copper, between the
+  is a castellation: it is taken as plated before it was cut, so its cut has no copper of its own. The
+  border of a stack region is no edge: a hole on it is whole, with a part of its wall in each section.
+- **3.3** A plated edge (PV-BOARD-12.1) is a band inside the contour, as thick as the copper, between the
   outer faces of the copper layers of its span. It is never made from a net, a pad, a hole or copper that reaches
-  the edge. Where it turns a corner of a cut-out, it is round on the outside.
+  the edge. Where it turns a corner of a cut-out, it is round on the outside. In a stack region with one
+  layer of its span it has the height of that layer, unless it goes through the whole board.
 - **3.4** Only what is an edge of the finished board is plated. The rest of the contour stays bare.
 - **3.5** Copper of another net keeps the clearance it was drawn with. Nothing is added to join two nets,
   also when a plated edge runs along them. A negative plane has its gaps (PV-CONV-7.4).
 - **3.6** The fill of a hole is inside its wall and between its caps. A cap is copper on the outer end of the
-  hole, inside the wall. A plug fills the third of the hole at its side.
+  hole, inside the wall. A plug fills the third of the hole at its side. Holes on top of each other, such as
+  stacked microvias, share only the copper layer between them: the first in the board has it, and the other
+  is closed over the rest of its depth. An open hole that runs into a closed one stays open.
 - **3.7** An unplated hole has no wall.
 - **3.8** A stack region has solids of its own, at its own heights. Copper that goes on across the border
   touches over the height the two share.
@@ -52,7 +58,8 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   stack-up rows it comes from, by index in the board.
 - **4.3** The same board gives the same ids and the same `Analysis::revision` in every run. Ids do not
   depend on where a host places the board: a host with several placements keeps its number of the
-  placement beside the id. Turning the board in its own coordinates keeps the ids.
+  placement beside the id. Turning the board in its own coordinates keeps the ids: pieces are ordered by
+  their first object, then volume, height and place along the first edge of the outline.
 - **4.4** An edit that moves indices, or that joins or splits copper, changes ids. `Analysis::revision`
   changes with the solids.
 
@@ -64,16 +71,18 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
 - **5.2** Contacts are listed with their area, for copper and fills. Those of dielectrics are left out.
 - **5.3** A conductor is every conducting solid that contacts join. A net in two conductors is not
   joined on the board. A fill conducts only when the board says so.
-- **5.4** Copper of two nets that overlaps is built once, for the net with the smaller index, and reported. A
+- **5.4** Copper of several nets that overlaps is built once, for the net with the smallest index, and reported. A
   conductor of several nets is reported as well: it is a net tie or a short circuit.
 
 ## PV-SOLID-6 Findings
 
 - **6.1** Each value that the board does not give is a `Finding` with the value used, and the solids made with it
-  have `ValueSource::Estimate`. Defaults: foil 35 µm, hole walls, caps and edges 20 µm.
+  have `ValueSource::Estimate`. Defaults: foil 35 µm, hole walls, caps and edges 20 µm. Without a stack-up
+  the dielectric takes what the foils and the default solder mask leave of the board thickness. A cap is at
+  most a quarter of its hole; one that is thinned to that is named and is an estimate too.
 - **6.2** Data that is missing, ambiguous or not usable is named with its index and the reason, and what
   depends on it is left out: a plated edge that is not on its contour, whose end the contour passes twice, or
-  whose layers do not exist; a via without a drill; a zone without a fill.
+  whose layers do not exist; a via without a drill; a zone without a fill; a track or a line without a width.
 - **6.3** `Finding::severity()` tells what was assumed, is missing, is not built, or contradicts itself.
 - **6.4** An empty or damaged board gives fewer solids and more findings. It does not panic.
 
@@ -83,6 +92,7 @@ shows and prints them. What readers have to give: [plating-readers.md](../docs/p
   role, by conductor, or by whether its thickness was given or assumed.
 - **7.2** It has the origin and thickness of the scene for pictures. The faces of dielectrics are drawn
   2 µm inside the solid, so that they do not flicker through the copper they touch.
+- **7.3** `Analysis::solid_scene(id)` is one solid in the same frame, for highlighting it over the others.
 
 ## Known gaps
 

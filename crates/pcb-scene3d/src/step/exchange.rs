@@ -30,8 +30,16 @@ const LINE: usize = 1000;
 /// Longest word outside strings (a keyword, a number); longer ones could not be broken.
 const MAX_WORD: usize = 4096;
 
+#[cfg(test)]
+thread_local! {
+    /// How many files this thread has read.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Reads the first data section of an exchange file.
 pub(super) fn read(text: &str) -> Option<DataSection> {
+    #[cfg(test)]
+    READS.with(|n| n.set(n.get() + 1));
     let text = plain_text(text)?;
     // `plain_text` keeps out what is known to make the parser panic; this is a second defence.
     let parse = || truck_stepio::r#in::ruststep::parser::parse(&text).ok();

@@ -22,9 +22,10 @@ points to.
 - **20.4** With `Interpolation::Nearest` a sample stands for its cell, and a slice shows the cells.
 - **20.5** `PlaneStack` has values on its planes only. Between two planes there are none, unless
   `with_max_gap` permits it for planes at most that far apart. Such a value is reported as
-  interpolated.
-- **20.6** `slice` gives the values of a volume on a box of a plane. When `keep_going` says no it ends
-  before the next row and gives nothing.
+  interpolated. Along its planes it ends where they end.
+- **20.6** `slice` gives the values of a volume on a box of a plane, from edge to edge. Of a volume of
+  cells it gives the middles of equal parts of the box, each of which stands for its part. When
+  `keep_going` says no it ends before the next row and gives nothing.
 
 ## PV-FIELD-21 Lines of equal value
 
@@ -37,6 +38,8 @@ points to.
 - **21.5** On a cyclic scale a grid is read the short way round between two samples, in the picture and
   by the probe. A line at the end of the turn is drawn once, and no line runs along the jump of the
   numbers.
+- **21.6** `FieldPlane::contours` finds the lines at the first call, so a plane that only the 3D view
+  shows costs none. Another scale finds them anew.
 
 ## PV-FIELD-22 Cuts through bodies
 
@@ -67,14 +70,18 @@ points to.
   question. A ray passes through what is taken away and meets the first thing that is left, in both
   projections, from below and on a board that is turned.
 - **24.4** A cut through a body has a face in a muted colour of the body, with a hatch that no value has.
-  The hatch lies on the face and does not follow the screen.
+  The hatch lies on the face and does not follow the screen. A body that gets another colour gives it to
+  its cut face.
   A probe on it has `cut_face` and no value.
 - **24.5** The layers of the board are surfaces in the scene. A cut gives them their thickness from the
   scene, or a nominal one where the scene has none.
 - **24.6** A surface of the scene that lies in the plane is seen before the cut face, and the foil before
   the laminate.
-- **24.7** Moving the plane changes no mesh of the scene and uploads none of them again.
-- **24.8** A frame takes on bodies until it has 300 000 triangles; one body is cut as a whole. While
+- **24.7** Moving the plane changes no mesh of the scene and uploads none of them again. While a
+  level plane moves between the same faces of an upright body, its cut face is moved too, neither made nor
+  uploaded again.
+- **24.8** A frame takes on bodies until it has 300 000 triangles, those of the faces it fills included; one
+  body is cut as a whole. While
   bodies are left, the view asks for another frame and shows the faces it has. When all are done, it
   asks for none.
 - **24.9** `Clip::removes` tells whether a point is taken away and `Clip::cuts` whether a mesh is one that
@@ -93,10 +100,16 @@ points to.
   one step from the edge of a gap, the probe has none.
 - **25.5** A probe says whether its value is interpolated.
 - **25.6** A plane with values that lies in the clip plane is seen and probed before the cut faces.
+  Where two planes close an opening, their values are compared by depth.
 - **25.7** The clip leaves a plane with values whole. `FieldPlane::clipped` lets a clip of all bodies cut
   it too.
 - **25.8** A mesh that does not lie in the plane it is given for is refused.
 - **25.9** `read_again` reads the place of a probe in the volume, also when the plane has moved on.
+- **25.10** The places of a slice are as far apart along each side as the samples of the volume are in
+  that direction, or farther to stay within the limit. A slice along the cells of a volume shows each cell as it is. One across them has four places
+  for each cell along a side, as far as the limit allows.
+- **25.11** `with_samples` and `turned` show other values on the same surface, whose geometry is neither made
+  nor uploaded again. Another number of samples is refused.
 
 ## PV-FIELD-26 The controls of a section
 
@@ -111,17 +124,26 @@ points to.
 ## PV-FIELD-27 The section view
 
 - **27.1** `SectionView` shows the cut faces and outlines of the bodies, the values, the lines of equal
-  value with their numbers and the pins in the plane, all to scale. It is seen from the front of the
+  value with their numbers and the pins in the plane, all to scale. The grid of the values may have
+  other axes in the plane and face the other way. It is seen from the front of the
   plane.
 - **27.2** It tells where the plane is and from where it is seen, shows its axes and has a scale bar.
 - **27.3** A probe gives what the 3D view gives at the same point, looking straight at the plane.
 - **27.4** Pan and zoom stay while the plane moves along its normal. A plane in another direction is
-  fitted.
+  fitted to the bodies and to the values that lie in it.
 - **27.5** Pins farther than 0.02 mm from the plane are not shown.
 - **27.6** Without a change it asks for no frame.
+- **27.7** An instance that was moved, also in the same `Scene3dData`, is cut where it is now.
+- **27.8** The cut faces are drawn from buffers that are uploaded once for a cut. Pan and zoom upload none
+  of them again. Where the shaders do not build, egui draws the faces.
+- **27.9** Where the values cannot be drawn from buffers, egui gets a picture of them with the same colours
+  and a pattern for each reason. It is made of at most 20 000 places, at least 3 points wide, and again only when
+  the view or the values change. `field_unavailable` tells that it is so.
 
 ## Known gaps
 
+- The section view and a clip of the 3D view in the same plane each make their own cut. Outlines in the
+  section view are made again with each pan and zoom.
 - What fills or plugs a via is in the scene as its end faces only, so a cut through it has no face
   there.
 - A phase given at the vertices of a mesh, or mixed between the planes of a volume, still jumps at ±180°.

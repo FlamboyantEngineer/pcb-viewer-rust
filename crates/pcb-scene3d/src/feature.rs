@@ -14,14 +14,16 @@ pub struct Revision(pub u128);
 impl Revision {
     /// The revision of a file with these bytes.
     pub fn of(bytes: &[u8]) -> Self {
+        Self::over(bytes.iter().copied())
+    }
+
+    /// The revision of bytes that are made one after the other.
+    pub(crate) fn over(bytes: impl IntoIterator<Item = u8>) -> Self {
         // FNV-1a with 128 bits.
         const START: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
         const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
-        Self(
-            bytes
-                .iter()
-                .fold(START, |h, b| (h ^ u128::from(*b)).wrapping_mul(PRIME)),
-        )
+        let add = |h: u128, b: u8| (h ^ u128::from(b)).wrapping_mul(PRIME);
+        Self(bytes.into_iter().fold(START, add))
     }
 }
 

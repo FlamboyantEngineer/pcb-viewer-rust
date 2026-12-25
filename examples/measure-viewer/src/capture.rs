@@ -2,25 +2,20 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use ecad_egui::Projection;
 use ecad_egui::assembly::LengthUnit;
 use ecad_egui::measure::{PickFilter, Quantity};
 use ecad_field::geometry::V3;
-use eframe::egui::{
-    self, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Ui, ViewportCommand,
-};
+use eframe::egui::{self, Event, Key, Pos2, Ui};
+use viewer_shell::{Pictures, Script};
 
 use crate::parts::{HOLE, HOLE_AT, PLATE, TIPPED};
 use crate::viewer::Viewer;
 
 /// Long enough between two steps that two clicks are no double click.
 const PAUSE: Duration = Duration::from_millis(450);
-/// How long all of it may take, for a window system that draws nothing.
-const PATIENCE: Duration = Duration::from_mins(3);
 
 enum Step {
     /// Changes something as the panel would.
@@ -34,21 +29,16 @@ enum Step {
     Shot(&'static str),
 }
 
-/// The pictures saved, one path in each line, or what went wrong.
-pub type Outcome = Result<String, String>;
-
 /// Runs the viewer through the steps, then closes the window.
 pub struct Capture {
     viewer: Viewer,
     folder: PathBuf,
     steps: VecDeque<Step>,
-    begun: Instant,
     last: Instant,
     events: Vec<Event>,
     waiting: Option<&'static str>,
-    saved: String,
-    done: Sender<Outcome>,
-    pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
+    saved: Vec<PathBuf>,
+    pictures: Pictures,
 }
 
 /// The middle of the hole of the plate, on its upper side, and a point of its rim.
@@ -111,23 +101,18 @@ fn steps() -> VecDeque<Step> {
 }
 
 impl Capture {
-    /// A capture into `folder`, which has to exist. The outcome is sent as the window closes.
-    pub fn new(viewer: Viewer, folder: PathBuf) -> (Self, Receiver<Outcome>) {
-        let (done, outcome) = channel();
-        let now = Instant::now();
-        let capture = Self {
+    /// A capture into `folder`, which has to exist.
+    pub fn new(viewer: Viewer, folder: PathBuf) -> Self {
+        Self {
             viewer,
             folder,
             steps: steps(),
-            begun: now,
-            last: now,
+            last: Instant::now(),
             events: Vec::new(),
             waiting: None,
-            saved: String::new(),
-            done,
-            pictures: channel(),
-        };
-        (capture, outcome)
+            saved: Vec::new(),
+            pictures: Pictures::default(),
+        }
     }
 
     fn seen(&self, p: V3) -> Result<Pos2, String> {
@@ -135,33 +120,12 @@ impl Capture {
         at.ok_or_else(|| format!("{p:?} is behind the camera"))
     }
 
-    fn write_picture(
-        &mut self,
-        name: &str,
-        image: &ColorImage,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let [width, height] = image.resolution();
-        let picture = ecad_raster::Image {
-            width: width.try_into()?,
-            height: height.try_into()?,
-            rgba: image.as_raw().to_vec(),
-        };
-        let path = self.folder.join(name).with_extension("png");
-        std::fs::write(&path, picture.to_png()?)?;
-        self.saved += &path.display().to_string();
-        self.saved.push('\n');
-        Ok(())
-    }
-
     /// Does the next step when it is time. Tells whether there are more.
     fn next(&mut self, ctx: &egui::Context) -> Result<bool, String> {
-        if self.begun.elapsed() > PATIENCE {
-            return Err("the pictures took too long".to_owned());
-        }
         if let Some(name) = self.waiting {
-            if let Ok(image) = self.pictures.1.try_recv() {
-                self.write_picture(name, &image)
-                    .map_err(|e| format!("{name}: {e}"))?;
+            if let Some(image) = self.pictures.take()? {
+                let path = viewer_shell::save(&self.folder, name, &image)?;
+                self.saved.push(path);
                 self.waiting = None;
             }
             return Ok(true);
@@ -177,66 +141,27 @@ impl Capture {
             Some(Step::Click(p)) => {
                 let pos = self.seen(p)?;
                 self.events.push(Event::PointerMoved(pos));
-                for pressed in [true, false] {
-                    self.events.push(Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    });
-                }
+                let click = [true, false].map(|pressed| viewer_shell::primary(pos, pressed));
+                self.events.extend(click);
             }
-            Some(Step::Press(key)) => {
-                for pressed in [true, false] {
-                    self.events.push(Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    });
-                }
-            }
+            Some(Step::Press(key)) => self.events.extend(viewer_shell::key(key)),
             Some(Step::Shot(name)) => {
                 self.waiting = Some(name);
-                let taken = self.pictures.0.clone();
-                ctx.request_screenshot(move |image| {
-                    // The capture is gone when the window was closed meanwhile.
-                    let _ = taken.send(image);
-                });
+                self.pictures.request(ctx);
             }
         }
         Ok(true)
     }
 }
 
-impl eframe::App for Capture {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut RawInput) {
-        // The pointer of the screen has no say.
-        raw_input.events.retain(|e| {
-            !matches!(
-                e,
-                Event::PointerMoved(_) | Event::PointerGone | Event::PointerButton { .. }
-            )
-        });
-        raw_input.events.append(&mut self.events);
-        // Without a window manager nothing gives the window the keys.
-        raw_input.focused = true;
+impl Script for Capture {
+    fn events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn step(&mut self, ui: &mut Ui, _: &mut eframe::Frame) -> Result<Option<String>, String> {
         self.viewer.show(ui);
-        let ctx = ui.ctx().clone();
-        let outcome = match self.next(&ctx) {
-            Ok(true) => {
-                ctx.request_repaint();
-                return;
-            }
-            Ok(false) => Ok(std::mem::take(&mut self.saved)),
-            Err(e) => Err(e),
-        };
-        // Without a receiver nobody waits for the outcome.
-        let _ = self.done.send(outcome);
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+        let has_more = self.next(ui.ctx())?;
+        Ok((!has_more).then(|| viewer_shell::lines(&self.saved)))
     }
 }

@@ -91,19 +91,6 @@ pub fn bar(name: &str, radius: f64, from: f64, to: f64) -> Mesh {
     mesh
 }
 
-/// A block between two corners.
-pub fn block(name: &str, low: V3, high: V3) -> Mesh {
-    let mut mesh = Mesh::new(name, 0);
-    let ring = vec![
-        [low[0], low[1]],
-        [high[0], low[1]],
-        [high[0], high[1]],
-        [low[0], high[1]],
-    ];
-    mesh.prism(&[ring], low[2], high[2]);
-    mesh
-}
-
 /// A closed circle around the z axis.
 pub fn ring(radius: f64, z: f64, pieces: u32) -> Vec<V3> {
     (0..=pieces)

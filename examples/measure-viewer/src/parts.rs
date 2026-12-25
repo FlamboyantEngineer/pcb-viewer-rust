@@ -5,11 +5,9 @@ use std::f64::consts::PI;
 use ecad_egui::assembly::Pose;
 use ecad_egui::scene3d::Scene3dData;
 use ecad_field::{FieldError, Transform};
-use ecad_model::Board;
-use pcb_scene3d::loaders::NoModels;
+use pcb_scene3d::Material;
 use pcb_scene3d::math::{mul, rotate_y, rotate_z, translate};
-use pcb_scene3d::mesh::{Mesh, circle};
-use pcb_scene3d::{Material, Scene};
+use pcb_scene3d::mesh::{Mesh, circle, rectangle};
 
 /// Two copies of a block of 10 mm, with a gap of 10 mm between them.
 pub const BLOCKS: [u32; 2] = [1, 2];
@@ -49,17 +47,8 @@ pub fn name(instance: u32) -> &'static str {
 }
 
 fn solid(mesh: Mesh, color: [f32; 4]) -> Scene3dData {
-    let scene = Scene {
-        materials: vec![Material::from_srgb_f32("part", color, 0.2, 0.5)],
-        meshes: vec![mesh],
-        ..Scene::default()
-    };
-    Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels)
-}
-
-fn rectangle(x: f64, y: f64) -> Vec<[f64; 2]> {
-    let (x, y) = (x / 2.0, y / 2.0);
-    vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+    let material = Material::from_srgb_f32("part", color, 0.2, 0.5);
+    Scene3dData::from_meshes([(mesh, material)])
 }
 
 fn ball() -> Mesh {
@@ -90,46 +79,33 @@ fn ball() -> Mesh {
 /// # Errors
 /// None with the numbers above.
 pub fn bench() -> Result<Scene3dData, FieldError> {
-    let mut block = Mesh::new("block", 0);
-    block.prism(&[rectangle(SIDE, SIDE)], -SIDE / 2.0, SIDE / 2.0);
+    let half = SIDE / 2.0;
+    let block = Mesh::block("block", [-half; 3], [half; 3]);
     let block = solid(block, [0.55, 0.65, 0.80, 1.0]);
     let mut plate = Mesh::new("plate", 0);
     let hole = circle(HOLE_AT, HOLE / 2.0, 64);
-    plate.prism(&[rectangle(SIZE[0], SIZE[1]), hole], 0.0, SIZE[2]);
+    let [x, y, thick] = SIZE;
+    let outline = rectangle([-x / 2.0, -y / 2.0], [x / 2.0, y / 2.0]);
+    plate.prism(&[outline, hole], 0.0, thick);
     let mut nut = Mesh::new("post", 0);
     nut.prism(&[circle([0.0, 0.0], 3.0, 8)], 0.0, 6.0);
 
     let at = |position| Pose::at(position).transform();
-    let half = SIDE / 2.0;
     // Its middle over the first block, with one corner straight down.
     let corner = mul(
         &rotate_y((1.0 / 3f64.sqrt()).acos().to_degrees()),
         &rotate_z(45.0),
     );
     let up = translate(-SIDE * 2.0, 0.0, half + half * 3f64.sqrt() + OBLIQUE);
-    let parts = [
-        (&block, at([-SIDE * 2.0, 0.0, 0.0])?, BLOCKS[0]),
-        (&block, at([0.0, 0.0, 0.0])?, BLOCKS[1]),
-        (
-            &solid(plate, [0.75, 0.70, 0.55, 1.0]),
-            at([30.0, 0.0, -half])?,
-            PLATE,
-        ),
-        (&block, Transform::new(mul(&up, &corner))?, TIPPED),
-        (
-            &solid(ball(), [0.80, 0.50, 0.45, 1.0]),
-            at([0.0, 20.0, ROUND - half])?,
-            BALL,
-        ),
-        (
-            &solid(nut, [0.50, 0.72, 0.55, 1.0]),
-            at([-SIDE * 2.0, 20.0, -half])?,
-            NUT,
-        ),
-    ];
-    let mut scene = Scene3dData::default();
-    for (part, place, instance) in &parts {
-        scene.append(part, place, *instance, 0)?;
-    }
-    Ok(scene)
+    let plate = solid(plate, [0.75, 0.70, 0.55, 1.0]);
+    let ball = solid(ball(), [0.80, 0.50, 0.45, 1.0]);
+    let nut = solid(nut, [0.50, 0.72, 0.55, 1.0]);
+    Scene3dData::assembled([
+        (BLOCKS[0], &block, at([-SIDE * 2.0, 0.0, 0.0])?),
+        (BLOCKS[1], &block, at([0.0, 0.0, 0.0])?),
+        (PLATE, &plate, at([30.0, 0.0, -half])?),
+        (TIPPED, &block, Transform::new(mul(&up, &corner))?),
+        (BALL, &ball, at([0.0, 20.0, ROUND - half])?),
+        (NUT, &nut, at([-SIDE * 2.0, 20.0, -half])?),
+    ])
 }

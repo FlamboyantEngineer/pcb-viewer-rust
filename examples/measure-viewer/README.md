@@ -18,7 +18,7 @@ their geometry was replaced.
 
 `--check` prints every value beside the dimension that its body was made with, and fails when one is farther
 off than the tolerance it gives. `--capture` moves a pointer of its own over the window and saves what it
-shows into a folder that exists.
+shows into a folder.
 
 As a web page, with the version of `wasm-bindgen` that `Cargo.lock` has:
 

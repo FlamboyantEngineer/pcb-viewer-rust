@@ -3,25 +3,27 @@
 use std::sync::{Arc, Mutex};
 
 use ecad_field::geometry::{V3, add, dot, scaled};
-use ecad_field::{ColorScale, CutLine, Ink, Plane, Reading, number, plane_box};
+use ecad_field::{ColorScale, Ink, Plane, Reading, number, plane_box};
 use egui::{
-    Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
-    pos2, vec2,
+    Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
+    TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 
+use super::faces::FaceGpu;
+use super::raster;
 use crate::camera::Camera2d;
-use crate::field::gpu::{FieldDraw, FieldGpu};
+use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
 use crate::field::{FieldPlane, Pin, Probe, pins};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
-use crate::scene3d::{MeshId, Scene3dData};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Corners nearer than this on the screen are drawn as one, in points.
 const DETAIL: f32 = 0.5;
 /// How far a pin may lie beside the plane and still be shown, in millimetres.
 const BESIDE: f64 = 0.02;
 /// From where a probe looks at the plane, in millimetres in front of it.
-const AWAY: f64 = 50.0;
+pub(super) const AWAY: f64 = 50.0;
 
 /// What a [`SectionView`] shows.
 #[derive(Debug, Clone, Copy)]
@@ -54,8 +56,11 @@ pub struct SectionEvents {
 /// The section as it was last drawn, kept while nothing changes.
 #[derive(Default)]
 struct Picture {
-    made_for: Option<(Plane, Camera2d, Rect, u64)>,
+    made_for: Option<(Plane, Camera2d, Rect, u64, [bool; 2])>,
+    /// Only on a machine that cannot draw them from buffers.
     faces: Vec<Shape>,
+    /// The values, on such a machine too.
+    values: Option<TextureHandle>,
     lines: Vec<Shape>,
     /// The values of lines and where they stand. They are laid out in every frame: what egui lays
     /// out is good only until it builds its fonts again.
@@ -71,16 +76,17 @@ pub struct SectionView {
     pub background: Color32,
     axes: Option<[V3; 2]>,
     cutter: Cutter,
-    bodies: Vec<Placed>,
+    bodies: Arc<Vec<Placed>>,
     /// The scene and the plane that `bodies` is complete for.
-    cut_for: Option<(usize, Plane)>,
+    cut_for: Option<(SceneKey, Plane)>,
     /// Rises with the bodies and the field.
     serial: u64,
     field: Option<(Arc<FieldPlane>, Arc<ColorScale>)>,
     bound: Arc<Vec<Bound>>,
     /// The scene and the field that `bound` was made for.
-    bound_for: Option<usize>,
+    bound_for: Option<SceneKey>,
     gpu: Arc<Mutex<FieldGpu>>,
+    faces: Arc<Mutex<FaceGpu>>,
     picker: Picker,
     picture: Picture,
 }
@@ -101,13 +107,14 @@ impl Default for SectionView {
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             axes: None,
             cutter: Cutter::default(),
-            bodies: Vec::new(),
+            bodies: Arc::default(),
             cut_for: None,
             serial: 0,
             field: None,
             bound: Arc::default(),
             bound_for: None,
             gpu: Arc::default(),
+            faces: Arc::default(),
             picker: Picker::default(),
             picture: Picture::default(),
         }
@@ -118,9 +125,22 @@ fn single(p: [f64; 2]) -> [f32; 2] {
     p.map(|v| v as f32)
 }
 
-/// The scene and what is shown of it: a filtered scene is another one.
-fn identity(scene: &Arc<Scene3dData>) -> usize {
-    Arc::as_ptr(scene).addr()
+/// A scene and its state. It can be changed in place, as when an instance is moved, and another one can
+/// be made where it was; both change the generation. A list of meshes edited by hand keeps that.
+type SceneKey = (usize, u64);
+
+fn identity(scene: &Arc<Scene3dData>) -> SceneKey {
+    (Arc::as_ptr(scene).addr(), scene.generation())
+}
+
+/// The insides of the bodies that are cut, the lowest first.
+fn faces(bodies: &[Placed]) -> impl Iterator<Item = &CpuMesh> + Clone {
+    bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref())
+}
+
+/// The values, when they lie in the plane.
+fn shown_field<'a>(section: &Section<'a>) -> Option<&'a Arc<FieldPlane>> {
+    section.field.filter(|f| f.lies_in(section.plane))
 }
 
 impl SectionView {
@@ -136,10 +156,11 @@ impl SectionView {
         self.axes = Some([plane.u(), plane.v()]);
     }
 
-    /// Whether the values cannot be drawn on this machine. Probes, pins and lines of equal value
-    /// are still there. Known after the first frame with a field.
+    /// Whether the values cannot be drawn from buffers on this machine. egui then gets a picture of
+    /// them, in places some points wide, so a host has nothing to do. The lines of equal value are on
+    /// it where [`FieldPlane::contours`] has them. Known after the first frame with a field.
     pub fn field_unavailable(&self) -> bool {
-        self.gpu.lock().is_ok_and(|g| g.failed || g.refused > 0)
+        self.gpu.lock().is_ok_and(|g| g.is_unavailable())
     }
 
     /// The bodies the plane cuts, by the names of their meshes, without repeats.
@@ -155,9 +176,10 @@ impl SectionView {
         let (low, high) = section.scene.bounds;
         let scene = [low, high].map(|c| c.map(f64::from));
         let mut out = ecad_draw::Bounds::EMPTY;
+        let field = shown_field(section);
         let boxes = [
             plane_box(scene, section.plane),
-            section.field.map(|f| f.extent()),
+            field.map(|f| f.extent(section.plane)),
         ];
         for (from, to) in boxes.into_iter().flatten() {
             out.include(single(from));
@@ -173,7 +195,7 @@ impl SectionView {
     /// Cuts and binds what is new. Returns whether there is more to do in the next frame.
     fn update(&mut self, section: &Section<'_>) -> bool {
         let scene = identity(section.scene);
-        let field = section.field.filter(|f| f.lies_in(section.plane));
+        let field = shown_field(section);
         let same = match (&self.field, field) {
             (Some((a, _)), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -201,11 +223,12 @@ impl SectionView {
         }
         let mut complete = true;
         if !cut {
-            (self.bodies, complete) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            let (bodies, all) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            (self.bodies, complete) = (Arc::new(bodies), all);
             self.cut_for = complete.then_some((scene, *section.plane));
             self.serial += 1;
         }
-        let faces = self.bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref());
+        let faces = faces(&self.bodies);
         let own = self.bound.iter().filter_map(|b| b.surface(section.scene));
         self.picker.retain(faces.chain(own));
         !complete
@@ -220,7 +243,7 @@ impl SectionView {
     pub fn probe_at(&mut self, section: &Section<'_>, at: [f64; 2]) -> Option<Probe> {
         let n = section.plane.normal();
         let from = add(section.plane.point(at), scaled(n, AWAY));
-        let faces = self.bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref());
+        let faces = faces(&self.bodies);
         let faces = faces.map(|mesh| Candidate {
             mesh,
             clip: None,
@@ -236,7 +259,7 @@ impl SectionView {
             })
         });
         let hit = (self.picker).probe(faces.chain(field), from, scaled(n, -1.0));
-        hit.map(|(_, probe)| probe)
+        hit.map(|(_, probe)| probe.within(section.scene))
     }
 
     /// Draws the section filling the available space.
@@ -277,7 +300,12 @@ impl SectionView {
         painter.rect_filled(rect, 0.0, self.background);
         self.draw(ui, rect, section);
         painter.extend(self.picture.faces.iter().cloned());
+        self.paint_faces(&painter, rect, section);
         self.paint_field(&painter, rect, section);
+        if let Some(values) = &self.picture.values {
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(values.id(), rect, whole, Color32::WHITE);
+        }
         painter.extend(self.picture.lines.iter().cloned());
         for (place, text) in &self.picture.labels {
             painter.extend(label(*place, small(&painter, text.clone()), 170));
@@ -323,7 +351,10 @@ impl SectionView {
     /// Makes the shapes of the bodies and the lines of equal value, when they are not those of the
     /// last frame.
     fn draw(&mut self, ui: &Ui, rect: Rect, section: &Section<'_>) {
-        let now = (*section.plane, self.camera, rect, self.serial);
+        let flat_faces = self.faces.lock().is_ok_and(|g| g.failed);
+        let no_buffers = self.field.is_some() && self.field_unavailable();
+        let flat = [flat_faces, no_buffers];
+        let now = (*section.plane, self.camera, rect, self.serial, flat);
         if self.picture.made_for == Some(now) {
             return;
         }
@@ -331,16 +362,16 @@ impl SectionView {
             made_for: Some(now),
             ..Picture::default()
         };
-        for (i, cut) in &self.bodies {
+        for (i, cut) in &*self.bodies {
             let Some(mesh) = section.scene.meshes.get(*i) else {
                 continue;
             };
-            if let Some(cap) = &cut.cap {
+            if let Some(cap) = cut.cap.as_ref().filter(|_| flat_faces) {
                 let color = rgb(muted(cap.color));
                 let mut face = Mesh::default();
                 for p in cap.positions() {
-                    let at = section.plane.project(p.map(f64::from));
-                    face.colored_vertex(self.to_screen(rect, at), color);
+                    // They are in coordinates of the plane.
+                    face.colored_vertex(self.camera.to_screen(rect, [p[0], p[1]]), color);
                 }
                 face.indices.extend_from_slice(&cap.indices);
                 picture.faces.push(Shape::mesh(face));
@@ -349,7 +380,7 @@ impl SectionView {
             let own = mesh.color.map(|v| 0.35 + 0.65 * v);
             let coating = cut.rank == Rank::Coating;
             for line in &cut.lines {
-                let points = self.shorten(rect, line);
+                let points = self.shorten(rect, line.points.iter().copied());
                 if points.len() < 2 {
                     continue;
                 }
@@ -368,19 +399,31 @@ impl SectionView {
                 }
             }
         }
+        if let Some((_, scale)) = self.field.as_ref().filter(|_| no_buffers) {
+            let (camera, plane) = (self.camera, section.plane);
+            let place = |[x, y]: [f32; 2]| {
+                let at = rect.min + vec2(x, y) * rect.size();
+                plane.point(camera.to_world(rect, at).map(f64::from))
+            };
+            let (picker, up) = (&mut self.picker, plane.normal());
+            let values =
+                raster::picture(section.scene, &self.bound, scale, picker, rect, up, place);
+            let how = TextureOptions::NEAREST;
+            picture.values = Some(ui.ctx().load_texture("section-values", values, how));
+        }
         if let Some((field, _)) = &self.field {
-            self.draw_contours(ui, rect, field, &mut picture);
+            self.draw_contours(ui, rect, section.plane, field, &mut picture);
         }
         self.picture = picture;
     }
 
     /// A line on the screen without corners too near to tell apart. Empty outside the view.
-    fn shorten(&self, rect: Rect, line: &CutLine) -> Vec<Pos2> {
+    fn shorten(&self, rect: Rect, line: impl ExactSizeIterator<Item = [f64; 2]>) -> Vec<Pos2> {
         let mut bounds = Rect::NOTHING;
-        let mut out: Vec<Pos2> = Vec::with_capacity(line.points.len());
-        let last = line.points.len().saturating_sub(1);
-        for (i, p) in line.points.iter().enumerate() {
-            let at = self.to_screen(rect, *p);
+        let mut out: Vec<Pos2> = Vec::with_capacity(line.len());
+        let last = line.len().saturating_sub(1);
+        for (i, p) in line.enumerate() {
+            let at = self.to_screen(rect, p);
             bounds.extend_with(at);
             if i == 0 || i == last || out.last().is_none_or(|q| q.distance(at) >= DETAIL) {
                 out.push(at);
@@ -393,16 +436,21 @@ impl SectionView {
         }
     }
 
-    fn draw_contours(&self, ui: &Ui, rect: Rect, field: &FieldPlane, out: &mut Picture) {
+    fn draw_contours(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        plane: &Plane,
+        field: &FieldPlane,
+        out: &mut Picture,
+    ) {
         let Some(contours) = field.contours() else {
             return;
         };
         for line in &contours.lines {
-            let flat = CutLine {
-                points: line.flat.clone(),
-                closed: line.closed,
-            };
-            let points = self.shorten(rect, &flat);
+            // The field has axes of its own in the same plane.
+            let points = line.points.iter().map(|p| plane.project(*p));
+            let points = self.shorten(rect, points);
             if points.len() < 2 {
                 continue;
             }
@@ -439,35 +487,17 @@ impl SectionView {
         }
     }
 
-    fn paint_field(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
-        let Some((_, scale)) = &self.field else {
-            return;
-        };
+    fn paint_faces(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
         let vp = view_proj(&self.camera, rect, section.plane);
-        let (scene, bound) = (Arc::clone(section.scene), Arc::clone(&self.bound));
-        let (scale, gpu) = (Arc::clone(scale), Arc::clone(&self.gpu));
+        let (bodies, gpu) = (Arc::clone(&self.bodies), Arc::clone(&self.faces));
         let ctx = painter.ctx().clone();
-        let density = ctx.pixels_per_point();
         let paint = egui_glow::CallbackFn::new(move |_, painter| {
             let Ok(mut gpu) = gpu.lock() else {
                 return;
             };
             crate::scene3d::free_orphans(painter.gl());
-            let draws: Vec<_> = (bound.iter())
-                .filter_map(|b| {
-                    Some(FieldDraw {
-                        mesh: b.surface(&scene)?,
-                        samples: &b.part().samples,
-                        scale: &scale,
-                        lift: (0.0, 0.0),
-                        first: false,
-                        clip: None,
-                        inspect: b.layer.inspect,
-                    })
-                })
-                .collect();
             let failed = gpu.failed;
-            gpu.paint(painter.gl(), &draws, &vp, density, |_| None);
+            gpu.paint(painter.gl(), faces(&bodies), &vp);
             if gpu.failed != failed {
                 ctx.request_repaint();
             }
@@ -476,6 +506,17 @@ impl SectionView {
             rect,
             callback: Arc::new(paint),
         });
+    }
+
+    fn paint_field(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
+        let Some((_, scale)) = &self.field else {
+            return;
+        };
+        let vp = view_proj(&self.camera, rect, section.plane);
+        let order = (0..self.bound.len()).collect();
+        let bound = (&self.bound, order);
+        let scale = Some(Arc::clone(scale));
+        paint_flat(painter, rect, &self.gpu, section.scene, bound, scale, vp);
     }
 }
 
@@ -634,5 +675,48 @@ mod tests {
         let points = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 30.0)];
         assert_eq!(halfway(&points, 40.0), Some(pos2(10.0, 10.0)));
         assert_eq!(halfway(&points[..1], 0.0), None);
+    }
+
+    /// PV-FIELD-27.9
+    #[test]
+    fn egui_gets_a_picture_of_the_values_only_where_buffers_cannot_draw_them() {
+        let scene = Arc::new(Scene3dData::default());
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let value = |p: V3| Reading::Value(p[0] as f32);
+        let grid = ecad_field::Grid2::over(&plane, [0.0; 2], [4.0; 2], [5; 2], value).unwrap();
+        let scale = ColorScale::linear(0.0, 4.0).unwrap();
+        let info = ecad_field::FieldInfo::default();
+        let field = FieldPlane::grid(&scene, info, scale, &Arc::new(grid)).unwrap();
+        let field = Arc::new(field);
+        let (ctx, mut view) = (egui::Context::default(), SectionView::default());
+        let frame = |view: &mut SectionView| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let section = Section {
+                    scene: &scene,
+                    plane: &plane,
+                    field: Some(&field),
+                    pins: &[],
+                };
+                view.show(ui, &section);
+            });
+            let id = view.picture.values.as_ref().map(TextureHandle::id);
+            let made = out
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(i, _)| Some(*i) == id.as_ref());
+            let made = made.count();
+            out.textures_delta.clear();
+            (id, made)
+        };
+        assert_eq!(frame(&mut view), (None, 0));
+        view.gpu.lock().unwrap().refused = 1;
+        let (id, made) = frame(&mut view);
+        assert!(id.is_some() && made == 1);
+        // The same view needs no other one, and a moved one does.
+        assert_eq!(frame(&mut view), (id, 0));
+        view.camera.pan(vec2(5.0, 0.0));
+        let (moved, made) = frame(&mut view);
+        assert!(moved.is_some() && moved != id && made == 1);
     }
 }

@@ -1,6 +1,6 @@
 //! A metal lid over a part of the board, made here: something to cut open that is not the board.
 
-use pcb_scene3d::mesh::{Mesh, Xy};
+use pcb_scene3d::mesh::{Mesh, Xy, rectangle};
 
 /// The size and place of a [`lid`] in the scene, millimetres. The default covers U1, with the
 /// slot off the middle, above the pads on its right side.
@@ -32,10 +32,6 @@ impl Default for Lid {
             slot: [[7.3, -1.6], [8.3, 2.2]],
         }
     }
-}
-
-fn rectangle([x0, y0]: Xy, [x1, y1]: Xy) -> Vec<Xy> {
-    vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
 }
 
 /// A box without a bottom, with walls of real thickness and a slot through its top. The mesh is

@@ -9,7 +9,9 @@ pub(crate) mod cut;
 mod edit;
 mod fields;
 mod gizmo;
+pub(crate) mod grid;
 mod handle;
+mod highlight;
 mod instance;
 mod layers;
 #[cfg(feature = "legend")]
@@ -19,12 +21,12 @@ mod materials;
 mod measure;
 mod motion;
 mod net;
-pub(crate) mod occluder;
 pub(crate) mod picking;
 mod profile;
 mod progressive;
 mod replace;
 mod samples;
+mod screen;
 mod stream;
 mod surface;
 mod vectors;
@@ -35,6 +37,7 @@ pub use clip::Clip;
 pub use edit::{AlignState, AlignStep, AssemblyEvent, AssemblySettings, DragState, FeatureFilter};
 pub use gizmo::{Axis, Handle};
 pub use handle::PlaneDrag;
+pub use highlight::{HighlightedMesh, MeshHighlight};
 pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
 pub use legend::{scene_legend, scene_legend_within};
@@ -48,10 +51,11 @@ pub use surface::Surface;
 pub use pcb_scene3d::SceneLayer;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use layers::Filter;
 
+use ecad_field::V3;
 use ecad_model::Board;
 use ecad_model::board::ModelSource;
 use ecad_model::layer::Side;
@@ -126,9 +130,33 @@ impl CpuMesh {
         vertices.map(|&[x, y, z, ..]| [x, y, z])
     }
 
-    /// Whether the vertices have yet to be moved by [`Self::transform`] to be in the scene.
-    fn is_placed_by_transform(&self) -> bool {
-        self.component.is_some() || self.id.instance != 0
+    /// The same places in the scene.
+    pub fn scene_points(&self) -> impl ExactSizeIterator<Item = V3> {
+        let m = self.transform.map(f64::from);
+        self.positions().map(move |p| {
+            let [x, y, z] = p.map(f64::from);
+            [0, 1, 2].map(|k| m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k])
+        })
+    }
+
+    /// The corners of a triangle given by its indices, in the mesh's own frame.
+    pub(crate) fn corners(&self, indices: [u32; 3]) -> Option<[V3; 3]> {
+        Some(picking::face(self, indices)?.map(|p| p.map(f64::from)))
+    }
+
+    /// The corners of triangle `i`, in the mesh's own frame.
+    pub(crate) fn triangle(&self, i: usize) -> Option<[V3; 3]> {
+        self.corners(*self.indices.as_chunks::<3>().0.get(i)?)
+    }
+
+    /// For each vertex the first one at the same place. The triangles of most models have vertices of
+    /// their own, also where they touch.
+    pub(crate) fn first_at_place(&self) -> Vec<u32> {
+        let mut first = HashMap::new();
+        let places = (0..).zip(self.positions());
+        places
+            .map(|(i, p)| *first.entry(place_key(p)).or_insert(i))
+            .collect()
     }
 
     /// A mesh that only carries samples: it has a place and no appearance.
@@ -193,11 +221,15 @@ impl CpuMesh {
     }
 }
 
+/// The same for two places that are one, as -0 and 0 are.
+pub(crate) fn place_key(p: [f32; 3]) -> [u32; 3] {
+    p.map(|v| (v + 0.0).to_bits())
+}
+
 /// A 3D scene snapshot. Clones share immutable vertex and index buffers.
 #[derive(Debug, Clone, Default)]
 pub struct Scene3dData {
-    /// Meshes. To leave some out use [`Self::filtered`]: a list edited by hand is drawn as it
-    /// is, but which part of the board hides a component from a pick follows only `filtered`.
+    /// Meshes. To leave some out use [`Self::filtered`], which brings [`Self::components`] along.
     pub meshes: Vec<CpuMesh>,
     /// Scene bounds.
     pub bounds: ([f32; 3], [f32; 3]),
@@ -213,8 +245,6 @@ pub struct Scene3dData {
     reasons: HashMap<String, ModelError>,
     /// The side each component is mounted on.
     sides: HashMap<usize, Side>,
-    // The solid board meshes and the added bodies, for occlusion during selection.
-    occluders: Vec<occluder::Occluder>,
     generation: u64,
     revision: u64,
     /// The revision that the scene's own board had before others were added.
@@ -223,17 +253,15 @@ pub struct Scene3dData {
     instances: BTreeMap<u32, instance::Instance>,
     /// Names where the instances are.
     arrangement: u64,
+    /// Where each mesh was in the list when it was first asked for.
+    index: OnceLock<HashMap<MeshId, usize>>,
+    /// What it was before meshes were left out.
+    whole: Option<instance::Whole>,
 }
 
 fn to_srgb(c: [f32; 4]) -> [f32; 4] {
-    let f = |v: f32| {
-        if v <= 0.003_130_8 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    [f(c[0]), f(c[1]), f(c[2]), c[3]]
+    let [r, g, b] = [c[0], c[1], c[2]].map(pcb_scene3d::linear_to_srgb);
+    [r, g, b, c[3]]
 }
 
 fn normal_matrix(m: &[f32; 16]) -> [f32; 9] {
@@ -260,6 +288,11 @@ fn next_generation() -> u64 {
 }
 
 impl Scene3dData {
+    /// Another number after each change of its meshes or their places.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Returns a scene with only the requested meshes and a fresh GPU generation.
     /// The scene frame stays stable when layers change. Only retained meshes
     /// contribute to component picking, including partially hidden components.
@@ -279,12 +312,9 @@ impl Scene3dData {
             sides: self.sides.clone(),
             ..Self::default()
         };
-        for (i, mesh) in self.meshes.iter().enumerate() {
+        for mesh in &self.meshes {
             if !keep(mesh) {
                 continue;
-            }
-            if let Some(o) = self.occluders.iter().find(|o| o.mesh == i) {
-                result.occluders.push(o.moved(result.meshes.len()));
             }
             if let Some(id) = mesh.component {
                 let bounds = result.components.entry(id).or_insert(EMPTY_BOX);
@@ -293,6 +323,8 @@ impl Scene3dData {
             }
             result.meshes.push(mesh.clone());
         }
+        let is_less = self.whole.is_some() || result.meshes.len() < self.meshes.len();
+        result.whole = is_less.then(|| self.whole());
         result
     }
 
@@ -314,17 +346,6 @@ impl Scene3dData {
             return;
         }
         let mesh = CpuMesh::prepare(m, materials, component.is_some());
-        if component.is_none()
-            && (matches!(m.name.as_str(), "board_faces" | "board_edges")
-                || matches!(mesh.surface, Surface::Mask | Surface::CoveredCopper)
-                || (mesh.surface == Surface::Model
-                    && matches!(mesh.layer_id(), None | Some("board"))
-                    && mesh.color[3] > 0.0)
-                || mesh.surface.is_copper())
-        {
-            self.occluders
-                .push(occluder::Occluder::new(self.meshes.len()));
-        }
         self.place(mesh, transform, component);
     }
 
@@ -342,6 +363,7 @@ impl Scene3dData {
         mesh.bounds = b;
         // The meshes of one component, and those of the board, are pushed together.
         let same = self.meshes.iter().rev();
+        self.index = OnceLock::new();
         mesh.id = MeshId {
             instance: 0,
             component,
@@ -366,7 +388,20 @@ impl Scene3dData {
 
     /// The mesh with a name.
     pub fn mesh(&self, id: MeshId) -> Option<&CpuMesh> {
-        self.meshes.iter().find(|m| m.id == id)
+        self.meshes.get(self.mesh_index(id)?)
+    }
+
+    /// The place of a mesh in [`Self::meshes`].
+    pub(crate) fn mesh_index(&self, id: MeshId) -> Option<usize> {
+        let index = self.index.get_or_init(|| {
+            let ids = self.meshes.iter().enumerate();
+            // Of two with one name the first.
+            ids.rev().map(|(i, m)| (m.id, i)).collect()
+        });
+        let is_it = |i: &usize| self.meshes.get(*i).is_some_and(|m| m.id == id);
+        // The list is public and may have changed since.
+        let known = index.get(&id).copied().filter(is_it);
+        known.or_else(|| self.meshes.iter().position(|m| m.id == id))
     }
 
     /// Adds `other` again at another place, for an assembly of boards. Its meshes get `instance`
@@ -393,8 +428,7 @@ impl Scene3dData {
                 len: self.meshes.len(),
             });
         }
-        let first = self.meshes.len();
-        if first == 0 && !other.meshes.is_empty() {
+        if self.meshes.is_empty() && !other.meshes.is_empty() {
             self.bounds = EMPTY_BOX;
         } else if self.own_revision.is_none() {
             self.own_revision = Some(self.revision);
@@ -431,9 +465,6 @@ impl Scene3dData {
             let seen = instance::seen_side(*side, placement);
             self.sides.insert(*component, seen);
         }
-        let occluders = other.occluders.iter();
-        self.occluders
-            .extend(occluders.map(|o| o.moved(first + o.mesh)));
         let added = instance::Instance {
             placement: *placement,
             pose: crate::assembly::Pose::from_transform(placement),
@@ -449,9 +480,29 @@ impl Scene3dData {
         };
         self.instances.insert(instance, added);
         self.arrangement = instance::arrangement(&self.instances);
+        self.bounds_changed();
         self.generation = next_generation();
         self.revision = next_generation();
         Ok(())
+    }
+
+    /// An assembly of scenes at their places, each with its instance number as in [`Self::append`]. The
+    /// components are numbered on from scene to scene, so no two of the assembly have one number;
+    /// [`CpuMesh::id`] has the number in its own board.
+    ///
+    /// # Errors
+    /// As [`Self::append`].
+    pub fn assembled<'a>(
+        parts: impl IntoIterator<Item = (u32, &'a Self, ecad_field::Transform)>,
+    ) -> Result<Self, ecad_field::FieldError> {
+        let mut scene = Self::default();
+        let mut first = 0;
+        for (instance, part, placement) in parts {
+            scene.append(part, &placement, instance, first)?;
+            let numbers = part.sides.keys().chain(part.components.keys());
+            first += numbers.max().map_or(0, |last| last + 1);
+        }
+        Ok(scene)
     }
 
     /// Converts a scene point to board millimetres (X, Y) and height above the board
@@ -838,7 +889,13 @@ pub struct Uploads {
     pub values: u64,
 }
 
-/// The last pick and all that it depends on.
+/// Whether a mesh is drawn as the edges of its triangles. A fully transparent model has no faces to
+/// see, and gets no lines either.
+fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
+    wireframe && m.component.is_some() && m.color[3] > 0.0
+}
+
+/// A point of the view with all that decides what is seen there ([`Scene3dView::pick_key`]).
 #[derive(Debug, Clone, PartialEq)]
 struct PickKey {
     at: Pos2,
@@ -848,6 +905,39 @@ struct PickKey {
     generation: u64,
     /// [`cut::Cuts::serial`].
     cut: u64,
+    /// Which materials are shown, if any are.
+    materials: Option<u64>,
+    /// How often the highlight was changed.
+    highlight: u64,
+    /// `None` for what is found in the scene as if all of it were solid.
+    setting: Option<fields::Setting>,
+}
+
+/// The last answer to a question that is asked again in every frame, and what it depends on.
+#[derive(Debug)]
+pub(crate) struct Remembered<K, T>(Option<(K, T)>);
+
+impl<K, T> Default for Remembered<K, T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq, T: Clone> Remembered<K, T> {
+    pub(crate) fn get(&self, key: &K) -> Option<T> {
+        let last = self.0.as_ref().filter(|(last, _)| last == key);
+        last.map(|(_, answer)| answer.clone())
+    }
+
+    /// Keeps an answer in place of the last one, and gives it back.
+    pub(crate) fn put(&mut self, key: K, answer: T) -> T {
+        self.0 = Some((key, answer.clone()));
+        answer
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.0 = None;
+    }
 }
 
 /// An interactive 3D view of a board. Keep it between frames.
@@ -915,6 +1005,9 @@ pub struct Scene3dView {
     /// Whether and how the materials given to [`Self::set_materials`] are shown.
     pub material_view: crate::material::MaterialView,
     materials: materials::Materials,
+    highlight: Option<Arc<MeshHighlight>>,
+    /// Rises with each change of `highlight`.
+    highlight_serial: u64,
     fields: fields::Fields,
     vectors: vectors::Vectors,
     not_fitted: Option<Arc<BTreeSet<usize>>>,
@@ -923,7 +1016,7 @@ pub struct Scene3dView {
     /// The components that the last frame was asked to highlight.
     selected: Arc<BTreeSet<usize>>,
     /// The component under a point, so that a resting pointer is picked once.
-    last_pick: Option<(PickKey, Option<usize>)>,
+    last_pick: Remembered<PickKey, Option<usize>>,
     #[cfg(test)]
     picks: u64,
 }
@@ -976,13 +1069,15 @@ impl Scene3dView {
             scale_bar: false,
             material_view: crate::material::MaterialView::default(),
             materials: materials::Materials::default(),
+            highlight: None,
+            highlight_serial: 0,
             fields: fields::Fields::default(),
             vectors: vectors::Vectors::default(),
             not_fitted: None,
             fitted: false,
             last: (Rect::NOTHING, [0.0; 16]),
             selected: Arc::default(),
-            last_pick: None,
+            last_pick: Remembered::default(),
             #[cfg(test)]
             picks: 0,
         }
@@ -1003,10 +1098,16 @@ impl Scene3dView {
 
     /// Forgets what was worked out for the scene as it was.
     fn scene_changed(&mut self) {
-        self.last_pick = None;
+        self.materials.scene_changed(&self.data);
+        self.instances_moved();
+    }
+
+    /// Forgets what depends on where the instances of the scene are.
+    fn instances_moved(&mut self) {
+        self.last_pick.forget();
         self.cuts.scene_changed();
         self.fields.scene_changed();
-        self.materials.scene_changed();
+        self.materials.scene_moved(&self.data);
         self.vectors.changed();
     }
 
@@ -1148,27 +1249,47 @@ impl Scene3dView {
         if self.shows_materials() {
             return self.part_of_region(rect, filter, at);
         }
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: filter.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
+        let key = if self.surroundings == Surroundings::Solid {
+            // The next frame of a field changes nothing then.
+            self.solid_key(rect, filter, at)
+        } else {
+            self.pick_key(rect, filter, at)
         };
-        if let Some((last, part)) = &self.last_pick
-            && *last == key
-        {
-            return *part;
+        if let Some(part) = self.last_pick.get(&key) {
+            return part;
         }
         #[cfg(test)]
         {
             self.picks += 1;
         }
         let (o, d) = self.ray_at(rect, at);
-        let part = self.data.pick_component(o, d, filter, &self.cuts.frame);
-        self.last_pick = Some((key, part));
-        part
+        let (o, d) = (o.map(f64::from), d.map(f64::from));
+        let (frame, data) = (self.field_frame(1.0), Arc::clone(&self.data));
+        let part = frame.pick_component(&data, filter, self.picker(), o, d);
+        self.last_pick.put(key, part)
+    }
+
+    /// What an answer about a point of the view depends on.
+    fn pick_key(&mut self, rect: Rect, filter: &Filter, at: Pos2) -> PickKey {
+        PickKey {
+            setting: Some(self.setting()),
+            ..self.solid_key(rect, filter, at)
+        }
+    }
+
+    /// The same for what is found as if all of the scene were solid ([`Self::solid`]).
+    fn solid_key(&mut self, rect: Rect, filter: &Filter, at: Pos2) -> PickKey {
+        PickKey {
+            at,
+            rect,
+            camera: self.camera,
+            filter: filter.clone(),
+            generation: self.data.generation,
+            cut: self.cuts.serial,
+            materials: self.material_serial(),
+            highlight: self.highlight_serial,
+            setting: None,
+        }
     }
 
     /// The ray of a point of the view, which lies in `rect`.
@@ -1253,10 +1374,12 @@ impl Scene3dView {
             let click = (response.interact_pointer_pos()).filter(|_| response.clicked());
             self.material_events(rect, &filter, pointer, click, &mut ev);
         }
+        if !is_captured && (self.is_aligning() || !self.is_measuring()) {
+            self.edit_pointer(rect, &filter, &response);
+        }
+        // Also while a part is dragged, so that its dimensions follow it.
+        self.sort_out();
         if !is_captured {
-            if self.is_aligning() || !self.is_measuring() {
-                self.edit_pointer(rect, &filter, &response);
-            }
             self.measure_pointer(ui, rect, &filter, &response);
         }
         ui.painter().rect_filled(rect, 0.0, self.background);
@@ -1265,7 +1388,7 @@ impl Scene3dView {
             && !is_choosing
             && let Some(p) = response.interact_pointer_pos()
         {
-            ev.pin_clicked = self.pin_at(p);
+            ev.pin_clicked = self.pin_at(p, rect, &filter);
         }
         self.selected = Arc::new(selected.clone());
         let fields = self.field_frame(ui.ctx().pixels_per_point());
@@ -1282,7 +1405,7 @@ impl Scene3dView {
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.failed;
-                let fields_failed = (g.fields.failed, g.vectors.failed);
+                let before = (g.fields.is_unavailable(), g.vectors.is_unavailable());
                 g.paint(
                     painter.gl(),
                     &data,
@@ -1296,7 +1419,8 @@ impl Scene3dView {
                     eye,
                     fwd,
                 );
-                if g.failed != failed || (g.fields.failed, g.vectors.failed) != fields_failed {
+                let after = (g.fields.is_unavailable(), g.vectors.is_unavailable());
+                if g.failed != failed || after != before {
                     // Let the host see [`Self::unavailable`] on an idle screen too.
                     ctx.request_repaint();
                 }
@@ -1395,9 +1519,10 @@ impl Look {
         }
     }
 
-    /// The tint of a mesh of the scene.
-    fn instance_tint(&self, m: &CpuMesh) -> [f32; 4] {
-        if self.instance == Some(m.id.instance) {
+    /// The tint of a mesh of the scene. One that is `painted` in the colour of its material keeps that,
+    /// to be found in the legend; the box and the handles tell what is selected then.
+    fn instance_tint(&self, m: &CpuMesh, painted: bool) -> [f32; 4] {
+        if self.instance == Some(m.id.instance) && !painted {
             INSTANCE_TINT
         } else {
             [0.0; 4]
@@ -1407,8 +1532,7 @@ impl Look {
     /// The colour of a component's lines, faded like the rest of the scene. `None` for a mesh
     /// drawn as faces.
     fn lines(&self, m: &CpuMesh, color: [f32; 4]) -> Option<[f32; 3]> {
-        // A fully transparent model has no faces to see, and gets no lines either.
-        if !self.wireframe || m.component.is_none() || m.color[3] <= 0.0 {
+        if !is_drawn_as_lines(self.wireframe, m) {
             return None;
         }
         let [r, g, b, amount] = self.fade;
@@ -1511,6 +1635,18 @@ mod selection_tests {
         assert_eq!(Look::surface(&gold, true), Look::surface(&exposed, true));
         // The board's own coating keeps its look.
         assert_eq!(Look::surface(&covered, false).0, Surface::CoveredCopper);
+    }
+
+    /// PV-MAT-4.1, PV-ASM-3.1
+    #[test]
+    fn a_selected_instance_keeps_the_colours_of_its_materials() {
+        let mut look = Look::new(NET_COLOR, Color32::BLACK, None);
+        look.instance = Some(0);
+        let part = mesh(Some(1), 0.0);
+        assert_eq!(look.instance_tint(&part, false), INSTANCE_TINT);
+        assert_eq!(look.instance_tint(&part, true), [0.0; 4]);
+        look.instance = Some(1);
+        assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
     }
 
     /// PV-V3D-4.5: only visible component models are drawn as lines, faded with the scene.
@@ -1779,7 +1915,7 @@ pub(crate) use gl::{Orphan, abandon, free_orphans};
 
 /// Whether a box lies wholly beyond one side of what a view-projection matrix shows. A box that
 /// is not finite is taken to be in view.
-fn out_of_view(vp: &[f32; 16], (low, high): &([f32; 3], [f32; 3])) -> bool {
+pub(crate) fn out_of_view(vp: &[f32; 16], (low, high): &([f32; 3], [f32; 3])) -> bool {
     // For each side, how far the corner nearest to it is inside, in clip coordinates.
     let row = |r: usize| [vp[r], vp[4 + r], vp[8 + r], vp[12 + r]];
     let w = row(3);
@@ -1819,7 +1955,6 @@ mod gl {
 
     use egui_glow::glow::{self, HasContext as _};
 
-    use super::materials::Piece;
     use super::{BufferKey, Scene3dData, upload_plan};
     use crate::field::Surroundings;
     use crate::field::gpu::FieldGpu;
@@ -1834,13 +1969,28 @@ mod gl {
     }
 
     impl Pass {
-        fn of(m: &super::CpuMesh) -> Self {
-            if m.surface == super::Surface::FlexLaminate {
+        /// `presence` is how much of the mesh is seen. Without its own surface, in one colour, it is
+        /// as opaque as that.
+        fn of(m: &super::CpuMesh, presence: f32, is_painted: bool) -> Self {
+            if presence < 1.0 {
+                Self::Translucent
+            } else if is_painted {
+                Self::Opaque
+            } else if m.surface == super::Surface::FlexLaminate {
                 Self::Film
             } else if m.surface == super::Surface::Model && m.color[3] < 0.999 {
                 Self::Translucent
             } else {
                 Self::Opaque
+            }
+        }
+
+        /// What a mesh is compared with by depth. A field has the depth of the mesh it is on, and was
+        /// drawn before a see-through one: that is left out where its field is.
+        fn depth(self, is_under: bool) -> u32 {
+            match self {
+                Self::Film | Self::Translucent if is_under => glow::LESS,
+                Self::Opaque | Self::Film | Self::Translucent => glow::LEQUAL,
             }
         }
 
@@ -2361,25 +2511,18 @@ mod gl {
                 let board = data.meshes.len();
                 let bodies = board + net.map_or(0, |n| n.meshes.len());
                 let mut offset = (0.0, 0.0);
-                // Each mesh with its material; one with several comes once for each.
+                // Each mesh with its own look or another one. With several materials it comes once for
+                // each.
                 let pieces = super::drawn(data, net, caps, filter, vp).into_iter();
                 let meshes: Vec<_> = pieces
                     .flat_map(|(i, m)| {
                         let cap = i.checked_sub(bodies).and_then(|k| caps.get(k));
                         let on_net = cap.map_or(i >= board, |c| c.on_net);
-                        let pieces = match (materials.filter(|_| !on_net), cap) {
-                            (None, _) => vec![None],
-                            (Some(all), None) => all.pieces(i).into_iter().map(Some).collect(),
-                            (Some(all), Some(cap)) => {
-                                let look = all.cut_face(cap.of).into_iter();
-                                look.map(|look| {
-                                    Some(Piece {
-                                        look,
-                                        indices: None,
-                                    })
-                                })
-                                .collect()
-                            }
+                        let pieces = if on_net {
+                            vec![None]
+                        } else {
+                            let of = cap.map_or(i, |c| c.of);
+                            fields.pieces(of, m, cap.is_some(), look.fade[3])
                         };
                         pieces.into_iter().map(move |piece| (i, m, piece))
                     })
@@ -2412,8 +2555,9 @@ mod gl {
                             None => super::material(m, selected),
                         };
                         let lines = match painted {
-                            Some(_) => None,
-                            None => look.lines(m, color),
+                            // Materials are shown on faces.
+                            Some(_) if materials.is_some() => None,
+                            Some(_) | None => look.lines(m, color),
                         };
                         if cap.is_some() && lines.is_some() {
                             // A model drawn as lines has no inside to see.
@@ -2423,15 +2567,11 @@ mod gl {
                         let ghost = match painted {
                             Some(look) => look.presence,
                             None if on_net => 1.0,
-                            None => fields.presence(cap.map_or(i, |c| c.of)),
+                            None => fields.presence(cap.map_or(i, |c| c.of), m.id),
                         };
                         // Lines are opaque, whatever the faces are.
-                        let own = match lines {
-                            _ if ghost < 1.0 => Pass::Translucent,
-                            Some(_) => Pass::Opaque,
-                            None if cap.is_some() || painted.is_some() => Pass::Opaque,
-                            None => Pass::of(m),
-                        };
+                        let is_flat = lines.is_some() || cap.is_some() || painted.is_some();
+                        let own = Pass::of(m, ghost, is_flat);
                         if own != pass || ghost <= 0.0 {
                             continue;
                         }
@@ -2459,7 +2599,9 @@ mod gl {
                             offset = wanted;
                         }
                         let clip = if on_net {
-                            (fields.cut.clip.as_ref()).filter(|c| c.cuts_overlay(m, data))
+                            fields
+                                .cut
+                                .of_overlay(cap.map_or(i.wrapping_sub(board), |c| c.of))
                         } else {
                             fields.cut.of(m)
                         };
@@ -2467,13 +2609,12 @@ mod gl {
                         gl.uniform_4_f32_slice(u.clip.as_ref(), planes.as_flattened());
                         let (mut tint, mut fade) = look.of(on_net);
                         if !on_net && cap.is_none() {
-                            tint = look.instance_tint(m);
+                            tint = look.instance_tint(m, painted.is_some());
                         }
                         if let Some([r, g, b]) = lines {
                             // Faded all the way to the line's colour: no light and shade.
                             fade = [r, g, b, 1.0];
-                        }
-                        if let Some(look) = painted {
+                        } else if let Some(look) = painted {
                             fade[3] = look.fade;
                         }
                         gl.uniform_4_f32_slice(u.tint.as_ref(), &tint);
@@ -2524,11 +2665,14 @@ mod gl {
                             emission[1],
                             emission[2],
                         );
+                        let is_under = !on_net && cap.is_none() && fields.is_under(i);
+                        gl.depth_func(own.depth(is_under));
                         if lines.is_some() {
                             up.draw_lines(gl, m);
                         } else {
                             up.draw(gl, range, own.hidden());
                         }
+                        gl.depth_func(glow::LEQUAL);
                     }
                     // A field covers opaque surfaces and lies under see-through ones. When it is
                     // seen through the board, it is drawn last and hidden by nothing else.
@@ -2549,7 +2693,8 @@ mod gl {
                             Some((up.vao, up.count))
                         };
                         let draws = fields.draws(data, filter, eye);
-                        self.fields.paint(gl, &draws, vp, fields.density, resident);
+                        self.fields
+                            .paint(gl, &draws, vp, fields.density, false, resident);
                         // As a field does, arrows and lines lie under what is see-through.
                         let below = vectors.layers(false);
                         self.vectors
@@ -2616,7 +2761,20 @@ mod gl {
                 };
                 let (color, _) = material(&mesh, &selected);
                 assert_eq!(color[3].to_bits(), alpha.to_bits());
-                assert_eq!(Pass::of(&mesh), pass, "alpha {alpha}");
+                assert_eq!(Pass::of(&mesh, 1.0, false), pass, "alpha {alpha}");
+            }
+        }
+
+        /// PV-FIELD-4.1
+        #[test]
+        fn a_see_through_mesh_leaves_the_field_on_it_as_it_is() {
+            for (pass, under) in [
+                (Pass::Opaque, glow::LEQUAL),
+                (Pass::Film, glow::LESS),
+                (Pass::Translucent, glow::LESS),
+            ] {
+                assert_eq!(pass.depth(true), under);
+                assert_eq!(pass.depth(false), glow::LEQUAL);
             }
         }
 
@@ -2991,6 +3149,32 @@ mod tests {
             requires: None,
             bounds: ([x, -1.0, -1.0], [x + 2.0, 1.0, 1.0]),
         }
+    }
+
+    #[test]
+    fn a_mesh_is_found_by_its_name_also_after_the_list_was_edited() {
+        let mut data = Scene3dData::default();
+        for i in 0..4 {
+            let mut mesh = cube(SceneLayer::Board, Surface::Model, 0.0);
+            mesh.id.index = i;
+            data.meshes.push(mesh);
+        }
+        let place = |data: &Scene3dData, index| {
+            let id = MeshId {
+                index,
+                ..MeshId::default()
+            };
+            assert!(data.mesh(id).is_none_or(|m| m.id == id));
+            data.mesh_index(id)
+        };
+        assert_eq!([0, 3, 9].map(|i| place(&data, i)), [Some(0), Some(3), None]);
+        data.meshes.swap(0, 3);
+        data.meshes.remove(1);
+        let mut late = cube(SceneLayer::Board, Surface::Model, 0.0);
+        late.id.index = 9;
+        data.meshes.push(late);
+        let now = [0, 1, 2, 3, 9].map(|i| place(&data, i));
+        assert_eq!(now, [Some(2), None, Some(1), Some(0), Some(3)]);
     }
 
     fn all_layers() -> Filter {

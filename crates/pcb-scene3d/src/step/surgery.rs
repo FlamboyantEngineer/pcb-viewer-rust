@@ -8,17 +8,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::source::{
-    BodyKind, Coedge, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, distance,
+    BodyKind, Coedge, Flat, Frame, OpenLoop, SEW_MM, Shape, Source, Surface, Vec3, distance, half,
     plane_through,
 };
-use super::text::{Draft, Name, real, string};
-use super::{Index, TOLERANCE_MM, sound_records};
+use super::text::{Draft, Name, last_name, real, string};
+use super::{Index, TOLERANCE_MM};
 use crate::edit::EditError;
 use crate::feature::Feature;
 use crate::loaders::ModelError;
 use crate::math::{Mat4, apply, cross, dot, sub};
+use crate::nearest::between_segments;
 
 /// What an edit made.
+#[derive(Default)]
 pub(crate) struct Edited {
     /// The new file.
     pub text: String,
@@ -26,6 +28,8 @@ pub(crate) struct Edited {
     pub bodies: BTreeSet<u64>,
     /// The faces of the new file that were not in the old one.
     pub faces: BTreeSet<u64>,
+    /// Whether these bodies came as they are from outside.
+    pub is_given: bool,
     /// What became several.
     pub split: BTreeMap<Feature, Vec<Feature>>,
     /// What was chosen here, rather than read or given.
@@ -89,34 +93,30 @@ fn holders(draft: &Draft, item: u64) -> Vec<u64> {
     users
 }
 
-/// Gives an item the styles of another one.
+/// Gives an item the look of another one, unless that has none of its own.
 fn style_like(draft: &mut Draft, like: u64, item: u64) -> bool {
-    let mut styled = false;
-    for style in draft.users(like) {
-        if draft.kind(style) != "STYLED_ITEM" {
-            continue;
-        }
-        let new = draft.copy(style, |n| {
+    let styles = draft.styles_of(like);
+    for style in &styles {
+        let new = draft.plain_style(*style, |n| {
             if n == like {
                 Name::Be(vec![item])
             } else {
                 Name::Keep
             }
         });
-        for list in draft.users(style) {
+        let new = draft.add(&new);
+        for list in draft.users(*style) {
             if draft.kind(list) == "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION" {
-                exchange(draft, list, &BTreeSet::new(), Some(style), &[new]);
+                exchange(draft, list, &BTreeSet::new(), Some(*style), &[new]);
             }
         }
-        styled = true;
     }
-    styled
+    !styles.is_empty()
 }
 
 /// A flat face to be: its outer loop and the loops of its holes.
 struct Cap {
     plane: Frame,
-    outline: Vec<Vec3>,
     loops: Vec<OpenLoop>,
 }
 
@@ -153,7 +153,28 @@ fn is_inside(plane: &Frame, outline: &[Vec3], p: Vec3) -> bool {
     inside
 }
 
+/// A point of `line` that is not on `outline`, where being inside means something.
+fn point_off(line: &[Vec3], outline: &[Vec3]) -> Option<Vec3> {
+    let middles = line.windows(2).map(|p| half(p[0], p[1]));
+    let mut points = line.iter().copied().chain(middles);
+    points.find(|p| {
+        outline.windows(2).all(|side| {
+            let (_, near) = between_segments((*p, *p), (side[0], side[1]));
+            distance(*p, near) > SEW_MM
+        })
+    })
+}
+
+/// A loop that has its place among the caps.
+struct Placed {
+    plane: Frame,
+    outline: Vec<Vec3>,
+    cap: usize,
+    is_hole: bool,
+}
+
 /// The flat faces that close some loops: each loop on its own, or as a hole of the one around it.
+/// What stands in a hole is a face again.
 fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>, EditError> {
     let mut found = Vec::new();
     for open in loops {
@@ -162,7 +183,7 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
             return Err(boundary("these edges do not close a loop", ids));
         }
         let line = line_of(source, shape, &open.edges);
-        let Some((plane, off)) = plane_through(&line) else {
+        let Some(Flat { frame, off, area }) = plane_through(&line) else {
             return Err(boundary("these edges enclose no area", ids));
         };
         if off > SEW_MM {
@@ -172,34 +193,48 @@ fn caps(source: &Source, shape: &Shape, loops: Vec<OpenLoop>) -> Result<Vec<Cap>
                 gap_mm: Some(off),
             });
         }
-        let size = line.iter().map(|p| distance(*p, plane.origin));
-        found.push((size.fold(0.0, f64::max), plane, line, open));
+        found.push((area, frame, line, open));
     }
     found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out: Vec<Cap> = Vec::new();
+    let mut caps: Vec<Cap> = Vec::new();
+    let mut placed: Vec<Placed> = Vec::new();
     for (_, plane, outline, open) in found {
-        let around = out.iter_mut().find(|cap| {
+        let is_around = |other: &&Placed| {
             let off = outline
                 .iter()
-                .map(|p| dot(sub(*p, cap.plane.origin), cap.plane.axis).abs());
-            off.fold(0.0, f64::max) <= SEW_MM && is_inside(&cap.plane, &cap.outline, outline[0])
-        });
-        match around {
-            Some(cap) if dot(cap.plane.axis, plane.axis) < 0.0 => cap.loops.push(open),
+                .map(|p| dot(sub(*p, other.plane.origin), other.plane.axis).abs());
+            off.fold(0.0, f64::max) <= SEW_MM
+                && point_off(&outline, &other.outline)
+                    .is_some_and(|p| is_inside(&other.plane, &other.outline, p))
+        };
+        // The smallest one around it is the one it lies in.
+        let around = placed.iter().rev().find(is_around);
+        let (cap, is_hole) = match around.filter(|a| !a.is_hole) {
+            Some(around) if dot(around.plane.axis, plane.axis) < 0.0 => (around.cap, true),
             Some(_) => {
                 return Err(boundary(
                     "one loop lies in another and runs the same way, so that neither is a hole",
                     open.edges.iter().map(|e| e.edge),
                 ));
             }
-            None => out.push(Cap {
+            None => (caps.len(), false),
+        };
+        if is_hole {
+            caps[cap].loops.push(open);
+        } else {
+            caps.push(Cap {
                 plane,
-                outline,
                 loops: vec![open],
-            }),
+            });
         }
+        placed.push(Placed {
+            plane,
+            outline,
+            cap,
+            is_hole,
+        });
     }
-    Ok(out)
+    Ok(caps)
 }
 
 /// Writes a flat face. `edge` gives the entity for each edge, and `is_turned` is that of the shell.
@@ -369,10 +404,7 @@ fn exchange_faces(
     let out: BTreeSet<u64> = gone.iter().map(|f| listed(draft, *f)).collect();
     let last = read.faces.last().map(|f| listed(draft, *f));
     exchange(draft, shell, &out, last, new);
-    let mut roots: Vec<u64> = out.into_iter().collect();
-    roots.extend(gone);
-    roots.sort_unstable();
-    roots.dedup();
+    let roots: BTreeSet<u64> = out.union(gone).copied().collect();
     draft
         .remove(&roots)
         .map_err(|user| needed_by(draft, user))?;
@@ -436,9 +468,9 @@ pub(crate) fn close(
         text: draft.finish(),
         bodies: BTreeSet::from([read.body]),
         faces: new.into_iter().collect(),
-        split: BTreeMap::new(),
         inferred,
         lost: draft.lost,
+        ..Edited::default()
     })
 }
 
@@ -573,18 +605,23 @@ pub(crate) fn sew(
     let mut draft = draft(source)?;
     let faces: Vec<u64> = patch.shells()[&patch_shell].faces.clone();
     let named: Vec<u64> = faces.iter().map(|f| listed(&from, *f)).collect();
-    let ids = import(
-        &mut draft,
-        &from,
-        &named,
-        &known,
-        source.shells()[&shell].body,
-    );
+    let read = &source.shells()[&shell];
+    // The look of the whole patch, for faces without one of their own.
+    let sewn = &patch.shells()[&patch_shell];
+    let whole = [sewn.body, patch_shell]
+        .map(|of| from.styles_of(of))
+        .into_iter()
+        .find(|styles| !styles.is_empty());
+    let mut looks = Vec::new();
+    for face in faces.iter().filter(|f| from.styles_of(**f).is_empty()) {
+        looks.extend(whole.iter().flatten().map(|style| (*style, *face)));
+    }
+    let ids = import(&mut draft, &from, &named, &known, &looks, read.body);
     for (old, new) in &ids {
         if from.kind(*old) == "ORIENTED_EDGE" {
             let edge = from.closure(&[*old], &HashMap::new());
             if edge.iter().any(|e| reversed.contains(e)) {
-                turn_edge(&mut draft, *new);
+                turn_over(&mut draft, *new);
             }
         }
     }
@@ -600,20 +637,26 @@ pub(crate) fn sew(
             );
         }
     }
-    let named: Vec<u64> = named.iter().map(|f| ids[f]).collect();
+    let mut named: Vec<u64> = named.iter().map(|f| ids[f]).collect();
+    // The outside of the patch is that of the body, whichever way each shell is used.
+    if read.is_turned != sewn.is_turned {
+        for face in &mut named {
+            *face = turned_face(&mut draft, *face);
+        }
+    }
     let made = exchange_faces(&mut draft, source, shell, gone, &named, is_closed)?;
     Ok(Edited {
         text: draft.finish(),
-        bodies: BTreeSet::from([source.shells()[&shell].body]),
+        bodies: BTreeSet::from([read.body]),
         faces: new.into_iter().collect(),
-        split: BTreeMap::new(),
         inferred: made.then(|| MADE_SOLID.to_owned()).into_iter().collect(),
         lost: draft.lost,
+        ..Edited::default()
     })
 }
 
-/// Turns an `ORIENTED_EDGE` over.
-fn turn_edge(draft: &mut Draft, id: u64) {
+/// Turns an `ORIENTED_EDGE` or `ORIENTED_FACE` over.
+fn turn_over(draft: &mut Draft, id: u64) {
     let text = draft.statement(id);
     let turned = [(".T.", ".F."), (".F.", ".T.")]
         .into_iter()
@@ -626,49 +669,69 @@ fn turn_edge(draft: &mut Draft, id: u64) {
     }
 }
 
+/// What a shell names for a face that it has with its other side out. `listed` is what named it.
+fn turned_face(draft: &mut Draft, listed: u64) -> u64 {
+    if draft.kind(listed) == "ORIENTED_FACE" {
+        turn_over(draft, listed);
+        return listed;
+    }
+    draft.add(&format!("ORIENTED_FACE('',*,#{listed},.F.)"))
+}
+
 fn donor(source: &Source) -> Result<Draft<'_>, EditError> {
     Draft::new(source.text()).ok_or(EditError::Damaged(ModelError::Damaged))
 }
 
-/// Brings entities of another file in with what they are made of and their styles.
+/// Brings entities of another file in with what they are made of and how they look. `looks` has
+/// more styles, each with the entity that it is to be for.
 fn import(
     draft: &mut Draft,
     from: &Draft,
     roots: &[u64],
     known: &HashMap<u64, u64>,
+    looks: &[(u64, u64)],
     beside: u64,
 ) -> HashMap<u64, u64> {
     let mut ids = from.closure(roots, known);
-    let styles: BTreeSet<u64> = ids
+    let own = ids.iter().flat_map(|id| {
+        let styles = from.styles_of(*id).into_iter();
+        styles.map(|style| (style, *id))
+    });
+    let styles: Vec<(u64, u64)> = own.chain(looks.iter().copied()).collect();
+    // All that the styles use but what they are for and what they go over.
+    let mut parts = Vec::new();
+    for (style, _) in &styles {
+        from.plain_style(*style, |n| {
+            parts.push(n);
+            Name::Keep
+        });
+    }
+    let of: BTreeSet<u64> = styles
         .iter()
-        .flat_map(|id| from.users(*id))
-        .filter(|u| from.kind(*u) == "STYLED_ITEM" && !ids.contains(u))
+        .filter_map(|(s, _)| from.subject(*s))
         .collect();
-    let styles: Vec<u64> = styles.into_iter().collect();
-    ids.extend(from.closure(&styles, known));
+    parts.retain(|n| !of.contains(n));
+    ids.extend(from.closure(&parts, known));
     let to = draft.import(from, &ids, known);
-    if !styles.is_empty() {
-        let list: Vec<String> = styles.iter().map(|s| format!("#{}", to[s])).collect();
-        let context = holders(draft, beside)
-            .first()
-            .and_then(|h| last_name(draft.statement(*h)));
-        if let Some(context) = context {
-            draft.add(&format!(
-                "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{context})",
-                list.join(",")
-            ));
-        }
+    let mut list = Vec::new();
+    for (style, item) in styles {
+        let of = from.subject(style);
+        let new = from.plain_style(style, |n| {
+            let n = if Some(n) == of { item } else { n };
+            to.get(&n).map_or(Name::Drop, |n| Name::Be(vec![*n]))
+        });
+        list.push(format!("#{}", draft.add(&new)));
+    }
+    let context = holders(draft, beside)
+        .first()
+        .and_then(|h| last_name(draft.statement(*h)));
+    if let Some(context) = context.filter(|_| !list.is_empty()) {
+        draft.add(&format!(
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{context})",
+            list.join(",")
+        ));
     }
     to
-}
-
-fn last_name(statement: &str) -> Option<u64> {
-    let at = statement.rfind('#')? + 1;
-    let digits = statement[at..]
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
-    statement[at..at + digits].parse().ok()
 }
 
 /// Cones carry their angle in the unit of their file, which is not converted.
@@ -678,13 +741,7 @@ fn same_angles(source: &Source, other: &Source) -> Result<(), EditError> {
     if !has_cone(other) {
         return Ok(());
     }
-    let degrees = |s: &Source| {
-        let (data, _) = sound_records(s.text()).map_err(EditError::Damaged)?;
-        Ok(super::repair::angles_are_degrees(&Index::new(
-            &data.entities,
-        )))
-    };
-    if degrees(source)? == degrees(other)? {
+    if source.is_in_degrees() == other.is_in_degrees() {
         return Ok(());
     }
     Err(EditError::Unsupported(
@@ -692,8 +749,8 @@ fn same_angles(source: &Source, other: &Source) -> Result<(), EditError> {
     ))
 }
 
-/// Cuts a body in two along closed loops of its edges, and closes both sides with the same flat
-/// faces. `names` gives the bodies names, each by one of its faces.
+/// Cuts a body along closed loops of its edges, and closes what comes apart with the same flat
+/// faces on both sides. `names` gives the bodies names, each by one of its faces.
 pub(crate) fn split(
     source: &Source,
     shape: &Shape,
@@ -729,36 +786,106 @@ pub(crate) fn split(
     if !strange.is_empty() {
         return Err(boundary("these edges are not of the body", strange));
     }
-    let pieces = pieces(source, shell, &uses, cut);
-    // The piece that has one side of every edge of the cut; the others hang together by the new
-    // faces.
-    let borders = |piece: &BTreeSet<u64>| {
-        cut.iter()
-            .all(|e| uses[e].iter().filter(|(f, _)| piece.contains(f)).count() == 1)
-    };
-    let apart: Vec<&BTreeSet<u64>> = pieces.iter().filter(|p| borders(p)).collect();
-    let own = match (&apart[..], pieces.len()) {
-        ([one], _) => (*one).clone(),
-        ([a, b], 2) => (if a.len() <= b.len() { *a } else { *b }).clone(),
-        _ => {
-            return Err(boundary(
-                "the body stays in one piece, or falls into pieces that do not meet along the \
-                 whole cut",
-                cut.iter().copied(),
-            ));
-        }
-    };
     let faces: BTreeSet<u64> = source.shells()[&shell].faces.iter().copied().collect();
-    let rest: BTreeSet<u64> = faces.difference(&own).copied().collect();
     for (face, _) in names {
         if !faces.contains(face) {
             return Err(EditError::NotFound(vec![Feature::Face(*face)]));
         }
     }
+    let caps_of = |side: &BTreeSet<u64>| {
+        let others = faces.difference(side).copied().collect();
+        caps(source, shape, source.open_loops_without(shell, &others))
+    };
+    let (kept, freed) = sides(pieces(source, shell, &uses, cut), &uses, cut, caps_of)?;
+    let mut out = Edited {
+        bodies: BTreeSet::from([body]),
+        ..Edited::default()
+    };
     let mut draft = draft(source)?;
-    // The piece gets edges and corners of its own.
+    let written = name_of(draft.statement(body));
+    let name = |side: &BTreeSet<u64>| {
+        let given = names.iter().find(|(f, _)| side.contains(f));
+        given.map_or_else(|| written.clone(), |(_, name)| string(name))
+    };
+    let mut put_caps = |draft: &mut Draft, side: &BTreeSet<u64>, own: &HashMap<u64, u64>| {
+        let mut made = Vec::new();
+        for cap in caps_of(side)? {
+            let edge = |e: u64| own.get(&e).copied().unwrap_or(e);
+            let face = write_cap(draft, &cap, read.mm_per_unit, false, edge);
+            let beside = cap.loops[0].edges.first().map(|e| &uses[&e.edge]);
+            let beside = beside.and_then(|u| u.iter().find(|(f, _)| side.contains(f)));
+            if let Some((beside, _)) = beside {
+                style_like(draft, *beside, face);
+            }
+            if side != &kept {
+                out.inferred.push(cap_note(&cap));
+            }
+            out.faces.insert(face);
+            made.push(face);
+        }
+        Ok::<_, EditError>(made)
+    };
+    let mut apart: BTreeMap<Feature, Vec<Feature>> = BTreeMap::new();
+    let mut gone = BTreeSet::new();
+    let mut new_bodies = Vec::new();
+    for side in &freed {
+        let own = own_edges(&mut draft, source, side, cut);
+        let made = put_caps(&mut draft, side, &own)?;
+        let listed: BTreeSet<u64> = side.iter().map(|f| listed(&draft, *f)).collect();
+        let members: Vec<String> = (listed.iter().chain(&made))
+            .map(|f| format!("#{f}"))
+            .collect();
+        gone.extend(listed);
+        let new_shell = draft.add(&format!("CLOSED_SHELL('',({}))", members.join(",")));
+        let new = draft.add(&format!(
+            "MANIFOLD_SOLID_BREP('{}',#{new_shell})",
+            name(side)
+        ));
+        style_like(&mut draft, body, new);
+        new_bodies.push(new);
+        let mut add = |of: Feature, new: Feature| {
+            apart.entry(of).or_insert_with(|| vec![of]).push(new);
+        };
+        add(Feature::Body(body), Feature::Body(new));
+        add(Feature::Shell(shell), Feature::Shell(new_shell));
+        for edge in cut.iter().filter(|e| own.contains_key(e)) {
+            add(Feature::Edge(*edge), Feature::Edge(own[edge]));
+        }
+    }
+    let made = put_caps(&mut draft, &kept, &HashMap::new())?;
+    exchange(&mut draft, shell, &gone, None, &made);
+    draft.set(
+        body,
+        format!("#{body}=MANIFOLD_SOLID_BREP('{}',#{shell});", name(&kept)),
+    );
+    for holder in holders(&draft, body) {
+        exchange(
+            &mut draft,
+            holder,
+            &BTreeSet::new(),
+            Some(body),
+            &new_bodies,
+        );
+    }
+    out.bodies.extend(new_bodies);
+    out.split = apart;
+    out.text = draft.finish();
+    out.lost = draft.lost;
+    Ok(out)
+}
+
+/// Gives a side of a cut edges and corners of its own. Returns the new entity for each.
+fn own_edges(
+    draft: &mut Draft,
+    source: &Source,
+    side: &BTreeSet<u64>,
+    cut: &BTreeSet<u64>,
+) -> HashMap<u64, u64> {
+    let edges = side.iter().flat_map(|f| source.faces()[f].edges());
+    let (on_cut, others): (BTreeSet<u64>, BTreeSet<u64>) =
+        edges.map(|e| e.edge).partition(|e| cut.contains(e));
     let mut copies: HashMap<u64, u64> = HashMap::new();
-    for edge in cut {
+    for edge in &on_cut {
         for vertex in source.edges()[edge].vertices {
             copies
                 .entry(vertex)
@@ -768,108 +895,77 @@ pub(crate) fn split(
     let own_name = |copies: &HashMap<u64, u64>, n: u64| {
         copies.get(&n).map_or(Name::Keep, |c| Name::Be(vec![*c]))
     };
-    for edge in cut {
-        let copy = draft.copy(*edge, |n| own_name(&copies, n));
-        copies.insert(*edge, copy);
+    for edge in on_cut {
+        let copy = draft.copy(edge, |n| own_name(&copies, n));
+        copies.insert(edge, copy);
     }
-    let own_edges: BTreeSet<u64> = own
-        .iter()
-        .flat_map(|f| source.faces()[f].edges().map(|e| e.edge))
-        .filter(|e| !cut.contains(e))
-        .collect();
-    for edge in own_edges {
+    for edge in others {
         let touches = |v: &u64| copies.contains_key(v);
         if source.edges()[&edge].vertices.iter().any(touches) {
             draft.rename(edge, |n| own_name(&copies, n));
         }
     }
-    let of_faces = draft.closure(&own.iter().copied().collect::<Vec<_>>(), &HashMap::new());
+    let of_faces = draft.closure(&side.iter().copied().collect::<Vec<_>>(), &HashMap::new());
     for id in of_faces {
         if draft.kind(id) == "ORIENTED_EDGE" {
             draft.rename(id, |n| own_name(&copies, n));
         }
     }
-    let mut new_faces = BTreeSet::new();
-    let mut inferred = Vec::new();
-    let mut close_side = |draft: &mut Draft, without: &BTreeSet<u64>, is_own: bool| {
-        let loops = source.open_loops_without(shell, without);
-        let mut made = Vec::new();
-        for cap in caps(source, shape, loops)? {
-            let edge = |e: u64| if is_own { copies[&e] } else { e };
-            let face = write_cap(draft, &cap, read.mm_per_unit, false, edge);
-            let beside = cap.loops[0].edges.first().map(|e| &uses[&e.edge]);
-            let beside = beside.and_then(|u| u.iter().find(|(f, _)| !without.contains(f)));
-            if let Some((beside, _)) = beside {
-                style_like(draft, *beside, face);
-            }
-            if is_own {
-                inferred.push(cap_note(&cap));
-            }
-            new_faces.insert(face);
-            made.push(face);
-        }
-        Ok::<_, EditError>(made)
+    copies
+}
+
+type Faces = BTreeSet<u64>;
+
+/// The faces that keep the body of a cut, and those of each new body. One piece has a side of every
+/// edge of the cut. The others stand on it, and only those that one new face joins are one thing.
+fn sides(
+    pieces: Vec<Faces>,
+    uses: &BTreeMap<u64, Vec<(u64, bool)>>,
+    cut: &BTreeSet<u64>,
+    caps_of: impl Fn(&Faces) -> Result<Vec<Cap>, EditError>,
+) -> Result<(Faces, Vec<Faces>), EditError> {
+    let borders = |piece: &Faces| {
+        cut.iter()
+            .all(|e| uses[e].iter().filter(|(f, _)| piece.contains(f)).count() == 1)
     };
-    let own_caps = close_side(&mut draft, &rest, true)?;
-    let rest_caps = close_side(&mut draft, &own, false)?;
-    let listed_own: BTreeSet<u64> = own.iter().map(|f| listed(&draft, *f)).collect();
-    exchange(&mut draft, shell, &listed_own, None, &rest_caps);
-    let members: Vec<String> = listed_own
-        .iter()
-        .chain(&own_caps)
-        .map(|f| format!("#{f}"))
-        .collect();
-    let new_shell = draft.add(&format!("CLOSED_SHELL('',({}))", members.join(",")));
-    let written = name_of(draft.statement(body));
-    let name = |side: &BTreeSet<u64>| {
-        let given = names.iter().find(|(f, _)| side.contains(f));
-        given.map_or_else(|| written.clone(), |(_, name)| string(name))
+    let middle = match (pieces.iter().filter(|p| borders(p)).count(), pieces.len()) {
+        (1, _) => pieces.iter().position(borders),
+        (2, 2) => Some(usize::from(pieces[0].len() > pieces[1].len())),
+        _ => None,
     };
-    let new_body = draft.add(&format!(
-        "MANIFOLD_SOLID_BREP('{}',#{new_shell})",
-        name(&own)
-    ));
-    draft.set(
-        body,
-        format!("#{body}=MANIFOLD_SOLID_BREP('{}',#{shell});", name(&rest)),
-    );
-    for holder in holders(&draft, body) {
-        exchange(
-            &mut draft,
-            holder,
-            &BTreeSet::new(),
-            Some(body),
-            &[new_body],
-        );
+    let Some(middle) = middle else {
+        return Err(boundary(
+            "the body stays in one piece, or falls into pieces that do not meet along the whole \
+             cut",
+            cut.iter().copied(),
+        ));
+    };
+    let mut others = pieces;
+    let middle = others.remove(middle);
+    for cap in caps_of(&others.iter().flatten().copied().collect())? {
+        let edges: BTreeSet<u64> = cap
+            .loops
+            .iter()
+            .flat_map(|l| &l.edges)
+            .map(|e| e.edge)
+            .collect();
+        let touches = |piece: &mut Faces| {
+            let mut users = edges.iter().flat_map(|e| &uses[e]);
+            users.any(|(f, _)| piece.contains(f))
+        };
+        let joined: Faces = others.extract_if(.., touches).flatten().collect();
+        others.push(joined);
     }
-    style_like(&mut draft, body, new_body);
-    let edges = cut.iter().map(|e| {
-        (
-            Feature::Edge(*e),
-            vec![Feature::Edge(*e), Feature::Edge(copies[e])],
-        )
-    });
-    let mut split: BTreeMap<Feature, Vec<Feature>> = edges.collect();
-    split.insert(
-        Feature::Body(body),
-        vec![Feature::Body(body), Feature::Body(new_body)],
-    );
-    split.insert(
-        Feature::Shell(shell),
-        vec![Feature::Shell(shell), Feature::Shell(new_shell)],
-    );
-    Ok(Edited {
-        text: draft.finish(),
-        bodies: BTreeSet::from([body, new_body]),
-        faces: new_faces,
-        split,
-        inferred,
-        lost: draft.lost,
+    others.sort_by_key(|piece| piece.first().copied());
+    Ok(match <[Faces; 1]>::try_from(others) {
+        Ok([other]) => (other, vec![middle]),
+        // The one that the others stood on is still the body.
+        Err(others) => (middle, others),
     })
 }
 
 /// The faces of a shell that hang together when it is cut along some edges.
-fn pieces(
+pub(crate) fn pieces(
     source: &Source,
     shell: u64,
     uses: &BTreeMap<u64, Vec<(u64, bool)>>,
@@ -920,7 +1016,7 @@ pub(crate) fn replace(
         ));
     }
     let roots: Vec<u64> = with.bodies().keys().copied().collect();
-    let ids = import(&mut draft, &from, &roots, &HashMap::new(), first);
+    let ids = import(&mut draft, &from, &roots, &HashMap::new(), &[], first);
     let new: Vec<u64> = roots.iter().map(|b| ids[b]).collect();
     for (old, body) in roots.iter().zip(&new) {
         let is_plain =
@@ -932,17 +1028,16 @@ pub(crate) fn replace(
     for place in places {
         exchange(&mut draft, place, bodies, None, &new);
     }
-    let gone: Vec<u64> = bodies.iter().copied().collect();
     draft
-        .remove(&gone)
+        .remove(bodies)
         .map_err(|user| needed_by(&draft, user))?;
     Ok(Edited {
         text: draft.finish(),
         bodies: new.into_iter().collect(),
         faces: with.faces().keys().map(|f| ids[f]).collect(),
-        split: BTreeMap::new(),
-        inferred: Vec::new(),
+        is_given: true,
         lost: draft.lost,
+        ..Edited::default()
     })
 }
 
@@ -954,60 +1049,106 @@ pub(crate) fn extract(
     faces: &BTreeSet<u64>,
 ) -> Result<String, EditError> {
     let mut draft = draft(source)?;
-    for (&body, read) in source.bodies() {
-        if whole.contains(&body) {
-            continue;
-        }
-        let own = read.shells.iter().filter_map(|s| source.shells().get(s));
+    let gone: BTreeSet<u64> = (source.bodies().keys().copied())
+        .filter(|body| !whole.contains(body))
+        .collect();
+    // What stands for the bodies that go, in each list of them.
+    let mut places: BTreeMap<u64, HashMap<u64, u64>> = BTreeMap::new();
+    for &body in &gone {
         let mut named = Vec::new();
-        for shell in own {
+        for id in &source.bodies()[&body].shells {
+            let shell = &source.shells()[id];
             for face in shell.faces.iter().filter(|f| faces.contains(f)) {
                 let face = listed(&draft, *face);
                 named.push(if shell.is_turned {
-                    draft.add(&format!("ORIENTED_FACE('',*,#{face},.F.)"))
+                    turned_face(&mut draft, face)
                 } else {
                     face
                 });
             }
         }
-        let mut new = Vec::new();
-        if !named.is_empty() {
-            let named: Vec<String> = named.iter().map(|f| format!("#{f}")).collect();
-            let shell = draft.add(&format!("OPEN_SHELL('',({}))", named.join(",")));
-            let name = name_of(draft.statement(body));
-            let model = format!("SHELL_BASED_SURFACE_MODEL('{name}',(#{shell}))");
-            let model = draft.add(&model);
-            style_like(&mut draft, body, model);
-            new.push(model);
+        for place in holders(&draft, body) {
+            places.entry(place).or_default();
         }
-        let places = holders(&draft, body);
-        for place in places {
-            exchange(&mut draft, place, &BTreeSet::from([body]), None, &new);
-            if !new.is_empty() && draft.kind(place) == "ADVANCED_BREP_SHAPE_REPRESENTATION" {
-                draft.become_a(place, "SHAPE_REPRESENTATION");
+        if named.is_empty() {
+            continue;
+        }
+        let named: Vec<String> = named.iter().map(|f| format!("#{f}")).collect();
+        let shell = draft.add(&format!("OPEN_SHELL('',({}))", named.join(",")));
+        let name = name_of(draft.statement(body));
+        let model = format!("SHELL_BASED_SURFACE_MODEL('{name}',(#{shell}))");
+        let model = draft.add(&model);
+        let looks = [&[body][..], &source.bodies()[&body].shells].concat();
+        for of in looks {
+            if style_like(&mut draft, of, model) {
+                break;
             }
         }
-        draft
-            .remove(&[body])
-            .map_err(|user| needed_by(&draft, user))?;
+        for place in holders(&draft, body) {
+            places.entry(place).or_default().insert(body, model);
+        }
     }
+    for (place, new) in places {
+        if !new.is_empty() && draft.kind(place) == "ADVANCED_BREP_SHAPE_REPRESENTATION" {
+            draft.become_a(place, "SHAPE_REPRESENTATION");
+        }
+        draft.rename(place, |n| match new.get(&n) {
+            Some(new) => Name::Be(vec![*new]),
+            None if gone.contains(&n) => Name::Drop,
+            None => Name::Keep,
+        });
+    }
+    draft
+        .remove(&gone)
+        .map_err(|user| needed_by(&draft, user))?;
     Ok(draft.finish())
 }
 
-/// The file with its geometry moved. The placement is in millimetres.
-pub(crate) fn moved(source: &Source, by: &Mat4) -> Result<String, EditError> {
-    let (data, _) = sound_records(source.text()).map_err(EditError::Damaged)?;
-    let index = Index::new(&data.entities);
+/// Whether an entity of this kind is somewhere, or points somewhere.
+fn is_placed(kind: &str) -> bool {
+    matches!(
+        kind,
+        "CARTESIAN_POINT" | "DIRECTION" | "AXIS1_PLACEMENT" | "AXIS2_PLACEMENT_3D"
+    )
+}
+
+/// The file with its bodies moved by some placements in millimetres. `way_of` has the place of that of
+/// each body in `ways`.
+pub(crate) fn moved(
+    source: &Source,
+    ways: &[Mat4],
+    way_of: &BTreeMap<u64, usize>,
+) -> Result<String, EditError> {
+    source
+        .with_records(|index| moved_with(source, index, ways, way_of))
+        .map_err(EditError::Damaged)?
+}
+
+fn moved_with(
+    source: &Source,
+    index: &Index,
+    ways: &[Mat4],
+    way_of: &BTreeMap<u64, usize>,
+) -> Result<String, EditError> {
     let mut draft = donor(source)?;
-    let mut turn = *by;
-    turn[12..15].fill(0.0);
-    let roots: Vec<u64> = source.bodies().keys().copied().collect();
-    let scale = source
-        .bodies()
-        .values()
-        .next()
-        .map_or(1.0, |b| b.mm_per_unit);
-    for id in draft.closure(&roots, &HashMap::new()) {
+    // The first body that has each entity.
+    let mut owners: BTreeMap<u64, u64> = BTreeMap::new();
+    for &body in way_of.keys() {
+        for id in draft.closure(&[body], &HashMap::new()) {
+            let owner = *owners.entry(id).or_insert(body);
+            if way_of[&owner] != way_of[&body] && is_placed(&draft.kind(id)) {
+                return Err(EditError::Unsupported(format!(
+                    "bodies #{owner} and #{body} of the geometry share #{id} and stand apart; \
+                     give them one by one"
+                )));
+            }
+        }
+    }
+    for (id, body) in owners {
+        let by = &ways[way_of[&body]];
+        let scale = source.bodies()[&body].mm_per_unit;
+        let mut turn = *by;
+        turn[12..15].fill(0.0);
         let triple = |kind: &str, v: Vec3| {
             let [x, y, z] = v.map(real);
             format!("{kind}('',({x},{y},{z}))")

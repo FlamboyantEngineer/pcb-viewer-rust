@@ -18,7 +18,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.4** `Playback::step` pauses one frame on or back. Past an end it goes on at the other one, except
   in the mode that plays once.
 - **40.5** The slider of `frame_controls` stops at frames only. Beside it stands the name of the frame,
-  and pointing at that gives the exact one. The row has one size for all frames.
+  and pointing at that gives the exact one. The row has one size for all frames and, while the playback
+  is smooth, for all instants between them.
 - **40.6** `FrameSequence::select` shows only a frame that is in the list with exactly the same parts.
 - **40.7** A repaint is asked for only while playing, at the time the next frame is due, or at once
   while the playback is smooth (40.12). While paused or
@@ -30,10 +31,12 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
   (PV-FIELD-33).
 - **40.10** One scale for all frames comes from the union of their `Stats`.
 - **40.11** `FrameSequence::paint_loading` writes in a corner of a view that a frame is loading, once it
-  takes 0.4 s, for which it asks for one repaint. It has no background and moves nothing.
+  takes 0.4 s, for which it asks for one repaint. Each wait has a time of its own, also after a frame that
+  is not available. It has no background and moves nothing.
 - **40.12** With `Playback::smooth` every picture is of its own instant. `Playback::moment` names it: the
   phase and the time go evenly from one frame to the next, a phase the shorter way round, so that a
-  turn closes without a jump. It is for a host that can make any instant, as from a `Cycle`, which
+  turn closes without a jump. Half a turn goes up, or back while the loop mode turns back. The phase
+  runs on from the number of its frame. It is for a host that can make any instant, as from a `Cycle`, which
   uploads nothing. Pausing stays at the instant; a step, a choice and the slider land on frames.
 - **40.13** `Playback::speed` slows time down or speeds it up, from the frame and the instant shown on.
   `frame_controls` offers a tenth to four times.
@@ -52,6 +55,10 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **41.6** A frame that failed or is larger than all that may be kept is `Unavailable`. Playing passes
   over it, and it is asked for again only after `retry`.
 - **41.7** `invalidate` drops every frame and voids every request.
+- **41.8** `FrameSequence::accept_cycle` takes one loaded frame of a field that swings for all of them: no
+  other is asked for, the playback is smooth, and `state` has the value of `moment`, made once for each
+  moment. `FrameSequence::of_cycle` is such a sequence without any loading. Frames of several frequencies
+  are loaded one by one.
 
 ## PV-FIELD-42 Side by side
 
@@ -79,13 +86,17 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **43.8** Fields with a cyclic scale are refused, as phases differ by a part of a turn.
 - **43.9** The same moment of two `Cycle`s of numbers has a difference that is a moment of a cycle.
   `Difference::turned` gives it at another phase without subtracting again. The difference of two
-  lengths is made anew for each phase.
+  lengths is made anew for each phase. When the frames of the fields differ, the second keeps its own but
+  for the phase, and the name says both.
+- **43.10** A difference on surfaces of the fields is shown where and while the fields are: not while an
+  instance is elsewhere than when they were made. Two fields made for different places have none.
 
 ## PV-FIELD-44 Saved views
 
-- **44.1** `ReviewState::of` takes from a 3D view its camera and projection, how the surroundings are
-  shown, the layers shown and hidden, the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
-  pins. The host adds the frame and where lines start.
+- **44.1** `ReviewState::of` takes from a 3D view its camera and projection, the switches for
+  components, board, copper and wireframe, how the surroundings are shown, the layers shown and hidden, the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
+  pins. The host adds the frame and where lines start. A view that was not shown yet has no camera to
+  save. A state without one leaves the camera of a view as it is, and a new view is fitted.
 - **44.2** It names fields, meshes and frames and holds no samples.
 - **44.3** Its text gives the same state back. Numbers keep every digit; the directions of a plane are
   made one long again.
@@ -101,8 +112,7 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 
 ## Known gaps
 
-- A saved view leaves out `show_components`, `show_board` and `show_copper`, the 2D view and the
-  section view.
+- A saved view leaves out the 2D view and the section view.
 - Pins on cut faces are not restored.
 - The revision a scene gets by itself starts again with the program. A host that saves views gives its
   own.

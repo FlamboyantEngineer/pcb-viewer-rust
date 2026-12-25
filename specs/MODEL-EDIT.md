@@ -37,7 +37,9 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 - **2.2** Findings tell apart: edges without a second face in a solid (`MissingFace`), the end of an open
   surface (`OpenBoundary`), shells that were never sewn (`Unsewn`), an inner outline with walls around it
   (`Opening`), a face that is in the file and cannot be cut into triangles (`NotDrawn`), and entities
-  that are missing or not read (`Unresolved`). A gap in the triangles is never taken for a hole.
+  that are missing or not read (`Unresolved`). A gap in the triangles is never taken for a hole. Two holes
+  that touch in a corner are two. A flat face that has no width between the chords of
+  its edges is drawn as nothing, and is no finding; no flat face is drawn beyond its edges.
 - **2.3** `Model::faces_in` gives the ids of the faces that reach into a box with their surface, so that a
   region becomes exact ids before anything is edited.
 - **2.4** `Model::fetch` gives faces with their surface, loops, edges, direction and colour, at most as many
@@ -45,6 +47,8 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
   holes they border as `open_loops`. An edge gives its context only.
 - **2.5** `Model::step_of` writes bodies or faces as a STEP file of their own, with their ids and exact
   surfaces, where they stand in the model. `Model::meshes_of` gives their triangles, one mesh per face.
+- **2.6** A file is parsed and cut into triangles once for the inventory, the checks and the first
+  `Model::meshes`. A later call of that one reads the bytes again, so that a model keeps no second copy.
 
 ## PV-REPAIR-3 Edits
 
@@ -55,19 +59,27 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
   it names one of several placements of a body in the file, when it leaves a choice open, or when its
   edges do not meet the model. Units are not converted. With no edges named, the candidates are told and none is
   taken.
-- **3.3** What a removed part alone used goes with it. What something else still uses stays, and an entity
-  that needs the part stops the edit.
+- **3.3** What a removed part alone used goes with it, and so do its colours and the notes that hide it.
+  What something else still uses stays, and an entity that needs the part stops the edit: no edit leaves
+  the name of an entity that is gone. A face that had a colour over that of its body keeps it without the
+  body.
 - **3.4** `Close` puts flat faces on closed, flat loops of open edges, and uses these very edges. A loop
-  within another becomes a hole of its face. A new face has the colour of the one it replaces, or of one
+  within another becomes a hole of its face, and one within a hole a face again. A new face has the colour of the one it replaces, or of one
   beside it. A loop that is not flat within 0.001 mm needs a `Patch`. A surface model that becomes closed
   becomes a solid.
 - **3.5** `Patch` sews the faces of another STEP file in. Every open edge of the patch has to lie on an edge of
   the hole, within 0.001 mm for straight edges and 0.02 mm for others, and none may be left over. The faces then use
-  the edges of the model. A patch that faces inward is refused.
-- **3.6** `Split` cuts a closed solid in two along edges that the caller names, and closes both sides with
-  the same flat faces. Each part has its own edges and corners, and the material of the solid.
+  the edges of the model. A patch that faces inward is refused. Its colours come with it, also one that it
+  has as a whole. The wall of a void takes a patch like any other face.
+- **3.6** `Split` cuts a closed solid along edges that the caller names, and closes both sides with
+  the same flat faces. What then hangs together is a solid of its own: a cut around the feet of two posts
+  gives three. Each part has its own edges and corners, and the material of the solid.
 - **3.7** `ReplaceBodies` puts any number of bodies in place of any number of them in one part of the assembly. A
-  body without a colour gets that of the first one it replaces.
+  body without a colour gets that of the first one it replaces. Bodies that an assembly places come in
+  where it puts them. One that it places several times is refused, unless the target stands in as many
+  places, and so are two that share geometry and stand apart.
+  Names from outside are written in ASCII with the control directives of ISO 10303-21, so that they fit
+  in a file of any alphabet.
 - **3.8** `ReplaceModel` takes a file of any format that a loader reads, and keeps its bytes.
 
 ## PV-REPAIR-4 Checks
@@ -78,10 +90,11 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 - **4.2** `Editor::accept` makes a candidate active in one step. It refuses one with a failed check and
   one that was made for a model that is no longer active. Dropping a candidate discards it.
 - **4.3** After an error, a failed check or a stop the active model is the same object as before.
-- **4.4** The checks are: the bytes read back; nothing changed outside the target; solids closed and facing
-  outward; new faces drawn; triangles without gaps; no face through or flat against another of its body; no
+- **4.4** The checks are: the bytes read back; nothing changed outside the target; solids closed, each shell
+  in one piece, and facing outward; new faces drawn; triangles without gaps; no face through or flat against another of its body; no
   body in another; the same volume after a split; a plausible size. Planes that the edit chose are listed in
-  `inferred`.
+  `inferred`. A face that does not draw, crosses another or faces the wrong way fails when `Close`, `Patch` or
+  `Split` made it. What a given body or file, or the model before, already had is a warning.
 - **4.5** Bodies that touch do not overlap. Those that reach more than 0.02 mm into each other fail when
   both come from the edit, and warn when one was there before or the whole file was given.
 
@@ -108,6 +121,7 @@ Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text
 - `Split` needs edges where the parts meet. Where they are flush and no edge runs between them, give the
   separate solids to `ReplaceBodies`. A solid with voids is not split.
 - A solid that is still open after `ReplaceModel` or `ReplaceBodies` fails; one that an edit left as open as it was only warns.
+- The volume of a body whose triangles leave gaps is an estimate.
 - Crossing and overlap are tested on triangles, and a body within another at up to 256 places. A
   watertight result is one of the triangles; the exact surfaces are tested only where they meet in edges.
 - The mapping of 5.3 compares boxes and kinds of surface. It is a help, not a proof.

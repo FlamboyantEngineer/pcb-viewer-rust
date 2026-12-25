@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
@@ -690,6 +691,42 @@ fn cells_stay_cells_in_a_slice() {
     assert!(whole.len() > 10 && whole.iter().all(|v| v.fract() == 0.0));
 }
 
+/// PV-FIELD-20.4, PV-FIELD-25.4
+#[test]
+fn a_slice_shows_the_cell_that_a_probe_reads() {
+    let data = scene();
+    let values: Vec<f32> = (0..64).map(|i| i as f32).collect();
+    // As high as they are wide, and flat.
+    for high in [2.0, 0.3] {
+        let steps = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, high]];
+        let grid = Grid3::new([4; 3], [-3.0; 3], steps, Samples::new(values.clone())).unwrap();
+        let cells: Arc<dyn Volume<f32>> = Arc::new(grid.with_interpolation(Interpolation::Nearest));
+        let slice = |normal: [f64; 3]| {
+            let plane = Plane::across([0.0, 0.3, 0.0], normal).unwrap();
+            let made = FieldPlane::slice(&data, info(), scale(), &cells, &plane, 64, &|| true);
+            made.unwrap().unwrap()
+        };
+        // How many of many places have another cell in the picture than in the volume.
+        let wrong = |made: &FieldPlane| {
+            let (mut wrong, mut all) = (0, 0);
+            for (i, j) in (0..200).flat_map(|i| (0..200).map(move |j| (i, j))) {
+                let at = [i, j].map(|k| -5.0 + 0.05 * (f64::from(k) + 0.5));
+                let p = made.plane().point(at);
+                let shown = made.samples().unwrap().sample(p, 0.01).reading;
+                all += 1;
+                wrong += usize::from(shown != cells.sample(p).reading);
+            }
+            f64::from(wrong as u32) / f64::from(all)
+        };
+        let level = slice([0.0, -1.0, 0.0]);
+        assert_eq!(level.samples().unwrap().size(), [4, 4]);
+        assert_eq!(wrong(&level), 0.0);
+        // The borders of cells that a tilted plane cuts are made of small steps.
+        let tilted = wrong(&slice([0.3, -1.0, 0.4]));
+        assert!(tilted < 0.15, "{tilted}");
+    }
+}
+
 #[test]
 fn slicing_stops_when_told_and_misses_are_no_errors() {
     let data = scene();
@@ -1094,4 +1131,224 @@ fn a_section_of_the_board_has_its_foil_and_no_filled_holes() {
         at(&in_foil, [-7.0, 1.0, 0.77]).as_deref(),
         Some("copper_top")
     );
+}
+
+/// PV-FIELD-27.1: the numbers stand where the values are, whatever axes the grid has.
+#[test]
+fn lines_of_a_grid_with_other_axes_run_over_their_own_values() {
+    let data = Arc::new(scene());
+    let level = Plane::across([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]).unwrap();
+    let grid = Grid2::over(&level, [-7.0, -6.0], [9.0, 4.0], [17, 11], |p| {
+        Reading::Value(p[0] as f32)
+    });
+    let scale = ColorScale::linear(-20.0, 20.0).unwrap();
+    let scale = scale.with_isolines(Some(3.0)).unwrap();
+    let field = FieldPlane::grid(&data, info(), scale, &Arc::new(grid.unwrap())).unwrap();
+    let field = Arc::new(field);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    for plane in [level, level.reversed()] {
+        let content = Section {
+            scene: &data,
+            plane: &plane,
+            field: Some(&field),
+            pins: &[],
+        };
+        let mut flat = SectionView::default();
+        let out = Harness::new().output(|ui| {
+            flat.show(ui, &content);
+        });
+        let labels: Vec<_> = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "3" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), 1);
+        let at = flat.camera.to_world(window, labels[0]).map(f64::from);
+        let read = flat.probe_at(&content, at).unwrap().reading;
+        assert!((read.value().unwrap() - 3.0).abs() < 0.1, "{read:?}");
+    }
+}
+
+/// PV-FIELD-27.4
+#[test]
+fn only_values_in_the_plane_are_framed() {
+    let data = Arc::new(scene());
+    let of = |plane: &Plane| {
+        let [from, to] = [[60.0, 50.0], [90.0, 70.0]];
+        let grid = Grid2::over(plane, from, to, [4, 3], |_| Reading::Value(1.0));
+        let made = FieldPlane::grid(&data, info(), scale(), &Arc::new(grid.unwrap()));
+        Arc::new(made.unwrap())
+    };
+    let level = |z: f64| Plane::across([0.0, 0.0, z], [0.0, 0.0, 1.0]).unwrap();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let camera = |plane: &Plane, field: Option<&Arc<FieldPlane>>| {
+        let mut flat = SectionView::default();
+        Harness::new().frame_only(|ui| {
+            let content = Section {
+                scene: &data,
+                plane,
+                field,
+                pins: &[],
+            };
+            flat.show(ui, &content);
+        });
+        flat.camera
+    };
+    let (here, there) = (of(&level(0.0)), of(&level(9.0)));
+    let alone = camera(&level(0.0), None);
+    assert_eq!(camera(&level(0.0), Some(&there)), alone);
+    for plane in [level(0.0), level(0.0).reversed()] {
+        let fitted = camera(&plane, Some(&here));
+        for [x, y] in [[60.0, 50.0], [90.0, 50.0], [90.0, 70.0], [60.0, 70.0]] {
+            let at = plane.project([x, y, 0.0]).map(|v| v as f32);
+            let at = fitted.to_screen(window, at);
+            assert!(window.contains(at), "{at:?}");
+        }
+    }
+}
+
+/// PV-FIELD-27.7
+#[test]
+fn a_part_that_was_moved_is_cut_where_it_is_now() {
+    let one = scene();
+    let mut both = one.clone();
+    let place = |x: f64| Pose::at([x, 0.0, 0.0]);
+    let at = place(40.0).transform().unwrap();
+    both.append(&one, &at, 1, 100).unwrap();
+    let mut view = Scene3dView::new(Arc::new(both));
+    let level = Plane::across([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).unwrap();
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    let mut block_at = |view: &Scene3dView, x: f64| {
+        let content = Section {
+            scene: view.data(),
+            plane: &level,
+            field: None,
+            pins: &[],
+        };
+        harness.frame_only(|ui| {
+            flat.show(ui, &content);
+        });
+        let probe = flat.probe_at(&content, level.project([x, 0.0, 2.0]));
+        probe.map(|p| (p.mesh.unwrap().instance, p.name.to_string()))
+    };
+    assert_eq!(block_at(&view, 40.0), Some((1, "block".into())));
+    let address = Arc::as_ptr(view.data());
+    view.set_instance_pose(1, place(80.0)).unwrap();
+    assert_eq!(Arc::as_ptr(view.data()), address, "it is changed in place");
+    assert_eq!(block_at(&view, 40.0), None);
+    assert_eq!(block_at(&view, 80.0), Some((1, "block".into())));
+}
+
+/// PV-FIELD-27.8
+#[test]
+fn a_pan_gives_egui_no_faces_again() {
+    // Rings of 2000 holes through a plate.
+    let mut plate = Mesh::new("plate", 0);
+    let square =
+        |x: f64, y: f64, half: f64| ring([[x - half, y - half, 0.0], [x + half, y + half, 0.0]]);
+    let holes = (0..50_u8).flat_map(|i| (0..40_u8).map(move |k| (i, k)));
+    let holes = holes.map(|(i, k)| square(f64::from(i) - 24.5, f64::from(k) - 19.5, 0.3));
+    let rings: Vec<_> = std::iter::once(square(0.0, 0.0, 30.0))
+        .chain(holes)
+        .collect();
+    plate.prism(&rings, 0.0, 1.6);
+    let mut built = pcb_scene3d::Scene::default();
+    built.meshes.push(plate);
+    let gray = [0.7, 0.7, 0.7, 1.0];
+    (built.materials).push(Material::from_srgb_f32("metal", gray, 0.9, 0.3));
+    let data = Scene3dData::from_scene(&built, &Board::default(), &mut NoModels);
+    let data = Arc::new(data);
+    let level = Plane::across([0.0, 0.0, 0.8], [0.0, 0.0, 1.0]).unwrap();
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    let content = Section {
+        scene: &data,
+        plane: &level,
+        field: None,
+        pins: &[],
+    };
+    for _ in 0..3 {
+        let out = harness.output(|ui| {
+            flat.show(ui, &content);
+        });
+        let shapes = || out.shapes.iter().map(|s| &s.shape);
+        let vertices = shapes().map(|s| match s {
+            egui::Shape::Mesh(mesh) => mesh.vertices.len(),
+            _ => 0,
+        });
+        assert_eq!(vertices.sum::<usize>(), 0);
+        let callbacks = shapes().filter(|s| matches!(s, egui::Shape::Callback(_)));
+        assert_eq!(callbacks.count(), 1, "they are drawn from buffers");
+        flat.camera.pan(egui::vec2(5.0, 3.0));
+    }
+    let inside = flat.probe_at(&content, [0.0, 0.0]).unwrap();
+    assert!(inside.cut_face && &*inside.name == "plate");
+    assert_eq!(flat.probe_at(&content, [0.5, 0.5]), None, "a hole");
+}
+
+/// PV-FIELD-5.4, PV-FIELD-24.4
+#[test]
+fn the_cut_face_of_a_body_with_a_field_is_probed_whatever_surrounds_it() {
+    let data = Arc::new(scene());
+    let block = data.mesh(named(&data, "block")).unwrap();
+    let mut layer = ecad_egui::FieldLayer::new(&data, info(), scale());
+    let place = Transform::new(block.transform.map(f64::from)).unwrap();
+    let values: Vec<f32> = (block.positions())
+        .map(|p| linear(place.point(p.map(f64::from))) as f32)
+        .collect();
+    layer
+        .on_vertices(&data, block.id, Samples::new(values))
+        .unwrap();
+    let mut shown = Shown::new(Arc::clone(&data));
+    shown.view.camera.preset(ViewPreset::Front);
+    shown.view.set_fields(vec![Arc::new(layer)]);
+    let front = Plane::across([0.0, 0.2, 0.0], [0.0, -1.0, 0.0]).unwrap();
+    shown.view.clip = Some(Clip::new(front));
+    let middle = [0.3, 0.2, 2.0];
+    for around in [
+        Surroundings::Solid,
+        Surroundings::Hidden,
+        Surroundings::Ghost(0.2),
+        Surroundings::Ghost(1.0),
+    ] {
+        shown.view.surroundings = around;
+        shown.frame();
+        let at = shown.view.project(middle).unwrap();
+        let probe = shown.view.probe_at(at).unwrap();
+        assert!(probe.cut_face && probe.field.is_none(), "{around:?}");
+        assert_eq!(probe.mesh, Some(block.id));
+        assert!((probe.world[1] - 0.2).abs() < 1e-4);
+    }
+}
+
+/// PV-FIELD-5.6
+#[test]
+fn a_probe_on_a_cut_face_is_read_again_only_while_the_face_is_there() {
+    let mut data = Scene3dData::default();
+    let place = Transform::new([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 1.0, 0.0, 1.0,
+    ])
+    .unwrap();
+    data.append(&scene(), &place, 1, 0).unwrap();
+    let data = Arc::new(data);
+    let mut shown = Shown::new(Arc::clone(&data));
+    shown.view.camera.preset(ViewPreset::Front);
+    let clip = |y: f64| Clip::new(Plane::across([0.0, y, 0.0], [0.0, -1.0, 0.0]).unwrap());
+    shown.view.clip = Some(clip(1.2));
+    shown.frame();
+    let at = shown.view.project([3.4, 1.2, 2.0]).unwrap();
+    let probe = shown.view.surface_at(at).unwrap();
+    assert!(probe.cut_face, "{probe:?}");
+    // The place in the body, not in its cut face.
+    assert!(length(sub(place.point(probe.local), probe.world)) < 1e-6);
+    let again = shown.view.read_again(&probe).unwrap();
+    assert!(again.cut_face && length(sub(again.world, probe.world)) < 1e-6);
+    assert_eq!(again.mesh, probe.mesh);
+    for other in [Some(clip(1.5)), None] {
+        shown.view.clip = other;
+        shown.frame();
+        assert_eq!(shown.view.read_again(&probe), None);
+    }
 }

@@ -2,8 +2,10 @@
 
 mod common;
 
-use common::{EDGE, GND, HEIGHT, SIG, board};
-use ecad_model::board::Plating;
+use common::{EDGE, GND, HEIGHT, IN1, SIG, at, board};
+use ecad_model::board::{Board, Plating, StackRegion};
+use ecad_model::geometry::{Contour, Polygon, mm};
+use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{NetFilter, Scene, SceneOptions, build_net_overlay, build_scene};
 
@@ -62,6 +64,49 @@ fn a_net_overlay_has_the_edges_plated_on_that_net() {
         overlay.meshes.iter().any(|m| m.name == "edge_plating")
     };
     assert!(has(GND) && !has(SIG));
+}
+
+/// PV-SCN-3.17: plating between two inner layers, beside a tail that has one of them.
+#[test]
+fn an_edge_plated_between_layers_that_a_tail_lacks_ends_at_the_tail() {
+    let mut b = board();
+    let row = |material, layer, t| StackEntry {
+        layer,
+        material,
+        thickness: mm(t),
+        ..StackEntry::default()
+    };
+    b.stack_regions = vec![StackRegion {
+        name: "tail".into(),
+        stack_name: "flex".into(),
+        is_flex: true,
+        polygon: Polygon::simple(Contour::rect(at(-10.0, -5.0), at(-5.0, 5.0))),
+        layers: vec![
+            row(StackMaterial::Adhesive, None, 0.05),
+            row(StackMaterial::Copper, Some(IN1), 0.0175),
+            row(StackMaterial::Stiffener, None, 0.35),
+        ],
+        materials: Vec::new(),
+        top: mm(0.5675),
+        bottom: mm(0.15),
+    }];
+    b.plated_edges.truncate(1);
+    let ends = |b: &Board| {
+        let scene = build_scene(b, &SceneOptions::default());
+        // One mesh for each section.
+        let plating = scene.meshes.iter().filter(|m| m.name == "edge_plating");
+        plating
+            .filter_map(Mesh::bounds)
+            .fold((0.0_f32, -10.0_f32), |(a, b), (lo, hi)| {
+                (a.min(lo[0]), b.max(hi[0]))
+            })
+    };
+    assert_eq!(ends(&b), (-6.0, 0.0), "through everything");
+    b.plated_edges[0].span = LayerSpan {
+        from: IN1,
+        to: Layer::Copper(2),
+    };
+    assert_eq!(ends(&b), (-5.0, 0.0), "between inner layers");
 }
 
 /// PV-SCN-3.18

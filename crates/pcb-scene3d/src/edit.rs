@@ -46,7 +46,7 @@ mod map;
 mod model;
 mod overlap;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,7 +55,7 @@ use ecad_model::board::ModelFormat;
 
 pub use check::{Check, CheckKind, Report, State};
 pub use map::{Fate, Mapping};
-pub use model::{BodyEntry, Capabilities, Fetched, Inventory, Model, Totals};
+pub use model::{BodyEntry, Fetched, Inventory, Model, Totals};
 
 use crate::feature::{Feature, Revision};
 use crate::loaders::ModelError;
@@ -119,14 +119,15 @@ pub enum Operation {
         /// The new faces: one shell, whose open edges are those of the hole.
         with: Geometry,
     },
-    /// Cuts a solid in two along closed loops of its edges, and closes both with the same flat faces.
+    /// Cuts a solid along closed loops of its edges, and closes both sides with the same flat faces.
+    /// What then hangs together by nothing else becomes a solid each.
     Split {
         /// The solid.
         body: u64,
         /// The edges to cut along. Without any, the edit is refused with the cuts that the form
         /// suggests ([`EditError::Ambiguous`]).
         edges: Vec<u64>,
-        /// Names for the two solids, each by a face that it has.
+        /// Names for the solids, each by a face that it has.
         names: Vec<(u64, String)>,
     },
 }
@@ -563,9 +564,12 @@ fn given(source: &Source, body: u64, geometry: &Geometry) -> Result<Source, Edit
             needed: target.mm_per_unit,
         });
     }
-    // Each body of the geometry in each place of it, seen from the target.
-    let mut moves: Vec<Mat4> = Vec::new();
-    for part in read.bodies().values() {
+    let near = |a: &Mat4, b: &Mat4| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-9);
+    // The ways that bodies of the geometry go, seen from the target, and which one each goes.
+    let mut ways = vec![IDENTITY];
+    let mut way_of: BTreeMap<u64, usize> = BTreeMap::new();
+    for (&id, part) in read.bodies() {
+        // In each of its places, or each of the target's.
         let to: Vec<Mat4> = match geometry.frame {
             Frame::Body => part.placements.clone(),
             Frame::Model if part.placements.len() == target.placements.len() => {
@@ -573,26 +577,31 @@ fn given(source: &Source, body: u64, geometry: &Geometry) -> Result<Source, Edit
                 pairs.map(|(p, t)| mul(&rigid_inverse(t), p)).collect()
             }
             Frame::Model => {
-                let first = part.placements.first().copied().unwrap_or(IDENTITY);
-                let to = target.placements.iter();
-                to.map(|t| mul(&rigid_inverse(t), &first)).collect()
+                let all = target.placements.iter().flat_map(|t| {
+                    let from = rigid_inverse(t);
+                    part.placements.iter().map(move |p| mul(&from, p))
+                });
+                all.collect()
             }
         };
-        moves.extend(to);
+        let first = to.first().copied().unwrap_or(IDENTITY);
+        if !to.iter().all(|m| near(m, &first)) {
+            return Err(EditError::Unsupported(format!(
+                "body #{id} of the geometry, or the one it is for, stands in several places, so \
+                 that its coordinates in the model are not clear; give it once and in the frame of \
+                 the body"
+            )));
+        }
+        let known = ways.iter().position(|m| near(m, &first));
+        way_of.insert(id, known.unwrap_or(ways.len()));
+        if known.is_none() {
+            ways.push(first);
+        }
     }
-    let near = |a: &Mat4, b: &Mat4| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-9);
-    let first = moves.first().copied().unwrap_or(IDENTITY);
-    if !moves.iter().all(|m| near(m, &first)) {
-        return Err(EditError::Unsupported(
-            "the geometry or the body stands in several places, so that its coordinates in the \
-             model are not clear; give it in the frame of the body"
-                .to_owned(),
-        ));
-    }
-    if near(&first, &IDENTITY) {
+    if ways.len() == 1 {
         return Ok(read);
     }
-    let text = surgery::moved(&read, &first)?;
+    let text = surgery::moved(&read, &ways, &way_of)?;
     let mut moved = Source::read(&text).map_err(EditError::Damaged)?;
     moved.unplace();
     Ok(moved)

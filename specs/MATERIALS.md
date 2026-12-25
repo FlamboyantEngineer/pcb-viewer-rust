@@ -17,13 +17,15 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
   of a board, with all its meshes, and one for each mesh of a component and of an added body. A mesh
   that is not visible has none.
 - **1.3** A map brings `Solid` and `Face` regions with whole meshes or some of their triangles. A solid
-  takes its triangles from the scene's own region, which keeps the rest. A face takes them from the
-  solid it is on; without an assignment it has no effect.
+  takes its triangles from the scene's own region, which keeps the rest with its name and its geometry, so
+  its material holds. A face takes them from the solid it is on. Without an assignment it looks as that solid
+  does, and an interface can still name it.
 - **1.4** `GeometryRevision` is made of the corners and triangles of a region in the frame of its mesh.
   A move leaves it as it is. A model that is divided into other triangles has another one.
 - **1.5** A region of the map that has a name twice or one of the scene's own, that is not in the
   scene, or that was found in another geometry is listed in `Checked::problems` and not used. Two
   solids that claim one triangle are both conflicting.
+- **1.6** After a move of an instance only the patches of interfaces are checked again.
 
 ## PV-MAT-2 Assignments
 
@@ -46,7 +48,7 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
 - **3.1** `MaterialView::active` colours the scene by material. It is off at first, and the view draws
   what it draws without a map.
 - **3.2** Colours follow the id of a material. Materials that are appended change none of the colours
-  before them.
+  before them. The first 84 materials of a map have different ones.
 - **3.3** `Coloring::Given` takes the colours of the host, and the others for materials without one.
 - **3.4** `isolated` shows some groups and the rest see-through or not at all.
 - **3.5** Clicks and the pointer pass what is see-through or hidden.
@@ -64,7 +66,9 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
   of the components that the host has selected.
 - **3.11** Materials are opaque, with light and shade and without the reflections of the surface.
 - **3.12** Another map, choice or colour uploads no vertex. A mesh that is divided among regions gets
-  one list of triangles for each, once.
+  one list of triangles for each, once. Copies of a model that are divided alike share these lists.
+- **3.13** Without a map nothing of the last one stays in memory, and neither does what belongs to a scene that is
+  gone.
 
 ## PV-MAT-4 Events
 
@@ -92,7 +96,9 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
 - **5.6** Up to six patches have their text in the view. With more, only that of the interface looked at
   is there.
 - **5.7** The stripes of a patch and those of the surfaces looked at lie on the contact as a sign does on
-  its region (3.9). Those of pieces beside each other meet.
+  its region (3.9), in millimetres of the scene also for a model with a scale. Those of pieces beside each other meet.
+- **5.8** A patch is cut by the clip and put on the screen once for a frame, for painting and for the pointer. A
+  part of it behind the eye is left out, and the rest stays. Its text stays within the view.
 
 ## PV-MAT-6 Legend
 
@@ -102,7 +108,8 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
   others. Its hover text has its assignments, where they come from and why one does not hold.
 - **6.3** Interfaces have both links as text. That of the one looked at also names its two sides.
 - **6.4** Every control has a name for a screen reader, and what does not fit the scene is listed as
-  text.
+  text. At most 100 lines of these are shown and the rest is counted.
+- **6.5** An open group shows 12 rows at a time and scrolls. Only those in view are laid out.
 
 ## Limits
 

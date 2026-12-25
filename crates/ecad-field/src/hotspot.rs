@@ -4,7 +4,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
 
 use crate::geometry::{V3, length, sub};
-use crate::{FieldError, Grid2, Samples};
+use crate::{FieldError, Samples};
 
 /// Which values stand out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -83,31 +83,6 @@ pub fn hotspots(
     if !positions.iter().flatten().all(|v| v.is_finite()) {
         return Err(FieldError::Range);
     }
-    pick(|i| positions[i], samples, extreme, count, separation)
-}
-
-/// [`hotspots`] of a grid.
-///
-/// # Errors
-/// [`FieldError::Range`] when the separation is not a number of at least 0.
-pub fn grid_hotspots(
-    grid: &Grid2,
-    extreme: Extreme,
-    count: usize,
-    separation: f64,
-) -> Result<Vec<Hotspot>, FieldError> {
-    let width = grid.size()[0];
-    let place = |i| grid.position(i % width, i / width);
-    pick(place, grid.samples(), extreme, count, separation)
-}
-
-fn pick(
-    place: impl Fn(usize) -> V3,
-    samples: &Samples,
-    extreme: Extreme,
-    count: usize,
-    separation: f64,
-) -> Result<Vec<Hotspot>, FieldError> {
     if !(separation.is_finite() && separation >= 0.0) {
         return Err(FieldError::Range);
     }
@@ -124,7 +99,7 @@ fn pick(
     while found.len() < count
         && let Some(Rank(_, Reverse(sample))) = heap.pop()
     {
-        let point = place(sample);
+        let point = positions[sample];
         let apart = found
             .iter()
             .all(|h| length(sub(h.point, point)) >= separation);
@@ -142,7 +117,7 @@ fn pick(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Plane, Reading, Validity};
+    use crate::{Grid2, Plane, Reading, Validity};
 
     fn line(values: &[f32]) -> (Vec<V3>, Samples) {
         let places = (0..values.len()).map(|i| [i as f64, 0.0, 0.0]).collect();
@@ -194,7 +169,10 @@ mod tests {
             Reading::Value((2.0 * peak(p, high) + peak(p, low)) as f32)
         })
         .unwrap();
-        let found = grid_hotspots(&grid, Extreme::Highest, 2, 2.0).unwrap();
+        let places: Vec<V3> = (0..41 * 41)
+            .map(|i| grid.position(i % 41, i / 41))
+            .collect();
+        let found = hotspots(&places, grid.samples(), Extreme::Highest, 2, 2.0).unwrap();
         assert!(length(sub(found[0].point, high)) < 1e-9);
         assert!(length(sub(found[1].point, low)) < 1e-9);
         for h in &found {

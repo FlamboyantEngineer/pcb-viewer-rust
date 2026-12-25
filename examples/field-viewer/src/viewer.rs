@@ -7,7 +7,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Drawing, Owner};
 use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
 use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
-use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
+use ecad_egui::field::{FieldLayer, Footprint, Pin, Probe, Surroundings, color_legend};
 use ecad_egui::review::{CameraLink, ReviewState, same_place};
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::section::{
@@ -26,7 +26,7 @@ use crate::physics::stage::{self, Stage};
 use crate::planes;
 use crate::review::{self, Frames, Loaded};
 use crate::state::{Compare, Covered, Cuts, Orbit, Panes, Sampled, Source, State};
-use crate::vectors::{self, Copper, Length, Seeds, VectorField};
+use crate::vectors::{self, Length, Seeds, VectorField};
 
 /// A window narrower than this, in points, shows one view at a time.
 const NARROW: f32 = 760.0;
@@ -97,7 +97,7 @@ impl<K: PartialEq> Recent<K> {
 #[derive(Debug)]
 struct Vectors {
     /// Of the top and the bottom.
-    copper: [Copper; 2],
+    copper: [Footprint; 2],
     arrows: Option<Arc<VectorLayer>>,
     arrows_from: Option<ArrowsFrom>,
     arrows_before: Recent<ArrowsFrom>,
@@ -283,7 +283,8 @@ impl Viewer {
         other.dim = 0.0;
         let mut drawing = DrawingView::new(Arc::clone(&drawings[0]));
         drawing.set_gpu(true);
-        let copper = [Side::Top, Side::Bottom].map(|side| Copper::of(&board.data, side));
+        let copper = |side| vectors::copper(&board.data, side).map_err(BoardError::Copper);
+        let copper = [copper(Side::Top)?, copper(Side::Bottom)?];
         Ok(Self {
             vectors: Vectors {
                 copper,
@@ -576,7 +577,7 @@ impl Viewer {
             let made = if review::has_frames(&self.state) {
                 Ok(None)
             } else {
-                heatmap(&self.board.data, &self.state, &self.frames.bodies)
+                heatmap(&self.board.data, &self.state, &self.frames.sampler)
             };
             debug_assert!(made.is_ok(), "{made:?}");
             self.loaded = None;
@@ -1486,6 +1487,7 @@ impl eframe::App for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Case;
 
     fn frame(viewer: &mut Viewer, width: f32) {
         let ctx = egui::Context::default();
@@ -1852,5 +1854,77 @@ mod tests {
         assert!(wave.settled());
         assert_eq!((wave.state().case, wave.state().play), (None, false));
         assert!(wave.scene.camera.distance > 40.0, "the board fits again");
+    }
+
+    /// Shows one frame, clicks on what has this text, and shows two more for the click and what
+    /// follows from it.
+    fn click(ctx: &egui::Context, viewer: &mut Viewer, text: &str) {
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        let mut show = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 600.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| viewer.show(ui));
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let shapes = show(Vec::new());
+        let pos = shapes.iter().find_map(|s| find(&s.shape, text));
+        let pos = pos.unwrap_or_else(|| panic!("{text} is not shown"));
+        show(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            show(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        show(Vec::new());
+        show(Vec::new());
+    }
+
+    #[test]
+    fn another_case_and_the_board_are_seen_as_at_their_start() {
+        let (first, other) = (Case::THINGS[0], Case::MAXWELL[0]);
+        let mut fresh = viewer(&format!("case={}", other.key()));
+        frame(&mut fresh, 1000.0);
+        frame(&mut fresh, 1000.0);
+        let mut v = viewer(&format!(
+            "case={} yaw=12 pitch=3 distance=333 target=50,40,30",
+            first.key()
+        ));
+        let ctx = egui::Context::default();
+        click(&ctx, &mut v, first.text().title);
+        assert_eq!(v.state().orbit.distance, Some(333.0));
+        click(&ctx, &mut v, other.text().title);
+        assert_eq!(v.state().case, Some(other));
+        let (got, want) = (v.state().orbit, fresh.state().orbit);
+        assert_eq!([got.yaw, got.pitch], other.seen_from());
+        assert_eq!((got.distance, got.target), (want.distance, want.target));
+
+        click(&ctx, &mut v, other.text().title);
+        click(&ctx, &mut v, "Board");
+        assert_eq!(v.state().case, None);
+        let start = State::default().orbit;
+        let got = v.state().orbit;
+        assert_eq!([got.yaw, got.pitch], [start.yaw, start.pitch]);
+        let mut board = viewer("");
+        frame(&mut board, 1000.0);
+        frame(&mut board, 1000.0);
+        assert_eq!(got.target, board.state().orbit.target);
     }
 }

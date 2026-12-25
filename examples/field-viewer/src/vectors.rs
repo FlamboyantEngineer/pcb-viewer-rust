@@ -1,19 +1,16 @@
 //! Arrows and lines of the formulas, as a host makes them from its results.
 
-use std::sync::Arc;
-
+use ecad_egui::field::Footprint;
 use ecad_egui::field::vectors::{LineStyle, Quantity, VectorLayer, VectorPaint};
 use ecad_egui::review;
 use ecad_egui::scene3d::Scene3dData;
 use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points, on_grid};
 use ecad_field::geometry::{add, cross, length, scaled, sub, unit};
 use ecad_field::phasor::{Phasor, TimeSign, instant};
-use ecad_field::trace::{
-    Origin, TraceJob, from_fn, grid_seeds, in_volume, line_seeds, plane_seeds,
-};
+use ecad_field::trace::{Origin, TraceJob, from_fn, grid_seeds, line_seeds, plane_seeds};
 use ecad_field::{
     Basis, ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, PlaneStack, Reading, Samples,
-    SnapshotKey, StreamLines, Tracing, V3, Validity, VectorSource,
+    SnapshotKey, StreamLines, Tracing, V3, Validity, Volume,
 };
 use ecad_model::layer::Side;
 
@@ -147,120 +144,18 @@ fn turned(points: &[V3], phase: f64) -> Samples<[f32; 3]> {
     instant(&Samples::new(phasors), TimeSign::Plus, phase)
 }
 
-/// Where the copper of one side is, as cells of a raster of its triangles.
-#[derive(Debug, Clone)]
-pub struct Copper {
-    low: [f64; 2],
-    size: [usize; 2],
-    cells: Vec<bool>,
-    /// Height of its outer face.
-    z: f64,
-    meshes: Vec<ecad_egui::MeshId>,
-}
-
-/// Width of a cell in millimetres.
-const CELL: f64 = 0.05;
-
-impl Copper {
-    /// The copper of `side`. Holes and clearances are open.
-    pub fn of(scene: &Scene3dData, side: Side) -> Self {
-        let layer = match side {
-            Side::Top => "top_copper",
-            Side::Bottom => "bottom_copper",
-        };
-        let meshes = || scene.meshes.iter().filter(|m| m.layer_id() == Some(layer));
-        let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        let mut z = 0.0_f64;
-        for m in meshes() {
-            for k in 0..2 {
-                low[k] = low[k].min(m.bounds.0[k].into());
-                high[k] = high[k].max(m.bounds.1[k].into());
-            }
-            let faces = [m.bounds.0[2], m.bounds.1[2]].map(f64::from);
-            z = faces
-                .into_iter()
-                .fold(z, |z, f| if f.abs() > z.abs() { f } else { z });
-        }
-        let size = [0, 1].map(|k| ((high[k] - low[k]).max(0.0) / CELL).ceil() as usize + 1);
-        let mut copper = Self {
-            low,
-            size,
-            cells: vec![false; size[0] * size[1]],
-            z,
-            meshes: meshes().map(|m| m.id).collect(),
-        };
-        for m in meshes() {
-            let corners: Vec<_> = m.positions().map(|p| [p[0], p[1]].map(f64::from)).collect();
-            for t in m.indices.as_chunks::<3>().0 {
-                copper.fill(t.map(|i| corners[i as usize]));
-            }
-        }
-        copper
-    }
-
-    /// Marks the cells whose middle is in a triangle seen from above.
-    fn fill(&mut self, [a, b, c]: [[f64; 2]; 3]) {
-        let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
-            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
-        };
-        if side(a, b, c).abs() < 1e-12 {
-            return;
-        }
-        let range = |k: usize| {
-            let ends = [a[k], b[k], c[k]];
-            let least = ends.into_iter().fold(f64::INFINITY, f64::min);
-            let most = ends.into_iter().fold(f64::NEG_INFINITY, f64::max);
-            let cell = |v: f64| ((v - self.low[k]) / CELL).max(0.0) as usize;
-            cell(least)..(cell(most) + 1).min(self.size[k])
-        };
-        let (columns, rows) = (range(0), range(1));
-        for j in rows {
-            for i in columns.clone() {
-                let p = [
-                    self.low[0] + (i as f64 + 0.5) * CELL,
-                    self.low[1] + (j as f64 + 0.5) * CELL,
-                ];
-                let signs = [side(a, b, p), side(b, c, p), side(c, a, p)];
-                if signs.iter().all(|s| *s >= 0.0) || signs.iter().all(|s| *s <= 0.0) {
-                    self.cells[j * self.size[0] + i] = true;
-                }
-            }
-        }
-    }
-
-    /// Whether there is copper at a point, whatever its height.
-    pub fn has(&self, p: V3) -> bool {
-        let at = [0, 1].map(|k| (p[k] - self.low[k]) / CELL);
-        let inside = [0, 1].map(|k| at[k] >= 0.0 && at[k] < self.size[k] as f64);
-        inside == [true; 2] && self.cells[at[1] as usize * self.size[0] + at[0] as usize]
-    }
-
-    /// The face as a plane that looks away from the board.
-    fn plane(&self) -> Result<Plane, FieldError> {
-        Plane::across([0.0, 0.0, self.z], [0.0, 0.0, self.z.signum()])
-    }
-
-    /// `f` on the face, every `step` millimetres. There is no value beside the copper.
-    fn sheet(
-        &self,
-        step: f64,
-        f: impl Fn(V3) -> Reading<[f32; 3]>,
-    ) -> Result<Grid2<[f32; 3]>, FieldError> {
-        let plane = self.plane()?;
-        let far = [0, 1].map(|k| self.low[k] + self.size[k] as f64 * CELL);
-        let ends = [self.low, far].map(|[x, y]| plane.project([x, y, self.z]));
-        let from = [0, 1].map(|k| ends[0][k].min(ends[1][k]));
-        let to = [0, 1].map(|k| ends[0][k].max(ends[1][k]));
-        let count = [0, 1].map(|k| ((to[k] - from[k]) / step).ceil() as usize + 1);
-        let to = [0, 1].map(|k| from[k] + (count[k] - 1) as f64 * step);
-        Grid2::over(&plane, from, to, count, |p| {
-            if self.has(p) {
-                f(p)
-            } else {
-                Reading::None(Validity::Masked)
-            }
-        })
-    }
+/// Where the copper of one side is, with its holes and clearances open.
+///
+/// # Errors
+/// [`FieldError::Size`] when that side has none.
+pub fn copper(scene: &Scene3dData, side: Side) -> Result<Footprint, FieldError> {
+    let layer = match side {
+        Side::Top => "top_copper",
+        Side::Bottom => "bottom_copper",
+    };
+    let meshes = scene.meshes.iter().filter(|m| m.layer_id() == Some(layer));
+    let meshes: Vec<_> = meshes.map(|m| m.id).collect();
+    Footprint::of(scene, &meshes, 0.05)
 }
 
 /// The colours of a magnitude, the same at every phase and for arrows and lines: by decades for the
@@ -291,7 +186,7 @@ const SHEET: f64 = 0.25;
 /// [`FieldError`] when a formula gives numbers that cannot be used, which would be a mistake here.
 pub fn arrows(
     scene: &Scene3dData,
-    copper: &Copper,
+    copper: &Footprint,
     state: &State,
 ) -> Result<Option<VectorLayer>, FieldError> {
     let Some(field) = state.arrows.filter(|f| *f != VectorField::Path) else {
@@ -320,22 +215,22 @@ pub fn arrows(
     let mut quantity = Quantity::Field;
     let made = match field {
         VectorField::Swirl | VectorField::Rotating => {
-            on.clone_from(&copper.meshes);
+            copper.meshes().clone_into(&mut on);
             let sheet = copper.sheet(SHEET, at)?;
             on_grid(&sheet, &Basis::World, &style, None)?
         }
         VectorField::Current => {
-            on.clone_from(&copper.meshes);
+            copper.meshes().clone_into(&mut on);
             quantity = Quantity::SurfaceCurrent;
             // As a solver gives a surface current: along the axes of the surface, not the scene.
-            let plane = copper.plane()?;
+            let plane = *copper.face();
             let sheet = copper.sheet(SHEET, |p| {
                 let v = current(p);
                 let along = |axis: V3| ecad_field::geometry::dot(v, axis) as f32;
                 Reading::Value([along(plane.u()), along(plane.v()), 0.0])
             })?;
             let made = on_grid(&sheet, &Basis::of_plane(&plane)?, &style, Some(0.0))?;
-            made.within(|p| copper.has(p))
+            made.within(|p| copper.contains(p))
         }
         VectorField::Power => {
             quantity = Quantity::PowerFlow;
@@ -369,7 +264,7 @@ pub fn arrows(
 }
 
 /// The vectors that lines follow. Another thread can have them.
-type Source = Box<dyn VectorSource + Send>;
+type Source = Box<dyn Volume<[f32; 3]>>;
 
 /// How many seeds lie on [`seed_line`].
 const LINE: usize = 24;
@@ -416,7 +311,7 @@ pub fn saved_seeds(state: &State) -> Option<review::Seeds> {
 ///
 /// # Errors
 /// As [`arrows`].
-pub fn job(copper: &Copper, state: &State) -> Result<Option<TraceJob<Source>>, FieldError> {
+pub fn job(copper: &Footprint, state: &State) -> Result<Option<TraceJob<Source>>, FieldError> {
     let Some(field) = state.lines.filter(|f| *f != VectorField::Path) else {
         return Ok(None);
     };
@@ -425,15 +320,13 @@ pub fn job(copper: &Copper, state: &State) -> Result<Option<TraceJob<Source>>, F
     let sheet = copper.sheet(0.1, move |p| field.at(p, phase))?;
     let source: Source = if on_copper {
         // Lines of a surface current stay in the copper, and end where it does.
-        Box::new(in_volume(Arc::new(PlaneStack::new(
-            vec![sheet.clone()],
-            1e-3,
-        )?)))
+        Box::new(PlaneStack::new(vec![sheet.clone()], 1e-3)?)
     } else {
         let bounds = ([-16.0, -11.0, -6.0], [16.0, 11.0, 8.0]);
         Box::new(from_fn(bounds, 0.25, move |p| field.at(p, phase)))
     };
-    let above = |p: V3| if on_copper { [p[0], p[1], copper.z] } else { p };
+    let z = copper.face().point([0.0; 2])[2];
+    let above = |p: V3| if on_copper { [p[0], p[1], z] } else { p };
     let seeds = match state.seeds {
         Seeds::Click => {
             let Some(p) = state.probe else {
@@ -494,7 +387,7 @@ pub fn supplied(state: &State) -> Result<StreamLines, FieldError> {
 /// As [`arrows`].
 pub fn lines(
     scene: &Scene3dData,
-    copper: &Copper,
+    copper: &Footprint,
     state: &State,
     field: VectorField,
     made: StreamLines,
@@ -515,7 +408,7 @@ pub fn lines(
     if field == VectorField::Current {
         layer = layer
             .with_quantity(Quantity::SurfaceCurrent)
-            .on_meshes(copper.meshes.clone());
+            .on_meshes(copper.meshes());
     }
     layer.on_top = state.on_top;
     Ok(layer)
@@ -530,8 +423,8 @@ mod tests {
     fn a_current_stays_in_the_copper_on_both_sides() {
         let board = BoardScene::load().unwrap();
         for side in [Side::Top, Side::Bottom] {
-            let copper = Copper::of(&board.data, side);
-            let area = copper.cells.iter().filter(|c| **c).count() as f64 * CELL * CELL;
+            let copper = copper(&board.data, side).unwrap();
+            let area = copper.area();
             assert!(area > 20.0, "{area} mm² of copper");
             let state = State {
                 lines: Some(VectorField::Current),
@@ -550,11 +443,11 @@ mod tests {
             for p in made.lines.iter().flat_map(|l| &l.points) {
                 // A sample is as wide as two cells, so a line may end that far over the edge.
                 let near = [-1.0, 0.0, 1.0].iter().any(|x| {
-                    let beside = |y: &f64| copper.has(add(*p, [x * 0.1, y * 0.1, 0.0]));
+                    let beside = |y: &f64| copper.contains(add(*p, [x * 0.1, y * 0.1, 0.0]));
                     [-1.0, 0.0, 1.0].iter().any(beside)
                 });
                 assert!(
-                    near && (p[2] - copper.z).abs() < 1e-9,
+                    near && (p[2] - copper.face().point([0.0; 2])[2]).abs() < 1e-9,
                     "{p:?} is beside the copper"
                 );
             }

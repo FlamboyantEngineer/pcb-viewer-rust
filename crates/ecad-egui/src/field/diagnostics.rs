@@ -2,6 +2,7 @@
 //! out.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use ecad_field::geometry::{length, sub};
@@ -14,8 +15,8 @@ use egui::{Sense, Ui, vec2};
 use super::layer::SurfaceSamples;
 use super::legend::Sign;
 use super::pick::{Bound, bind, bind_planes, read};
-use super::places::Places;
-use super::vectors::{Dot, VectorLayer};
+use super::places::{Places, frame};
+use super::vectors::{Dot, Ground, VectorLayer, usable};
 use super::{FieldLayer, FieldPlane, Probe, SampleId};
 use crate::scene3d::{MeshId, Scene3dData};
 
@@ -53,18 +54,13 @@ impl Default for MarkChoice {
     }
 }
 
-/// Half the width of a mark in points, at least and at most.
-const SMALLEST: f32 = 0.8;
-pub(crate) const LARGEST: f32 = 3.0;
-
-/// The marks on one mesh.
+/// The marks on one surface.
 #[derive(Debug, Clone)]
 struct Group {
     /// The mesh of the scene they lie on.
     mesh: Option<MeshId>,
-    dots: VectorLayer,
-    /// About how far one lies from the next, millimetres.
-    apart: f64,
+    /// Which of the marks.
+    marks: Range<usize>,
     name: fn(usize) -> SampleId,
 }
 
@@ -76,12 +72,13 @@ struct Group {
 /// [`Scene3dView::set_sample_marks`](crate::Scene3dView::set_sample_marks).
 #[derive(Debug, Clone)]
 pub struct SampleMarks {
-    info: FieldInfo,
-    revision: u64,
-    /// Where the instances of that scene were: the marks stay in place when one moves.
-    arrangement: u64,
+    /// All of them, one group after the other.
+    dots: VectorLayer,
+    /// The sample of each.
+    samples: Vec<u32>,
     groups: Vec<Group>,
-    shown: usize,
+    /// The scene and where its instances were: the marks stay in place when one moves.
+    made_for: (u64, u64),
     left_out: usize,
     /// Whether they are drawn and picked.
     pub visible: bool,
@@ -124,19 +121,130 @@ pub(crate) fn naming(samples: &SurfaceSamples) -> fn(usize) -> SampleId {
     }
 }
 
+/// Where the samples of a layer lie on its surfaces. Working that out takes most of the time of
+/// [`SampleMarks::of_layer`], [`FieldLayer::gaps`] and [`FieldLayer::hotspots`]. Keep it while a field
+/// plays: it holds for each frame that has its samples at the same places, as those of
+/// [`FieldLayer::turned`] and of new values on the same surfaces have.
+///
+/// ```
+/// use ecad_egui::field::{FieldLayer, LayerPlaces, MarkChoice, SampleMarks};
+/// use ecad_egui::scene3d::Scene3dData;
+/// use ecad_field::{ColorScale, FieldInfo};
+///
+/// let scene = Scene3dData::default();
+/// let frame = || FieldLayer::new(&scene, FieldInfo::default(), ColorScale::linear(0.0, 1.0).unwrap());
+/// let places = LayerPlaces::of(&scene, &frame());
+/// for layer in [frame(), frame()] {
+///     let marks = places.marks(&scene, &layer, &MarkChoice::default())?;
+///     assert_eq!(marks.shown(), 0);
+/// }
+/// # Ok::<(), ecad_field::FieldError>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct LayerPlaces {
+    surfaces: Vec<Option<Places>>,
+}
+
+impl LayerPlaces {
+    /// Those on the meshes that `scene` has.
+    pub fn of(scene: &Scene3dData, layer: &FieldLayer) -> Self {
+        Self::on(scene, &bind(scene, &[layer.switched_on()]))
+    }
+
+    fn on(scene: &Scene3dData, bound: &[Bound]) -> Self {
+        let of = |b: &Bound| Places::of(b.surface(scene)?, &b.part().samples);
+        Self {
+            surfaces: bound.iter().map(of).collect(),
+        }
+    }
+
+    /// The surfaces of a layer, when its samples lie at these places.
+    fn bind(&self, scene: &Scene3dData, layer: &FieldLayer) -> Result<Vec<Bound>, FieldError> {
+        let bound = bind(scene, &[layer.switched_on()]);
+        let fits = |(b, places): (&Bound, &Option<Places>)| {
+            let places = places.as_ref().zip(b.surface(scene));
+            places.is_none_or(|(p, mesh)| p.fits(mesh, &b.part().samples))
+        };
+        let same = bound.len() == self.surfaces.len() && bound.iter().zip(&self.surfaces).all(fits);
+        same.then_some(bound).ok_or(FieldError::Revision)
+    }
+
+    /// Whether they hold for a layer on the meshes that `scene` has.
+    pub fn fits(&self, scene: &Scene3dData, layer: &FieldLayer) -> bool {
+        self.bind(scene, layer).is_ok()
+    }
+
+    /// As [`SampleMarks::of_layer`].
+    ///
+    /// # Errors
+    /// [`FieldError::Revision`] when the samples of the layer lie elsewhere.
+    pub fn marks(
+        &self,
+        scene: &Scene3dData,
+        layer: &FieldLayer,
+        choice: &MarkChoice,
+    ) -> Result<SampleMarks, FieldError> {
+        let bound = self.bind(scene, layer)?;
+        let (info, scale) = (layer.info(), layer.scale());
+        Ok(SampleMarks::new(scene, info, scale, &bound, self, choice))
+    }
+
+    /// As [`FieldLayer::gaps`].
+    ///
+    /// # Errors
+    /// As [`Self::marks`].
+    pub fn gaps(
+        &self,
+        scene: &Scene3dData,
+        layer: &FieldLayer,
+        most: usize,
+    ) -> Result<LayerGaps, FieldError> {
+        Ok(gaps(scene, &self.bind(scene, layer)?, self, most))
+    }
+
+    /// As [`FieldLayer::hotspots`].
+    ///
+    /// # Errors
+    /// As [`Self::marks`] and [`FieldLayer::hotspots`].
+    pub fn hotspots(
+        &self,
+        scene: &Scene3dData,
+        layer: &FieldLayer,
+        extreme: Extreme,
+        count: usize,
+        separation: f64,
+    ) -> Result<Vec<Probe>, FieldError> {
+        let bound = self.bind(scene, layer)?;
+        extremes(scene, &bound, self, extreme, count, separation)
+    }
+}
+
+/// How far one place lies from the next, mostly. `None` for one place alone.
+fn apart(places: &[Dot]) -> Option<f64> {
+    let pairs = places.windows(2);
+    let mut steps: Vec<f64> = pairs.map(|w| length(sub(w[1].at, w[0].at))).collect();
+    let middle = steps.len() / 2;
+    (!steps.is_empty()).then(|| *steps.select_nth_unstable_by(middle, f64::total_cmp).1)
+}
+
+/// The distance to the next mark of a mark that has none: it is as large as marks get.
+const ALONE: f64 = 1e6;
+
 impl SampleMarks {
     /// The marks of a layer on the meshes that `scene` has. Give the scene shown
     /// ([`Scene3dView::data`](crate::Scene3dView::data)) for those of the layers shown.
     pub fn of_layer(scene: &Scene3dData, layer: &FieldLayer, choice: &MarkChoice) -> Self {
         let bound = bind(scene, &[layer.switched_on()]);
-        Self::new(scene, layer.info(), layer.scale(), &bound, choice)
+        let places = LayerPlaces::on(scene, &bound);
+        Self::new(scene, layer.info(), layer.scale(), &bound, &places, choice)
     }
 
     /// The marks of a plane with values: the samples given, or for a slice the places where the
     /// volume was asked ([`FieldPlane::is_resampled`]).
     pub fn of_plane(scene: &Scene3dData, plane: &Arc<FieldPlane>, choice: &MarkChoice) -> Self {
         let bound = bind_planes(scene, std::slice::from_ref(plane));
-        Self::new(scene, plane.info(), plane.scale(), &bound, choice)
+        let places = LayerPlaces::on(scene, &bound);
+        Self::new(scene, plane.info(), plane.scale(), &bound, &places, choice)
     }
 
     fn new(
@@ -144,21 +252,21 @@ impl SampleMarks {
         info: &FieldInfo,
         scale: &ColorScale,
         bound: &[Bound],
+        places: &LayerPlaces,
         choice: &MarkChoice,
     ) -> Self {
-        let mut all: Vec<(&Bound, Places<'_>, Vec<u32>)> = Vec::new();
-        for b in bound {
-            let samples = &b.part().samples;
-            let Some(places) = b.surface(scene).and_then(|m| Places::of(m, samples)) else {
+        let mut all: Vec<(&Bound, &Places, Vec<u32>)> = Vec::new();
+        for (b, places) in bound.iter().zip(&places.surfaces) {
+            let Some(places) = places else {
                 continue;
             };
-            let values = samples.samples();
+            let values = b.part().samples.samples();
             let wanted = |i: &u32| {
                 let i = *i as usize;
                 (!choice.only_gaps || values.get(i).value().is_none())
                     && places.place(i).is_some_and(|p| {
                         let far = |(at, reach): (V3, f64)| length(sub(p, at)) > reach;
-                        !choice.near.is_some_and(far)
+                        usable(p) && !choice.near.is_some_and(far)
                     })
             };
             let chosen: Vec<u32> = (0..values.len() as u32).filter(wanted).collect();
@@ -177,7 +285,7 @@ impl SampleMarks {
             _ => k.is_multiple_of(every),
         };
         let count = |every: usize| -> usize {
-            let of = |(b, _, list): &(&Bound, Places<'_>, Vec<u32>)| {
+            let of = |(b, _, list): &(&Bound, &Places, Vec<u32>)| {
                 let list = list.iter().enumerate();
                 list.filter(|(k, s)| kept(b, *k, **s, every)).count()
             };
@@ -189,86 +297,67 @@ impl SampleMarks {
             every += every.div_ceil(4);
             shown = count(every);
         }
-        let mut left = choice.most;
-        let mut groups = Vec::new();
+        let (mut dots, mut numbers, mut groups) = (Vec::new(), Vec::new(), Vec::new());
         for (b, places, list) in &all {
             let samples = &b.part().samples;
+            let first = dots.len();
             let list = list.iter().enumerate();
-            let dots: Vec<Dot> = (list.filter(|(k, s)| kept(b, *k, **s, every)))
-                .filter_map(|(_, sample)| {
-                    let sample = *sample as usize;
-                    Some(Dot {
-                        at: places.place(sample)?,
-                        reading: samples.samples().get(sample),
-                        sample,
-                    })
-                })
-                .take(left)
-                .collect();
-            if dots.is_empty() {
+            let list = list.filter(|(k, s)| kept(b, *k, **s, every));
+            for (_, sample) in list.take(choice.most - first) {
+                let i = *sample as usize;
+                let Some(at) = places.place(i) else {
+                    continue;
+                };
+                dots.push(Dot {
+                    at,
+                    reading: samples.samples().get(i),
+                    sample: dots.len(),
+                    on: Some(Ground {
+                        normal: places.normal(i),
+                        apart: ALONE,
+                    }),
+                });
+                numbers.push(*sample);
+            }
+            let made = dots.get_mut(first..).unwrap_or_default();
+            if made.is_empty() {
                 continue;
             }
-            left -= dots.len();
-            let mut steps: Vec<f64> = dots
-                .windows(2)
-                .map(|w| length(sub(w[1].at, w[0].at)))
-                .collect();
-            let middle = steps.len() / 2;
-            let apart = if steps.is_empty() {
-                f64::INFINITY
-            } else {
-                *steps.select_nth_unstable_by(middle, f64::total_cmp).1
-            };
-            let mesh = b.mesh.and_then(|i| Some(scene.meshes.get(i)?.id));
-            let dots = VectorLayer::dots(scene, info.clone(), dots, scale.clone());
+            if let Some(apart) = apart(made) {
+                for on in made.iter_mut().filter_map(|d| d.on.as_mut()) {
+                    on.apart = apart;
+                }
+            }
             groups.push(Group {
-                mesh,
-                dots: dots.on_meshes(mesh.into_iter().collect::<Vec<_>>()),
-                apart,
+                mesh: b.mesh.and_then(|i| Some(scene.meshes.get(i)?.id)),
+                marks: first..dots.len(),
                 name: naming(samples),
             });
         }
-        let shown = choice.most - left;
         Self {
-            info: info.clone(),
-            revision: scene.revision(),
-            arrangement: scene.arrangement(),
+            left_out: total - dots.len(),
+            dots: VectorLayer::dots(scene, info.clone(), dots, scale.clone()),
+            samples: numbers,
             groups,
-            shown,
-            left_out: total - shown,
+            made_for: (scene.revision(), scene.arrangement()),
             visible: true,
         }
-    }
-
-    /// The same marks in other colours. Nothing is uploaded again.
-    #[must_use]
-    pub fn with_scale(mut self, scale: &ColorScale) -> Self {
-        for group in &mut self.groups {
-            let paint = super::vectors::VectorPaint::Magnitude(scale.clone());
-            group.dots = group.dots.clone().with_paint(paint);
-        }
-        self
     }
 
     /// The field they are of. A view shows them only together with a layer or a plane of the same
     /// field and frame.
     pub fn info(&self) -> &FieldInfo {
-        &self.info
-    }
-
-    /// The scene they were made for.
-    pub fn revision(&self) -> u64 {
-        self.revision
+        self.dots.info()
     }
 
     /// Whether they were made for this scene with its instances where they are.
     pub(crate) fn is_of(&self, scene: &Scene3dData) -> bool {
-        (self.revision, self.arrangement) == (scene.revision(), scene.arrangement())
+        self.made_for == (scene.revision(), scene.arrangement())
     }
 
     /// How many marks there are.
     pub fn shown(&self) -> usize {
-        self.shown
+        self.samples.len()
     }
 
     /// How many samples of those asked for have no mark, because there would be too many.
@@ -278,31 +367,29 @@ impl SampleMarks {
 
     /// `1200 samples`, or `20000 of 150000 samples` when some have no mark.
     pub fn note(&self) -> String {
+        let shown = self.shown();
         if self.left_out == 0 {
-            format!("{} samples", self.shown)
+            format!("{shown} samples")
         } else {
-            format!("{} of {} samples", self.shown, self.shown + self.left_out)
+            format!("{shown} of {} samples", shown + self.left_out)
         }
     }
 
-    /// The meshes with their marks.
-    pub(crate) fn meshes(&self) -> impl Iterator<Item = Option<MeshId>> {
-        self.groups.iter().map(|g| g.mesh)
+    /// The marks as they are drawn.
+    pub(crate) fn dots(&self) -> &VectorLayer {
+        &self.dots
     }
 
-    /// The marks of a mesh, small enough to stay apart where a point of the screen is as wide as
-    /// this in millimetres.
-    pub(crate) fn dots(&self, group: usize, point: f32) -> Option<VectorLayer> {
-        let group = self.groups.get(group)?;
-        let mut dots = group.dots.clone();
-        dots.dot = (group.apart as f32 * 0.38 / point).clamp(SMALLEST, LARGEST);
-        Some(dots)
+    /// Each surface with marks and which of them are on it, in order.
+    pub(crate) fn surfaces(&self) -> impl Iterator<Item = (Option<MeshId>, Range<usize>)> {
+        self.groups.iter().map(|g| (g.mesh, g.marks.clone()))
     }
 
-    pub(crate) fn name(&self, group: usize, sample: usize) -> SampleId {
-        self.groups
-            .get(group)
-            .map_or(SampleId::Vertex(sample as u32), |g| (g.name)(sample))
+    /// The mesh and the sample of a mark.
+    pub(crate) fn named(&self, mark: usize) -> Option<(Option<MeshId>, SampleId)> {
+        let after = self.groups.partition_point(|g| g.marks.end <= mark);
+        let (group, sample) = (self.groups.get(after)?, *self.samples.get(mark)?);
+        Some((group.mesh, (group.name)(sample as usize)))
     }
 }
 
@@ -328,17 +415,14 @@ pub struct LayerGaps {
     pub left_out: usize,
 }
 
-fn gaps(scene: &Scene3dData, bound: &[Bound], most: usize) -> LayerGaps {
+fn gaps(scene: &Scene3dData, bound: &[Bound], places: &LayerPlaces, most: usize) -> LayerGaps {
     let mut out = LayerGaps::default();
-    for b in bound {
+    for (b, places) in bound.iter().zip(&places.surfaces) {
         let samples = &b.part().samples;
         if samples.samples().iter().all(|r| r.value().is_some()) {
             continue;
         }
-        let Some(mesh) = b.surface(scene) else {
-            continue;
-        };
-        let Some(places) = Places::of(mesh, samples) else {
+        let (Some(mesh), Some(places)) = (b.surface(scene), places) else {
             continue;
         };
         let place = |i| places.place(i);
@@ -368,22 +452,29 @@ fn gaps(scene: &Scene3dData, bound: &[Bound], most: usize) -> LayerGaps {
 fn extremes(
     scene: &Scene3dData,
     bound: &[Bound],
+    places: &LayerPlaces,
     extreme: Extreme,
     count: usize,
     separation: f64,
 ) -> Result<Vec<Probe>, FieldError> {
     let parts: Vec<_> = (bound.iter())
-        .filter_map(|b| Some((b, Places::of(b.surface(scene)?, &b.part().samples)?)))
+        .zip(&places.surfaces)
+        .filter_map(|(b, places)| Some((b, places.as_ref()?)))
         .collect();
     let (mut from, mut points, mut readings) = (Vec::new(), Vec::new(), Vec::new());
-    // Of a grid on several surfaces each sample counts once.
-    let mut taken: HashMap<u64, Vec<bool>> = HashMap::new();
+    // Of a grid on several surfaces each sample counts once. The same samples can also be at several
+    // places, in a grid for each.
+    let mut taken: HashMap<(u64, [[u64; 3]; 3]), Vec<bool>> = HashMap::new();
     for (k, (b, places)) in parts.iter().enumerate() {
         let samples = b.part().samples.samples();
-        let mut seen = matches!(b.part().samples, SurfaceSamples::Grid { .. }).then(|| {
-            let seen = taken.entry(samples.version());
-            seen.or_insert_with(|| vec![false; samples.len()])
-        });
+        let mut seen = match &b.part().samples {
+            SurfaceSamples::Grid { grid, .. } => {
+                let at = frame(grid).map(|p| p.map(f64::to_bits));
+                let seen = taken.entry((samples.version(), at));
+                Some(seen.or_insert_with(|| vec![false; samples.len()]))
+            }
+            _ => None,
+        };
         for (i, reading) in samples.iter().enumerate() {
             if reading.value().is_none() || places.on_surface(i).is_none() {
                 continue;
@@ -405,7 +496,7 @@ fn extremes(
         let (k, sample) = *from.get(spot.sample)?;
         let (b, places) = parts.get(k as usize)?;
         let (triangle, weights) = places.on_surface(sample as usize)?;
-        let mut probe = read(b.surface(scene)?, &[b], triangle, weights);
+        let mut probe = read(b.surface(scene)?, &[b], triangle, weights)?;
         // The sample itself, not what is read at its place after rounding.
         probe.world = spot.point;
         probe.reading = Reading::Value(spot.value);
@@ -414,7 +505,7 @@ fn extremes(
         if b.plane.is_some() {
             probe.mesh = None;
         }
-        Some(probe)
+        Some(probe.within(scene))
     };
     Ok(found.into_iter().filter_map(probe).collect())
 }
@@ -425,7 +516,8 @@ impl FieldLayer {
     /// on a surface are looked at. A surface that reaches out of its grid has no samples there and
     /// is not listed.
     pub fn gaps(&self, scene: &Scene3dData, most: usize) -> LayerGaps {
-        gaps(scene, &bind(scene, &[self.switched_on()]), most)
+        let bound = bind(scene, &[self.switched_on()]);
+        gaps(scene, &bound, &LayerPlaces::on(scene, &bound), most)
     }
 
     /// The samples that stand out among those on the meshes of `scene`, as [`hotspots`] picks them:
@@ -443,14 +535,16 @@ impl FieldLayer {
         separation: f64,
     ) -> Result<Vec<Probe>, FieldError> {
         let bound = bind(scene, &[self.switched_on()]);
-        extremes(scene, &bound, extreme, count, separation)
+        let places = LayerPlaces::on(scene, &bound);
+        extremes(scene, &bound, &places, extreme, count, separation)
     }
 }
 
 impl FieldPlane {
     /// As [`FieldLayer::gaps`], of the samples drawn.
     pub fn gaps(self: &Arc<Self>, scene: &Scene3dData, most: usize) -> LayerGaps {
-        gaps(scene, &bind_planes(scene, std::slice::from_ref(self)), most)
+        let bound = bind_planes(scene, std::slice::from_ref(self));
+        gaps(scene, &bound, &LayerPlaces::on(scene, &bound), most)
     }
 
     /// As [`FieldLayer::hotspots`], of the samples drawn.
@@ -465,7 +559,8 @@ impl FieldPlane {
         separation: f64,
     ) -> Result<Vec<Probe>, FieldError> {
         let bound = bind_planes(scene, std::slice::from_ref(self));
-        extremes(scene, &bound, extreme, count, separation)
+        let places = LayerPlaces::on(scene, &bound);
+        extremes(scene, &bound, &places, extreme, count, separation)
     }
 }
 

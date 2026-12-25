@@ -18,13 +18,15 @@ mod known;
 mod native;
 mod parts;
 mod viewer;
-#[cfg(target_arch = "wasm32")]
-mod web;
 
 pub use known::{Known, check, known};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;
 pub use parts::{BALL, BLOCKS, NUT, PLATE, TIPPED, bench, name};
 pub use viewer::Viewer;
+
+/// Starts the example on its web page.
 #[cfg(target_arch = "wasm32")]
-pub use web::start;
+pub fn start() {
+    viewer_shell::start("bench", |_| Viewer::new());
+}

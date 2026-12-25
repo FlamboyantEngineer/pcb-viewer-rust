@@ -1,6 +1,6 @@
 //! Faces and edges of an instance that others can be aligned with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use ecad_field::Transform;
@@ -8,7 +8,7 @@ use ecad_field::geometry::{V3, dot, length, sub, unit};
 
 use super::AssemblyError;
 use super::align::fits;
-use super::infer::{NONE, Topology};
+use super::infer::{ALIKE, NONE, Topology};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What a feature is, in millimetres. Which frame it is in depends on where it comes from: a
@@ -233,7 +233,15 @@ pub struct SuppliedFeature {
 #[derive(Debug, Default)]
 pub(crate) struct Drawn {
     pub lines: Vec<Vec<V3>>,
-    pub fill: Vec<[V3; 3]>,
+    /// The corners of the triangles in `fill`. Each is there once where triangles share it.
+    pub corners: Vec<V3>,
+    pub fill: Vec<[u32; 3]>,
+}
+
+impl Drawn {
+    pub fn triangles(&self) -> impl Iterator<Item = [V3; 3]> {
+        (self.fill.iter()).map(|t| t.map(|i| self.corners[i as usize]))
+    }
 }
 
 /// Copper and mask on one side of a laminate are together thinner than this, in millimetres.
@@ -250,13 +258,15 @@ struct Known {
 struct Supplied {
     revision: u64,
     features: Vec<SuppliedFeature>,
+    /// The place in `features` of the face that a triangle of a mesh is seen as.
+    faces: HashMap<(Option<usize>, u32, u32), usize>,
 }
 
 /// Finds the features of the instances of a scene and keeps them. Copies of a part share the work,
 /// and moving one costs nothing.
 #[derive(Default)]
 pub struct Features {
-    known: std::collections::HashMap<Key, Known>,
+    known: HashMap<Key, Known>,
     supplied: BTreeMap<u32, Supplied>,
 }
 
@@ -314,16 +324,6 @@ fn coats(scene: &Scene3dData, laminate: &CpuMesh) -> [f64; 2] {
     out
 }
 
-/// Whether a point lies in a triangle, seen along `normal`.
-fn covers([a, b, c]: [V3; 3], normal: V3, p: V3) -> bool {
-    let side = |from: V3, to: V3| {
-        let across = ecad_field::geometry::cross(sub(to, from), sub(p, from));
-        dot(across, normal)
-    };
-    let sides = [side(a, b), side(b, c), side(c, a)];
-    sides.iter().all(|s| *s >= -1e-9) || sides.iter().all(|s| *s <= 1e-9)
-}
-
 impl Features {
     /// Gives the features the host knows of an instance, in place of those it gave before. They hold
     /// for the geometry that the instance has now.
@@ -351,7 +351,20 @@ impl Features {
                 return Err(AssemblyError::Range);
             }
         }
-        let supplied = Supplied { revision, features };
+        let mut faces = HashMap::new();
+        for (i, feature) in features.iter().enumerate() {
+            if feature.kind == FeatureKind::Face {
+                for (mesh, triangle) in &feature.triangles {
+                    let key = (mesh.component, mesh.index, *triangle);
+                    faces.entry(key).or_insert(i);
+                }
+            }
+        }
+        let supplied = Supplied {
+            revision,
+            features,
+            faces,
+        };
         self.supplied.insert(instance, supplied);
         Ok(())
     }
@@ -363,11 +376,13 @@ impl Features {
         (self.supplied).retain(|i, s| scene.instance_revision(*i) == Some(s.revision));
     }
 
+    fn supplied(&self, scene: &Scene3dData, instance: u32) -> Option<&Supplied> {
+        let supplied = self.supplied.get(&instance);
+        supplied.filter(|s| scene.instance_revision(instance) == Some(s.revision))
+    }
+
     fn given(&self, scene: &Scene3dData, instance: u32) -> &[SuppliedFeature] {
-        let given = self.supplied.get(&instance);
-        given
-            .filter(|s| scene.instance_revision(instance) == Some(s.revision))
-            .map_or(&[], |s| &s.features)
+        self.supplied(scene, instance).map_or(&[], |s| &s.features)
     }
 
     /// The faces and edges of a mesh, found when they are first asked for.
@@ -511,10 +526,9 @@ impl Features {
     ) -> Result<Feature, AssemblyError> {
         let (bodies, revision) = Self::bodies(scene, mesh.instance)?;
         let hit = scene.mesh(mesh).ok_or(AssemblyError::UnknownFeature)?;
-        let same = |id: &MeshId| (id.component, id.index) == (mesh.component, mesh.index);
-        let given = self.given(scene, mesh.instance).iter().find(|f| {
-            let seen_as = f.triangles.iter().any(|(id, t)| same(id) && *t == triangle);
-            f.kind == FeatureKind::Face && seen_as
+        let given = self.supplied(scene, mesh.instance).and_then(|s| {
+            let i = s.faces.get(&(mesh.component, mesh.index, triangle))?;
+            s.features.get(*i)
         });
         if let Some(given) = given {
             let place = scene.instance_transform(mesh.instance);
@@ -550,19 +564,16 @@ impl Features {
                 continue;
             }
             let topology = self.topology(scene, body);
-            for (i, face) in topology.faces.iter().enumerate() {
+            let covering = topology.under(body, &scene.place_in_instance(body), at, facing);
+            for (i, face) in (0..).zip(&topology.faces) {
                 let Shape::Plane { point, normal } = face.shape else {
                     continue;
                 };
-                if dot(normal, facing) < 0.99 {
+                if dot(normal, facing) < ALIKE {
                     continue;
                 }
-                let covered = face.triangles.iter().any(|t| {
-                    let corners = t.map(|i| topology.corners[i as usize]);
-                    covers(corners, normal, at)
-                });
                 let height = dot(sub(at, point), normal).abs();
-                under.push((height, body.id, i as u32, covered));
+                under.push((height, body.id, i, covering.contains(&i)));
             }
         }
         // Over a hole nothing is under the coating; the nearest face is meant all the same.
@@ -575,16 +586,15 @@ impl Features {
         self.get(scene, id)
     }
 
-    /// The edges that the host gave of an instance.
+    /// The edges that the host gave of an instance, with the lines they are found by.
     pub(crate) fn given_edges(
         &self,
         scene: &Scene3dData,
         instance: u32,
-    ) -> Vec<(FeaturePart, Vec<Vec<V3>>)> {
+    ) -> impl Iterator<Item = (FeaturePart, &[Vec<V3>])> {
         (self.given(scene, instance).iter())
             .filter(|f| f.kind == FeatureKind::Edge)
-            .map(|f| (FeaturePart::Supplied(f.number), f.outline.clone()))
-            .collect()
+            .map(|f| (FeaturePart::Supplied(f.number), f.outline.as_slice()))
     }
 
     /// The meshes that a feature is seen on.
@@ -621,9 +631,16 @@ impl Features {
                 let place = scene.place_in_instance(mesh);
                 Some(face.map(|p| place.point(p.map(f64::from))))
             };
+            let corners: Vec<V3> = (feature.triangles.iter())
+                .filter_map(corners)
+                .flatten()
+                .collect();
             return Drawn {
                 lines: feature.outline.clone(),
-                fill: feature.triangles.iter().filter_map(corners).collect(),
+                fill: (0..corners.len() as u32 / 3)
+                    .map(|t| [0, 1, 2].map(|k| t * 3 + k))
+                    .collect(),
+                corners,
             };
         }
         let Some(mesh) = scene.mesh(id.mesh) else {
@@ -633,19 +650,29 @@ impl Features {
         match id.part {
             FeaturePart::Face(i) => {
                 let around = topology.edges.iter().filter(|e| e.faces.contains(&i));
-                let fill = topology.faces.get(i as usize).map(|f| &f.triangles);
+                let triangles = topology.faces.get(i as usize).map(|f| &f.triangles);
+                let mut corners = Vec::new();
+                // Where a corner of the mesh went.
+                let mut known = HashMap::new();
+                let mut own = |i: u32| {
+                    *known.entry(i).or_insert_with(|| {
+                        corners.push(topology.corners[i as usize]);
+                        corners.len() as u32 - 1
+                    })
+                };
+                let fill = triangles.into_iter().flatten();
+                let fill = fill.map(|t| t.map(&mut own)).collect();
                 Drawn {
                     lines: around.map(|e| e.points.clone()).collect(),
-                    fill: (fill.into_iter().flatten())
-                        .map(|t| t.map(|i| topology.corners[i as usize]))
-                        .collect(),
+                    corners,
+                    fill,
                 }
             }
             FeaturePart::Edge(i) => Drawn {
                 lines: (topology.edges.get(i as usize).into_iter())
                     .map(|e| e.points.clone())
                     .collect(),
-                fill: Vec::new(),
+                ..Drawn::default()
             },
             FeaturePart::Supplied(_) => Drawn::default(),
         }

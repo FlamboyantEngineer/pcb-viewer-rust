@@ -10,7 +10,8 @@ use crate::{Cycle, FieldError};
 pub trait Value: Copy + Default + PartialEq + Send + Sync + std::fmt::Debug + 'static {
     /// Whether every component is a number.
     fn is_finite(&self) -> bool;
-    /// The sum of values, each times its weight.
+    /// The mix of values by weights that make 1 together. No component leaves the least and the
+    /// greatest of those given, also not by rounding.
     fn weighted(parts: &[(Self, f32)]) -> Self;
 }
 
@@ -20,7 +21,16 @@ impl Value for f32 {
     }
 
     fn weighted(parts: &[(Self, f32)]) -> Self {
-        parts.iter().map(|(v, w)| v * w).sum()
+        let mut parts = parts.iter().copied();
+        let Some((first, weight)) = parts.next() else {
+            return 0.0;
+        };
+        let start = (first * weight, first, first);
+        let (sum, least, most) = parts.fold(start, |(sum, least, most), (v, w)| {
+            (sum + v * w, least.min(v), most.max(v))
+        });
+        // As field.frag does it. A value just past the samples would be past the end of the scale.
+        sum.max(least).min(most)
     }
 }
 
@@ -90,6 +100,7 @@ impl<T: Copy> Reading<T> {
 /// Combines readings by weight. One corner without a value leaves the whole without one: a
 /// value is never spread over a gap. Of several reasons the first in the order masked, missing,
 /// not a number is given. Corners with weight 0 do not count. At most eight corners are read.
+/// Rounding never takes the result past the corners, so equal ones give exactly their value.
 pub fn blend<T: Value>(corners: &[(Reading<T>, f32)]) -> Reading<T> {
     let mut parts = [(T::default(), 0.0); 8];
     let mut n = 0;

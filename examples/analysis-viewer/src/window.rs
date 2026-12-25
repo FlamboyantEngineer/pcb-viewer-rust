@@ -7,7 +7,7 @@ use ecad_egui::{Scene3dData, Scene3dView};
 use ecad_field::Transform;
 use ecad_model::Board;
 use eframe::egui::{self, Ui};
-use pcb_scene3d::analysis::{Analysis, AnalysisOptions, AnalysisView, Role, SolidId, build};
+use pcb_scene3d::analysis::{Analysis, AnalysisOptions, AnalysisView, Role, Solid, SolidId, build};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::{Scene, SceneOptions, build_scene};
 
@@ -61,11 +61,15 @@ pub struct State {
 
 pub struct Window {
     board: Board,
+    /// What the controls ask for, which `analysis` was made with once `built` is the same.
     options: AnalysisOptions,
+    built: AnalysisOptions,
     analysis: Analysis,
     state: State,
     /// What the 3D view was last given.
     drawn: Option<State>,
+    /// Whether the solids changed since then.
+    is_rebuilt: bool,
     pub view: Scene3dView,
 }
 
@@ -74,6 +78,7 @@ impl Window {
         Self {
             board,
             options,
+            built: options,
             analysis,
             state: State {
                 shown: Shown::Solids(AnalysisView::Roles),
@@ -82,6 +87,7 @@ impl Window {
                 selected: None,
             },
             drawn: None,
+            is_rebuilt: false,
             view: Scene3dView::new(Arc::new(Scene3dData::default())),
         }
     }
@@ -92,16 +98,6 @@ impl Window {
 
     pub fn set_state(&mut self, state: State) {
         self.state = state;
-    }
-
-    /// The meshes of the solids that `keep` takes.
-    fn solids(&self, view: AnalysisView, keep: impl Fn(SolidId, Role) -> bool) -> Scene {
-        let mut scene = self.analysis.scene(view);
-        let mut solids = self.analysis.solids.iter();
-        scene
-            .meshes
-            .retain(|_| solids.next().is_some_and(|s| keep(s.id, s.role)));
-        scene
     }
 
     /// A scene once, or again beside itself turned by 90°.
@@ -129,33 +125,48 @@ impl Window {
     /// Gives the 3D view what the controls ask for, when that has changed.
     fn update(&mut self) {
         let state = self.state;
-        let Some(before) = self.drawn.replace(state) else {
-            self.draw();
-            self.view.fit();
-            return;
+        let before = self.drawn.replace(state);
+        let is_new = std::mem::take(&mut self.is_rebuilt) || before.is_none();
+        let board = |s: State| State {
+            selected: None,
+            ..s
         };
-        if before != state {
-            self.draw();
+        if is_new || before.map(board) != Some(board(state)) {
+            self.view
+                .set_data(Arc::new(self.placed(&self.board_scene())));
         }
-        if before.is_placed_twice != state.is_placed_twice {
+        let selection = |s: State| (s.selected, s.is_placed_twice);
+        if is_new || before.map(selection) != Some(selection(state)) {
+            let solid = state.selected.and_then(|id| self.analysis.solid_scene(id));
+            let overlay = solid.map(|scene| Arc::new(self.placed(&scene)));
+            self.view.set_net_overlay(overlay);
+        }
+        // Another selection or tolerance leaves the board where it is.
+        if before.is_none_or(|b| b.is_placed_twice != state.is_placed_twice) {
             self.view.fit();
         }
     }
 
-    fn draw(&mut self) {
-        let state = self.state;
-        let scene = match state.shown {
-            Shown::Picture => build_scene(&self.board, &SceneOptions::default()),
-            Shown::Solids(view) => self.solids(view, |_, role| {
-                state.has_dielectric || role != Role::Dielectric
-            }),
+    fn board_scene(&self) -> Scene {
+        let Shown::Solids(view) = self.state.shown else {
+            return build_scene(&self.board, &SceneOptions::default());
         };
-        self.view.set_data(Arc::new(self.placed(&scene)));
-        let overlay = state.selected.map(|id| {
-            let solid = self.solids(AnalysisView::Roles, |other, _| other == id);
-            Arc::new(self.placed(&solid))
-        });
-        self.view.set_net_overlay(overlay);
+        let mut scene = self.analysis.scene(view);
+        if !self.state.has_dielectric {
+            let mut solids = self.analysis.solids.iter();
+            let is_shown = |s: &Solid| s.role != Role::Dielectric;
+            scene.meshes.retain(|_| solids.next().is_some_and(is_shown));
+        }
+        scene
+    }
+
+    /// Makes the solids again when the options are not those they were made with.
+    fn rebuild(&mut self) {
+        if self.options != self.built {
+            self.analysis = build(&self.board, &self.options);
+            self.built = self.options;
+            self.is_rebuilt = true;
+        }
     }
 
     fn controls(&mut self, ui: &mut Ui) {
@@ -175,9 +186,10 @@ impl Window {
                 .range(0.0001..=0.1)
                 .speed(0.0005)
                 .suffix(" mm");
-            if ui.add(tolerance).changed() {
-                self.analysis = build(&self.board, &self.options);
-                self.drawn = None;
+            // A large board takes seconds, so not at every step of a drag.
+            let tolerance = ui.add(tolerance);
+            if tolerance.drag_stopped() || tolerance.lost_focus() {
+                self.rebuild();
             }
         });
         ui.label(self.state.shown.legend());
@@ -206,18 +218,19 @@ impl Window {
             ui.label("Select a solid in the list to highlight it.");
             return;
         };
-        let (bottom, top) = solid.depths();
         let index = self.analysis.solids.iter().position(|s| s.id == solid.id);
         let conductor = index
             .and_then(|i| self.analysis.conductor_of(i))
             .and_then(|i| self.analysis.conductors.get(i));
         ui.label(format!(
-            "{}: {}, {:.4} mm thick ({}), {:.6} mm³, z {bottom:.4} to {top:.4} mm. From {:?}.{}",
+            "{}: {}, {:.4} mm thick ({}), {:.6} mm³, z {:.4} to {:.4} mm. From {:?}.{}",
             solid.id,
             report::role_name(solid.role),
             solid.thickness,
             report::source_name(solid),
             solid.volume(),
+            solid.bottom,
+            solid.top,
             solid.origins,
             conductor.map_or_else(String::new, |c| format!(
                 " Joined with {} other solids of {}.",
@@ -261,5 +274,73 @@ impl Window {
 impl eframe::App for Window {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ecad_egui::OrbitCamera;
+
+    fn window() -> Window {
+        let design: ecad_model::Design = serde_json::from_str(crate::DEMO).unwrap();
+        let board = design.board.unwrap();
+        let options = AnalysisOptions::default();
+        let analysis = build(&board, &options);
+        Window::new(board, options, analysis)
+    }
+
+    fn frame(ctx: &egui::Context, window: &mut Window) {
+        let size = egui::vec2(1280.0, 800.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| window.show(ui));
+        output.textures_delta.clear();
+    }
+
+    /// PV-SOLID-7.3
+    #[test]
+    fn a_selection_is_shown_over_the_board_without_making_it_again() {
+        let ctx = egui::Context::default();
+        let mut window = window();
+        frame(&ctx, &mut window);
+        let before = window.view.data().clone();
+        assert!(window.view.net_overlay().is_none());
+        let id = window.analysis.solids[0].id;
+        window.state.selected = Some(id);
+        frame(&ctx, &mut window);
+        assert!(Arc::ptr_eq(&before, window.view.data()));
+        let overlay = window.view.net_overlay().unwrap();
+        assert_eq!(overlay.meshes.len(), 1);
+        window.state.has_dielectric = false;
+        frame(&ctx, &mut window);
+        assert!(window.view.data().meshes.len() < before.meshes.len());
+    }
+
+    #[test]
+    fn another_tolerance_keeps_the_camera() {
+        let ctx = egui::Context::default();
+        let mut window = window();
+        frame(&ctx, &mut window);
+        let camera = OrbitCamera {
+            distance: 6.0,
+            yaw: 12.0,
+            ..OrbitCamera::default()
+        };
+        window.view.restore_camera(camera);
+        let before = (window.view.data().clone(), window.analysis.revision);
+        window.options.tolerance = 0.05;
+        frame(&ctx, &mut window);
+        assert_eq!(
+            window.analysis.revision, before.1,
+            "not before the drag ends"
+        );
+        window.rebuild();
+        frame(&ctx, &mut window);
+        assert!(!Arc::ptr_eq(&before.0, window.view.data()));
+        assert_ne!(window.analysis.revision, before.1);
+        assert_eq!(window.view.camera, camera);
     }
 }

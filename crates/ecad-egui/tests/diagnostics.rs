@@ -8,15 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ecad_egui::field::{
-    Inspect, LayerGaps, MarkChoice, MarkProbe, Profile, ProfileMark, SampleId, SampleMarks,
-    gap_list, profile_plot,
+    Inspect, LayerGaps, LayerPlaces, MarkChoice, MarkProbe, Profile, ProfileMark, ResultSurface,
+    SampleId, SampleMarks, SurfaceSamples, gap_list, profile_plot,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::{Clip, FieldLayer, FieldPlane, MeshId, Pin, Projection};
 use ecad_field::geometry::{length, sub};
 use ecad_field::{
     ColorScale, Extreme, FieldError, FieldInfo, FrameId, Grid2, Grid3, Plane, Reading, Samples,
-    Spacing, V3, Validity,
+    Spacing, Transform, V3, Validity,
 };
 use ecad_model::Board;
 use ecad_model::board::{Drill, Pad, PadKind, PadShape, Track};
@@ -540,4 +540,117 @@ fn looking_at_the_data_changes_no_probe_and_asks_for_no_frame() {
             .unwrap();
     }
     assert_eq!(delay, Duration::MAX);
+}
+
+/// PV-FIELD-46.8: seen from far, where a point of the screen is wide.
+#[test]
+fn marks_stay_hidden_under_a_surface_close_above_them() {
+    let scene = scene();
+    let corners = [[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]];
+    let level = |z: f32| corners.map(|[x, y]| [x, y, z]);
+    let made = |heights: &[f32]| {
+        let mut layer = FieldLayer::new(&scene, info(0), scale());
+        for z in heights {
+            let surface = ResultSurface {
+                name: "level",
+                positions: &level(*z),
+                indices: &[0, 1, 2, 0, 2, 3],
+                transform: Transform::IDENTITY,
+                on: None,
+            };
+            let values = SurfaceSamples::Vertices(Samples::new(vec![1.0; 4]));
+            layer.on_surface(&scene, &surface, values).unwrap();
+        }
+        layer
+    };
+    let mut shown = Shown::new(&scene, &made(&[4.8, 5.0]));
+    let wide = shown.view.points_per_mm().unwrap();
+    shown.view.camera.distance *= wide * 0.17;
+    let choice = MarkChoice::default();
+    let marks = |heights: &[f32]| {
+        vec![Arc::new(SampleMarks::of_layer(
+            &scene,
+            &made(heights),
+            &choice,
+        ))]
+    };
+    let corner = [9.0, 9.0, 5.0];
+    shown.view.set_sample_marks(marks(&[4.8]));
+    assert_eq!(shown.mark(corner), None);
+    shown.view.set_sample_marks(marks(&[4.8, 5.0]));
+    assert_eq!(shown.mark(corner).unwrap().world, corner);
+}
+
+/// PV-FIELD-46.9 and 49.10.
+#[test]
+fn places_found_in_one_frame_hold_for_the_next() {
+    let scene = scene();
+    let first = on_copper(&scene, linear);
+    let other = |[x, y, _]: V3| x * y;
+    let (id, top) = copper(&scene);
+    let mut next = FieldLayer::new(&scene, info(1), scale());
+    next.on_grid(&scene, id, &grid(top, other), 0.1).unwrap();
+    let places = LayerPlaces::of(&scene, &first);
+
+    let choice = MarkChoice::default();
+    let marks = [
+        places.marks(&scene, &next, &choice).unwrap(),
+        SampleMarks::of_layer(&scene, &next, &choice),
+    ];
+    assert_eq!(marks[0].info().frame.index, 1);
+    assert_eq!(marks[0].note(), marks[1].note());
+    let mut shown = Shown::new(&scene, &next);
+    let read = marks.map(|m| {
+        shown.view.set_sample_marks(vec![Arc::new(m)]);
+        shown.mark([3.0, 1.0, top]).unwrap()
+    });
+    assert_eq!(read[0].reading, Reading::Value(3.0));
+    assert_eq!(read[0], read[1]);
+    assert_eq!(places.gaps(&scene, &next, 9), Ok(next.gaps(&scene, 9)));
+    assert_eq!(
+        places.hotspots(&scene, &next, Extreme::Highest, 4, 1.0),
+        next.hotspots(&scene, Extreme::Highest, 4, 1.0)
+    );
+
+    let path = [[-14.0, 0.5, top], [14.0, 0.5, top]];
+    let (step, up) = (Spacing::Step(0.3), [0.0, 0.0, 1.0]);
+    let line = first.profile_places(&scene, None, &path, step, up, 0.5);
+    let line = line.unwrap();
+    let again = next.profile(&scene, None, &path, step, up, 0.5).unwrap();
+    assert_eq!(line.read(&scene, &next), Ok(again));
+
+    // Another grid, and a scene without the mesh.
+    let mut finer = FieldLayer::new(&scene, info(1), scale());
+    finer
+        .on_grid(&scene, id, &grid(top + 0.01, other), 0.1)
+        .unwrap();
+    let hidden = scene.filtered(|m| m.id != id);
+    for (scene, layer) in [(&*scene, &finer), (&hidden, &next)] {
+        let made = places.marks(scene, layer, &choice).map(|m| m.shown());
+        assert_eq!(made, Err(FieldError::Revision));
+    }
+    assert_eq!(line.read(&hidden, &next), Err(FieldError::Revision));
+}
+
+/// PV-FIELD-48.2 for one set of samples at two places.
+#[test]
+fn samples_shared_by_two_grids_stand_out_on_both() {
+    let scene = scene();
+    let (id, top) = copper(&scene);
+    let peak = |[x, y, _]: V3| 10.0 - (x - 3.0).hypot(y - 1.0);
+    let upper = grid(top, peak);
+    let samples = upper.samples().clone();
+    let step = [[STEP, 0.0, 0.0], [0.0, STEP, 0.0]];
+    let aside = Grid2::new(SIZE, [-15.0 + 0.25, -10.0, top], step, samples);
+    let mut layer = FieldLayer::new(&scene, info(0), scale());
+    layer.on_grid(&scene, id, &upper, 0.1).unwrap();
+    layer
+        .on_grid(&scene, id, &Arc::new(aside.unwrap()), 0.1)
+        .unwrap();
+    let spots = layer.hotspots(&scene, Extreme::Highest, 2, 0.1).unwrap();
+    let away = sub(spots[0].world, spots[1].world);
+    assert!(
+        (away[0].abs() - 0.25).abs() < 1e-9 && spots[0].reading == spots[1].reading,
+        "{away:?}"
+    );
 }

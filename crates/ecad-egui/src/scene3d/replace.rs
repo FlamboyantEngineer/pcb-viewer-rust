@@ -1,18 +1,10 @@
 //! Another model for one placed component, while the scene is shown.
 
+use std::sync::Arc;
+
 use super::cache::PreparedModel;
-use super::{CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, next_generation};
-use pcb_scene3d::math::apply;
-
-type Bounds = ([f32; 3], [f32; 3]);
-
-fn joined(boxes: impl Iterator<Item = Bounds>) -> Bounds {
-    boxes.fold(EMPTY_BOX, |mut all, b| {
-        grow(&mut all, b.0);
-        grow(&mut all, b.1);
-        all
-    })
-}
+use super::instance::{exact, joined};
+use super::{CpuMesh, MeshId, Scene3dData, next_generation};
 
 fn is_same(a: &CpuMesh, b: &CpuMesh) -> bool {
     a.vertices == b.vertices && a.indices == b.indices
@@ -27,16 +19,26 @@ fn placed_like(new: &CpuMesh, old: &CpuMesh, prepared: &CpuMesh) -> CpuMesh {
     if prepared.color[3] > 0.0 {
         mesh.color[3] *= old.color[3] / prepared.color[3];
     }
-    mesh.bounds = joined(
-        (mesh.vertices.as_chunks::<6>().0.iter()).map(|&[x, y, z, ..]| {
-            let p = apply(&old.transform, [x, y, z]);
-            (p, p)
-        }),
-    );
+    mesh.bounds = exact(&mesh, &old.transform);
     mesh
 }
 
 impl Scene3dData {
+    /// Gives the meshes that are as they were in `before`, by name, corners and triangles, the buffers
+    /// they had there. A host that builds its scene again after an edit calls this before
+    /// [`Scene3dView::set_data`](super::Scene3dView::set_data): the view uploads and indexes only what is
+    /// new then.
+    pub fn reuse_buffers(&mut self, before: &Self) {
+        let index = before.index();
+        for mesh in &mut self.meshes {
+            let old = index.get(&mesh.id).and_then(|i| before.meshes.get(*i));
+            if let Some(old) = old.filter(|old| is_same(mesh, old)) {
+                mesh.vertices = Arc::clone(&old.vertices);
+                mesh.indices = Arc::clone(&old.indices);
+            }
+        }
+    }
+
     /// The scene with the model `new` in place of `old` in one component: `component` of the board
     /// that was added as `instance` ([`MeshId`]). Where the component places `old` several times,
     /// each of them changes. All other components keep their meshes, also those with the same model,
@@ -64,8 +66,6 @@ impl Scene3dData {
             |m: &CpuMesh| (m.id.instance, m.id.component) == (instance, Some(component));
         let bits = |m: &CpuMesh| m.transform.map(f32::to_bits);
         let mut meshes: Vec<CpuMesh> = Vec::with_capacity(self.meshes.len());
-        // Where each mesh of this scene is in the new one.
-        let mut moved = Vec::with_capacity(self.meshes.len());
         let mut index = 0;
         let mut found = false;
         let mut at = 0;
@@ -80,11 +80,9 @@ impl Scene3dData {
             if shows_old {
                 found = true;
                 meshes.extend(new.iter().map(|m| placed_like(m, mesh, &old[0])));
-                moved.resize(at + old.len(), first);
                 at += old.len();
             } else {
                 meshes.push(mesh.clone());
-                moved.push(first);
                 at += 1;
             }
             if is_target(mesh) {
@@ -102,15 +100,12 @@ impl Scene3dData {
             return None;
         }
         let mut out = self.clone();
-        for occluder in &mut out.occluders {
-            *occluder = occluder.moved(moved[occluder.mesh]);
-        }
         // A scene without some of its layers keeps the bounds of the whole.
-        let all = joined(meshes.iter().map(|m| m.bounds));
-        out.bounds = if joined(self.meshes.iter().map(|m| m.bounds)) == self.bounds {
+        let all = joined(meshes.iter().map(|m| &m.bounds));
+        out.bounds = if joined(self.meshes.iter().map(|m| &m.bounds)) == self.bounds {
             all
         } else {
-            joined([self.bounds, all].into_iter())
+            joined([&self.bounds, &all])
         };
         let shown = meshes
             .iter()
@@ -118,12 +113,52 @@ impl Scene3dData {
             .and_then(|m| m.component);
         if let Some(shown) = shown {
             let own = meshes.iter().filter(|m| m.component == Some(shown));
-            out.components.insert(shown, joined(own.map(|m| m.bounds)));
+            out.components.insert(shown, joined(own.map(|m| &m.bounds)));
         }
         out.meshes = meshes;
+        out.index = std::sync::OnceLock::new();
+        out.bounds_changed();
         out.instance_replaced(instance, &self.meshes);
         out.generation = next_generation();
         out.revision = next_generation();
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pcb_scene3d::math::IDENTITY;
+    use pcb_scene3d::mesh::Mesh;
+
+    use super::super::m32;
+    use super::*;
+
+    /// PV-V3D-2.12
+    #[test]
+    fn a_scene_built_again_has_the_buffers_of_what_stayed() {
+        let build = |height: f64| {
+            let mut data = Scene3dData::default();
+            for (name, height) in [("body", 1.0), ("lid", height)] {
+                let mut mesh = Mesh::new(name, 0);
+                let ring = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+                mesh.prism(&[ring], 0.0, height);
+                data.push(&mesh, &[], m32(&IDENTITY), None);
+            }
+            data
+        };
+        let before = build(1.0);
+        let shares = |after: &Scene3dData| {
+            [0, 1].map(|i| {
+                let (new, old) = (&after.meshes[i], &before.meshes[i]);
+                Arc::ptr_eq(&new.vertices, &old.vertices) && Arc::ptr_eq(&new.indices, &old.indices)
+            })
+        };
+        let mut same = build(1.0);
+        assert_eq!(shares(&same), [false; 2]);
+        same.reuse_buffers(&before);
+        assert_eq!(shares(&same), [true; 2]);
+        let mut other = build(2.0);
+        other.reuse_buffers(&before);
+        assert_eq!(shares(&other), [true, false]);
     }
 }

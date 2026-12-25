@@ -63,6 +63,7 @@ pub mod legend;
 pub mod material;
 pub mod measure;
 pub mod navigation;
+mod plate;
 pub mod review;
 pub mod scene3d;
 pub mod section;
@@ -74,7 +75,7 @@ pub use canvas::{
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};
-pub use field::{FieldLayer, FieldPlane, FineSurface, Pin, Probe, Surroundings, color_legend};
+pub use field::{FieldLayer, FieldPlane, Pin, Probe, SurfaceMesh, Surroundings, color_legend};
 #[cfg(feature = "legend")]
 pub use item::{FootprintControls, ItemEvents, ItemModel, ItemPanes, ItemView};
 #[cfg(feature = "legend")]
@@ -82,9 +83,9 @@ pub use legend::{layer_legend, navigation_legend};
 pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
-    Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
-    OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads,
-    ViewPreset,
+    Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
+    NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneDrag, Projection, Scene3dData,
+    Scene3dEvents, Scene3dView, Uploads, ViewPreset,
 };
 pub use scene3d::{
     LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,

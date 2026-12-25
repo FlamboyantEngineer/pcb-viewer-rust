@@ -1,5 +1,9 @@
 //! Where a plane cuts a mesh, and the faces the cut leaves in a solid body.
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::ops::Range;
+
 use crate::chain::{join_equal, join_near, walk};
 use crate::geometry::{V3, dot, sub};
 use crate::{FieldError, Plane, Transform};
@@ -192,6 +196,8 @@ struct Edge {
 
 impl Edge {
     fn at(&self, y: f64) -> f64 {
+        #[cfg(test)]
+        tests::ASKED.set(tests::ASKED.get() + 1);
         if y <= self.low[1] {
             self.low[0]
         } else if y >= self.high[1] {
@@ -206,6 +212,205 @@ impl Edge {
 /// No edge.
 const NONE: usize = usize::MAX;
 
+/// Two edges cross when one gets this far past the other, in millimetres. Heights this near to each
+/// other are one.
+const PAST: f64 = GRAIN / 1e3;
+
+/// Where two neighbouring edges cross. The lowest comes first out of a heap.
+struct Crossing {
+    y: f64,
+    left: usize,
+    right: usize,
+}
+
+impl PartialEq for Crossing {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Crossing {}
+
+impl PartialOrd for Crossing {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Crossing {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let ends = |c: &Self| (c.left, c.right);
+        (other.y.total_cmp(&self.y)).then_with(|| ends(other).cmp(&ends(self)))
+    }
+}
+
+/// A level line that rises through the edges. It holds those it meets from left to right, and looks
+/// only at the ones where something changes.
+struct Sweep<'a> {
+    edges: &'a [Edge],
+    active: Vec<usize>,
+    /// Where the last edge was found. The next one often lies just after it.
+    last: usize,
+    /// How many of `active` at the start and at the end are as they were when `areas` was made.
+    same: [usize; 2],
+    /// The left and the right edge of each filled area: `active` two by two.
+    areas: Vec<(usize, usize)>,
+    /// For the left edge of an area the height at which it starts.
+    since: Vec<f64>,
+    /// The right edge of an area by its left one, while two lists are compared.
+    right_of: Vec<usize>,
+    /// The right neighbour that an edge was last compared with.
+    compared: Vec<usize>,
+    crossings: BinaryHeap<Crossing>,
+    faces: Vec<[[f64; 2]; 3]>,
+}
+
+impl<'a> Sweep<'a> {
+    fn new(edges: &'a [Edge]) -> Self {
+        Self {
+            edges,
+            active: Vec::new(),
+            last: 0,
+            same: [0; 2],
+            areas: Vec::new(),
+            since: vec![0.0; edges.len()],
+            right_of: vec![NONE; edges.len()],
+            compared: vec![NONE; edges.len()],
+            crossings: BinaryHeap::new(),
+            faces: Vec::new(),
+        }
+    }
+
+    /// Notes that the edges of a range of `active` are about to change.
+    fn touch(&mut self, range: Range<usize>) {
+        let [start, end] = self.same;
+        self.same = [
+            start.min(range.start),
+            end.min(self.active.len() - range.end),
+        ];
+    }
+
+    fn place(&mut self, edge: usize) -> Option<usize> {
+        let (before, after) = self.active.split_at(self.last.min(self.active.len()));
+        let found = (after.iter().position(|e| *e == edge))
+            .map(|i| before.len() + i)
+            .or_else(|| before.iter().position(|e| *e == edge))?;
+        self.last = found;
+        Some(found)
+    }
+
+    fn remove(&mut self, edge: usize) {
+        if let Some(i) = self.place(edge) {
+            self.touch(i..i + 1);
+            self.active.remove(i);
+        }
+    }
+
+    /// Puts an edge where its lower end lies. Of edges through one point the one that runs farther to
+    /// the left comes first.
+    fn insert(&mut self, edge: usize) {
+        let new = &self.edges[edge];
+        let [x, y] = new.low;
+        let i = self.active.partition_point(|e| {
+            let old = &self.edges[*e];
+            let there = old.at(y);
+            let top = old.high[1].min(new.high[1]);
+            there < x || there <= x && old.at(top) < new.at(top)
+        });
+        self.touch(i..i);
+        self.active.insert(i, edge);
+    }
+
+    /// Finds where the edge at `i` crosses the next one above `y`.
+    fn compare(&mut self, i: usize, y: f64) {
+        let Some(&[left, right]) = self.active.get(i..).and_then(|rest| rest.first_chunk()) else {
+            return;
+        };
+        if self.compared[left] == right {
+            return;
+        }
+        self.compared[left] = right;
+        let (a, b) = (&self.edges[left], &self.edges[right]);
+        let top = a.high[1].min(b.high[1]);
+        let after = a.at(top) - b.at(top);
+        if after > PAST {
+            let before = (b.at(y) - a.at(y)).max(0.0);
+            let y = y + (top - y) * before / (before + after);
+            self.crossings.push(Crossing { y, left, right });
+        }
+    }
+
+    /// Exchanges all neighbours that cross up to `y`. Straight edges cross once, so it ends.
+    fn cross(&mut self, y: f64) {
+        while self.crossings.peek().is_some_and(|c| c.y <= y + PAST) {
+            let Some(Crossing { left, right, .. }) = self.crossings.pop() else {
+                return;
+            };
+            let place = (self.place(left)).filter(|i| self.active.get(i + 1) == Some(&right));
+            let Some(i) = place else {
+                // Something lies between them now. When it is gone they are compared again.
+                if self.compared[left] == right {
+                    self.compared[left] = NONE;
+                }
+                continue;
+            };
+            self.touch(i..i + 2);
+            self.active.swap(i, i + 1);
+            // The two do not cross a second time.
+            self.compared[right] = left;
+            if let Some(before) = i.checked_sub(1) {
+                self.compare(before, y);
+            }
+            self.compare(i + 1, y);
+        }
+    }
+
+    /// Compares the edges that have a new neighbour, and ends and starts the areas that changed.
+    fn settle(&mut self, y: f64) {
+        let [start, end] = self.same;
+        if start + end > self.active.len() {
+            return;
+        }
+        let mut checked = [usize::MAX; 2];
+        // An exchange can reach past what was compared.
+        while checked != self.same {
+            checked = self.same;
+            for i in self.same[0].saturating_sub(1)..self.active.len() - self.same[1] {
+                self.compare(i, y);
+            }
+            self.cross(y);
+        }
+        let [start, end] = self.same;
+        // Both numbers of edges are even, as loops are closed, so the areas at the end pair up as before.
+        let changed = |count: usize| start / 2..(count - end).div_ceil(2);
+        let old = changed(2 * self.areas.len());
+        let new: Vec<(usize, usize)> = (self.active.as_chunks::<2>().0)[changed(self.active.len())]
+            .iter()
+            .map(|pair| (pair[0], pair[1]))
+            .collect();
+        for &(left, right) in &new {
+            self.right_of[left] = right;
+        }
+        for &(left, right) in &self.areas[old.clone()] {
+            if self.right_of[left] == right {
+                // It goes on.
+                self.right_of[left] = NONE;
+            } else {
+                let (a, b) = (&self.edges[left], &self.edges[right]);
+                face(a, b, self.since[left], y, &mut self.faces);
+            }
+        }
+        for &(left, _) in &new {
+            if self.right_of[left] != NONE {
+                self.since[left] = y;
+                self.right_of[left] = NONE;
+            }
+        }
+        self.areas.splice(old, new);
+        self.same = [self.active.len(); 2];
+    }
+}
+
 /// The faces inside the closed ones of `lines`, as triangles in coordinates of the plane that
 /// turn counter-clockwise. What lies inside an even number of loops is a hole. Open lines bound
 /// nothing and are left out. Give the lines of one body at a time: where two bodies overlap there
@@ -215,80 +420,40 @@ const NONE: usize = usize::MAX;
 pub fn cut_faces(lines: &[CutLine], keep_going: &dyn Fn() -> bool) -> Option<Vec<[[f64; 2]; 3]>> {
     let mut edges = loop_edges(lines);
     edges.sort_by(|a, b| a.low[1].total_cmp(&b.low[1]));
-    let mut heights: Vec<f64> = edges.iter().flat_map(|e| [e.low[1], e.high[1]]).collect();
-    heights.sort_by(f64::total_cmp);
-    heights.dedup();
+    // Of those that end at one height from left to right, as they lie in the sweep.
+    let ends = edges.iter().enumerate().map(|(i, e)| (e.high, i));
+    let mut ending: Vec<([f64; 2], usize)> = ends.collect();
+    ending.sort_by(|(a, _), (b, _)| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
 
-    let mut faces = Vec::new();
-    // Open areas between a left and a right edge. They grow while the two stay neighbours, so
-    // their number follows the corners and not the heights.
-    let mut open: Vec<(usize, usize)> = Vec::new();
-    let mut right_of = vec![NONE; edges.len()];
-    let mut since = vec![0.0; edges.len()];
-    let mut active: Vec<(f64, f64, usize)> = Vec::new();
-    let mut entering = 0;
-    for band in heights.windows(2) {
-        let (mut y, top) = (band[0], band[1]);
-        active.retain(|(_, _, e)| edges[*e].high[1] > y);
-        while edges.get(entering).is_some_and(|e| e.low[1] <= y) {
-            active.push((0.0, 0.0, entering));
-            entering += 1;
-        }
-        while y < top {
+    let mut sweep = Sweep::new(&edges);
+    let (mut entered, mut ended) = (0, 0);
+    while let Some(([_, end], _)) = ending.get(ended) {
+        let y = edges.get(entered).map_or(*end, |e| e.low[1].min(*end));
+        while let Some(crossing) = sweep.crossings.peek().map(|c| c.y)
+            && crossing < y - PAST
+        {
             if !keep_going() {
                 return None;
             }
-            for (low, high, e) in &mut active {
-                (*low, *high) = (edges[*e].at(y), edges[*e].at(top));
-            }
-            active.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            // The first crossing is always one of neighbours.
-            let crossing = active
-                .windows(2)
-                .filter(|w| w[0].1 - w[1].1 > GRAIN / 1e3)
-                .map(|w| {
-                    let (before, after) = (w[1].0 - w[0].0, w[0].1 - w[1].1);
-                    y + (top - y) * before / (before + after)
-                })
-                .fold(top, f64::min);
-
-            for &(left, _) in &open {
-                right_of[left] = NONE;
-            }
-            let next: Vec<(usize, usize)> = active
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| (pair[0].2, pair[1].2))
-                .collect();
-            for &(left, right) in &next {
-                right_of[left] = right;
-            }
-            let mut kept = Vec::new();
-            for &(left, right) in &open {
-                if right_of[left] == right {
-                    kept.push((left, since[left]));
-                } else {
-                    face(&edges[left], &edges[right], since[left], y, &mut faces);
-                }
-            }
-            for &(left, _) in &next {
-                since[left] = y;
-            }
-            for (left, start) in kept {
-                since[left] = start;
-            }
-            open = next;
-            // Past the crossing by a little, so that rounding cannot find it again.
-            y = crossing.max(y + GRAIN / 1e3).min(top);
+            sweep.cross(crossing);
+            sweep.settle(crossing);
         }
-    }
-    if let Some(&end) = heights.last() {
-        for (left, right) in open {
-            face(&edges[left], &edges[right], since[left], end, &mut faces);
+        if !keep_going() {
+            return None;
         }
+        while let Some((_, edge)) = ending.get(ended).filter(|(high, _)| high[1] <= y) {
+            sweep.remove(*edge);
+            ended += 1;
+        }
+        // The rest has to be in order before anything is put in between.
+        sweep.cross(y);
+        while edges.get(entered).is_some_and(|e| e.low[1] <= y) {
+            sweep.insert(entered);
+            entered += 1;
+        }
+        sweep.settle(y);
     }
-    Some(faces)
+    Some(sweep.faces)
 }
 
 /// The edges of the closed lines that are not level.
@@ -329,7 +494,14 @@ fn face(left: &Edge, right: &Edge, low: f64, high: f64, out: &mut Vec<[[f64; 2];
 mod tests {
     use std::f64::consts::PI;
 
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        /// How often the sweep asked where an edge is.
+        pub(super) static ASKED: Cell<usize> = const { Cell::new(0) };
+    }
 
     #[derive(Default)]
     struct Mesh {
@@ -607,6 +779,94 @@ mod tests {
         assert!((area(&lines) - (8000.0 - 285.0 * hole)).abs() < 1e-2);
         let corners: usize = lines.iter().map(|l| l.points.len()).sum();
         assert!(faces(&lines).len() < 4 * corners);
+    }
+
+    /// Numbers from 0 to 1 that are the same in each run.
+    fn dice(mut state: u64) -> impl FnMut() -> f64 {
+        move || {
+            state = (state.wrapping_mul(0x5851_f42d_4c95_7f2d)).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 40) as f64 / (1_u64 << 24) as f64
+        }
+    }
+
+    #[test]
+    fn only_edges_beside_a_change_are_looked_at() {
+        let mut random = dice(5);
+        let mut lines = vec![CutLine {
+            points: vec![[-3.0, -3.0], [195.0, -3.0], [195.0, 195.0], [-3.0, 195.0]],
+            closed: true,
+        }];
+        for (i, j) in (0..64).flat_map(|i| (0..64).map(move |j| (i, j))) {
+            let [x, y] = [i, j].map(|k| f64::from(k) * 3.0 + 1.5 + random() * 0.9);
+            let corner = |k: i32| {
+                let (s, c) = (f64::from(k) * PI / 12.0).sin_cos();
+                [x + c, y + s]
+            };
+            lines.push(CutLine {
+                points: (0..24).map(corner).collect(),
+                closed: true,
+            });
+        }
+        let corners: usize = lines.iter().map(|l| l.points.len()).sum();
+        ASKED.set(0);
+        let faces = faces(&lines);
+        assert!(ASKED.get() < 20 * corners, "{} each", ASKED.get() / corners);
+        let hole = 12.0 * (PI / 12.0).sin();
+        let area = faces.iter().map(|f| twice_area(*f)).sum::<f64>() / 2.0;
+        assert!((area - (198.0 * 198.0 - 4096.0 * hole)).abs() < 1e-1);
+    }
+
+    /// PV-FIELD-22.3
+    #[test]
+    fn any_loops_are_filled_where_a_ray_crosses_them_an_odd_number_of_times() {
+        let mut random = dice(11);
+        for round in 0..150 {
+            // On a coarse grid many corners, edges and crossings fall together.
+            let grain = [0.0, 1.0, 0.5][round % 3];
+            let mut corner = |_| {
+                [(); 2].map(|()| {
+                    let v = random() * 8.0;
+                    if grain > 0.0 {
+                        (v / grain).round() * grain
+                    } else {
+                        v
+                    }
+                })
+            };
+            let lines: Vec<CutLine> = (0..=round % 4)
+                .map(|k| CutLine {
+                    points: (0..3 + (round + k) % 9).map(&mut corner).collect(),
+                    closed: true,
+                })
+                .collect();
+            let faces = faces(&lines);
+            for _ in 0..200 {
+                let p = [random() * 8.0, random() * 8.0];
+                let edges = lines.iter().flat_map(|l| {
+                    let next = l.points.iter().cycle().skip(1);
+                    l.points.iter().zip(next).map(|(a, b)| (*a, *b))
+                });
+                let (mut inside, mut nearest) = (false, f64::INFINITY);
+                for (a, b) in edges {
+                    let along = [b[0] - a[0], b[1] - a[1]];
+                    let to = [p[0] - a[0], p[1] - a[1]];
+                    let square = along[0].powi(2) + along[1].powi(2);
+                    let t = (to[0] * along[0] + to[1] * along[1]) / square.max(1e-300);
+                    let t = t.clamp(0.0, 1.0);
+                    let off = (to[0] - t * along[0]).hypot(to[1] - t * along[1]);
+                    nearest = nearest.min(off);
+                    if (a[1] > p[1]) != (b[1] > p[1]) {
+                        inside ^= p[0] < a[0] + along[0] * to[1] / along[1];
+                    }
+                }
+                if nearest > 1e-5 {
+                    let times = faces.iter().filter(|f| covers(&[**f], p)).count();
+                    // On the border of two triangles both have it.
+                    assert_eq!(times > 0, inside, "{round}: {p:?} in {lines:?}");
+                    assert!(times < 3);
+                }
+            }
+        }
     }
 
     #[test]

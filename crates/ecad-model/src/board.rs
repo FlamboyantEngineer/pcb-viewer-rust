@@ -190,6 +190,28 @@ pub struct Board {
     pub silkscreen_color: Option<Color>,
     /// Surface finish name, such as `ENIG`.
     pub finish: Option<String>,
+    /// The finish on the copper of the top and the bottom side, where the source describes it as a layer. Its name is
+    /// that of [`Board::finish`] when both sides have the same.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::stackup::no_finish")
+    )]
+    pub finish_layers: [Option<crate::stackup::SurfaceFinish>; 2],
+    /// What the source says about how the board is built beside its layers.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "crate::stackup::BuildOptions::is_unset"
+        )
+    )]
+    pub build: crate::stackup::BuildOptions,
+    /// The spans that the source allows vias to have, such as those of a layer stack. Empty when it lists none.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub via_spans: Vec<crate::stackup::ViaSpan>,
     /// Edges with copper plated on them. Only what the source says is plated: copper that is
     /// drawn up to an edge plates nothing.
     #[cfg_attr(
@@ -3565,7 +3587,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<Board>(stored).unwrap(), board);
     }
 
-    /// PV-BOARD-11.1, PV-BOARD-11.4, PV-JSON-1.5
+    /// PV-BOARD-12.1, PV-BOARD-12.4, PV-JSON-1.5
     #[cfg(feature = "serde")]
     #[test]
     fn plating_is_saved_and_missing_plating_stays_unknown() {

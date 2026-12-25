@@ -66,6 +66,7 @@ mod names;
 pub mod outline;
 pub mod owner;
 pub mod schematic;
+pub mod stackup;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};

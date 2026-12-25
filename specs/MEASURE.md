@@ -31,10 +31,10 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   `Stale`, never the value of something else. An instance, component or feature that is not there, the same subject
   twice and numbers that are not usable have errors of their own.
 - **2.3** Moving an instance keeps the names of its subjects. Values within it stay as they are, and
-  those to other instances follow.
+  those to other instances follow. After `supply_features` dimensions have the values of the new shapes.
 - **2.4** Values stay in millimetres and degrees. `Measurement::text` writes them in mm, inch or mil, with
-  no more digits than the tolerance leaves meaning to and with `≈` unless `is_exact`.
-  `tolerance_text` rounds up.
+  no more digits than the tolerance of what is written leaves meaning to and with `≈` unless `is_exact`.
+  `tolerance_text` rounds up, and `components_text` writes X, Y and Z with the digits of the distance.
 - **2.5** `Method` keeps apart what comes from shapes and points that the host gave (`Analytic`), from
   the triangles themselves, and from a shape fitted to them. Only the first counts as exact.
 
@@ -44,12 +44,16 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   `Distance` is between two points, with its parts along X, Y and Z. `Along` is between two subjects in a
   direction of the scene or of a feature, and needs subjects that are level in that direction.
 - **3.2** Bodies that touch or cross have the clearance 0, and `is_touching` says so. It does not tell the two
-  apart. A body inside another has the distance to its skin.
+  apart. A gap that single precision can tell is no touch, also when curves near it may reach farther. A body inside another has the distance to its skin.
 - **3.3** The tolerance is made of the rounding of single precision and of how far curved surfaces may
   reach past their triangles. The latter is measured for a fitted shape, and an estimate from the angle
-  between neighbouring triangles for a free one.
+  between neighbouring triangles for a free one. The radius, middle and axis that a short arc was fitted
+  to may be off by more than its corners, the more the shorter it is, and their tolerance says so.
 - **3.4** An axis counts as endless. Between the axes of two holes `Clearance` is their distance.
+  The tolerance has how far their tilt may take them in between. Axes that the host gave are taken for
+  parallel only when they are.
 - **3.5** Faces and edges of an instance that is scaled or mirrored give `NotRigid`. Its bodies can be measured.
+  A point picked on it has the tolerance of the mesh it is on.
 
 ## PV-MEAS-4 Radii
 
@@ -64,7 +68,7 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 
 - **5.1** `Angle` is between 0 and 90 degrees. A line and a plane have the angle between the line and the
   plane, not that to its normal.
-- **5.2** Subjects that are parallel have two witness points and no corner.
+- **5.2** Subjects that are parallel, as far as their tolerance tells, have two witness points and no corner.
 
 ## PV-MEAS-6 Areas
 
@@ -77,6 +81,7 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   did. `Scene3dView::measure` has the quantity, what the pointer finds and the unit.
 - **7.2** What is under the pointer is marked and the value shown before the last click. A dimension then
   stays on the picture. It is the answer to the same query by a call, in both projections.
+  The triangles of a body are put in order when a value needs them, not when the pointer passes over it.
 - **7.3** Escape drops the picks and keeps the dimensions. With nothing picked the key is left to the host.
 - **7.4** For an area each click adds a face or takes it out again. Enter, or `finish_measuring`, ends it.
 - **7.5** A pick that cannot be measured is refused with its reason, and the picks before it stay.

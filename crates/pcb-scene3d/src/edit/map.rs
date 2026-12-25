@@ -176,7 +176,7 @@ pub(super) fn mapping(
             .collect(),
         None => new.bodies().keys().copied().collect(),
     };
-    let from_outside = edited.is_none_or(|e| e.split.is_empty() && !given.is_empty());
+    let from_outside = edited.is_none_or(|e| e.is_given);
     let mut candidates = BTreeMap::new();
     let mut back = BTreeMap::new();
     if from_outside {

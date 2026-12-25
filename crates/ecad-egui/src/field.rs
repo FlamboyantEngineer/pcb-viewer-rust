@@ -29,9 +29,11 @@
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```
 
+use std::sync::Arc;
+
 pub(crate) mod diagnostics;
 mod edges;
-mod fine;
+mod footprint;
 pub(crate) mod gpu;
 mod kept;
 mod layer;
@@ -41,17 +43,28 @@ pub(crate) mod pins;
 mod places;
 pub(crate) mod plane;
 pub(crate) mod profile;
+mod sampler;
+mod surface;
 pub mod vectors;
 
-pub use diagnostics::{Inspect, LayerGap, LayerGaps, MarkChoice, MarkProbe, SampleMarks, gap_list};
-pub use fine::FineSurface;
+pub use diagnostics::{
+    Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice, MarkProbe, SampleMarks, gap_list,
+};
+pub use footprint::Footprint;
 pub(crate) use layer::Part;
-pub use layer::{FieldLayer, ResultSurface, SurfaceSamples};
+pub use layer::{FieldLayer, SurfaceSamples};
 pub use legend::color_legend;
 pub use pick::{Probe, SampleId};
 pub use pins::Pin;
 pub use plane::FieldPlane;
-pub use profile::{Profile, ProfileMark, ProfilePlotEvents, profile_plot};
+pub use profile::{Profile, ProfileMark, ProfilePlaces, ProfilePlotEvents, profile_plot};
+pub use sampler::Sampler;
+pub use surface::{ResultSurface, SurfaceMesh};
+
+/// Whether two lists hold the same layers in the same order.
+pub(crate) fn same_layers<T>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b))
+}
 
 /// How the meshes without a field are shown while a layer or a set of [`vectors`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

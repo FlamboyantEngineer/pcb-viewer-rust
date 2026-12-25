@@ -2,12 +2,11 @@
 
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, dot, rigid_inverse, sub};
-use crate::nearest::{Nearest, nearest_within, pairs_within};
+use crate::math::{Mat4, add, apply, dot, rigid_inverse, scaled, sub};
+use crate::nearest::{Box3, Nearest, SLACK, around, moved, pairs_within, walk};
 
-use super::geometry::{Shell, placed_box};
 use super::overlap::{Overlap, crossing, is_rigid, overlap, within_corner};
-use super::patch::{Facing, Near, Placed, add, area, contacts, facing, scaled, shared};
+use super::patch::{Facing, Near, Piece, Placed, area, contacts, facing, shared};
 use super::{Class, Geometry, PairResult, Reason, Settings, V3};
 
 /// Pieces of the line in which two surfaces cross that a result keeps.
@@ -60,9 +59,59 @@ struct Evidence {
     depth: f64,
     /// The deepest crossing of all, and a place in the corner it makes.
     corner: Option<(f64, V3)>,
-    crossing: Vec<[V3; 2]>,
+    /// The lines in which triangles cross.
+    crossing: Vec<Piece>,
     /// How far round surfaces that cross may be off.
     doubt: f64,
+    range: Range,
+}
+
+/// Between which distances two bodies may be, when round surfaces lie as far beside their triangles
+/// as they may.
+#[derive(Clone, Copy)]
+struct Range {
+    least: f64,
+    most: f64,
+}
+
+impl Default for Range {
+    fn default() -> Self {
+        Self {
+            least: f64::INFINITY,
+            most: f64::INFINITY,
+        }
+    }
+}
+
+impl Range {
+    /// Takes in a pair of triangles. A surface lies beside its triangle along the normal, which
+    /// brings it nearer only as far as it faces the other body.
+    fn add(&mut self, a: Placed<'_>, b: Placed<'_>, pair: &Nearest, touch: f64) {
+        let of_a = a.geometry.deviation_of(pair.triangle_a);
+        let of_b = b.geometry.deviation_of(pair.triangle_b);
+        let mut off = of_a + of_b;
+        // Even as far off as it may be, it is not the one that counts.
+        if pair.distance - off >= self.least && pair.distance >= self.most {
+            return;
+        }
+        if off > 0.0 {
+            let (n, m) = (a.normal(pair.triangle_a), b.normal(pair.triangle_b));
+            off = if pair.distance > touch {
+                let way = scaled(sub(pair.b, pair.a), 1.0 / pair.distance);
+                of_a * dot(n, way).abs() + of_b * dot(m, way).abs()
+            } else {
+                // The way from one to the other is rounding here.
+                off * dot(n, m).abs()
+            };
+        }
+        self.least = self.least.min(pair.distance - off);
+        self.most = self.most.min(pair.distance + off);
+    }
+
+    /// How far a distance may be off.
+    fn beside(&self, distance: f64) -> f64 {
+        (distance - self.least).max(self.most - distance).max(0.0)
+    }
 }
 
 /// Looks at all triangles that may touch. `None` when stopped.
@@ -91,7 +140,7 @@ fn collect(
             && depth > touch
         {
             if found.crossing.len() < CROSSINGS {
-                found.crossing.push(line);
+                found.crossing.push((line, (s, t)));
             }
             if doubt > 0.0 {
                 found.doubt = found.doubt.max(doubt);
@@ -103,6 +152,7 @@ fn collect(
                 found.corner = Some((depth, place));
             }
         }
+        found.range.add(a, b, &pair, touch);
         found.near.push(Near {
             a: s,
             b: t,
@@ -123,43 +173,68 @@ enum Shared {
     At(V3),
 }
 
+fn middle_of([p, q, r]: [V3; 3]) -> V3 {
+    scaled(add(add(p, q), r), 1.0 / 3.0)
+}
+
+/// A triangle of each shell away from the other body, whose surface tells where the shell is. `near`
+/// are those at the other body, in rising order. When the first one of a shell is among them, the one
+/// farthest from `witness` is taken, if there is one that is not.
+fn far_ones(body: Placed<'_>, near: &[usize], witness: V3) -> Vec<usize> {
+    let shells = body.geometry.shells();
+    let is_near = |t: usize| near.binary_search(&t).is_ok();
+    let mut far: Vec<(f64, usize)> = shells.iter().map(|s| (0.0, s.triangle)).collect();
+    let open: Vec<bool> = shells.iter().map(|s| is_near(s.triangle)).collect();
+    if open.contains(&true) {
+        let from = apply(body.inverse, witness);
+        for (t, (corners, _)) in body.geometry.all_triangles().enumerate() {
+            let shell = body.geometry.shell_of(t);
+            if open.get(shell) != Some(&true) || is_near(t) {
+                continue;
+            }
+            let way = sub(middle_of(corners), from);
+            if dot(way, way) > far[shell].0 {
+                far[shell] = (dot(way, way), t);
+            }
+        }
+    }
+    far.into_iter().map(|(_, t)| t).collect()
+}
+
 /// Looks for material of both where no surfaces cross: a face of one lies in the other, or two faces
 /// are flush with the material on the same side. `None` when stopped.
 fn shared_place(
     a: Placed<'_>,
     b: Placed<'_>,
     evidence: &Evidence,
+    witness: V3,
     touch: f64,
     keep_going: &dyn Fn() -> bool,
 ) -> Option<Shared> {
     let near = &evidence.near;
     let mut answer = Shared::No;
-    let first = |shells: &[Shell]| shells.iter().map(|s| s.triangle).collect::<Vec<_>>();
-    let near_of = |pick: fn(&Near) -> usize, shells: &[Shell]| {
-        let mut all: Vec<usize> = near.iter().map(pick).chain(first(shells)).collect();
+    let near_of = |pick: fn(&Near) -> usize, body: Placed<'_>| {
+        let mut all: Vec<usize> = near.iter().map(pick).collect();
         all.sort_unstable();
         all.dedup();
+        all.extend(far_ones(body, &all, witness));
         all
     };
-    let of_a = near_of(|n| n.a, a.geometry.shells());
-    let of_b = near_of(|n| n.b, b.geometry.shells());
+    let (of_a, of_b) = (near_of(|n| n.a, a), near_of(|n| n.b, b));
     for (body, triangles, other) in [(a, of_a, b), (b, of_b, a)] {
         for (k, t) in triangles.into_iter().enumerate() {
             if k % 64 == 0 && !keep_going() {
                 return None;
             }
-            let [p, q, r] = body.triangle(t);
-            let middle = scaled(add(add(p, q), r), 1.0 / 3.0);
-            if other.contains(middle) {
-                let depth = other.clearance(middle);
-                let doubt = body.geometry.deviation_of(t) + other.geometry.deviation();
-                if depth > touch + doubt {
-                    return Some(Shared::At(middle));
-                }
-                if depth > touch {
-                    answer = Shared::Doubtful(middle);
-                }
+            let middle = middle_of(body.triangle(t));
+            // Most of them lie on the other body, which is quicker to tell than what is inside it.
+            if other.is_within(middle, touch) || !other.contains(middle) {
+                continue;
             }
+            if !other.may_reach(middle, touch + body.geometry.deviation_of(t)) {
+                return Some(Shared::At(middle));
+            }
+            answer = Shared::Doubtful(middle);
         }
     }
     for (k, pair) in near.iter().enumerate() {
@@ -188,13 +263,22 @@ fn shared_place(
     Some(answer)
 }
 
+/// Where a shell lies to another body, when their surfaces do not meet.
+#[derive(Clone, Copy)]
+enum Held {
+    No,
+    /// The other body has no inside, and the shell is where it might be in it.
+    Unknown,
+    /// In its material, within this box.
+    In(Box3),
+}
+
 /// Whether a shell of `inner` lies within the material of `outer`, when their surfaces do not meet.
-/// `None` when `outer` has no inside and the shell is where it might be in it.
-fn holds(outer: Placed<'_>, inner: Placed<'_>) -> Option<bool> {
+fn holds(outer: Placed<'_>, inner: Placed<'_>) -> Held {
     let around = outer.geometry.placed_bounds(outer.pose);
     let mut is_known = true;
     for shell in inner.geometry.shells() {
-        let (low, high) = placed_box(shell.bounds, inner.pose);
+        let (low, high) = moved(&shell.bounds, inner.pose);
         // The surfaces do not cross, so a shell within has its box within.
         if (0..3).any(|i| high[i] < around.0[i] || low[i] > around.1[i]) {
             continue;
@@ -203,31 +287,63 @@ fn holds(outer: Placed<'_>, inner: Placed<'_>) -> Option<bool> {
             let is_within = (0..3).all(|i| low[i] >= around.0[i] && high[i] <= around.1[i]);
             is_known &= !is_within;
         } else if outer.contains(inner.triangle(shell.triangle)[0]) {
-            return Some(true);
+            return Held::In((low, high));
         }
     }
-    is_known.then_some(false)
+    if is_known { Held::No } else { Held::Unknown }
 }
 
-/// The nearest places of two bodies. Bodies that meet have a great many places equally near but for
-/// rounding, so there the first one found is taken. `None` when stopped.
-fn closest(a: Placed<'_>, b: Placed<'_>, keep_going: &dyn Fn() -> bool) -> Option<Nearest> {
+/// The nearest places of two bodies, and between which distances they may be. Bodies that meet have a
+/// great many places equally near but for rounding, so there the first one found is taken, and the
+/// range is left to [`collect`]. `None` when stopped.
+fn closest(
+    a: Placed<'_>,
+    b: Placed<'_>,
+    touch: f64,
+    keep_going: &dyn Fn() -> bool,
+) -> Option<(Nearest, Range)> {
     let mut looked = 0_u32;
     let mut stop = || {
         looked = looked.wrapping_add(1);
         looked.is_multiple_of(256) && !keep_going()
     };
     let (soup_a, soup_b) = (&a.geometry.soup, &b.geometry.soup);
+    let mut range = Range::default();
     let meeting = pairs_within(soup_a, a.pose, soup_b, b.pose, MEETING, |pair| {
         ControlFlow::Break((!stop()).then_some(pair))
     });
     if let ControlFlow::Break(pair) = meeting {
-        return pair;
+        return Some((pair?, range));
     }
-    match nearest_within(soup_a, a.pose, soup_b, b.pose, f64::INFINITY, stop) {
-        ControlFlow::Continue(found) => found,
-        ControlFlow::Break(()) => None,
+    let widest = a.geometry.deviation() + b.geometry.deviation();
+    let mut best: Option<Nearest> = None;
+    let mut limit = f64::INFINITY;
+    let walked = walk(
+        (soup_a, a.pose),
+        (soup_b, b.pose),
+        &mut limit,
+        &mut |pair, limit| {
+            if stop() {
+                return ControlFlow::Break(());
+            }
+            range.add(a, b, &pair, touch);
+            if best.is_none_or(|b| pair.distance <= b.distance - SLACK) {
+                best = Some(pair);
+            }
+            // Beside the nearest pair, one a little farther apart but round may be the nearer one.
+            let nearest = best.map_or(f64::INFINITY, |b| b.distance);
+            *limit = if widest > 0.0 {
+                (range.least + widest).max(range.most)
+            } else {
+                nearest - SLACK
+            };
+            ControlFlow::Continue(())
+        },
+    );
+    if walked.is_break() {
+        return None;
     }
+    best.map(|nearest| (nearest, range))
 }
 
 /// The pair `a` and `b`. `None` when `keep_going` said no.
@@ -238,14 +354,13 @@ pub(super) fn check(
     keep_going: &dyn Fn() -> bool,
 ) -> Option<PairResult> {
     let touch = settings.touch;
-    let near = closest(a, b, keep_going)?;
+    let (near, range) = closest(a, b, touch, keep_going)?;
     let Nearest {
         distance,
         triangle_a,
         triangle_b,
         ..
     } = near;
-    let uncertainty = a.geometry.deviation_of(triangle_a) + b.geometry.deviation_of(triangle_b);
     let mut result = PairResult {
         bodies: [a.id, b.id],
         revisions: [a.revision, b.revision],
@@ -256,37 +371,43 @@ pub(super) fn check(
         surfaces: [a.surface(triangle_a), b.surface(triangle_b)],
         contacts: Vec::new(),
         overlap: None,
-        uncertainty,
+        uncertainty: 0.0,
     };
     let boxes = (
         a.geometry.placed_bounds(a.pose),
         b.geometry.placed_bounds(b.pose),
     );
     let area = common(boxes.0, boxes.1);
+    let is_solid = a.geometry.validity().is_solid() && b.geometry.validity().is_solid();
 
     if distance > touch {
+        result.uncertainty = range.beside(distance);
         let Some(area) = area else {
             return Some(result);
         };
-        let (in_a, in_b) = (holds(a, b), holds(b, a));
-        if in_a == Some(true) || in_b == Some(true) {
-            result.class = Class::Overlapping;
-            let start = if in_a == Some(true) { near.b } else { near.a };
-            result.overlap = Some(overlap(a, b, area, &[start], Vec::new()));
-        } else if in_a.is_none() || in_b.is_none() {
-            result.class = Class::Unresolved;
-            result.reason = Some(Reason::OpenSurface);
-        }
+        let (part, start) = match (holds(a, b), holds(b, a)) {
+            (Held::No, Held::No) => return Some(result),
+            (Held::In(part), _) if is_solid => (part, near.b),
+            (_, Held::In(part)) if is_solid => (part, near.a),
+            // A sheet has no material that could be in the other body.
+            (Held::No | Held::Unknown | Held::In(_), _) => {
+                result.class = Class::Unresolved;
+                result.reason = Some(Reason::OpenSurface);
+                return Some(result);
+            }
+        };
+        result.class = Class::Overlapping;
+        result.overlap = Some(overlap(a, b, area, Some(part), start, Vec::new()));
         return Some(result);
     }
 
     let evidence = collect(a, b, touch, keep_going)?;
-    let is_solid = a.geometry.validity().is_solid() && b.geometry.validity().is_solid();
+    result.uncertainty = evidence.range.beside(distance);
     if is_solid {
         let place = if evidence.depth > 0.0 {
             Shared::At(evidence.corner.map_or(near.a, |c| c.1))
         } else {
-            shared_place(a, b, &evidence, touch, keep_going)?
+            shared_place(a, b, &evidence, near.a, touch, keep_going)?
         };
         let known = match place {
             Shared::At(place) | Shared::Doubtful(place) => Some(place),
@@ -294,11 +415,16 @@ pub(super) fn check(
         };
         let both = known.map(|known| {
             let area = area.unwrap_or(boxes.0);
-            overlap(a, b, area, &[known], evidence.crossing)
+            let lines: Vec<[V3; 2]> = evidence.crossing.iter().map(|(line, _)| *line).collect();
+            // Both surfaces are at the line, so all of it is at the overlap.
+            let part = (!lines.is_empty()).then(|| around(lines.iter().flatten().copied()));
+            overlap(a, b, area, part, known, lines)
         });
         // Facets of round surfaces cross where the true ones may not.
-        let doubt = (evidence.doubt).max(a.geometry.deviation() + b.geometry.deviation());
-        let is_deep = |o: &Overlap| o.thickness > touch + doubt;
+        let is_deep = |o: &Overlap| {
+            let doubt = (evidence.doubt).max(a.deviation_at(o.at) + b.deviation_at(o.at));
+            o.thickness > touch + doubt
+        };
         result.class = match (place, both) {
             (Shared::At(_), both) => {
                 result.overlap = both;
@@ -327,6 +453,11 @@ pub(super) fn check(
     // Contact that is stated is closer than `touch`. Where the class is open, it is as close as the
     // triangles can tell.
     let is_open = result.reason == Some(Reason::Approximation);
+    let crossing = if result.class == Class::Unresolved {
+        evidence.crossing
+    } else {
+        Vec::new()
+    };
     let mut near_enough = evidence.near;
     if !is_open {
         for n in &mut near_enough {
@@ -334,7 +465,7 @@ pub(super) fn check(
         }
     }
     let witness = (near.a, triangle_a, triangle_b);
-    result.contacts = contacts(a, b, &near_enough, witness, is_solid);
+    result.contacts = contacts(a, b, &near_enough, crossing, witness, is_solid);
     Some(result)
 }
 
@@ -347,14 +478,4 @@ pub(super) fn class_of(distance: f64, settings: &Settings) -> Class {
     } else {
         Class::Touching
     }
-}
-
-/// The distance between two boxes, 0 when they meet.
-pub(super) fn apart(a: &(V3, V3), b: &(V3, V3)) -> f64 {
-    let away: V3 = std::array::from_fn(|i| {
-        let after = sub(b.0, a.1)[i];
-        let before = sub(a.0, b.1)[i];
-        after.max(before).max(0.0)
-    });
-    dot(away, away).sqrt()
 }

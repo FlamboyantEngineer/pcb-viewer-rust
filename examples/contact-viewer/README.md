@@ -10,7 +10,8 @@ python3 scripts/clean-build.py run --locked -p contact-viewer
 ```
 
 - Click a row to see both bodies and what lies between them; click twice, or **Focus**, to go there.
-- Click a body in the scene to list only its pairs; click beside it to list all again.
+- Click a body in the scene to list only its pairs; click beside it to list all again. While a pair is picked,
+  clicks go through the faded bodies.
 - Move the connector: only its own pairs are computed again. At -0.4 mm it stops cutting into the wall.
 - The lid is not drawn at first. It is checked all the same.
 - The cover is a sheet and the antenna has no model: the panel names both.

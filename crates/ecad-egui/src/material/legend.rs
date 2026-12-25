@@ -3,16 +3,18 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use egui::{Rect, RichText, Sense, Ui, vec2};
+use egui::{Button, Color32, Rect, RichText, ScrollArea, Sense, TextStyle, Ui, vec2};
 
 use super::{
     Channel, Checked, CheckedRegion, Coloring, Group, Interface, Mark, MaterialEvent, MaterialMap,
-    Others, Problem, RegionState, Sign, interface_of, paint_sign,
+    Others, Problem, RegionState, Sign, colors, interface_of, paint_sign,
 };
 use crate::scene3d::Scene3dView;
 
-/// How see-through the rest is when a person chooses to see it.
-const GHOST: f32 = 0.12;
+/// Rows of a group that are in view at once. It has a list that scrolls when it has more.
+const ROWS: f32 = 12.0;
+/// Problems listed at most. The rest is counted.
+const PROBLEMS: usize = 100;
 
 impl RegionState {
     /// Its word in the legend. `None` for a region with a confirmed material.
@@ -40,8 +42,9 @@ fn title(group: &Group, map: &MaterialMap) -> String {
     }
 }
 
-fn counted(regions: &[&CheckedRegion]) -> String {
-    let estimated = regions.iter().filter(|r| r.state == RegionState::Estimated);
+fn counted(regions: &[usize], checked: &Checked) -> String {
+    let regions_of = regions.iter().filter_map(|at| checked.regions().get(*at));
+    let estimated = regions_of.filter(|r| r.state == RegionState::Estimated);
     match estimated.count() {
         0 => regions.len().to_string(),
         n => format!("{}, {n} estimated", regions.len()),
@@ -110,11 +113,15 @@ fn swatch(ui: &mut Ui) -> Rect {
 pub fn material_legend(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEvent> {
     let map = Arc::clone(view.materials()?);
     let checked = view.checked_materials()?;
-    let mut event = None;
-    event = look(ui, view).or(event);
+    let mut event = look(ui, view);
     ui.separator();
-    for (group, regions) in checked.groups(&map) {
-        event = group_row(ui, view, &map, &checked, &group, &regions).or(event);
+    let shown = Shown {
+        colors: colors(&map.materials, view.material_view.coloring),
+        map: &map,
+        checked: &checked,
+    };
+    for (group, regions) in checked.groups() {
+        event = shown.group_row(ui, view, group, regions).or(event);
     }
     if !view.material_view.isolated.is_empty() {
         event = others(ui, view).or(event);
@@ -127,8 +134,11 @@ pub fn material_legend(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEv
     if !problems.is_empty() {
         ui.separator();
         ui.label(RichText::new(format!("Does not fit the scene ({})", problems.len())).strong());
-        for problem in problems {
+        for problem in problems.iter().take(PROBLEMS) {
             ui.label(explained(problem, &checked, &map));
+        }
+        if let Some(more) = problems.len().checked_sub(PROBLEMS).filter(|n| *n > 0) {
+            ui.weak(format!("{more} more"));
         }
     }
     event
@@ -150,83 +160,105 @@ fn look(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEvent> {
     changed.then_some(MaterialEvent::Look)
 }
 
-fn group_row(
-    ui: &mut Ui,
-    view: &mut Scene3dView,
-    map: &MaterialMap,
-    checked: &Checked,
-    group: &Group,
-    regions: &[&CheckedRegion],
-) -> Option<MaterialEvent> {
-    let mut event = None;
-    let title = title(group, map);
-    let of = regions.first()?;
-    let color = of.material.and_then(|m| view.material_color(m));
-    let sign = match group {
-        // One estimated solid among others has its own sign in the list below.
-        Group::Material(_) => Sign::Plain,
-        Group::Missing | Group::Conflicting | Group::Stale => Sign::of(of.state),
-    };
-    ui.horizontal(|ui| {
-        let isolated = &mut view.material_view.isolated;
-        let mut only = isolated.contains(group);
-        let name = format!("Isolate {title}");
-        let check = ui.checkbox(&mut only, "").on_hover_text(&name);
-        check.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, true, only, name.as_str())
-        });
-        if check.changed() {
-            if only {
-                isolated.insert(group.clone());
-            } else {
-                isolated.remove(group);
-            }
-            event = Some(MaterialEvent::Isolated);
-        }
-        let place = swatch(ui);
-        paint_sign(ui.painter(), place, sign, color);
-        let heading = format!("{title} ({})", counted(regions));
-        let list = egui::CollapsingHeader::new(heading).id_salt(group);
-        list.show(ui, |ui| {
-            for region in regions {
-                event = region_row(ui, view, map, checked, region).or(event.take());
-            }
-        });
-    });
-    event
+/// What the rows of the groups are made of.
+struct Shown<'a> {
+    map: &'a MaterialMap,
+    checked: &'a Checked,
+    /// By the place of the material.
+    colors: Vec<Color32>,
 }
 
-fn region_row(
-    ui: &mut Ui,
-    view: &mut Scene3dView,
-    map: &MaterialMap,
-    checked: &Checked,
-    region: &CheckedRegion,
-) -> Option<MaterialEvent> {
-    let id = region.region.id;
-    let color = region.material.and_then(|m| view.material_color(m));
-    let copy = if id.instance == 0 {
-        String::new()
-    } else {
-        format!(" #{}", id.instance)
-    };
-    let word = region
-        .state
-        .word()
-        .map_or(String::new(), |w| format!(", {w}"));
-    let text = format!("{}{copy}{word}", region.region.name);
-    let row = ui.horizontal(|ui| {
-        let place = swatch(ui);
-        paint_sign(ui.painter(), place, Sign::of(region.state), color);
-        let selected = view.material_view.selected.contains(&id);
-        ui.selectable_label(selected, text)
-    });
-    let row = row.inner.on_hover_ui(|ui| {
-        ui.label(details(region, checked, map));
-    });
-    let additive = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
-    let clicked = row.clicked();
-    clicked.then(|| view.material_view.select(id, additive))?
+impl Shown<'_> {
+    fn color(&self, region: &CheckedRegion) -> Option<Color32> {
+        self.colors.get(region.material?).copied()
+    }
+
+    fn group_row(
+        &self,
+        ui: &mut Ui,
+        view: &mut Scene3dView,
+        group: &Group,
+        regions: &[usize],
+    ) -> Option<MaterialEvent> {
+        let mut event = None;
+        let title = title(group, self.map);
+        let of = self.checked.regions().get(*regions.first()?)?;
+        let sign = match group {
+            // One estimated solid among others has its own sign in the list below.
+            Group::Material(_) => Sign::Plain,
+            Group::Missing | Group::Conflicting | Group::Stale => Sign::of(of.state),
+        };
+        ui.horizontal(|ui| {
+            let isolated = &mut view.material_view.isolated;
+            let mut only = isolated.contains(group);
+            let name = format!("Isolate {title}");
+            let check = ui.checkbox(&mut only, "").on_hover_text(&name);
+            check.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, true, only, name.as_str())
+            });
+            if check.changed() {
+                if only {
+                    isolated.insert(group.clone());
+                } else {
+                    isolated.remove(group);
+                }
+                event = Some(MaterialEvent::Isolated);
+            }
+            let place = swatch(ui);
+            paint_sign(ui.painter(), place, sign, self.color(of));
+            let heading = format!("{title} ({})", counted(regions, self.checked));
+            let list = egui::CollapsingHeader::new(heading).id_salt(group);
+            list.show(ui, |ui| {
+                let text = ui.text_style_height(&TextStyle::Button);
+                let spacing = ui.spacing();
+                let row = text + 2.0 * spacing.button_padding.y;
+                let row = row.max(spacing.interact_size.y);
+                let height = ROWS * (row + spacing.item_spacing.y);
+                let area = ScrollArea::vertical().id_salt(group).max_height(height);
+                // The line that the group is in has no height to give.
+                let area = area.min_scrolled_height(height);
+                area.show_rows(ui, row, regions.len(), |ui, rows| {
+                    let rows = regions.get(rows).unwrap_or_default().iter();
+                    for region in rows.filter_map(|at| self.checked.regions().get(*at)) {
+                        event = self.region_row(ui, view, region).or(event.take());
+                    }
+                });
+            });
+        });
+        event
+    }
+
+    fn region_row(
+        &self,
+        ui: &mut Ui,
+        view: &mut Scene3dView,
+        region: &CheckedRegion,
+    ) -> Option<MaterialEvent> {
+        let id = region.region.id;
+        let copy = if id.instance == 0 {
+            String::new()
+        } else {
+            format!(" #{}", id.instance)
+        };
+        let word = region
+            .state
+            .word()
+            .map_or(String::new(), |w| format!(", {w}"));
+        let text = format!("{}{copy}{word}", region.region.name);
+        let row = ui.horizontal(|ui| {
+            let place = swatch(ui);
+            let sign = Sign::of(region.state);
+            paint_sign(ui.painter(), place, sign, self.color(region));
+            let selected = view.material_view.selected.contains(&id);
+            ui.add(Button::selectable(selected, text).truncate())
+        });
+        let row = row.inner.on_hover_ui(|ui| {
+            ui.label(details(region, self.checked, self.map));
+        });
+        let additive = ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+        let clicked = row.clicked();
+        clicked.then(|| view.material_view.select(id, additive))?
+    }
 }
 
 fn others(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEvent> {
@@ -236,7 +268,7 @@ fn others(ui: &mut Ui, view: &mut Scene3dView) -> Option<MaterialEvent> {
         let now = &mut view.material_view.others;
         let ghost = matches!(now, Others::Ghost(_));
         if ui.radio(ghost, "see-through").clicked() && !ghost {
-            *now = Others::Ghost(GHOST);
+            *now = Others::default();
             changed = true;
         }
         if ui.radio(!ghost, "hidden").clicked() && ghost {
@@ -322,8 +354,7 @@ fn interface_row(
                 ui.horizontal(|ui| {
                     let place = swatch(ui);
                     paint_sign(ui.painter(), place, sign, None);
-                    let region = checked.region(side.region);
-                    let name = region.map(|r| r.region.name.as_ref().to_owned());
+                    let name = checked.shape(side.region).map(|r| r.name.to_string());
                     ui.label(name.unwrap_or_else(|| side.region.to_string()));
                 });
             }

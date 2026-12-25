@@ -63,17 +63,17 @@ pub use contour::{Contour, Contours, contours};
 pub use cut::{CutLine, cut_faces, cut_lines, join_lines};
 pub use cycle::Cycle;
 pub use frame::{FieldInfo, FrameId};
-pub use gaps::{GapRegion, GapRegions, gap_regions, grid_gaps};
+pub use gaps::{GapRegion, GapRegions, gap_regions};
 pub use geometry::{Plane, Transform, V3};
-pub use grid::{Grid2, GridHit, Interpolation, Stretch};
-pub use hotspot::{Extreme, Hotspot, grid_hotspots, hotspots};
+pub use grid::{Grid2, Interpolation, Stretch};
+pub use hotspot::{Extreme, Hotspot, hotspots};
 pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};
 pub use playback::{FrameCache, LoopMode, Playback, Ticket};
 pub use profile::{ProfilePoint, Spacing, profile, profile_on, profile_with};
 pub use sample::{Reading, Samples, Stamp, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
-pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing, VectorSource};
+pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing};
 pub use volume::{Grid3, PlaneStack, Volume, VolumeHit, plane_box, slice};
 
 /// Why field data was refused.

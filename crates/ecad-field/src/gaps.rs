@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 
 use crate::geometry::{V3, add, length, scaled, sub};
-use crate::{Grid2, Samples, Validity, Value};
+use crate::{Samples, Validity, Value};
 
 /// Samples that lie together and have no value for the same reason.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -119,13 +119,6 @@ pub fn gap_regions<T: Value>(
     GapRegions { regions, left_out }
 }
 
-/// [`gap_regions`] of a grid, whose samples touch along its two directions.
-pub fn grid_gaps<T: Value>(grid: &Grid2<T>, most: usize) -> GapRegions {
-    let width = grid.size()[0];
-    let place = |i| Some(grid.position(i % width, i / width));
-    gap_regions(grid.samples(), place, grid_links(grid.size()), most)
-}
-
 /// The pairs of neighbours in a grid of this size.
 pub fn grid_links([width, height]: [usize; 2]) -> impl Iterator<Item = [usize; 2]> {
     let count = width.saturating_mul(height);
@@ -139,7 +132,7 @@ pub fn grid_links([width, height]: [usize; 2]) -> impl Iterator<Item = [usize; 2
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Plane, Reading};
+    use crate::{Grid2, Plane, Reading};
 
     fn grid(signs: [&str; 4]) -> Grid2 {
         let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
@@ -153,6 +146,12 @@ mod tests {
             }
         })
         .unwrap()
+    }
+
+    fn grid_gaps(grid: &Grid2, most: usize) -> GapRegions {
+        let width = grid.size()[0];
+        let place = |i| Some(grid.position(i % width, i / width));
+        gap_regions(grid.samples(), place, grid_links(grid.size()), most)
     }
 
     #[test]

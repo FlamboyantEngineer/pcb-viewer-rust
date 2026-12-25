@@ -92,7 +92,7 @@ impl MaterialView {
         match events.region_clicked? {
             Some(region) => self.select(region, events.additive),
             None if events.additive => None,
-            None if self.interface.is_some() => self.look_at(None),
+            None if self.looked_at().is_some() => self.look_at(None),
             None if self.selected.is_empty() => None,
             None => {
                 self.selected.clear();
@@ -113,10 +113,47 @@ impl MaterialView {
         (self.selected != before).then_some(MaterialEvent::Selected)
     }
 
+    /// The interface looked at, while interfaces are shown.
+    pub(crate) fn looked_at(&self) -> Option<u64> {
+        self.interface.filter(|_| self.interfaces)
+    }
+
     /// Looks at an interface, or at none.
     pub fn look_at(&mut self, interface: Option<u64>) -> Option<MaterialEvent> {
         let changed = self.interface != interface;
         self.interface = interface;
         changed.then_some(MaterialEvent::Interface(interface))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Feature;
+    use super::*;
+
+    /// PV-MAT-4.2: an interface that is not shown takes no click.
+    #[test]
+    fn a_click_beside_everything_ends_the_selection_that_is_seen() {
+        let region = RegionId {
+            instance: 0,
+            component: None,
+            feature: Feature::Mesh(1),
+        };
+        let mut view = MaterialView {
+            active: true,
+            interface: Some(7),
+            selected: [region].into(),
+            ..MaterialView::default()
+        };
+        let beside = Scene3dEvents {
+            region_clicked: Some(None),
+            ..Scene3dEvents::default()
+        };
+        let mut other = view.clone();
+        assert_eq!(view.follow(&beside), Some(MaterialEvent::Selected));
+        assert!(view.selected.is_empty());
+        other.interfaces = true;
+        assert_eq!(other.follow(&beside), Some(MaterialEvent::Interface(None)));
+        assert_eq!(other.selected.len(), 1);
     }
 }

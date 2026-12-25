@@ -1,6 +1,7 @@
 //! Changes in the text of a STEP file, statement by statement. What a change does not touch keeps
 //! every byte.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::ops::Range;
@@ -16,20 +17,26 @@ pub(crate) enum Name {
     Drop,
 }
 
-/// Records that say something about others without being part of them, and end with what they are
-/// about.
-const REMARKS: [&str; 5] = [
+/// The records that give an item its look.
+const STYLES: [&str; 3] = [
     "STYLED_ITEM",
     "OVER_RIDING_STYLED_ITEM",
+    "CONTEXT_DEPENDENT_OVER_RIDING_STYLED_ITEM",
+];
+
+/// Other records that say something about one entity without being part of it, and end with it.
+const REMARKS: [&str; 3] = [
     "GEOMETRIC_ITEM_SPECIFIC_USAGE",
     "ITEM_IDENTIFIED_REPRESENTATION_USAGE",
     "DRAUGHTING_MODEL_ITEM_ASSOCIATION",
 ];
 
 /// Lists of things that can lose one of them, and end when they are empty.
-const LISTS: [&str; 3] = [
+const LISTS: [&str; 5] = [
     "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
     "PRESENTATION_LAYER_ASSIGNMENT",
+    "INVISIBILITY",
+    "CONTEXT_DEPENDENT_INVISIBILITY",
     "DRAUGHTING_MODEL",
 ];
 
@@ -46,6 +53,9 @@ pub(crate) struct Draft<'a> {
     next: u64,
     /// Remarks other than styles that ended with what they were about.
     pub(crate) lost: Vec<(u64, String)>,
+    /// How many statements were written.
+    #[cfg(test)]
+    writes: usize,
 }
 
 impl<'a> Draft<'a> {
@@ -75,6 +85,8 @@ impl<'a> Draft<'a> {
             users,
             next,
             lost: Vec::new(),
+            #[cfg(test)]
+            writes: 0,
         })
     }
 
@@ -117,6 +129,10 @@ impl<'a> Draft<'a> {
 
     /// Gives an entity another text, from `#` to `;`.
     pub(crate) fn set(&mut self, id: u64, text: String) {
+        #[cfg(test)]
+        {
+            self.writes += 1;
+        }
         for used in self.uses(id) {
             if let Some(users) = self.users.get_mut(&used) {
                 users.remove(&id);
@@ -147,54 +163,107 @@ impl<'a> Draft<'a> {
     /// Adds an entity like another, with other names in it.
     pub(crate) fn copy(&mut self, id: u64, to: impl FnMut(u64) -> Name) -> u64 {
         let text = renamed(self.statement(id), to);
-        let entity = text.split_once('=').map_or("", |(_, e)| e);
-        let entity = entity.trim().trim_end_matches(';').to_owned();
-        self.add(&entity)
+        self.add(entity_of(&text))
+    }
+
+    /// What a style is for, and the style that it goes over, if it has one.
+    fn styled(&self, style: u64) -> [Option<u64>; 2] {
+        // The styles themselves and the contexts stand in lists.
+        let mut outer = outer_names(self.statement(style)).into_iter();
+        [outer.next(), outer.next()]
+    }
+
+    /// The one entity that a style or a remark is about; `None` for all else.
+    pub(crate) fn subject(&self, id: u64) -> Option<u64> {
+        let text = self.statement(id);
+        match kind_of(text) {
+            kind if STYLES.contains(&kind) => self.styled(id)[0],
+            kind if REMARKS.contains(&kind) => last_name(text),
+            _ => None,
+        }
+    }
+
+    /// The styles that an entity has in every context: those that go over others where there are
+    /// some.
+    pub(crate) fn styles_of(&self, item: u64) -> Vec<u64> {
+        let of_kind = |kind: &str| -> Vec<u64> {
+            let mut users = self.users(item);
+            users.retain(|u| kind_of(self.statement(*u)) == kind && self.subject(*u) == Some(item));
+            users
+        };
+        let over = of_kind("OVER_RIDING_STYLED_ITEM");
+        if over.is_empty() {
+            of_kind("STYLED_ITEM")
+        } else {
+            over
+        }
+    }
+
+    /// A style as an entity that goes over no other one, with other names in it.
+    pub(crate) fn plain_style(&self, style: u64, mut to: impl FnMut(u64) -> Name) -> String {
+        let [_, base] = self.styled(style);
+        let text = renamed(self.statement(style), |n| {
+            if Some(n) == base { Name::Drop } else { to(n) }
+        });
+        let plain = entity_of(&text).replacen(kind_of(&text), "STYLED_ITEM", 1);
+        ascii(&plain).into_owned()
     }
 
     /// Whether `user` says something about `id`, rather than being made of it.
     fn only_mentions(&self, user: u64, id: u64) -> bool {
-        let kind = self.kind(user);
-        let used = self.uses(user);
-        // What a remark is about stands at its end, after the styles; the context of a list does.
-        let about = match kind.as_str() {
-            "PRESENTATION_LAYER_ASSIGNMENT" => &used[..],
-            "OVER_RIDING_STYLED_ITEM" => &used[used.len().saturating_sub(2)..],
-            kind if REMARKS.contains(&kind) => &used[used.len().saturating_sub(1)..],
-            kind if LISTS.contains(&kind) => &used[..used.len().saturating_sub(1)],
-            _ => return false,
-        };
-        about.contains(&id)
+        let text = self.statement(user);
+        match kind_of(text) {
+            "PRESENTATION_LAYER_ASSIGNMENT" | "INVISIBILITY" => true,
+            kind if STYLES.contains(&kind) => self.styled(user).contains(&Some(id)),
+            // The context of a list stands at its end.
+            kind if LISTS.contains(&kind) => last_name(text) != Some(id),
+            _ => self.subject(user) == Some(id),
+        }
     }
 
     /// Removes entities, what is said about them, and what only they used. Fails with an entity that
     /// still needs one of them.
-    pub(crate) fn remove(&mut self, roots: &[u64]) -> Result<(), u64> {
-        let mut open: Vec<(u64, bool)> = roots.iter().map(|id| (*id, true)).collect();
-        while let Some((id, asked)) = open.pop() {
-            if self.dead.contains(&id) || self.statement(id).is_empty() {
+    pub(crate) fn remove(&mut self, roots: &BTreeSet<u64>) -> Result<(), u64> {
+        let mut open: Vec<u64> = roots.iter().copied().collect();
+        let mut gone = Vec::new();
+        // What each list loses. A list can be long, so that it is written once for all of it.
+        let mut shorter: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        while !open.is_empty() || !shorter.is_empty() {
+            let Some(id) = open.pop() else {
+                for (list, items) in std::mem::take(&mut shorter) {
+                    let is_item = |n| items.contains(&n);
+                    self.rename(list, |n| if is_item(n) { Name::Drop } else { Name::Keep });
+                    if has_empty_list(self.statement(list)) {
+                        open.push(list);
+                    }
+                }
+                continue;
+            };
+            if self.statement(id).is_empty() {
                 continue;
             }
             let users = self.users(id);
             let needed =
                 (users.iter()).find(|u| !self.only_mentions(**u, id) && !roots.contains(u));
-            match (needed, asked) {
-                (Some(user), true) => return Err(*user),
-                (Some(_), false) => continue,
-                (None, _) => {}
+            if let Some(user) = needed {
+                if roots.contains(&id) {
+                    return Err(*user);
+                }
+                continue;
             }
             for user in users {
                 let kind = self.kind(user);
                 if LISTS.contains(&kind.as_str()) {
-                    self.rename(user, |n| if n == id { Name::Drop } else { Name::Keep });
-                    if has_empty_list(self.statement(user)) {
-                        open.push((user, false));
-                    }
-                } else if REMARKS.contains(&kind.as_str()) {
-                    if !kind.ends_with("STYLED_ITEM") {
+                    shorter.entry(user).or_default().insert(id);
+                } else if kind == "OVER_RIDING_STYLED_ITEM" && self.subject(user) != Some(id) {
+                    // The item keeps its look without the style that this one went over.
+                    let plain = self.plain_style(user, |_| Name::Keep);
+                    self.set(user, format!("#{user}={plain};"));
+                } else if self.only_mentions(user, id) {
+                    if !STYLES.contains(&kind.as_str()) {
                         self.lost.push((user, kind));
                     }
-                    open.push((user, false));
+                    open.push(user);
                 }
             }
             let used = self.uses(id);
@@ -204,9 +273,14 @@ impl<'a> Draft<'a> {
                 }
             }
             self.dead.insert(id);
-            open.extend(used.into_iter().map(|id| (id, false)));
+            gone.push(id);
+            // A style can be used by one that goes over it, and stays as long as its own item.
+            let is_unused = |id: &u64| self.subject(*id).is_none_or(|of| self.dead.contains(&of));
+            open.extend(used.into_iter().filter(is_unused));
         }
-        Ok(())
+        // What is said about a part can itself be needed.
+        let needed = |id: &u64| self.users.get(id)?.first().copied();
+        gone.iter().find_map(needed).map_or(Ok(()), Err)
     }
 
     /// The entities that some name, directly or not, themselves included. What `known` has is not
@@ -223,7 +297,7 @@ impl<'a> Draft<'a> {
         out
     }
 
-    /// Adds entities of another file. Those that `known` has stand for entities of this one and
+    /// Adds entities of another file, in ASCII whatever that is written in. Those that `known` has stand for entities of this one and
     /// are not in `ids`. Gives the new id of each.
     pub(crate) fn import(
         &mut self,
@@ -240,9 +314,8 @@ impl<'a> Draft<'a> {
             let text = renamed(from.statement(*id), |n| {
                 to.get(&n).map_or(Name::Keep, |n| Name::Be(vec![*n]))
             });
-            let entity = text.split_once('=').map_or("", |(_, e)| e);
             let new = to[id];
-            self.set(new, format!("#{new}={entity}"));
+            self.set(new, format!("#{new}={};", ascii(entity_of(&text))));
         }
         to
     }
@@ -295,6 +368,42 @@ fn kind_of(statement: &str) -> &str {
         .split(['(', ' ', '\n', '\r', '\t'])
         .next()
         .unwrap_or("")
+}
+
+/// A statement without its name and end.
+fn entity_of(statement: &str) -> &str {
+    let entity = statement.split_once('=').map_or("", |(_, e)| e);
+    entity.trim().trim_end_matches(';')
+}
+
+/// The last entity that a statement names.
+pub(crate) fn last_name(statement: &str) -> Option<u64> {
+    let at = statement.rfind('#')? + 1;
+    let digits = statement[at..].bytes().take_while(u8::is_ascii_digit);
+    statement[at..at + digits.count()].parse().ok()
+}
+
+/// The entities that the record of a statement names itself, not in a list or another record.
+fn outer_names(statement: &str) -> Vec<u64> {
+    let mut depth = 0;
+    let mut from = 0;
+    let mut quoted = false;
+    let mut out = Vec::new();
+    for (at, id) in names(statement) {
+        for b in statement[from..at.start].bytes() {
+            match b {
+                b'\'' => quoted = !quoted,
+                b'(' if !quoted => depth += 1,
+                b')' if !quoted => depth -= 1,
+                _ => {}
+            }
+        }
+        from = at.end;
+        if depth == 1 {
+            out.push(id);
+        }
+    }
+    out
 }
 
 /// The entity names in a statement and where they stand, outside strings and comments; the first is
@@ -374,22 +483,40 @@ fn has_empty_list(statement: &str) -> bool {
     false
 }
 
+/// A character of a string by its number, as any reader knows it.
+fn escape(c: char, out: &mut String) {
+    out.push_str("\\X2\\");
+    for unit in c.encode_utf16(&mut [0; 2]) {
+        let _ = write!(out, "{unit:04X}");
+    }
+    out.push_str("\\X0\\");
+}
+
+/// Statements without the characters that an old alphabet does not have.
+fn ascii(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            escape(c, &mut out);
+        }
+    }
+    Cow::Owned(out)
+}
+
 /// A text as STEP writes one, without its quotes.
 pub(crate) fn string(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut units = [0; 2];
     for c in text.chars() {
         match c {
             '\'' => out.push_str("''"),
             '\\' => out.push_str("\\\\"),
             ' '..='~' => out.push(c),
-            _ => {
-                out.push_str("\\X2\\");
-                for unit in c.encode_utf16(&mut units) {
-                    let _ = write!(out, "{unit:04X}");
-                }
-                out.push_str("\\X0\\");
-            }
+            _ => escape(c, &mut out),
         }
     }
     out
@@ -451,7 +578,7 @@ mod tests {
              #8=DRAUGHTING_MODEL('',(#6,#7),#9);\n#9=CONTEXT();\n",
         );
         let mut draft = Draft::new(&text).expect("a file");
-        draft.remove(&[3]).expect("nothing needs #3");
+        draft.remove(&[3].into()).expect("nothing needs #3");
         let out = draft.finish();
         assert_eq!(
             out,
@@ -462,10 +589,78 @@ mod tests {
         );
         // The last styled item takes the list with it.
         let mut draft = Draft::new(&out).expect("a file");
-        draft.remove(&[4]).expect("nothing needs #4");
+        draft.remove(&[4].into()).expect("nothing needs #4");
         assert_eq!(draft.finish(), file(""));
         let mut draft = Draft::new(&out).expect("a file");
-        assert_eq!(draft.remove(&[2]), Err(4));
+        assert_eq!(draft.remove(&[2].into()), Err(4));
+    }
+
+    /// PV-REPAIR-3.3
+    #[test]
+    fn a_colour_goes_with_what_it_is_for_and_not_with_what_goes_over_it() {
+        let text = file(
+            "#1=C('red');\n#2=C('blue');\n#3=FACE();\n#4=FACE();\n#5=BODY((#3,#4));\n\
+             #6=STYLED_ITEM('',(#1),#5);\n#7=OVER_RIDING_STYLED_ITEM('',(#2),#3,#6);\n\
+             #8=INVISIBILITY((#6));\n#9=DRAUGHTING_MODEL('',(#6,#7),#10);\n#10=CONTEXT();\n",
+        );
+        // The face goes, and with it only its own.
+        let mut draft = Draft::new(&text).expect("a file");
+        draft.rename(5, |n| if n == 3 { Name::Drop } else { Name::Keep });
+        draft.remove(&[3].into()).expect("nothing needs #3");
+        assert_eq!(
+            draft.finish(),
+            file(
+                "#1=C('red');\n#4=FACE();\n#5=BODY((#4));\n#6=STYLED_ITEM('',(#1),#5);\n\
+                 #8=INVISIBILITY((#6));\n#9=DRAUGHTING_MODEL('',(#6),#10);\n#10=CONTEXT();\n"
+            )
+        );
+        // The body goes and a face stays, in its own colour.
+        let with_user = text.replace("ENDSEC;\nEND-", "#11=SHELL((#3));\nENDSEC;\nEND-");
+        let mut draft = Draft::new(&with_user).expect("a file");
+        draft.remove(&[5].into()).expect("nothing needs #5");
+        assert_eq!(
+            draft.finish(),
+            file(
+                "#2=C('blue');\n#3=FACE();\n#7=STYLED_ITEM('',(#2),#3);\n\
+                 #9=DRAUGHTING_MODEL('',(#7),#10);\n#10=CONTEXT();\n#11=SHELL((#3));\n"
+            )
+        );
+        // What needs the colour stops the edit.
+        let with_user = text.replace("ENDSEC;\nEND-", "#11=CALLOUT((#6));\nENDSEC;\nEND-");
+        let mut draft = Draft::new(&with_user).expect("a file");
+        assert_eq!(draft.remove(&[5].into()), Err(6));
+    }
+
+    /// PV-REPAIR-3.3
+    #[test]
+    fn a_long_list_is_written_once_whatever_it_loses() {
+        let count = 2000;
+        let mut data = String::from("#1=CONTEXT();\n");
+        let ids = |from: u64| -> Vec<u64> { (0..count).map(|i| from + 2 * i).collect() };
+        for id in ids(10) {
+            let _ = write!(
+                data,
+                "#{id}=BODY();\n#{}=STYLED_ITEM('',(),#{id});\n",
+                id + 1
+            );
+        }
+        let list = |ids: &[u64]| {
+            let ids: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
+            ids.join(",")
+        };
+        let styles = list(&ids(11));
+        let text = file(&format!("{data}#2=DRAUGHTING_MODEL('',({styles}),#1);\n"));
+        let mut draft = Draft::new(&text).expect("a file");
+        let gone: BTreeSet<u64> = ids(10).into_iter().skip(1).collect();
+        draft.remove(&gone).expect("nothing needs them");
+        assert_eq!(draft.writes, 1);
+        assert_eq!(
+            draft.finish(),
+            file(
+                "#1=CONTEXT();\n#10=BODY();\n#11=STYLED_ITEM('',(),#10);\n\
+                 #2=DRAUGHTING_MODEL('',(#11),#1);\n"
+            )
+        );
     }
 
     /// PV-REPAIR-3.3

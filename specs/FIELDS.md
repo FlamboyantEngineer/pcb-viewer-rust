@@ -16,7 +16,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **1.2** Each sample has a value or a reason for having none: masked by the host, missing, or not a
   number. 0 is a value.
 - **1.3** Between samples a value is mixed only when every corner that counts has one. A gap is never
-  filled.
+  filled. A mix lies between the least and the greatest of its corners, so a flat area keeps its value.
 - **1.4** `Samples::version` differs between any two sets of samples. Views upload a set once.
 - **1.5** `Grid2` has samples at equal steps in two directions, which need not be perpendicular.
   `Interpolation::Nearest` shows a cell around each sample.
@@ -31,12 +31,17 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **2.2** The mapping is linear, logarithmic, symmetric about 0 or cyclic. The bounds lie at exactly 0
   and 1; those of a cyclic scale are the same colour.
 - **2.3** `ColorScale::automatic` holds every value of a `Stats`. A constant field gets a range around
-  its value. Without a value there is no scale. `Stats::union` joins layers and frames.
+  its value. Without a value there is no scale. `Stats::union` joins layers and frames. For a `Cycle` it
+  holds every moment, except on a logarithmic scale those of a number that gets to 0 or of a length
+  under a thousandth of its own greatest.
 - **2.4** A value out of range has the colour of the end it passed, with a pattern. Not positive on a
   logarithmic scale, masked and not a number have patterns of their own. A missing value is not drawn.
-- **2.5** Isolines are counted from 0, or as lines for each decade.
+  A value past a bound by no more than a millionth, as interpolation leaves it, is at the bound.
+- **2.5** Isolines are counted from 0, or as lines for each decade. A bound that is a level has its line,
+  also far from 0.
 - **2.6** Viridis, a diverging and a cyclic palette are built in.
-- **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has.
+- **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has,
+  for a `Cycle` at any moment.
 
 ## PV-FIELD-3 Layers
 
@@ -47,19 +52,24 @@ modules in those files, and `field-viewer --verify` for the pixels.
   position.
 - **3.3** `on_vertices` mixes over each triangle, `on_triangles` and `on_cells` give flat colours,
   `on_grid` reads a grid at each point no farther than `reach` from it.
-- **3.4** `on_surface` takes a mesh of the host with its own triangles and a transform. With `on` it is
-  shown and hidden with that mesh.
+- **3.4** `SurfaceMesh::new` takes a mesh of the host with its own triangles and a transform. With `on` it
+  is shown and hidden with that mesh. It is made once: layers that put samples `on` it share its
+  triangles. `on_surface` does both for a surface that is used once.
 - **3.5** `FieldInfo` has the field, its name, its unit and its frame. A frame is matched by every bit of
   its index, time, frequency and phase.
-- **3.6** `FineSurface` divides the large triangles of a body until no edge is longer than a step, so
-  that `on_fine` can give every side values of its own. Triangles beside each other are divided at the
+- **3.6** `SurfaceMesh::divided` divides the large triangles of a body until no edge is longer than a step, so
+  that `on` can give every side values of its own. Triangles beside each other are divided at the
   same points. It is made once and shared by the layers of all frames.
 - **3.7** `FieldLayer::turned` gives the layer of a `Cycle` at the phase of another frame, with the same
   scale. Samples that are not of a cycle and a frame without a phase are refused.
+- **3.8** `Sampler` takes a function to any meshes: a grid for what lies flat in the board, shared by all
+  layers at one height, a divided surface for other large triangles, and else the vertices. It keeps the
+  divided surfaces while the scene has the same revision.
 
 ## PV-FIELD-4 Drawing
 
-- **4.1** The colours are those of the legend, without light and shade.
+- **4.1** The colours are those of the legend, without light and shade, also on a body that is seen
+  through: the body is left out where its values are, and seen where they are missing.
 - **4.2** A field is drawn with the triangles of the surface it is on, at the same depth. Holes, slots,
   clearances and hidden layers stay as they are.
 - **4.3** `Scene3dView::surroundings` shows the rest of the scene solid, see-through or not at all, or
@@ -67,15 +77,17 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **4.4** Another scale, camera or visibility uploads no samples and no mesh, and neither does a grid that
   only moved. New samples upload only themselves. The same samples under another map of cells, on
   triangles in place of cells or in rows of another length are uploaded again: what is drawn is always
-  what a probe reads.
+  what a probe reads. Values on triangles or cells serve every mesh with that many triangles.
 - **4.10** Values that are not drawn stay on the GPU while the host holds their `Samples`, so a frame
   that comes round again uploads nothing. A view keeps at most 128 MiB each of values in buffers, of
   grids and of arrows and lines that it does not draw, the least recently drawn go first. Meshes that
-  are not drawn are freed.
+  are not drawn are freed. A surface beside the picture is not drawn and keeps what it has on the GPU.
 - **4.11** The shader works out the phase of a `Cycle`. The amplitudes are uploaded once, and another
   angle uploads nothing.
 - **4.12** Where a scale is see-through, the triangles of a surface that face away are drawn before those
-  that face the eye. A closed surface looks the same in whatever order its triangles come.
+  that face the eye. A closed surface looks the same in whatever order its triangles come. The 2D view
+  and the section view, which have no depth, do so with every scale: of a surface with two sides they
+  show the one that a probe reads.
 - **4.5** A layer of another revision is not drawn and not probed until its scene is back.
 - **4.6** Meshes that load later or are filtered keep the values given for them.
 - **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of
@@ -83,28 +95,33 @@ modules in those files, and `field-viewer --verify` for the pixels.
   apply.
 - **4.8** Without fields both views draw what they drew before. With one, an idle view asks for no
   frame.
-- **4.9** `fields_unavailable` is true when fields cannot be drawn. The views and the probes still work.
+- **4.9** `fields_unavailable` is true when fields cannot be drawn, or one of them because its grid is
+  too large for a texture. The views and the probes still work, and a view that finds it out asks for
+  another frame.
 
 ## PV-FIELD-5 Probes
 
 - **5.1** `Scene3dEvents::probe` and `ViewEvents::probe` say what is under the pointer, `probe_clicked`
   what was clicked. `probe_at` asks without the pointer.
-- **5.2** A probe has the instance, mesh, layer, triangle, sample, place in the scene and in the mesh,
-  field, unit, frame, value or reason for none, and whether the value was mixed.
+- **5.2** A probe has the instance, mesh, layer, triangle, sample, place in the scene and in the frame
+  of the mesh, field, unit, frame, value or reason for none, and whether the value was mixed.
 - **5.3** The value comes from the samples by the rules of the shader, never from a colour.
 - **5.4** Only what is seen is probed: a solid surface in front has the probe, without a value when no
   field is on it. See-through and hidden surroundings let it pass.
+  A cut face stops a probe exactly where it is drawn solid. A model drawn as lines hides nothing,
+  and a field on it is painted and probed as on its faces.
 - **5.5** A linear field is read to within 2e-5 at coordinates of a small board: vertices are kept in
   single precision.
-- **5.6** A `Pin` marks a probe in the view while its place is seen. `read_again` reads the same place
-  after the samples changed.
+- **5.6** A `Pin` marks a probe in the view while its place is seen. One that is not in the picture is
+  not clicked. `read_again` reads the same place after the samples changed, also when the surface has
+  other triangles now. It gives nothing when the surface is not there any more.
 - **5.7** `surface_at` and `is_visible` answer without a field too: which surface is seen at a point of
-  the view, and whether something hides a point of the scene. A body with an opening hides only what
+  the view, and whether a point of the scene is in the picture with nothing before it. A body with an opening hides only what
   its surfaces hide.
 
 ## Known gaps
 
 - With `on_vertices` a field that bends within one large triangle is drawn and read as if it did not.
-  Use a grid there.
+  Use a grid or a `Sampler` there.
 - Where many surfaces of one height overlap in the 2D view, the last one drawn is seen; the 3D view
   has them at their own depths.

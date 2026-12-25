@@ -1,6 +1,6 @@
 //! From vectors at points to the arrows a renderer draws.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::geometry::{V3, add, dot, length, scaled, sub, unit};
 use crate::{FieldError, Grid2, Plane, Reading, Samples, Transform, Value};
@@ -138,6 +138,8 @@ pub struct Arrow {
     pub sample: usize,
     /// The place of the sample, where the vector holds.
     pub at: V3,
+    /// Whether it is shorter than its magnitude asks for.
+    pub shortened: bool,
 }
 
 /// A sample whose vector is 0 and so has no direction. A renderer draws a dot.
@@ -158,7 +160,7 @@ pub struct Arrows {
     pub zero: Vec<Still>,
     /// Chosen samples that have no value, or no usable place or normal.
     pub skipped: usize,
-    /// Arrows that would be longer than the longest allowed.
+    /// Arrows that are [`Arrow::shortened`]: by the longest allowed or by [`Self::within`].
     pub shortened: usize,
     /// Whether arrows lie farther apart than asked, because there would be too many.
     pub truncated: bool,
@@ -202,13 +204,14 @@ impl Arrows {
                 self.skipped += 1;
                 continue;
             }
-            self.shortened += usize::from(parts < PARTS);
             kept.push(Arrow {
                 from: sub(arrow.at, scaled(step, f64::from(back))),
                 vector: scaled(step, f64::from(parts)),
+                shortened: arrow.shortened || parts < PARTS,
                 ..arrow
             });
         }
+        self.shortened = kept.iter().filter(|a| a.shortened).count();
         self.items = kept;
         self
     }
@@ -222,6 +225,21 @@ pub struct Surface<'a> {
     /// The part of a vector's length, from 0 to 1, that may point off the surface before
     /// [`Arrows::off_surface`] counts it.
     pub allowed: f64,
+}
+
+/// The least distance between two places of the lattice that `a` and `b` span.
+fn closest(mut a: V3, mut b: V3) -> f64 {
+    loop {
+        if length(b) < length(a) {
+            (a, b) = (b, a);
+        }
+        let rest = sub(b, scaled(a, (dot(a, b) / dot(a, a)).round()));
+        let is_shorter = length(rest) < length(b) * (1.0 - 1e-12);
+        if !is_shorter {
+            return length(a);
+        }
+        b = rest;
+    }
 }
 
 /// Arrows at the samples of a grid. They stand at every so many samples along each side, the
@@ -250,8 +268,18 @@ pub fn on_grid(
         maker.out.truncated = true;
         return Ok(maker.out);
     }
-    while count(stride) > style.most {
-        maker.out.truncated = true;
+    let too_close = |stride: [usize; 2]| {
+        let [a, b] = [0, 1].map(|k| scaled(grid.step()[k], stride[k] as f64));
+        // In a single row or column only its own stride counts, which is long enough from the start.
+        let is_grid = stride[0] < size[0] && stride[1] < size[1];
+        is_grid && closest(a, b) < style.spacing_mm * (1.0 - 1e-8)
+    };
+    loop {
+        let too_many = count(stride) > style.most;
+        maker.out.truncated |= too_many;
+        if !too_many && !too_close(stride) {
+            break;
+        }
         // The denser side gives way first, so the arrows stay evenly spread.
         let gap = [0, 1].map(|k| {
             if stride[k] >= size[k] {
@@ -274,8 +302,8 @@ pub fn on_grid(
     Ok(maker.out)
 }
 
-/// Arrows at any points, as on a curved surface or in a volume. Space is divided into cubes as
-/// wide as the spacing, and the first point with a value in each cube gets the arrow.
+/// Arrows at any points, as on a curved surface or in a volume. In the order given, each point with a
+/// value gets one, unless it lies nearer than the spacing to a point that has one.
 ///
 /// # Errors
 /// [`FieldError::Length`] when the vectors or normals are not one per point,
@@ -297,14 +325,31 @@ pub fn at_points(
             });
         }
     }
-    let mut cubes = HashSet::new();
+    // The chosen points by the cube they lie in, which is as wide as the spacing.
+    let mut cubes: HashMap<[i64; 3], Vec<V3>> = HashMap::new();
+    let mut is_free = |p: V3| {
+        if style.spacing_mm == 0.0 {
+            return true;
+        }
+        let near = |q: &V3| length(sub(*q, p)) < style.spacing_mm * (1.0 - 1e-9);
+        let cube = p.map(|v| (v / style.spacing_mm).floor() as i64);
+        // Its own cube first, where most points are turned away.
+        let beside = [0, -1, 1];
+        let taken = (beside.iter())
+            .flat_map(|x| beside.iter().map(move |y| [*x, *y]))
+            .flat_map(|[x, y]| beside.iter().map(move |z| [x, y, *z]))
+            .map(|by| std::array::from_fn(|k| cube[k].saturating_add(by[k])))
+            .any(|cube: [i64; 3]| cubes.get(&cube).is_some_and(|c| c.iter().any(near)));
+        if !taken {
+            cubes.entry(cube).or_default().push(p);
+        }
+        !taken
+    };
     let mut chosen = Vec::new();
     for (i, p) in points.iter().enumerate() {
         if vectors.get(i).value().is_none() || !p.iter().all(|v| v.is_finite()) {
             maker.out.skipped += 1;
-        } else if style.spacing_mm == 0.0
-            || cubes.insert(p.map(|v| (v / style.spacing_mm).floor() as i64))
-        {
+        } else if is_free(*p) {
             chosen.push(i);
         }
     }
@@ -382,6 +427,7 @@ impl<'a> Maker<'a> {
             magnitude: magnitude as f32,
             sample,
             at: from,
+            shortened: cut,
         });
     }
 }
@@ -586,6 +632,62 @@ mod tests {
                 got: 2
             })
         );
+    }
+
+    /// PV-FIELD-31.3
+    #[test]
+    fn no_two_arrows_stand_nearer_than_the_spacing() {
+        let mut state = 9_u64;
+        let mut random = move || {
+            state = (state.wrapping_mul(0x5851_f42d_4c95_7f2d)).wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 40) as f64 / (1_u64 << 24) as f64
+        };
+        let apart = |made: &Arrows, least: f64| {
+            for (i, a) in made.items.iter().enumerate() {
+                for b in &made.items[..i] {
+                    let far = length(sub(a.at, b.at));
+                    assert!(far >= least - 1e-8, "{far}: {:?} {:?}", a.at, b.at);
+                }
+            }
+        };
+        let points: Vec<V3> = (0..3000)
+            .map(|_| [random() * 10.0 - 5.0, random() * 10.0 - 5.0, random() * 0.5])
+            .collect();
+        let vectors = Samples::new(vec![[1.0, 0.0, 0.0]; points.len()]);
+        let style = ArrowStyle::new(ArrowLength::Direction, 1.0, 1.0);
+        let made = at_points(&points, &vectors, &Basis::World, &style, None).unwrap();
+        apart(&made, 1.0);
+        for p in &points {
+            let near = |a: &Arrow| length(sub(a.at, *p)) <= 1.0;
+            assert!(made.items.iter().any(near), "{p:?} has none beside it");
+        }
+        // Rhombic cells whose short diagonal is shorter than their sides.
+        let vectors = Samples::new(vec![[1.0, 0.0, 0.0]; 400]);
+        let (s, c) = 26_f64.to_radians().sin_cos();
+        for step in [
+            [[1.0, 0.0, 0.0], [c, s, 0.0]],
+            [[1.0, 0.0, 0.0], [5.1, 0.3, 0.0]],
+        ] {
+            let grid = Grid2::new([20, 20], [0.0; 3], step, vectors.clone()).unwrap();
+            for spacing in [1.0, 2.5] {
+                let style = ArrowStyle::new(ArrowLength::Direction, 1.0, spacing);
+                let made = on_grid(&grid, &Basis::World, &style, None).unwrap();
+                assert!(made.items.len() > 10 && !made.truncated);
+                apart(&made, spacing);
+            }
+        }
+    }
+
+    /// PV-FIELD-31.2, PV-FIELD-31.7
+    #[test]
+    fn an_arrow_cut_twice_counts_once() {
+        let vectors = Samples::new(vec![[9.0, 0.0, 0.0]]);
+        let long = style(ArrowLength::Proportional { mm_per_unit: 1.0 });
+        let made = at_points(&[[0.0; 3]], &vectors, &Basis::World, &long, None).unwrap();
+        assert_eq!(made.shortened, 1);
+        assert_eq!(made.clone().within(|p| p[0].abs() < 0.5).shortened, 1);
+        let none = made.within(|_| false);
+        assert_eq!((none.shortened, none.skipped), (0, 1));
     }
 
     #[test]

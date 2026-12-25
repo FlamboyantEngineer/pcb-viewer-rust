@@ -812,3 +812,338 @@ fn a_supplied_edge_is_measured_exactly_and_a_scaled_part_only_as_a_body() {
         1e-3,
     );
 }
+
+/// PV-MEAS-2.3
+#[test]
+fn a_dimension_follows_a_part_while_it_is_dragged() {
+    use ecad_egui::assembly::{Axis, Handle};
+    let mut shown = Shown::new(bench());
+    let gap = Query::new(Quantity::Clearance, [shown.body(LEFT), shown.body(RIGHT)]);
+    shown.view.annotate(&gap).unwrap();
+    shown.view.set_assembly_editing(true);
+    shown.view.select_instance(Some(RIGHT)).unwrap();
+    shown.frame();
+    let from = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
+    let way = shown.seen([1.0, 0.0, 0.0]) - shown.seen([0.0; 3]);
+    shown.harness.hover(from.x, from.y);
+    shown.frame();
+    shown.harness.primary(from.x, from.y, true);
+    shown.frame();
+    for step in [2.0, 4.0] {
+        let to = from + way * step;
+        shown.harness.hover(to.x, to.y);
+        shown.frame();
+        let now = shown.view.annotations()[0].result.clone().unwrap();
+        assert!(now.value > 10.5, "{}", now.value);
+        assert_eq!(Ok(now), shown.view.measure_now(&gap));
+    }
+}
+
+fn plain(quantity: Quantity, value: f64, tolerance: f64) -> Measurement {
+    Measurement {
+        unit: quantity.unit(),
+        query: Query::new(quantity, []),
+        value,
+        method: Method::Triangles,
+        tolerance,
+        witnesses: Vec::new(),
+        components: None,
+        touches: false,
+    }
+}
+
+/// PV-MEAS-2.4
+#[test]
+fn a_coarse_value_keeps_the_zeros_before_its_point() {
+    let gap = plain(Quantity::Clearance, 12.7, 0.03);
+    assert_eq!(gap.text(LengthUnit::Mil), "≈ 500 mil");
+    let area = plain(Quantity::Area, 200.0, 9.6);
+    assert_eq!(area.text(LengthUnit::Mm), "≈ 200 mm²");
+    assert_eq!(area.tolerance_text(LengthUnit::Mm), "± 10 mm²");
+    let angle = plain(Quantity::Angle, 90.0, 1.2);
+    assert_eq!(angle.text(LengthUnit::Mm), "≈ 90°");
+    let none = plain(Quantity::Clearance, 0.0, 0.03);
+    assert_eq!(none.text(LengthUnit::Mil), "≈ 0 mil");
+}
+
+/// PV-MEAS-2.4
+#[test]
+fn a_diameter_and_the_parts_of_a_distance_have_no_more_digits_than_they_deserve() {
+    let hole = plain(Quantity::Radius, 1.607, 0.006);
+    assert_eq!(hole.text(LengthUnit::Mm), "≈ Ø 3.21 mm");
+    assert_eq!(hole.tolerance_text(LengthUnit::Mm), "± 0.02 mm");
+    let far = Measurement {
+        components: Some([0.123_45, -0.25, 0.0]),
+        ..plain(Quantity::Distance, 0.2788, 0.02)
+    };
+    assert_eq!(far.text(LengthUnit::Mm), "≈ 0.28 mm");
+    let parts = far.components_text(LengthUnit::Mm);
+    assert_eq!(parts.as_deref(), Some("X 0.12  Y -0.25  Z 0"));
+    assert_eq!(hole.components_text(LengthUnit::Mm), None);
+}
+
+/// PV-MEAS-3.2
+#[test]
+fn a_small_gap_under_a_ball_is_no_touch() {
+    let mut scene = Scene3dData::default();
+    scene.append(&block(), &at([0.0; 3]), 1, 0).unwrap();
+    // The lowest corner of the ball is 4 mm under its middle.
+    (scene.append(&ball(), &at([0.0, 0.0, 9.005]), 2, 0)).unwrap();
+    let mut shown = Shown::new(scene);
+    let bodies = [shown.body(1), shown.body(2)];
+    let gap = shown.measure(Quantity::Clearance, bodies).unwrap();
+    is(&gap, 0.005, 0.05);
+    assert!(gap.value < gap.tolerance, "{gap:?}");
+    assert!(!gap.is_touching());
+    let down = Pose::at([0.0, 0.0, 9.0]);
+    shown.view.set_instance_pose(2, down).unwrap();
+    let bodies = [shown.body(1), shown.body(2)];
+    let none = shown.measure(Quantity::Clearance, bodies).unwrap();
+    assert!(none.is_touching(), "{none:?}");
+}
+
+/// A plate with a corner that is rounded by an arc of a few degrees, in a frame far from its middle.
+fn fillet(radius: f64, span: f64, center: [f64; 2], from: f64) -> Scene3dData {
+    let mut ring: Vec<[f64; 2]> = (0..=8)
+        .map(|i| (from + span * f64::from(i) / 8.0).to_radians())
+        .map(|a| [center[0] + radius * a.cos(), center[1] + radius * a.sin()])
+        .collect();
+    // Back behind the arc, by corners that are far from smooth.
+    let ends = [ring[8], ring[0]];
+    ring.extend(ends.map(|p| [0, 1].map(|k| p[k] + 0.3 * (center[k] - p[k]))));
+    let mut mesh = Mesh::new("fillet", 0);
+    mesh.prism(&[ring], 0.0, 3.0);
+    solid(mesh)
+}
+
+/// PV-MEAS-2.1, PV-MEAS-3.3, PV-MEAS-4.1
+#[test]
+fn a_short_arc_says_how_little_it_knows_of_its_radius() {
+    let mut closest = f64::INFINITY;
+    for (radius, span) in [(100.0, 10.0), (25.0, 15.0), (200.0, 8.0), (10.0, 90.0)] {
+        for i in 0..12 {
+            let turn = 29.0 * f64::from(i);
+            let (s, c) = turn.to_radians().sin_cos();
+            let center = [90.0 - radius * c, 85.0 - radius * s];
+            let mut scene = Scene3dData::default();
+            let plate = fillet(radius, span, center, turn - span / 2.0);
+            scene.append(&plate, &at([0.0; 3]), 1, 0).unwrap();
+            let mut shown = Shown::new(scene);
+            let wall = shown.feature(1, |f| matches!(f.shape, Shape::Cylinder { .. }));
+            let rim = shown.feature(
+                1,
+                |f| matches!(f.shape, Shape::Circle { center, .. } if center[2] > 1.0),
+            );
+            for id in [wall, rim] {
+                let subject = [Subject::Feature(id)];
+                let found = shown.measure(Quantity::Radius, subject).unwrap();
+                is(&found, radius, 0.05);
+                closest = closest.min(found.tolerance);
+            }
+            let middle = [
+                Subject::Spot(rim, Spot::Center),
+                shown.point(1, [center[0], center[1], 3.0]),
+            ];
+            is(
+                &shown.measure(Quantity::Distance, middle).unwrap(),
+                0.0,
+                0.05,
+            );
+        }
+    }
+    // A quarter of a circle is known as well as its corners.
+    assert!(closest < 4e-4, "{closest}");
+}
+
+/// PV-MEAS-2.3, PV-ASM-5.4
+#[test]
+fn dimensions_follow_the_shapes_that_the_host_gives() {
+    let mut shown = Shown::new(bench());
+    let post = |radius| SuppliedFeature {
+        number: 7,
+        kind: FeatureKind::Face,
+        shape: Shape::Cylinder {
+            point: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            radius,
+        },
+        triangles: Vec::new(),
+        outline: Vec::new(),
+    };
+    shown.view.supply_features(LEFT, vec![post(2.0)]).unwrap();
+    let id = shown.feature(LEFT, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let query = Query::new(Quantity::Radius, [Subject::Feature(id)]);
+    shown.view.annotate(&query).unwrap();
+    let value = |shown: &Shown| {
+        let result = &shown.view.annotations()[0].result;
+        result.as_ref().map(|m| m.value).map_err(|e| *e)
+    };
+    shown.frame();
+    assert_eq!(value(&shown), Ok(2.0));
+    shown.view.supply_features(LEFT, vec![post(3.0)]).unwrap();
+    shown.frame();
+    assert_eq!(value(&shown), Ok(3.0));
+    shown.view.supply_features(LEFT, Vec::new()).unwrap();
+    shown.frame();
+    assert_eq!(value(&shown), Err(MeasureError::UnknownFeature));
+}
+
+/// PV-MEAS-5.2
+#[test]
+fn parallel_sides_that_lie_along_no_axis_have_no_corner() {
+    for turn in 1..30 {
+        let (s, c) = (f64::from(turn) * 2.9).to_radians().sin_cos();
+        let ring = rectangle(10.0, 6.0).into_iter();
+        let ring = ring.map(|[x, y]| [63.3 + x * c - y * s, 41.7 + x * s + y * c]);
+        let mut mesh = Mesh::new("turned", 0);
+        mesh.prism(&[ring.collect()], 0.0, 3.0);
+        let mut scene = Scene3dData::default();
+        scene.append(&solid(mesh), &at([0.0; 3]), 1, 0).unwrap();
+        let mut shown = Shown::new(scene);
+        for (way, far) in [([c, s, 0.0], 10.0), ([-s, c, 0.0], 6.0)] {
+            let sides = [1.0, -1.0].map(|sign| shown.face(1, way.map(|v| v * sign)));
+            let subjects = sides.map(Subject::Feature);
+            let angle = shown.measure(Quantity::Angle, subjects).unwrap();
+            is(&angle, 0.0, 0.01);
+            let [a, b] = angle.witnesses[..] else {
+                panic!("a corner between parallel sides: {:?}", angle.witnesses);
+            };
+            assert!((length(sub(a, b)) - far).abs() < 1e-3);
+        }
+    }
+}
+
+/// PV-MEAS-7.2
+#[test]
+fn a_body_under_the_pointer_costs_nothing_before_a_value_is_needed() {
+    use ecad_egui::assembly::Features;
+    use ecad_egui::measure::Measurer;
+    let scene = bench();
+    let (mut measurer, mut features) = (Measurer::default(), Features::default());
+    let body = |i| Subject::Body(BodyId::instance(&scene, i).unwrap());
+    for instance in [LEFT, BALL] {
+        let quantity = Quantity::Clearance;
+        let accepted = measurer.accepts(&scene, &mut features, quantity, &body(instance));
+        assert_eq!(accepted, Ok(()));
+    }
+    let gone = BodyId {
+        part: BodyPart::Component(3),
+        ..BodyId::instance(&scene, LEFT).unwrap()
+    };
+    let refused = Subject::Body(gone);
+    let refused = measurer.accepts(&scene, &mut features, Quantity::Clearance, &refused);
+    assert_eq!(refused, Err(MeasureError::UnknownFeature));
+    assert!(format!("{measurer:?}").contains("solids: 0"));
+    let query = Query::new(Quantity::Clearance, [body(LEFT), body(BALL)]);
+    measurer.measure(&scene, &mut features, &query).unwrap();
+    assert!(format!("{measurer:?}").contains("solids: 2"));
+}
+
+/// PV-MEAS-3.4
+#[test]
+fn axes_that_are_nearly_parallel_are_as_far_apart_from_both_sides() {
+    let mut shown = Shown::new(bench());
+    let (s, c) = 0.005f64.to_radians().sin_cos();
+    let axis = |number, point, axis| SuppliedFeature {
+        number,
+        kind: FeatureKind::Face,
+        shape: Shape::Cylinder {
+            point,
+            axis,
+            radius: 1.0,
+        },
+        triangles: Vec::new(),
+        outline: Vec::new(),
+    };
+    let given = vec![
+        axis(1, [0.0; 3], [0.0, 0.0, 1.0]),
+        axis(2, [20.0, 0.0, 50.0], [s, 0.0, c]),
+    ];
+    shown.view.supply_features(LEFT, given).unwrap();
+    let mut on = |x: f64| {
+        shown.feature(LEFT, |f| match f.shape {
+            Shape::Cylinder { point, .. } => (point[0] - x).abs() < 1e-9,
+            _ => false,
+        })
+    };
+    let axes = [on(-20.0), on(0.0)].map(Subject::Axis);
+    let one = shown.measure(Quantity::Clearance, axes).unwrap();
+    let other = shown
+        .measure(Quantity::Clearance, [axes[1], axes[0]])
+        .unwrap();
+    is(&one, other.value, 0.01);
+    is(&other, one.value, 0.01);
+    assert!(one.is_exact());
+
+    // Found in triangles, a hole says less of its axis the farther away that is asked for.
+    let mut scene = bench();
+    (scene.append(&plate(), &at([30.0, 40.0, 0.0]), 8, 0)).unwrap();
+    (scene.append(&plate(), &at([30.0, 40.0, 50.0]), 9, 0)).unwrap();
+    let mut shown = Shown::new(scene);
+    let own = shown.wall();
+    let mut off = |instance| {
+        let hole = shown.feature(instance, |f| matches!(f.shape, Shape::Cylinder { .. }));
+        let axes = [Subject::Axis(own), Subject::Axis(hole)];
+        let found = shown.measure(Quantity::Clearance, axes).unwrap();
+        is(&found, 40.0, 0.01);
+        found.tolerance
+    };
+    let (beside, over) = (off(8), off(9));
+    assert!(over > 10.0 * beside, "± {beside} and ± {over}");
+}
+
+/// PV-MEAS-3.3, PV-MEAS-3.5
+#[test]
+fn a_point_on_a_scaled_part_is_as_uncertain_as_what_is_seen() {
+    let scaled_by = |s: f64, place: V3| {
+        Transform::new([
+            s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, s, 0.0, place[0], place[1], place[2], 1.0,
+        ])
+        .unwrap()
+    };
+    let mut found = Vec::new();
+    for scale in [0.1, 1.0, 10.0] {
+        let mut mesh = Mesh::new("block", 0);
+        let side = 10.0 / scale;
+        mesh.prism(&[rectangle(side, side)], -side / 2.0, side / 2.0);
+        let mut scene = Scene3dData::default();
+        (scene.append(&solid(mesh), &scaled_by(scale, [0.0; 3]), 1, 0)).unwrap();
+        let mut shown = Shown::new(scene);
+        let top = shown.seen([1.0, 1.0, 5.0]);
+        let picked = shown.view.subject_at(top).unwrap().unwrap();
+        let points = [picked, shown.point(1, [0.0; 3])];
+        found.push(shown.measure(Quantity::Distance, points).unwrap().tolerance);
+    }
+    let least = found.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = found.iter().copied().fold(0.0, f64::max);
+    assert!(most < 6.0 * least && most < 1e-4, "{found:?}");
+
+    let mut scene = Scene3dData::default();
+    (scene.append(&ball(), &scaled_by(2.0, [0.0; 3]), 1, 0)).unwrap();
+    let mut shown = Shown::new(scene);
+    let picked = shown.view.subject_at(shown.seen([0.0; 3]));
+    let points = [picked.unwrap().unwrap(), shown.point(1, [0.0; 3])];
+    let radius = shown.measure(Quantity::Distance, points).unwrap();
+    is(&radius, 8.0, 0.2);
+    assert!(radius.tolerance > 1e-3, "{}", radius.tolerance);
+}
+
+/// PV-MEAS-2.1
+#[test]
+fn a_fully_clear_mesh_is_no_part_of_a_body() {
+    let mut both = block();
+    let mut far = block().meshes.remove(0);
+    far.color[3] = 0.0;
+    far.id.index = 1;
+    far.transform[12] = 50.0;
+    both.meshes.push(far);
+    let mut scene = Scene3dData::default();
+    scene.append(&both, &at([0.0; 3]), 1, 0).unwrap();
+    scene
+        .append(&block(), &at([100.0, 0.0, 0.0]), 2, 0)
+        .unwrap();
+    let mut shown = Shown::new(scene);
+    let bodies = [shown.body(1), shown.body(2)];
+    let gap = shown.measure(Quantity::Clearance, bodies).unwrap();
+    is(&gap, 90.0, 1e-3);
+}

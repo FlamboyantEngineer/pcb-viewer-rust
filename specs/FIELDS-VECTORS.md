@@ -24,8 +24,10 @@ computes a field quantity.
 - **31.1** `arrows::on_grid` and `arrows::at_points` make arrows from samples, in the axes of the scene
   or of a `Basis`. A basis turns a vector and keeps its magnitude. The same input gives the same arrows.
 - **31.2** The length shows the direction only, the magnitude in proportion, or its logarithm between
-  two bounds. No arrow is longer than `longest_mm`; those cut short are counted.
-- **31.3** Arrows stand at least `spacing_mm` apart, and farther when there would be more than `most`.
+  two bounds. No arrow is longer than `longest_mm`; those cut short are counted,
+  each once.
+- **31.3** Arrows stand at least `spacing_mm` apart, in every direction and also on a grid whose sides
+  are not perpendicular, and farther when there would be more than `most`.
 - **31.4** A sample without a value gets no arrow and is counted.
 - **31.5** A vector of 0 gives no arrow. It is listed apart and drawn as a dot.
 - **31.6** With a surface, only the part of a vector along it is kept. The parts removed that are
@@ -33,20 +35,23 @@ computes a field quantity.
 - **31.7** `Arrows::within` keeps arrows in a region. One that would leave it slides back along itself
   and keeps its length; one longer than the region is cut and counted. `Arrow::at` stays the place of
   the sample.
+- **31.8** `Footprint` says where some meshes are seen from above, wherever their instances lie, and
+  puts samples on their outer face. Holes and clearances are open.
 
 ## PV-FIELD-32 Lines
 
 - **32.1** `trace` follows the direction of a field with fourth-order Runge-Kutta steps. A step is a
-  part of the local sample spacing, at most half, and gets smaller where the line bends.
+  part of the local sample spacing along the line, at most half, and gets smaller where the line bends.
+  Thin layers do not shorten the steps of a line that runs along them.
 - **32.2** A constant field gives straight lines. The field (-y, x, 0) gives circles that close, with
   a radial drift under 0.001 mm for radii of 0.7 to 9 mm at a spacing of 1 mm.
 - **32.3** A line ends at the end of the box, at a place without a value, where the magnitude is no
   greater than `near_zero`, where the field turns against itself, at its own seed, and at the limits
   of steps, length and points. `FieldLine::ends` says which.
 - **32.4** For samples whose cells are known, no piece of a line passes over a place without a value.
-  `VectorSource::stretch` looks at each cell that a straight piece crosses, with the samples that a
-  probe there reads: the nearest one, or all that are mixed. `in_volume` does it for a `Grid3`, a
-  `PlaneStack` and any `Volume` that says so. A place on the border of two cells belongs to the one
+  `Volume::stretch` looks at each cell that a straight piece crosses, with the samples that a
+  probe there reads: the nearest one, or all that are mixed. A `Grid3` and a `PlaneStack` do it, and any
+  `Volume` of a host that says so. A place on the border of two cells belongs to the one
   after it. The line ends before the gap, at most 1/64 of its longest step away, or where the samples
   end.
 - **32.9** Of a source that answers for points only, such as `from_fn`, a line can pass through less
@@ -90,14 +95,16 @@ computes a field quantity.
 ## PV-FIELD-35 Probes
 
 - **35.1** `Scene3dEvents::vector` and `ViewEvents::vector` name the arrow or line under the pointer,
-  within 3 points beside it; `vector_clicked` the one clicked. `vector_at` asks without the pointer.
+  within 3 points beside it, on the head of an arrow as on its shaft; `vector_clicked` the one clicked. `vector_at` asks without the pointer.
 - **35.2** A probe has the vector, the magnitude, the unit, the frame, the place, and the sample or the
   line. The vector of an arrow is that of its sample, whatever the length drawn.
 - **35.3** On a line the magnitude is mixed between its points, and missing beside a point without
   one. The vector of a traced line has the direction of the line. A supplied path has none.
 - **35.4** What a surface hides is not picked, by the rules for probes on surfaces: see-through
   surroundings hide nothing. A layer drawn over everything is always picked.
-- **35.5** Of several under the pointer the nearest to the eye is picked.
+- **35.5** Of several under the pointer the nearest to the eye is picked, and of those at one place the
+  last of the last layer, which is drawn on top. The 2D view draws without depth, so there it is the
+  last drawn, whatever the height.
 - **35.6** `Scene3dView::surface_at` gives the visible surface also when no field is shown, as a place
   to trace from.
 

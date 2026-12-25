@@ -6,11 +6,12 @@ use ecad_edit::{
     merge, preview, run,
 };
 use ecad_model::board::{
-    Board, BoardText, Component, Graphic, KeepOut, Model3d, ModelSource, Net, Pad, PadCopper,
-    PadShape, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
+    Board, BoardText, Component, EdgeContour, Graphic, KeepOut, Model3d, ModelSource, Net, Pad,
+    PadCopper, PadShape, PlatedEdge, TextRole, Track, Via, ViaMask, ViaProtection, Zone,
 };
 use ecad_model::geometry::{Contour, Point, Polygon, Shape, Size, Stroke, Text, TextStyle, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
+use ecad_model::stackup::SurfaceFinish;
 
 fn at(x: f64, y: f64) -> Point {
     Point::from_mm(x, y)
@@ -118,6 +119,32 @@ fn what_does_not_matter_is_no_change() {
     b.board.components[0].value = "10k".into();
     let differences = b.content().differences(&a.content());
     assert_eq!(differences, ["components", "tracks"]);
+}
+
+#[test]
+fn plating_and_finish_are_parts_of_the_board() {
+    // PV-EDIT-2.1
+    let plain = board();
+    let edge = |net| PlatedEdge {
+        contour: EdgeContour::Outline(0),
+        part: None,
+        net: Some(net),
+        span: LayerSpan::THROUGH,
+        thickness: None,
+    };
+    let mut thick = plain.clone();
+    thick.board.plating.edge = Some(mm(0.03));
+    let mut plated = plain.clone();
+    plated.board.plated_edges = vec![edge(0), edge(1)];
+    let mut finished = plain.clone();
+    finished.board.finish_layers[0] = Some(SurfaceFinish::default());
+    for changed in [&thick, &plated, &finished] {
+        assert_eq!(changed.content().differences(&plain.content()), ["board"]);
+    }
+    // The order of the edges says nothing.
+    let content = plated.content();
+    plated.board.plated_edges.reverse();
+    assert_eq!(plated.content(), content);
 }
 
 #[test]

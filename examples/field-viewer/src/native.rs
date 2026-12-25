@@ -1,9 +1,8 @@
 //! The native window and its command line.
 
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
 
-use eframe::egui;
+use viewer_shell::{Outcome, Script};
 
 use crate::bench::Bench;
 use crate::capture::{Capture, Shot};
@@ -11,6 +10,8 @@ use crate::cases::Cases;
 use crate::state::State;
 use crate::viewer::Viewer;
 
+const NAME: &str = "field-viewer";
+const TITLE: &str = "Board fields: analytic test data";
 const USAGE: &str = "\
 field-viewer [--size WxH] [key=value ...]
     opens a window
@@ -122,65 +123,37 @@ impl Options {
 ///
 /// # Errors
 /// A message for the terminal, when the command line, the graphics or a picture fails.
-pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
+pub fn run(args: impl Iterator<Item = String>) -> Outcome {
     let options = Options::read(args)?;
     if options.bench {
-        let (bench, table) = Bench::new()?;
-        return tell(bench, [1280.0, 760.0], &table);
+        return tell(Bench::new()?, [1280.0, 760.0]);
     }
     if let Some(folder) = options.cases {
-        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        let (cases, table) = Cases::new(folder)?;
-        return tell(cases, [600.0, 420.0], &table);
+        let cases = Cases::new(viewer_shell::folder(folder)?)?;
+        return tell(cases, [600.0, 420.0]);
     }
     let first = options.shots.first().unwrap_or(&options.base).clone();
     let viewer = Viewer::new(first.state).map_err(|e| e.to_string())?;
-    let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Board fields: analytic test data")
-            .with_inner_size(first.size),
-        depth_buffer: 24,
-        renderer: eframe::Renderer::Glow,
-        ..eframe::NativeOptions::default()
-    };
+    let native = viewer_shell::options(TITLE, first.size);
     let Some(folder) = options.capture else {
-        eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(viewer))))
-            .map_err(|e| e.to_string())?;
+        viewer_shell::open(NAME, native, viewer)?;
         return Ok(String::new());
     };
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let (capture, result) = Capture::new(viewer, folder, options.shots, options.verify);
-    eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(capture))))
-        .map_err(|e| e.to_string())?;
-    let saved = result
-        .try_recv()
-        .map_err(|_| "the window closed before every picture was taken".to_owned())??;
-    let lines = saved.iter().map(|path| format!("{}\n", path.display()));
-    Ok(lines.collect())
+    let folder = viewer_shell::folder(folder)?;
+    let capture = Capture::new(viewer, folder, options.shots, options.verify);
+    viewer_shell::run(NAME, native, capture)
 }
 
 /// Runs a program that closes its window by itself, without waiting for the screen between frames.
-/// Gives the table it sends.
-fn tell(
-    app: impl eframe::App + 'static,
-    size: [f32; 2],
-    table: &Receiver<Result<String, String>>,
-) -> Result<String, String> {
+fn tell(script: impl Script + 'static, size: [f32; 2]) -> Outcome {
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(size),
-        depth_buffer: 24,
-        renderer: eframe::Renderer::Glow,
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: false,
             ..eframe::egui_glow::GlowConfiguration::default()
         },
-        ..eframe::NativeOptions::default()
+        ..viewer_shell::options(TITLE, size)
     };
-    eframe::run_native("field-viewer", native, Box::new(|_| Ok(Box::new(app))))
-        .map_err(|e| e.to_string())?;
-    table
-        .try_recv()
-        .map_err(|_| "the window closed before the end".to_owned())?
+    viewer_shell::run(NAME, native, script)
 }
 
 #[cfg(test)]
