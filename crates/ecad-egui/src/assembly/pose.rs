@@ -95,8 +95,9 @@ impl Pose {
         Self::from_transform_near(transform, [0.0; 3])
     }
 
-    /// [`Self::from_transform`] with the angles that are nearest to `near`. Two sets of angles give
-    /// each turn, and where Ry is a quarter turn there are many: Rz then stays.
+    /// [`Self::from_transform`] with the angles that are nearest to `near`, each within half a turn of
+    /// its own there. Two sets of angles give each turn, and where Ry is a quarter turn there are many:
+    /// Rz then stays.
     #[must_use]
     pub fn from_transform_near(transform: &Transform, near: V3) -> Option<Self> {
         let m = transform.matrix();
@@ -130,9 +131,14 @@ impl Pose {
                 first
             }
         };
+        // The digits of an angle that did not change stay as they are.
+        let beside = |i: usize| match wrapped(rotation[i] - near[i]) {
+            0.0 => near[i],
+            step => ((near[i] + step) * 1e9).round() / 1e9,
+        };
         Some(Self {
             position: [m[12], m[13], m[14]],
-            rotation: rotation.map(wrapped),
+            rotation: [0, 1, 2].map(beside),
         })
     }
 
@@ -257,7 +263,11 @@ impl LengthUnit {
 /// A number with at most so many decimals, and no more than it needs.
 pub(crate) fn trimmed(value: f64, decimals: usize) -> String {
     let text = format!("{value:.decimals$}");
-    let short = text.trim_end_matches('0').trim_end_matches('.');
+    let short = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        &text
+    };
     if short == "-0" { "0" } else { short }.to_owned()
 }
 
@@ -369,8 +379,8 @@ mod tests {
                     };
                     let t = pose.transform().unwrap();
                     let kept = Pose::from_transform_near(&t, pose.rotation).unwrap();
-                    let apart = (0..3).map(|i| wrapped(kept.rotation[i] - pose.rotation[i]));
-                    assert!(apart.sum::<f64>().abs() < 1e-6, "{pose:?} {kept:?}");
+                    let is_same = near(kept.rotation, pose.rotation);
+                    assert!(is_same, "{pose:?} {kept:?}");
                     let any = Pose::from_transform(&t).unwrap().transform().unwrap();
                     for (a, b) in any.matrix().iter().zip(t.matrix()) {
                         assert!((a - b).abs() < 1e-9, "{pose:?}");
@@ -383,6 +393,25 @@ mod tests {
         assert_eq!(Pose::from_transform(&Transform::new(wide).unwrap()), None);
         wide[0] = -1.0;
         assert_eq!(Pose::from_transform(&Transform::new(wide).unwrap()), None);
+    }
+
+    /// PV-ASM-1.3
+    #[test]
+    fn a_turn_goes_on_from_the_angles_that_were_typed() {
+        let up = [0.0, 0.0, 1.0];
+        for (typed, by, after) in [
+            (270.0, 5.0, 275.0),
+            (350.0, 15.0, 365.0),
+            (-200.0, -10.0, -210.0),
+            (45.123_456_789_12, 0.0, 45.123_456_789_12),
+        ] {
+            let pose = Pose {
+                rotation: [0.0, 0.0, typed],
+                ..Pose::default()
+            };
+            let turned = pose.turned(up, by, [0.0; 3]);
+            assert_eq!(turned.rotation, [0.0, 0.0, after]);
+        }
     }
 
     #[test]
@@ -411,6 +440,20 @@ mod tests {
             for v in [12.7, 0.123_456_789, -3.3] {
                 assert!((unit.to_mm(unit.from_mm(v)) - v).abs() < 1e-14 * 10.0);
             }
+        }
+    }
+
+    #[test]
+    fn only_zeros_behind_the_point_are_left_out() {
+        for (value, decimals, text) in [
+            (500.0, 0, "500"),
+            (0.0, 0, "0"),
+            (-0.2, 0, "0"),
+            (90.0, 2, "90"),
+            (2.50, 3, "2.5"),
+            (-0.0001, 2, "0"),
+        ] {
+            assert_eq!(trimmed(value, decimals), text);
         }
     }
 
