@@ -255,7 +255,7 @@ pub fn lines(
     color: [u8; 3],
     [low, high]: [V3; 2],
     seeds: &[V3],
-    vector: impl Fn(V3) -> Option<V3>,
+    vector: impl Fn(V3) -> Option<V3> + Send + Sync,
 ) -> Result<Vectors, FieldError> {
     let source = from_fn((low, high), 1.0, |p| {
         vector(p).map_or(Reading::None(Validity::Missing), |v| {

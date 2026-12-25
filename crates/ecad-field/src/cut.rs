@@ -833,7 +833,7 @@ mod tests {
                     }
                 })
             };
-            let lines: Vec<CutLine> = (0..1 + round % 4)
+            let lines: Vec<CutLine> = (0..=round % 4)
                 .map(|k| CutLine {
                     points: (0..3 + (round + k) % 9).map(&mut corner).collect(),
                     closed: true,

@@ -1,5 +1,7 @@
 //! Values in space, and what a plane through them shows.
 
+use std::sync::Arc;
+
 use crate::geometry::{V3, add, cross, dot, length, scaled, sub};
 use crate::grid::{Cell, Stretch, frame, stretch};
 use crate::{
@@ -32,8 +34,9 @@ impl<T> VolumeHit<T> {
     };
 }
 
-/// Values that can be asked for at any point. A host implements this for its own layout, so a
-/// plane can move through data that is not in memory as a whole. It is asked from worker threads.
+/// Values that can be asked for at any point, vectors along the axes of the scene. A host implements
+/// this for its own layout, so a plane or a [line](crate::trace) can move through data that is not in
+/// memory as a whole. It is asked from worker threads. What points at a volume is one too.
 pub trait Volume<T: Value>: Send + Sync {
     /// The lowest and the highest corner of a scene box outside which nothing is known.
     fn bounds(&self) -> [V3; 2];
@@ -41,14 +44,15 @@ pub trait Volume<T: Value>: Send + Sync {
     /// What is known at a point of the scene.
     fn sample(&self, p: V3) -> VolumeHit<T>;
 
-    /// The smallest distance between samples near `p`, above 0 also outside the bounds. Smaller
-    /// steps than this find nothing new.
+    /// The smallest distance between samples near `p`, above 0 also outside the bounds: that of its
+    /// cell and of the cells beside it. Smaller steps than this find nothing new. A step of a line
+    /// reaches up to half of it, so a wide cell that hid a thin neighbour would let the line jump over
+    /// that one.
     fn spacing(&self, p: V3) -> f64;
 
     /// What is known of the straight stretch between two points of the scene. A volume that knows
     /// its cells looks at each on the way, so nothing without a value is passed over. The answer
-    /// for one point, given twice, is that of [`Self::sample`]. Lines are traced by it, see
-    /// [`crate::trace::in_volume`].
+    /// for one point, given twice, is that of [`Self::sample`]. A line that is traced ends by it.
     fn stretch(&self, _from: V3, _to: V3) -> Stretch {
         Stretch::Unknown
     }
@@ -73,6 +77,38 @@ impl<T: Value> std::fmt::Debug for dyn Volume<T> {
             .finish_non_exhaustive()
     }
 }
+
+macro_rules! forward {
+    ($($pointer:ty),*) => {$(
+        impl<T: Value, V: Volume<T> + ?Sized> Volume<T> for $pointer {
+            fn bounds(&self) -> [V3; 2] {
+                (**self).bounds()
+            }
+
+            fn sample(&self, p: V3) -> VolumeHit<T> {
+                (**self).sample(p)
+            }
+
+            fn spacing(&self, p: V3) -> f64 {
+                (**self).spacing(p)
+            }
+
+            fn stretch(&self, from: V3, to: V3) -> Stretch {
+                (**self).stretch(from, to)
+            }
+
+            fn given_on(&self, plane: &Plane) -> Option<&Grid2<T>> {
+                (**self).given_on(plane)
+            }
+
+            fn interpolation(&self) -> Interpolation {
+                (**self).interpolation()
+            }
+        }
+    )*};
+}
+
+forward!(&V, Box<V>, Arc<V>);
 
 /// The box around points.
 fn hull(points: impl IntoIterator<Item = V3>) -> [V3; 2] {

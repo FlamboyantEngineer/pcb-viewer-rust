@@ -1,6 +1,5 @@
 //! Arrows and lines of the formulas, as a host makes them from its results.
 
-use std::sync::Arc;
 
 use ecad_egui::field::vectors::{LineStyle, Quantity, VectorLayer, VectorPaint};
 use ecad_egui::review;
@@ -9,11 +8,11 @@ use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points, on_grid};
 use ecad_field::geometry::{add, cross, length, scaled, sub, unit};
 use ecad_field::phasor::{Phasor, TimeSign, instant};
 use ecad_field::trace::{
-    Origin, TraceJob, from_fn, grid_seeds, in_volume, line_seeds, plane_seeds,
+    Origin, TraceJob, from_fn, grid_seeds, line_seeds, plane_seeds,
 };
 use ecad_field::{
     Basis, ColorScale, FieldError, FieldInfo, FrameId, Grid2, Plane, PlaneStack, Reading, Samples,
-    SnapshotKey, StreamLines, Tracing, V3, Validity, VectorSource,
+    SnapshotKey, StreamLines, Tracing, V3, Validity, Volume,
 };
 use ecad_model::layer::Side;
 
@@ -369,7 +368,7 @@ pub fn arrows(
 }
 
 /// The vectors that lines follow. Another thread can have them.
-type Source = Box<dyn VectorSource + Send>;
+type Source = Box<dyn Volume<[f32; 3]>>;
 
 /// How many seeds lie on [`seed_line`].
 const LINE: usize = 24;
@@ -425,10 +424,7 @@ pub fn job(copper: &Copper, state: &State) -> Result<Option<TraceJob<Source>>, F
     let sheet = copper.sheet(0.1, move |p| field.at(p, phase))?;
     let source: Source = if on_copper {
         // Lines of a surface current stay in the copper, and end where it does.
-        Box::new(in_volume(Arc::new(PlaneStack::new(
-            vec![sheet.clone()],
-            1e-3,
-        )?)))
+        Box::new(PlaneStack::new(vec![sheet.clone()], 1e-3)?)
     } else {
         let bounds = ([-16.0, -11.0, -6.0], [16.0, 11.0, 8.0]);
         Box::new(from_fn(bounds, 0.25, move |p| field.at(p, phase)))

@@ -46,9 +46,9 @@ computes a field quantity.
   greater than `near_zero`, where the field turns against itself, at its own seed, and at the limits
   of steps, length and points. `FieldLine::ends` says which.
 - **32.4** For samples whose cells are known, no piece of a line passes over a place without a value.
-  `VectorSource::stretch` looks at each cell that a straight piece crosses, with the samples that a
-  probe there reads: the nearest one, or all that are mixed. `in_volume` does it for a `Grid3`, a
-  `PlaneStack` and any `Volume` that says so. A place on the border of two cells belongs to the one
+  `Volume::stretch` looks at each cell that a straight piece crosses, with the samples that a
+  probe there reads: the nearest one, or all that are mixed. A `Grid3` and a `PlaneStack` do it, and any
+  `Volume` of a host that says so. A place on the border of two cells belongs to the one
   after it. The line ends before the gap, at most 1/64 of its longest step away, or where the samples
   end.
 - **32.9** Of a source that answers for points only, such as `from_fn`, a line can pass through less

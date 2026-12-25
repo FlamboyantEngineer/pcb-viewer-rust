@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ecad_field::trace::TraceJob;
-use ecad_field::{StreamLines, VectorSource};
+use ecad_field::{StreamLines, Volume};
 
 /// Steps traced in one frame where there is one thread only: some milliseconds.
 const STEPS: usize = 4_000;
@@ -68,7 +68,7 @@ impl TraceWork {
     /// there.
     pub fn start<S>(&mut self, ctx: &egui::Context, job: TraceJob<S>)
     where
-        S: VectorSource + Send + 'static,
+        S: Volume<[f32; 3]> + 'static,
     {
         self.cancel();
         // The thread takes the job out, so that it is still here when no thread can be made.
@@ -100,7 +100,7 @@ impl TraceWork {
     /// As [`Self::start`], in slices on this thread also where there are others.
     pub fn start_slices<S>(&mut self, ctx: &egui::Context, job: TraceJob<S>)
     where
-        S: VectorSource + Send + 'static,
+        S: Volume<[f32; 3]> + 'static,
     {
         self.cancel();
         let mut left = Some(job);

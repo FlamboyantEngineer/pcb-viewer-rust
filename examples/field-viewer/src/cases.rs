@@ -13,7 +13,7 @@ use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::{FieldLayer, Projection};
 use ecad_field::phasor::Complex;
-use ecad_field::trace::{in_volume, trace};
+use ecad_field::trace::trace;
 use ecad_field::{
     ColorScale, Component, Cycle, FieldError, FieldInfo, FrameId, FrameMatch, Grid2, Ink,
     Interpolation, Palette, Phasor, Plane, PlaneStack, Reading, Samples, SnapshotKey, Stated,
@@ -432,7 +432,7 @@ fn lines_at_a_masked_corner() -> Result<Step, Failed> {
         ..Tracing::default()
     };
     let now = SnapshotKey::default();
-    let made = trace(&in_volume(&vectors), &seeds, &how, now, &|| true)?;
+    let made = trace(&vectors, &seeds, &how, now, &|| true)?;
     // Each line that is in the picture there passes 0.05 mm before the cell.
     let before = seeds.iter().map(|p| [-0.05, p[1] + p[0] + 0.05, z]);
     let mut places: Vec<_> = before.filter(|p| p[1] < -0.75).map(|p| (p, true)).collect();

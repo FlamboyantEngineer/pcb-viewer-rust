@@ -73,7 +73,7 @@ pub use playback::{FrameCache, LoopMode, Playback, Ticket};
 pub use profile::{ProfilePoint, Spacing, profile, profile_on, profile_with};
 pub use sample::{Reading, Samples, Stamp, Validity, Value, blend};
 pub use scale::{Coefficients, ColorScale, Ink, Mapping, Peak, Position, Stats, Tick, number};
-pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing, VectorSource};
+pub use trace::{SnapshotKey, StreamLines, TraceJob, Tracing};
 pub use volume::{Grid3, PlaneStack, Volume, VolumeHit, plane_box, slice};
 
 /// Why field data was refused.
