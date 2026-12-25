@@ -41,7 +41,8 @@ Places are in the scene, in millimetres with Z up.
 - **46.7** Marks that do not change are uploaded once and ask for no frame. Those of all bodies are drawn
   together.
 - **46.8** A mark is hidden by what is before it, also by a surface close above its own while the whole
-  board is in view. On its own surface it is seen whole at any angle.
+  board is in view. On its own surface it is seen, at a low angle perhaps in part. Marks on the wall of a
+  hole do not show through the board.
 - **46.9** `LayerPlaces` keeps where the samples of a layer lie. Marks, gaps and hotspots of the next frame
   are read from it without a look at the triangles. It is refused for a layer whose samples lie
   elsewhere.

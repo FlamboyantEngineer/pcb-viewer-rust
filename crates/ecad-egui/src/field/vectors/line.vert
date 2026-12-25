@@ -55,8 +55,9 @@ void mark() {
     vec3 toward = u_eye.w == 0.0 ? u_eye.xyz : normalize(u_eye.xyz - a_start);
     float facing = dot(toward, a_end);
     float ahead = abs(facing) < 1e-3 ? 0.0 : -dot(moved, a_end) / facing;
-    // At an edge the side that is known may be the one turned away.
-    float most = 4.0 * length(moved);
+    // At an edge the side that is known may be the one turned away. The plane of the wall of a hole, seen
+    // at a low angle, soon comes out of the board, so it is followed for little more than the size of the mark.
+    float most = 1.5 * length(moved);
     ahead = clamp(ahead, facing > 0.0 ? -most : 0.0, most);
     // The surface can be drawn nearer by what its depth changes in a pixel.
     float slope = min(length(cross(toward, a_end)) / max(abs(facing), 1e-3), 4.0);
