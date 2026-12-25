@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
@@ -1094,4 +1095,113 @@ fn a_section_of_the_board_has_its_foil_and_no_filled_holes() {
         at(&in_foil, [-7.0, 1.0, 0.77]).as_deref(),
         Some("copper_top")
     );
+}
+
+/// PV-FIELD-27.1: the numbers stand where the values are, whatever axes the grid has.
+#[test]
+fn lines_of_a_grid_with_other_axes_run_over_their_own_values() {
+    let data = Arc::new(scene());
+    let level = Plane::across([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]).unwrap();
+    let grid = Grid2::over(&level, [-7.0, -6.0], [9.0, 4.0], [17, 11], |p| {
+        Reading::Value(p[0] as f32)
+    });
+    let scale = ColorScale::linear(-20.0, 20.0).unwrap();
+    let scale = scale.with_isolines(Some(3.0)).unwrap();
+    let field = FieldPlane::grid(&data, info(), scale, &Arc::new(grid.unwrap())).unwrap();
+    let field = Arc::new(field);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    for plane in [level, level.reversed()] {
+        let content = Section {
+            scene: &data,
+            plane: &plane,
+            field: Some(&field),
+            pins: &[],
+        };
+        let mut flat = SectionView::default();
+        let out = Harness::new().output(|ui| {
+            flat.show(ui, &content);
+        });
+        let labels: Vec<_> = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == "3" => {
+                    Some(text.pos + text.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.len(), 1);
+        let at = flat.camera.to_world(window, labels[0]).map(f64::from);
+        let read = flat.probe_at(&content, at).unwrap().reading;
+        assert!((read.value().unwrap() - 3.0).abs() < 0.1, "{read:?}");
+    }
+}
+
+/// PV-FIELD-27.4
+#[test]
+fn only_values_in_the_plane_are_framed() {
+    let data = Arc::new(scene());
+    let of = |plane: &Plane| {
+        let [from, to] = [[60.0, 50.0], [90.0, 70.0]];
+        let grid = Grid2::over(plane, from, to, [4, 3], |_| Reading::Value(1.0));
+        let made = FieldPlane::grid(&data, info(), scale(), &Arc::new(grid.unwrap()));
+        Arc::new(made.unwrap())
+    };
+    let level = |z: f64| Plane::across([0.0, 0.0, z], [0.0, 0.0, 1.0]).unwrap();
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let camera = |plane: &Plane, field: Option<&Arc<FieldPlane>>| {
+        let mut flat = SectionView::default();
+        Harness::new().frame_only(|ui| {
+            let content = Section {
+                scene: &data,
+                plane,
+                field,
+                pins: &[],
+            };
+            flat.show(ui, &content);
+        });
+        flat.camera
+    };
+    let (here, there) = (of(&level(0.0)), of(&level(9.0)));
+    let alone = camera(&level(0.0), None);
+    assert_eq!(camera(&level(0.0), Some(&there)), alone);
+    for plane in [level(0.0), level(0.0).reversed()] {
+        let fitted = camera(&plane, Some(&here));
+        for [x, y] in [[60.0, 50.0], [90.0, 50.0], [90.0, 70.0], [60.0, 70.0]] {
+            let at = plane.project([x, y, 0.0]).map(|v| v as f32);
+            let at = fitted.to_screen(window, at);
+            assert!(window.contains(at), "{at:?}");
+        }
+    }
+}
+
+/// PV-FIELD-27.7
+#[test]
+fn a_part_that_was_moved_is_cut_where_it_is_now() {
+    let one = scene();
+    let mut both = one.clone();
+    let place = |x: f64| Pose::at([x, 0.0, 0.0]);
+    let at = place(40.0).transform().unwrap();
+    both.append(&one, &at, 1, 100).unwrap();
+    let mut view = Scene3dView::new(Arc::new(both));
+    let level = Plane::across([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).unwrap();
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    let mut block_at = |view: &Scene3dView, x: f64| {
+        let content = Section {
+            scene: view.data(),
+            plane: &level,
+            field: None,
+            pins: &[],
+        };
+        harness.frame_only(|ui| {
+            flat.show(ui, &content);
+        });
+        let probe = flat.probe_at(&content, level.project([x, 0.0, 2.0]));
+        probe.map(|p| (p.mesh.unwrap().instance, p.name.to_string()))
+    };
+    assert_eq!(block_at(&view, 40.0), Some((1, "block".into())));
+    let address = Arc::as_ptr(view.data());
+    view.set_instance_pose(1, place(80.0)).unwrap();
+    assert_eq!(Arc::as_ptr(view.data()), address, "it is changed in place");
+    assert_eq!(block_at(&view, 40.0), None);
+    assert_eq!(block_at(&view, 80.0), Some((1, "block".into())));
 }

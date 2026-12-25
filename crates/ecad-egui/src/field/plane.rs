@@ -291,8 +291,8 @@ impl FieldPlane {
         Some((hit.reading, hit.sample, hit.interpolated))
     }
 
-    /// The part of the plane that has something to say, in its coordinates.
-    pub(crate) fn extent(&self) -> ([f64; 2], [f64; 2]) {
+    /// The part that has something to say, in coordinates of `plane`.
+    pub(crate) fn extent(&self, plane: &Plane) -> ([f64; 2], [f64; 2]) {
         let none = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
         let meshes = self.layer.own_surfaces();
         let points = meshes.flat_map(|m| {
@@ -300,7 +300,7 @@ impl FieldPlane {
             m.positions().map(move |p| place.point(p.map(f64::from)))
         });
         points.fold(none, |(low, high), p| {
-            let at = self.plane.project(p);
+            let at = plane.project(p);
             (
                 [0, 1].map(|k| f64::min(low[k], at[k])),
                 [0, 1].map(|k| f64::max(high[k], at[k])),

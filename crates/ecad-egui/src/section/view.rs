@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use ecad_field::geometry::{V3, add, dot, scaled};
-use ecad_field::{ColorScale, CutLine, Ink, Plane, Reading, number, plane_box};
+use ecad_field::{ColorScale, Ink, Plane, Reading, number, plane_box};
 use egui::{
     Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
     pos2, vec2,
@@ -73,13 +73,13 @@ pub struct SectionView {
     cutter: Cutter,
     bodies: Vec<Placed>,
     /// The scene and the plane that `bodies` is complete for.
-    cut_for: Option<(usize, Plane)>,
+    cut_for: Option<(SceneKey, Plane)>,
     /// Rises with the bodies and the field.
     serial: u64,
     field: Option<(Arc<FieldPlane>, Arc<ColorScale>)>,
     bound: Arc<Vec<Bound>>,
     /// The scene and the field that `bound` was made for.
-    bound_for: Option<usize>,
+    bound_for: Option<SceneKey>,
     gpu: Arc<Mutex<FieldGpu>>,
     picker: Picker,
     picture: Picture,
@@ -118,9 +118,17 @@ fn single(p: [f64; 2]) -> [f32; 2] {
     p.map(|v| v as f32)
 }
 
-/// The scene and what is shown of it: a filtered scene is another one.
-fn identity(scene: &Arc<Scene3dData>) -> usize {
-    Arc::as_ptr(scene).addr()
+/// A scene and its state. It can be changed in place, as when an instance is moved, and another one can
+/// be made where it was; both change the generation. A list of meshes edited by hand keeps that.
+type SceneKey = (usize, u64);
+
+fn identity(scene: &Arc<Scene3dData>) -> SceneKey {
+    (Arc::as_ptr(scene).addr(), scene.generation())
+}
+
+/// The values, when they lie in the plane.
+fn shown_field<'a>(section: &Section<'a>) -> Option<&'a Arc<FieldPlane>> {
+    section.field.filter(|f| f.lies_in(section.plane))
 }
 
 impl SectionView {
@@ -155,9 +163,10 @@ impl SectionView {
         let (low, high) = section.scene.bounds;
         let scene = [low, high].map(|c| c.map(f64::from));
         let mut out = ecad_draw::Bounds::EMPTY;
+        let field = shown_field(section);
         let boxes = [
             plane_box(scene, section.plane),
-            section.field.map(|f| f.extent()),
+            field.map(|f| f.extent(section.plane)),
         ];
         for (from, to) in boxes.into_iter().flatten() {
             out.include(single(from));
@@ -173,7 +182,7 @@ impl SectionView {
     /// Cuts and binds what is new. Returns whether there is more to do in the next frame.
     fn update(&mut self, section: &Section<'_>) -> bool {
         let scene = identity(section.scene);
-        let field = section.field.filter(|f| f.lies_in(section.plane));
+        let field = shown_field(section);
         let same = match (&self.field, field) {
             (Some((a, _)), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -349,7 +358,7 @@ impl SectionView {
             let own = mesh.color.map(|v| 0.35 + 0.65 * v);
             let coating = cut.rank == Rank::Coating;
             for line in &cut.lines {
-                let points = self.shorten(rect, line);
+                let points = self.shorten(rect, line.points.iter().copied());
                 if points.len() < 2 {
                     continue;
                 }
@@ -369,18 +378,18 @@ impl SectionView {
             }
         }
         if let Some((field, _)) = &self.field {
-            self.draw_contours(ui, rect, field, &mut picture);
+            self.draw_contours(ui, rect, section.plane, field, &mut picture);
         }
         self.picture = picture;
     }
 
     /// A line on the screen without corners too near to tell apart. Empty outside the view.
-    fn shorten(&self, rect: Rect, line: &CutLine) -> Vec<Pos2> {
+    fn shorten(&self, rect: Rect, line: impl ExactSizeIterator<Item = [f64; 2]>) -> Vec<Pos2> {
         let mut bounds = Rect::NOTHING;
-        let mut out: Vec<Pos2> = Vec::with_capacity(line.points.len());
-        let last = line.points.len().saturating_sub(1);
-        for (i, p) in line.points.iter().enumerate() {
-            let at = self.to_screen(rect, *p);
+        let mut out: Vec<Pos2> = Vec::with_capacity(line.len());
+        let last = line.len().saturating_sub(1);
+        for (i, p) in line.enumerate() {
+            let at = self.to_screen(rect, p);
             bounds.extend_with(at);
             if i == 0 || i == last || out.last().is_none_or(|q| q.distance(at) >= DETAIL) {
                 out.push(at);
@@ -393,16 +402,21 @@ impl SectionView {
         }
     }
 
-    fn draw_contours(&self, ui: &Ui, rect: Rect, field: &FieldPlane, out: &mut Picture) {
+    fn draw_contours(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        plane: &Plane,
+        field: &FieldPlane,
+        out: &mut Picture,
+    ) {
         let Some(contours) = field.contours() else {
             return;
         };
         for line in &contours.lines {
-            let flat = CutLine {
-                points: line.flat.clone(),
-                closed: line.closed,
-            };
-            let points = self.shorten(rect, &flat);
+            // The field has axes of its own in the same plane.
+            let points = line.points.iter().map(|p| plane.project(*p));
+            let points = self.shorten(rect, points);
             if points.len() < 2 {
                 continue;
             }

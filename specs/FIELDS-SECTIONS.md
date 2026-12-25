@@ -111,14 +111,16 @@ points to.
 ## PV-FIELD-27 The section view
 
 - **27.1** `SectionView` shows the cut faces and outlines of the bodies, the values, the lines of equal
-  value with their numbers and the pins in the plane, all to scale. It is seen from the front of the
+  value with their numbers and the pins in the plane, all to scale. The grid of the values may have
+  other axes in the plane and face the other way. It is seen from the front of the
   plane.
 - **27.2** It tells where the plane is and from where it is seen, shows its axes and has a scale bar.
 - **27.3** A probe gives what the 3D view gives at the same point, looking straight at the plane.
 - **27.4** Pan and zoom stay while the plane moves along its normal. A plane in another direction is
-  fitted.
+  fitted to the bodies and to the values that lie in it.
 - **27.5** Pins farther than 0.02 mm from the plane are not shown.
 - **27.6** Without a change it asks for no frame.
+- **27.7** An instance that was moved, also in the same `Scene3dData`, is cut where it is now.
 
 ## Known gaps
 
