@@ -7,7 +7,7 @@ use pcb_scene3d::loaders::{NoModels, load_bytes};
 use pcb_scene3d::{SceneOptions, build_scene, glb::write_glb};
 use serde_json::Value;
 
-/// A board with a resistor drawn as a placeholder over its two pads and a part with an extruded body.
+/// A board with a resistor drawn as a placeholder over its pad and a part with an extruded body.
 fn board() -> Board {
     let extruded = Model3d {
         source: ModelSource::Extruded {
@@ -38,14 +38,12 @@ fn board() -> Board {
                 ..Component::default()
             },
         ],
-        pads: [4.5, 5.5]
-            .map(|x| Pad {
-                component: Some(0),
-                position: Point::from_mm(x, 5.0),
-                size: Size::new(mm(0.8), mm(0.9)),
-                ..Pad::default()
-            })
-            .into(),
+        pads: vec![Pad {
+            component: Some(0),
+            position: Point::from_mm(5.0, 5.0),
+            size: Size::new(mm(0.8), mm(0.9)),
+            ..Pad::default()
+        }],
         ..Board::default()
     }
 }

@@ -270,8 +270,7 @@ pub struct ComponentNode {
     /// Model placements, in the component frame.
     pub models: Vec<ModelNode>,
     /// A box over the pads, for when no model can be shown. `None` when the component's models
-    /// are all hidden, and for one that has no model, no height and only one pad: a mounting hole or a
-    /// test point has no body.
+    /// are all hidden.
     pub placeholder: Option<Mesh>,
 }
 
@@ -825,16 +824,9 @@ impl<'a> Builder<'a> {
                     opacity,
                 });
             }
-            let shows_box = if source.is_empty() {
-                // One pad and nothing said about a body is a mounting hole, a test point or a
-                // fiducial.
-                let has_height = comp.height.is_some_and(|h| h > 0);
-                has_height || pads.as_ref().is_some_and(|groups| groups[id].len() > 1)
-            } else {
-                // A part whose models are all hidden is meant to show nothing.
-                !models.is_empty()
-            };
-            let placeholder = pads.as_ref().filter(|_| shows_box).and_then(|groups| {
+            // A part whose models are all hidden is meant to show nothing.
+            let hidden = !source.is_empty() && models.is_empty();
+            let placeholder = pads.as_ref().filter(|_| !hidden).and_then(|groups| {
                 let pads = groups[id].iter().map(|p| {
                     let r = p.size.width.max(p.size.height) as f64 / 2e6;
                     (scene_xy(p.position, origin), r)
@@ -880,10 +872,12 @@ impl<'a> Builder<'a> {
         let h = height
             .filter(|h| *h > 0)
             .map_or_else(|| (w.min(d) * 0.5).clamp(0.3, 3.0), |h| h as f64 / 1e6);
-        let ring = mesh::rectangle(
+        let ring = vec![
             [c[0] - w / 2.0, c[1] - d / 2.0],
+            [c[0] + w / 2.0, c[1] - d / 2.0],
             [c[0] + w / 2.0, c[1] + d / 2.0],
-        );
+            [c[0] - w / 2.0, c[1] + d / 2.0],
+        ];
         let mut mesh = Mesh::new("placeholder", mat::BODY);
         mesh.prism(&[ring], 0.0, h);
         Some(mesh)
