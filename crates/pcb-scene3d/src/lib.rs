@@ -146,6 +146,22 @@ pub fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
+/// One component of linear light in `[0, 1]` to sRGB.
+///
+/// ```
+/// # use pcb_scene3d::{linear_to_srgb, srgb_to_linear};
+/// for v in [0.0, 0.02, 0.5, 1.0] {
+///     assert!((linear_to_srgb(srgb_to_linear(v)) - v).abs() < 1e-5);
+/// }
+/// ```
+pub fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 /// `v`, or `fallback` when `v` is NaN or infinite.
 fn finite_or(v: f64, fallback: f64) -> f64 {
     if v.is_finite() { v } else { fallback }

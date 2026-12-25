@@ -226,14 +226,8 @@ pub struct Scene3dData {
 }
 
 fn to_srgb(c: [f32; 4]) -> [f32; 4] {
-    let f = |v: f32| {
-        if v <= 0.003_130_8 {
-            v * 12.92
-        } else {
-            1.055 * v.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    [f(c[0]), f(c[1]), f(c[2]), c[3]]
+    let [r, g, b] = [c[0], c[1], c[2]].map(pcb_scene3d::linear_to_srgb);
+    [r, g, b, c[3]]
 }
 
 fn normal_matrix(m: &[f32; 16]) -> [f32; 9] {
