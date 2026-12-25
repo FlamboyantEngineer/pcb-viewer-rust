@@ -400,10 +400,14 @@ impl Scene3dView {
 
     /// Whether a scene point is in the last picture with nothing before it, by the rules of
     /// [`Self::surface_at`]: through an opening it is, behind a body it is not. With or without
-    /// fields. Says nothing about a surface at the point itself, which may be on a hidden layer.
+    /// fields. A point nearer or farther than what the camera draws is not in it. Says nothing about a
+    /// surface at the point itself, which may be on a hidden layer.
     pub fn is_visible(&mut self, p: V3) -> bool {
-        let (rect, _) = self.last;
-        let inside = (self.project(p.map(|v| v as f32))).is_some_and(|at| rect.contains(at));
+        let (rect, m) = self.last;
+        let at = p.map(|v| v as f32);
+        let row = |r: usize| m[r] * at[0] + m[4 + r] * at[1] + m[8 + r] * at[2] + m[12 + r];
+        let is_drawn = row(2).abs() <= row(3);
+        let inside = is_drawn && self.project(at).is_some_and(|at| rect.contains(at));
         let (frame, shown) = (self.field_frame(1.0), self.filter());
         let data = Arc::clone(&self.data);
         inside && self.sees(&frame.candidates(&data, &shown), p, NEAR)

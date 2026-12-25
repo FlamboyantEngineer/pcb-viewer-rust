@@ -312,6 +312,26 @@ fn a_point_is_visible_through_an_opening_and_not_behind_a_body() {
     shown.view.camera.target = [500.0, 0.0, 0.0];
     shown.frame();
     assert!(!shown.view.is_visible(beside), "outside the picture");
+    // Nothing hides these points, but they are beyond the depths that are drawn.
+    shown.view.camera.target = [0.0; 3];
+    shown.view.camera.preset(ViewPreset::Top);
+    for (projection, far) in [
+        (Projection::Perspective, -1e4),
+        (Projection::Parallel, -1e4),
+        (Projection::Parallel, 1e4),
+    ] {
+        shown.view.camera.projection = projection;
+        shown.view.camera.distance = 100.0;
+        shown.frame();
+        let front = [beside[0], beside[1], 5.0];
+        assert!(shown.view.is_visible(front), "{projection:?}");
+        let off = [0.0, 0.0, far];
+        shown.view.show_board = false;
+        shown.view.show_copper = false;
+        shown.frame();
+        assert!(!shown.view.is_visible(off), "{projection:?} {far}");
+        (shown.view.show_board, shown.view.show_copper) = (true, true);
+    }
 }
 
 /// PV-FIELD-3.6
