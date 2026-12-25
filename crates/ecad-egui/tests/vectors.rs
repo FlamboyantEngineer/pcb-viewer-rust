@@ -54,7 +54,6 @@ fn board() -> Board {
     b.components.push(Component {
         designator: "U1".into(),
         position: p(115.0, -30.0),
-        height: Some(mm(0.8)),
         ..Component::default()
     });
     b.pads.push(Pad {
