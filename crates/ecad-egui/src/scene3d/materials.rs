@@ -109,8 +109,7 @@ pub(super) struct Materials {
     picker: Picker,
     last_pick: Remembered<PickKey, Option<Hit>>,
     patches: Remembered<PatchKey, Arc<Vec<Patch>>>,
-    /// The patches on the screen, by the rectangle and the matrix of the last frame.
-    placed: Remembered<(PatchKey, (Rect, [f32; 16])), Arc<Vec<Placed>>>,
+    placed: Remembered<PlacedKey, Arc<Vec<Placed>>>,
     /// How many patches were put on the screen so far.
     #[cfg(test)]
     placings: usize,
@@ -374,6 +373,9 @@ struct PatchKey {
     clip: Option<super::Clip>,
     shown: Filter,
 }
+
+/// What the patches on the screen depend on: also the rectangle and the matrix of the last frame.
+type PlacedKey = (PatchKey, (Rect, [f32; 16]));
 
 /// A contact patch on the screen.
 struct Placed {

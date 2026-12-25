@@ -551,15 +551,12 @@ impl Work<'_> {
                     continue;
                 };
                 let claims = &self.claims[i];
-                match &part.triangles {
-                    Some(some) => {
-                        let owners = some.iter().filter_map(|t| claims.owner(*t as usize));
-                        face.on.extend(owners);
-                    }
-                    None => {
-                        let count = self.scene.meshes[i].indices.len() / 3;
-                        face.on.extend((0..count).filter_map(|t| claims.owner(t)));
-                    }
+                if let Some(some) = &part.triangles {
+                    let owners = some.iter().filter_map(|t| claims.owner(*t as usize));
+                    face.on.extend(owners);
+                } else {
+                    let count = self.scene.meshes[i].indices.len() / 3;
+                    face.on.extend((0..count).filter_map(|t| claims.owner(t)));
                 }
             }
         }

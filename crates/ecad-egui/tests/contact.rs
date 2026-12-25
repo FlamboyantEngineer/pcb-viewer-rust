@@ -389,11 +389,11 @@ fn a_line_in_many_pieces_is_painted_as_few_shapes() {
     let shapes = marks(&mut h, &mut view, &pair);
     assert!(shapes.len() < 10, "{}", shapes.len());
     let ends = [0, 5000].map(|i| view.project(at(i).map(|v| v as f32)).unwrap());
-    let lines = shapes.iter().filter_map(|s| match s {
+    let mut lines = shapes.iter().rev().filter_map(|s| match s {
         Shape::Mesh(mesh) => Some(mesh),
         _ => None,
     });
-    let line = lines.last().expect("the line in its colour");
+    let line = lines.next().expect("the line in its colour");
     assert_eq!(line.vertices[0].color, PairLook::default().mark);
     for end in ends {
         let near = |v: &egui::epaint::Vertex| v.pos.distance(end) < 2.5;
