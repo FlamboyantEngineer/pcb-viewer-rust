@@ -17,10 +17,9 @@ const MISSING: BodyId = 22;
 /// How often a check may ask whether to go on in one frame. This keeps the window answering.
 const ASKS: u32 = 2_000;
 
-/// What the picture is made of; another one is made when this changes.
+/// What the scene is made of; another one is made when this changes.
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
-    selected: Option<[BodyId; 2]>,
     hidden: BTreeSet<BodyId>,
     shift: f64,
 }
@@ -109,18 +108,21 @@ impl Viewer {
                 mesh.component = Some(part.id as usize);
             }
         }
-        let pair = self.panel.selected;
-        Ok(match pair {
-            None => scene,
-            Some(pair) => self.look.colored(&scene, |mesh| {
+        Ok(scene)
+    }
+
+    /// Shows the picked pair in its colours. The scene stays as it is.
+    fn highlight(&mut self) {
+        let highlight = self.panel.selected.map(|pair| {
+            self.look.highlight(self.view.data(), |mesh| {
                 pair.iter().position(|b| *b == BodyId::from(mesh.instance))
-            }),
-        })
+            })
+        });
+        self.view.set_highlight(highlight.map(Arc::new));
     }
 
     fn settle(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let now = Shown {
-            selected: self.panel.selected,
             hidden: self.hidden.clone(),
             shift: self.shift,
         };
@@ -132,6 +134,7 @@ impl Viewer {
             self.view.set_data(Arc::new(self.scene()?));
             self.shown = Some(now);
             self.report = self.assembly.check_some(ASKS);
+            self.highlight();
         } else if !self.report.is_finished() {
             self.report = self.assembly.check_some(ASKS);
         }
@@ -164,6 +167,9 @@ impl Viewer {
             let name = |id| Self::name(parts, id);
             let events = self.panel.show(ui, &self.report, name);
             self.focus |= events.focus.is_some();
+            if events.changed {
+                self.highlight();
+            }
         });
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let events = self.view.show(ui, &BTreeSet::new());
@@ -180,10 +186,11 @@ impl Viewer {
                 }
             }
         });
-        let now = (self.panel.selected, &self.hidden, self.shift.to_bits());
-        let is_same = self.shown.as_ref().is_some_and(|s| {
-            (s.selected, &s.hidden, s.shift.to_bits()) == now && self.report.is_finished()
-        });
+        let now = (&self.hidden, self.shift.to_bits());
+        let is_same = self
+            .shown
+            .as_ref()
+            .is_some_and(|s| (&s.hidden, s.shift.to_bits()) == now && self.report.is_finished());
         if !is_same {
             ui.ctx().request_repaint();
         }
@@ -206,6 +213,7 @@ impl Viewer {
             (named(s, a) && named(t, b)) || (named(s, b) && named(t, a))
         });
         self.panel.selected = found.map(|p| p.bodies);
+        self.highlight();
     }
 }
 

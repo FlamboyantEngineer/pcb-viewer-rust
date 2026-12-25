@@ -2,14 +2,18 @@
 
 mod fixture;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ecad_egui::MeshId;
 use ecad_egui::contact::{
     ContactEvents, ContactFilter, ContactPanel, PairLook, class_name, describe, geometry_of,
 };
-use ecad_egui::scene3d::{Scene3dData, Scene3dView};
+use ecad_egui::material::{Assignment, Material, MaterialMap};
+use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_field::Transform;
 use ecad_model::Board;
+use ecad_model::geometry::{Contour, mm};
 use egui::epaint::Shape;
 use fixture::Harness;
 use pcb_scene3d::contact::{Assembly, Class, GeometryError, Report, Settings, Validity};
@@ -195,27 +199,106 @@ fn the_panel_says_what_was_not_checked() {
     );
 }
 
+/// A board of 20 x 10 mm with its laminate from -1.6 to 0, and two blocks on each other below it:
+/// instances 1 and 2.
+fn below_a_board() -> Scene3dData {
+    let board = Board {
+        thickness: mm(1.6),
+        copper_layer_count: 2,
+        outlines: vec![Contour::rect(
+            fixture::p(-10.0, -10.0),
+            fixture::p(20.0, 20.0),
+        )],
+        ..Board::default()
+    };
+    let built = build_scene(&board, &SceneOptions::default());
+    let mut scene = Scene3dData::from_scene(&built, &board, &mut NoModels);
+    for (id, z) in [(1, -15.0), (2, -25.0)] {
+        let placed = Transform::new(translate(0.0, 0.0, z)).unwrap();
+        scene.append(&cube(), &placed, id, 0).unwrap();
+    }
+    scene
+}
+
+fn frame(h: &mut Harness, view: &mut Scene3dView) {
+    h.output(|ui| {
+        view.show(ui, &BTreeSet::new());
+    });
+}
+
+/// PV-CONTACT-6.4: the board has its own surface and keeps it, however much of it is left.
 #[test]
-fn a_picked_pair_is_coloured_without_another_upload_and_the_rest_fades() {
+fn a_picked_pair_is_found_through_the_board_that_lies_over_it() {
+    let scene = Arc::new(below_a_board());
+    let mut view = Scene3dView::new(Arc::clone(&scene));
+    view.camera.preset(ViewPreset::Top);
+    let mut h = Harness::new();
+    frame(&mut h, &mut view);
+    let at = view.project([5.0, 5.0, 0.0]).unwrap();
+    let found = |view: &mut Scene3dView| view.surface_at(at).map(|p| p.mesh.unwrap().instance);
+    assert_eq!(found(&mut view), Some(0), "the board");
+
+    let look = PairLook::default();
+    let side = |mesh: MeshId| [1, 2].iter().position(|i| *i == mesh.instance);
+    view.set_highlight(Some(Arc::new(look.highlight(&scene, side))));
+    assert_eq!(found(&mut view), Some(1), "through the faded laminate");
+    // Of the other pair the body below is found through the one that is faded now.
+    let below = |mesh: MeshId| (mesh.instance == 2).then_some(0);
+    view.set_highlight(Some(Arc::new(look.highlight(&scene, below))));
+    assert_eq!(found(&mut view), Some(2));
+    let nothing_fades = PairLook {
+        others: 1.0,
+        ..look
+    };
+    view.set_highlight(Some(Arc::new(nothing_fades.highlight(&scene, side))));
+    assert_eq!(found(&mut view), Some(0));
+    view.set_highlight(None);
+    assert_eq!(found(&mut view), Some(0));
+    assert!(Arc::ptr_eq(view.data(), &scene));
+}
+
+/// PV-CONTACT-6.4: a scene can have materials and a picked pair.
+#[test]
+fn a_picked_pair_leaves_the_materials_of_the_scene_as_they_are() {
+    let scene = Arc::new(below_a_board());
+    let mut map = MaterialMap::default();
+    let steel = Material::new("steel", "Steel");
+    let all = scene.regions();
+    map.assignments = all.iter().map(|r| Assignment::new(r, &steel)).collect();
+    map.materials = vec![steel];
+    let mut view = Scene3dView::new(Arc::clone(&scene));
+    view.set_materials(Some(Arc::new(map)));
+    view.material_view.active = true;
+    view.camera.preset(ViewPreset::Top);
+    let mut h = Harness::new();
+    frame(&mut h, &mut view);
+    let at = view.project([5.0, 5.0, 0.0]).unwrap();
+    let checked = view.checked_materials().unwrap();
+    let side = |mesh: MeshId| [1, 2].iter().position(|i| *i == mesh.instance);
+    let pair = PairLook::default().highlight(&scene, side);
+    assert_eq!(view.region_at(at).unwrap().instance, 0);
+    view.set_highlight(Some(Arc::new(pair)));
+    assert_eq!(view.region_at(at).unwrap().instance, 1);
+    let after = view.checked_materials().unwrap();
+    assert!(Arc::ptr_eq(&checked, &after), "nothing is checked again");
+    assert_eq!(after.problems(), []);
+}
+
+/// PV-CONTACT-6.4
+#[test]
+fn a_picked_pair_has_its_colours_and_the_others_are_faded() {
     let (scene, _) = five();
     let look = PairLook::default();
-    let shown = look.colored(&scene, |mesh| {
+    let shown = look.highlight(&scene, |mesh| {
         [2, 3].iter().position(|i| *i == mesh.instance)
     });
-    let color = |c: egui::Color32| {
-        let [r, g, b, _] = c.to_array().map(|v| f32::from(v) / 255.0);
-        [r, g, b, look.bodies].map(f32::to_bits)
-    };
-    assert_eq!(shown.meshes.len(), scene.meshes.len());
-    for (new, old) in shown.meshes.iter().zip(&scene.meshes) {
-        assert!(Arc::ptr_eq(&new.vertices, &old.vertices));
-        assert!(Arc::ptr_eq(&new.indices, &old.indices));
-        match new.id.instance {
-            2 => assert_eq!(new.color.map(f32::to_bits), color(look.a)),
-            3 => assert_eq!(new.color.map(f32::to_bits), color(look.b)),
-            _ => assert!((new.color[3] - look.others).abs() < 1e-6),
-        }
+    assert_eq!(shown.meshes.len(), 2);
+    for (mesh, own) in &shown.meshes {
+        let color = if mesh.instance == 2 { look.a } else { look.b };
+        assert_eq!(own.color, color);
+        assert!((own.presence - look.bodies).abs() < 1e-6);
     }
+    assert!((shown.rest - look.others).abs() < 1e-6);
 }
 
 #[test]
@@ -228,7 +311,7 @@ fn marks_lie_where_the_bodies_meet_and_focus_brings_them_into_view() {
         let result = report.pair(pair[0], pair[1]).unwrap();
         let mut only = Vec::new();
         h.output(|ui| {
-            let events = view.show(ui, &std::collections::BTreeSet::new());
+            let events = view.show(ui, &BTreeSet::new());
             let rect = events.response.unwrap().rect;
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("marks"));
             look.paint(

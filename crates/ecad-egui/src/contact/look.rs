@@ -6,7 +6,7 @@ use pcb_scene3d::contact::{Class, ContactShape, PairResult, V3};
 
 use super::panel::length;
 use crate::MeshId;
-use crate::scene3d::{Scene3dData, Scene3dView};
+use crate::scene3d::{HighlightedMesh, MeshHighlight, Scene3dData, Scene3dView};
 
 /// The colours a pair is shown in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,35 +64,28 @@ fn places(pair: &PairResult) -> Vec<V3> {
 }
 
 impl PairLook {
-    /// The scene with the two bodies of a pair in their colours and the others faded. `side_of` says
-    /// which mesh is of the first body, 0, or of the second, 1. The buffers are those of `scene`, so
-    /// that showing it uploads nothing; the geometry and what is checked stay as they are.
+    /// The two bodies of a pair in their colours, and the others faded, for
+    /// [`Scene3dView::set_highlight`]. `side_of` says which mesh is of the first body, 0, or of the
+    /// second, 1. The scene stays as it is, so that showing it uploads nothing and what is checked stays
+    /// the same. Make it again when the scene has other meshes.
     #[must_use]
-    pub fn colored(
+    pub fn highlight(
         &self,
         scene: &Scene3dData,
         mut side_of: impl FnMut(MeshId) -> Option<usize>,
-    ) -> Scene3dData {
-        let mut data = scene.filtered(|_| true);
-        for mesh in &mut data.meshes {
-            // What cannot be seen in the scene stays so.
-            if mesh.color[3] <= 0.0 {
-                continue;
-            }
-            let color = match side_of(mesh.id) {
-                Some(0) => self.a,
-                Some(_) => self.b,
-                None => {
-                    mesh.color[3] *= self.others.clamp(0.0, 1.0);
-                    continue;
-                }
+    ) -> MeshHighlight {
+        let meshes = scene.meshes.iter().filter_map(|mesh| {
+            let color = match side_of(mesh.id)? {
+                0 => self.a,
+                _ => self.b,
             };
-            let [r, g, b, _] = color.to_array().map(|v| f32::from(v) / 255.0);
-            mesh.color = [r, g, b, self.bodies.clamp(0.0, 1.0)];
-            mesh.surface = crate::scene3d::Surface::Model;
-            mesh.metallic = 0.0;
+            let presence = self.bodies;
+            Some((mesh.id, HighlightedMesh { color, presence }))
+        });
+        MeshHighlight {
+            meshes: meshes.collect(),
+            rest: self.others,
         }
-        data
     }
 
     /// Moves the camera so that a pair is seen from the direction it has, near enough to tell the

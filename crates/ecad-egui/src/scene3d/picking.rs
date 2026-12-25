@@ -61,7 +61,9 @@ impl FieldFrame {
         let parts = || {
             caps().chain(scene()).filter(|(i, m, _)| {
                 // An invisible model must not take clicks meant for what is behind it.
-                m.component.is_some() && m.color[3] > 0.0 && self.presence(*i) > 0.0
+                m.component.is_some()
+                    && m.color[3] > 0.0
+                    && self.finds(m.id, self.surrounded(*i) > 0.0)
             })
         };
         let (place, distance) = picker.nearest(parts().map(surface), origin, dir)?;
@@ -71,14 +73,14 @@ impl FieldFrame {
             return mesh.component;
         }
         // Only now, as most rays meet no component at all.
-        let opaque = |i: &usize| self.presence(*i) >= 1.0;
-        let board = || scene().filter(|(i, m, _)| hides_components(m) && opaque(i));
+        let opaque = |i: &usize, m: &CpuMesh| self.presence(*i, m.id) >= 1.0;
+        let board = || scene().filter(|(i, m, _)| hides_components(m) && opaque(i, m));
         // The copper lies on the laminate, which hides the same parts with fewer triangles.
         let is_laminate =
             |m: &CpuMesh| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate);
         let laminate = board().any(|(_, m, _)| is_laminate(m));
         let board = board().filter(|(_, m, _)| !(laminate && m.surface.is_copper()));
-        let faces = caps().filter(|(i, m, _)| m.component.is_none() && opaque(i));
+        let faces = caps().filter(|(i, m, _)| m.component.is_none() && opaque(i, m));
         let before = distance - slack(distance);
         let hidden = picker.hides(faces.chain(board).map(surface), origin, dir, before);
         (!hidden).then_some(mesh.component)?

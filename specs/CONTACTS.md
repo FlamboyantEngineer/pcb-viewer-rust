@@ -104,8 +104,10 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **6.3** A click on a row picks the pair; a second one, or **Focus**, asks the host to bring it into view.
   Below the list are the numbers of the pair, the pairs not checked yet, open bodies and those
   without geometry.
-- **6.4** `PairLook::colored` gives the two bodies their own colours and fades the others. The buffers are
-  shared with the scene, so nothing is uploaded again.
+- **6.4** `PairLook::highlight` gives the two bodies their own colours and fades the others, for
+  `Scene3dView::set_highlight`. It holds for every surface, a board with its copper and mask too, and for
+  cut faces. Clicks and probes find the two bodies, also through what is faded. The scene stays as it is: its
+  layers and materials go on, and nothing is uploaded again.
 - **6.5** `PairLook::paint` draws areas, lines, points, the crossing of an overlap, or the shortest way with its
   length, over the scene and through what is in front. `PairLook::focus` moves the camera there and keeps its
   direction.

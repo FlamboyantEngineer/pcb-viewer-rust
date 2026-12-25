@@ -9,6 +9,7 @@ use ecad_field::geometry::{add, scaled, sub};
 use ecad_field::{Plane, V3};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
+use super::highlight::share;
 use super::layers::Filter;
 use super::{BufferKey, CpuMesh, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView};
 use crate::field::pick::{Candidate, Picker};
@@ -37,6 +38,29 @@ pub(super) struct Piece {
     pub look: Look,
     /// Its triangles when they are not all of the mesh.
     pub indices: Option<Arc<[u32]>>,
+}
+
+impl Look {
+    /// One colour without a pattern.
+    pub fn plain(color: Color32, presence: f32, fade: f32) -> Self {
+        Self {
+            color: rgba(color.to_opaque()),
+            pattern: Sign::Plain as i32,
+            period: 0.0,
+            presence,
+            fade,
+        }
+    }
+}
+
+impl From<Look> for Piece {
+    /// All of a mesh.
+    fn from(look: Look) -> Self {
+        Self {
+            look,
+            indices: None,
+        }
+    }
 }
 
 /// Some triangles of a mesh that are marked over everything else.
@@ -119,14 +143,7 @@ impl MaterialFrame {
                     .is_some_and(CheckedInterface::is_current)
             });
         let rest = match view.others {
-            // Not a number shows nothing, as 0 does.
-            Others::Ghost(opacity) => {
-                if opacity > 0.0 {
-                    opacity.min(1.0)
-                } else {
-                    0.0
-                }
-            }
+            Others::Ghost(opacity) => share(opacity),
             Others::Hidden => 0.0,
         };
         // The regions selected by name, and those of the components that the host has selected.
@@ -454,17 +471,18 @@ impl Scene3dView {
     }
 
     fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
-        let frame = self.material_frame()?;
+        let fields = self.solid_frame();
+        let frame = fields.materials.as_ref()?;
         let key = self.pick_key(rect, shown, at);
         if let Some(hit) = self.materials.last_pick.get(&key) {
             return hit;
         }
         let (origin, dir) = self.ray_at(rect, at);
-        let cut = &self.cuts.frame;
+        let cut = &fields.cut;
         let mut surfaces: Vec<(Option<usize>, Candidate<'_>)> = Vec::new();
         for cap in cut.caps.iter().filter(|c| !c.on_net) {
-            let solid = frame.cut_face(cap.of).is_some_and(|l| l.presence >= 1.0);
-            if let Some(mesh) = cap.mesh().filter(|m| solid && shown.has(m)) {
+            let is_found = |m: &CpuMesh| shown.has(m) && fields.blocks(cap.of, m);
+            if let Some(mesh) = cap.mesh().filter(|m| is_found(m)) {
                 let of = match frame.checked.cover.get(cap.of) {
                     Some(Cover::Whole(region)) => Some(*region),
                     Some(Cover::Split(_) | Cover::Nothing) | None => None,
@@ -478,7 +496,10 @@ impl Scene3dView {
                 continue;
             }
             let clip = cut.of(mesh);
-            let solid = |r: &usize| frame.looks.get(*r).is_some_and(|l| l.presence >= 1.0);
+            let solid = |r: &usize| {
+                let look = frame.looks.get(*r);
+                fields.finds(mesh.id, look.is_some_and(|l| l.presence >= 1.0))
+            };
             match cover {
                 Cover::Whole(r) if solid(r) => {
                     surfaces.push((Some(*r), surface(mesh, clip, false)));
