@@ -1,21 +1,25 @@
 //! Materials in the 3D view: which colour each part of a mesh has, what is under the pointer, and the
 //! interfaces between regions.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use ecad_field::geometry::{add, scaled, sub};
-use ecad_field::{Plane, V3};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use ecad_field::V3;
+use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use pcb_scene3d::math::clip_convex;
 
+use super::highlight::share;
 use super::layers::Filter;
 use super::{BufferKey, CpuMesh, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView};
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
-    Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Mark,
-    MaterialMap, MaterialView, Memory, Others, RegionId, Sign, area, colors, interface_of, period,
+    Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Link, Mark,
+    MaterialMap, MaterialView, Memory, Others, Part, RegionId, Sign, area_in_scene, colors,
+    interface_of, period,
 };
+use crate::plate::Plate;
 
 /// How a piece of a mesh is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,6 +41,29 @@ pub(super) struct Piece {
     pub look: Look,
     /// Its triangles when they are not all of the mesh.
     pub indices: Option<Arc<[u32]>>,
+}
+
+impl Look {
+    /// One colour without a pattern.
+    pub fn plain(color: Color32, presence: f32, fade: f32) -> Self {
+        Self {
+            color: rgba(color.to_opaque()),
+            pattern: Sign::Plain as i32,
+            period: 0.0,
+            presence,
+            fade,
+        }
+    }
+}
+
+impl From<Look> for Piece {
+    /// All of a mesh.
+    fn from(look: Look) -> Self {
+        Self {
+            look,
+            indices: None,
+        }
+    }
 }
 
 /// Some triangles of a mesh that are marked over everything else.
@@ -81,6 +108,11 @@ pub(super) struct Materials {
     serial: u64,
     picker: Picker,
     last_pick: Remembered<PickKey, Option<Hit>>,
+    patches: Remembered<PatchKey, Arc<Vec<Patch>>>,
+    placed: Remembered<PlacedKey, Arc<Vec<Placed>>>,
+    /// How many patches were put on the screen so far.
+    #[cfg(test)]
+    placings: usize,
 }
 
 /// What is under a point of the view.
@@ -92,10 +124,40 @@ struct Hit {
 }
 
 impl Materials {
-    pub fn scene_changed(&mut self) {
+    /// Another map divides many meshes as the last one did, so those lists stay. Without one nothing
+    /// does but the number of the frames, which no later frame has.
+    fn set_map(&mut self, map: Option<Arc<MaterialMap>>) {
+        if map.is_none() {
+            let serial = self.serial;
+            *self = Self {
+                serial,
+                ..Self::default()
+            };
+        }
+        self.map = map;
         self.checked = None;
         self.frame = None;
         self.last_pick.forget();
+    }
+
+    /// The scene is another one. What belongs to meshes that it does not have is let go.
+    pub fn scene_changed(&mut self, scene: &Scene3dData) {
+        self.checked = None;
+        self.frame = None;
+        self.last_pick.forget();
+        self.picker.retain(&scene.meshes);
+        self.memory.sweep();
+    }
+
+    /// The meshes of the scene are somewhere else. Only patches depend on that.
+    pub fn scene_moved(&mut self, scene: &Scene3dData) {
+        let Some((map, checked)) = self.map.as_ref().zip(self.checked.as_mut()) else {
+            return;
+        };
+        if checked.is_moved(map, scene) {
+            self.frame = None;
+            Arc::make_mut(checked).check_patches(map, scene);
+        }
     }
 }
 
@@ -110,7 +172,7 @@ impl MaterialFrame {
     fn new(key: &FrameKey, map: &MaterialMap, checked: &Arc<Checked>, scene: &Scene3dData) -> Self {
         let view = &key.view;
         let colors = colors(&map.materials, view.coloring);
-        let looked_at = (view.interface.filter(|_| view.interfaces))
+        let looked_at = (view.looked_at())
             .and_then(|id| interface_of(map, id))
             .filter(|(i, _)| {
                 checked
@@ -119,14 +181,7 @@ impl MaterialFrame {
                     .is_some_and(CheckedInterface::is_current)
             });
         let rest = match view.others {
-            // Not a number shows nothing, as 0 does.
-            Others::Ghost(opacity) => {
-                if opacity > 0.0 {
-                    opacity.min(1.0)
-                } else {
-                    0.0
-                }
-            }
+            Others::Ghost(opacity) => share(opacity),
             Others::Hidden => 0.0,
         };
         // The regions selected by name, and those of the components that the host has selected.
@@ -141,15 +196,17 @@ impl MaterialFrame {
                 }
             }
         }
+        let sides: BTreeSet<usize> = (looked_at.iter())
+            .flat_map(|(_, interface)| &interface.sides)
+            .flat_map(|side| checked.seen_in(side.region))
+            .collect();
         let looks = checked.regions().iter().enumerate().map(|(at, region)| {
             let sign = Sign::of(region.state);
             let color = region.material.and_then(|m| colors.get(m)).copied();
-            let id = region.region.id;
-            let is_shown = match looked_at {
-                Some((_, interface)) => interface.sides.iter().any(|s| s.region == id),
-                None => {
-                    view.isolated.is_empty() || view.isolated.contains(&checked.group(map, region))
-                }
+            let is_shown = if looked_at.is_some() {
+                sides.contains(&at)
+            } else {
+                view.isolated.is_empty() || view.isolated.contains(&checked.group(map, region))
             };
             let is_beside = !chosen.is_empty() && !chosen.contains(&at);
             let fades = key.net || is_beside && looked_at.is_none();
@@ -176,8 +233,8 @@ impl MaterialFrame {
         }
         if view.interfaces {
             let is_seen = |id: &RegionId| {
-                let look = checked.place(*id).and_then(|at| frame.looks.get(at));
-                look.is_some_and(|l| l.presence >= 1.0)
+                let mut looks = checked.seen_in(*id).filter_map(|at| frame.looks.get(at));
+                looks.any(|l| l.presence >= 1.0)
             };
             let seen = |(i, interface): &(usize, &Interface)| {
                 checked.interfaces().get(*i).is_some_and(|c| c.patch)
@@ -196,7 +253,7 @@ impl MaterialFrame {
         let mut areas = [0.0; 2];
         for mark in &self.marked {
             let mesh = scene.meshes.get(mark.mesh);
-            let own = mesh.map(|m| area(m, mark.indices.as_ref().unwrap_or(&m.indices)));
+            let own = mesh.map(|m| area_in_scene(m, mark.indices.as_ref().unwrap_or(&m.indices)));
             areas[usize::from(mark.sign == Sign::Second)] += own.unwrap_or_default();
         }
         let wide = 1.3 * period(areas[0].min(areas[1]));
@@ -204,7 +261,13 @@ impl MaterialFrame {
     }
 
     fn mark(&mut self, scene: &Scene3dData, side: &InterfaceSide, sign: Sign) {
-        for face in &side.faces {
+        let faces = if side.faces.is_empty() {
+            // One without a material has no look of its own to be found by.
+            self.checked.bare_parts(side.region).unwrap_or_default()
+        } else {
+            &side.faces
+        };
+        for face in faces {
             let mesh = scene.meshes.iter().position(|m| m.id == face.mesh);
             let Some((mesh, all)) = mesh.and_then(|i| Some((i, scene.meshes.get(i)?))) else {
                 continue;
@@ -221,7 +284,7 @@ impl MaterialFrame {
                 period: 0.0,
             });
         }
-        if !side.faces.is_empty() {
+        if !faces.is_empty() {
             return;
         }
         let Some(at) = self.checked.place(side.region) else {
@@ -238,9 +301,9 @@ impl MaterialFrame {
                 Cover::Nothing | Cover::Whole(_) => {}
                 Cover::Split(list) => {
                     let own = list.iter().filter(|(r, _)| *r == at);
-                    self.marked.extend(own.map(|(_, slice)| Marked {
+                    self.marked.extend(own.map(|(_, triangles)| Marked {
                         mesh,
-                        indices: Some(Arc::clone(&slice.indices)),
+                        indices: Some(Arc::clone(triangles)),
                         sign,
                         period: 0.0,
                     }));
@@ -259,7 +322,7 @@ impl MaterialFrame {
             Some(Cover::Whole(region)) => piece(*region, None).into_iter().collect(),
             Some(Cover::Split(list)) => {
                 let slices = list.iter();
-                let pieces = slices.filter_map(|(r, m)| piece(*r, Some(Arc::clone(&m.indices))));
+                let pieces = slices.filter_map(|(r, list)| piece(*r, Some(Arc::clone(list))));
                 pieces.collect()
             }
             Some(Cover::Nothing) | None => Vec::new(),
@@ -292,13 +355,34 @@ impl MaterialFrame {
     }
 }
 
+/// A contact patch in the scene, without what the clip takes away.
+struct Patch {
+    /// The place of the interface in the map.
+    interface: usize,
+    pieces: Vec<Vec<V3>>,
+    stripes: Vec<Vec<V3>>,
+    /// The lines around all pieces together.
+    outline: Vec<[V3; 2]>,
+}
+
+/// All that the patches in the scene depend on: the materials ([`Materials::serial`]), the clip and
+/// what is shown.
+#[derive(Debug, Clone, PartialEq)]
+struct PatchKey {
+    frame: u64,
+    clip: Option<super::Clip>,
+    shown: Filter,
+}
+
+/// What the patches on the screen depend on: also the rectangle and the matrix of the last frame.
+type PlacedKey = (PatchKey, (Rect, [f32; 16]));
+
 /// A contact patch on the screen.
 struct Placed {
+    interface: usize,
     id: u64,
-    /// Its pieces in the scene, without what is cut away.
-    shapes: Vec<Vec<V3>>,
     pieces: Vec<Vec<Pos2>>,
-    /// The lines around all pieces together.
+    stripes: Vec<Vec<Pos2>>,
     outline: Vec<[Pos2; 2]>,
     /// The middle of its largest piece, where its text points to.
     middle: Pos2,
@@ -316,21 +400,6 @@ fn extent(shape: &[Pos2]) -> (Pos2, f32) {
         .map(|(a, b)| (*a - middle).x * (*b - middle).y - (*a - middle).y * (*b - middle).x)
         .sum();
     (middle, twice.abs() / 2.0)
-}
-
-/// The part of a convex shape behind a plane.
-fn cut_away(shape: &[V3], plane: &Plane) -> Vec<V3> {
-    let mut out = Vec::new();
-    for (a, b) in shape.iter().zip(shape.iter().cycle().skip(1)) {
-        let (from, to) = (plane.distance(*a), plane.distance(*b));
-        if from <= 0.0 {
-            out.push(*a);
-        }
-        if (from <= 0.0) != (to <= 0.0) {
-            out.push(add(*a, scaled(sub(*b, *a), from / (from - to))));
-        }
-    }
-    out
 }
 
 fn contains(shape: &[Pos2], p: Pos2) -> bool {
@@ -371,8 +440,7 @@ impl Scene3dView {
             _ => false,
         };
         if !same {
-            self.materials.map = map;
-            self.materials.scene_changed();
+            self.materials.set_map(map);
         }
     }
 
@@ -443,8 +511,7 @@ impl Scene3dView {
     /// The interface whose contact patch is at a screen position of the last frame. It is found
     /// before the regions, as it is drawn over them.
     pub fn interface_at(&mut self, at: Pos2) -> Option<u64> {
-        let shown = self.filter();
-        let placed = self.place_interfaces(&shown);
+        let placed = self.place_interfaces(&self.filter());
         placed.iter().rev().find(|p| p.is_hit(at)).map(|p| p.id)
     }
 
@@ -454,55 +521,68 @@ impl Scene3dView {
     }
 
     fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
-        let frame = self.material_frame()?;
+        let fields = self.solid_frame();
+        let frame = fields.materials.as_ref()?;
         let key = self.pick_key(rect, shown, at);
         if let Some(hit) = self.materials.last_pick.get(&key) {
             return hit;
         }
         let (origin, dir) = self.ray_at(rect, at);
-        let cut = &self.cuts.frame;
-        let mut surfaces: Vec<(Option<usize>, Candidate<'_>)> = Vec::new();
+        let cut = &fields.cut;
+        // The region of each surface, if it has one, and whether it is a cut face.
+        let mut surfaces: Vec<(Option<usize>, Cow<'_, CpuMesh>, bool)> = Vec::new();
         for cap in cut.caps.iter().filter(|c| !c.on_net) {
-            let solid = frame.cut_face(cap.of).is_some_and(|l| l.presence >= 1.0);
-            if let Some(mesh) = cap.mesh().filter(|m| solid && shown.has(m)) {
+            let is_found = |m: &CpuMesh| shown.has(m) && fields.blocks(cap.of, m);
+            if let Some(mesh) = cap.mesh().filter(|m| is_found(m)) {
                 let of = match frame.checked.cover.get(cap.of) {
                     Some(Cover::Whole(region)) => Some(*region),
                     Some(Cover::Split(_) | Cover::Nothing) | None => None,
                 };
-                let clip = cut.of(mesh);
-                surfaces.push((of, surface(mesh, clip, true)));
+                surfaces.push((of, Cow::Borrowed(mesh), true));
             }
         }
         for (mesh, cover) in self.data.meshes.iter().zip(&frame.checked.cover) {
             if !shown.has(mesh) {
                 continue;
             }
-            let clip = cut.of(mesh);
-            let solid = |r: &usize| frame.looks.get(*r).is_some_and(|l| l.presence >= 1.0);
+            let solid = |r: &usize| {
+                let look = frame.looks.get(*r);
+                fields.finds(mesh.id, look.is_some_and(|l| l.presence >= 1.0))
+            };
             match cover {
                 Cover::Whole(r) if solid(r) => {
-                    surfaces.push((Some(*r), surface(mesh, clip, false)));
+                    surfaces.push((Some(*r), Cow::Borrowed(mesh), false));
                 }
                 Cover::Nothing | Cover::Whole(_) => {}
                 Cover::Split(list) => {
                     let list = list.iter().filter(|(r, _)| solid(r));
-                    surfaces.extend(list.map(|(r, m)| (Some(*r), surface(m, clip, false))));
+                    surfaces.extend(list.map(|(r, triangles)| {
+                        let part = CpuMesh {
+                            indices: Arc::clone(triangles),
+                            ..mesh.clone()
+                        };
+                        (Some(*r), Cow::Owned(part), false)
+                    }));
                 }
             }
         }
-        let used: HashSet<BufferKey> = surfaces
-            .iter()
-            .map(|(_, c)| BufferKey::of(c.mesh))
-            .collect();
+        let used = surfaces.iter().map(|(_, m, _)| BufferKey::of(m));
+        let used: HashSet<BufferKey> = used.collect();
         let picker = &mut self.materials.picker;
         picker.keep(|key| used.contains(key));
         let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
-        let found = picker.nearest(surfaces.iter().map(|(_, c)| c), origin, dir);
+        let candidates = surfaces.iter().map(|(_, mesh, cut_face)| Candidate {
+            mesh,
+            clip: cut.of(mesh),
+            cut_face: *cut_face,
+            parts: Vec::new(),
+        });
+        let found = picker.nearest(candidates, origin, dir);
         let hit = found.and_then(|(place, _)| {
-            let (region, candidate) = surfaces.get(place)?;
+            let (region, mesh, _) = surfaces.get(place)?;
             Some(Hit {
                 region: frame.checked.regions().get((*region)?)?.region.id,
-                component: candidate.mesh.component,
+                component: mesh.component,
             })
         });
         self.materials.last_pick.put(key, hit)
@@ -534,64 +614,90 @@ impl Scene3dView {
         }
     }
 
-    fn place_interfaces(&mut self, shown: &Filter) -> Vec<Placed> {
-        let Some(frame) = self.material_frame() else {
-            return Vec::new();
+    /// The patches in the scene. The camera does not matter to them.
+    fn patches(&mut self, shown: &Filter) -> Option<(PatchKey, Arc<Vec<Patch>>)> {
+        let frame = self.material_frame()?;
+        let key = PatchKey {
+            frame: self.materials.serial,
+            clip: self.clip.clone().filter(super::Clip::cuts_everything),
+            shown: shown.clone(),
         };
-        let Some(map) = self.materials.map.clone() else {
-            return Vec::new();
-        };
-        let has_mesh = |id: RegionId| {
-            let region = frame.checked.region(id);
-            let mut parts = region.into_iter().flat_map(|r| &r.region.parts);
-            parts.any(|p| self.data.mesh(p.mesh).is_some_and(|m| shown.has(m)))
-        };
-        let all = frame.patches.iter().filter_map(|i| map.interfaces.get(*i));
-        let all = all.filter(|i| i.sides.iter().any(|s| has_mesh(s.region)));
-        all.filter_map(|i| self.place_interface(i)).collect()
+        if let Some(patches) = self.materials.patches.get(&key) {
+            return Some((key, patches));
+        }
+        let map = self.materials.map.clone()?;
+        let mut patches = Vec::new();
+        if !frame.patches.is_empty() {
+            let index = self.data.index();
+            let has_mesh = |id: RegionId| {
+                let region = frame.checked.shape(id);
+                let mut parts = region.into_iter().flat_map(|r| &r.parts);
+                let mesh = |p: &Part| self.data.meshes.get(*index.get(&p.mesh)?);
+                parts.any(|p| mesh(p).is_some_and(|m| shown.has(m)))
+            };
+            let all = frame.patches.iter();
+            let all = all.filter_map(|i| Some((*i, map.interfaces.get(*i)?)));
+            let all = all.filter(|(_, i)| i.sides.iter().any(|s| has_mesh(s.region)));
+            patches.extend(all.filter_map(|(i, interface)| {
+                let patch = interface.patch.as_ref()?;
+                // The marked surfaces of the interface looked at stay to be seen.
+                let is_looked_at = self.material_view.looked_at() == Some(interface.id);
+                let mark = (!is_looked_at).then(|| Mark::from(self.link(interface)));
+                Some(Patch::new(i, patch, key.clip.as_ref(), mark))
+            }));
+        }
+        let patches = self.materials.patches.put(key.clone(), Arc::new(patches));
+        Some((key, patches))
     }
 
-    fn place_interface(&self, interface: &Interface) -> Option<Placed> {
-        let clip = self.clip.as_ref().filter(|c| c.cuts_everything());
-        let planes: Vec<&Plane> = clip.into_iter().flat_map(super::Clip::planes).collect();
-        let polygons = &interface.patch.as_ref()?.polygons;
-        let (mut shapes, mut pieces) = (Vec::new(), Vec::new());
-        // An edge that two pieces share is inside.
-        let mut edges: BTreeMap<[[i64; 3]; 2], (usize, [Pos2; 2])> = BTreeMap::new();
-        for polygon in polygons {
-            let left =
-                (planes.iter()).fold(polygon.clone(), |shape, plane| cut_away(&shape, plane));
-            let on_screen = left.iter().map(|p| self.project(p.map(|v| v as f32)));
-            // A piece that reaches behind the eye has no shape on the screen.
-            let Some(points) = on_screen.collect::<Option<Vec<Pos2>>>() else {
-                continue;
-            };
-            if points.len() < 3 {
-                continue;
-            }
-            let places = left.iter().map(|p| p.map(|v| (v * 1e4).round() as i64));
-            let places: Vec<[i64; 3]> = places.collect();
-            for i in 0..points.len() {
-                let next = (i + 1) % points.len();
-                let mut key = [places[i], places[next]];
-                key.sort_unstable();
-                let edge = edges.entry(key).or_insert((0, [points[i], points[next]]));
-                edge.0 += 1;
-            }
-            pieces.push(points);
-            shapes.push(left);
+    /// The link of an interface that is shown.
+    fn link<'a>(&self, interface: &'a Interface) -> &'a Link {
+        match self.material_view.channel {
+            Channel::Electrical => &interface.electrical,
+            Channel::Thermal => &interface.thermal,
         }
-        let outline = edges.into_values().filter(|(n, _)| *n == 1).map(|(_, e)| e);
-        let outline = outline.collect();
+    }
+
+    fn place_interfaces(&mut self, shown: &Filter) -> Arc<Vec<Placed>> {
+        let Some((key, patches)) = self.patches(shown) else {
+            return Arc::default();
+        };
+        let key = (key, self.last);
+        if let Some(placed) = self.materials.placed.get(&key) {
+            return placed;
+        }
+        let Some(map) = self.materials.map.clone() else {
+            return Arc::default();
+        };
+        #[cfg(test)]
+        {
+            self.materials.placings += patches.len();
+        }
+        let placed = patches.iter().filter_map(|patch| {
+            let id = map.interfaces.get(patch.interface)?.id;
+            self.place(patch, id)
+        });
+        let placed = Arc::new(placed.collect());
+        self.materials.placed.put(key, placed)
+    }
+
+    fn place(&self, patch: &Patch, id: u64) -> Option<Placed> {
+        let on_screen = |shapes: &[Vec<V3>]| -> Vec<Vec<Pos2>> {
+            let shapes = shapes.iter().map(|s| self.project_polygon(s));
+            shapes.filter(|s| !s.is_empty()).collect()
+        };
+        let pieces = on_screen(&patch.pieces);
         let sizes = pieces.iter().map(|piece| (piece, extent(piece)));
         let (largest, (middle, _)) = sizes.max_by(|(_, a), (_, b)| a.1.total_cmp(&b.1))?;
         let top = largest.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        let outline = patch.outline.iter();
         Some(Placed {
-            id: interface.id,
-            outline,
+            interface: patch.interface,
+            id,
+            stripes: on_screen(&patch.stripes),
+            outline: outline.filter_map(|e| self.project_segment(*e)).collect(),
             middle,
             top,
-            shapes,
             pieces,
         })
     }
@@ -602,43 +708,32 @@ impl Scene3dView {
         let Some(map) = self.materials.map.clone() else {
             return;
         };
-        for patch in &placed {
-            let Some((_, interface)) = interface_of(&map, patch.id) else {
+        let interface = |patch: &Placed| map.interfaces.get(patch.interface);
+        let looked_at = self.material_view.looked_at();
+        for patch in placed.iter() {
+            let Some(interface) = interface(patch) else {
                 continue;
             };
-            let is_looked_at = self.material_view.interface == Some(patch.id);
-            let link = match self.material_view.channel {
-                Channel::Electrical => &interface.electrical,
-                Channel::Thermal => &interface.thermal,
-            };
-            let mark = Mark::from(link);
-            // The marked surfaces of the interface looked at stay to be seen.
+            let is_looked_at = looked_at == Some(patch.id);
+            let mark = Mark::from(self.link(interface));
+            let color = mark.color();
             if !is_looked_at {
-                let color = mark.color();
-                let fill =
-                    |points: Vec<Pos2>, color| Shape::convex_polygon(points, color, Stroke::NONE);
+                let fill = |points: &Vec<Pos2>, color| {
+                    Shape::convex_polygon(points.clone(), color, Stroke::NONE)
+                };
                 let faint = color.gamma_multiply(mark.strength());
-                painter.extend(patch.pieces.iter().map(|p| fill(p.clone(), faint)));
-                let step = interface.patch.as_ref().map_or(1.0, ContactPatch::step);
-                for stripe in patch.shapes.iter().flat_map(|s| mark.stripes_on(s, step)) {
-                    let points = stripe.iter().map(|p| self.project(p.map(|v| v as f32)));
-                    if let Some(points) = points.collect::<Option<Vec<Pos2>>>() {
-                        painter.add(fill(points, color));
-                    }
-                }
+                painter.extend(patch.pieces.iter().map(|p| fill(p, faint)));
+                painter.extend(patch.stripes.iter().map(|p| fill(p, color)));
             }
             let width = if is_looked_at { 3.0 } else { 1.5 };
-            let line = |e: &[Pos2; 2]| Shape::line_segment(*e, Stroke::new(width, mark.color()));
+            let line = |e: &[Pos2; 2]| Shape::line_segment(*e, Stroke::new(width, color));
             painter.extend(patch.outline.iter().map(line));
         }
         // Texts lie over all patches. More than a few would hide them, and the scene.
         let few = placed.len() <= LABELS;
         let mut taken = Vec::new();
-        for patch in &placed {
-            if !few && self.material_view.interface != Some(patch.id) {
-                continue;
-            }
-            if let Some((_, interface)) = interface_of(&map, patch.id) {
+        for patch in placed.iter().filter(|p| few || looked_at == Some(p.id)) {
+            if let Some(interface) = interface(patch) {
                 let text = format!(
                     "{}\nElectrical: {}\nThermal: {}",
                     interface.name, interface.electrical, interface.thermal
@@ -649,32 +744,289 @@ impl Scene3dView {
     }
 }
 
-fn surface<'a>(mesh: &'a CpuMesh, clip: Option<&'a super::Clip>, cut_face: bool) -> Candidate<'a> {
-    Candidate {
-        mesh,
-        clip,
-        cut_face,
-        parts: Vec::new(),
+impl Patch {
+    /// The part of a patch behind the planes of a clip, with the stripes of a mark.
+    fn new(
+        interface: usize,
+        patch: &ContactPatch,
+        clip: Option<&super::Clip>,
+        mark: Option<Mark>,
+    ) -> Self {
+        let mut pieces = Vec::new();
+        // An edge that two pieces share is inside.
+        let mut edges: BTreeMap<[[i64; 3]; 2], (usize, [V3; 2])> = BTreeMap::new();
+        for polygon in &patch.polygons {
+            let planes = clip.into_iter().flat_map(super::Clip::planes);
+            let left = planes.fold(polygon.clone(), |shape, plane| {
+                clip_convex(&shape, |p| -plane.distance(p))
+            });
+            if left.len() < 3 {
+                continue;
+            }
+            for (p, q) in left.iter().zip(left.iter().cycle().skip(1)) {
+                let mut key = [p, q].map(|p| p.map(|v| (v * 1e4).round() as i64));
+                key.sort_unstable();
+                edges.entry(key).or_insert((0, [*p, *q])).0 += 1;
+            }
+            pieces.push(left);
+        }
+        let step = patch.step();
+        let marks = mark.iter();
+        let stripes = marks.flat_map(|m| pieces.iter().flat_map(|s| m.stripes_on(s, step)));
+        let outline = edges.into_values().filter(|(n, _)| *n == 1).map(|(_, e)| e);
+        Self {
+            interface,
+            stripes: stripes.collect(),
+            outline: outline.collect(),
+            pieces,
+        }
     }
 }
 
 /// Patches up to which each one has its text beside it.
 const LABELS: usize = 6;
 
-/// A text on a dark plate above a patch, with a line down to it. It goes above the plates that are
-/// there already where it would lie on one.
+/// A text on a dark plate above a patch, with a line down to it, clear of the plates that are there
+/// already.
 fn label(painter: &Painter, patch: &Placed, text: String, taken: &mut Vec<Rect>) {
     let ink = Color32::from_gray(240);
-    let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), ink);
-    let foot = pos2(patch.middle.x, patch.top - 14.0);
-    let text_at = Align2::CENTER_BOTTOM.anchor_size(foot, galley.size());
-    let mut plate = text_at.expand2(vec2(5.0, 3.0));
-    while let Some(other) = taken.iter().find(|r| r.intersects(plate)) {
-        plate = plate.translate(vec2(0.0, other.top() - 2.0 - plate.bottom()));
-    }
-    painter.line_segment([plate.center_bottom(), patch.middle], Stroke::new(1.0, ink));
+    let foot = pos2(patch.middle.x, patch.top - 11.0);
+    let mut plate = Plate::new(painter, (text, 11.0), ink, Align2::CENTER_BOTTOM, foot);
+    plate.clear_of(taken, painter.clip_rect());
+    let end = plate.rect.center_bottom();
+    painter.line_segment([end, patch.middle], Stroke::new(1.0, ink));
     painter.circle_filled(patch.middle, 2.5, ink);
-    painter.rect_filled(plate, 3.0, Color32::from_black_alpha(190));
-    painter.galley(plate.min + vec2(5.0, 3.0), galley, ink);
-    taken.push(plate);
+    taken.push(plate.rect);
+    plate.paint(painter);
+}
+
+#[cfg(test)]
+mod tests {
+    use pcb_scene3d::math::translate;
+    use pcb_scene3d::mesh::Mesh;
+
+    use super::super::{ViewPreset, m32};
+    use super::*;
+    use crate::canvas::fixture::Harness;
+    use crate::material::{Assignment, Feature, Material, Problem, Region};
+
+    /// Two blocks of 10 x 10 x 2 mm on each other, and the square in which they touch as interface 7.
+    fn stack() -> (Arc<Scene3dData>, Arc<MaterialMap>) {
+        let mut data = Scene3dData::default();
+        let ring = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let mut block = Mesh::new("block", 0);
+        block.prism(&[ring], 0.0, 2.0);
+        for (part, z) in [(0, 0.0), (1, 2.0)] {
+            data.push(&block, &[], m32(&translate(0.0, 0.0, z)), Some(part));
+        }
+        let [lower, upper] = data.meshes.as_mut_slice() else {
+            panic!("two blocks");
+        };
+        upper.vertices = Arc::clone(&lower.vertices);
+        upper.indices = Arc::clone(&lower.indices);
+        let steel = Material::new("steel", "steel");
+        let regions = data.regions();
+        let sides = [0, 1].map(|i| InterfaceSide::whole(&regions[i]));
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let square = square.map(|[x, y]| [x, y, 2.0]).to_vec();
+        let interface = Interface {
+            id: 7,
+            name: "joint".into(),
+            patch: Some(ContactPatch::new(&data, &sides, vec![square])),
+            sides,
+            electrical: Link::Isolated,
+            thermal: Link::Bonded,
+            provenance: None,
+        };
+        let map = MaterialMap {
+            assignments: regions.iter().map(|r| Assignment::new(r, &steel)).collect(),
+            materials: vec![steel],
+            interfaces: vec![interface],
+            ..MaterialMap::default()
+        };
+        (Arc::new(data), Arc::new(map))
+    }
+
+    fn shown(data: &Arc<Scene3dData>, map: &Arc<MaterialMap>) -> (Harness, Scene3dView) {
+        let mut view = Scene3dView::new(Arc::clone(data));
+        view.set_materials(Some(Arc::clone(map)));
+        view.material_view.active = true;
+        view.material_view.interfaces = true;
+        view.camera.preset(ViewPreset::Top);
+        let mut h = Harness::new();
+        frame(&mut h, &mut view);
+        (h, view)
+    }
+
+    fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
+        let mut events = Scene3dEvents::default();
+        h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
+        events
+    }
+
+    /// PV-MAT-5.8
+    #[test]
+    fn a_contact_is_put_on_the_screen_once_for_all_that_asks() {
+        let (data, map) = stack();
+        let (mut h, mut view) = shown(&data, &map);
+        let at = view.project([5.0, 5.0, 2.0]).unwrap();
+        frame(&mut h, &mut view);
+        view.materials.placings = 0;
+        h.hover(at.x, at.y);
+        assert_eq!(frame(&mut h, &mut view).interface_hovered, Some(7));
+        assert_eq!(view.materials.placings, 0, "nothing has changed");
+        view.camera.yaw += 5.0;
+        h.click(at.x, at.y);
+        assert_eq!(frame(&mut h, &mut view).interface_clicked, Some(7));
+        assert_eq!(view.materials.placings, 1);
+        view.clip = Some(super::super::Clip::new(
+            ecad_field::Plane::across([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap(),
+        ));
+        frame(&mut h, &mut view);
+        assert_eq!(view.materials.placings, 2);
+        let at = view.project([5.0, 5.0, 2.0]).unwrap();
+        assert_eq!(view.interface_at(at), None, "it is cut away there");
+    }
+
+    /// The upper triangle of the top of a block as a face with a number.
+    fn face(data: &Scene3dData, part: usize) -> Region {
+        let mesh = data.meshes[part].id;
+        let id = RegionId {
+            instance: mesh.instance,
+            component: mesh.component,
+            feature: Feature::Face(1),
+        };
+        let triangles = Some([0].into());
+        Region::new(data, id, "plating", vec![Part { mesh, triangles }]).unwrap()
+    }
+
+    /// PV-MAT-3.12
+    #[test]
+    fn copies_that_are_divided_alike_share_their_lists() {
+        let (data, map) = stack();
+        let mut map = MaterialMap::clone(&map);
+        for part in [0, 1] {
+            let face = face(&data, part);
+            let steel = Material::new("steel", "steel");
+            map.assignments.push(Assignment::new(&face, &steel));
+            map.regions.push(face);
+        }
+        let checked = map.check(&data);
+        assert_eq!(checked.problems(), []);
+        let [Cover::Split(a), Cover::Split(b)] = checked.cover.as_slice() else {
+            panic!("{:?}", checked.cover);
+        };
+        assert_eq!((a.len(), b.len()), (2, 2));
+        for ((region_a, list_a), (region_b, list_b)) in a.iter().zip(b) {
+            assert_ne!(region_a, region_b, "each has regions of its own");
+            assert!(Arc::ptr_eq(list_a, list_b));
+        }
+    }
+
+    /// PV-MAT-3.13
+    #[test]
+    fn the_lists_of_a_map_and_a_scene_that_are_gone_are_let_go() {
+        let (data, map) = stack();
+        let mut map = MaterialMap::clone(&map);
+        let face = face(&data, 0);
+        let steel = Material::new("steel", "steel");
+        map.assignments.push(Assignment::new(&face, &steel));
+        map.regions.push(face);
+        let map = Arc::new(map);
+        let list = |view: &mut Scene3dView| {
+            let checked = view.checked_materials().unwrap();
+            let Cover::Split(list) = &checked.cover[0] else {
+                panic!("it is divided");
+            };
+            Arc::downgrade(&list[0].1)
+        };
+        let (_, mut view) = shown(&data, &map);
+        let first = list(&mut view);
+        view.set_materials(Some(Arc::new(MaterialMap::clone(&map))));
+        assert!(std::sync::Weak::ptr_eq(&first, &list(&mut view)));
+        view.set_materials(None);
+        assert_eq!(first.strong_count(), 0);
+
+        view.set_materials(Some(map));
+        let list = list(&mut view);
+        let at = view.project([5.0, 5.0, 4.0]).unwrap();
+        view.material_view.interfaces = false;
+        assert!(view.region_at(at).is_some());
+        view.material_view.active = false;
+        let corners = Arc::downgrade(&data.meshes[1].vertices);
+        drop(data);
+        view.set_data(Arc::new(Scene3dData::default()));
+        assert_eq!(corners.strong_count(), 0, "the picker held them");
+        assert_eq!(list.strong_count(), 0);
+    }
+
+    /// PV-MAT-5.7
+    #[test]
+    fn stripes_of_the_surfaces_looked_at_have_their_size_in_the_scene() {
+        let (data, map) = stack();
+        let period = |data: &Arc<Scene3dData>| {
+            let (_, mut view) = shown(data, &map);
+            view.material_view.interface = Some(7);
+            let frame = view.material_frame().unwrap();
+            assert_eq!(frame.marked.len(), 2);
+            frame.marked[0].period
+        };
+        let same = period(&data);
+        // The transform of a model has its scale. Its corners tell nothing of that.
+        let mut wide = Scene3dData::clone(&data);
+        for mesh in &mut wide.meshes {
+            for axis in [0, 5, 10] {
+                mesh.transform[axis] *= 3.0;
+            }
+        }
+        assert!((period(&Arc::new(wide)) - 3.0 * same).abs() < 1e-4 * same);
+    }
+
+    /// PV-MAT-1.6
+    #[test]
+    fn a_move_checks_patches_and_nothing_else() {
+        let (data, map) = stack();
+        let mut both = Scene3dData::default();
+        for (id, z) in [(1, 0.0), (2, 40.0)] {
+            let place = ecad_field::Transform::new(translate(0.0, 0.0, z)).unwrap();
+            both.append(&data, &place, id, 10 * id as usize).unwrap();
+        }
+        let regions = both.regions();
+        let sides = [&regions[1], &regions[2]].map(InterfaceSide::whole);
+        let mut map = MaterialMap::clone(&map);
+        map.assignments = regions
+            .iter()
+            .map(|r| Assignment::new(r, &map.materials[0]))
+            .collect();
+        map.interfaces[0].patch = Some(ContactPatch::new(&both, &sides, Vec::new()));
+        map.interfaces[0].sides = sides;
+        let (_, mut view) = shown(&Arc::new(both), &Arc::new(map.clone()));
+        let before = view.checked_materials().unwrap();
+        assert_eq!(before.problems(), []);
+        assert!(before.interfaces()[0].patch);
+
+        let place = |z: f64| {
+            let place = ecad_field::Transform::new(translate(0.0, 0.0, z)).unwrap();
+            crate::assembly::Pose::from_transform(&place).unwrap()
+        };
+        view.set_instance_pose(2, place(41.0)).unwrap();
+        let moved = view
+            .materials
+            .checked
+            .clone()
+            .expect("it is not made again");
+        assert!(!moved.interfaces()[0].patch);
+        assert_eq!(moved.problems(), [Problem::PatchStale(7)]);
+        assert_eq!(moved.problems(), map.check(view.data()).problems());
+        view.set_instance_pose(2, place(42.0)).unwrap();
+        let after = view.checked_materials().unwrap();
+        assert!(
+            Arc::ptr_eq(&moved, &after),
+            "a further move changes nothing"
+        );
+        view.set_instance_pose(2, place(40.0)).unwrap();
+        let back = view.checked_materials().unwrap();
+        assert!(back.interfaces()[0].patch);
+        assert_eq!(back.problems(), []);
+    }
 }

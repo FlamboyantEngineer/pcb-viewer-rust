@@ -11,6 +11,7 @@ mod fields;
 mod gizmo;
 pub(crate) mod grid;
 mod handle;
+mod highlight;
 mod instance;
 mod layers;
 #[cfg(feature = "legend")]
@@ -25,6 +26,7 @@ mod profile;
 mod progressive;
 mod replace;
 mod samples;
+mod screen;
 mod stream;
 mod surface;
 mod vectors;
@@ -35,6 +37,7 @@ pub use clip::Clip;
 pub use edit::{AlignState, AlignStep, AssemblyEvent, AssemblySettings, DragState, FeatureFilter};
 pub use gizmo::{Axis, Handle};
 pub use handle::PlaneDrag;
+pub use highlight::{HighlightedMesh, MeshHighlight};
 pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
 pub use legend::{scene_legend, scene_legend_within};
@@ -885,6 +888,8 @@ struct PickKey {
     cut: u64,
     /// Which materials are shown, if any are.
     materials: Option<u64>,
+    /// How often the highlight was changed.
+    highlight: u64,
     /// `None` for what is found in the scene as if all of it were solid.
     setting: Option<fields::Setting>,
 }
@@ -981,6 +986,9 @@ pub struct Scene3dView {
     /// Whether and how the materials given to [`Self::set_materials`] are shown.
     pub material_view: crate::material::MaterialView,
     materials: materials::Materials,
+    highlight: Option<Arc<MeshHighlight>>,
+    /// Rises with each change of `highlight`.
+    highlight_serial: u64,
     fields: fields::Fields,
     vectors: vectors::Vectors,
     not_fitted: Option<Arc<BTreeSet<usize>>>,
@@ -1042,6 +1050,8 @@ impl Scene3dView {
             scale_bar: false,
             material_view: crate::material::MaterialView::default(),
             materials: materials::Materials::default(),
+            highlight: None,
+            highlight_serial: 0,
             fields: fields::Fields::default(),
             vectors: vectors::Vectors::default(),
             not_fitted: None,
@@ -1069,10 +1079,16 @@ impl Scene3dView {
 
     /// Forgets what was worked out for the scene as it was.
     fn scene_changed(&mut self) {
+        self.materials.scene_changed(&self.data);
+        self.instances_moved();
+    }
+
+    /// Forgets what depends on where the instances of the scene are.
+    fn instances_moved(&mut self) {
         self.last_pick.forget();
         self.cuts.scene_changed();
         self.fields.scene_changed();
-        self.materials.scene_changed();
+        self.materials.scene_moved(&self.data);
         self.vectors.changed();
     }
 
@@ -1252,6 +1268,7 @@ impl Scene3dView {
             generation: self.data.generation,
             cut: self.cuts.serial,
             materials: self.material_serial(),
+            highlight: self.highlight_serial,
             setting: None,
         }
     }
@@ -1919,7 +1936,6 @@ mod gl {
 
     use egui_glow::glow::{self, HasContext as _};
 
-    use super::materials::Piece;
     use super::{BufferKey, Scene3dData, upload_plan};
     use crate::field::Surroundings;
     use crate::field::gpu::FieldGpu;
@@ -1934,8 +1950,14 @@ mod gl {
     }
 
     impl Pass {
-        fn of(m: &super::CpuMesh) -> Self {
-            if m.surface == super::Surface::FlexLaminate {
+        /// `presence` is how much of the mesh is seen. Without its own surface, in one colour, it is
+        /// as opaque as that.
+        fn of(m: &super::CpuMesh, presence: f32, is_painted: bool) -> Self {
+            if presence < 1.0 {
+                Self::Translucent
+            } else if is_painted {
+                Self::Opaque
+            } else if m.surface == super::Surface::FlexLaminate {
                 Self::Film
             } else if m.surface == super::Surface::Model && m.color[3] < 0.999 {
                 Self::Translucent
@@ -2470,25 +2492,18 @@ mod gl {
                 let board = data.meshes.len();
                 let bodies = board + net.map_or(0, |n| n.meshes.len());
                 let mut offset = (0.0, 0.0);
-                // Each mesh with its material; one with several comes once for each.
+                // Each mesh with its own look or another one. With several materials it comes once for
+                // each.
                 let pieces = super::drawn(data, net, caps, filter, vp).into_iter();
                 let meshes: Vec<_> = pieces
                     .flat_map(|(i, m)| {
                         let cap = i.checked_sub(bodies).and_then(|k| caps.get(k));
                         let on_net = cap.map_or(i >= board, |c| c.on_net);
-                        let pieces = match (materials.filter(|_| !on_net), cap) {
-                            (None, _) => vec![None],
-                            (Some(all), None) => all.pieces(i).into_iter().map(Some).collect(),
-                            (Some(all), Some(cap)) => {
-                                let look = all.cut_face(cap.of).into_iter();
-                                look.map(|look| {
-                                    Some(Piece {
-                                        look,
-                                        indices: None,
-                                    })
-                                })
-                                .collect()
-                            }
+                        let pieces = if on_net {
+                            vec![None]
+                        } else {
+                            let of = cap.map_or(i, |c| c.of);
+                            fields.pieces(of, m, cap.is_some(), look.fade[3])
                         };
                         pieces.into_iter().map(move |piece| (i, m, piece))
                     })
@@ -2521,8 +2536,9 @@ mod gl {
                             None => super::material(m, selected),
                         };
                         let lines = match painted {
-                            Some(_) => None,
-                            None => look.lines(m, color),
+                            // Materials are shown on faces.
+                            Some(_) if materials.is_some() => None,
+                            Some(_) | None => look.lines(m, color),
                         };
                         if cap.is_some() && lines.is_some() {
                             // A model drawn as lines has no inside to see.
@@ -2532,15 +2548,11 @@ mod gl {
                         let ghost = match painted {
                             Some(look) => look.presence,
                             None if on_net => 1.0,
-                            None => fields.presence(cap.map_or(i, |c| c.of)),
+                            None => fields.presence(cap.map_or(i, |c| c.of), m.id),
                         };
                         // Lines are opaque, whatever the faces are.
-                        let own = match lines {
-                            _ if ghost < 1.0 => Pass::Translucent,
-                            Some(_) => Pass::Opaque,
-                            None if cap.is_some() || painted.is_some() => Pass::Opaque,
-                            None => Pass::of(m),
-                        };
+                        let is_flat = lines.is_some() || cap.is_some() || painted.is_some();
+                        let own = Pass::of(m, ghost, is_flat);
                         if own != pass || ghost <= 0.0 {
                             continue;
                         }
@@ -2583,8 +2595,7 @@ mod gl {
                         if let Some([r, g, b]) = lines {
                             // Faded all the way to the line's colour: no light and shade.
                             fade = [r, g, b, 1.0];
-                        }
-                        if let Some(look) = painted {
+                        } else if let Some(look) = painted {
                             fade[3] = look.fade;
                         }
                         gl.uniform_4_f32_slice(u.tint.as_ref(), &tint);
@@ -2731,7 +2742,7 @@ mod gl {
                 };
                 let (color, _) = material(&mesh, &selected);
                 assert_eq!(color[3].to_bits(), alpha.to_bits());
-                assert_eq!(Pass::of(&mesh), pass, "alpha {alpha}");
+                assert_eq!(Pass::of(&mesh, 1.0, false), pass, "alpha {alpha}");
             }
         }
 

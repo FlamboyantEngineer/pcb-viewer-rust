@@ -63,6 +63,7 @@ pub mod legend;
 pub mod material;
 pub mod measure;
 pub mod navigation;
+mod plate;
 pub mod review;
 pub mod scene3d;
 pub mod section;
@@ -82,9 +83,9 @@ pub use legend::{layer_legend, navigation_legend};
 pub use material::{MaterialMap, MaterialView, material_legend};
 pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
-    Clip, ComponentBatches, GpuMemory, MemoryModels, MeshId, NET_FADE, NetHighlighter, NetOverlay,
-    OrbitCamera, PlaneDrag, Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads,
-    ViewPreset,
+    Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
+    NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneDrag, Projection, Scene3dData,
+    Scene3dEvents, Scene3dView, Uploads, ViewPreset,
 };
 pub use scene3d::{
     LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,

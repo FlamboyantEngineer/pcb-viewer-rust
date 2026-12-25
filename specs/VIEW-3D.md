@@ -50,6 +50,11 @@ and the test modules in those files.
 - **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
   gives a scene whose box is that of what was added.
 - **2.11** The materials of its solids and the interfaces between them are in [MATERIALS.md](MATERIALS.md).
+- **2.12** `reuse_buffers` gives a scene that was built again the buffers of the meshes that are as they were, so
+  that a view uploads only what is new.
+- **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
+  and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
+  bodies (PV-CONTACT-6.4).
 
 ## PV-V3D-3 Camera and input
 

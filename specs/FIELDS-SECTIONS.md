@@ -70,7 +70,8 @@ points to.
   question. A ray passes through what is taken away and meets the first thing that is left, in both
   projections, from below and on a board that is turned.
 - **24.4** A cut through a body has a face in a muted colour of the body, with a hatch that no value has.
-  The hatch lies on the face and does not follow the screen.
+  The hatch lies on the face and does not follow the screen. A body that gets another colour gives it to
+  its cut face.
   A probe on it has `cut_face` and no value.
 - **24.5** The layers of the board are surfaces in the scene. A cut gives them their thickness from the
   scene, or a nominal one where the scene has none.

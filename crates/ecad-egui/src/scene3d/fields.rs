@@ -10,8 +10,7 @@ use super::clip::Clip;
 use super::cut::CutFrame;
 use super::materials::MaterialFrame;
 use super::{
-    CpuMesh, Filter, PARALLEL_BACK, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
-    is_drawn_as_lines,
+    Filter, MeshHighlight, PARALLEL_BACK, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
 };
 use crate::field::gpu::FieldDraw;
 use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, read};
@@ -104,12 +103,14 @@ pub(super) struct FieldFrame {
     fields: Surfaces,
     pub surroundings: Surroundings,
     /// [`Scene3dView::wireframe`].
-    wireframe: bool,
+    pub wireframe: bool,
     pub cut: CutFrame,
     /// Physical pixels for each point.
     pub density: f32,
     /// The materials that are shown in place of the fields.
     pub materials: Option<Arc<MaterialFrame>>,
+    /// [`Scene3dView::set_highlight`].
+    pub highlight: Option<Arc<MeshHighlight>>,
 }
 
 impl FieldFrame {
@@ -122,6 +123,7 @@ impl FieldFrame {
             cut,
             density: 1.0,
             materials: None,
+            highlight: None,
         }
     }
 
@@ -130,8 +132,8 @@ impl FieldFrame {
         self.fields.covered.contains(&mesh)
     }
 
-    /// How much of a mesh, or of the cut face in it, is seen.
-    pub fn presence(&self, mesh: usize) -> f32 {
+    /// How much of a mesh, or of the cut face in it, the fields leave to be seen.
+    pub fn surrounded(&self, mesh: usize) -> f32 {
         match self.surroundings {
             _ if self.is_covered(mesh) => 1.0,
             Surroundings::Solid | Surroundings::Through => 1.0,
@@ -142,25 +144,15 @@ impl FieldFrame {
         }
     }
 
-    /// Whether a mesh, or the cut face `drawn` in it, hides the fields behind it.
-    fn blocks(&self, mesh: usize, drawn: &CpuMesh) -> bool {
-        if let Some(materials) = &self.materials {
-            // What the materials show see-through hides nothing either.
-            return drawn.color[3] > 0.0 && materials.is_solid(mesh);
-        }
-        self.surroundings != Surroundings::Through
-            && self.presence(mesh) >= 1.0
-            // A fully transparent model has no pixels to hide anything with.
-            && drawn.color[3] > 0.0
-            && !is_drawn_as_lines(self.wireframe, drawn)
+    /// Whether the fields are seen through everything.
+    pub fn shows_through(&self) -> bool {
+        self.surroundings == Surroundings::Through
     }
 
     /// Whether the fields are painted before what is see-through, at the depth of the mesh they are
     /// on. Drawn after its field, such a mesh must leave it as it is.
     pub fn is_under(&self, mesh: usize) -> bool {
-        self.materials.is_none()
-            && self.surroundings != Surroundings::Through
-            && self.is_covered(mesh)
+        self.materials.is_none() && !self.shows_through() && self.is_covered(mesh)
     }
 
     /// The width in pixels of the stripes in which a highlight leaves a field to be seen.
@@ -399,6 +391,7 @@ impl Scene3dView {
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
         let plain = FieldFrame {
             density,
+            highlight: self.highlight.clone(),
             ..FieldFrame::plain(self.cuts.frame.clone())
         };
         if let Some(materials) = self.material_frame() {
@@ -458,6 +451,7 @@ impl Scene3dView {
     pub(super) fn solid_frame(&mut self) -> FieldFrame {
         FieldFrame {
             materials: self.material_frame(),
+            highlight: self.highlight.clone(),
             ..FieldFrame::plain(self.cuts.frame.clone())
         }
     }

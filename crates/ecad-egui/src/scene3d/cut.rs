@@ -45,7 +45,7 @@ pub(crate) enum Rank {
 }
 
 /// What a plane leaves of one mesh, or of a few that make one body.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct BodyCut {
     /// Where it cuts the surface, in coordinates of the plane.
     pub lines: Vec<CutLine>,
@@ -78,8 +78,8 @@ struct Body {
     rank: Rank,
 }
 
-/// A mesh as it was when it was cut.
-type Source = (Weak<[f32]>, [f32; 16]);
+/// A mesh as it was when it was cut, and whether it had a pixel to see.
+type Source = (Weak<[f32]>, [f32; 16], bool);
 
 struct Entry {
     kind: Kind,
@@ -424,9 +424,10 @@ impl Cutter {
             let same = |entry: &&Entry| {
                 entry.kind == body.kind
                     && entry.sources.len() == meshes.len()
-                    && (entry.sources.iter().zip(meshes)).all(|((vertices, place), m)| {
+                    && (entry.sources.iter().zip(meshes)).all(|((vertices, place, visible), m)| {
                         std::ptr::addr_eq(vertices.as_ptr(), Arc::as_ptr(&m.vertices))
                             && place.map(f32::to_bits) == m.transform.map(f32::to_bits)
+                            && *visible == (m.color[3] > 0.0)
                     })
             };
             let entry = kept.1.get(&id).filter(same);
@@ -445,14 +446,18 @@ impl Cutter {
                     Entry {
                         kind: body.kind,
                         sources: (meshes.iter())
-                            .map(|m| (Arc::downgrade(&m.vertices), m.transform))
+                            .map(|m| (Arc::downgrade(&m.vertices), m.transform, m.color[3] > 0.0))
                             .collect(),
                         cuts,
                     },
                 );
             }
-            let cuts = kept.1.get(&id).into_iter().flat_map(|e| &e.cuts);
-            out.extend(cuts.map(|(k, cut)| (body.meshes.start + k, Arc::clone(cut))));
+            for (k, cut) in kept.1.get_mut(&id).into_iter().flat_map(|e| &mut e.cuts) {
+                if let Some(mesh) = meshes.get(*k) {
+                    recolor(cut, mesh);
+                }
+                out.push((body.meshes.start + *k, Arc::clone(cut)));
+            }
         }
         self.planes.push(kept);
         if self.planes.len() > PLANES {
@@ -625,15 +630,38 @@ fn in_plane<'a>(
         n[0], n[1], n[2], 0.0,
         o[0], o[1], o[2], 1.0,
     ]);
+    let face = CpuMesh {
+        transform,
+        bounds,
+        ..face
+    };
+    with_looks(face, of)
+}
+
+/// `face` with the looks of `of`, shown and hidden with it.
+fn with_looks(face: CpuMesh, of: &CpuMesh) -> CpuMesh {
     CpuMesh {
         color: of.color,
         surface: of.surface,
         component: of.component,
         layer: of.layer,
         requires: of.requires,
-        transform,
-        bounds,
         ..face
+    }
+}
+
+/// Gives a cut face that was kept the looks that its mesh has now. Its buffers stay.
+fn recolor(cut: &mut Arc<BodyCut>, of: &CpuMesh) {
+    let looks = |m: &CpuMesh| {
+        let color = m.color.map(f32::to_bits);
+        (color, m.surface, m.component, m.layer, m.requires)
+    };
+    if let Some(cap) = &cut.cap
+        && looks(cap) != looks(of)
+    {
+        let cap = Some(with_looks(cap.clone(), of));
+        let was = BodyCut::clone(cut);
+        *cut = Arc::new(BodyCut { cap, ..was });
     }
 }
 
@@ -796,6 +824,30 @@ mod tests {
         let above = face(2.0);
         assert_eq!(&*above.name, "post");
         assert!(!Arc::ptr_eq(&first.vertices, &above.vertices));
+    }
+
+    /// PV-FIELD-24.4: colours can change without another revision.
+    #[test]
+    fn a_kept_cut_face_has_the_colour_that_its_body_has_now() {
+        let data = tower();
+        let mut cuts = Cuts::default();
+        let mut face = |data: &Scene3dData| {
+            cuts.update(Some(&level(0.5)), data, None);
+            cuts.frame.caps.first().and_then(Cap::mesh).cloned()
+        };
+        let before = face(&data).unwrap();
+        let mut other = data.filtered(|_| true);
+        assert_eq!(other.revision(), data.revision());
+        other.meshes[0].color = [0.25, 0.5, 0.75, 1.0];
+        let after = face(&other).unwrap();
+        assert_eq!(
+            after.color.map(f32::to_bits),
+            other.meshes[0].color.map(f32::to_bits)
+        );
+        assert!(Arc::ptr_eq(&before.vertices, &after.vertices));
+        other.meshes[0].color[3] = 0.0;
+        assert!(face(&other.filtered(|_| true)).is_none());
+        assert!(face(&data).is_some(), "it is seen again");
     }
 
     /// PV-FIELD-24.7

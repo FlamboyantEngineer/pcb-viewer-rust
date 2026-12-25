@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Weak};
 
-use super::region::{Fingerprints, own_name, own_region};
+use super::interface::places;
+use super::region::{Fingerprints, own_name, own_regions};
 use super::{Assignment, Basis, Feature, Interface, MaterialMap, Part, Region, RegionId};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData};
 
@@ -150,16 +151,27 @@ pub(crate) enum Cover {
     Nothing,
     /// One region.
     Whole(usize),
-    /// Several. Each has a mesh of its triangles that shares the vertices.
-    Split(Vec<(usize, CpuMesh)>),
+    /// Several, each with its triangles.
+    Split(Vec<(usize, Arc<[u32]>)>),
 }
 
-/// The slices of a mesh, kept with what they were made from.
+/// The triangles of a mesh by region. Placements of one model that are divided in the same way share
+/// them, whatever their regions are.
 struct Slices {
-    /// The region of each triangle, by its name: places in a list change with the map.
-    owners: Vec<RegionId>,
+    /// The region of each triangle, numbered as they come first in the mesh.
+    pattern: Vec<u32>,
     vertices: Weak<[f32]>,
-    lists: Vec<(RegionId, Arc<[u32]>)>,
+    /// By the numbers in `pattern`.
+    lists: Vec<Arc<[u32]>>,
+}
+
+/// A face of the map that has no material of its own. It looks as what it is on, and interfaces can
+/// name it.
+#[derive(Debug, Clone)]
+struct BareFace {
+    region: Region,
+    /// The regions whose surface it is part of.
+    on: BTreeSet<usize>,
 }
 
 /// What a check leaves for the next one, so that a view that checks again after a move or another
@@ -170,6 +182,17 @@ pub(crate) struct Memory {
     slices: HashMap<BufferKey, Vec<Slices>>,
 }
 
+impl Memory {
+    /// Lets go of what belongs to meshes that are gone.
+    pub fn sweep(&mut self) {
+        self.prints.sweep();
+        self.slices.retain(|_, list| {
+            list.retain(|s| s.vertices.strong_count() > 0);
+            !list.is_empty()
+        });
+    }
+}
+
 /// A [`MaterialMap`] held against a scene. What does not fit is listed in [`Self::problems`] and
 /// never applied to something else.
 #[derive(Debug, Clone, Default)]
@@ -178,19 +201,39 @@ pub struct Checked {
     interfaces: Vec<CheckedInterface>,
     problems: Vec<Problem>,
     places: BTreeMap<RegionId, usize>,
+    bare: BTreeMap<RegionId, BareFace>,
+    groups: Vec<(Group, Vec<usize>)>,
+    /// The meshes whose places tell whether the patch of an interface holds, for those with a patch
+    /// and both sides.
+    patches: Vec<Option<[usize; 2]>>,
     /// By the place of the mesh in the scene.
     pub(crate) cover: Vec<Cover>,
-    /// The area of each region, by its place.
+    /// The area of each region without the triangles that others have, by its place.
     pub(crate) areas: Vec<f64>,
 }
 
-/// Who has the triangles of a mesh so far, solids and faces apart.
+/// Who has the triangles of a mesh so far, solids and faces apart. Both are empty for a mesh that the
+/// map does not name, which is most of them.
 #[derive(Default)]
 struct Claims {
     solids: Vec<Option<usize>>,
     faces: Vec<Option<usize>>,
+    /// The scene's own region, which has the triangles that no solid has.
+    own: Option<usize>,
     /// A region of the map that was here is stale.
     is_stale: bool,
+}
+
+impl Claims {
+    fn has_free(&self) -> bool {
+        self.solids.is_empty() || self.solids.iter().any(Option::is_none)
+    }
+
+    /// The region that a triangle is seen in.
+    fn owner(&self, triangle: usize) -> Option<usize> {
+        let of = |list: &[Option<usize>]| list.get(triangle).copied().flatten();
+        of(&self.faces).or_else(|| of(&self.solids)).or(self.own)
+    }
 }
 
 impl MaterialMap {
@@ -200,7 +243,7 @@ impl MaterialMap {
     }
 
     pub(crate) fn check_with(&self, scene: &Scene3dData, memory: &mut Memory) -> Checked {
-        memory.prints.sweep();
+        memory.sweep();
         let index = scene.index();
         let mut work = Work {
             map: self,
@@ -220,7 +263,9 @@ impl MaterialMap {
         work.add_own_regions();
         work.judge();
         work.cover();
+        work.look_under_faces();
         work.check_interfaces();
+        work.out.groups = grouped(self, &work.out);
         work.out
     }
 }
@@ -250,10 +295,13 @@ impl Work<'_> {
         self.memory.prints.parts(parts, find)
     }
 
-    fn add(&mut self, region: Region) -> usize {
+    fn area(&mut self, parts: &[Part]) -> f64 {
         let (scene, index) = (self.scene, &self.index);
         let find = |id: MeshId| scene.meshes.get(*index.get(&id)?);
-        let area = self.memory.prints.area(&region.parts, find);
+        self.memory.prints.area(parts, find)
+    }
+
+    fn add(&mut self, region: Region, area: f64) -> usize {
         self.out.areas.push(area);
         let at = self.out.regions.len();
         self.out.places.insert(region.id, at);
@@ -270,10 +318,14 @@ impl Work<'_> {
     fn take_regions(&mut self) {
         for region in &self.map.regions {
             let own = matches!(region.id.feature, Feature::Layer(_) | Feature::Mesh(_));
-            if own || self.out.places.contains_key(&region.id) {
+            let known =
+                self.out.places.contains_key(&region.id) || self.out.bare.contains_key(&region.id);
+            if own || known {
                 self.out.problems.push(Problem::RegionNameTaken(region.id));
                 continue;
             }
+            let is_face = matches!(region.id.feature, Feature::Face(_));
+            let is_bare = is_face && !self.assigned.contains_key(&region.id);
             let now = self.geometry(&region.parts);
             if now != Some(region.geometry) {
                 let there = region.parts.iter().filter_map(|p| self.index.get(&p.mesh));
@@ -283,17 +335,22 @@ impl Work<'_> {
                 } else {
                     Problem::RegionStale(region.id)
                 });
-                for i in there {
+                // A face without an assignment has no effect on the solid it is on.
+                for i in there.into_iter().filter(|_| !is_bare) {
                     self.claims[i].is_stale = true;
                 }
                 continue;
             }
-            // A face without an assignment looks as the solid does that it is on.
-            let is_face = matches!(region.id.feature, Feature::Face(_));
-            if is_face && !self.assigned.contains_key(&region.id) {
+            if is_bare {
+                let face = BareFace {
+                    region: region.clone(),
+                    on: BTreeSet::new(),
+                };
+                self.out.bare.insert(region.id, face);
                 continue;
             }
-            let at = self.add(region.clone());
+            let area = self.area(&region.parts);
+            let at = self.add(region.clone(), area);
             self.claim(at, region, is_face);
         }
     }
@@ -332,46 +389,43 @@ impl Work<'_> {
         }
     }
 
-    /// The regions of the scene itself, for what no solid of the map has.
+    /// The regions of the scene itself, for what no solid of the map has. They keep all their parts, so
+    /// that they are the regions of [`Scene3dData::regions`] with the same geometry.
     fn add_own_regions(&mut self) {
-        let mut parts: BTreeMap<RegionId, Vec<usize>> = BTreeMap::new();
-        let mut order = Vec::new();
-        for (i, mesh) in self.scene.meshes.iter().enumerate() {
-            let solids = &self.claims[i].solids;
-            let taken = !solids.is_empty() && solids.iter().all(Option::is_some);
-            if mesh.color[3] <= 0.0 || taken {
-                continue;
-            }
-            let id = own_region(mesh);
-            let list = parts.entry(id).or_default();
-            if list.is_empty() {
-                order.push(id);
-            }
-            list.push(i);
-        }
-        for id in order {
-            let Some(meshes) = parts.remove(&id) else {
+        for (id, meshes) in own_regions(self.scene) {
+            let free = meshes.iter().filter(|i| self.claims[**i].has_free());
+            let free: Vec<usize> = free.copied().collect();
+            let Some(&first) = free.first() else {
                 continue;
             };
-            let ids = meshes.iter().map(|i| self.scene.meshes[*i].id.into());
-            let list: Vec<Part> = ids.collect();
-            let Some(geometry) = self.geometry(&list) else {
+            let part = |i: &usize| Part::from(self.scene.meshes[*i].id);
+            let parts: Vec<Part> = meshes.iter().map(part).collect();
+            let left: Vec<Part> = free
+                .iter()
+                .map(|i| {
+                    let solids = self.claims[*i].solids.iter().zip(0..);
+                    let left =
+                        solids.filter_map(|(owner, t): (_, u32)| owner.is_none().then_some(t));
+                    let left: Arc<[u32]> = left.collect();
+                    Part {
+                        triangles: (!left.is_empty()).then_some(left),
+                        ..part(i)
+                    }
+                })
+                .collect();
+            let Some(geometry) = self.geometry(&parts) else {
                 continue;
             };
-            let name = own_name(&self.scene.meshes[meshes[0]]);
-            let at = self.add(Region {
+            let area = self.area(&left);
+            let region = Region {
                 id,
-                name,
-                parts: list,
+                name: own_name(&self.scene.meshes[first]),
+                parts,
                 geometry,
-            });
-            for i in meshes {
-                let count = self.scene.meshes[i].indices.len() / 3;
-                let solids = &mut self.claims[i].solids;
-                solids.resize(count, None);
-                for owner in solids.iter_mut().filter(|o| o.is_none()) {
-                    *owner = Some(at);
-                }
+            };
+            let at = self.add(region, area);
+            for i in free {
+                self.claims[i].own = Some(at);
                 if self.claims[i].is_stale {
                     self.out.regions[at].state = RegionState::Stale;
                 }
@@ -451,52 +505,68 @@ impl Work<'_> {
     fn cover(&mut self) {
         let mut kept: HashMap<BufferKey, Vec<Slices>> = HashMap::new();
         for (mesh, claims) in self.scene.meshes.iter().zip(&self.claims) {
-            if mesh.color[3] <= 0.0 {
+            let count = mesh.indices.len() / 3;
+            if mesh.color[3] <= 0.0 || count == 0 {
                 self.out.cover.push(Cover::Nothing);
                 continue;
             }
-            let faces = claims.faces.iter().copied().chain(std::iter::repeat(None));
-            let owners = claims.solids.iter().zip(faces);
-            let owners: Vec<usize> = owners.filter_map(|(solid, face)| face.or(*solid)).collect();
-            let Some(&first) = owners.first() else {
-                self.out.cover.push(Cover::Nothing);
-                continue;
-            };
-            if owners.iter().all(|o| *o == first) {
-                self.out.cover.push(Cover::Whole(first));
+            if let Some(own) = claims
+                .own
+                .filter(|_| claims.solids.is_empty() && claims.faces.is_empty())
+            {
+                self.out.cover.push(Cover::Whole(own));
                 continue;
             }
-            let names = owners.iter().map(|o| self.out.regions[*o].region.id);
-            let names: Vec<RegionId> = names.collect();
+            let owners: Vec<usize> = (0..count).filter_map(|t| claims.owner(t)).collect();
+            let (pattern, regions) = numbered(&owners);
+            if regions.len() < 2 {
+                let one = regions.first().copied();
+                (self.out.cover).push(one.map_or(Cover::Nothing, Cover::Whole));
+                continue;
+            }
             let key = BufferKey::of(mesh);
             let list = kept.entry(key).or_default();
-            let known = |s: &Slices| s.owners == names && s.vertices.strong_count() > 0;
+            let known = |s: &Slices| s.pattern == pattern && s.vertices.strong_count() > 0;
             let at = if let Some(at) = list.iter().position(known) {
                 at
             } else {
                 let old = self.memory.slices.get_mut(&key);
                 let old = old.and_then(|l| Some(l.swap_remove(l.iter().position(known)?)));
-                list.push(old.unwrap_or_else(|| slice(mesh, names)));
+                list.push(old.unwrap_or_else(|| slice(mesh, pattern, regions.len())));
                 list.len() - 1
             };
-            let slices = list[at].lists.iter().filter_map(|(id, indices)| {
-                let mesh = CpuMesh {
-                    indices: Arc::clone(indices),
-                    ..mesh.clone()
-                };
-                Some((*self.out.places.get(id)?, mesh))
-            });
-            self.out.cover.push(Cover::Split(slices.collect()));
+            let lists = list[at].lists.iter().cloned();
+            self.out
+                .cover
+                .push(Cover::Split(regions.into_iter().zip(lists).collect()));
         }
         self.memory.slices = kept;
+    }
+
+    /// Finds what the faces without a material are on.
+    fn look_under_faces(&mut self) {
+        for face in self.out.bare.values_mut() {
+            for part in &face.region.parts {
+                let Some(&i) = self.index.get(&part.mesh) else {
+                    continue;
+                };
+                let claims = &self.claims[i];
+                if let Some(some) = &part.triangles {
+                    let owners = some.iter().filter_map(|t| claims.owner(*t as usize));
+                    face.on.extend(owners);
+                } else {
+                    let count = self.scene.meshes[i].indices.len() / 3;
+                    face.on.extend((0..count).filter_map(|t| claims.owner(t)));
+                }
+            }
+        }
     }
 
     fn check_interfaces(&mut self) {
         for interface in &self.map.interfaces {
             let mut sides = [false; 2];
             for (k, side) in interface.sides.iter().enumerate() {
-                let region = self.out.places.get(&side.region);
-                let whole = region.map(|at| self.out.regions[*at].region.geometry);
+                let whole = self.out.shape(side.region).map(|r| r.geometry);
                 let now = if side.faces.is_empty() {
                     whole
                 } else {
@@ -511,30 +581,66 @@ impl Work<'_> {
                     });
                 }
             }
-            let mut patch = false;
-            if let Some(there) = &interface.patch
-                && sides == [true; 2]
-            {
-                patch = there.holds(self.scene, &interface.sides);
-                if !patch {
-                    self.out.problems.push(Problem::PatchStale(interface.id));
-                }
-            }
-            self.out.interfaces.push(CheckedInterface { sides, patch });
+            let there = interface.patch.as_ref().filter(|_| sides == [true; 2]);
+            let places = there.and_then(|_| places(self.scene, &interface.sides));
+            self.out.patches.push(places);
+            self.out.interfaces.push(CheckedInterface {
+                sides,
+                patch: false,
+            });
         }
+        self.out.check_patches(self.map, self.scene);
     }
 }
 
-fn slice(mesh: &CpuMesh, owners: Vec<RegionId>) -> Slices {
-    let mut lists: BTreeMap<RegionId, Vec<u32>> = BTreeMap::new();
-    for (triangle, owner) in mesh.indices.as_chunks::<3>().0.iter().zip(&owners) {
-        lists.entry(*owner).or_default().extend(triangle);
+/// Numbers in place of regions, as they come first, and the region of each number.
+fn numbered(owners: &[usize]) -> (Vec<u32>, Vec<usize>) {
+    let mut regions = Vec::new();
+    let mut numbers: HashMap<usize, u32> = HashMap::new();
+    let mut last = None;
+    let pattern = owners.iter().map(|owner| match last {
+        Some((region, number)) if region == *owner => number,
+        _ => {
+            let number = *numbers.entry(*owner).or_insert_with(|| {
+                regions.push(*owner);
+                regions.len() as u32 - 1
+            });
+            last = Some((*owner, number));
+            number
+        }
+    });
+    (pattern.collect(), regions)
+}
+
+fn slice(mesh: &CpuMesh, pattern: Vec<u32>, count: usize) -> Slices {
+    let mut lists: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for (triangle, number) in mesh.indices.as_chunks::<3>().0.iter().zip(&pattern) {
+        if let Some(list) = lists.get_mut(*number as usize) {
+            list.extend(triangle);
+        }
     }
     Slices {
-        owners,
+        pattern,
         vertices: Arc::downgrade(&mesh.vertices),
-        lists: lists.into_iter().map(|(id, l)| (id, l.into())).collect(),
+        lists: lists.into_iter().map(Into::into).collect(),
     }
+}
+
+/// The regions of each group that has any, by their places.
+fn grouped(map: &MaterialMap, checked: &Checked) -> Vec<(Group, Vec<usize>)> {
+    let materials = map
+        .materials
+        .iter()
+        .map(|m| Group::Material(Arc::clone(&m.id)));
+    let rest = [Group::Missing, Group::Conflicting, Group::Stale];
+    let mut by: HashMap<Group, Vec<usize>> = HashMap::new();
+    for (at, region) in checked.regions.iter().enumerate() {
+        by.entry(checked.group(map, region)).or_default().push(at);
+    }
+    let groups = materials.chain(rest);
+    groups
+        .filter_map(|group| Some((group.clone(), by.remove(&group)?)))
+        .collect()
 }
 
 impl Checked {
@@ -562,6 +668,56 @@ impl Checked {
         self.places.get(&id).copied()
     }
 
+    /// The places of the regions that a name is seen in: its own, or those of what a face without a
+    /// material is on.
+    pub(crate) fn seen_in(&self, id: RegionId) -> impl Iterator<Item = usize> {
+        let on = self.bare.get(&id).into_iter().flat_map(|f| &f.on).copied();
+        self.place(id).into_iter().chain(on)
+    }
+
+    /// A region by its name, also a face without a material.
+    pub(crate) fn shape(&self, id: RegionId) -> Option<&Region> {
+        let own = self.region(id).map(|r| &r.region);
+        own.or_else(|| self.bare.get(&id).map(|f| &f.region))
+    }
+
+    /// The parts of a face without a material.
+    pub(crate) fn bare_parts(&self, id: RegionId) -> Option<&[Part]> {
+        self.bare.get(&id).map(|f| f.region.parts.as_slice())
+    }
+
+    /// Which patches are where their sides are, by the places of the interfaces.
+    fn patches_there(&self, map: &MaterialMap, scene: &Scene3dData) -> Vec<bool> {
+        let place = |i: usize| scene.meshes.get(i).map(|m| m.transform);
+        let all = map.interfaces.iter().zip(&self.patches);
+        all.map(|(interface, sides)| {
+            let now = sides.and_then(|[a, b]| Some([place(a)?, place(b)?]));
+            let patch = interface.patch.as_ref();
+            patch.zip(now).is_some_and(|(p, now)| p.holds(&now))
+        })
+        .collect()
+    }
+
+    /// Looks again at what can change when meshes move, and tells whether anything did.
+    pub(crate) fn is_moved(&self, map: &MaterialMap, scene: &Scene3dData) -> bool {
+        let there = self.patches_there(map, scene);
+        !self.interfaces.iter().map(|i| i.patch).eq(there)
+    }
+
+    /// Brings the patches up to date with where the meshes are.
+    pub(crate) fn check_patches(&mut self, map: &MaterialMap, scene: &Scene3dData) {
+        let there = self.patches_there(map, scene);
+        self.problems
+            .retain(|p| !matches!(p, Problem::PatchStale(_)));
+        let all = self.interfaces.iter_mut().zip(&map.interfaces);
+        for ((state, interface), there) in all.zip(there) {
+            state.patch = there;
+            if !there && interface.patch.is_some() && state.is_current() {
+                self.problems.push(Problem::PatchStale(interface.id));
+            }
+        }
+    }
+
     /// The group of a region of this check, by the map it was made from.
     pub fn group(&self, map: &MaterialMap, region: &CheckedRegion) -> Group {
         let material = region.material.and_then(|m| map.materials.get(m));
@@ -577,22 +733,10 @@ impl Checked {
         }
     }
 
-    /// The regions of each group that has any: the materials in the order of the map, then what
-    /// has none.
-    pub fn groups(&self, map: &MaterialMap) -> Vec<(Group, Vec<&CheckedRegion>)> {
-        let materials = map
-            .materials
-            .iter()
-            .map(|m| Group::Material(Arc::clone(&m.id)));
-        let rest = [Group::Missing, Group::Conflicting, Group::Stale];
-        let mut by: HashMap<Group, Vec<&CheckedRegion>> = HashMap::new();
-        for region in &self.regions {
-            by.entry(self.group(map, region)).or_default().push(region);
-        }
-        let groups = materials.chain(rest);
-        groups
-            .filter_map(|group| Some((group.clone(), by.remove(&group)?)))
-            .collect()
+    /// The regions of each group that has any, by their places in [`Self::regions`]: the materials in the
+    /// order of the map, then what has none.
+    pub fn groups(&self) -> &[(Group, Vec<usize>)] {
+        &self.groups
     }
 }
 

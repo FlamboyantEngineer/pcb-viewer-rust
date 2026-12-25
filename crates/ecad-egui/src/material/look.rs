@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 
 use ecad_field::V3;
-use ecad_field::geometry::{add, cross, sub};
+use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
+use pcb_scene3d::math::clip_convex;
 
 use super::{Coloring, Mark, Material, RegionState};
 
@@ -25,16 +26,24 @@ const PALETTE: [[u8; 3]; 12] = [
     [0xdd, 0xcc, 0x99],
 ];
 
+/// How each round of the palette differs from the first: toward black or white, and by which share.
+const ROUNDS: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.0, 0.4),
+    (255.0, 0.5),
+    (0.0, 0.2),
+    (255.0, 0.25),
+    (0.0, 0.6),
+    (255.0, 0.75),
+];
+
 /// The colour of a slot. After each round of the palette the next one is darker or lighter.
 fn slot_color(slot: usize) -> Color32 {
     let [r, g, b] = PALETTE[slot % PALETTE.len()];
+    let (toward, share) = ROUNDS[slot / PALETTE.len() % ROUNDS.len()];
     let shade = |v: u8| {
         let v = f32::from(v);
-        (match slot / PALETTE.len() % 3 {
-            0 => v,
-            1 => v * 0.6,
-            _ => v + (255.0 - v) * 0.5,
-        }) as u8
+        (v + (toward - v) * share) as u8
     };
     Color32::from_rgb(shade(r), shade(g), shade(b))
 }
@@ -208,9 +217,14 @@ impl Mark {
         let color = self.color();
         let fill = |points, color| Shape::convex_polygon(points, color, Stroke::NONE);
         let mut out = vec![fill(points.to_vec(), color.gamma_multiply(self.strength()))];
+        let flat = points.iter().map(|p| [p.x, p.y, 0.0].map(f64::from));
+        let flat: Vec<V3> = flat.collect();
         for across in self.across() {
-            let stripes = stripes(points, *across, 7.0);
-            out.extend(stripes.into_iter().map(|s| fill(s, color)));
+            let across = [across.x, across.y, 0.0].map(f64::from);
+            for stripe in stripes(&flat, across, 7.0) {
+                let points = stripe.iter().map(|p| pos2(p[0] as f32, p[1] as f32));
+                out.push(fill(points.collect(), color));
+            }
         }
         out
     }
@@ -227,30 +241,19 @@ impl Mark {
             add(sum, cross(sub(*a, *first), sub(*b, *first)))
         });
         let [x, y, z] = normal.map(f64::abs);
-        let (u, v, up) = if z >= x.max(y) {
-            (0, 1, 2)
+        let (u, v) = if z >= x.max(y) {
+            (0, 1)
         } else if y >= x {
-            (0, 2, 1)
+            (0, 2)
         } else {
-            (1, 2, 0)
+            (1, 2)
         };
-        if normal[up] == 0.0 {
-            return Vec::new();
-        }
-        let flat = shape.iter().map(|p| pos2(p[u] as f32, p[v] as f32));
-        let flat: Vec<Pos2> = flat.collect();
-        let lift = |p: Pos2| {
-            let mut out = [0.0; 3];
-            (out[u], out[v]) = (f64::from(p.x), f64::from(p.y));
-            let slope = normal[u] * (out[u] - first[u]) + normal[v] * (out[v] - first[v]);
-            out[up] = first[up] - slope / normal[up];
-            out
-        };
-        let all = self
-            .across()
-            .iter()
-            .flat_map(|across| stripes(&flat, *across, step as f32));
-        all.map(|s| s.into_iter().map(lift).collect()).collect()
+        let across = self.across().iter().map(|way| {
+            let mut across = [0.0; 3];
+            (across[u], across[v]) = (f64::from(way.x), f64::from(way.y));
+            across
+        });
+        across.flat_map(|a| stripes(shape, a, step)).collect()
     }
 }
 
@@ -260,36 +263,23 @@ pub(crate) fn period(area: f64) -> f32 {
 }
 
 /// The share of a step that a stripe takes.
-const STRIPE: f32 = 0.25;
+const STRIPE: f64 = 0.25;
 
 /// The parts of a convex shape in stripes across `across`, one every `every`.
-fn stripes(points: &[Pos2], across: egui::Vec2, every: f32) -> Vec<Vec<Pos2>> {
-    let across = across.normalized();
-    let height = |p: &Pos2| p.to_vec2().dot(across) / every;
-    let low = points.iter().map(height).fold(f32::INFINITY, f32::min);
-    let high = points.iter().map(height).fold(f32::NEG_INFINITY, f32::max);
+fn stripes(shape: &[V3], across: V3, every: f64) -> Vec<Vec<V3>> {
+    let way = scaled(across, 1.0 / (length(across) * every));
+    let height = |p: V3| dot(p, way);
+    let heights = || shape.iter().map(|p| height(*p));
+    let low = heights().fold(f64::INFINITY, f64::min);
+    let high = heights().fold(f64::NEG_INFINITY, f64::max);
     // Without a size there is no number of stripes.
     if !(low.is_finite() && high.is_finite()) || high - low > 2000.0 {
         return Vec::new();
     }
-    // The part of a shape where `sign * (height - level)` is not negative.
-    let keep = |shape: &[Pos2], level: f32, sign: f32| {
-        let mut out = Vec::new();
-        for (a, b) in shape.iter().zip(shape.iter().cycle().skip(1)) {
-            let (from, to) = (sign * (height(a) - level), sign * (height(b) - level));
-            if from >= 0.0 {
-                out.push(*a);
-            }
-            if (from >= 0.0) != (to >= 0.0) {
-                out.push(a.lerp(*b, from / (from - to)));
-            }
-        }
-        out
-    };
     let levels = low.floor() as i32..=high.floor() as i32;
-    let stripes = levels.map(|level| {
-        let above = keep(points, level as f32, 1.0);
-        keep(&above, level as f32 + STRIPE, -1.0)
+    let stripes = levels.map(f64::from).map(|level| {
+        let above = clip_convex(shape, |p| height(p) - level);
+        clip_convex(&above, |p| level + STRIPE - height(p))
     });
     stripes.filter(|s| s.len() > 2).collect()
 }
@@ -305,11 +295,11 @@ mod tests {
     /// PV-MAT-3.2
     #[test]
     fn colours_differ_and_stay_when_a_material_is_appended() {
-        let ids: Vec<String> = (0..36).map(|i| format!("material-{i}")).collect();
+        let ids: Vec<String> = (0..84).map(|i| format!("material-{i}")).collect();
         let all = colors(&materials(&ids), Coloring::Distinct);
         let different: BTreeSet<_> = all.iter().map(Color32::to_array).collect();
-        assert_eq!(different.len(), 36);
-        for n in 0..36 {
+        assert_eq!(different.len(), 84);
+        for n in 0..84 {
             assert_eq!(colors(&materials(&ids[..n]), Coloring::Distinct), all[..n]);
         }
     }

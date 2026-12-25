@@ -98,18 +98,25 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 ## PV-CONTACT-6 In the 3D view
 
 - **6.1** `ContactPanel` lists the pairs of a report: overlaps from the thickest, unresolved ones, contacts
-  from the largest, then gaps from the smallest. It lists 500 at most and counts the rest.
-- **6.2** `ContactFilter` leaves out pairs by class, body, gap and thickness of the overlap. Pairs that are
+  from the largest, then gaps from the smallest. It lists all, and lays out those in view.
+- **6.2** `ContactFilter` leaves out pairs by class, body, gap and thickness of the overlap. The largest gap
+  holds for small gaps and for pairs that are apart, not for those that touch or are unresolved. Pairs that are
   apart are left out until asked for. A picked pair stays picked while a filter hides it.
 - **6.3** A click on a row picks the pair; a second one, or **Focus**, asks the host to bring it into view.
-  Below the list are the numbers of the pair, the pairs not checked yet, open bodies and those
-  without geometry.
-- **6.4** `PairLook::colored` gives the two bodies their own colours and fades the others. The buffers are
-  shared with the scene, so nothing is uploaded again.
+  Below the list are the numbers of the pair, the pairs not checked yet, and how many bodies are
+  open or without geometry, with their names in a list that opens. A picked pair without a result is not
+  checked yet, not in the assembly, without geometry or not near, and the panel says which.
+- **6.4** `PairLook::highlight` gives the two bodies their own colours and fades the others, for
+  `Scene3dView::set_highlight`. It holds for every surface, a board with its copper and mask too, and for
+  cut faces. Clicks and probes find the two bodies, also through what is faded. The scene stays as it is: its
+  layers and materials go on, and nothing is uploaded again.
 - **6.5** `PairLook::paint` draws areas, lines, points, the crossing of an overlap, or the shortest way with its
-  length, over the scene and through what is in front. `PairLook::focus` moves the camera there and keeps its
+  length, over the scene and through what is in front. What goes past the eye or the borders of the view is
+  cut there, and the length stays within the view. `PairLook::focus` moves the camera there and keeps its
   direction.
 - **6.6** What is drawn has no part in what is checked: a hidden body stays in the report.
+- **6.7** `ContactPanel::unit` and `PairLook::unit` choose what is written in: millimetres, inches or mils.
+  Lengths and areas have the digits that count, as in [MEASURE.md](MEASURE.md).
 
 ## PV-CONTACT-7 Size
 
