@@ -5,7 +5,7 @@ use std::fmt;
 use ecad_model::board::NetId;
 use ecad_model::layer::Layer;
 
-use super::HoleRef;
+use super::{HoleRef, Origin};
 
 /// What a finding means for the solids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -86,6 +86,14 @@ pub enum Finding {
     },
     /// The depth of a plug is not known; it reaches a third into the hole.
     PlugDepth(HoleRef),
+    /// A cap thicker than a quarter of its hole was thinned to that, so that both caps and a
+    /// fill have room.
+    CapThinned {
+        /// The hole.
+        hole: HoleRef,
+        /// The thickness used, millimetres.
+        thickness: f64,
+    },
     /// A cap over a hole without a fill. The cap was built over the empty hole.
     CapWithoutFill(HoleRef),
     /// A via without a drill diameter joins its layers in the board and has no solid that does.
@@ -96,6 +104,8 @@ pub enum Finding {
     HoleSpan(usize),
     /// A zone without its poured copper.
     ZoneWithoutFill(usize),
+    /// A track or a copper graphic without a width. It is not built.
+    NoWidth(Origin),
     /// A plated edge that was left out, or a part of it.
     PlatedEdge {
         /// Index in `Board::plated_edges`.
@@ -137,11 +147,13 @@ impl Finding {
             Self::AssumedThickness { .. }
             | Self::ResinInGaps(_)
             | Self::Castellated(_)
+            | Self::CapThinned { .. }
             | Self::PlugDepth(_) => Severity::Assumed,
             Self::NoOutline
             | Self::FillMaterial { .. }
             | Self::ViaWithoutDrill(_)
             | Self::ZoneWithoutFill(_)
+            | Self::NoWidth(_)
             | Self::EdgeWithoutNet(_)
             | Self::CopperWithoutNet { .. } => Severity::Missing,
             Self::CoatingsNotBuilt | Self::RegionNotBuilt(_) => Severity::Unsupported,
@@ -213,6 +225,10 @@ impl fmt::Display for Finding {
                     "no depth for the plug of {hole}, a third of the hole was used"
                 )
             }
+            Self::CapThinned { hole, thickness } => write!(
+                f,
+                "the caps of {hole} are {thickness:.4} mm thick, a quarter of the hole"
+            ),
             Self::CapWithoutFill(hole) => write!(f, "{hole} is capped and not filled"),
             Self::ViaWithoutDrill(i) => write!(f, "via:{i} has no drill, so no wall"),
             Self::ViaSpan(i) => {
@@ -228,6 +244,7 @@ impl fmt::Display for Finding {
                 )
             }
             Self::ZoneWithoutFill(i) => write!(f, "zone:{i} has no poured copper"),
+            Self::NoWidth(origin) => write!(f, "{origin} has no width, not built"),
             Self::PlatedEdge { edge, problem } => write!(f, "plated edge {edge}: {problem}"),
             Self::EdgeWithoutNet(edge) => write!(f, "plated edge {edge} has no net"),
             Self::CopperWithoutNet { layer, solids } => {

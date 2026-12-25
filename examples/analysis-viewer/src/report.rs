@@ -84,7 +84,6 @@ fn write_report(
         "solid", "role", "net", "thick mm", "from", "volume mm3", "z from", "to"
     )?;
     for solid in &analysis.solids {
-        let (bottom, top) = solid.depths();
         writeln!(
             out,
             "{:<30} {:<16} {:<8} {:>9.4} {:<7} {:>12.6} {:>9.4} {:>9.4}",
@@ -96,8 +95,8 @@ fn write_report(
             solid.thickness,
             source_name(solid),
             solid.volume(),
-            bottom,
-            top
+            solid.bottom,
+            solid.top
         )?;
     }
     writeln!(out, "\nconductors, isolated from each other")?;
