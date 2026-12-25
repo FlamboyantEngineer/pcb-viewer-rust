@@ -4,6 +4,7 @@ use ecad_field::geometry::{V3, add, dot, length, scaled, sub};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::handle::{END_ON, nearest};
+use super::instance::corners;
 use super::{Projection, Scene3dView};
 
 /// How long an arrow is on the screen when it is seen from the side, in points.
@@ -385,16 +386,12 @@ impl Scene3dView {
 
 /// The corners of a box that a transform placed, and the lines between them.
 pub(super) fn box_lines(corner: impl Fn(V3) -> V3, low: V3, high: V3) -> Vec<[V3; 2]> {
-    let at = |i: usize| {
-        corner(std::array::from_fn(|k| {
-            if i >> k & 1 == 0 { low[k] } else { high[k] }
-        }))
-    };
+    let at = corners(low, high).map(corner);
     let mut lines = Vec::with_capacity(12);
     for i in 0..8_usize {
         for k in 0..3 {
             if i >> k & 1 == 0 {
-                lines.push([at(i), at(i | 1 << k)]);
+                lines.push([at[i], at[i | 1 << k]]);
             }
         }
     }

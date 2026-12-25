@@ -1,6 +1,6 @@
 //! Where the instances of an assembly are, and moving them without touching their geometry.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use ecad_field::Transform;
@@ -38,14 +38,36 @@ pub(super) struct Instance {
     pub bounds: Box3,
 }
 
+/// A scene from which meshes were left out ([`Scene3dData::filtered`]), as it was with them. It keeps
+/// its bounds.
+#[derive(Debug, Clone)]
+pub(super) struct Whole {
+    pub arrangement: u64,
+    pub bounds: Box3,
+    /// The box of instance 0, which stays where it is.
+    pub own: Box3,
+}
+
+/// The eight corners of a box. The bits of the place of a corner tell the axes on which it is high.
+pub(super) fn corners<T: Copy>(low: [T; 3], high: [T; 3]) -> [[T; 3]; 8] {
+    std::array::from_fn(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { low[k] } else { high[k] }))
+}
+
+/// The box around boxes, of which some may be empty.
+pub(super) fn joined<'a>(boxes: impl IntoIterator<Item = &'a Box3>) -> Box3 {
+    boxes.into_iter().fold(EMPTY_BOX, |mut all, b| {
+        join(&mut all, b);
+        all
+    })
+}
+
 /// The box around a box that a transform turned.
 fn turned(b: &Box3, by: &[f32; 16]) -> Box3 {
     let mut out = EMPTY_BOX;
     if b.0[0] > b.1[0] {
         return out;
     }
-    for corner in 0..8 {
-        let p = std::array::from_fn(|k| if corner >> k & 1 == 0 { b.0[k] } else { b.1[k] });
+    for p in corners(b.0, b.1) {
         grow(&mut out, apply(by, p));
     }
     out
@@ -148,10 +170,43 @@ impl Scene3dData {
             return i.bounds;
         }
         let own = self.meshes.iter().filter(|m| m.id.instance == instance);
-        own.fold(EMPTY_BOX, |mut b, m| {
-            join(&mut b, &m.bounds);
-            b
+        joined(own.map(|m| &m.bounds))
+    }
+
+    /// What to remember of this scene when meshes are left out.
+    pub(super) fn whole(&self) -> Whole {
+        self.whole.clone().unwrap_or_else(|| Whole {
+            arrangement: self.arrangement,
+            bounds: self.bounds,
+            own: self.instance_box(0),
         })
+    }
+
+    /// The bounds that the scene has now are those with the meshes that were left out.
+    pub(super) fn bounds_changed(&mut self) {
+        if let Some(whole) = &mut self.whole {
+            (whole.arrangement, whole.bounds) = (self.arrangement, self.bounds);
+        }
+    }
+
+    /// The box around all meshes, those that were left out too.
+    fn all_bounds(&self) -> Box3 {
+        let mut all = joined(self.meshes.iter().map(|m| &m.bounds));
+        let Some(whole) = &self.whole else {
+            return all;
+        };
+        if whole.arrangement == self.arrangement {
+            return whole.bounds;
+        }
+        join(&mut all, &whole.own);
+        let shown: HashSet<MeshId> = self.meshes.iter().map(|m| m.id).collect();
+        for instance in self.instances.values() {
+            let place = m32(instance.placement.matrix());
+            for (_, part) in instance.parts.iter().filter(|(id, _)| !shown.contains(id)) {
+                join(&mut all, &turned(&part.bounds, &place));
+            }
+        }
+        all
     }
 
     /// Moves an instance. Its geometry, its [`Self::instance_revision`] and the revision of the scene
@@ -181,8 +236,11 @@ impl Scene3dData {
         let places: HashMap<_, _> = (before.iter().filter(own))
             .filter_map(|m| Some((bits(m), changed.parts.get(&m.id)?.transform)))
             .collect();
-        let mut parts = HashMap::new();
-        changed.bounds = EMPTY_BOX;
+        // Those that were left out of the scene stay.
+        let shown: HashSet<MeshId> = before.iter().map(|m| m.id).collect();
+        let mut parts = HashMap::clone(&changed.parts);
+        parts.retain(|id, _| !shown.contains(id));
+        changed.bounds = joined(parts.values().map(|p| &p.bounds));
         for mesh in self.meshes.iter().filter(own) {
             let Some(transform) = places.get(&bits(mesh)).copied() else {
                 continue;
@@ -238,9 +296,7 @@ impl Scene3dData {
         for component in &components {
             self.components.insert(*component, EMPTY_BOX);
         }
-        self.bounds = EMPTY_BOX;
         for mesh in &self.meshes {
-            join(&mut self.bounds, &mesh.bounds);
             let id = mesh.component.filter(|c| components.contains(c));
             if let Some(bounds) = id.and_then(|c| self.components.get_mut(&c)) {
                 join(bounds, &mesh.bounds);
@@ -250,23 +306,33 @@ impl Scene3dData {
             self.sides.insert(*component, seen_side(*side, &placement));
         }
         self.arrangement = arrangement(&self.instances);
+        self.bounds = self.all_bounds();
         self.generation = next_generation();
         Ok(())
     }
 }
 
 /// A number for where all instances are. The same places give the same number, so what was made for
-/// an arrangement is right again when a drag is cancelled.
+/// an arrangement is right again when a drag is cancelled or undone.
 pub(super) fn arrangement(instances: &BTreeMap<u32, Instance>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::hash::DefaultHasher::new();
     for (number, instance) in instances {
         number.hash(&mut hasher);
-        instance
-            .placement
-            .matrix()
-            .map(f64::to_bits)
-            .hash(&mut hasher);
+        // A host appends with a matrix of its own, whose last bits those of the same pose need not be.
+        let same = |p: Pose| p.transform().ok().and_then(|t| Pose::from_transform(&t));
+        let bits = |v: &f64| (v + 0.0).to_bits();
+        match instance.pose.map(|p| same(p).unwrap_or(p)) {
+            Some(pose) => [pose.position, pose.rotation]
+                .as_flattened()
+                .iter()
+                .for_each(|v| bits(v).hash(&mut hasher)),
+            None => instance
+                .placement
+                .matrix()
+                .map(|v| bits(&v))
+                .hash(&mut hasher),
+        }
     }
     hasher.finish()
 }
