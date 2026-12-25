@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
 use ecad_egui::field::{ResultSurface, SurfaceSamples};
 use ecad_egui::review::Difference;
-use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, ViewPreset};
+use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, Surface, ViewPreset};
 use ecad_egui::{FieldLayer, Projection};
 use ecad_field::phasor::Complex;
 use ecad_field::trace::{in_volume, trace};
@@ -462,6 +462,28 @@ fn lines_at_a_masked_corner() -> Result<Step, Failed> {
     })
 }
 
+/// The plate as glass. The values on it have the colours of the scale all the same.
+fn on_glass() -> Result<Step, Failed> {
+    let (scene, id) = plate();
+    let mut scene = Arc::unwrap_or_clone(scene);
+    for mesh in &mut scene.meshes {
+        mesh.color = [0.1, 0.2, 0.9, 0.5];
+        mesh.surface = Surface::Model;
+    }
+    let mut made = layer(&scene)?;
+    made.on_triangles(&scene, id, Samples::new(vec![10.0, 50.0]))?;
+    let places = [([1.5, -1.0, 0.0], 10.0), ([-1.5, 1.0, 0.0], 50.0)];
+    Ok(Step {
+        name: "on-glass".into(),
+        scene: Arc::new(scene),
+        layers: vec![Arc::new(made)],
+        places: places.map(|(p, v)| (p, Reading::Value(v))).to_vec(),
+        values: None,
+        lines: None,
+        against: None,
+    })
+}
+
 /// A flat body over the plate that is seen through: its near face alone, then with its far face, whose
 /// triangles come after those of the near one and then before them.
 fn seen_through() -> Result<Vec<Step>, Failed> {
@@ -527,6 +549,7 @@ fn all() -> Result<Vec<Step>, Failed> {
     steps.extend(cycles()?);
     steps.extend(two_boards()?);
     steps.push(lines_at_a_masked_corner()?);
+    steps.push(on_glass()?);
     steps.extend(seen_through()?);
     Ok(steps)
 }
@@ -717,7 +740,7 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 45);
+        assert_eq!(steps.len(), 46);
         for s in &steps {
             let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
             let against = s.against.as_ref().map_or(0, |a| a.places.len());
