@@ -229,7 +229,12 @@ impl Snapshot {
         let shape = (&b.outlines, &b.cutouts, &b.stack_regions, b.thickness);
         let look = (&b.mask_color, &b.silkscreen_color, &b.finish);
         let stack = (&b.stackup, b.copper_layer_count, &b.negative_planes);
-        add("board", vec![hashed(&(shape, look, stack))]);
+        let edges = b.plated_edges.iter().map(|e| {
+            let place = (e.contour, e.part, e.span, e.thickness);
+            hashed(&(place, self.net(e.net)))
+        });
+        let plating = (sorted(edges), &b.plating);
+        add("board", vec![hashed(&(shape, look, stack, plating))]);
         add("rules", vec![hashed(&(&self.rules, &b.length_rules))]);
         let nets = b.nets.iter().enumerate();
         let nets = nets.filter(|(i, _)| !except.nets.contains(i));
