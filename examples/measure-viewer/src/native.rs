@@ -1,7 +1,5 @@
 //! The native window and its command line.
 
-use eframe::egui;
-
 use crate::capture::Capture;
 use crate::known::check;
 use crate::viewer::Viewer;
@@ -18,36 +16,19 @@ measure-viewer --capture DIR
 ///
 /// # Errors
 /// A message for the terminal.
-pub fn run(args: impl Iterator<Item = String>) -> Result<String, String> {
+pub fn run(args: impl Iterator<Item = String>) -> viewer_shell::Outcome {
     let args: Vec<String> = args.collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Measuring bodies of known dimensions")
-            .with_inner_size([1240.0, 760.0]),
-        depth_buffer: 24,
-        renderer: eframe::Renderer::Glow,
-        ..eframe::NativeOptions::default()
-    };
+    let native = viewer_shell::options("Measuring bodies of known dimensions", [1240.0, 760.0]);
     match words[..] {
         [] => {
-            let viewer = Viewer::new()?;
-            eframe::run_native("measure-viewer", native, Box::new(|_| Ok(Box::new(viewer))))
-                .map_err(|e| e.to_string())?;
+            viewer_shell::open("measure-viewer", native, Viewer::new()?)?;
             Ok(String::new())
         }
         ["--check"] => check(),
         ["--capture", folder] => {
-            std::fs::create_dir_all(folder).map_err(|e| format!("{folder}: {e}"))?;
-            let (capture, outcome) = Capture::new(Viewer::new()?, folder.into());
-            eframe::run_native(
-                "measure-viewer",
-                native,
-                Box::new(|_| Ok(Box::new(capture))),
-            )
-            .map_err(|e| e.to_string())?;
-            let closed = |_| "the window closed before every picture was taken".to_owned();
-            outcome.try_recv().map_err(closed)?
+            let capture = Capture::new(Viewer::new()?, viewer_shell::folder(folder)?);
+            viewer_shell::run("measure-viewer", native, capture)
         }
         _ => Err(USAGE.to_owned()),
     }

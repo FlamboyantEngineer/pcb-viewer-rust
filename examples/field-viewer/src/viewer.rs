@@ -1486,6 +1486,7 @@ impl eframe::App for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Case;
 
     fn frame(viewer: &mut Viewer, width: f32) {
         let ctx = egui::Context::default();
@@ -1852,5 +1853,77 @@ mod tests {
         assert!(wave.settled());
         assert_eq!((wave.state().case, wave.state().play), (None, false));
         assert!(wave.scene.camera.distance > 40.0, "the board fits again");
+    }
+
+    /// Shows one frame, clicks on what has this text, and shows two more for the click and what
+    /// follows from it.
+    fn click(ctx: &egui::Context, viewer: &mut Viewer, text: &str) {
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        let mut show = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 600.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| viewer.show(ui));
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let shapes = show(Vec::new());
+        let pos = shapes.iter().find_map(|s| find(&s.shape, text));
+        let pos = pos.unwrap_or_else(|| panic!("{text} is not shown"));
+        show(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            show(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        show(Vec::new());
+        show(Vec::new());
+    }
+
+    #[test]
+    fn another_case_and_the_board_are_seen_as_at_their_start() {
+        let (first, other) = (Case::THINGS[0], Case::MAXWELL[0]);
+        let mut fresh = viewer(&format!("case={}", other.key()));
+        frame(&mut fresh, 1000.0);
+        frame(&mut fresh, 1000.0);
+        let mut v = viewer(&format!(
+            "case={} yaw=12 pitch=3 distance=333 target=50,40,30",
+            first.key()
+        ));
+        let ctx = egui::Context::default();
+        click(&ctx, &mut v, first.text().title);
+        assert_eq!(v.state().orbit.distance, Some(333.0));
+        click(&ctx, &mut v, other.text().title);
+        assert_eq!(v.state().case, Some(other));
+        let (got, want) = (v.state().orbit, fresh.state().orbit);
+        assert_eq!([got.yaw, got.pitch], other.seen_from());
+        assert_eq!((got.distance, got.target), (want.distance, want.target));
+
+        click(&ctx, &mut v, other.text().title);
+        click(&ctx, &mut v, "Board");
+        assert_eq!(v.state().case, None);
+        let start = State::default().orbit;
+        let got = v.state().orbit;
+        assert_eq!([got.yaw, got.pitch], [start.yaw, start.pitch]);
+        let mut board = viewer("");
+        frame(&mut board, 1000.0);
+        frame(&mut board, 1000.0);
+        assert_eq!(got.target, board.state().orbit.target);
     }
 }

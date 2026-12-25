@@ -20,13 +20,15 @@ mod parts;
 #[cfg(not(target_arch = "wasm32"))]
 mod tour;
 mod viewer;
-#[cfg(target_arch = "wasm32")]
-mod web;
 
 pub use document::{Document, Part, Step};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run;
 pub use parts::{BOARD_1, BOARD_2, ENCLOSURE, STANDOFF, SceneError, scene, standoff_features};
 pub use viewer::Viewer;
+
+/// Starts the example on its web page.
 #[cfg(target_arch = "wasm32")]
-pub use web::start;
+pub fn start() {
+    viewer_shell::start("board", |_| Viewer::new());
+}

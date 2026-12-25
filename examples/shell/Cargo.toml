@@ -1,0 +1,23 @@
+[package]
+name = "viewer-shell"
+description = "What the example viewers share: the native window, pictures of it, and the start on a web page"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+
+# The native programs save pictures of themselves.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ecad-raster = { path = "../../crates/ecad-raster" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Location", "Window"] }
+
+[lints]
+workspace = true

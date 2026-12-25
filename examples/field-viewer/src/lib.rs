@@ -41,8 +41,6 @@ mod vectors;
 #[cfg(not(target_arch = "wasm32"))]
 mod verify;
 mod viewer;
-#[cfg(target_arch = "wasm32")]
-mod web;
 
 pub use board::{BoardError, BoardScene, LAYERS, LayerInfo};
 pub use diagnostics::{Along, Checks, Marked};
@@ -53,5 +51,16 @@ pub use physics::{Case, Text};
 pub use state::{Compare, Covered, Cuts, Orbit, Panes, Parts, Sampled, Source, State, StateError};
 pub use vectors::{Copper, Length, Seeds, VectorField};
 pub use viewer::Viewer;
+
+/// Starts the example on its web page in the state that its words give, such as
+/// `?lid=on&field=bump`.
 #[cfg(target_arch = "wasm32")]
-pub use web::start;
+pub fn start() {
+    viewer_shell::start("board", |words| {
+        let mut state = State::default();
+        for word in words {
+            state.set(word).map_err(|e| e.to_string())?;
+        }
+        Viewer::new(state).map_err(|e| e.to_string())
+    });
+}
