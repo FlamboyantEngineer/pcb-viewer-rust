@@ -64,8 +64,6 @@ impl Scene3dData {
             |m: &CpuMesh| (m.id.instance, m.id.component) == (instance, Some(component));
         let bits = |m: &CpuMesh| m.transform.map(f32::to_bits);
         let mut meshes: Vec<CpuMesh> = Vec::with_capacity(self.meshes.len());
-        // Where each mesh of this scene is in the new one.
-        let mut moved = Vec::with_capacity(self.meshes.len());
         let mut index = 0;
         let mut found = false;
         let mut at = 0;
@@ -80,11 +78,9 @@ impl Scene3dData {
             if shows_old {
                 found = true;
                 meshes.extend(new.iter().map(|m| placed_like(m, mesh, &old[0])));
-                moved.resize(at + old.len(), first);
                 at += old.len();
             } else {
                 meshes.push(mesh.clone());
-                moved.push(first);
                 at += 1;
             }
             if is_target(mesh) {
@@ -102,9 +98,6 @@ impl Scene3dData {
             return None;
         }
         let mut out = self.clone();
-        for occluder in &mut out.occluders {
-            *occluder = occluder.moved(moved[occluder.mesh]);
-        }
         // A scene without some of its layers keeps the bounds of the whole.
         let all = joined(meshes.iter().map(|m| m.bounds));
         out.bounds = if joined(self.meshes.iter().map(|m| m.bounds)) == self.bounds {

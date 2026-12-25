@@ -76,8 +76,11 @@ points to.
   scene, or a nominal one where the scene has none.
 - **24.6** A surface of the scene that lies in the plane is seen before the cut face, and the foil before
   the laminate.
-- **24.7** Moving the plane changes no mesh of the scene and uploads none of them again.
-- **24.8** A frame takes on bodies until it has 300 000 triangles; one body is cut as a whole. While
+- **24.7** Moving the plane changes no mesh of the scene and uploads none of them again. While a
+  level plane moves between the same faces of an upright body, its cut face is moved too, neither made nor
+  uploaded again.
+- **24.8** A frame takes on bodies until it has 300 000 triangles, those of the faces it fills included; one
+  body is cut as a whole. While
   bodies are left, the view asks for another frame and shows the faces it has. When all are done, it
   asks for none.
 - **24.9** `Clip::removes` tells whether a point is taken away and `Clip::cuts` whether a mesh is one that
@@ -96,6 +99,7 @@ points to.
   one step from the edge of a gap, the probe has none.
 - **25.5** A probe says whether its value is interpolated.
 - **25.6** A plane with values that lies in the clip plane is seen and probed before the cut faces.
+  Where two planes close an opening, their values are compared by depth.
 - **25.7** The clip leaves a plane with values whole. `FieldPlane::clipped` lets a clip of all bodies cut
   it too.
 - **25.8** A mesh that does not lie in the plane it is given for is refused.

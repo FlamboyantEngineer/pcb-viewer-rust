@@ -89,11 +89,7 @@ impl Scene3dView {
 
     /// How far along the normal at `anchor` the pointer is.
     fn along(&self, plane: &Plane, anchor: V3, rect: Rect, at: Pos2) -> f64 {
-        let ndc = [
-            (at.x - rect.center().x) / (rect.width() / 2.0),
-            (rect.center().y - at.y) / (rect.height() / 2.0),
-        ];
-        let (o, d) = self.camera.ray(ndc, rect.width() / rect.height());
+        let (o, d) = self.ray_at(rect, at);
         let (o, d, n) = (o.map(f64::from), d.map(f64::from), plane.normal());
         if let Some((along, _)) = nearest(anchor, n, o, d) {
             return along;

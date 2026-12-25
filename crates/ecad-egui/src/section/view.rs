@@ -255,7 +255,7 @@ impl SectionView {
             })
         });
         let hit = (self.picker).probe(faces.chain(field), from, scaled(n, -1.0));
-        hit.map(|(_, probe)| probe)
+        hit.map(|(_, probe)| probe.within(section.scene))
     }
 
     /// Draws the section filling the available space.
@@ -360,8 +360,8 @@ impl SectionView {
                 let color = rgb(muted(cap.color));
                 let mut face = Mesh::default();
                 for p in cap.positions() {
-                    let at = section.plane.project(p.map(f64::from));
-                    face.colored_vertex(self.to_screen(rect, at), color);
+                    // They are in coordinates of the plane.
+                    face.colored_vertex(self.camera.to_screen(rect, [p[0], p[1]]), color);
                 }
                 face.indices.extend_from_slice(&cap.indices);
                 picture.faces.push(Shape::mesh(face));

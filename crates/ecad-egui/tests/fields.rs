@@ -747,3 +747,206 @@ fn a_scene_gets_the_same_mesh_names_each_time() {
         assert_eq!(was.name, m.name);
     }
 }
+
+/// A probe and its place in the scene when it was taken.
+fn stays(again: Option<Probe>, first: &Probe) -> Probe {
+    let again = again.expect("the place is still there");
+    for k in 0..3 {
+        let off = (again.world[k] - first.world[k]).abs();
+        assert!(off < 1e-3, "{again:?} is not where {first:?} was");
+    }
+    assert_eq!(again.mesh, first.mesh);
+    again
+}
+
+/// PV-FIELD-5.6
+#[test]
+fn a_pin_keeps_its_place_when_the_triangles_change() {
+    let data = Arc::new(scene());
+    let body = data.meshes.iter().find(|m| m.component == Some(0)).unwrap();
+    let fine = |step: f64| {
+        let surface = FineSurface::of(&data, body.id, step).unwrap();
+        let values: Vec<f32> = surface.points().map(linear).collect();
+        let mut layer = empty(&data);
+        layer
+            .on_fine(&data, &surface, Samples::new(values))
+            .unwrap();
+        Arc::new(layer)
+    };
+    let corners = Arc::new(at_vertices(&data, |m| m.id == body.id, linear));
+    let copper_only = Arc::new(at_vertices(&data, copper, linear));
+    let states = [
+        (vec![fine(0.25)], true),
+        (Vec::new(), false),
+        (vec![Arc::clone(&corners)], true),
+        (vec![fine(0.1)], true),
+        (vec![copper_only], false),
+        (vec![fine(0.25)], true),
+        (vec![corners], true),
+    ];
+    let mut shown = Shown::new(Arc::clone(&data), Vec::new());
+    let hi = body.bounds.1;
+    for start in [0, 2, 3] {
+        shown.view.set_fields(states[start].0.clone());
+        let first = shown.at([0.31, 0.17, hi[2]]).unwrap();
+        is_linear(&first);
+        let mut pin = first.clone();
+        for (layers, has_value) in &states {
+            shown.view.set_fields(layers.clone());
+            pin = stays(shown.view.read_again(&pin), &first);
+            assert_eq!(pin.field.is_some(), *has_value);
+            if *has_value {
+                is_linear(&pin);
+            }
+        }
+    }
+    // A place that is no longer on the body has nothing to read.
+    let mut gone = shown.at([0.31, 0.17, hi[2]]).unwrap();
+    gone.local[2] += 1.0;
+    assert_eq!(shown.view.read_again(&gone), None);
+}
+
+/// PV-FIELD-5.4
+#[test]
+fn a_field_under_a_part_drawn_as_lines_is_probed() {
+    let data = Arc::new(scene());
+    let mut shown = Shown::new(Arc::clone(&data), vec![at_vertices(&data, copper, linear)]);
+    let under_part = [0.0, 0.0, 0.8];
+    assert_eq!(shown.at(under_part).unwrap().field, None);
+    let at = shown.view.project(under_part).unwrap();
+    shown.harness.hover(at.x, at.y);
+    assert_eq!(shown.frame().probe.unwrap().field, None);
+    shown.view.wireframe = true;
+    let events = shown.frame();
+    is_linear(&events.probe.unwrap());
+    assert_eq!(events.hovered, Some(0), "parts are picked by their faces");
+    assert!(shown.view.is_visible(under_part.map(f64::from)));
+    // A part with values of its own is seen by its faces.
+    let on_parts = at_vertices(&data, |m| m.component.is_some(), linear);
+    shown.view.set_fields(vec![Arc::new(on_parts)]);
+    let probe = shown.at(under_part).unwrap();
+    is_linear(&probe);
+    assert_eq!(probe.mesh.unwrap().component, Some(0));
+}
+
+/// PV-FIELD-4.3
+#[test]
+fn a_part_is_hovered_only_when_the_surroundings_let_it_be_seen() {
+    let data = Arc::new(scene());
+    let of_the_bottom = at_vertices(&data, |m| m.component == Some(1), linear);
+    let mut shown = Shown::new(Arc::clone(&data), vec![of_the_bottom]);
+    let mut hovered = |around: Surroundings, at: [f32; 3]| {
+        shown.view.surroundings = around;
+        let at = shown.view.project(at).unwrap();
+        shown.harness.hover(at.x, at.y);
+        shown.frame().hovered
+    };
+    let (top, bottom) = ([0.0, 0.0, 0.8], [-9.0, 0.0, -0.8]);
+    for (around, on_top, below) in [
+        (Surroundings::Solid, Some(0), None),
+        (Surroundings::Hidden, None, Some(1)),
+        (Surroundings::Ghost(0.2), Some(0), Some(1)),
+        (Surroundings::Ghost(0.0), None, Some(1)),
+        (Surroundings::Ghost(1.0), Some(0), None),
+        (Surroundings::Through, Some(0), Some(1)),
+    ] {
+        assert_eq!(hovered(around, bottom), below, "{around:?}");
+        assert_eq!(hovered(around, top), on_top, "{around:?}");
+    }
+    // Without a move of the pointer.
+    assert_eq!(hovered(Surroundings::Hidden, top), None);
+    assert_eq!(hovered(Surroundings::Solid, top), Some(0));
+}
+
+/// PV-FIELD-5.6
+#[test]
+fn a_pin_that_is_not_in_the_picture_is_not_clicked() {
+    let data = Arc::new(scene());
+    let mut shown = Shown::new(Arc::clone(&data), vec![at_vertices(&data, copper, linear)]);
+    let place = [-8.0, 2.0, 0.8];
+    let probe = shown.at(place).unwrap();
+    let layer = data.mesh(probe.mesh.unwrap()).unwrap().layer;
+    shown.view.pins.push(Pin {
+        probe,
+        label: "1".into(),
+    });
+    let at = shown.view.project(place).unwrap();
+    let mut clicked = |change: &mut dyn FnMut(&mut Scene3dView)| {
+        change(&mut shown.view);
+        shown.frame();
+        shown.harness.click(at.x, at.y);
+        shown.frame().pin_clicked
+    };
+    assert_eq!(clicked(&mut |_| {}), Some(0));
+    assert_eq!(clicked(&mut |v| v.layers.set(layer, false)), None);
+    let left = Plane::across([0.0; 3], [-1.0, 0.0, 0.0]).unwrap();
+    let opened = clicked(&mut |v| {
+        v.layers.set_all(true);
+        v.clip = Some(Clip::new(left));
+    });
+    assert_eq!(opened, None);
+    let with_materials = clicked(&mut |v| {
+        v.clip = None;
+        v.set_materials(Some(Arc::default()));
+        v.material_view.active = true;
+    });
+    assert_eq!(with_materials, None);
+    assert_eq!(clicked(&mut |v| v.material_view.active = false), Some(0));
+}
+
+/// PV-ASM-1.6
+#[test]
+fn a_moved_board_takes_its_pin_along_and_leaves_its_plane() {
+    let one = scene();
+    let place = |x: f64| ecad_egui::assembly::Pose::at([x, 0.0, 0.0]);
+    let mut both = Scene3dData::default();
+    for (instance, x) in [(1, -20.0), (2, 20.0)] {
+        let at = place(x).transform().unwrap();
+        both.append(&one, &at, instance, 10 * instance as usize)
+            .unwrap();
+    }
+    let both = Arc::new(both);
+    let level = Plane::across([20.0, 0.0, 4.0], [0.0, 0.0, 1.0]).unwrap();
+    let grid = Grid2::over(&level, [-3.0; 2], [3.0; 2], [2, 2], |_| Reading::Value(7.0));
+    let plane = ecad_egui::FieldPlane::grid(
+        &both,
+        FieldInfo::default(),
+        ColorScale::linear(0.0, 10.0).unwrap(),
+        &Arc::new(grid.unwrap()),
+    );
+    let of_second = at_vertices(&both, |m| m.id.instance == 2 && copper(m), linear);
+    let mut shown = Shown::new(Arc::clone(&both), vec![of_second]);
+    shown.view.camera.projection = Projection::Parallel;
+    shown.view.set_field_planes(vec![Arc::new(plane.unwrap())]);
+    let (on_plane, on_board) = ([20.0, 0.0, 4.0], [12.0, 2.0, 0.8]);
+    let in_air = shown.at(on_plane).unwrap();
+    assert_eq!(in_air.reading, Reading::Value(7.0));
+    let probe = shown.at(on_board).unwrap();
+    assert_eq!(probe.mesh.unwrap().instance, 2);
+    shown.view.pins = [probe, in_air]
+        .map(|probe| Pin {
+            probe,
+            label: String::new(),
+        })
+        .to_vec();
+    let clicked = |shown: &mut Shown, p: [f32; 3]| {
+        shown.frame();
+        let at = shown.view.project(p).unwrap();
+        shown.harness.click(at.x, at.y);
+        shown.frame().pin_clicked
+    };
+    assert_eq!(clicked(&mut shown, on_board), Some(0));
+    assert_eq!(clicked(&mut shown, on_plane), Some(1));
+
+    shown.view.set_instance_pose(2, place(26.0)).unwrap();
+    let left = shown.at(on_plane).unwrap();
+    assert!(left.world[2] < 1.0, "the board below: {left:?}");
+    assert_eq!(clicked(&mut shown, on_plane), None);
+    assert_eq!(clicked(&mut shown, on_board), None);
+    assert_eq!(clicked(&mut shown, [18.0, 2.0, 0.8]), Some(0));
+
+    shown.view.set_instance_pose(2, place(20.0)).unwrap();
+    assert_eq!(shown.at(on_plane).unwrap().reading, Reading::Value(7.0));
+    assert_eq!(clicked(&mut shown, on_board), Some(0));
+    assert_eq!(clicked(&mut shown, on_plane), Some(1));
+}

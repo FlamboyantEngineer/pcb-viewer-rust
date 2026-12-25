@@ -130,6 +130,7 @@ impl DrawingView {
                 parts: vec![b],
             };
             if let Some((_, probe)) = f.picker.probe([candidate], origin, dir) {
+                let probe = probe.within(&f.scene);
                 let silent =
                     probe.reading == ecad_field::Reading::None(ecad_field::Validity::Missing);
                 if !silent {

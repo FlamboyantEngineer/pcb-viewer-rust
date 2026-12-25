@@ -1,13 +1,13 @@
 //! Arrows and lines in the 3D view: which are drawn, and which one is under the pointer.
 
+use std::cell::LazyCell;
 use std::sync::Arc;
 
 use ecad_field::{SnapshotKey, V3};
 use egui::{Pos2, Rect};
 
-use super::fields::Setting;
 use super::samples::{MarkFrame, Marks};
-use super::{Clip, Filter, PickKey, Projection, Scene3dData, Scene3dView};
+use super::{Clip, Filter, PickKey, Projection, Remembered, Scene3dData, Scene3dView};
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{self, VectorLayer, VectorProbe};
 
@@ -19,14 +19,14 @@ const LIFT: f32 = 0.05;
 #[derive(Default)]
 pub(super) struct Vectors {
     layers: Arc<Vec<vectors::Shown>>,
-    last: Option<(PickKey, Setting, Option<VectorProbe>)>,
+    last: Remembered<PickKey, Option<VectorProbe>>,
     pub marks: Marks,
 }
 
 impl Vectors {
     pub fn changed(&mut self) {
-        self.last = None;
-        self.marks.last = None;
+        self.last.forget();
+        self.marks.last.forget();
     }
 
     /// Whether the host gave any, drawn or not.
@@ -143,26 +143,16 @@ impl Scene3dView {
         if self.shows_materials() || !self.vectors.any() {
             return None;
         }
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: shown.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
-        };
-        let setting = self.setting();
-        if let Some((last, with, probe)) = &self.vectors.last
-            && (last, with) == (&key, &setting)
-        {
-            return probe.clone();
+        let key = self.pick_key(rect, shown, at);
+        if let Some(probe) = self.vectors.last.get(&key) {
+            return probe;
         }
         let vectors = self.vector_frame(rect, shown);
-        let fields = self.field_frame(1.0);
-        let seen = |p: V3, front: f64| self.sees(&fields, shown, p, f64::from(LIFT) + front);
+        let (fields, data) = (self.field_frame(1.0), Arc::clone(&self.data));
+        let surfaces = LazyCell::new(|| fields.candidates(&data, shown));
+        let seen = |p: V3, front: f64| self.sees(&surfaces, p, f64::from(LIFT) + front);
         let drawn = vectors.drawn().map(|(i, l)| (i, &*l.0));
         let probe = pick(&vectors.sight, drawn, at, seen);
-        self.vectors.last = Some((key, setting, probe.as_ref().map(|p| p.0.clone())));
-        probe.map(|p| p.0)
+        self.vectors.last.put(key, probe.map(|p| p.0))
     }
 }

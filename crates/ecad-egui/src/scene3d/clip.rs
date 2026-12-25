@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ecad_field::geometry::dot;
 use ecad_field::{FieldError, Plane, V3};
 
-use super::{CpuMesh, MeshId, Scene3dData};
+use super::MeshId;
 
 /// What cuts a scene open: one plane, or two. What lies in front of a plane, on the side its
 /// normal points to, is neither drawn nor picked. The cut bodies get faces in a muted colour of
@@ -92,15 +92,6 @@ impl Clip {
     /// Whether what belongs to no mesh, such as a line in the air, is cut: when everything is.
     pub fn cuts_everything(&self) -> bool {
         self.only.is_none()
-    }
-
-    /// Whether the copper of a highlighted net is cut. It has meshes of its own, which go with
-    /// those of the board on the same layer.
-    pub(super) fn cuts_overlay(&self, overlay: &CpuMesh, scene: &Scene3dData) -> bool {
-        self.cuts_everything()
-            || scene.meshes.iter().any(|m| {
-                m.id.component.is_none() && m.layer_id() == overlay.layer_id() && self.cuts(m.id)
-            })
     }
 
     /// Whether the point at `distance` along a ray is taken away. Far along it rounding counts for

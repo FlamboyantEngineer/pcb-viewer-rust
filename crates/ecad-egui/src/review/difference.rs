@@ -8,6 +8,7 @@ use ecad_field::{
     Interpolation, Mapping, Reading, Registered, Samples, Stated, Validity,
 };
 
+use crate::field::pick::locate;
 use crate::field::{FieldLayer, Part, Probe, SurfaceSamples};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
@@ -394,6 +395,7 @@ impl Difference {
         if probe.cut_face || scene.revision() != self.layer.revision() {
             return None;
         }
+        let at = probe.place(scene)?;
         let read = |layer: &FieldLayer| {
             let own = |p: &&Part| {
                 p.place.own().is_some_and(|m| m.name == probe.name) && p.place.on() == probe.mesh
@@ -405,8 +407,9 @@ impl Difference {
                 Some(mesh) => mesh,
                 None => scene.mesh(probe.mesh?)?,
             };
-            let primitive = probe.primitive as usize;
-            let (weights, at, scale) = (probe.weights, probe.world, layer.scale());
+            // Each layer may divide the surface into triangles of its own.
+            let (primitive, weights) = locate(mesh, at, (probe.primitive, probe.weights))?;
+            let (primitive, scale) = (primitive as usize, layer.scale());
             Some(part.samples.read(mesh, primitive, weights, at, scale).0)
         };
         let [a, b] = &self.fields;

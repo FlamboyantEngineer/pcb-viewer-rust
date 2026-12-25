@@ -19,7 +19,8 @@ use crate::scene3d::{BufferKey, CpuMesh, Orphan, abandon};
 const VERTEX: &str = "\
 in vec3 a_pos;
 uniform mat4 u_vp;
-void main() { gl_Position = u_vp * vec4(a_pos, 1.0); }
+uniform mat4 u_place;
+void main() { gl_Position = u_vp * u_place * vec4(a_pos, 1.0); }
 ";
 const FRAGMENT: &str = "\
 uniform vec3 u_color;
@@ -30,6 +31,7 @@ void main() { o_color = vec4(u_color, 1.0); }
 struct Program {
     handle: glow::Program,
     view: Option<glow::UniformLocation>,
+    place: Option<glow::UniformLocation>,
     color: Option<glow::UniformLocation>,
 }
 
@@ -63,6 +65,7 @@ impl FaceGpu {
         Some(Program {
             handle,
             view: at("u_vp"),
+            place: at("u_place"),
             color: at("u_color"),
         })
     }
@@ -110,6 +113,7 @@ impl FaceGpu {
             };
             let [r, g, b, _] = muted(mesh.color);
             unsafe {
+                gl.uniform_matrix_4_f32_slice(program.place.as_ref(), false, &mesh.transform);
                 gl.uniform_3_f32(program.color.as_ref(), r, g, b);
                 gl.bind_vertex_array(Some(face.vao));
                 gl.draw_elements(glow::TRIANGLES, face.count, glow::UNSIGNED_INT, 0);

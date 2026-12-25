@@ -405,7 +405,7 @@ fn extremes(
         let (k, sample) = *from.get(spot.sample)?;
         let (b, places) = parts.get(k as usize)?;
         let (triangle, weights) = places.on_surface(sample as usize)?;
-        let mut probe = read(b.surface(scene)?, &[b], triangle, weights);
+        let mut probe = read(b.surface(scene)?, &[b], triangle, weights)?;
         // The sample itself, not what is read at its place after rounding.
         probe.world = spot.point;
         probe.reading = Reading::Value(spot.value);
@@ -414,7 +414,7 @@ fn extremes(
         if b.plane.is_some() {
             probe.mesh = None;
         }
-        Some(probe)
+        Some(probe.within(scene))
     };
     Ok(found.into_iter().filter_map(probe).collect())
 }

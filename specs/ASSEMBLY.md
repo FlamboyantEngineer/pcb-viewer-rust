@@ -29,7 +29,7 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
   with a scale cannot be moved either (`NotRigid`). Both can be selected, and instance 0 can be aligned with.
 - **1.6** Arrows, lines, marks, probes and planes with values that were made in coordinates of the scene are
   not shown while the instances are arranged differently than when they were made. They come back when the
-  arrangement does.
+  arrangement does. A pin on a surface goes along with it.
 
 ## PV-ASM-2 Units and steps
 
@@ -49,6 +49,7 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 - **3.1** `Scene3dView::set_assembly_editing(true)` turns it on. A click on a component, a face or a rim
   selects the instance it belongs to, and a click on empty space none. A click within 5 points of a rim or
   a thin part still takes it. The selected instance is tinted and has a box around it.
+  In the colours of its materials it has the box only.
 - **3.2** The host selects with `select_instance`. This gives no event.
 - **3.3** At the pivot of the selected instance are three arrows named X, Y and Z and three arcs, along and
   about the axes of the scene. They keep their size on the screen, in perspective and in parallel
