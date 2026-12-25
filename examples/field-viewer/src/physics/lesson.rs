@@ -15,10 +15,8 @@ use ecad_field::{
     ArrowLength, ArrowStyle, Basis, ColorScale, Cycle, FieldError, FieldInfo, FrameId, Grid2,
     Plane, Reading, Samples, SnapshotKey, TimeSign, V3, Validity,
 };
-use ecad_model::board::Board;
-use pcb_scene3d::loaders::NoModels;
+use pcb_scene3d::Material;
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Material, SceneOptions, build_scene};
 
 /// sRGB colours that mean the same in every case.
 pub const ELECTRIC: [u8; 3] = [255, 176, 64];
@@ -100,17 +98,11 @@ pub type Body = (Mesh, [f32; 4]);
 
 /// A scene of these bodies that is framed as the box from `low` to `high`.
 pub fn scene(bodies: Vec<Body>, [low, high]: [V3; 2]) -> Arc<Scene3dData> {
-    let board = Board::default();
-    let mut scene = build_scene(&board, &SceneOptions::default());
-    scene.materials.clear();
-    scene.meshes.clear();
-    for (mut mesh, color) in bodies {
-        mesh.material = scene.materials.len();
-        let made = Material::from_srgb_f32(&mesh.name, color, 0.1, 0.55);
-        scene.materials.push(made);
-        scene.meshes.push(mesh);
-    }
-    let mut data = Scene3dData::from_scene(&scene, &board, &mut NoModels);
+    let bodies = bodies.into_iter().map(|(mesh, color)| {
+        let material = Material::from_srgb_f32(&mesh.name, color, 0.1, 0.55);
+        (mesh, material)
+    });
+    let mut data = Scene3dData::from_meshes(bodies);
     data.bounds = [low, high].map(|p| p.map(|v| v as f32)).into();
     Arc::new(data)
 }

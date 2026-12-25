@@ -14,7 +14,7 @@ use super::lesson::{
     along, arrows, info, lines, out_of_sphere, scene, slice, surface, swinging_slice, ways,
 };
 use super::magnetic::{Bar, MU_0, of_strip, of_wire};
-use super::solids::{ball, bar, block, ring, sphere, tube};
+use super::solids::{ball, bar, ring, sphere, tube};
 use crate::fields::FRAMES;
 
 const COPPER: [f32; 4] = [0.82, 0.5, 0.25, 1.0];
@@ -209,10 +209,10 @@ const COPPER_THICK: f64 = 0.12;
 /// The board, cut open at x = 0, with traces between these places in y.
 fn cut_board(tracks: &[([f64; 2], [f32; 4])]) -> Vec<Body> {
     let low = [BOARD_BACK, -BOARD_HALF, -BOARD_THICK];
-    let mut bodies = vec![(block("board", low, [0.0, BOARD_HALF, 0.0]), LAMINATE)];
+    let mut bodies = vec![(Mesh::block("board", low, [0.0, BOARD_HALF, 0.0]), LAMINATE)];
     bodies.extend(tracks.iter().map(|([from, to], color)| {
         let low = [BOARD_BACK, *from, 0.0];
-        (block("trace", low, [0.0, *to, COPPER_THICK]), *color)
+        (Mesh::block("trace", low, [0.0, *to, COPPER_THICK]), *color)
     }));
     bodies
 }
@@ -306,7 +306,7 @@ fn plates() -> Result<Lesson, FieldError> {
     let field = |p: V3| charged.at(p);
     let view = [[-14.0, -6.0, -9.0], [14.0, 6.0, 9.0]];
     let half = SIDE / 2.0;
-    let plate = |name: &str, z: f64| block(name, [-half, -half, z], [half, half, z + THICK]);
+    let plate = |name: &str, z: f64| Mesh::block(name, [-half, -half, z], [half, half, z + THICK]);
     let bodies = vec![
         (plate("upper plate", GAP / 2.0), clear(PLUS, 0.5)),
         (plate("lower plate", -GAP / 2.0 - THICK), clear(MINUS, 0.5)),
@@ -488,7 +488,7 @@ fn through_sphere(
     center: V3,
     radius: f64,
     field: impl Fn(V3) -> V3,
-) -> Result<std::sync::Arc<ecad_egui::FieldLayer>, FieldError> {
+) -> Result<Arc<ecad_egui::FieldLayer>, FieldError> {
     let shape = sphere(center, radius);
     let out = |p: &V3| dot(field(*p), scaled(sub(*p, center), 1.0 / radius)) as f32;
     let values = Samples::new(shape.0.iter().map(out).collect::<Vec<_>>());

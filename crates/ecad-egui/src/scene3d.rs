@@ -427,6 +427,25 @@ impl Scene3dData {
         Ok(())
     }
 
+    /// An assembly of scenes at their places, each with its instance number as in [`Self::append`]. The
+    /// components are numbered on from scene to scene, so no two of the assembly have one number;
+    /// [`CpuMesh::id`] has the number in its own board.
+    ///
+    /// # Errors
+    /// As [`Self::append`].
+    pub fn assembled<'a>(
+        parts: impl IntoIterator<Item = (u32, &'a Self, ecad_field::Transform)>,
+    ) -> Result<Self, ecad_field::FieldError> {
+        let mut scene = Self::default();
+        let mut first = 0;
+        for (instance, part, placement) in parts {
+            scene.append(part, &placement, instance, first)?;
+            let numbers = part.sides.keys().chain(part.components.keys());
+            first += numbers.max().map_or(0, |last| last + 1);
+        }
+        Ok(scene)
+    }
+
     /// Converts a scene point to board millimetres (X, Y) and height above the board
     /// midplane (Z).
     pub fn to_board(&self, p: [f32; 3]) -> [f32; 3] {

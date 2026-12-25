@@ -107,7 +107,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
   not clicked. `read_again` reads the same place after the samples changed, also when the surface has
   other triangles now. It gives nothing when the surface is not there any more.
 - **5.7** `surface_at` and `is_visible` answer without a field too: which surface is seen at a point of
-  the view, and whether something hides a point of the scene. A body with an opening hides only what
+  the view, and whether a point of the scene is in the picture with nothing before it. A body with an opening hides only what
   its surfaces hide.
 
 ## Known gaps
