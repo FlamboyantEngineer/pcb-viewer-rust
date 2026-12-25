@@ -378,17 +378,27 @@ fn between(a: &[V3; 3], b: &[V3; 3]) -> (V3, V3) {
     (best.1, best.2)
 }
 
+/// The normal of a triangle, twice its area long. `None` when it has no area: its corners are on
+/// one line to within the rounding of their coordinates, and the direction of the rest is noise.
+pub(crate) fn normal_of(t: &[V3; 3]) -> Option<V3> {
+    let edges = [sub(t[1], t[0]), sub(t[2], t[0]), sub(t[2], t[1])];
+    let normal = cross(edges[0], edges[1]);
+    let size = t
+        .iter()
+        .flatten()
+        .fold(0.0, |size: f64, v| size.max(v.abs()));
+    let long = edges.iter().fold(0.0, |long: f64, e| long.max(dot(*e, *e)));
+    let noise = 32.0 * f64::EPSILON * size;
+    (dot(normal, normal) > noise * noise * long).then_some(normal)
+}
+
 /// The point of `t`'s plane nearest to `p`, when it is within the triangle. `None` also for a
 /// triangle without an area, whose edges say all there is.
 fn above(p: V3, t: &[V3; 3]) -> Option<V3> {
-    let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-    let square = dot(normal, normal);
-    if square <= 0.0 {
-        return None;
-    }
+    let normal = normal_of(t)?;
     let within = |a: V3, b: V3| dot(cross(sub(b, a), sub(p, a)), normal) >= 0.0;
     let is_within = within(t[0], t[1]) && within(t[1], t[2]) && within(t[2], t[0]);
-    let height = dot(sub(p, t[0]), normal) / square;
+    let height = dot(sub(p, t[0]), normal) / dot(normal, normal);
     is_within.then(|| [0, 1, 2].map(|i| p[i] - normal[i] * height))
 }
 
@@ -634,5 +644,32 @@ mod tests {
         let point = Soup::new([[[3.0, 2.0, 0.0]; 3]]);
         let found = nearest(&line, &IDENTITY, &point, &IDENTITY).unwrap();
         assert_eq!((found.distance, found.a), (2.0, [3.0, 0.0, 0.0]));
+    }
+
+    /// PV-MEAS-1.1: turning rounds the corners, so that three on one line have a normal of noise.
+    #[test]
+    fn a_turned_triangle_without_an_area_still_counts_as_its_edges() {
+        let mut numbers = Numbers(11);
+        for round in 0..20_000 {
+            let line = (numbers.point(20.0), numbers.point(20.0));
+            // Corners as a model in single precision has them, all at one height.
+            let corner = |t: f64| {
+                let p = at(line, t);
+                [line.0[0], p[1], line.0[2]].map(|v| f64::from(v as f32))
+            };
+            let flat = [corner(0.0), corner(1.0), corner(numbers.next())];
+            let away = numbers.point(20.0);
+            let point = [flat[0][0], away[1], away[2]];
+            let turn = rotate_z([30.0, 45.0, 90.0, 131.0][round % 4]);
+            let found = nearest(&Soup::new([flat]), &turn, &Soup::new([[point; 3]]), &turn);
+            let edges = [(0, 1), (1, 2), (2, 0)].map(|(i, k)| {
+                let (p, q) = between_segments((flat[i], flat[k]), (point, point));
+                let way = sub(p, q);
+                dot(way, way).sqrt()
+            });
+            let least = edges.into_iter().fold(f64::INFINITY, f64::min);
+            let got = found.unwrap().distance;
+            assert!((got - least).abs() < 1e-9, "{round}: {got} is not {least}");
+        }
     }
 }
