@@ -791,6 +791,26 @@ fn a_small_overlap_of_large_bodies_has_its_volume() {
     near(found.overlap.unwrap().volume.unwrap().value, 0.125, 0.01);
 }
 
+/// PV-CONTACT-4.2: sheets seen from their side lie between the columns of a grid.
+#[test]
+fn thin_overlaps_at_several_depths_have_their_volume() {
+    let a = joined(&[
+        block_mesh([0.0; 3], [1.0; 3]),
+        block_mesh([2.0, 1.5, 0.0], [3.0, 2.5, 1.0]),
+    ]);
+    let b = joined(&[
+        block_mesh([-1.0, 0.0, 0.0], [0.003, 1.0, 1.0]),
+        block_mesh([1.0, 1.5, 0.0], [2.003, 2.5, 1.0]),
+    ]);
+    for view in views() {
+        let overlap = check(&a, &view, &b, &view).overlap.unwrap();
+        near(overlap.thickness, 0.003, 1e-5);
+        if view == IDENTITY {
+            near(overlap.volume.unwrap().value, 0.006, 1e-4);
+        }
+    }
+}
+
 /// PV-CONTACT-1.2: each solid of a body has its material on the inside, whichever way it is wound.
 #[test]
 fn a_solid_wound_inside_out_beside_another_has_its_material() {
@@ -1046,22 +1066,18 @@ impl Numbers {
 fn stairs(numbers: &mut Numbers) -> (Geometry, Vec<[i32; 3]>) {
     let heights: Vec<i32> = (0..=numbers.next(4)).map(|_| 1 + numbers.next(4)).collect();
     let deep = 1 + numbers.next(3);
-    let mut ring = vec![[0.0, 0.0], [heights.len() as f64, 0.0]];
+    let mut ring = vec![[0, 0], [heights.len() as i32, 0]];
     for (i, &h) in heights.iter().enumerate().rev() {
-        ring.extend([i + 1, i].map(|x| [x as f64, f64::from(h)]));
+        let i = i as i32;
+        // Two steps of one height have no corner between them.
+        if ring.last() == Some(&[i + 1, h]) {
+            ring.pop();
+        } else {
+            ring.push([i + 1, h]);
+        }
+        ring.push([i, h]);
     }
-    // Two steps of one height have no corner between them.
-    let last = ring.len();
-    let ring = (0..last)
-        .filter(|&i| {
-            let ([a, b, c], y) = (
-                [ring[(i + last - 1) % last], ring[i], ring[(i + 1) % last]],
-                1,
-            );
-            a != b && !(a[y] == b[y] && b[y] == c[y])
-        })
-        .map(|i| ring[i])
-        .collect();
+    let ring = ring.iter().map(|p| p.map(f64::from)).collect();
     let mut mesh = Mesh::new("stairs", 0);
     mesh.prism(&[ring], 0.0, f64::from(deep));
     let cells = heights

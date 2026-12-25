@@ -8,6 +8,8 @@ use super::patch::Placed;
 
 /// Columns across the longer side of the box looked at.
 const COLUMNS: usize = 96;
+/// A part of a column no longer than this is the rounding of two faces in one plane, millimetres.
+const NOISE: f64 = 1e-9;
 /// Places from which the thickest part of an overlap is looked for.
 const STARTS: usize = 8;
 
@@ -29,7 +31,7 @@ pub struct Overlap {
 /// A volume measured along three directions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlapVolume {
-    /// The mean of the three, mm³.
+    /// The mean of the three, each by how many of its columns met the overlap, mm³.
     pub value: f64,
     /// Half the difference between the largest and the smallest, mm³. It tells how well the grid
     /// resolves the shape, and is no bound.
@@ -267,7 +269,7 @@ fn measure(a: Placed<'_>, b: Placed<'_>, area: (V3, V3), axis: usize) -> Option<
             for s in &in_a {
                 for t in &in_b {
                     let (from, to) = (s[0].max(t[0]), s[1].min(t[1]));
-                    if to > from {
+                    if to - from > NOISE {
                         long += to - from;
                         places.extend([place(from), place(to)]);
                         middles.push((to - from, place(f64::midpoint(from, to))));
@@ -303,16 +305,29 @@ pub(super) fn overlap(
     known: V3,
     crossing: Vec<[V3; 2]>,
 ) -> Overlap {
-    // Looks again at the part of the box where there was something.
+    let size_of = |(low, high): Box3| length(sub(high, low));
+    // Looks again at the part of the box where there was something, for as long as it gets smaller.
     let shrunk = |whole: Box3| {
-        let mut small = None;
-        for axis in 0..3 {
-            if let Some(found) = measure(a, b, small.unwrap_or(whole), axis)
-                && found.volume > 0.0
-            {
-                // Columns far apart may have met one end of the overlap only.
-                let (low, high) = part.unwrap_or(found.bounds);
-                small = Some(around([found.bounds.0, found.bounds.1, low, high]));
+        let mut small: Option<Box3> = None;
+        for _ in 0..3 {
+            let area = small.unwrap_or(whole);
+            // Columns far apart may meet one end of the overlap only, so what all of them met counts.
+            let met: Vec<Box3> = (0..3)
+                .filter_map(|axis| measure(a, b, area, axis))
+                .filter(|found| found.volume > 0.0)
+                .map(|found| found.bounds)
+                .collect();
+            if met.is_empty() {
+                break;
+            }
+            let next = around(
+                met.into_iter()
+                    .chain(part)
+                    .flat_map(|(low, high)| [low, high]),
+            );
+            small = Some(next);
+            if size_of(next) > size_of(area) / 2.0 {
+                break;
             }
         }
         small
@@ -321,7 +336,7 @@ pub(super) fn overlap(
         .or_else(|| {
             // It lies between the columns, but near what is known of it.
             let (low, high) = part?;
-            let wide = length(sub(high, low)) / 2.0;
+            let wide = size_of((low, high)) / 2.0;
             let around: Box3 = (
                 std::array::from_fn(|i| (low[i] - wide).max(area.0[i])),
                 std::array::from_fn(|i| (high[i] + wide).min(area.1[i])),
@@ -333,8 +348,10 @@ pub(super) fn overlap(
         .filter_map(|axis| measure(a, b, area, axis))
         .collect();
     let volumes = || grids.iter().map(|g| g.volume);
-    let volume = (volumes().sum::<f64>() > 0.0).then(|| OverlapVolume {
-        value: volumes().sum::<f64>() / grids.len() as f64,
+    // A thin sheet seen from its side lies between most columns, so each grid counts by how many met.
+    let met: f64 = grids.iter().map(|g| g.middles.len() as f64).sum();
+    let volume = (met > 0.0).then(|| OverlapVolume {
+        value: (grids.iter().map(|g| g.volume * g.middles.len() as f64)).sum::<f64>() / met,
         spread: (volumes().fold(0.0, f64::max) - volumes().fold(f64::INFINITY, f64::min)) / 2.0,
     });
 
@@ -360,7 +377,7 @@ pub(super) fn overlap(
     starts.push((room(known), known));
     starts.sort_by(|p, q| q.0.total_cmp(&p.0));
     starts.truncate(3);
-    let size = length(sub(area.1, area.0));
+    let size = size_of(area);
     let mut best = (0.0, starts.first().map_or(area.0, |s| s.1));
     for (mut radius, mut at) in starts {
         let mut step = size / 8.0;

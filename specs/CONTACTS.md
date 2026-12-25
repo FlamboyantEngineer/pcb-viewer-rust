@@ -73,8 +73,8 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **4.1** `Overlap::thickness` is the diameter of the largest ball found in the material of both, and
   `Overlap::at` its middle. The search is not exhaustive: there may be a thicker place.
 - **4.2** `Overlap::volume` is an estimate on a grid, laid around the overlap however large the bodies are.
-  `spread` is how far the grids along three axes disagree. It shows the quality of the estimate and is no
-  bound of the error. An overlap too thin for the grid has no volume and not 0.
+  The grids along three axes count by how many columns met it, and `spread` is how far they disagree: the quality
+  of the estimate, and no bound of the error. An overlap too thin for the grid has no volume and not 0.
 - **4.3** `Overlap::crossing` is the line in which the surfaces cross, in at most 20,000 pieces. It is empty
   for a body that lies within the other.
 
@@ -114,13 +114,13 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 ## PV-CONTACT-7 Size
 
 `crates/pcb-scene3d/examples/contacts.rs` builds boards with holes, pins and round parts and checks them.
-Figures of 2026-12-24 with 4 threads of a virtual machine, release build:
+Figures of 2026-12-25 with 4 threads of a virtual machine that others use too, release build:
 
 | Bodies | Triangles | Pairs near, of all | Check | After one body moved | Unresolved | Memory |
 | --- | --- | --- | --- | --- | --- | --- |
-| 201 | 172,224 | 253 of 20,100 | 0.4 s | 12 ms | 2 | 28 MB |
-| 2,052 | 1,763,168 | 2,684 of 2.1 million | 5.3 s | 78 ms | 24 | 203 MB |
-| 10,008 | 8,610,352 | 12,968 of 50 million | 23 s | 290 ms | 104 | 866 MB |
+| 201 | 172,224 | 253 of 20,100 | 0.2 s | 4 ms | 2 | 19 MB |
+| 2,052 | 1,763,168 | 2,684 of 2.1 million | 2.5 s | 6 ms | 24 | 88 MB |
+| 10,008 | 8,610,352 | 12,968 of 50 million | 12 s | 13 ms | 104 | 347 MB |
 
 - **7.1** `check` uses up to 8 threads, and one in a browser, where the host calls `check_some` with each frame
   until the report is finished. It ends after asking a number of times whether to go on, without a clock. When
