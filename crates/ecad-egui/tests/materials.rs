@@ -587,6 +587,32 @@ fn a_contact_in_pieces_is_not_found_between_them() {
     assert_eq!(shown.view.interface_at(b), Some(7));
 }
 
+/// PV-MAT-5.4: a contact stays when the eye is so near that some of its corners are behind it.
+#[test]
+fn a_contact_wider_than_the_picture_is_found() {
+    let scene = scene(1.0);
+    let mut map = map(&scene);
+    let interface = &mut map.interfaces[0];
+    let square = [
+        [-100.0, -85.0],
+        [100.0, -85.0],
+        [100.0, 115.0],
+        [-100.0, 115.0],
+    ];
+    let square = square.map(|[x, y]| [x, y, 2.0]).to_vec();
+    interface.patch = Some(ContactPatch::new(&scene, &interface.sides, vec![square]));
+    let mut shown = Shown::new(scene, map);
+    shown.view.material_view.interfaces = true;
+    let mut camera = shown.view.camera;
+    camera.target = [0.0, 15.0, 2.0];
+    camera.distance = 10.0;
+    camera.pitch = 30.0;
+    shown.view.restore_camera(camera);
+    shown.frame();
+    let at = shown.at(0.0, 15.0, 2.0);
+    assert_eq!(shown.view.interface_at(at), Some(7));
+}
+
 /// PV-MAT-3.6, PV-MAT-3.7: fields wait while materials show and read as before when they are gone.
 #[test]
 fn fields_wait_while_materials_are_shown() {

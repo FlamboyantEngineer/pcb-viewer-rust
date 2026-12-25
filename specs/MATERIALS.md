@@ -93,6 +93,8 @@ Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.
   is there.
 - **5.7** The stripes of a patch and those of the surfaces looked at lie on the contact as a sign does on
   its region (3.9). Those of pieces beside each other meet.
+- **5.8** A patch is cut by the clip and put on the screen once for a frame, for painting and for the pointer. A
+  part of it behind the eye is left out, and the rest stays. Its text stays within the view.
 
 ## PV-MAT-6 Legend
 
