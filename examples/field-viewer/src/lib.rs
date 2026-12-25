@@ -49,7 +49,7 @@ pub use lid::{Lid, lid};
 pub use native::run;
 pub use physics::{Case, Text};
 pub use state::{Compare, Covered, Cuts, Orbit, Panes, Parts, Sampled, Source, State, StateError};
-pub use vectors::{Copper, Length, Seeds, VectorField};
+pub use vectors::{Length, Seeds, VectorField};
 pub use viewer::Viewer;
 
 /// Starts the example on its web page in the state that its words give, such as

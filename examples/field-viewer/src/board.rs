@@ -59,6 +59,8 @@ pub enum BoardError {
     Json(serde_json::Error),
     /// The design has no board.
     NoBoard,
+    /// A side of it has no copper to show a current on.
+    Copper(ecad_field::FieldError),
 }
 
 impl std::fmt::Display for BoardError {
@@ -66,6 +68,7 @@ impl std::fmt::Display for BoardError {
         match self {
             Self::Json(error) => write!(f, "the board snapshot cannot be read: {error}"),
             Self::NoBoard => write!(f, "the snapshot has no board"),
+            Self::Copper(error) => write!(f, "a side of the board has no copper: {error}"),
         }
     }
 }

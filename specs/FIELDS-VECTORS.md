@@ -35,6 +35,8 @@ computes a field quantity.
 - **31.7** `Arrows::within` keeps arrows in a region. One that would leave it slides back along itself
   and keeps its length; one longer than the region is cut and counted. `Arrow::at` stays the place of
   the sample.
+- **31.8** `Footprint` says where some meshes are seen from above, wherever their instances lie, and
+  puts samples on their outer face. Holes and clearances are open.
 
 ## PV-FIELD-32 Lines
 

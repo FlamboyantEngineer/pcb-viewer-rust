@@ -33,6 +33,7 @@ use std::sync::Arc;
 
 pub(crate) mod diagnostics;
 mod edges;
+mod footprint;
 pub(crate) mod gpu;
 mod kept;
 mod layer;
@@ -49,6 +50,7 @@ pub mod vectors;
 pub use diagnostics::{
     Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice, MarkProbe, SampleMarks, gap_list,
 };
+pub use footprint::Footprint;
 pub(crate) use layer::Part;
 pub use layer::{FieldLayer, SurfaceSamples};
 pub use legend::color_legend;

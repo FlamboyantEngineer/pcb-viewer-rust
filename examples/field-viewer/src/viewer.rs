@@ -7,7 +7,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Drawing, Owner};
 use ecad_egui::canvas::{DrawingView, Highlight, Overlay, OverlayKind};
 use ecad_egui::field::vectors::{TraceWork, VectorItem, VectorLayer, VectorProbe, vector_legend};
-use ecad_egui::field::{FieldLayer, Pin, Probe, Surroundings, color_legend};
+use ecad_egui::field::{FieldLayer, Footprint, Pin, Probe, Surroundings, color_legend};
 use ecad_egui::review::{CameraLink, ReviewState, same_place};
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::section::{
@@ -26,7 +26,7 @@ use crate::physics::stage::{self, Stage};
 use crate::planes;
 use crate::review::{self, Frames, Loaded};
 use crate::state::{Compare, Covered, Cuts, Orbit, Panes, Sampled, Source, State};
-use crate::vectors::{self, Copper, Length, Seeds, VectorField};
+use crate::vectors::{self, Length, Seeds, VectorField};
 
 /// A window narrower than this, in points, shows one view at a time.
 const NARROW: f32 = 760.0;
@@ -97,7 +97,7 @@ impl<K: PartialEq> Recent<K> {
 #[derive(Debug)]
 struct Vectors {
     /// Of the top and the bottom.
-    copper: [Copper; 2],
+    copper: [Footprint; 2],
     arrows: Option<Arc<VectorLayer>>,
     arrows_from: Option<ArrowsFrom>,
     arrows_before: Recent<ArrowsFrom>,
@@ -283,7 +283,8 @@ impl Viewer {
         other.dim = 0.0;
         let mut drawing = DrawingView::new(Arc::clone(&drawings[0]));
         drawing.set_gpu(true);
-        let copper = [Side::Top, Side::Bottom].map(|side| Copper::of(&board.data, side));
+        let copper = |side| vectors::copper(&board.data, side).map_err(BoardError::Copper);
+        let copper = [copper(Side::Top)?, copper(Side::Bottom)?];
         Ok(Self {
             vectors: Vectors {
                 copper,
