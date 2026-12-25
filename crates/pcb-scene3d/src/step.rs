@@ -32,7 +32,7 @@ use truck_topology::compress::CompressedFace;
 
 use crate::Material;
 use crate::loaders::{LoadedModel, ModelError};
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, rigid_inverse};
+use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, rigid_inverse};
 use crate::mesh::Mesh;
 
 /// Default chord tolerance for tessellation, millimetres.
@@ -330,7 +330,7 @@ fn shell_reach(
 
 /// Whether `v` can serve as a direction: finite and not (nearly) zero.
 fn usable_direction(v: [f64; 3]) -> bool {
-    v.iter().all(|c| c.is_finite()) && dot(v, v).sqrt() >= 1e-9
+    v.iter().all(|c| c.is_finite()) && length(v) >= 1e-9
 }
 
 /// Whether `reference` gives a placement with axis `axis` its X direction: a usable direction
@@ -346,7 +346,7 @@ fn usable_reference(axis: [f64; 3], reference: [f64; 3]) -> bool {
         reference[1] - d * z[1],
         reference[2] - d * z[2],
     ];
-    dot(perpendicular, perpendicular).sqrt() >= 1e-9 * dot(reference, reference).sqrt()
+    length(perpendicular) >= 1e-9 * length(reference)
 }
 
 /// Bring both parameters to [0, 1] before the mesher projects 3D trim loops
