@@ -4,7 +4,7 @@
 use ecad_draw::LayerKind;
 use ecad_draw::board::RatsnestLines;
 use ecad_model::Board;
-use egui::{Color32, Response, ScrollArea, Sense, Ui, Vec2, vec2};
+use egui::{Align, Color32, Layout, Response, ScrollArea, Sense, Ui, UiBuilder, Vec2, vec2};
 use rusty_components::{
     Button, Glyph, List, ListRow, MenuItem, Size, Theme, Variant, context_menu, tooltip,
 };
@@ -42,10 +42,20 @@ pub enum LayerAction {
     HideAll,
 }
 
-/// A list of layers of any view, 2D or 3D: a name, a colour and an eye button for each, `Show
-/// all` and `Hide all` above, and `Show only this layer` in the context menu of a row and on
-/// Alt-click. The list is one tab stop, the arrow keys move between its rows, and the eyes and
-/// menus are reached from the keyboard too. It changes nothing by itself.
+/// Side of the square in a layer's colour.
+const SWATCH: f32 = 12.0;
+/// Space between the eye and the colour.
+const GAP: f32 = 4.0;
+
+/// Room at the left of the names for the eye and the colour. The names bring their own padding.
+fn lead_width(ui: &Ui) -> f32 {
+    Size::Xs.control_height(Theme::of(ui).tokens) + GAP + SWATCH
+}
+
+/// A list of layers of any view, 2D or 3D: an eye button, a colour and a name for each,
+/// from left to right, `Show all` and `Hide all` above, and `Show only this layer` in the context
+/// menu of a row and on Alt-click. The list is one tab stop, the arrow keys move between its rows,
+/// and the eyes and menus are reached from the keyboard too. It changes nothing by itself.
 #[derive(Debug)]
 #[must_use = "show it with `list.show(ui)`"]
 pub struct LayerList<'a> {
@@ -97,20 +107,25 @@ impl<'a> LayerList<'a> {
             more(ui);
         });
         let mut rows = |ui: &mut Ui| {
-            List::new("layers").label("Layers").show(ui, |list| {
-                let every: Vec<usize>;
-                let order = if let Some(order) = self.order {
-                    order
-                } else {
-                    every = (0..self.rows.len()).collect();
-                    &every
-                };
-                for &i in order {
-                    let Some(row) = self.rows.get(i) else {
-                        continue;
+            let mut names = ui.available_rect_before_wrap();
+            names.min.x += lead_width(ui);
+            let names = UiBuilder::new().max_rect(names);
+            ui.scope_builder(names, |ui| {
+                List::new("layers").label("Layers").show(ui, |list| {
+                    let every: Vec<usize>;
+                    let order = if let Some(order) = self.order {
+                        order
+                    } else {
+                        every = (0..self.rows.len()).collect();
+                        &every
                     };
-                    asked = asked.or(self.row(list, i, row));
-                }
+                    for &i in order {
+                        let Some(row) = self.rows.get(i) else {
+                            continue;
+                        };
+                        asked = asked.or(self.row(list, i, row));
+                    }
+                })
             });
         };
         match self.max_height {
@@ -133,21 +148,31 @@ impl<'a> LayerList<'a> {
             .action()
             .current(row.active)
             .size(Size::Xs);
-        let (name, eye) = list.row_with(item, |ui| {
-            let (swatch, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-            let color = row.color.gamma_multiply(if row.shown { 1.0 } else { 0.35 });
-            ui.painter().rect_filled(swatch, 2.0, color);
-            let glyph = if row.shown {
-                Glyph::Eye
-            } else {
-                Glyph::EyeSlash
-            };
-            let eye = Button::icon(glyph, format!("Show {}", row.name))
-                .selected(row.shown)
-                .variant(Variant::Ghost)
-                .size(Size::Xs);
-            ui.add(eye)
-        });
+        let name = list.row(item);
+        // A list row has room for controls only after its name, so these go beside the list.
+        let mut lead = name.rect;
+        lead.max.x = name.rect.min.x;
+        lead.min.x = lead.max.x - lead_width(list.ui());
+        let mut ui = list.ui().new_child(
+            UiBuilder::new()
+                .id_salt(&row.key)
+                .max_rect(lead)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        ui.spacing_mut().item_spacing.x = GAP;
+        let glyph = if row.shown {
+            Glyph::Eye
+        } else {
+            Glyph::EyeSlash
+        };
+        let eye = Button::icon(glyph, format!("Show {}", row.name))
+            .selected(row.shown)
+            .variant(Variant::Ghost)
+            .size(Size::Xs);
+        let eye = ui.add(eye);
+        let (swatch, _) = ui.allocate_exact_size(Vec2::splat(SWATCH), Sense::hover());
+        let color = row.color.gamma_multiply(if row.shown { 1.0 } else { 0.35 });
+        ui.painter().rect_filled(swatch, 2.0, color);
         if name.clicked() {
             asked = Some(if name.ctx.input(|i| i.modifiers.alt) {
                 LayerAction::Only(i)

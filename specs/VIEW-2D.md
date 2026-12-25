@@ -105,7 +105,8 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **4.3** Pictures on a sheet are shown with the feature `images`: PNG, JPEG and BMP. Without it, or for
   other formats, a frame names the type.
 - **4.4** `legend::layer_legend` (feature `legend`) is a list of layers with colours and switches, made
-  of `rusty-components` widgets. It returns whether something changed. The list is one tab stop with the
+  of `rusty-components` widgets. Each row has the eye, the colour and the name, from left to right. It
+  returns whether something changed. The list is one tab stop with the
   arrow keys between its rows; a name makes its layer active, the eye shows or hides it, and Alt-click or
   the row's menu, which Shift+F10 opens, shows only that layer. `LegendOptions::stack` lists the layers from the
   top face down whichever side is viewed. The button `Curved ratsnest` is there when the drawing has a
