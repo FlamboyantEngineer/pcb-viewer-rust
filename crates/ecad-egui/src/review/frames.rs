@@ -1,6 +1,5 @@
 //! A sequence of frames: which one is shown, which are loaded, and the controls for it.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -85,8 +84,6 @@ pub struct FrameSequence<T> {
     last: Option<f64>,
     ahead: usize,
     cache: FrameCache<T>,
-    /// Frames that are not asked for again.
-    refused: BTreeSet<usize>,
     /// The characters of the longest name of a frame, and of an instant between two.
     widest: [usize; 2],
     /// Since when a view has seen it wait, on the clock of egui.
@@ -121,7 +118,6 @@ impl<T> FrameSequence<T> {
             last: None,
             ahead: prefetch.ahead,
             cache: FrameCache::new(prefetch.frames, prefetch.bytes)?,
-            refused: BTreeSet::new(),
         })
     }
 
@@ -149,7 +145,7 @@ impl<T> FrameSequence<T> {
     /// What there is of [`Self::current`].
     pub fn state(&mut self) -> FrameState<'_, T> {
         let index = self.playback.current();
-        let refused = self.refused.contains(&index);
+        let refused = self.cache.is_refused(index);
         match self.cache.get(index) {
             Some(value) => FrameState::Ready(value),
             None if refused => FrameState::Unavailable,
@@ -205,7 +201,6 @@ impl<T> FrameSequence<T> {
             wanted.retain(|i| *i != current);
             wanted.insert(1.min(wanted.len()), current);
         }
-        wanted.retain(|i| !self.refused.contains(i));
         let frames = &self.frames;
         let tickets = self.cache.plan(&wanted).into_iter();
         let requests = tickets.filter_map(|ticket| {
@@ -218,7 +213,7 @@ impl<T> FrameSequence<T> {
     }
 
     fn is_answered(&self, index: usize) -> bool {
-        self.cache.contains(index) || self.refused.contains(&index)
+        self.cache.contains(index) || self.cache.is_refused(index)
     }
 
     fn pass(&mut self, now: f64) {
@@ -260,32 +255,23 @@ impl<T> FrameSequence<T> {
     /// Takes what was loaded, `bytes` large. Gives `false` when it was dropped: it came too late, or
     /// there is no room for it. Then ask for a repaint, as nothing here watches the loading.
     pub fn accept(&mut self, ticket: Ticket, value: T, bytes: usize) -> bool {
-        let open = self.cache.is_open(ticket);
-        let kept = self.cache.accept(ticket, value, bytes);
-        if open && !kept && bytes > self.cache.max_bytes() {
-            self.refused.insert(ticket.index());
-        }
-        kept
+        self.cache.accept(ticket, value, bytes)
     }
 
     /// Says that a request cannot be answered. Its frame is [`FrameState::Unavailable`], playing
     /// passes over it, and it is not asked for again until [`Self::retry`].
     pub fn fail(&mut self, ticket: Ticket) {
-        if self.cache.is_open(ticket) {
-            self.cache.cancel(ticket.index());
-            self.refused.insert(ticket.index());
-        }
+        self.cache.fail(ticket);
     }
 
     /// Asks again for the frames that could not be loaded.
     pub fn retry(&mut self) {
-        self.refused.clear();
+        self.cache.retry();
     }
 
     /// Drops every value and voids every request, as when the field is another one.
     pub fn invalidate(&mut self) {
         self.cache.invalidate();
-        self.refused.clear();
         self.next = None;
     }
 

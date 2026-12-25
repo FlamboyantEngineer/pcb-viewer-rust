@@ -1,6 +1,8 @@
 //! Stepping through frames and keeping the ones near the current one. Nothing here has a clock, a
 //! timer or a thread: the host says how much time went by, loads frames and brings them.
 
+use std::collections::BTreeSet;
+
 use crate::sample::next_version;
 use crate::{FieldError, FrameId};
 
@@ -368,20 +370,13 @@ struct Entry<T> {
     used: u64,
 }
 
-/// An answer that came while its frame stayed wanted.
-#[derive(Debug, Clone, Copy)]
-struct Answered {
-    index: usize,
-    /// Larger than the whole cache, so asking again is no use.
-    too_large: bool,
-}
-
 /// Loaded frames of one field, never more than a number of them and a number of bytes.
 ///
 /// The host calls [`Self::plan`] with [`Playback::wanted`] when the frame changes, loads what the
 /// tickets say in any way it likes, and hands each result to [`Self::accept`]. When room is short
 /// the least recently used frame goes first, then the wanted one that is needed last. The current
-/// frame stays.
+/// frame stays. A frame that failed or is larger than all that fits is refused until
+/// [`Self::retry`].
 #[derive(Debug, Clone)]
 pub struct FrameCache<T> {
     max_frames: usize,
@@ -389,7 +384,9 @@ pub struct FrameCache<T> {
     entries: Vec<Entry<T>>,
     pending: Vec<Ticket>,
     wanted: Vec<usize>,
-    answered: Vec<Answered>,
+    /// Those of `wanted` that an answer came for.
+    answered: Vec<usize>,
+    refused: BTreeSet<usize>,
     uses: u64,
 }
 
@@ -409,26 +406,25 @@ impl<T> FrameCache<T> {
             pending: Vec::new(),
             wanted: Vec::new(),
             answered: Vec::new(),
+            refused: BTreeSet::new(),
             uses: 0,
         })
     }
 
     /// Says which frames are wanted, the current one first, and gives a ticket for each that is
     /// neither here nor on its way. Tickets of frames no longer wanted become void. A frame that
-    /// found no room is not asked for again until it is current or newly wanted. Frames beyond the
-    /// number that fits are ignored.
+    /// found no room is not asked for again until it is current or newly wanted. Refused frames, and
+    /// those beyond the number that fits, are ignored.
     pub fn plan(&mut self, wanted: &[usize]) -> Vec<Ticket> {
-        self.wanted = wanted.iter().copied().take(self.max_frames).collect();
+        let usable = wanted.iter().copied().filter(|i| !self.is_refused(*i));
+        self.wanted = usable.take(self.max_frames).collect();
         let wanted = self.wanted.clone();
         self.pending.retain(|t| wanted.contains(&t.index));
-        self.answered.retain(|a| wanted.contains(&a.index));
+        self.answered.retain(|i| wanted.contains(i));
         let mut tickets = Vec::new();
         for (place, &index) in wanted.iter().enumerate() {
             let here = self.contains(index) || self.pending.iter().any(|t| t.index == index);
-            let no_use = self
-                .answered
-                .iter()
-                .any(|a| a.index == index && (a.too_large || place > 0));
+            let no_use = place > 0 && self.answered.contains(&index);
             if !here && !no_use {
                 tickets.push(self.request(index));
             }
@@ -448,10 +444,28 @@ impl<T> FrameCache<T> {
         ticket
     }
 
-    /// Voids the ticket of a frame, as when loading it failed. The next [`Self::plan`] may ask for
-    /// it again.
+    /// Voids the ticket of a frame. The next [`Self::plan`] may ask for it again.
     pub fn cancel(&mut self, index: usize) {
         self.pending.retain(|t| t.index != index);
+    }
+
+    /// Says that a ticket cannot be answered. Its frame is refused. A void ticket changes nothing.
+    pub fn fail(&mut self, ticket: Ticket) {
+        if self.is_open(ticket) {
+            self.cancel(ticket.index);
+            self.refused.insert(ticket.index);
+        }
+    }
+
+    /// Whether a frame failed or was too large, so that [`Self::plan`] does not ask for it.
+    #[must_use]
+    pub fn is_refused(&self, index: usize) -> bool {
+        self.refused.contains(&index)
+    }
+
+    /// Lets [`Self::plan`] ask again for the frames that were refused.
+    pub fn retry(&mut self) {
+        self.refused.clear();
     }
 
     /// Whether an answer to this ticket would still be used. A worker can ask before it starts.
@@ -469,13 +483,14 @@ impl<T> FrameCache<T> {
         let index = ticket.index;
         self.cancel(index);
         self.entries.retain(|e| e.index != index);
-        let too_large = bytes > self.max_bytes;
-        self.answered.retain(|a| a.index != index);
-        if self.wanted.contains(&index) {
-            self.answered.push(Answered { index, too_large });
-        }
-        if too_large {
+        self.answered.retain(|i| *i != index);
+        if bytes > self.max_bytes {
+            self.refused.insert(index);
             return false;
+        }
+        self.refused.remove(&index);
+        if self.wanted.contains(&index) {
+            self.answered.push(index);
         }
         self.uses += 1;
         self.entries.push(Entry {
@@ -540,17 +555,12 @@ impl<T> FrameCache<T> {
             .fold(0, |sum, e| sum.saturating_add(e.bytes))
     }
 
-    /// The most bytes of all frames together.
-    #[must_use]
-    pub fn max_bytes(&self) -> usize {
-        self.max_bytes
-    }
-
     /// Drops every frame and voids every ticket, as when the field changes.
     pub fn invalidate(&mut self) {
         self.entries.clear();
         self.pending.clear();
         self.answered.clear();
+        self.refused.clear();
     }
 }
 
@@ -962,9 +972,15 @@ mod tests {
         // Larger than the cache: dropped, and not asked for again although it is current.
         assert!(!cache.accept(next[0], (), 101));
         assert_eq!(cache.plan(&[2, 3]), []);
+        assert!(cache.is_refused(2));
 
-        // A load that failed may be tried again.
+        // One that was called off may be tried again, one that failed only after a retry.
         cache.cancel(3);
-        assert_eq!(cache.plan(&[2, 3]).len(), 1);
+        let again = cache.plan(&[2, 3]);
+        assert_eq!(again.len(), 1);
+        cache.fail(again[0]);
+        assert_eq!(cache.plan(&[2, 3]), []);
+        cache.retry();
+        assert_eq!(cache.plan(&[2, 3]).len(), 2);
     }
 }

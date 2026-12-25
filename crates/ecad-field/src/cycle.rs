@@ -99,11 +99,8 @@ impl Cycle {
             let (list, validity) = parted(readings);
             return Self::new(Amplitudes::Number(list), validity);
         }
-        let turned = |p: Phasor| {
-            let each = p.map(|z| parts(z, sign));
-            [0, 1].map(|k| each.map(|c| c[k]))
-        };
-        let (list, validity) = parted(phasors.iter().map(|r| over(r, turned)));
+        let readings = phasors.iter().map(|r| over(r, |p| halves(p, sign)));
+        let (list, validity) = parted(readings);
         Self::new(Amplitudes::Length(list), validity)
     }
 
@@ -267,6 +264,12 @@ pub(crate) fn parts([re, im]: Complex, sign: TimeSign) -> [f32; 2] {
         TimeSign::Plus => [re, -im],
         TimeSign::Minus => [re, im],
     }
+}
+
+/// What a complex vector has of the cosine and of the sine.
+pub(crate) fn halves(p: Phasor, sign: TimeSign) -> [[f32; 3]; 2] {
+    let each = p.map(|z| parts(z, sign));
+    [0, 1].map(|k| each.map(|c| c[k]))
 }
 
 /// The vector at a moment.

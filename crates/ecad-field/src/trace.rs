@@ -199,12 +199,6 @@ impl StreamLines {
             untraced: 0,
         })
     }
-
-    /// Whether the lines still belong to what is shown.
-    #[must_use]
-    pub fn matches(&self, shown: &SnapshotKey) -> bool {
-        self.snapshot == *shown
-    }
 }
 
 /// Most seeds [`line_seeds`], [`plane_seeds`] and [`grid_seeds`] make.
@@ -1198,7 +1192,7 @@ mod tests {
         let made = StreamLines::supplied(vec![(path.clone(), None)], key).unwrap();
         assert_eq!(made.origin, Origin::Supplied);
         assert!(made.lines[0].ends.is_none());
-        assert!(made.matches(&key));
+        assert_eq!(made.snapshot, key);
         for other in [
             SnapshotKey { field: 5, ..key },
             SnapshotKey {
@@ -1213,7 +1207,7 @@ mod tests {
                 ..key
             },
         ] {
-            assert!(!made.matches(&other));
+            assert_ne!(made.snapshot, other);
         }
         let one = Some(Samples::new(vec![1.0]));
         assert!(StreamLines::supplied(vec![(path, one)], key).is_err());

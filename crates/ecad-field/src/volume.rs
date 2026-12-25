@@ -65,7 +65,7 @@ pub trait Volume<T: Value>: Send + Sync {
     }
 
     /// The samples given that lie in `plane`, when there are such. They are shown as they are, and
-    /// no slice is taken.
+    /// no slice is taken. Which way `plane` faces does not count.
     fn given_on(&self, _plane: &Plane) -> Option<&Grid2<T>> {
         None
     }
@@ -387,18 +387,6 @@ impl<T: Value> PlaneStack<T> {
         Ok(self)
     }
 
-    /// The widest gap that is interpolated. `None` when none is.
-    #[must_use]
-    pub fn max_gap(&self) -> Option<f64> {
-        self.max_gap
-    }
-
-    /// How far from a plane its values still count.
-    #[must_use]
-    pub fn tolerance(&self) -> f64 {
-        self.tolerance
-    }
-
     /// The planes as given.
     #[must_use]
     pub fn planes(&self) -> &[Grid2<T>] {
@@ -409,22 +397,6 @@ impl<T: Value> PlaneStack<T> {
     #[must_use]
     pub fn offsets(&self) -> &[f64] {
         &self.offsets
-    }
-
-    /// The grid that lies in `plane`, with the values and places as given. A slice through it
-    /// needs no new samples. Which way `plane` faces does not count.
-    #[must_use]
-    pub fn plane_at(&self, plane: &Plane) -> Option<&Grid2<T>> {
-        let away = |g: &Grid2<T>| {
-            let far = g.corners().map(|c| plane.distance(c).abs());
-            far.into_iter().fold(0.0, f64::max)
-        };
-        self.planes
-            .iter()
-            .map(|g| (away(g), g))
-            .filter(|(d, _)| *d <= self.tolerance)
-            .min_by(|(a, _), (b, _)| a.total_cmp(b))
-            .map(|(_, g)| g)
     }
 
     /// Where the sample of an index lies.
@@ -621,7 +593,16 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
     }
 
     fn given_on(&self, plane: &Plane) -> Option<&Grid2<T>> {
-        self.plane_at(plane)
+        let away = |g: &Grid2<T>| {
+            let far = g.corners().map(|c| plane.distance(c).abs());
+            far.into_iter().fold(0.0, f64::max)
+        };
+        self.planes
+            .iter()
+            .map(|g| (away(g), g))
+            .filter(|(d, _)| *d <= self.tolerance)
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, g)| g)
     }
 
     fn interpolation(&self) -> Interpolation {
@@ -643,7 +624,7 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
 ///
 /// A gap narrower than the distance between two places can fall between them, so choose `size`
 /// by [`Volume::spacing`]. A plane of a [`PlaneStack`] needs no slice, see
-/// [`PlaneStack::plane_at`].
+/// [`Volume::given_on`].
 ///
 /// # Errors
 /// [`FieldError::Range`] when the box is empty or not finite, [`FieldError::Size`] when a side of
@@ -901,14 +882,14 @@ mod tests {
     fn a_plane_of_a_stack_is_given_as_it_is() {
         let stack = PlaneStack::new(vec![layer(0.0, linear), layer(0.5, linear)], 0.01).unwrap();
         let facing_down = Plane::across([9.0, 9.0, 0.5], [0.0, 0.0, -1.0]).unwrap();
-        let own = stack.plane_at(&facing_down).unwrap();
+        let own = stack.given_on(&facing_down).unwrap();
         assert_eq!(
             own.samples().version(),
             stack.planes()[1].samples().version()
         );
-        assert!(stack.plane_at(&facing_down.moved(0.1)).is_none());
+        assert!(stack.given_on(&facing_down.moved(0.1)).is_none());
         let slanted = Plane::across([0.0, 0.0, 0.5], [0.1, 0.0, 1.0]).unwrap();
-        assert!(stack.plane_at(&slanted).is_none());
+        assert!(stack.given_on(&slanted).is_none());
     }
 
     #[test]
