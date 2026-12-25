@@ -72,6 +72,35 @@ fn layers_are_toggled_isolated_and_made_active_by_name() {
     assert_eq!(shown(&v), [top.as_str()]);
 }
 
+/// PV-V2D-4.4: the eye and the colour are at the left of the name, on its line.
+#[test]
+fn the_eye_and_the_colour_are_left_of_the_name() {
+    let mut host = Host::new();
+    let mut v = view(Side::Top);
+    let options = LegendOptions::default();
+    settle(&mut host, &mut v, options);
+    let layer = v.drawing().layers[0].clone();
+    let eye = host.named(Role::Button, &format!("Show {}", layer.name));
+    let eye = eye.bounds().expect("bounds of the eye");
+    let name = host.named(Role::Button, &layer.name).bounds();
+    let name = name.expect("bounds of the name");
+    assert!(eye.x0 >= 0.0, "the eye is in the panel: {eye:?}");
+    assert!((eye.y0 + eye.y1 - name.y0 - name.y1).abs() < 2.0);
+
+    let [r, g, b, _] = layer.color.0;
+    let color = egui::Color32::from_rgb(r, g, b);
+    let out = host.h.output(|ui| {
+        layer_legend_with(ui, &mut v, options);
+    });
+    let swatch = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
+        _ => None,
+    });
+    let swatch = swatch.expect("a square in the colour of the layer");
+    assert!(eye.x1 <= f64::from(swatch.left()), "{eye:?} {swatch:?}");
+    assert!(f64::from(swatch.right()) <= name.x0, "{swatch:?} {name:?}");
+}
+
 /// PV-V2D-4.4: the list is one tab stop; arrows move in it and the menu opens from the keyboard.
 #[test]
 fn a_layer_is_isolated_from_the_keyboard() {
