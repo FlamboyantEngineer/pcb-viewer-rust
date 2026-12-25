@@ -327,6 +327,10 @@ fn near_level(grid: &Grid2, level: f32, period: f32) -> Result<Grid2, FieldError
     grid.with_samples(Samples::from_readings(readings))
 }
 
+/// Places for each cell of a volume where a plane runs across the cells, whose borders then are no
+/// rows of the slice.
+const PER_CELL: f64 = 4.0;
+
 /// A slice in steps of the volume's own, or in larger ones to stay within `side` samples.
 fn sample(
     volume: &dyn Volume<f32>,
@@ -338,11 +342,20 @@ fn sample(
         return Ok(None);
     };
     let middle = plane.point([0, 1].map(|k| f64::midpoint(from[k], to[k])));
-    let long = (to[0] - from[0]).max(to[1] - from[1]);
-    let step = volume.spacing(middle).max(long / (side - 1) as f64);
-    let count = [0, 1].map(|k| {
-        let steps = ((to[k] - from[k]) / step - 1e-6).ceil();
-        (steps as usize + 1).clamp(2, side)
+    let steps = [0, 1].map(|k| (to[k] - from[k]) / volume.spacing(middle));
+    let places = match volume.interpolation() {
+        Interpolation::Linear => steps.map(|n| (n - 1e-6).ceil() + 1.0),
+        // Along the cells there is a whole number of them, and one place shows each as it is.
+        Interpolation::Nearest if steps.iter().all(|n| (n - n.round()).abs() < 1e-6) => {
+            steps.map(f64::round)
+        }
+        Interpolation::Nearest => steps.map(|n| (n * PER_CELL).ceil()),
+    };
+    // The places lie as far apart along both sides when there are too many of them.
+    let most = places[0].max(places[1]);
+    let count = places.map(|n| {
+        let part = (side as f64 / most).min(1.0);
+        ((n * part).ceil() as usize).clamp(2, side)
     });
     slice(volume, plane, from, to, count, keep_going)
 }

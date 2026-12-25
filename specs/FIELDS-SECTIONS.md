@@ -22,9 +22,10 @@ points to.
 - **20.4** With `Interpolation::Nearest` a sample stands for its cell, and a slice shows the cells.
 - **20.5** `PlaneStack` has values on its planes only. Between two planes there are none, unless
   `with_max_gap` permits it for planes at most that far apart. Such a value is reported as
-  interpolated.
-- **20.6** `slice` gives the values of a volume on a box of a plane. When `keep_going` says no it ends
-  before the next row and gives nothing.
+  interpolated. Along its planes it ends where they end.
+- **20.6** `slice` gives the values of a volume on a box of a plane, from edge to edge. Of a volume of
+  cells it gives the middles of equal parts of the box, each of which stands for its part. When
+  `keep_going` says no it ends before the next row and gives nothing.
 
 ## PV-FIELD-21 Lines of equal value
 
@@ -97,6 +98,8 @@ points to.
   it too.
 - **25.8** A mesh that does not lie in the plane it is given for is refused.
 - **25.9** `read_again` reads the place of a probe in the volume, also when the plane has moved on.
+- **25.10** A slice along the cells of a volume shows each cell as it is. One across them has four places
+  for each cell along a side, as far as the limit allows.
 
 ## PV-FIELD-26 The controls of a section
 

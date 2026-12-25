@@ -55,7 +55,7 @@ impl<const N: usize> Cell<N> {
     pub fn at(at: [f64; N], size: [usize; N], interpolation: Interpolation) -> Self {
         let far = size.map(|n| (n - 1) as f64);
         let reach = match interpolation {
-            Interpolation::Nearest => 0.5,
+            Interpolation::Nearest => 0.5 + TIE,
             // What rounding moves a point on the edge by.
             Interpolation::Linear => 1e-6,
         };

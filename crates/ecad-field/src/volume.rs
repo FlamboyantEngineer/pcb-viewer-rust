@@ -492,10 +492,9 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
             [[-m, -m], [w, -m], [w, h], [-m, h]].map(|c| g.at(c))
         });
         let [low, high] = hull(corners);
-        [
-            low.map(|v| v - self.tolerance),
-            high.map(|v| v + self.tolerance),
-        ]
+        // Only along the normal does a plane say something beside itself.
+        let room = self.normal.map(|n| self.tolerance * n.abs());
+        [sub(low, room), add(high, room)]
     }
 
     fn sample(&self, p: V3) -> VolumeHit<T> {
@@ -597,6 +596,10 @@ impl<T: Value> Volume<T> for PlaneStack<T> {
 /// The values of a volume on the box `from` to `to` of a plane, at `size` places. `keep_going`
 /// is asked before each row. When it says no, the work ends and the answer is `None`.
 ///
+/// The outer places lie on the edge of the box. For a volume of cells
+/// ([`Interpolation::Nearest`]) each place is the middle of one of `size` equal parts instead, and
+/// stands for that part. One part for each cell then shows the cells as they are.
+///
 /// A gap narrower than the distance between two places can fall between them, so choose `size`
 /// by [`Volume::spacing`]. A plane of a [`PlaneStack`] needs no slice, see
 /// [`PlaneStack::plane_at`].
@@ -613,6 +616,15 @@ pub fn slice<T: Value, S: Volume<T> + ?Sized>(
     size: [usize; 2],
     keep_going: &dyn Fn() -> bool,
 ) -> Result<Option<Grid2<T>>, FieldError> {
+    let interpolation = volume.interpolation();
+    let (from, to) = match interpolation {
+        Interpolation::Linear => (from, to),
+        Interpolation::Nearest => {
+            let half = [0, 1].map(|k| (to[k] - from[k]) / (2 * size[k].max(1)) as f64);
+            let inner = |at: [f64; 2], sign: f64| [0, 1].map(|k| at[k] + sign * half[k]);
+            (inner(from, 1.0), inner(to, -1.0))
+        }
+    };
     let (origin, step) = frame(plane, from, to, size)?;
     let count = size[0] * size[1];
     if count > MAX_SLICE {
@@ -630,7 +642,7 @@ pub fn slice<T: Value, S: Volume<T> + ?Sized>(
         }));
     }
     let grid = Grid2::new(size, origin, step, Samples::from_readings(readings))?;
-    Ok(Some(grid.with_interpolation(volume.interpolation())))
+    Ok(Some(grid.with_interpolation(interpolation)))
 }
 
 /// The lowest and the highest plane coordinates of the part of `plane` inside a scene box, as
@@ -673,6 +685,7 @@ mod tests {
     use std::cell::Cell as Count;
 
     use super::*;
+    use crate::{ColorScale, Ink, Mapping, Stats};
 
     fn linear(p: V3) -> f32 {
         (p[0] + 2.0 * p[1] - 3.0 * p[2]) as f32
@@ -1029,6 +1042,84 @@ mod tests {
             let seen = compare_with_points(&stack, &mut dice);
             assert!(seen.iter().all(|n| *n > 5), "{tolerance} {gap:?}: {seen:?}");
         }
+    }
+
+    /// PV-FIELD-2.3, PV-FIELD-20.2
+    #[test]
+    fn a_flat_area_keeps_its_value_between_samples() {
+        let mut dice = Dice(3);
+        let step = [[1.0, 0.0, 0.0], [0.0, 0.7, 0.0], [0.0, 0.0, 0.3]];
+        for value in [85.3_f32, 0.1, -1.7, 1234.5] {
+            let grid = Grid3::new([5; 3], [0.0; 3], step, Samples::new(vec![value; 125])).unwrap();
+            for _ in 0..1000 {
+                let p = dice.point(grid.bounds());
+                assert_eq!(grid.sample(p).reading, Reading::Value(value), "{p:?}");
+            }
+            let plane = Plane::across([2.0, 1.0, 0.5], [0.3, 0.2, 1.0]).unwrap();
+            let (from, to) = plane_box(grid.bounds(), &plane).unwrap();
+            let cut = slice(&grid, &plane, from, to, [40, 37], &|| true);
+            let stats = Stats::of(cut.unwrap().unwrap().samples().iter());
+            assert_eq!(stats.bounds, Some((value, value)));
+        }
+        // Rising up to a flat area at the end of the scale.
+        let samples = (0..125).map(|i| (10.0 * (i % 5) as f32).min(25.3));
+        let grid = Grid3::new(
+            [5; 3],
+            [0.0; 3],
+            step,
+            Samples::new(samples.collect::<Vec<_>>()),
+        );
+        let grid = grid.unwrap();
+        let of_samples = Stats::of(grid.samples().iter());
+        let scale = ColorScale::automatic(Mapping::Linear, &of_samples);
+        let scale = scale.unwrap().unwrap();
+        for _ in 0..3000 {
+            let reading = grid.sample(dice.point(grid.bounds())).reading;
+            assert!(matches!(scale.paint(reading), Ink::Color(_)), "{reading:?}");
+        }
+    }
+
+    /// PV-FIELD-20.6
+    #[test]
+    fn places_in_a_slice_of_cells_are_the_middles_of_equal_parts() {
+        for (origin, step) in [(0.3, 0.7), (0.1, 0.1), (5.0, 0.05)] {
+            let steps = [[step, 0.0, 0.0], [0.0, step, 0.0], [0.0, 0.0, step]];
+            let values = Samples::new((0..1000).map(|i| i as f32).collect::<Vec<_>>());
+            let grid = Grid3::new([10; 3], [origin; 3], steps, values).unwrap();
+            let grid = grid.with_interpolation(Interpolation::Nearest);
+            let plane = Plane::across([origin; 3], [0.0, 0.0, 1.0]).unwrap();
+            let (from, to) = plane_box(grid.bounds(), &plane).unwrap();
+            let cut = slice(&grid, &plane, from, to, [10; 2], &|| true);
+            let cut = cut.unwrap().unwrap();
+            assert!(cut.samples().iter().eq(grid.samples().iter().take(100)));
+            for (k, reading) in cut.samples().iter().enumerate() {
+                let there = grid.position(k).unwrap();
+                assert!(length(sub(cut.position(k % 10, k / 10), there)) < 1e-9);
+                assert_eq!(reading, grid.samples().get(k));
+            }
+            // The corners of the box are in the outer cells, whatever rounding does to them.
+            let [low, high] = grid.bounds();
+            assert_eq!(grid.sample(low).sample, Some(0), "{origin}");
+            assert_eq!(grid.sample(high).sample, Some(999), "{origin}");
+        }
+    }
+
+    /// PV-FIELD-20.5
+    #[test]
+    fn a_stack_is_no_larger_than_its_planes() {
+        let at = |z: f64| {
+            let plane = Plane::across([0.0, 0.0, z], [0.0, 0.0, 1.0]).unwrap();
+            let value = |p: V3| Reading::Value(linear(p));
+            Grid2::over(&plane, [-9.0, -6.0], [9.0, 6.0], [19, 13], value).unwrap()
+        };
+        let stack = PlaneStack::new(vec![at(0.0), at(1.0)], 0.005).unwrap();
+        let stack = stack.with_max_gap(1.0).unwrap();
+        assert_eq!(stack.bounds(), [[-9.0, -6.0, -0.005], [9.0, 6.0, 1.005]]);
+        let half = Plane::across([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]).unwrap();
+        let (from, to) = plane_box(stack.bounds(), &half).unwrap();
+        let cut = slice(&stack, &half, from, to, [37, 25], &|| true);
+        let cut = cut.unwrap().unwrap();
+        assert!(cut.samples().iter().all(|r| r.value().is_some()));
     }
 
     #[test]

@@ -690,6 +690,39 @@ fn cells_stay_cells_in_a_slice() {
     assert!(whole.len() > 10 && whole.iter().all(|v| v.fract() == 0.0));
 }
 
+/// PV-FIELD-20.4, PV-FIELD-25.4
+#[test]
+fn a_slice_shows_the_cell_that_a_probe_reads() {
+    let data = scene();
+    let steps = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]];
+    let values: Vec<f32> = (0..64).map(|i| i as f32).collect();
+    let grid = Grid3::new([4; 3], [-3.0; 3], steps, Samples::new(values)).unwrap();
+    let cells: Arc<dyn Volume<f32>> = Arc::new(grid.with_interpolation(Interpolation::Nearest));
+    let slice = |normal: [f64; 3]| {
+        let plane = Plane::across([0.0, 0.3, 0.0], normal).unwrap();
+        let made = FieldPlane::slice(&data, info(), scale(), &cells, &plane, 64, &|| true);
+        made.unwrap().unwrap()
+    };
+    // How many of many places have another cell in the picture than in the volume.
+    let wrong = |made: &FieldPlane| {
+        let (mut wrong, mut all) = (0, 0);
+        for (i, j) in (0..200).flat_map(|i| (0..200).map(move |j| (i, j))) {
+            let at = [i, j].map(|k| -5.0 + 0.05 * (f64::from(k) + 0.5));
+            let p = made.plane().point(at);
+            let shown = made.samples().unwrap().sample(p, 0.01).reading;
+            all += 1;
+            wrong += usize::from(shown != cells.sample(p).reading);
+        }
+        f64::from(wrong as u32) / f64::from(all)
+    };
+    let level = slice([0.0, -1.0, 0.0]);
+    assert_eq!(level.samples().unwrap().size(), [4, 4]);
+    assert_eq!(wrong(&level), 0.0);
+    // The borders of cells that a tilted plane cuts are made of small steps.
+    let tilted = wrong(&slice([0.3, -1.0, 0.4]));
+    assert!(tilted < 0.15, "{tilted}");
+}
+
 #[test]
 fn slicing_stops_when_told_and_misses_are_no_errors() {
     let data = scene();
