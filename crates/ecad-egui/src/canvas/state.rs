@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use ecad_draw::board::RatsnestLines;
-
 use super::{DrawingView, Pending};
 use crate::camera::Camera2d;
 
@@ -20,9 +18,6 @@ pub struct ViewState {
     pub visible: BTreeMap<String, bool>,
     /// The active layer.
     pub active_layer: Option<String>,
-    /// Whether the lines of missing connections are curved, when that was chosen for the view
-    /// ([`DrawingView::ratsnest_lines`]).
-    pub curved_ratsnest: Option<bool>,
 }
 
 impl DrawingView {
@@ -32,9 +27,6 @@ impl DrawingView {
             camera: (self.pending == Pending::Nothing).then_some(self.camera),
             visible: self.visible.clone(),
             active_layer: self.active_layer.clone(),
-            curved_ratsnest: self
-                .ratsnest_lines
-                .map(|lines| lines == RatsnestLines::Curved),
         }
     }
 
@@ -59,12 +51,5 @@ impl DrawingView {
             .active_layer
             .clone()
             .filter(|key| self.drawing.layer(key).is_some());
-        if let Some(curved) = state.curved_ratsnest {
-            self.ratsnest_lines = Some(if curved {
-                RatsnestLines::Curved
-            } else {
-                RatsnestLines::Straight
-            });
-        }
     }
 }

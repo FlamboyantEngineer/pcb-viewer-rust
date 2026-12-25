@@ -395,7 +395,8 @@ pub struct DrawingView {
     pub origin: Option<Pt>,
     /// How missing connections are drawn, for a drawing that has them
     /// ([`BoardOptions::ratsnest`](ecad_draw::board::BoardOptions::ratsnest)). `None` (the default)
-    /// leaves the lines as the drawing has them.
+    /// leaves the lines as the drawing has them. A preference of the host, like
+    /// [`style`](Self::style): [`ViewState`] does not keep it.
     pub ratsnest_lines: Option<RatsnestLines>,
     pending: Pending,
     screen: Option<(u64, Vec<Shape>)>,

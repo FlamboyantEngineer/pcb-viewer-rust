@@ -43,7 +43,7 @@ Sources: `crates/ecad-model/src/ratsnest/`, `crates/ecad-draw/src/board/ratsnest
 - **3.1** Lines are 1.25 screen points wide at any zoom.
 - **3.2** While nets are highlighted, their lines are wider and brighter and the others have half their opacity.
 - **3.3** `DrawingView::ratsnest_lines` bends or straightens the lines without a new drawing. `None` keeps those of the drawing. Jumpers
-  and crosses do not change. The button `Curved ratsnest` of the legend switches it, and `ViewState` keeps the choice.
+  and crosses do not change. It is a preference of the host: the legend has no button for it and `ViewState` does not keep it.
 
 ## Known gaps
 

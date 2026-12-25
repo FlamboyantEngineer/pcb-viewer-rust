@@ -136,12 +136,9 @@ fn the_view_changes_between_straight_and_curved() {
 
     let mut again = view(&b, RatsnestLines::Straight);
     again.restore(&v.state());
-    assert_eq!(again.ratsnest_lines, Some(RatsnestLines::Curved));
-    again.restore(&ecad_egui::ViewState::default());
     assert_eq!(
-        again.ratsnest_lines,
-        Some(RatsnestLines::Curved),
-        "a state that does not say"
+        again.ratsnest_lines, None,
+        "the host decides, not the state"
     );
 
     let mut made = view(&b, RatsnestLines::Curved);
