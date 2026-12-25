@@ -176,6 +176,10 @@ impl Stage {
         if !state.checks.figure {
             egui::Panel::top("case controls")
                 .show(ui, |ui| self.controls(ui, &lesson, &moment, state));
+            if state.case != Some(case) {
+                // The picture would write the camera of the old case over that of the chosen one.
+                return ui.ctx().request_repaint();
+            }
         }
         let rows = moment.rows.as_slice();
         if narrow {
@@ -201,9 +205,7 @@ impl Stage {
 
     fn controls(&mut self, ui: &mut Ui, lesson: &Lesson, moment: &Moment, state: &mut State) {
         ui.horizontal_wrapped(|ui| {
-            if picker(ui, state) {
-                ui.ctx().request_repaint();
-            }
+            picker(ui, state);
             ui.separator();
             ui.checkbox(&mut state.parts.colors, "Colours");
             if !lesson.lines.is_empty() {
