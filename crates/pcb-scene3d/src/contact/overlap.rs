@@ -1,13 +1,15 @@
 //! How much of two bodies is in the same place.
 
-use crate::math::{Mat4, cross, dot, sub};
+use crate::math::{Mat4, add, cross, dot, length, lerp, scaled, sub};
+use crate::nearest::{Box3, around, moved, normal_of};
 
 use super::V3;
-use super::geometry::{bounds_of, placed_box};
-use super::patch::{Placed, add, between, length, scaled};
+use super::patch::Placed;
 
 /// Columns across the longer side of the box looked at.
 const COLUMNS: usize = 96;
+/// A part of a column no longer than this is the rounding of two faces in one plane, millimetres.
+const NOISE: f64 = 1e-9;
 /// Places from which the thickest part of an overlap is looked for.
 const STARTS: usize = 8;
 
@@ -19,7 +21,7 @@ pub struct Overlap {
     pub thickness: f64,
     /// The middle of that ball.
     pub at: V3,
-    /// The volume in both bodies. `None` when no column of the grid could be read.
+    /// The volume in both bodies. `None` when it is too thin for the grid.
     pub volume: Option<OverlapVolume>,
     /// Where the two surfaces cross, in pieces. Empty when one body lies wholly within the
     /// material of the other or the surfaces only lie on each other.
@@ -29,7 +31,7 @@ pub struct Overlap {
 /// A volume measured along three directions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlapVolume {
-    /// The mean of the three, mm³.
+    /// The mean of the three, each by how many of its columns met the overlap, mm³.
     pub value: f64,
     /// Half the difference between the largest and the smallest, mm³. It tells how well the grid
     /// resolves the shape, and is no bound.
@@ -41,11 +43,7 @@ pub struct OverlapVolume {
 /// The depth is the smallest of how far each reaches to either side of the other's plane and of the
 /// length of the line. Faces that touch reach through by the rounding of their corners only.
 pub(super) fn crossing(s: [V3; 3], t: [V3; 3]) -> Option<(f64, [V3; 2])> {
-    let plane = |[a, b, c]: [V3; 3]| {
-        let n = cross(sub(b, a), sub(c, a));
-        let l = length(n);
-        (l > 0.0).then(|| (scaled(n, 1.0 / l), a))
-    };
+    let plane = |t: [V3; 3]| normal_of(&t).map(|n| (scaled(n, 1.0 / length(n)), t[0]));
     let (of_s, of_t) = (plane(s)?, plane(t)?);
     let cut = |corners: [V3; 3], (n, at): (V3, V3)| {
         let heights = corners.map(|p| dot(n, sub(p, at)));
@@ -59,7 +57,7 @@ pub(super) fn crossing(s: [V3; 3], t: [V3; 3]) -> Option<(f64, [V3; 2])> {
             let k = (i + 1) % 3;
             let (h, g) = (heights[i], heights[k]);
             if (h <= 0.0) != (g <= 0.0) {
-                ends.push(between(corners[i], corners[k], h / (h - g)));
+                ends.push(lerp(corners[i], corners[k], h / (h - g)));
             }
         }
         let &[p, q] = ends.as_slice() else {
@@ -133,6 +131,32 @@ impl Grid {
         [0, 1].map(|i| self.low[i] + (column[i] as f64 + 0.5) * self.step[i])
     }
 
+    /// The columns of row `x` that a triangle can cover, from the first to the one after the last.
+    /// `None` when no edge of it crosses the row.
+    fn cut(&self, corners: [[f64; 2]; 3], x: usize) -> Option<(usize, usize)> {
+        let row = self.center([x, 0])[0];
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..3 {
+            let (p, q) = (corners[i], corners[(i + 1) % 3]);
+            if p[0].min(q[0]) > row || p[0].max(q[0]) < row {
+                continue;
+            }
+            let way = q[0] - p[0];
+            // An edge along the row is in it with both ends, which the other two edges have too.
+            if way != 0.0 {
+                let at = p[1] + (q[1] - p[1]) * ((row - p[0]) / way);
+                low = low.min(at);
+                high = high.max(at);
+            }
+        }
+        // One column wider than it has to be, for the rounding of the crossing.
+        let column = |v: f64| (v - self.low[1]) / self.step[1] - 0.5;
+        (low <= high).then(|| {
+            let from = (column(low).ceil() - 1.0).max(0.0) as usize;
+            (from, (column(high).floor() + 2.0).max(0.0) as usize)
+        })
+    }
+
     fn read(&self, body: Placed<'_>) -> Vec<Heights> {
         let across = [(self.axis + 1) % 3, (self.axis + 2) % 3];
         let mut columns = vec![Heights::new(); self.count[0] * self.count[1]];
@@ -142,7 +166,7 @@ impl Grid {
         let mut over = Vec::new();
         body.geometry.search(
             |around| {
-                let (from, to) = placed_box(*around, body.pose);
+                let (from, to) = moved(around, body.pose);
                 (0..2).all(|i| from[across[i]] <= high[i] && to[across[i]] >= self.low[i])
             },
             |t| over.push(t),
@@ -170,8 +194,11 @@ impl Grid {
                 from..to
             };
             let sign = if normal[self.axis] > 0.0 { -1 } else { 1 };
+            let all = range(1);
             for x in range(0) {
-                for y in range(1) {
+                // Of a long and thin triangle this takes a few columns out of a large box.
+                let (from, to) = self.cut(flat, x).unwrap_or((all.start, all.end));
+                for y in all.start.max(from)..all.end.min(to) {
                     let at = self.center([x, y]);
                     let is_in = (0..3).all(|i| {
                         let (p, q) = (flat[i], flat[(i + 1) % 3]);
@@ -242,7 +269,7 @@ fn measure(a: Placed<'_>, b: Placed<'_>, area: (V3, V3), axis: usize) -> Option<
             for s in &in_a {
                 for t in &in_b {
                     let (from, to) = (s[0].max(t[0]), s[1].min(t[1]));
-                    if to > from {
+                    if to - from > NOISE {
                         long += to - from;
                         places.extend([place(from), place(to)]);
                         middles.push((to - from, place(f64::midpoint(from, to))));
@@ -256,7 +283,7 @@ fn measure(a: Placed<'_>, b: Placed<'_>, area: (V3, V3), axis: usize) -> Option<
     }
     // Columns that could not be read are taken to be like the others.
     let missing = (grid.count[0] * grid.count[1]) as f64 / f64::from(read);
-    let (mut low, mut high) = bounds_of(places);
+    let (mut low, mut high) = around(places);
     for (k, i) in across.into_iter().enumerate() {
         low[i] = (low[i] - grid.step[k]).max(area.0[i]);
         high[i] = (high[i] + grid.step[k]).min(area.1[i]);
@@ -269,29 +296,62 @@ fn measure(a: Placed<'_>, b: Placed<'_>, area: (V3, V3), axis: usize) -> Option<
 }
 
 /// Measures the overlap of two closed bodies that are known to overlap. `area` is the box both are
-/// in and `known` are places near the overlap, for one too small for the grid.
+/// in, `part` one around something of the overlap where that is known, and `known` a place near it.
 pub(super) fn overlap(
     a: Placed<'_>,
     b: Placed<'_>,
     area: (V3, V3),
-    known: &[V3],
+    part: Option<Box3>,
+    known: V3,
     crossing: Vec<[V3; 2]>,
 ) -> Overlap {
-    // Looks again at the part of the box where there was something.
-    let mut area = area;
-    for axis in 0..3 {
-        if let Some(found) = measure(a, b, area, axis)
-            && found.volume > 0.0
-        {
-            area = found.bounds;
+    let size_of = |(low, high): Box3| length(sub(high, low));
+    // Looks again at the part of the box where there was something, for as long as it gets smaller.
+    let shrunk = |whole: Box3| {
+        let mut small: Option<Box3> = None;
+        for _ in 0..3 {
+            let area = small.unwrap_or(whole);
+            // Columns far apart may meet one end of the overlap only, so what all of them met counts.
+            let met: Vec<Box3> = (0..3)
+                .filter_map(|axis| measure(a, b, area, axis))
+                .filter(|found| found.volume > 0.0)
+                .map(|found| found.bounds)
+                .collect();
+            if met.is_empty() {
+                break;
+            }
+            let next = around(
+                met.into_iter()
+                    .chain(part)
+                    .flat_map(|(low, high)| [low, high]),
+            );
+            small = Some(next);
+            if size_of(next) > size_of(area) / 2.0 {
+                break;
+            }
         }
-    }
+        small
+    };
+    let area = shrunk(area)
+        .or_else(|| {
+            // It lies between the columns, but near what is known of it.
+            let (low, high) = part?;
+            let wide = size_of((low, high)) / 2.0;
+            let around: Box3 = (
+                std::array::from_fn(|i| (low[i] - wide).max(area.0[i])),
+                std::array::from_fn(|i| (high[i] + wide).min(area.1[i])),
+            );
+            Some(shrunk(around).unwrap_or(around))
+        })
+        .unwrap_or(area);
     let grids: Vec<Measured> = (0..3)
         .filter_map(|axis| measure(a, b, area, axis))
         .collect();
     let volumes = || grids.iter().map(|g| g.volume);
-    let volume = (!grids.is_empty()).then(|| OverlapVolume {
-        value: volumes().sum::<f64>() / grids.len() as f64,
+    // A thin sheet seen from its side lies between most columns, so each grid counts by how many met.
+    let met: f64 = grids.iter().map(|g| g.middles.len() as f64).sum();
+    let volume = (met > 0.0).then(|| OverlapVolume {
+        value: (grids.iter().map(|g| g.volume * g.middles.len() as f64)).sum::<f64>() / met,
         spread: (volumes().fold(0.0, f64::max) - volumes().fold(f64::INFINITY, f64::min)) / 2.0,
     });
 
@@ -314,10 +374,10 @@ pub(super) fn overlap(
                 .map(|(_, p)| (room(*p), *p)),
         );
     }
-    starts.extend(known.iter().map(|p| (room(*p), *p)));
+    starts.push((room(known), known));
     starts.sort_by(|p, q| q.0.total_cmp(&p.0));
     starts.truncate(3);
-    let size = length(sub(area.1, area.0));
+    let size = size_of(area);
     let mut best = (0.0, starts.first().map_or(area.0, |s| s.1));
     for (mut radius, mut at) in starts {
         let mut step = size / 8.0;
@@ -348,7 +408,7 @@ pub(super) fn overlap(
 pub(super) fn within_corner([p, q]: [V3; 2], n: V3, m: V3, depth: f64) -> V3 {
     let inward = add(n, m);
     let l = length(inward).max(1e-9);
-    add(between(p, q, 0.5), scaled(inward, -depth / l))
+    add(lerp(p, q, 0.5), scaled(inward, -depth / l))
 }
 
 /// Whether a matrix only turns and moves.

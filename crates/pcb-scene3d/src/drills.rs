@@ -15,6 +15,7 @@ use crate::edges::Band;
 use crate::levels::Levels;
 use crate::mesh::{Mesh, Xy, circle, ring_area};
 use crate::surface::{Region, around, bounds, clipped, face};
+use crate::sweep::sweep;
 use crate::{Builder, mat};
 
 pub(super) struct Bore {
@@ -111,42 +112,21 @@ pub(super) fn widest_disc(via: &Via) -> i64 {
         .unwrap_or(0)
 }
 
-/// For each ring, whether its box overlaps the box of another ring. A sweep along the axis
-/// on which the rings are spread wider.
+/// For each ring, whether its box overlaps the box of another ring.
 fn crowded(rings: &[&Vec<Xy>]) -> Vec<bool> {
     let boxes: Vec<_> = rings
         .iter()
         .map(|r| bounds(std::slice::from_ref(*r)).unwrap_or([0.0; 4]))
         .collect();
-    let spread = |k: usize| {
-        let (lo, hi) = boxes
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| {
-                (lo.min(b[k]), hi.max(b[k]))
-            });
-        hi - lo
-    };
-    let (along, across) = if spread(1) > spread(0) {
-        (1, 0)
-    } else {
-        (0, 1)
-    };
-    let mut order: Vec<usize> = (0..boxes.len()).collect();
-    order.sort_unstable_by(|&a, &b| boxes[a][along].total_cmp(&boxes[b][along]));
     let mut out = vec![false; boxes.len()];
-    for (at, &i) in order.iter().enumerate() {
-        let a = &boxes[i];
-        for &j in &order[at + 1..] {
-            let b = &boxes[j];
-            if b[along] >= a[along + 2] {
-                break;
-            }
-            if a[across] < b[across + 2] && b[across] < a[across + 2] {
-                out[i] = true;
-                out[j] = true;
-            }
+    sweep(&boxes, 0.0, |i, j| {
+        let (a, b) = (&boxes[i], &boxes[j]);
+        // Boxes that only touch do not overlap.
+        if (0..2).all(|k| a[k] < b[k + 2] && b[k] < a[k + 2]) {
+            out[i] = true;
+            out[j] = true;
         }
-    }
+    });
     out
 }
 

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use ecad_egui::contact::{ContactPanel, PairLook};
 use ecad_egui::scene3d::{Scene3dData, Scene3dView};
@@ -15,9 +14,8 @@ use crate::model::{CONNECTOR, LID, Part, parts};
 
 /// The body whose model could not be had.
 const MISSING: BodyId = 22;
-/// How often a check may ask whether to go on in the first frame. It asks after every few hundred
-/// pairs of triangles, so this keeps the window answering.
-const PATIENCE: u32 = 2_000;
+/// How often a check may ask whether to go on in one frame. This keeps the window answering.
+const ASKS: u32 = 2_000;
 
 /// What the picture is made of; another one is made when this changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +31,6 @@ pub struct Viewer {
     parts: Vec<Part>,
     assembly: Assembly,
     report: Report,
-    patience: u32,
     /// The list and its filters.
     pub panel: ContactPanel,
     /// The scene.
@@ -68,7 +65,6 @@ impl Viewer {
             parts,
             assembly,
             report,
-            patience: PATIENCE,
             panel: ContactPanel::default(),
             view,
             hidden: BTreeSet::from([LID]),
@@ -96,20 +92,6 @@ impl Viewer {
             Some(place) if copies.len() > 1 => format!("{} {}", part.name, place + 1),
             _ => part.name.to_owned(),
         }
-    }
-
-    /// Goes on with the check for a while. A pair that takes longer than a frame gets more time in the
-    /// next one.
-    fn advance(&mut self) {
-        let asked = AtomicU32::new(0);
-        let patience = self.patience;
-        let report = (self.assembly).check(&|_| asked.fetch_add(1, Ordering::Relaxed) < patience);
-        self.patience = if report.computed == 0 && !report.is_finished() {
-            patience.saturating_mul(2)
-        } else {
-            PATIENCE
-        };
-        self.report = report;
     }
 
     /// Puts the scene together: the geometry of a part is uploaded once however often it is placed.
@@ -149,9 +131,9 @@ impl Viewer {
             }
             self.view.set_data(Arc::new(self.scene()?));
             self.shown = Some(now);
-            self.advance();
+            self.report = self.assembly.check_some(ASKS);
         } else if !self.report.is_finished() {
-            self.advance();
+            self.report = self.assembly.check_some(ASKS);
         }
         Ok(())
     }

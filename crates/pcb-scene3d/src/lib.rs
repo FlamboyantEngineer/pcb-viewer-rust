@@ -67,6 +67,7 @@ mod regions;
 #[cfg(feature = "step")]
 pub mod step;
 mod surface;
+mod sweep;
 pub mod vrml;
 
 pub use layer::SceneLayer;
