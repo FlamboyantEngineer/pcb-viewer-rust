@@ -28,7 +28,7 @@ void main() { o_color = vec4(u_color, 1.0); }
 ";
 
 struct Program {
-    program: glow::Program,
+    handle: glow::Program,
     view: Option<glow::UniformLocation>,
     color: Option<glow::UniformLocation>,
 }
@@ -50,7 +50,7 @@ impl Drop for FaceGpu {
     fn drop(&mut self) {
         if let Some(context) = self.context.take() {
             let faces = self.faces.drain().flat_map(|(_, s)| s.orphans());
-            let program = self.program.take().map(|p| Orphan::Program(p.program));
+            let program = self.program.take().map(|p| Orphan::Program(p.handle));
             abandon(&context, faces.chain(program));
         }
     }
@@ -58,10 +58,10 @@ impl Drop for FaceGpu {
 
 impl FaceGpu {
     fn build(gl: &glow::Context) -> Option<Program> {
-        let program = crate::glsl::compile(gl, "section", VERTEX, FRAGMENT, &["a_pos"])?;
-        let at = |name| unsafe { gl.get_uniform_location(program, name) };
+        let handle = crate::glsl::compile(gl, "section", VERTEX, FRAGMENT, &["a_pos"])?;
+        let at = |name| unsafe { gl.get_uniform_location(handle, name) };
         Some(Program {
-            program,
+            handle,
             view: at("u_vp"),
             color: at("u_color"),
         })
@@ -94,7 +94,7 @@ impl FaceGpu {
             return;
         };
         unsafe {
-            gl.use_program(Some(program.program));
+            gl.use_program(Some(program.handle));
             gl.disable(glow::CULL_FACE);
             gl.uniform_matrix_4_f32_slice(program.view.as_ref(), false, vp);
         }
