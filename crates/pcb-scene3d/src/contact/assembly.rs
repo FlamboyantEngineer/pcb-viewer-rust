@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::jobs::run_indexed;
 use crate::math::{Mat4, rigid_inverse};
 use crate::nearest::{Box3, apart};
+use crate::sweep::{Flat, sweep};
 
 use super::overlap::is_rigid;
 use super::pair::{check, class_of};
@@ -102,8 +103,9 @@ pub struct Report {
     /// Every body, in the order of their numbers.
     pub bodies: Vec<Coverage>,
     /// The pairs whose boxes come within [`Settings::gap`] of each other, in the order of their
-    /// numbers. All others are [`Class::Separated`].
-    pub pairs: Vec<PairResult>,
+    /// numbers. All others are [`Class::Separated`]. A result that stays is shared with the
+    /// assembly and with its later reports.
+    pub pairs: Vec<Arc<PairResult>>,
     /// Pairs separated by their boxes alone.
     pub separated_by_box: usize,
     /// Pairs computed for this report; the rest of [`Self::pairs`] was kept from an earlier one.
@@ -131,7 +133,8 @@ impl Report {
     /// is pending and when either body is not there.
     pub fn pair(&self, a: BodyId, b: BodyId) -> Option<&PairResult> {
         let key = [a.min(b), a.max(b)];
-        self.pairs.iter().find(|p| p.bodies == key)
+        let place = self.pairs.binary_search_by_key(&key, |p| p.bodies).ok()?;
+        self.pairs.get(place).map(Arc::as_ref)
     }
 }
 
@@ -152,7 +155,9 @@ pub struct Assembly {
     settings: Settings,
     bodies: BTreeMap<BodyId, Body>,
     stamps: u64,
-    known: BTreeMap<[BodyId; 2], ([u64; 2], PairResult)>,
+    /// How many times the share of [`Self::check_some`] the next one gets.
+    patience: u32,
+    known: BTreeMap<[BodyId; 2], ([u64; 2], Arc<PairResult>)>,
 }
 
 impl Assembly {
@@ -168,6 +173,7 @@ impl Assembly {
             settings,
             bodies: BTreeMap::new(),
             stamps: 0,
+            patience: 1,
             known: BTreeMap::new(),
         })
     }
@@ -306,7 +312,10 @@ impl Assembly {
         }
         for (_, result) in self.known.values_mut() {
             if matches!(result.class, Class::Separated | Class::WithinTolerance) {
-                result.class = class_of(result.separation, &settings);
+                let class = class_of(result.separation, &settings);
+                if class != result.class {
+                    Arc::make_mut(result).class = class;
+                }
             }
         }
         self.settings = settings;
@@ -344,7 +353,7 @@ impl Assembly {
     /// Whether a result still holds: neither body has moved or changed since.
     pub fn is_current(&self, result: &PairResult) -> bool {
         self.known.get(&result.bodies).is_some_and(|(stamps, own)| {
-            Some(*stamps) == self.stamps_of(result.bodies) && own == result
+            Some(*stamps) == self.stamps_of(result.bodies) && **own == *result
         })
     }
 
@@ -375,26 +384,24 @@ impl Assembly {
 
     /// Pairs whose boxes are no farther apart than the gap, and how many others there are.
     fn candidates(&self) -> (Vec<[BodyId; 2]>, usize) {
-        let mut boxes: Vec<(BodyId, Box3)> = (self.bodies.iter())
+        let bodies: Vec<(BodyId, Box3)> = (self.bodies.iter())
             .filter(|(_, b)| b.geometry.is_ok())
             .map(|(id, b)| (*id, b.bounds))
             .collect();
-        boxes.sort_by(|a, b| a.1.0[0].total_cmp(&b.1.0[0]));
+        let flat: Vec<Flat> = (bodies.iter())
+            .map(|(_, (low, high))| [low[0], low[1], high[0], high[1]])
+            .collect();
         // Boxes are rounded otherwise than the triangles in them.
         let reach = self.settings.gap + 1e-6;
         let mut near = Vec::new();
-        for (i, (a, box_a)) in boxes.iter().enumerate() {
-            for (b, box_b) in &boxes[i + 1..] {
-                if box_b.0[0] > box_a.1[0] + reach {
-                    break;
-                }
-                if apart(box_a, box_b) <= reach * reach {
-                    near.push([*a.min(b), *a.max(b)]);
-                }
+        sweep(&flat, reach, |i, j| {
+            let ((a, box_a), (b, box_b)) = (&bodies[i], &bodies[j]);
+            if apart(box_a, box_b) <= reach * reach {
+                near.push([*a.min(b), *a.max(b)]);
             }
-        }
+        });
         near.sort_unstable();
-        let all = boxes.len() * boxes.len().saturating_sub(1) / 2;
+        let all = bodies.len() * bodies.len().saturating_sub(1) / 2;
         let others = all - near.len();
         (near, others)
     }
@@ -451,7 +458,7 @@ impl Assembly {
             match (result, self.stamps_of(pair)) {
                 (Some(result), Some(stamps)) => {
                     computed += 1;
-                    self.known.insert(pair, (stamps, result));
+                    self.known.insert(pair, (stamps, Arc::new(result)));
                 }
                 _ => pending.push(pair),
             }
@@ -469,11 +476,30 @@ impl Assembly {
                     },
                 })
                 .collect(),
-            pairs: known.map(|(_, result)| result.clone()).collect(),
+            pairs: known.map(|(_, result)| Arc::clone(result)).collect(),
             separated_by_box,
             computed,
             pending,
         }
+    }
+
+    /// [`Self::check`] for a share of time, for a host that has to draw between: it ends after asking
+    /// `asks` times whether to go on, which it does at every pair and after every few hundred pairs of
+    /// triangles. Call it with each frame until [`Report::is_finished`]. It needs no clock, which a
+    /// browser does not have.
+    ///
+    /// A pair that is not done within its share starts anew, so when no pair was, the next call gets
+    /// twice as much.
+    pub fn check_some(&mut self, asks: u32) -> Report {
+        let share = asks.max(1).saturating_mul(self.patience);
+        let asked = AtomicU32::new(0);
+        let report = self.check(&|_| asked.fetch_add(1, Ordering::Relaxed) < share);
+        self.patience = if report.computed == 0 && !report.is_finished() {
+            self.patience.saturating_mul(2)
+        } else {
+            1
+        };
+        report
     }
 }
 

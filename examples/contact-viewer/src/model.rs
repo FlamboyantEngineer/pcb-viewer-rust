@@ -317,7 +317,7 @@ mod tests {
         assert!(screws.iter().all(|p| names(p) == ["Standoff", "Screw"]));
         let open: Vec<_> = (report.pairs.iter())
             .filter(|p| p.reason == Some(Reason::OpenSurface))
-            .map(names)
+            .map(|p| names(p))
             .collect();
         assert_eq!(open, [["Board", "Cover"]]);
         let rest = report.pairs.len() - expected - screws.len() - open.len();

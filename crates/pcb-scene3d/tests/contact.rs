@@ -531,6 +531,8 @@ fn an_assembly_checks_again_only_what_moved() {
     let again = go(&mut assembly);
     assert_eq!(again.computed, 0);
     assert_eq!(again.pairs, first.pairs);
+    let is_shared = |(a, b)| Arc::ptr_eq(a, b);
+    assert!(first.pairs.iter().zip(&again.pairs).all(is_shared));
 
     // Turned about the axis through its middle, and into the space after body 3.
     let turned = mul(&translate(50.0, 10.0, 0.0), &rotate_z(-90.0));
@@ -607,6 +609,37 @@ fn a_stopped_check_goes_on_where_it_was() {
     assert_eq!(rest.pairs, go(&mut row(Settings::default())).pairs);
 }
 
+/// PV-CONTACT-7.1: a pair that needs more than one share of time does not begin anew for ever.
+#[test]
+fn a_check_in_shares_ends_with_the_same_result() {
+    let mut assembly = Assembly::new(Settings::default()).unwrap();
+    let round = Arc::new(bar(3.0, 40, 5.0));
+    for id in 1..=3_u32 {
+        let at = translate(0.0, 0.0, 5.0 * f64::from(id));
+        assembly
+            .insert(id.into(), 1, Arc::clone(&round), at)
+            .unwrap();
+    }
+    let asked = AtomicUsize::new(0);
+    let whole = assembly.check(&|_| {
+        asked.fetch_add(1, Ordering::Relaxed);
+        true
+    });
+    assert!(asked.load(Ordering::Relaxed) > 2 * whole.pairs.len());
+    for id in 1..=3 {
+        assembly.replace(id, 2, Arc::clone(&round)).unwrap();
+        assembly.replace(id, 1, Arc::clone(&round)).unwrap();
+    }
+    let mut calls = 1;
+    let mut report = assembly.check_some(1);
+    while !report.is_finished() && calls < 100 {
+        report = assembly.check_some(1);
+        calls += 1;
+    }
+    assert!(report.is_finished() && calls > 1, "{calls}");
+    assert_eq!(report.pairs, whole.pairs);
+}
+
 #[test]
 fn references_end_with_the_geometry_they_name() {
     let mut assembly = row(Settings::default());
@@ -668,7 +701,7 @@ fn a_pair_on_its_own_and_one_in_an_assembly_agree() {
     let report = go(&mut assembly);
     for pair in &report.pairs {
         let [a, b] = pair.bodies;
-        assert_eq!(assembly.check_pair(b, a).as_ref(), Some(pair));
+        assert_eq!(assembly.check_pair(b, a).as_ref(), Some(&**pair));
     }
     let apart = assembly.check_pair(1, 5).unwrap();
     assert_eq!(apart.class, Class::Separated);

@@ -22,7 +22,8 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **1.4** Seams between triangles are not surfaces: a face has one patch however it was cut into triangles.
 - **1.5** How far the true surface may lie from the triangles is estimated from the angle between neighbours
   on one surface, and is 0 on flat ones. `with_deviation` replaces the estimate by what the host knows.
-- **1.6** `ecad_egui::contact::geometry_of` takes the geometry of a body from meshes of a scene.
+- **1.6** `from_meshes` and `from_parts` join meshes, each moved by a matrix that may scale and mirror.
+  `ecad_egui::contact::geometry_of` takes the geometry of a body from meshes of a scene.
 
 ## PV-CONTACT-2 Classes
 
@@ -114,8 +115,10 @@ Figures of 2026-12-24 with 4 threads of a virtual machine, release build:
 | 2,052 | 1,763,168 | 2,684 of 2.1 million | 5.3 s | 78 ms | 24 | 203 MB |
 | 10,008 | 8,610,352 | 12,968 of 50 million | 23 s | 290 ms | 104 | 866 MB |
 
-- **7.1** `check` uses up to 8 threads, and one in a browser, where the host should stop it after each frame's
-  share of time, as the example does.
+- **7.1** `check` uses up to 8 threads, and one in a browser, where the host calls `check_some` with each frame
+  until the report is finished. It ends after asking a number of times whether to go on, without a clock. When
+  no pair was done in one call, the next gets twice as much, so that a large pair ends too.
+- **7.2** Results that stay are shared by the assembly and its reports and not copied.
 
 ## PV-CONTACT-8 Limits
 

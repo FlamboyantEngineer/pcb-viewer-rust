@@ -1,6 +1,7 @@
 //! The list of pairs with its filters.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use egui::{ComboBox, DragValue, Grid, RichText, ScrollArea, Ui};
 use pcb_scene3d::contact::{BodyId, Class, ContactShape, PairResult, Reason, Report, Validity};
@@ -128,7 +129,10 @@ impl ContactFilter {
     /// The pairs listed, in the order of [`ContactPanel`]: overlaps from the thickest, unresolved
     /// ones, contacts from the largest, then gaps from the smallest.
     pub fn list<'a>(&self, report: &'a Report) -> Vec<&'a PairResult> {
-        let mut pairs: Vec<&PairResult> = report.pairs.iter().filter(|p| self.has(p)).collect();
+        let mut pairs: Vec<&PairResult> = (report.pairs.iter())
+            .map(Arc::as_ref)
+            .filter(|p| self.has(p))
+            .collect();
         pairs.sort_by(|a, b| order(a, b));
         pairs
     }
