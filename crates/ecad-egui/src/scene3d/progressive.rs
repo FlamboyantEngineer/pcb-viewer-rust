@@ -281,8 +281,7 @@ impl Scene3dData {
             data.missing_models
                 .sort_by_key(|name| rank.get(name).copied());
             if data.meshes.len() != before {
-                // The board's meshes have no component and stay first, where the
-                // occluders know them.
+                // The board's meshes have no component and stay first.
                 data.meshes.sort_by_key(|m| m.component);
                 data.generation = next_generation();
             }

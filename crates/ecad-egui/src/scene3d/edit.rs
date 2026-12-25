@@ -4,6 +4,7 @@
 //! cancelled. The scene of the view always has the pose that is shown, so all that draws or picks it
 //! agrees.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use egui::{
 };
 
 use super::gizmo::{Hold, along_segment, box_lines};
-use super::{Filter, Handle, MeshId, PickKey, Scene3dView};
+use super::{Filter, Handle, MeshId, PickKey, Remembered, Scene3dView};
 use crate::assembly::{
     Alignment, AssemblyError, Drawn, Feature, FeatureId, FeatureKind, FeaturePart, Features,
     LengthUnit, Pose, Snap, SuppliedFeature, align, is_body, trimmed,
@@ -174,14 +175,14 @@ struct Session {
 }
 
 /// What the pointer found and all that it depends on.
-type LastFound = (PickKey, FeatureFilter, Found);
+type LastFound = Remembered<(PickKey, FeatureFilter), Found>;
 pub(super) type Found = Result<Option<Feature>, AssemblyError>;
 
 /// Finds the faces and edges of the scene, also while assembly editing is off.
 #[derive(Default)]
 pub(super) struct Finder {
     pub features: Features,
-    last: Option<LastFound>,
+    last: LastFound,
     /// The pictures of the features that are painted.
     drawn: Vec<(FeatureId, Arc<Drawn>)>,
 }
@@ -431,7 +432,7 @@ impl Scene3dView {
         let data = &self.data;
         self.finder.features.retain(data);
         self.finder.drawn.clear();
-        self.finder.last = None;
+        self.finder.last.forget();
         let Some(editing) = self.editing.as_deref_mut() else {
             return;
         };
@@ -488,7 +489,7 @@ impl Scene3dView {
         let finder = &mut self.finder;
         finder.features.supply(&self.data, instance, features)?;
         finder.drawn.clear();
-        finder.last = None;
+        finder.last.forget();
         Ok(())
     }
 
@@ -768,22 +769,12 @@ impl Scene3dView {
         at: Pos2,
         filter: FeatureFilter,
     ) -> Found {
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: shown.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
-        };
-        if let Some((last, with, found)) = &self.finder.last
-            && (last, *with) == (&key, filter)
-        {
-            return *found;
+        let key = (self.solid_key(rect, shown, at), filter);
+        if let Some(found) = self.finder.last.get(&key) {
+            return found;
         }
         let found = self.look_for(rect, shown, at, filter);
-        self.finder.last = Some((key, filter, found));
-        found
+        self.finder.last.put(key, found)
     }
 
     fn look_for(&mut self, rect: Rect, shown: &Filter, at: Pos2, filter: FeatureFilter) -> Found {
@@ -890,13 +881,14 @@ impl Scene3dView {
         };
         near.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
         let frame = self.solid_frame();
+        let surfaces = LazyCell::new(|| frame.candidates(&data, shown));
         near.into_iter().take(TRIED).find_map(|n| {
             let clip = data.mesh(n.id.mesh).and_then(|m| self.cuts.frame.of(m));
             if clip.is_some_and(|c| c.removes(n.place)) || !self.is_shown(n.id, shown) {
                 return None;
             }
             let (grain, _) = self.grain_at(rect, n.place)?;
-            self.sees(&frame, shown, n.place, BEHIND + 2.0 * grain)
+            self.sees(&surfaces, n.place, BEHIND + 2.0 * grain)
                 .then_some(n.id)
         })
     }

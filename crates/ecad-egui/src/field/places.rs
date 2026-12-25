@@ -26,12 +26,12 @@ pub(crate) struct Places<'a> {
     cells: Vec<[f64; 3]>,
 }
 
-fn corners(mesh: &CpuMesh, triangle: usize) -> Option<[V3; 3]> {
+pub(super) fn corners(mesh: &CpuMesh, triangle: usize) -> Option<[V3; 3]> {
     let indices = mesh.indices.as_chunks::<3>().0.get(triangle)?;
     Some(face(mesh, *indices)?.map(|p| p.map(f64::from)))
 }
 
-fn mixed(corners: [V3; 3], weights: [f64; 3]) -> V3 {
+pub(super) fn mixed(corners: [V3; 3], weights: [f64; 3]) -> V3 {
     (0..3).fold([0.0; 3], |sum, k| add(sum, scaled(corners[k], weights[k])))
 }
 

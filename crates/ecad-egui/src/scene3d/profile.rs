@@ -1,5 +1,7 @@
 //! The line of a profile and the scale bar over the 3D view.
 
+use std::sync::Arc;
+
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 
 use super::{Filter, Projection, Scene3dView};
@@ -68,8 +70,13 @@ impl Scene3dView {
         let Some(at) = self.project(point.point.map(|v| v as f32)) else {
             return;
         };
-        let frame = self.field_frame(1.0);
-        let seen = self.sees(&frame, shown, point.point, 0.05);
+        let key = (self.pick_key(Rect::ZERO, shown, Pos2::ZERO), point.point);
+        let known = self.fields.on_profile.get(&key);
+        let seen = known.unwrap_or_else(|| {
+            let (frame, data) = (self.field_frame(1.0), Arc::clone(&self.data));
+            let seen = self.sees(&frame.candidates(&data, shown), point.point, 0.05);
+            self.fields.on_profile.put(key, seen)
+        });
         let fill = if seen {
             Color32::from_rgb(255, 214, 64)
         } else {

@@ -1095,3 +1095,68 @@ fn a_section_of_the_board_has_its_foil_and_no_filled_holes() {
         Some("copper_top")
     );
 }
+
+/// PV-FIELD-5.4, PV-FIELD-24.4
+#[test]
+fn the_cut_face_of_a_body_with_a_field_is_probed_whatever_surrounds_it() {
+    let data = Arc::new(scene());
+    let block = data.mesh(named(&data, "block")).unwrap();
+    let mut layer = ecad_egui::FieldLayer::new(&data, info(), scale());
+    let place = Transform::new(block.transform.map(f64::from)).unwrap();
+    let values: Vec<f32> = (block.positions())
+        .map(|p| linear(place.point(p.map(f64::from))) as f32)
+        .collect();
+    layer
+        .on_vertices(&data, block.id, Samples::new(values))
+        .unwrap();
+    let mut shown = Shown::new(Arc::clone(&data));
+    shown.view.camera.preset(ViewPreset::Front);
+    shown.view.set_fields(vec![Arc::new(layer)]);
+    let front = Plane::across([0.0, 0.2, 0.0], [0.0, -1.0, 0.0]).unwrap();
+    shown.view.clip = Some(Clip::new(front));
+    let middle = [0.3, 0.2, 2.0];
+    for around in [
+        Surroundings::Solid,
+        Surroundings::Hidden,
+        Surroundings::Ghost(0.2),
+        Surroundings::Ghost(1.0),
+    ] {
+        shown.view.surroundings = around;
+        shown.frame();
+        let at = shown.view.project(middle).unwrap();
+        let probe = shown.view.probe_at(at).unwrap();
+        assert!(probe.cut_face && probe.field.is_none(), "{around:?}");
+        assert_eq!(probe.mesh, Some(block.id));
+        assert!((probe.world[1] - 0.2).abs() < 1e-4);
+    }
+}
+
+/// PV-FIELD-5.6
+#[test]
+fn a_probe_on_a_cut_face_is_read_again_only_while_the_face_is_there() {
+    let mut data = Scene3dData::default();
+    let place = Transform::new([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 1.0, 0.0, 1.0,
+    ])
+    .unwrap();
+    data.append(&scene(), &place, 1, 0).unwrap();
+    let data = Arc::new(data);
+    let mut shown = Shown::new(Arc::clone(&data));
+    shown.view.camera.preset(ViewPreset::Front);
+    let clip = |y: f64| Clip::new(Plane::across([0.0, y, 0.0], [0.0, -1.0, 0.0]).unwrap());
+    shown.view.clip = Some(clip(1.2));
+    shown.frame();
+    let at = shown.view.project([3.4, 1.2, 2.0]).unwrap();
+    let probe = shown.view.surface_at(at).unwrap();
+    assert!(probe.cut_face, "{probe:?}");
+    // The place in the body, not in its cut face.
+    assert!(length(sub(place.point(probe.local), probe.world)) < 1e-6);
+    let again = shown.view.read_again(&probe).unwrap();
+    assert!(again.cut_face && length(sub(again.world, probe.world)) < 1e-6);
+    assert_eq!(again.mesh, probe.mesh);
+    for other in [Some(clip(1.5)), None] {
+        shown.view.clip = other;
+        shown.frame();
+        assert_eq!(shown.view.read_again(&probe), None);
+    }
+}

@@ -7,7 +7,7 @@ use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Strok
 
 use super::edit::FeatureFilter;
 use super::gizmo::{along_segment, box_lines};
-use super::{EMPTY_BOX, Filter, PickKey, Scene3dView, grow};
+use super::{EMPTY_BOX, Filter, PickKey, Remembered, Scene3dView, grow};
 use crate::assembly::{Feature, FeatureId, LengthUnit, Shape};
 use crate::measure::{
     Anchor, BodyId, BodyPart, MeasureError, Measurement, Measurer, Quantity, Query, Spot, Subject,
@@ -130,7 +130,7 @@ pub(super) struct Measuring {
     last_id: u64,
     /// The generation of the scene that the annotations were worked out for.
     known_for: Option<u64>,
-    last: Option<(PickKey, PickFilter, Found)>,
+    last: Remembered<(PickKey, PickFilter), Found>,
     pub events: Vec<MeasureEvent>,
 }
 
@@ -346,7 +346,7 @@ impl Scene3dView {
     }
 
     /// Brings picks and dimensions up to date with the scene and the settings.
-    fn sort_out(&mut self) {
+    pub(super) fn sort_out(&mut self) {
         let quantity = self.measure.quantity;
         let generation = self.data.generation;
         let is_new_scene = self.measuring.known_for != Some(generation);
@@ -389,18 +389,9 @@ impl Scene3dView {
 
     fn subject_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
         let (filter, features) = suited(self.measure.filter, self.measure.quantity);
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: shown.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
-        };
-        if let Some((last, with, found)) = &self.measuring.last
-            && (last, *with) == (&key, filter)
-        {
-            return *found;
+        let key = (self.solid_key(rect, shown, at), filter);
+        if let Some(found) = self.measuring.last.get(&key) {
+            return found;
         }
         let found = match filter {
             PickFilter::Points => self.point_under(rect, shown, at),
@@ -416,8 +407,7 @@ impl Scene3dView {
             .map(|f| f.map(|f| Subject::Feature(f.id)))
             .map_err(MeasureError::from),
         };
-        self.measuring.last = Some((key, filter, found));
-        found
+        self.measuring.last.put(key, found)
     }
 
     fn body_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Subject> {
@@ -514,7 +504,6 @@ impl Scene3dView {
         shown: &Filter,
         response: &Response,
     ) {
-        self.sort_out();
         if !self.is_measuring() || self.is_aligning() {
             return;
         }

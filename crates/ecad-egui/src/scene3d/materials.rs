@@ -10,7 +10,7 @@ use ecad_field::{Plane, V3};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use super::layers::Filter;
-use super::{BufferKey, CpuMesh, PickKey, Scene3dData, Scene3dEvents, Scene3dView};
+use super::{BufferKey, CpuMesh, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView};
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
     Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Mark,
@@ -80,7 +80,7 @@ pub(super) struct Materials {
     /// Rises with each new frame.
     serial: u64,
     picker: Picker,
-    last_pick: Option<(PickKey, u64, Option<Hit>)>,
+    last_pick: Remembered<PickKey, Option<Hit>>,
 }
 
 /// What is under a point of the view.
@@ -95,7 +95,7 @@ impl Materials {
     pub fn scene_changed(&mut self) {
         self.checked = None;
         self.frame = None;
-        self.last_pick = None;
+        self.last_pick.forget();
     }
 }
 
@@ -426,6 +426,11 @@ impl Scene3dView {
         self.material_view.active && self.materials.map.is_some()
     }
 
+    /// Names what is shown of the materials. `None` while they are not.
+    pub(super) fn material_serial(&mut self) -> Option<u64> {
+        self.material_frame().map(|_| self.materials.serial)
+    }
+
     /// The region at a screen position of the last frame, also without the pointer there. What is
     /// see-through or hidden is passed. `None` too while materials are not shown.
     pub fn region_at(&mut self, at: Pos2) -> Option<RegionId> {
@@ -450,19 +455,9 @@ impl Scene3dView {
 
     fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
         let frame = self.material_frame()?;
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: shown.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
-        };
-        let serial = self.materials.serial;
-        if let Some((last, with, hit)) = &self.materials.last_pick
-            && (last, *with) == (&key, serial)
-        {
-            return *hit;
+        let key = self.pick_key(rect, shown, at);
+        if let Some(hit) = self.materials.last_pick.get(&key) {
+            return hit;
         }
         let (origin, dir) = self.ray_at(rect, at);
         let cut = &self.cuts.frame;
@@ -502,7 +497,7 @@ impl Scene3dView {
         let picker = &mut self.materials.picker;
         picker.keep(|key| used.contains(key));
         let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
-        let found = picker.nearest(surfaces.iter().map(|(_, c)| c.clone()), origin, dir);
+        let found = picker.nearest(surfaces.iter().map(|(_, c)| c), origin, dir);
         let hit = found.and_then(|(place, _)| {
             let (region, candidate) = surfaces.get(place)?;
             Some(Hit {
@@ -510,8 +505,7 @@ impl Scene3dView {
                 component: candidate.mesh.component,
             })
         });
-        self.materials.last_pick = Some((key, serial, hit));
-        hit
+        self.materials.last_pick.put(key, hit)
     }
 
     /// Adds what the pointer finds of the materials to the events of a frame.

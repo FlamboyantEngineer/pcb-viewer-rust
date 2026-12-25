@@ -9,9 +9,12 @@ use egui::{Painter, Pos2, Rect};
 use super::clip::Clip;
 use super::cut::CutFrame;
 use super::materials::MaterialFrame;
-use super::{Filter, OrbitCamera, PARALLEL_BACK, PickKey, Projection, Scene3dData, Scene3dView};
+use super::{
+    CpuMesh, Filter, PARALLEL_BACK, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
+    is_drawn_as_lines,
+};
 use crate::field::gpu::FieldDraw;
-use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, read};
+use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, read};
 use crate::field::pins;
 use crate::field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings};
 
@@ -22,20 +25,36 @@ pub(super) struct Fields {
     planes: Vec<Arc<FieldPlane>>,
     /// Rises with each change of the layers or the scene.
     serial: u64,
-    bound: Option<Arc<Vec<Bound>>>,
+    bound: Option<Surfaces>,
     picker: Picker,
     /// The serials for which `picker` was last swept.
     picked_for: (u64, u64),
-    last_probe: Option<(PickKey, Setting, Option<Probe>)>,
+    last_probe: Remembered<PickKey, Option<Probe>>,
     pins: Option<PinsSeen>,
+    /// Whether the place of a profile that is looked at is seen.
+    pub on_profile: Remembered<(PickKey, V3), bool>,
+}
+
+/// The surfaces with a field, and which meshes of the scene they are on.
+#[derive(Clone, Default)]
+struct Surfaces {
+    bound: Arc<Vec<Bound>>,
+    covered: Arc<HashSet<usize>>,
 }
 
 /// Which pins are seen, and what that depends on.
-type PinsSeen = (OrbitCamera, Filter, Setting, Vec<Pin>, Vec<bool>);
+type PinsSeen = (PickKey, Vec<Pin>, Vec<bool>);
 
-/// What a probe depends on beside the camera and the scene: the fields, the cut, what is seen
-/// through, and whether there are arrows or lines.
-pub(super) type Setting = (u64, u64, Surroundings, bool);
+/// What is seen of the fields and through what is around them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Setting {
+    /// [`Fields::serial`].
+    fields: u64,
+    surroundings: Surroundings,
+    /// Whether there are arrows or lines.
+    vectors: bool,
+    wireframe: bool,
+}
 
 impl Fields {
     pub fn scene_changed(&mut self) {
@@ -45,18 +64,20 @@ impl Fields {
     fn changed(&mut self) {
         self.serial += 1;
         self.bound = None;
-        self.last_probe = None;
+        self.last_probe.forget();
         self.pins = None;
     }
 
-    fn bound(&mut self, scene: &Scene3dData) -> Arc<Vec<Bound>> {
-        let bound = self.bound.get_or_insert_with(|| {
+    fn surfaces(&mut self, scene: &Scene3dData) -> &Surfaces {
+        self.bound.get_or_insert_with(|| {
             let mut bound = bind(scene, &self.layers);
             // The planes come last: they lie over what is in the same place.
             bound.extend(bind_planes(scene, &self.planes));
-            Arc::new(bound)
-        });
-        Arc::clone(bound)
+            Surfaces {
+                covered: Arc::new(bound.iter().filter_map(|b| b.mesh).collect()),
+                bound: Arc::new(bound),
+            }
+        })
     }
 
     /// The picker without the surfaces that are gone. A moving plane brings new ones every frame.
@@ -77,12 +98,13 @@ impl Fields {
     }
 }
 
-/// The fields of one frame, for the paint callback.
+/// What is seen in one frame, for painting and for picking alike: the fields, what is around them and
+/// how the scene is cut. A mesh of the scene is named by its index, a cut face by that of its body.
 pub(super) struct FieldFrame {
-    bound: Arc<Vec<Bound>>,
-    /// The meshes that have a field.
-    covered: HashSet<usize>,
+    fields: Surfaces,
     pub surroundings: Surroundings,
+    /// [`Scene3dView::wireframe`].
+    wireframe: bool,
     pub cut: CutFrame,
     /// Physical pixels for each point.
     pub density: f32,
@@ -91,32 +113,27 @@ pub(super) struct FieldFrame {
 }
 
 impl FieldFrame {
-    fn new(
-        bound: Arc<Vec<Bound>>,
-        surroundings: Surroundings,
-        vectors: bool,
-        cut: CutFrame,
-        density: f32,
-    ) -> Self {
-        let covered = bound.iter().filter_map(|b| b.mesh).collect();
+    /// The scene as it is without fields, all of it solid.
+    pub fn plain(cut: CutFrame) -> Self {
         Self {
-            surroundings: if bound.is_empty() && !vectors {
-                Surroundings::Solid
-            } else {
-                surroundings
-            },
-            covered,
-            bound,
+            fields: Surfaces::default(),
+            surroundings: Surroundings::Solid,
+            wireframe: false,
             cut,
-            density,
+            density: 1.0,
             materials: None,
         }
     }
 
-    /// How much of a mesh is seen, by its index in the scene.
+    /// Whether a mesh has a field on it.
+    pub fn is_covered(&self, mesh: usize) -> bool {
+        self.fields.covered.contains(&mesh)
+    }
+
+    /// How much of a mesh, or of the cut face in it, is seen.
     pub fn presence(&self, mesh: usize) -> f32 {
         match self.surroundings {
-            _ if self.covered.contains(&mesh) => 1.0,
+            _ if self.is_covered(mesh) => 1.0,
             Surroundings::Solid | Surroundings::Through => 1.0,
             Surroundings::Ghost(opacity) if opacity >= 1.0 => 1.0,
             // Not a number shows nothing, as 0 does.
@@ -125,9 +142,30 @@ impl FieldFrame {
         }
     }
 
+    /// Whether a mesh, or the cut face `drawn` in it, hides the fields behind it.
+    fn blocks(&self, mesh: usize, drawn: &CpuMesh) -> bool {
+        if let Some(materials) = &self.materials {
+            // What the materials show see-through hides nothing either.
+            return drawn.color[3] > 0.0 && materials.is_solid(mesh);
+        }
+        self.surroundings != Surroundings::Through
+            && self.presence(mesh) >= 1.0
+            // A fully transparent model has no pixels to hide anything with.
+            && drawn.color[3] > 0.0
+            && !is_drawn_as_lines(self.wireframe, drawn)
+    }
+
+    /// Whether the fields are painted before what is see-through, at the depth of the mesh they are
+    /// on. Drawn after its field, such a mesh must leave it as it is.
+    pub fn is_under(&self, mesh: usize) -> bool {
+        self.materials.is_none()
+            && self.surroundings != Surroundings::Through
+            && self.is_covered(mesh)
+    }
+
     /// The width in pixels of the stripes in which a highlight leaves a field to be seen.
     pub fn gaps(&self) -> f32 {
-        if self.bound.is_empty() {
+        if self.fields.bound.is_empty() {
             0.0
         } else {
             2.0 * self.density
@@ -140,15 +178,14 @@ impl FieldFrame {
             .is_none_or(|i| data.meshes.get(i).is_some_and(|m| shown.has(m)))
     }
 
-    /// Whether a part is a plane with values in the opening of a clip that cuts everything, seen
-    /// from outside. All that is left is behind it then. It is not compared with that by depth:
-    /// with several samples in a pixel, those of a face that ends in the plane can lie before it.
-    fn closes(&self, bound: &Bound, eye: V3) -> bool {
+    /// Which plane of a clip that cuts everything, seen from outside, a plane with values lies in. All
+    /// that is left is behind it then. It is not compared with that by depth: with several samples in
+    /// a pixel, those of a face that ends in the plane can lie before it.
+    fn closes(&self, bound: &Bound, eye: V3) -> Option<usize> {
         let clip = self.cut.clip.as_ref().filter(|c| c.cuts_everything());
         let mut planes = clip.into_iter().flat_map(Clip::planes);
-        bound.plane.as_ref().is_some_and(|field| {
-            planes.any(|plane| plane.distance(eye) > 0.0 && field.lies_in(plane))
-        })
+        let field = bound.plane.as_ref()?;
+        planes.position(|plane| plane.distance(eye) > 0.0 && field.lies_in(plane))
     }
 
     pub fn draws<'a>(
@@ -158,11 +195,17 @@ impl FieldFrame {
         eye: [f32; 3],
     ) -> Vec<FieldDraw<'a>> {
         let eye = eye.map(f64::from);
-        let mut draws: Vec<_> = (self.bound.iter())
+        // Of two planes that both close the opening, neither lies behind all of the other. The second
+        // is compared by depth.
+        let mut closing = None;
+        let mut draws: Vec<_> = (self.fields.bound.iter())
             .filter(|b| Self::shows(b, data, shown))
             .filter_map(|b| {
+                let mesh = b.surface(data)?;
+                let closes = self.closes(b, eye);
+                closing = closing.or(closes);
                 Some(FieldDraw {
-                    mesh: b.surface(data)?,
+                    mesh,
                     samples: &b.part().samples,
                     scale: b.layer.scale(),
                     lift: if b.plane.is_some() {
@@ -174,7 +217,7 @@ impl FieldFrame {
                     } else {
                         (0.0, 0.0)
                     },
-                    first: self.closes(b, eye),
+                    first: closes.is_some() && closes == closing,
                     clip: b.clip(data, self.cut.clip.as_ref()),
                     inspect: b.layer.inspect,
                 })
@@ -184,58 +227,53 @@ impl FieldFrame {
         draws
     }
 
-    /// The surfaces a ray can meet: those that hide what is behind them, and those with a field.
+    /// The surfaces a ray can meet: those that hide what is behind them, and those with a field. The
+    /// list holds for all rays of the frame, so make it once.
     pub fn candidates<'a>(&'a self, data: &'a Scene3dData, shown: &Filter) -> Vec<Candidate<'a>> {
-        let own = self.surroundings == Surroundings::Solid;
-        // What the materials show see-through hides nothing either.
-        let materials = self.materials.as_ref();
-        let solid = |mesh: usize| materials.is_none_or(|m| m.is_solid(mesh));
+        #[cfg(test)]
+        LISTS.with(|n| n.set(n.get() + 1));
         let mut parts: Vec<Vec<&Bound>> = vec![Vec::new(); data.meshes.len()];
-        for b in self.bound.iter().filter(|b| !b.is_own()) {
+        for b in self.fields.bound.iter().filter(|b| !b.is_own()) {
             if let Some(list) = b.mesh.and_then(|i| parts.get_mut(i)) {
                 list.push(b);
             }
         }
-        let scene = data.meshes.iter().zip(parts).enumerate();
-        let scene = scene.filter(|(i, _)| solid(*i)).map(|(_, m)| m);
         // Before the scene, whose own surfaces win where they lie in the plane.
-        let faces = self
-            .cut
-            .caps
-            .iter()
-            .filter(|c| own && !c.on_net && solid(c.of));
-        let faces = faces.filter_map(|c| c.mesh()).filter(|m| shown.has(m));
+        let faces = self.cut.caps.iter().filter(|c| !c.on_net);
+        let faces = faces.filter_map(|c| c.mesh().filter(|m| shown.has(m) && self.blocks(c.of, m)));
         let faces = faces.map(|mesh| Candidate {
             mesh,
             clip: self.cut.of(mesh),
             cut_face: true,
             parts: Vec::new(),
         });
-        // A fully transparent model has no pixels to hide anything with.
+        let scene = data.meshes.iter().zip(parts).enumerate();
         let scene = scene
-            .filter(|(m, parts)| shown.has(m) && (!parts.is_empty() || own && m.color[3] > 0.0))
-            .map(|(mesh, parts)| Candidate {
+            .filter(|(i, (m, parts))| shown.has(m) && (!parts.is_empty() || self.blocks(*i, m)))
+            .map(|(_, (mesh, parts))| Candidate {
                 mesh,
                 clip: self.cut.of(mesh),
                 cut_face: false,
                 parts,
             });
-        (faces.chain(scene))
-            .chain(
-                (self.bound.iter())
-                    .filter(|b| b.is_own() && Self::shows(b, data, shown))
-                    .filter_map(|b| {
-                        let mesh = b.surface(data)?;
-                        Some(Candidate {
-                            mesh,
-                            clip: b.clip(data, self.cut.clip.as_ref()),
-                            cut_face: false,
-                            parts: vec![b],
-                        })
-                    }),
-            )
-            .collect()
+        let own = self.fields.bound.iter().filter(|b| b.is_own());
+        let own = own.filter(|b| Self::shows(b, data, shown));
+        let own = own.filter_map(|b| {
+            Some(Candidate {
+                mesh: b.surface(data)?,
+                clip: b.clip(data, self.cut.clip.as_ref()),
+                cut_face: false,
+                parts: vec![b],
+            })
+        });
+        faces.chain(scene).chain(own).collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a list of candidates was made.
+    static LISTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// A pin on a surface seen at a low angle is hit a little beside its place, in millimetres.
@@ -292,12 +330,26 @@ impl Scene3dView {
             .is_ok_and(|g| g.fields.failed || g.fields.refused > 0)
     }
 
-    /// Reads the place of a probe again, as after the fields changed to another frame. `None` when
-    /// its mesh is not in the scene shown. A probe on a plane reads the same point of the scene, also
-    /// when the plane has moved on, as long as there is a plane with that name. Without one it is
+    /// Reads the place of a probe again, as after the fields changed to another frame, also when the
+    /// layers divide the surface into other triangles now. A place on an instance that was moved went
+    /// along. `None` when nothing of its mesh is at the place, as when it is not in the scene shown, or
+    /// for a cut face when the cut has moved on. A probe on a plane reads the same point of the scene,
+    /// also when the plane has moved on, as long as there is a plane with that name. Without one it is
     /// read on a plane through that point.
     pub fn read_again(&mut self, probe: &Probe) -> Option<Probe> {
-        let bound = self.fields.bound(&self.data);
+        let at = probe.place(&self.data)?;
+        let known = (probe.primitive, probe.weights);
+        if probe.cut_face {
+            let faces = self.cuts.frame.caps.iter().filter(|c| !c.on_net);
+            let mut faces = faces.filter_map(|c| c.mesh().filter(|m| Some(m.id) == probe.mesh));
+            let mut again = faces.find_map(|m| {
+                let (primitive, weights) = locate(m, at, known)?;
+                read(m, &[], primitive, weights)
+            })?;
+            again.cut_face = true;
+            return Some(again.within(&self.data));
+        }
+        let bound = Arc::clone(&self.fields.surfaces(&self.data).bound);
         if probe.mesh.is_none() {
             let planes = || bound.iter().filter(|b| b.plane.is_some());
             let same = planes().find(|b| *b.layer.info().name == *probe.name);
@@ -316,18 +368,19 @@ impl Scene3dView {
             meshes.position(|m| m.id == id)
         });
         // A probe on a surface of a layer names that surface, not the mesh it belongs to.
-        let own = bound.iter().rev().filter(|b| b.is_own()).find_map(|b| {
+        let own = bound.iter().rev().filter(|b| b.is_own()).filter_map(|b| {
             let mesh = b.surface(&self.data)?;
-            (mesh.name == probe.name && b.mesh == index).then_some((mesh, vec![b]))
+            (mesh.name == probe.name && b.mesh == index).then(|| (mesh, vec![b]))
         });
-        let (mesh, parts) = if let Some(found) = own {
-            found
-        } else {
-            let mesh = self.data.meshes.get(index?)?;
+        let scene = index.and_then(|i| self.data.meshes.get(i)).map(|mesh| {
             let parts = bound.iter().filter(|b| !b.is_own() && b.mesh == index);
             (mesh, parts.collect())
-        };
-        Some(read(mesh, &parts, probe.primitive, probe.weights))
+        });
+        let again = own.chain(scene).find_map(|(mesh, parts)| {
+            let (primitive, weights) = locate(mesh, at, known)?;
+            read(mesh, &parts, primitive, weights)
+        });
+        again.map(|probe| probe.within(&self.data))
     }
 
     /// What a probe at a screen position of the last frame gives, also without the pointer there.
@@ -352,94 +405,96 @@ impl Scene3dView {
         let (rect, _) = self.last;
         let inside = (self.project(p.map(|v| v as f32))).is_some_and(|at| rect.contains(at));
         let (frame, shown) = (self.field_frame(1.0), self.filter());
-        inside && self.sees(&frame, &shown, p, NEAR)
+        let data = Arc::clone(&self.data);
+        inside && self.sees(&frame.candidates(&data, &shown), p, NEAR)
     }
 
     pub(super) fn field_frame(&mut self, density: f32) -> FieldFrame {
-        let cut = self.cuts.frame.clone();
+        let plain = FieldFrame {
+            density,
+            ..FieldFrame::plain(self.cuts.frame.clone())
+        };
         if let Some(materials) = self.material_frame() {
-            let none = Arc::default();
             return FieldFrame {
                 materials: Some(materials),
-                ..FieldFrame::new(none, Surroundings::Solid, false, cut, density)
+                ..plain
             };
         }
-        let bound = self.fields.bound(&self.data);
-        FieldFrame::new(bound, self.surroundings, self.vectors.any(), cut, density)
+        let fields = self.fields.surfaces(&self.data).clone();
+        FieldFrame {
+            surroundings: if fields.bound.is_empty() && !self.vectors.any() {
+                Surroundings::Solid
+            } else {
+                self.surroundings
+            },
+            wireframe: self.wireframe,
+            fields,
+            ..plain
+        }
+    }
+
+    /// The picker with the surfaces that this frame can meet.
+    pub(super) fn picker(&mut self) -> &mut Picker {
+        let cuts = &self.cuts;
+        self.fields.picker(&self.data, &cuts.frame, cuts.serial)
     }
 
     /// What is seen at a point of the view, while there are fields.
     pub(super) fn probe(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
-        if self.shows_materials() || self.fields.bound(&self.data).is_empty() {
+        if self.shows_materials() || self.fields.surfaces(&self.data).bound.is_empty() {
             return None;
         }
         self.surface(rect, shown, at)
     }
 
     fn surface(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
+        let key = self.pick_key(rect, shown, at);
+        if let Some(probe) = self.fields.last_probe.get(&key) {
+            return probe;
+        }
         let frame = self.field_frame(1.0);
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: shown.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
-        };
-        let setting = self.setting();
-        if let Some((last, with, probe)) = &self.fields.last_probe
-            && (last, with) == (&key, &setting)
-            && !self.shows_materials()
-        {
-            return probe.clone();
-        }
-        let (o, d) = self.ray_at(rect, at);
-        let candidates = frame.candidates(&self.data, shown);
-        let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
-        let hit = picker.probe(candidates, o.map(f64::from), d.map(f64::from));
-        let probe = hit.map(|(_, probe)| probe);
-        if frame.materials.is_none() {
-            self.fields.last_probe = Some((key, setting, probe.clone()));
-        }
-        probe
+        let probe = self.first(&frame, rect, shown, at);
+        self.fields.last_probe.put(key, probe)
     }
 
-    /// The scene as if all of it were solid, also where a field lets it be seen through.
+    /// The first surface of a frame at a point of the view.
+    fn first(&mut self, frame: &FieldFrame, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
+        let (origin, dir) = self.ray_at(rect, at);
+        let data = Arc::clone(&self.data);
+        let candidates = frame.candidates(&data, shown);
+        let hit = (self.picker()).probe(&candidates, origin.map(f64::from), dir.map(f64::from));
+        hit.map(|(_, probe)| probe.within(&data))
+    }
+
+    /// The scene without its fields, as if all of it were solid: for picking bodies, by the triangles
+    /// of their own meshes. What the materials show see-through is.
     pub(super) fn solid_frame(&mut self) -> FieldFrame {
         FieldFrame {
-            surroundings: Surroundings::Solid,
-            ..self.field_frame(1.0)
+            materials: self.material_frame(),
+            ..FieldFrame::plain(self.cuts.frame.clone())
         }
     }
 
     /// The surface that is seen first at a point of the view when all of the scene is solid.
     pub(super) fn solid(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Probe> {
         let frame = self.solid_frame();
-        let (o, d) = self.ray_at(rect, at);
-        let candidates = frame.candidates(&self.data, shown);
-        let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
-        let hit = picker.probe(candidates, o.map(f64::from), d.map(f64::from));
-        hit.map(|(_, probe)| probe)
+        self.first(&frame, rect, shown, at)
     }
 
     pub(super) fn setting(&self) -> Setting {
-        let vectors = self.vectors.any();
-        (
-            self.fields.serial,
-            self.cuts.serial,
-            self.surroundings,
-            vectors,
-        )
+        Setting {
+            fields: self.fields.serial,
+            surroundings: self.surroundings,
+            vectors: self.vectors.any(),
+            wireframe: self.wireframe,
+        }
     }
 
-    /// Whether no surface hides a scene point from the eye. One less than `near` millimetres before
-    /// it does not.
-    pub(super) fn sees(&mut self, frame: &FieldFrame, shown: &Filter, p: V3, near: f64) -> bool {
+    /// Whether none of the surfaces of a frame ([`FieldFrame::candidates`]) hides a scene point from
+    /// the eye. One less than `near` millimetres before it does not.
+    pub(super) fn sees(&mut self, surfaces: &[Candidate<'_>], p: V3, near: f64) -> bool {
         let (origin, dir, far) = self.sight(p);
-        let candidates = frame.candidates(&self.data, shown);
-        let picker = (self.fields).picker(&self.data, &self.cuts.frame, self.cuts.serial);
-        let hit = picker.probe(candidates, origin, dir);
-        hit.is_none_or(|(distance, _)| distance >= far - near)
+        !(self.picker()).hides(surfaces, origin, dir, far - near)
     }
 
     /// The ray from the eye to a scene point, and how far along it the point lies.
@@ -455,46 +510,63 @@ impl Scene3dView {
     }
 
     /// Whether each pin and each hotspot is seen: nothing nearer to the eye hides its place.
-    fn pins_seen(&mut self, shown: &Filter) -> Vec<bool> {
-        let setting = self.setting();
-        if let Some((camera, last, with, pins, seen)) = &self.fields.pins
-            && (camera, last, with) == (&self.camera, shown, &setting)
+    fn pins_seen(&mut self, shown: &Filter, places: &[Option<V3>]) -> Vec<bool> {
+        // Wherever on the screen they are.
+        let key = self.pick_key(Rect::ZERO, shown, Pos2::ZERO);
+        if let Some((last, pins, seen)) = &self.fields.pins
+            && *last == key
             && pins.iter().eq(self.pins.iter().chain(&self.hotspots))
         {
             return seen.clone();
         }
         let frame = self.field_frame(1.0);
-        let pins: Vec<Pin> = self.pins.iter().chain(&self.hotspots).cloned().collect();
-        let places = pins.iter().map(|p| p.probe.world);
-        let seen: Vec<bool> = places.map(|p| self.sees(&frame, shown, p, NEAR)).collect();
-        let key = (self.camera, shown.clone(), setting, pins, seen.clone());
-        self.fields.pins = Some(key);
+        let data = Arc::clone(&self.data);
+        let surfaces = frame.candidates(&data, shown);
+        let places = places.iter();
+        let seen: Vec<bool> = places
+            .map(|p| p.is_some_and(|p| self.sees(&surfaces, p, NEAR)))
+            .collect();
+        let pins = self.pins.iter().chain(&self.hotspots).cloned().collect();
+        self.fields.pins = Some((key, pins, seen.clone()));
         seen
     }
 
-    /// Whether the surface a pin is on is part of the picture.
-    fn has_surface(&self, pin: &Pin, shown: &Filter) -> bool {
-        let there = |m: &super::CpuMesh| {
-            let clip = self.cuts.frame.of(m);
-            shown.has(m) && clip.is_none_or(|c| !c.removes(pin.probe.world))
+    /// Where a pin is, while the surface it is on is part of the picture.
+    fn pin_place(&self, pin: &Pin, shown: &Filter) -> Option<V3> {
+        let probe = &pin.probe;
+        let place = probe.place(&self.data)?;
+        let is_there = if let Some(id) = probe.mesh {
+            let mesh = self.data.mesh(id)?;
+            let clip = self.cuts.frame.of(mesh);
+            shown.has(mesh) && clip.is_none_or(|c| !c.removes(place))
+        } else {
+            // A plane made while the instances were elsewhere is not shown, and neither are its pins.
+            let planes = self.fields.planes.iter().map(|p| p.layer());
+            let mut planes = planes.filter(|l| *l.info().name == *probe.name).peekable();
+            planes.peek().is_none() || planes.any(|l| l.arrangement == self.data.arrangement())
         };
-        (pin.probe.mesh).is_none_or(|id| self.data.mesh(id).is_some_and(there))
+        is_there.then_some(place)
+    }
+
+    /// Where a pin at a scene point is painted.
+    fn pin_on_screen(&self, place: V3, rect: Rect) -> Option<Pos2> {
+        let at = self.project(place.map(|v| v as f32))?;
+        rect.contains(at).then_some(at)
     }
 
     pub(super) fn paint_pins(&mut self, painter: &Painter, rect: Rect, shown: &Filter) {
         if self.shows_materials() || self.pins.is_empty() && self.hotspots.is_empty() {
             return;
         }
-        let seen = self.pins_seen(shown);
+        let all = self.pins.iter().chain(&self.hotspots);
+        let places: Vec<_> = all.map(|p| self.pin_place(p, shown)).collect();
+        let seen = self.pins_seen(shown, &places);
         let pins = self.pins.iter().map(|p| (p, pins::Look::Pin));
         let hotspots = self.hotspots.iter().map(|p| (p, pins::Look::Hotspot));
-        for ((pin, look), seen) in pins.chain(hotspots).zip(seen) {
-            let Some(at) = self.project(pin.probe.world.map(|v| v as f32)) else {
+        for (((pin, look), seen), place) in pins.chain(hotspots).zip(seen).zip(places) {
+            let Some(at) = place.and_then(|p| self.pin_on_screen(p, rect)) else {
                 continue;
             };
-            if !rect.contains(at) || !self.has_surface(pin, shown) {
-                continue;
-            }
             let field = pin.probe.field.as_ref();
             let planes = self.fields.planes.iter().map(|p| p.layer());
             let mut layers = self.fields.layers.iter().chain(planes);
@@ -503,11 +575,150 @@ impl Scene3dView {
         }
     }
 
-    /// The pin within reach of a click, the last drawn first.
-    pub(super) fn pin_at(&self, at: Pos2) -> Option<usize> {
+    /// The pin within reach of a click, the last drawn first. One that is not painted is not found.
+    pub(super) fn pin_at(&self, at: Pos2, rect: Rect, shown: &Filter) -> Option<usize> {
+        if self.shows_materials() {
+            return None;
+        }
         self.pins.iter().rposition(|pin| {
-            let place = self.project(pin.probe.world.map(|v| v as f32));
+            let place = self.pin_place(pin, shown);
+            let place = place.and_then(|p| self.pin_on_screen(p, rect));
             place.is_some_and(|p| p.distance(at) <= 8.0)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use ecad_field::arrows::{Arrow, Arrows};
+    use ecad_field::{ColorScale, Extreme, FieldInfo, Grid2, Plane, Reading, SnapshotKey, Spacing};
+    use pcb_scene3d::math::IDENTITY;
+    use pcb_scene3d::mesh::Mesh;
+
+    use super::super::{ViewPreset, m32};
+    use super::*;
+    use crate::canvas::fixture::Harness;
+    use crate::field::ProfileMark;
+    use crate::field::vectors::{VectorLayer, VectorPaint};
+
+    /// A board of 20 mm that hides what is below it.
+    fn scene() -> Arc<Scene3dData> {
+        let mut data = Scene3dData::default();
+        let mut mesh = Mesh::new("board_faces", 0);
+        mesh.prism(
+            &[vec![
+                [-10.0, -10.0],
+                [10.0, -10.0],
+                [10.0, 10.0],
+                [-10.0, 10.0],
+            ]],
+            -1.0,
+            0.0,
+        );
+        data.push(&mesh, &[], m32(&IDENTITY), None);
+        Arc::new(data)
+    }
+
+    fn scale() -> ColorScale {
+        ColorScale::linear(0.0, 10.0).unwrap()
+    }
+
+    fn values_on(scene: &Scene3dData, plane: Plane) -> Arc<FieldPlane> {
+        let grid = Grid2::over(&plane, [-9.0; 2], [9.0; 2], [3, 3], |p| {
+            Reading::Value((p[0] + 10.0) as f32 / 3.0)
+        });
+        let grid = Arc::new(grid.unwrap());
+        Arc::new(FieldPlane::grid(scene, FieldInfo::default(), scale(), &grid).unwrap())
+    }
+
+    /// PV-FIELD-25.6
+    #[test]
+    fn of_two_planes_that_close_an_opening_one_is_compared_by_depth() {
+        let data = scene();
+        let across = |n: V3| Plane::across([0.0; 3], n).unwrap();
+        let (x, y) = (across([1.0, 0.0, 0.0]), across([0.0, 1.0, 0.0]));
+        let mut view = Scene3dView::new(Arc::clone(&data));
+        let planes = [x, y, x].map(|p| values_on(&data, p));
+        view.set_field_planes(planes.to_vec());
+        view.cuts.frame.clip = Some(Clip::new(x).and(y));
+        let (frame, shown) = (view.field_frame(1.0), view.filter());
+        let first = |eye: [f32; 3]| {
+            let draws = frame.draws(&data, &shown, eye);
+            draws.iter().map(|d| d.first).collect::<Vec<_>>()
+        };
+        // Two in one plane are painted over each other, the one in the other plane is not.
+        assert_eq!(first([5.0, 5.0, 3.0]), [true, true, false]);
+        assert_eq!(first([-5.0, 5.0, 3.0]), [true, false, false]);
+        assert_eq!(first([-5.0, -5.0, 3.0]), [false; 3]);
+    }
+
+    /// PV-FIELD-5.4, PV-FIELD-5.6
+    #[test]
+    fn the_surfaces_of_a_frame_are_listed_once_for_all_points() {
+        let data = scene();
+        let mut view = Scene3dView::new(Arc::clone(&data));
+        view.camera.preset(ViewPreset::Top);
+        let level = Plane::across([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).unwrap();
+        let plane = values_on(&data, level);
+        view.set_field_planes(vec![Arc::clone(&plane)]);
+        // Below the board, so that each is asked for and none is seen.
+        let items = (0..50).map(|sample| {
+            let at = [0.0, 0.0, -2.0 - 0.01 * sample as f64];
+            let (from, vector, magnitude) = (at, [0.0, 0.0, 1.0], 1.0);
+            Arrow {
+                from,
+                vector,
+                magnitude,
+                sample,
+                at,
+            }
+        });
+        let arrows = Arrows {
+            items: items.collect(),
+            ..Arrows::default()
+        };
+        let (info, key) = (FieldInfo::default(), SnapshotKey::default());
+        let paint = VectorPaint::Magnitude(scale());
+        let arrows = VectorLayer::arrows(&data, info, key, arrows, paint);
+        view.set_vectors(vec![(Arc::new(arrows), key)]);
+        let mut harness = Harness::new();
+        let mut frame = |view: &mut Scene3dView| {
+            let before = LISTS.with(std::cell::Cell::get);
+            harness.frame_only(|ui| {
+                view.show(ui, &BTreeSet::new());
+            });
+            LISTS.with(std::cell::Cell::get) - before
+        };
+        assert_eq!(frame(&mut view), 0, "nothing is asked");
+        let at = view.project([0.0, 0.0, -2.0]).unwrap();
+        let before = LISTS.with(std::cell::Cell::get);
+        assert_eq!(view.vector_at(at), None);
+        assert_eq!(LISTS.with(std::cell::Cell::get) - before, 1);
+
+        view.pins = plane
+            .hotspots(&data, Extreme::Highest, 5, 1.0)
+            .unwrap()
+            .into_iter()
+            .map(|probe| Pin {
+                probe,
+                label: String::new(),
+            })
+            .collect();
+        assert_eq!(view.pins.len(), 5);
+        view.camera.yaw += 1.0;
+        assert_eq!(frame(&mut view), 1);
+        assert_eq!(frame(&mut view), 0);
+
+        view.pins.clear();
+        let path = [[-5.0, 0.0, 2.0], [5.0, 0.0, 2.0]];
+        let profile = plane.profile(&data, &path, Spacing::Count(9)).unwrap();
+        view.profile = Some(ProfileMark {
+            profile: Arc::new(profile),
+            at: Some(4),
+        });
+        assert_eq!(frame(&mut view), 1);
+        assert_eq!(frame(&mut view), 0);
     }
 }

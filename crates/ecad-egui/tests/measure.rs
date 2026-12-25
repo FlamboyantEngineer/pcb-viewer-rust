@@ -812,3 +812,29 @@ fn a_supplied_edge_is_measured_exactly_and_a_scaled_part_only_as_a_body() {
         1e-3,
     );
 }
+
+/// PV-MEAS-2.3
+#[test]
+fn a_dimension_follows_a_part_while_it_is_dragged() {
+    use ecad_egui::assembly::{Axis, Handle};
+    let mut shown = Shown::new(bench());
+    let gap = Query::new(Quantity::Clearance, [shown.body(LEFT), shown.body(RIGHT)]);
+    shown.view.annotate(&gap).unwrap();
+    shown.view.set_assembly_editing(true);
+    shown.view.select_instance(Some(RIGHT)).unwrap();
+    shown.frame();
+    let from = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
+    let way = shown.seen([1.0, 0.0, 0.0]) - shown.seen([0.0; 3]);
+    shown.harness.hover(from.x, from.y);
+    shown.frame();
+    shown.harness.primary(from.x, from.y, true);
+    shown.frame();
+    for step in [2.0, 4.0] {
+        let to = from + way * step;
+        shown.harness.hover(to.x, to.y);
+        shown.frame();
+        let now = shown.view.annotations()[0].result.clone().unwrap();
+        assert!(now.value > 10.5, "{}", now.value);
+        assert_eq!(Ok(now), shown.view.measure_now(&gap));
+    }
+}

@@ -1,39 +1,15 @@
-//! Ray selection against placement triangles and the visible board solid.
+//! Which component a ray meets, among the parts of the board that hide components.
 
-use pcb_scene3d::math::{apply, cross, dot, sub};
+use ecad_field::V3;
 
-use super::cut::CutFrame;
+use super::fields::FieldFrame;
 use super::layers::Filter;
-use super::{CpuMesh, Scene3dData, Surface, ray_box};
-
-type V = [f32; 3];
-
-// Two-sided M?ller-Trumbore intersection. Both faces are pickable, including
-// triangles whose winding is reversed by a mirrored component transform.
-fn triangle(origin: V, dir: V, a: V, b: V, c: V) -> Option<f32> {
-    let ab = sub(b, a);
-    let ac = sub(c, a);
-    let p = cross(dir, ac);
-    let det = dot(ab, p);
-    if det.abs() < 1e-10 {
-        return None;
-    }
-    let t = sub(origin, a);
-    let u = dot(t, p) / det;
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = cross(t, ab);
-    let v = dot(dir, q) / det;
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let distance = dot(ac, q) / det;
-    (distance >= 0.0).then_some(distance)
-}
+use super::{CpuMesh, Scene3dData, Surface};
+use crate::field::Surroundings;
+use crate::field::pick::{Candidate, Picker, slack};
 
 /// The corners of one of a mesh's triangles, in the mesh's own frame.
-pub(crate) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
+pub(crate) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[[f32; 3]; 3]> {
     let vertex = |index: u32| {
         let i = index as usize * 6;
         mesh.vertices.get(i..i + 3)?.first_chunk().copied()
@@ -42,143 +18,77 @@ pub(crate) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
     Some([vertex(a)?, vertex(b)?, vertex(c)?])
 }
 
-/// Where the ray meets a triangle of `mesh`.
-pub(super) fn hit(mesh: &CpuMesh, indices: [u32; 3], origin: V, dir: V) -> Option<f32> {
-    let [a, b, c] = placed_face(mesh, indices)?;
-    triangle(origin, dir, a, b, c)
+/// Whether a mesh of the board, or an added body, hides the components behind it. Print and paste lie
+/// on what does.
+fn hides_components(m: &CpuMesh) -> bool {
+    let body = m.surface == Surface::Model
+        && matches!(m.layer_id(), None | Some("board"))
+        && m.color[3] > 0.0;
+    m.component.is_none()
+        && (matches!(&*m.name, "board_faces" | "board_edges")
+            || matches!(m.surface, Surface::Mask | Surface::CoveredCopper)
+            || m.surface.is_copper()
+            || body)
 }
 
-/// The corners of one of a mesh's triangles in the scene.
-pub(super) fn placed_face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[V; 3]> {
-    let corners = face(mesh, indices)?;
-    // The meshes of a scene's own board already use scene coordinates.
-    Some(if mesh.is_placed_by_transform() {
-        corners.map(|p| apply(&mesh.transform, p))
-    } else {
-        corners
-    })
-}
-
-/// How far a box may seem to lie behind a hit on its own surface: the two are computed
-/// differently and round differently.
-fn slack(distance: f32) -> f32 {
-    distance * 1e-5 + 1e-5
-}
-
-impl CpuMesh {
-    /// A ray of the scene in the frame of the mesh, with the same distances along it.
-    pub(super) fn own_ray(&self, origin: V, dir: V) -> (V, V) {
-        if !self.is_placed_by_transform() {
-            return (origin, dir);
-        }
-        // Without an inverse the mesh is flat and no triangle of it is hit either way.
-        let Ok(place) = ecad_field::Transform::new(self.transform.map(f64::from)) else {
-            return (origin, dir);
-        };
-        let back = place.inverse();
-        (
-            back.point(origin.map(f64::from)).map(|v| v as f32),
-            back.direction(dir.map(f64::from)).map(|v| v as f32),
-        )
-    }
-}
-
-impl Scene3dData {
-    /// The nearest component on the ray that is not behind a part of the board that is `shown`.
-    /// Of parts at the same place it is the last one, whose pixels are the ones seen. What `cut`
-    /// takes away is not there, and its cut faces are.
-    pub(super) fn pick_component(
+impl FieldFrame {
+    /// The nearest component on the ray that is seen and not behind a part of the board. Of parts at
+    /// the same place it is the last one, whose pixels are the ones seen. What the clip takes away is
+    /// not there, and its cut faces are.
+    pub fn pick_component(
         &self,
-        origin: V,
-        dir: V,
+        data: &Scene3dData,
         shown: &Filter,
-        cut: &CutFrame,
+        picker: &mut Picker,
+        origin: V3,
+        dir: V3,
     ) -> Option<usize> {
         let caps = || {
-            cut.caps
-                .iter()
-                .filter(|c| !c.on_net)
-                .filter_map(|c| c.mesh())
+            let caps = self.cut.caps.iter().filter(|c| !c.on_net);
+            let caps = caps.filter_map(|c| Some((c.of, c.mesh()?, true)));
+            caps.filter(|(_, m, _)| shown.has(m))
         };
-        // Whether a mesh is still there at a distance along the ray.
-        let there = |mesh: &CpuMesh| {
-            let clip = cut.of(mesh);
-            move |hit: f32| {
-                let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
-                clip.is_none_or(|c| !c.removes_along(origin, dir, hit.into()))
-            }
+        let scene = || {
+            let meshes = data.meshes.iter().enumerate();
+            meshes.filter_map(|(i, m)| shown.has(m).then_some((i, m, false)))
         };
-        let mut closest = f32::INFINITY;
-        let mut selected = None;
-        for mesh in caps().chain(&self.meshes) {
-            let Some(id) = mesh.component else {
-                continue;
-            };
-            // A hidden or fully transparent model contributes no pixels or depth. It must
-            // not intercept clicks meant for the visible component behind it.
-            if mesh.color[3] <= 0.0 || !shown.has(mesh) {
-                continue;
-            }
-            if ray_box(origin, dir, &mesh.bounds)
-                .is_some_and(|(near, _)| near <= closest + slack(closest))
-            {
-                let there = there(mesh);
-                for &face in mesh.indices.as_chunks::<3>().0 {
-                    if let Some(hit) = hit(mesh, face, origin, dir)
-                        && hit <= closest
-                        && there(hit)
-                    {
-                        selected = Some(id);
-                        closest = hit;
-                    }
-                }
-            }
-        }
-        // Avoid testing the substrate at all when the ray misses every model.
-        let id = selected?;
-        let limit = closest - 1e-5;
-        let cut_board = caps().filter(|m| m.component.is_none() && shown.has(m));
-        for face in cut_board {
-            let mut corners = face.indices.as_chunks::<3>().0.iter();
-            if ray_box(origin, dir, &face.bounds).is_some_and(|(near, _)| near < limit)
-                && corners.any(|&f| hit(face, f, origin, dir).is_some_and(|hit| hit < limit))
-            {
-                return None;
-            }
-        }
-        let boards = || {
-            self.occluders.iter().filter_map(|o| {
-                let board = self.meshes.get(o.mesh).filter(|m| shown.has(m))?;
-                Some((o, board))
+        let surface = |(_, mesh, cut_face)| Candidate {
+            mesh,
+            clip: self.cut.of(mesh),
+            cut_face,
+            parts: Vec::new(),
+        };
+        let parts = || {
+            caps().chain(scene()).filter(|(i, m, _)| {
+                // An invisible model must not take clicks meant for what is behind it.
+                m.component.is_some() && m.color[3] > 0.0 && self.presence(*i) > 0.0
             })
         };
-        // The copper lies on the laminate, which hides the same parts with fewer triangles.
-        let laminate =
-            boards().any(|(_, m)| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate));
-        for (occluder, board) in boards() {
-            if laminate && board.surface.is_copper() {
-                continue;
-            }
-            let there = there(board);
-            if let Some((near, far)) = ray_box(origin, dir, &board.bounds)
-                && near < limit
-                && occluder
-                    .faces_along(board, origin, dir, near, far.min(limit))
-                    .any(|face| {
-                        let hit = hit(board, face, origin, dir);
-                        hit.is_some_and(|hit| hit < limit && there(hit))
-                    })
-            {
-                return None;
-            }
+        let (place, distance) = picker.nearest(parts().map(surface), origin, dir)?;
+        let (of, mesh, _) = parts().nth(place)?;
+        if self.surroundings == Surroundings::Through && self.is_covered(of) {
+            // Its field is seen through everything.
+            return mesh.component;
         }
-        Some(id)
+        // Only now, as most rays meet no component at all.
+        let opaque = |i: &usize| self.presence(*i) >= 1.0;
+        let board = || scene().filter(|(i, m, _)| hides_components(m) && opaque(i));
+        // The copper lies on the laminate, which hides the same parts with fewer triangles.
+        let is_laminate =
+            |m: &CpuMesh| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate);
+        let laminate = board().any(|(_, m, _)| is_laminate(m));
+        let board = board().filter(|(_, m, _)| !(laminate && m.surface.is_copper()));
+        let faces = caps().filter(|(i, m, _)| m.component.is_none() && opaque(i));
+        let before = distance - slack(distance);
+        let hidden = picker.hides(faces.chain(board).map(surface), origin, dir, before);
+        (!hidden).then_some(mesh.component)?
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene3d::cut::CutFrame;
     use crate::scene3d::layers::LayerVisibility;
     use crate::scene3d::{Shown, m32};
     use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
@@ -188,6 +98,20 @@ mod tests {
         board: true,
         copper: true,
     };
+
+    impl Scene3dData {
+        fn pick_component(
+            &self,
+            origin: [f32; 3],
+            dir: [f32; 3],
+            shown: &Filter,
+            cut: &CutFrame,
+        ) -> Option<usize> {
+            let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
+            let frame = FieldFrame::plain(cut.clone());
+            frame.pick_component(self, shown, &mut Picker::default(), origin, dir)
+        }
+    }
 
     /// All layers of the parts of the picture in `shown`.
     fn with(shown: Shown) -> Filter {

@@ -2,15 +2,11 @@
 
 use std::sync::Arc;
 
-use ecad_field::geometry::{length, sub};
 use ecad_field::{ColorScale, FrameId, Plane, Reading, V3, Validity};
 
 use crate::field::vectors::VectorPaint;
 use crate::field::{FieldLayer, Pin, Probe, Surroundings};
 use crate::scene3d::{Clip, LayerVisibility, MeshId, OrbitCamera, Scene3dView};
-
-/// How far the place of a pin may have moved in its mesh for it to be the same one, millimetres.
-const SAME: f64 = 1e-3;
 
 /// What cuts the scene open.
 #[derive(Debug, Clone, PartialEq)]
@@ -273,7 +269,7 @@ impl SavedPin {
     }
 
     fn find(&self, view: &mut Scene3dView) -> Option<Pin> {
-        let place = Probe {
+        let mut place = Probe {
             mesh: self.mesh,
             name: self.name.as_str().into(),
             layer: None,
@@ -287,9 +283,8 @@ impl SavedPin {
             interpolated: false,
             cut_face: false,
         };
-        let probe = view.read_again(&place)?;
-        let near = length(sub(probe.world, self.world)) <= SAME;
-        near.then(|| Pin {
+        place = place.within(view.data());
+        view.read_again(&place).map(|probe| Pin {
             probe,
             label: self.label.clone(),
         })

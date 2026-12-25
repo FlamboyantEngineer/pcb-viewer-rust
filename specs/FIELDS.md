@@ -59,7 +59,8 @@ modules in those files, and `field-viewer --verify` for the pixels.
 
 ## PV-FIELD-4 Drawing
 
-- **4.1** The colours are those of the legend, without light and shade.
+- **4.1** The colours are those of the legend, without light and shade, also on a body that is seen
+  through: the body is left out where its values are, and seen where they are missing.
 - **4.2** A field is drawn with the triangles of the surface it is on, at the same depth. Holes, slots,
   clearances and hidden layers stay as they are.
 - **4.3** `Scene3dView::surroundings` shows the rest of the scene solid, see-through or not at all, or
@@ -89,15 +90,18 @@ modules in those files, and `field-viewer --verify` for the pixels.
 
 - **5.1** `Scene3dEvents::probe` and `ViewEvents::probe` say what is under the pointer, `probe_clicked`
   what was clicked. `probe_at` asks without the pointer.
-- **5.2** A probe has the instance, mesh, layer, triangle, sample, place in the scene and in the mesh,
-  field, unit, frame, value or reason for none, and whether the value was mixed.
+- **5.2** A probe has the instance, mesh, layer, triangle, sample, place in the scene and in the frame
+  of the mesh, field, unit, frame, value or reason for none, and whether the value was mixed.
 - **5.3** The value comes from the samples by the rules of the shader, never from a colour.
 - **5.4** Only what is seen is probed: a solid surface in front has the probe, without a value when no
   field is on it. See-through and hidden surroundings let it pass.
+  A cut face stops a probe exactly where it is drawn solid. A model drawn as lines hides nothing,
+  and a field on it is painted and probed as on its faces.
 - **5.5** A linear field is read to within 2e-5 at coordinates of a small board: vertices are kept in
   single precision.
-- **5.6** A `Pin` marks a probe in the view while its place is seen. `read_again` reads the same place
-  after the samples changed.
+- **5.6** A `Pin` marks a probe in the view while its place is seen. One that is not in the picture is
+  not clicked. `read_again` reads the same place after the samples changed, also when the surface has
+  other triangles now. It gives nothing when the surface is not there any more.
 - **5.7** `surface_at` and `is_visible` answer without a field too: which surface is seen at a point of
   the view, and whether something hides a point of the scene. A body with an opening hides only what
   its surfaces hide.

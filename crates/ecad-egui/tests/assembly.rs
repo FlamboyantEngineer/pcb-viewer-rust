@@ -1259,3 +1259,38 @@ fn the_board_of_the_scene_itself_stays_and_can_be_aimed_at() {
     let there = shown.view.apply_align().unwrap();
     close(there.position, [0.0, 0.0, 0.8], NEAR);
 }
+
+/// PV-ASM-7.7
+#[test]
+fn a_field_with_triangles_of_its_own_changes_no_pick() {
+    use ecad_egui::field::{FieldLayer, FineSurface};
+    use ecad_field::{ColorScale, FieldInfo, Samples};
+    let mut shown = Shown::editing(Projection::Perspective);
+    shown.select(TRAY);
+    shown.view.begin_align().unwrap();
+    shown.view.assembly.filter = FeatureFilter::Faces;
+    let places = [[5.0, -30.0, 0.0], [29.0, -28.0, 10.0], [10.0, -55.0, 4.0]];
+    let picked = |shown: &mut Shown| {
+        shown.frame();
+        places.map(|p| {
+            let at = shown.seen(p);
+            let found = shown.view.feature_at(at).unwrap();
+            shown.view.measure.filter = ecad_egui::scene3d::PickFilter::Faces;
+            let subject = shown.view.subject_at(at).unwrap();
+            (found.unwrap().id, subject.unwrap())
+        })
+    };
+    let before = picked(&mut shown);
+    assert!(before[0] != before[1] && before[1] != before[2]);
+    let data = Arc::clone(shown.view.data());
+    let tray = data.meshes.iter().find(|m| m.id.instance == TRAY).unwrap();
+    let surface = FineSurface::of(&data, tray.id, 2.0).unwrap();
+    let scale = ColorScale::linear(-100.0, 100.0).unwrap();
+    let mut layer = FieldLayer::new(&data, FieldInfo::default(), scale);
+    let values: Vec<f32> = surface.points().map(|p| p[0] as f32).collect();
+    layer
+        .on_fine(&data, &surface, Samples::new(values))
+        .unwrap();
+    shown.view.set_fields(vec![Arc::new(layer)]);
+    assert_eq!(picked(&mut shown), before);
+}

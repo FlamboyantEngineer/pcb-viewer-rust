@@ -1,16 +1,17 @@
 //! What is under a ray, and what the fields say there.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ecad_field::geometry::{add, cross, dot, scaled, sub};
+use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
 use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 
 use super::layer::{FieldLayer, Place};
+use super::places::{corners, mixed};
 use super::plane::{FieldPlane, NOTHING};
-use crate::scene3d::occluder::Occluder;
-use crate::scene3d::picking::face;
-use crate::scene3d::{BufferKey, Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, ray_box};
+use crate::scene3d::grid::Grid;
+use crate::scene3d::{BufferKey, Clip, CpuMesh, MeshId, Scene3dData, ray_box};
 
 /// Which of the samples given a value comes from, or the nearest one when it is mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -137,9 +138,10 @@ pub(crate) fn bind(scene: &Scene3dData, layers: &[Arc<FieldLayer>]) -> Vec<Bound
     bound
 }
 
-/// As [`bind`], for planes.
+/// As [`bind`], for planes. One that was made while the instances were elsewhere is left out.
 pub(crate) fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Vec<Bound> {
     (planes.iter())
+        .filter(|plane| plane.layer().arrangement == scene.arrangement())
         .flat_map(|plane| {
             let bound = bind(scene, std::slice::from_ref(plane.layer()));
             bound.into_iter().map(|b| Bound {
@@ -169,14 +171,21 @@ struct Hit {
     weights: [f64; 3],
 }
 
+/// A mesh that was met.
+struct Met {
+    // Held so that the addresses in its key stay its own.
+    _buffers: (Arc<[f32]>, Arc<[u32]>),
+    grid: Grid,
+}
+
 /// The surfaces already met, indexed in their own frame so that placements share them.
 #[derive(Default)]
 pub(crate) struct Picker {
-    grids: HashMap<BufferKey, (CpuMesh, Occluder)>,
+    grids: HashMap<BufferKey, Met>,
 }
 
 /// Two-sided, in double precision so that the place it gives is as good as the vertices are.
-fn intersect(origin: V3, dir: V3, [a, b, c]: [V3; 3]) -> Option<(f64, [f64; 3])> {
+pub(crate) fn intersect(origin: V3, dir: V3, [a, b, c]: [V3; 3]) -> Option<(f64, [f64; 3])> {
     let (ab, ac) = (sub(b, a), sub(c, a));
     let p = cross(dir, ac);
     let det = dot(ab, p);
@@ -222,24 +231,15 @@ impl Picker {
             .ok()?
             .inverse();
         let (origin, dir) = (back.point(origin), back.direction(dir));
-        let (own, grid) = self.grids.entry(BufferKey::of(mesh)).or_insert_with(|| {
-            let mut own = mesh.clone();
-            own.component = None;
-            own.id = MeshId::default();
-            own.bounds = EMPTY_BOX;
-            for p in mesh.positions() {
-                grow(&mut own.bounds, p);
-            }
-            (own, Occluder::new(0))
+        let met = (self.grids.entry(BufferKey::of(mesh))).or_insert_with(|| Met {
+            _buffers: (Arc::clone(&mesh.vertices), Arc::clone(&mesh.indices)),
+            grid: Grid::new(mesh),
         });
-        let (near, far) = ray_box(single(origin), single(dir), &padded(&own.bounds))?;
+        let (near, far) = ray_box(single(origin), single(dir), &padded(&met.grid.bounds))?;
         let far = far.min(limit as f32);
         let mut best: Option<Hit> = None;
-        for i in grid.triangles_along(own, single(origin), single(dir), near, far) {
-            let Some(corners) = (own.indices.as_chunks::<3>().0.get(i as usize))
-                .and_then(|f| face(own, *f))
-                .map(|f| f.map(|p| p.map(f64::from)))
-            else {
+        for i in (met.grid).along(single(origin), single(dir), near, far) {
+            let Some(corners) = corners(mesh, i as usize) else {
                 continue;
             };
             if let Some((distance, weights)) = intersect(origin, dir, corners)
@@ -261,22 +261,23 @@ impl Picker {
 
     /// The nearest of the surfaces on the ray. Of surfaces at the same place it is one with a field
     /// before one without, then the last.
-    pub fn probe<'a>(
+    pub fn probe<'a, C: Borrow<Candidate<'a>>>(
         &mut self,
-        candidates: impl IntoIterator<Item = Candidate<'a>>,
+        candidates: impl IntoIterator<Item = C>,
         origin: V3,
         dir: V3,
     ) -> Option<(f64, Probe)> {
         let (_, hit, on) = self.first(candidates, origin, dir)?;
-        let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights);
+        let on = on.borrow();
+        let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights)?;
         probe.cut_face = on.cut_face;
         Some((hit.distance, probe))
     }
 
     /// The place in the list and the distance of the surface that [`Self::probe`] would read.
-    pub fn nearest<'a>(
+    pub fn nearest<'a, C: Borrow<Candidate<'a>>>(
         &mut self,
-        candidates: impl IntoIterator<Item = Candidate<'a>>,
+        candidates: impl IntoIterator<Item = C>,
         origin: V3,
         dir: V3,
     ) -> Option<(usize, f64)> {
@@ -284,14 +285,31 @@ impl Picker {
         Some((place, hit.distance))
     }
 
-    fn first<'a>(
+    /// Whether the ray meets any of the surfaces nearer than at `before`. The first one found is
+    /// enough.
+    pub fn hides<'a, C: Borrow<Candidate<'a>>>(
         &mut self,
-        candidates: impl IntoIterator<Item = Candidate<'a>>,
+        candidates: impl IntoIterator<Item = C>,
         origin: V3,
         dir: V3,
-    ) -> Option<(usize, Hit, Candidate<'a>)> {
-        let mut best: Option<(usize, Hit, Candidate<'a>)> = None;
-        for (place, candidate) in candidates.into_iter().enumerate() {
+        before: f64,
+    ) -> bool {
+        candidates.into_iter().any(|on| {
+            let on = on.borrow();
+            let hit = self.hit(on.mesh, on.clip, origin, dir, before);
+            hit.is_some_and(|hit| hit.distance < before)
+        })
+    }
+
+    fn first<'a, C: Borrow<Candidate<'a>>>(
+        &mut self,
+        candidates: impl IntoIterator<Item = C>,
+        origin: V3,
+        dir: V3,
+    ) -> Option<(usize, Hit, C)> {
+        let mut best: Option<(usize, Hit, C)> = None;
+        for (place, item) in candidates.into_iter().enumerate() {
+            let candidate = item.borrow();
             // Surfaces in one plane are found apart by the more the lower the ray meets them.
             let limit = best.as_ref().map_or(f64::INFINITY, |(_, h, _)| {
                 h.distance + slack(h.distance) / h.steep
@@ -302,13 +320,13 @@ impl Picker {
             let wins = best.as_ref().is_none_or(|(_, old, on)| {
                 let gap = hit.distance - old.distance;
                 if gap.abs() * hit.steep.max(old.steep) <= slack(old.distance) {
-                    !candidate.parts.is_empty() || on.parts.is_empty()
+                    !candidate.parts.is_empty() || on.borrow().parts.is_empty()
                 } else {
                     gap < 0.0
                 }
             });
             if wins {
-                best = Some((place, hit, candidate));
+                best = Some((place, hit, item));
             }
         }
         best
@@ -316,7 +334,7 @@ impl Picker {
 }
 
 /// What rounding can move a hit by, across the surface: far less than the thickness of a coating.
-fn slack(distance: f64) -> f64 {
+pub(crate) fn slack(distance: f64) -> f64 {
     distance.abs() * 1e-7 + 1e-5
 }
 
@@ -326,14 +344,95 @@ pub(crate) fn padded(b: &([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
     (b.0.map(|v| v - pad(v)), b.1.map(|v| v + pad(v)))
 }
 
-/// What the topmost part with something to say says at a place of `mesh`.
-pub(crate) fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f64; 3]) -> Probe {
-    let corners = (mesh.indices.as_chunks::<3>().0.get(primitive as usize))
-        .and_then(|f| face(mesh, *f))
-        .unwrap_or_default();
-    let local = (0..3).fold([0.0; 3], |sum, k| {
-        add(sum, scaled(corners[k].map(f64::from), weights[k]))
-    });
+/// A place this near to another, in millimetres, is the same.
+const SAME: f64 = 1e-3;
+
+/// How much each corner counts at the point of a triangle nearest to `p`, which lies in or close to
+/// the triangle. `None` for one without an area.
+fn weights_at(p: V3, [a, b, c]: [V3; 3]) -> Option<[f64; 3]> {
+    let (ab, ac, to) = (sub(b, a), sub(c, a), sub(p, a));
+    let normal = cross(ab, ac);
+    let area = dot(normal, normal);
+    if area == 0.0 {
+        return None;
+    }
+    let (u, v) = (
+        dot(cross(to, ac), normal) / area,
+        dot(cross(ab, to), normal) / area,
+    );
+    let inside = [1.0 - u - v, u, v].map(|w| w.max(0.0));
+    let sum: f64 = inside.iter().sum();
+    Some(inside.map(|w| w / sum))
+}
+
+/// The triangle of `mesh` at a point of the scene and how much each of its corners counts there.
+/// `known` is where it was before, which holds as long as the triangles are the same. `None` when
+/// the surface is not there.
+pub(crate) fn locate(mesh: &CpuMesh, at: V3, known: (u32, [f64; 3])) -> Option<(u32, [f64; 3])> {
+    let place = Transform::new(mesh.transform.map(f64::from)).ok()?;
+    let off = |c: [V3; 3], weights| length(sub(place.point(mixed(c, weights)), at));
+    let (primitive, weights) = known;
+    if corners(mesh, primitive as usize).is_some_and(|c| off(c, weights) <= SAME) {
+        return Some(known);
+    }
+    let back = place.inverse();
+    let own = back.point(at);
+    let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let reach = (axes.iter()).fold(0.0, |sum, e| sum + SAME * length(back.direction(*e)));
+    let mut best: Option<(f64, usize, [f64; 3])> = None;
+    for i in 0..mesh.indices.len() / 3 {
+        let Some(corners) = corners(mesh, i) else {
+            continue;
+        };
+        let beside = (0..3).any(|k| {
+            let side = corners.map(|c| c[k] - own[k]);
+            side.iter().all(|d| *d > reach) || side.iter().all(|d| *d < -reach)
+        });
+        if beside {
+            continue;
+        }
+        let Some(weights) = weights_at(own, corners) else {
+            continue;
+        };
+        let off = off(corners, weights);
+        if off <= SAME && best.is_none_or(|(least, _, _)| off < least) {
+            best = Some((off, i, weights));
+        }
+    }
+    best.map(|(_, i, weights)| (i as u32, weights))
+}
+
+impl Probe {
+    /// Where its place is in `scene` now: with its mesh, when that was moved. `None` when the mesh is
+    /// not there.
+    pub(crate) fn place(&self, scene: &Scene3dData) -> Option<V3> {
+        let Some(id) = self.mesh else {
+            return Some(self.world);
+        };
+        let place = Transform::new(scene.mesh(id)?.transform.map(f64::from));
+        Some(place.map_or(self.local, |t| t.point(self.local)))
+    }
+
+    /// The same with [`Self::local`] in the frame of the mesh it names, also when it was found on a cut
+    /// face or a surface of a layer, which have frames of their own.
+    pub(crate) fn within(mut self, scene: &Scene3dData) -> Self {
+        let mesh = self.mesh.and_then(|id| scene.mesh(id));
+        if let Some(place) = mesh.and_then(|m| Transform::new(m.transform.map(f64::from)).ok()) {
+            self.local = place.inverse().point(self.world);
+        }
+        self
+    }
+}
+
+/// What the topmost part with something to say says at a place of `mesh`. `None` for a triangle that
+/// it does not have.
+pub(crate) fn read(
+    mesh: &CpuMesh,
+    parts: &[&Bound],
+    primitive: u32,
+    weights: [f64; 3],
+) -> Option<Probe> {
+    let local = mixed(corners(mesh, primitive as usize)?, weights);
     let world = Transform::new(mesh.transform.map(f64::from)).map_or(local, |t| t.point(local));
     let mut probe = Probe {
         mesh: Some(mesh.id),
@@ -385,7 +484,7 @@ pub(crate) fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f
             break;
         }
     }
-    probe
+    Some(probe)
 }
 
 impl Bound {

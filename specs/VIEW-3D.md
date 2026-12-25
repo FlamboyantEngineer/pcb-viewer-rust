@@ -64,6 +64,7 @@ and the test modules in those files.
   that is not seen, the camera turns to it. The first scene with something to show is framed by itself.
 - **3.4** `Scene3dEvents` reports the component that was clicked, double-clicked or hovered. A part
   behind a shown part of the board is not picked; a fully transparent model never is.
+  Around a field a part is picked only when its surroundings let it be seen (PV-FIELD-4.3).
   Bare copper hides parts too when no laminate is shown. Of parts at the same place the last one,
   which is the one seen, is picked; the order of parts does not depend on how they were loaded.
 - **3.5** `project` gives the screen position of a scene point; `Scene3dData::from_board` and

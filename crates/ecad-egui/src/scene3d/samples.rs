@@ -1,12 +1,12 @@
 //! The marks of samples in the 3D view.
 
+use std::cell::LazyCell;
 use std::sync::Arc;
 
 use ecad_field::V3;
 use egui::{Pos2, Rect};
 
-use super::fields::Setting;
-use super::{Clip, Filter, PickKey, Scene3dView};
+use super::{Clip, Filter, PickKey, Remembered, Scene3dView};
 use crate::field::diagnostics::LARGEST;
 use crate::field::vectors::pick::{Sight, pick};
 use crate::field::vectors::{VectorItem, VectorLayer};
@@ -19,7 +19,7 @@ const MOST_LIFT: f32 = 0.5;
 #[derive(Default)]
 pub(super) struct Marks {
     pub list: Vec<Arc<SampleMarks>>,
-    pub last: Option<(PickKey, Setting, Option<MarkProbe>)>,
+    pub last: Remembered<PickKey, Option<MarkProbe>>,
 }
 
 /// The place of some marks in the list of the view, of their group in them, and the marks.
@@ -139,26 +139,17 @@ impl Scene3dView {
         if self.shows_materials() || self.vectors.marks.list.is_empty() {
             return None;
         }
-        let key = PickKey {
-            at,
-            rect,
-            camera: self.camera,
-            filter: shown.clone(),
-            generation: self.data.generation,
-            cut: self.cuts.serial,
-        };
-        let setting = self.setting();
-        if let Some((last, with, probe)) = &self.vectors.marks.last
-            && (last, with) == (&key, &setting)
-        {
-            return probe.clone();
+        let key = self.pick_key(rect, shown, at);
+        if let Some(probe) = self.vectors.marks.last.get(&key) {
+            return probe;
         }
         let marks = self.vector_frame(rect, shown).marks;
-        let fields = self.field_frame(1.0);
+        let (fields, data) = (self.field_frame(1.0), Arc::clone(&self.data));
+        let surfaces = LazyCell::new(|| fields.candidates(&data, shown));
         let mut best: Option<(f64, MarkProbe)> = None;
         for (list, sight) in marks.lists() {
             let lift = f64::from(sight.lift);
-            let seen = |p: V3, front: f64| self.sees(&fields, shown, p, lift + front);
+            let seen = |p: V3, front: f64| self.sees(&surfaces, p, lift + front);
             let layers = list.iter().enumerate().map(|(k, (_, _, l))| (k, l));
             let Some((found, depth)) = pick(sight, layers, at, seen) else {
                 continue;
@@ -181,7 +172,6 @@ impl Scene3dView {
             }
         }
         let probe = best.map(|(_, probe)| probe);
-        self.vectors.marks.last = Some((key, setting, probe.clone()));
-        probe
+        self.vectors.marks.last.put(key, probe)
     }
 }
