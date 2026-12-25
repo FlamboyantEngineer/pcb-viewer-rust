@@ -184,7 +184,8 @@ files.
 - **11.6** A dielectric can be a core or a prepreg. Every layer has the name of its material, can be locked, and holds
   the other electrical, thermal and mechanical figures of the source in `MaterialProperties`; what has no field goes into `other`
   by its own name. `StackEntry::known_material` finds published figures by the name of the material. They are never
-  part of the design.
+  part of the design. `StackEntry::material_among` takes a list of a program's own materials first, by the whole name
+  without regard to case, spaces and signs, and the published figures where those leave a gap.
 
 ## PV-BOARD-12 Plating
 

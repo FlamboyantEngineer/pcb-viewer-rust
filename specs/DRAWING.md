@@ -188,7 +188,7 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   hole, land, protection and count.
 - **8.4** The table has a column for each thing that at least one layer has. Below it are the total thickness, the
   finish, the plating and the build options.
-- **8.5** With `typical`, gaps in the table are filled with published figures of the material, in italics and with a note that
+- **8.5** With `typical`, gaps in the table are filled with the figures of `StackOptions::materials` and published ones, in italics and with a note that
   they are not from the design.
 - **8.6** At most `max_vias` makes of vias are drawn, and a note counts the others.
 - **8.7** A layer is owned by `Owner::StackLayer` with its index in the stack-up, in the picture and in the table. A make of

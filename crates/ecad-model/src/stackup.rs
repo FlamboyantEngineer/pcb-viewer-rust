@@ -4,6 +4,7 @@
 //! the plating and the via spans, and with the origin of each layer, so that a writer can tell a layer
 //! that was changed from a new one.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[cfg(feature = "serde")]
@@ -106,6 +107,36 @@ pub struct MaterialProperties {
 }
 
 impl MaterialProperties {
+    /// These figures, and those of `other` where one is missing.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        let mut rest = other.other;
+        rest.extend(self.other);
+        Self {
+            manufacturer: self.manufacturer.or(other.manufacturer),
+            description: self.description.or(other.description),
+            construction: self.construction.or(other.construction),
+            process: self.process.or(other.process),
+            flammability: self.flammability.or(other.flammability),
+            resin_percent: self.resin_percent.or(other.resin_percent),
+            frequency_hz: self.frequency_hz.or(other.frequency_hz),
+            dielectric_model: self.dielectric_model.or(other.dielectric_model),
+            resistivity_ohm_m: self.resistivity_ohm_m.or(other.resistivity_ohm_m),
+            strength_kv_mm: self.strength_kv_mm.or(other.strength_kv_mm),
+            glass_transition_c: self.glass_transition_c.or(other.glass_transition_c),
+            decomposition_c: self.decomposition_c.or(other.decomposition_c),
+            conductivity_w_mk: self.conductivity_w_mk.or(other.conductivity_w_mk),
+            expansion_xy_ppm: self.expansion_xy_ppm.or(other.expansion_xy_ppm),
+            expansion_z_ppm: self.expansion_z_ppm.or(other.expansion_z_ppm),
+            density_g_cm3: self.density_g_cm3.or(other.density_g_cm3),
+            modulus_gpa: self.modulus_gpa.or(other.modulus_gpa),
+            poisson: self.poisson.or(other.poisson),
+            tensile_mpa: self.tensile_mpa.or(other.tensile_mpa),
+            moisture_percent: self.moisture_percent.or(other.moisture_percent),
+            other: rest,
+        }
+    }
+
     /// Whether nothing is known.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
@@ -135,17 +166,21 @@ impl MaterialProperties {
     }
 }
 
-/// A material with published figures, for what a design file leaves out.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
+/// A material with its figures, for what a design file leaves out. [`known_materials`] has published ones, and a program
+/// can keep others.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct KnownMaterial {
     /// Its name.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// Where the figures come from.
-    pub source: &'static str,
+    pub source: Cow<'static, str>,
     /// Relative permittivity.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub dielectric_constant: Option<f64>,
     /// Loss tangent.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub loss_tangent: Option<f64>,
     /// The other figures.
     pub properties: MaterialProperties,
@@ -155,8 +190,8 @@ pub struct KnownMaterial {
 pub fn known_materials() -> Vec<KnownMaterial> {
     let ppm = |xy, z| (Some(xy), Some(z));
     let laminate = |name, source, er, df, properties| KnownMaterial {
-        name,
-        source,
+        name: Cow::Borrowed(name),
+        source: Cow::Borrowed(source),
         dielectric_constant: Some(er),
         loss_tangent: Some(df),
         properties,
@@ -168,8 +203,8 @@ pub fn known_materials() -> Vec<KnownMaterial> {
     let ro4350 = ppm(11.0, 32.0);
     vec![
         KnownMaterial {
-            name: "Copper",
-            source: "Annealed copper at 20 °C",
+            name: Cow::Borrowed("Copper"),
+            source: Cow::Borrowed("Annealed copper at 20 °C"),
             dielectric_constant: None,
             loss_tangent: None,
             properties: MaterialProperties {
@@ -289,26 +324,47 @@ pub fn known_materials() -> Vec<KnownMaterial> {
     ]
 }
 
+/// The letters and digits of a name, by which materials are told apart.
+fn plain(name: &str) -> String {
+    let kept = name.chars().filter(|c| c.is_alphanumeric());
+    kept.collect::<String>().to_lowercase()
+}
+
 impl StackEntry {
     /// Published figures for the material of this layer, found by its name; copper needs none. These are figures of
     /// the material and not of the design: show them as such.
     pub fn known_material(&self) -> Option<KnownMaterial> {
-        let plain = |s: &str| -> String {
-            let kept = s.chars().filter(char::is_ascii_alphanumeric);
-            kept.collect::<String>().to_ascii_lowercase()
-        };
         let text = plain(&self.substance);
         known_materials().into_iter().find(|m| {
             if self.material == StackMaterial::Copper || m.name == "Copper" {
                 return self.material == StackMaterial::Copper && m.name == "Copper";
             }
-            let name = plain(m.name);
+            let name = plain(&m.name);
             // `FR4` is a family, and `FR408` or `FR4 high Tg` are other members of it.
             if name == "fr4" {
                 text == name
             } else {
                 text.contains(&name)
             }
+        })
+    }
+
+    /// The figures of the material this layer names: those of `own`, which are found by their whole name, and where they
+    /// leave a gap the published ones of [`Self::known_material`].
+    pub fn material_among(&self, own: &[KnownMaterial]) -> Option<KnownMaterial> {
+        let published = self.known_material();
+        let text = plain(&self.substance);
+        let named = |m: &&KnownMaterial| !text.is_empty() && plain(&m.name) == text;
+        let copper = self.material == StackMaterial::Copper;
+        let Some(own) = own.iter().find(named).filter(|_| !copper).cloned() else {
+            return published;
+        };
+        let gaps = published.unwrap_or_default();
+        Some(KnownMaterial {
+            dielectric_constant: own.dielectric_constant.or(gaps.dielectric_constant),
+            loss_tangent: own.loss_tangent.or(gaps.loss_tangent),
+            properties: own.properties.or(gaps.properties),
+            ..own
         })
     }
 
