@@ -4,7 +4,7 @@ use ecad_model::board::{Board, Via, ViaMask, ViaProtection};
 use ecad_model::geometry::{Point, mm};
 use ecad_model::layer::{Layer, LayerSpan, StackEntry, StackMaterial};
 use ecad_model::stackup::{
-    DielectricKind, StackLayer, Stackup, SurfaceFinish, ViaKind, ViaSpan, moved_span,
+    DielectricKind, KnownMaterial, StackLayer, Stackup, SurfaceFinish, ViaKind, ViaSpan, moved_span,
 };
 
 fn via(from: Layer, to: Layer, drill: f64) -> Via {
@@ -212,13 +212,48 @@ fn published_figures_are_found_by_name() {
             substance: substance.to_owned(),
             ..StackEntry::default()
         };
-        entry.known_material().map(|m| m.name)
+        entry.known_material().map(|m| m.name.into_owned())
     };
     let of = |s| named(StackMaterial::Dielectric, s);
-    assert_eq!(of("Rogers RO4350B"), Some("RO4350B"));
-    assert_eq!(of("FR4"), Some("FR-4"));
+    assert_eq!(of("Rogers RO4350B").as_deref(), Some("RO4350B"));
+    assert_eq!(of("FR4").as_deref(), Some("FR-4"));
     assert_eq!(of("FR408HR"), None);
     assert_eq!(of("Copper"), None);
     assert_eq!(of(""), None);
-    assert_eq!(named(StackMaterial::Copper, ""), Some("Copper"));
+    assert_eq!(named(StackMaterial::Copper, "").as_deref(), Some("Copper"));
+}
+
+/// PV-BOARD-11.6
+#[test]
+fn own_materials_go_before_the_published_ones_and_leave_the_gaps_to_them() {
+    let own = [
+        KnownMaterial {
+            name: "RO 4350B".into(),
+            loss_tangent: Some(0.0031),
+            ..KnownMaterial::default()
+        },
+        KnownMaterial {
+            name: "PP-006".into(),
+            dielectric_constant: Some(4.1),
+            ..KnownMaterial::default()
+        },
+    ];
+    let of = |material, substance: &str| {
+        let entry = StackEntry {
+            material,
+            substance: substance.to_owned(),
+            ..StackEntry::default()
+        };
+        entry.material_among(&own)
+    };
+    let rogers = of(StackMaterial::Dielectric, "RO4350B").unwrap();
+    assert_eq!(rogers.loss_tangent, Some(0.0031));
+    assert_eq!(rogers.dielectric_constant, Some(3.48));
+    assert_eq!(rogers.properties.density_g_cm3, Some(1.86));
+    let prepreg = of(StackMaterial::Dielectric, "pp-006").unwrap();
+    assert_eq!(prepreg.dielectric_constant, Some(4.1));
+    assert!(prepreg.properties.is_empty());
+    assert_eq!(of(StackMaterial::Dielectric, "PP-0061"), None);
+    assert_eq!(of(StackMaterial::Dielectric, ""), None);
+    assert_eq!(of(StackMaterial::Copper, "PP-006").unwrap().name, "Copper");
 }
