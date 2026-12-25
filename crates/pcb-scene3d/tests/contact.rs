@@ -704,3 +704,27 @@ fn an_area_with_a_round_rim_is_one_contact() {
         assert!(matches!(contact.shape, ContactShape::Face { .. }));
     }
 }
+
+/// PV-CONTACT-1.5: what the host states holds in whichever order the geometry is made.
+#[test]
+fn a_stated_deviation_stays_when_faces_are_named() {
+    let round = || bar(1.0, 24, 1.6);
+    let faces = vec![7; round().triangle_count()];
+    let before = round().with_deviation(0.02).unwrap().with_faces(&faces);
+    let after = round().with_faces(&faces).unwrap().with_deviation(0.02);
+    near(before.unwrap().deviation(), 0.02, 1e-6);
+    near(after.unwrap().deviation(), 0.02, 1e-6);
+}
+
+/// PV-CONTACT-1.1: also when another mesh of the body has a corner with that number.
+#[test]
+fn an_index_past_the_end_of_one_mesh_is_refused() {
+    let (mut wrong, right) = (
+        block_mesh([0.0; 3], [1.0; 3]),
+        block_mesh([2.0; 3], [3.0; 3]),
+    );
+    wrong.indices[4] = wrong.positions.len() as u32;
+    let made = |meshes: [&Mesh; 2]| Geometry::from_meshes(meshes.map(|m| (m, &IDENTITY)));
+    assert_eq!(made([&wrong, &right]).unwrap_err(), GeometryError::Index);
+    assert_eq!(made([&right, &wrong]).unwrap_err(), GeometryError::Index);
+}

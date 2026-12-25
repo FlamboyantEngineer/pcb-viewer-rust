@@ -2,12 +2,12 @@
 
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, dot, rigid_inverse, sub};
-use crate::nearest::{Nearest, nearest_within, pairs_within};
+use crate::math::{Mat4, add, rigid_inverse, scaled};
+use crate::nearest::{Nearest, moved, nearest_within, pairs_within};
 
-use super::geometry::{Shell, placed_box};
+use super::geometry::Shell;
 use super::overlap::{Overlap, crossing, is_rigid, overlap, within_corner};
-use super::patch::{Facing, Near, Placed, add, area, contacts, facing, scaled, shared};
+use super::patch::{Facing, Near, Placed, area, contacts, facing, shared};
 use super::{Class, Geometry, PairResult, Reason, Settings, V3};
 
 /// Pieces of the line in which two surfaces cross that a result keeps.
@@ -150,16 +150,15 @@ fn shared_place(
             }
             let [p, q, r] = body.triangle(t);
             let middle = scaled(add(add(p, q), r), 1.0 / 3.0);
-            if other.contains(middle) {
-                let depth = other.clearance(middle);
-                let doubt = body.geometry.deviation_of(t) + other.geometry.deviation();
-                if depth > touch + doubt {
-                    return Some(Shared::At(middle));
-                }
-                if depth > touch {
-                    answer = Shared::Doubtful(middle);
-                }
+            // Most of them lie on the other body, which is quicker to tell than what is inside it.
+            if other.is_within(middle, touch) || !other.contains(middle) {
+                continue;
             }
+            let doubt = body.geometry.deviation_of(t) + other.geometry.deviation();
+            if !other.is_within(middle, touch + doubt) {
+                return Some(Shared::At(middle));
+            }
+            answer = Shared::Doubtful(middle);
         }
     }
     for (k, pair) in near.iter().enumerate() {
@@ -194,7 +193,7 @@ fn holds(outer: Placed<'_>, inner: Placed<'_>) -> Option<bool> {
     let around = outer.geometry.placed_bounds(outer.pose);
     let mut is_known = true;
     for shell in inner.geometry.shells() {
-        let (low, high) = placed_box(shell.bounds, inner.pose);
+        let (low, high) = moved(&shell.bounds, inner.pose);
         // The surfaces do not cross, so a shell within has its box within.
         if (0..3).any(|i| high[i] < around.0[i] || low[i] > around.1[i]) {
             continue;
@@ -347,14 +346,4 @@ pub(super) fn class_of(distance: f64, settings: &Settings) -> Class {
     } else {
         Class::Touching
     }
-}
-
-/// The distance between two boxes, 0 when they meet.
-pub(super) fn apart(a: &(V3, V3), b: &(V3, V3)) -> f64 {
-    let away: V3 = std::array::from_fn(|i| {
-        let after = sub(b.0, a.1)[i];
-        let before = sub(a.0, b.1)[i];
-        after.max(before).max(0.0)
-    });
-    dot(away, away).sqrt()
 }

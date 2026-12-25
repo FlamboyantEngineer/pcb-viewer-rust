@@ -6,7 +6,7 @@
 
 use std::ops::ControlFlow;
 
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, sub};
+use crate::math::{Mat4, apply, cross, dot, length, lerp, sub};
 
 /// A point or direction in millimetres.
 pub type V3 = [f64; 3];
@@ -19,8 +19,12 @@ const LEAF: usize = 4;
 /// each of them would be looked at.
 pub const SLACK: f64 = 1e-9;
 
+/// The rounding of the sums that take a pair of triangles away unseen may not take one that is
+/// just within the limit.
+const ROUNDING: f64 = 1e-9;
+
 /// A box around some triangles: its lowest and its highest corner.
-type Box3 = (V3, V3);
+pub(crate) type Box3 = (V3, V3);
 
 const EMPTY: Box3 = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
 
@@ -31,8 +35,16 @@ fn grow(b: &mut Box3, p: V3) {
     }
 }
 
+/// The box around points.
+pub(crate) fn around(points: impl IntoIterator<Item = V3>) -> Box3 {
+    points.into_iter().fold(EMPTY, |mut b, p| {
+        grow(&mut b, p);
+        b
+    })
+}
+
 /// The box around a box that `m` has moved.
-fn moved(b: &Box3, m: &Mat4) -> Box3 {
+pub(crate) fn moved(b: &Box3, m: &Mat4) -> Box3 {
     let middle = apply(m, [0, 1, 2].map(|i| f64::midpoint(b.0[i], b.1[i])));
     let half = [0, 1, 2].map(|i| (b.1[i] - b.0[i]) / 2.0);
     let reach = [0, 1, 2].map(|i| (0..3).map(|k| m[k * 4 + i].abs() * half[k]).sum::<f64>());
@@ -43,7 +55,7 @@ fn moved(b: &Box3, m: &Mat4) -> Box3 {
 }
 
 /// The square of the distance between two boxes, 0 when they meet.
-fn apart(a: &Box3, b: &Box3) -> f64 {
+pub(crate) fn apart(a: &Box3, b: &Box3) -> f64 {
     let gaps = [0, 1, 2].map(|i| (a.0[i] - b.1[i]).max(b.0[i] - a.1[i]).max(0.0));
     dot(gaps, gaps)
 }
@@ -128,29 +140,96 @@ impl Soup {
         ControlFlow::Continue(())
     }
 
+    /// Where each triangle is kept, for [`Self::at`]: in the order given when none was left out.
+    pub(crate) fn places(&self) -> Vec<u32> {
+        let mut places = vec![0; self.len()];
+        for (at, (_, given)) in self.triangles.iter().enumerate() {
+            places[*given] = at as u32;
+        }
+        places
+    }
+
+    /// The corners of the triangle kept at a place.
+    pub(crate) fn at(&self, place: u32) -> [V3; 3] {
+        self.triangles[place as usize].0
+    }
+
     /// The point of the triangles nearest to `p`, both in their own frame, when it is no more
     /// than `limit` millimetres away: [`Nearest::b`] is that point and [`Nearest::a`] is `p`.
     pub fn nearest_to(&self, p: V3, limit: f64) -> Option<Nearest> {
-        let point = Self::new([[p; 3]]);
-        match nearest_within(&point, &IDENTITY, self, &IDENTITY, limit, || false) {
-            ControlFlow::Continue(found) => found,
-            ControlFlow::Break(()) => None,
+        let mut best: Option<Nearest> = None;
+        let mut least = if limit < 0.0 {
+            return None;
+        } else {
+            limit * limit
+        };
+        let gap = |i: usize| (apart(&self.nodes[i].around, &(p, p)), i);
+        let mut open = if self.is_empty() {
+            vec![]
+        } else {
+            vec![gap(0)]
+        };
+        // Nearer boxes first: once a triangle is found, most of the others are farther.
+        while let Some((square, i)) = open.pop() {
+            if square > least {
+                continue;
+            }
+            match self.nodes[i].inside {
+                Inside::Boxes(low, high) => {
+                    let (low, high) = (gap(low), gap(high));
+                    open.extend(if low.0 <= high.0 {
+                        [high, low]
+                    } else {
+                        [low, high]
+                    });
+                }
+                Inside::Triangles(from, to) => {
+                    for (t, place) in &self.triangles[from..to] {
+                        let q = on_triangle(p, t);
+                        let way = sub(q, p);
+                        let square = dot(way, way);
+                        if square < least || (best.is_none() && square <= least) {
+                            least = square;
+                            best = Some(Nearest {
+                                distance: square.sqrt(),
+                                a: p,
+                                b: q,
+                                triangle_a: 0,
+                                triangle_b: *place,
+                            });
+                        }
+                    }
+                }
+            }
         }
+        best
+    }
+
+    /// Whether a triangle comes within `limit` of `p`, both in their own frame.
+    pub(crate) fn is_within(&self, p: V3, limit: f64) -> bool {
+        let meets = |around: &Box3| apart(around, &(p, p)) <= limit * limit;
+        let end = self.search(meets, |t, _| {
+            let way = sub(on_triangle(p, t), p);
+            if dot(way, way) <= limit * limit {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        end.is_break()
     }
 
     /// Makes the box of some triangles and those within it, and gives its place.
     fn divide(&mut self, from: usize, to: usize) -> usize {
-        let (mut around, mut middles) = (EMPTY, EMPTY);
+        let mut middles = EMPTY;
         let middle = |t: &[V3; 3], i: usize| t[0][i] + t[1][i] + t[2][i];
         for (t, _) in &self.triangles[from..to] {
-            for p in t {
-                grow(&mut around, *p);
-            }
             grow(&mut middles, [0, 1, 2].map(|i| middle(t, i)));
         }
         let at = self.nodes.len();
+        let own = self.triangles[from..to].iter();
         self.nodes.push(Node {
-            around,
+            around: around(own.flat_map(|(t, _)| *t)),
             inside: Inside::Triangles(from, to),
         });
         if to - from > LEAF {
@@ -272,6 +351,7 @@ fn walk<B>(
     };
     let (first_a, first_b) = (of_a(0), of_b(0));
     let mut open = vec![(apart(&first_a, &first_b), (0, first_a), (0, first_b))];
+    let mut of_leaf: Vec<([V3; 3], Box3, usize)> = Vec::with_capacity(LEAF);
     while let Some((gap, (i, box_a), (k, box_b))) = open.pop() {
         if gap > *limit * *limit {
             continue;
@@ -280,17 +360,23 @@ fn walk<B>(
         // Opens the larger of the two boxes.
         let halves = match (near, other) {
             (Inside::Triangles(a0, a1), Inside::Triangles(b0, b1)) => {
+                of_leaf.clear();
+                of_leaf.extend(b.triangles[b0..b1].iter().map(|(t, place)| {
+                    let t = t.map(|p| apply(at_b, p));
+                    (t, around(t), *place)
+                }));
                 for (ta, place_a) in &a.triangles[a0..a1] {
                     let ta = ta.map(|p| apply(at_a, p));
-                    for (tb, place_b) in &b.triangles[b0..b1] {
-                        let tb = tb.map(|p| apply(at_b, p));
-                        if are_apart(&ta, &tb, *limit) {
+                    let box_a = around(ta);
+                    for (tb, box_b, place_b) in &of_leaf {
+                        let reach = *limit + ROUNDING;
+                        if apart(&box_a, box_b) > reach * reach || are_apart(&ta, tb, reach) {
                             continue;
                         }
-                        let (p, q) = between(&ta, &tb);
+                        let (p, q) = between(&ta, tb);
                         let d = sub(p, q);
                         let found = Nearest {
-                            distance: dot(d, d).sqrt(),
+                            distance: length(d),
                             a: p,
                             b: q,
                             triangle_a: *place_a,
@@ -321,8 +407,6 @@ fn walk<B>(
 /// most of them: the normals of their planes and, within these, of their edges. A cheap no for pairs
 /// that only share a box.
 fn are_apart(a: &[V3; 3], b: &[V3; 3], limit: f64) -> bool {
-    // Rounding of the sums below must not take a pair away.
-    let limit = limit + 1e-9;
     let gap = |axis: V3| {
         let square = dot(axis, axis);
         let span = |t: &[V3; 3]| {
@@ -402,6 +486,20 @@ fn above(p: V3, t: &[V3; 3]) -> Option<V3> {
     is_within.then(|| [0, 1, 2].map(|i| p[i] - normal[i] * height))
 }
 
+/// The point of a triangle nearest to `p`.
+pub(crate) fn on_triangle(p: V3, t: &[V3; 3]) -> V3 {
+    above(p, t).unwrap_or_else(|| {
+        let on_edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+            .map(|(from, to)| between_segments((p, p), (from, to)).1);
+        let square = |q: V3| {
+            let way = sub(p, q);
+            dot(way, way)
+        };
+        let nearer = |q, r| if square(r) < square(q) { r } else { q };
+        on_edges.into_iter().reduce(nearer).unwrap_or(t[0])
+    })
+}
+
 /// Where the segment from `p` to `q` goes through a triangle.
 fn pierced(p: V3, q: V3, t: &[V3; 3]) -> Option<V3> {
     let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
@@ -412,12 +510,7 @@ fn pierced(p: V3, q: V3, t: &[V3; 3]) -> Option<V3> {
         return None;
     }
     let along = from / fall;
-    above([0, 1, 2].map(|i| p[i] + (q[i] - p[i]) * along), t)
-}
-
-/// The point at `t` of the segment, 0 to 1.
-fn at((p, q): (V3, V3), t: f64) -> V3 {
-    [0, 1, 2].map(|i| p[i] + (q[i] - p[i]) * t)
+    above(lerp(p, q, along), t)
 }
 
 /// The nearest points of two segments. Either may be a point.
@@ -436,13 +529,13 @@ pub fn between_segments(a: (V3, V3), b: (V3, V3)) -> (V3, V3) {
     let s = part(ab * br - ar * bb, aa * bb - ab * ab);
     let t = part(ab * s + br, bb);
     let s = part(ab * t - ar, aa);
-    (at(a, s), at(b, t))
+    (lerp(a.0, a.1, s), lerp(b.0, b.1, t))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::{mul, rotate_x, rotate_y, rotate_z, translate};
+    use crate::math::{IDENTITY, add, mul, rotate_x, rotate_y, rotate_z, translate};
 
     /// The twelve triangles of a box around the origin.
     fn block(size: V3) -> Soup {
@@ -638,6 +731,41 @@ mod tests {
         assert!(met.contains(&2) && met.contains(&3), "{met:?}");
     }
 
+    /// Asked for a point, the tree says what the least distance over all triangles says, and what it
+    /// says for a set that is this point.
+    #[test]
+    fn a_point_is_as_far_as_the_nearest_of_all_triangles() {
+        let mut numbers = Numbers(5);
+        for round in 0..200 {
+            let triangles: Vec<[V3; 3]> = (0..70)
+                .map(|k| {
+                    let at = numbers.point(20.0);
+                    let [p, q] = [0; 2].map(|_| numbers.point(4.0));
+                    let last = match k % 7 {
+                        // No area, and almost none.
+                        0 => lerp(p, q, 0.3),
+                        1 => lerp(p, q, 0.6).map(|v| v + 1e-7),
+                        _ => numbers.point(4.0),
+                    };
+                    [p, q, last].map(|p| add(at, p))
+                })
+                .collect();
+            let p = numbers.point(25.0);
+            let to = |t: &[V3; 3]| length(sub(on_triangle(p, t), p));
+            let least = triangles.iter().map(to).fold(f64::INFINITY, f64::min);
+            let soup = Soup::new(triangles.iter().copied());
+            let found = soup.nearest_to(p, f64::INFINITY).unwrap();
+            assert!((found.distance - least).abs() < 1e-12, "{round}: {found:?}");
+            assert!((to(&triangles[found.triangle_b]) - least).abs() < 1e-12);
+            assert!((length(sub(found.b, p)) - least).abs() < 1e-12);
+            let point = Soup::new([[p; 3]]);
+            let other = nearest(&soup, &IDENTITY, &point, &IDENTITY).unwrap();
+            assert!((other.distance - least).abs() < 2.0 * SLACK, "{other:?}");
+            assert_eq!(soup.nearest_to(p, least * 0.999), None);
+            assert!(soup.is_within(p, least * 1.001) && !soup.is_within(p, least * 0.999));
+        }
+    }
+
     #[test]
     fn a_triangle_without_an_area_counts_as_its_edges() {
         let line = Soup::new([[[0.0; 3], [4.0, 0.0, 0.0], [2.0, 0.0, 0.0]]]);
@@ -654,7 +782,7 @@ mod tests {
             let line = (numbers.point(20.0), numbers.point(20.0));
             // Corners as a model in single precision has them, all at one height.
             let corner = |t: f64| {
-                let p = at(line, t);
+                let p = lerp(line.0, line.1, t);
                 [line.0[0], p[1], line.0[2]].map(|v| f64::from(v as f32))
             };
             let flat = [corner(0.0), corner(1.0), corner(numbers.next())];

@@ -171,6 +171,31 @@ pub fn sub<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+/// Sum `a + b` of two 3D vectors.
+pub fn add<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// `v` made `k` times as long.
+pub fn scaled<T: Real>(v: [T; 3], k: T) -> [T; 3] {
+    v.map(|c| c * k)
+}
+
+/// The length of a vector.
+pub fn length<T: Real>(v: [T; 3]) -> T {
+    dot(v, v).sqrt()
+}
+
+/// The point at `t` on the way from `a` (0) to `b` (1).
+pub fn lerp<T: Real>(a: [T; 3], b: [T; 3], t: T) -> [T; 3] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// Turns a direction by a matrix: [`apply`] without the translation.
+pub fn direction<T: Real>(m: &[T; 16], v: [T; 3]) -> [T; 3] {
+    std::array::from_fn(|i| m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2])
+}
+
 /// Dot product.
 pub fn dot<T: Real>(a: [T; 3], b: [T; 3]) -> T {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -187,7 +212,7 @@ pub fn cross<T: Real>(a: [T; 3], b: [T; 3]) -> [T; 3] {
 
 /// The unit vector along `v`, or +Z for a (near) zero vector.
 pub fn normalize<T: Real>(v: [T; 3]) -> [T; 3] {
-    let l = dot(v, v).sqrt();
+    let l = length(v);
     if l < T::TINY {
         [T::ZERO, T::ZERO, T::ONE]
     } else {
@@ -227,6 +252,16 @@ mod tests {
         assert!(close(n32, [0.0, 0.0, 1.0]), "{n32:?}");
         assert!(close(normalize([0.0f32; 3]), [0.0, 0.0, 1.0]));
         assert!((dot(sub([3.0f32, 4.0, 0.0], [0.0; 3]), [3.0, 4.0, 0.0]) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vectors_add_scale_and_turn() {
+        let (a, b) = ([1.0, 2.0, 2.0], [3.0, -2.0, 0.0]);
+        assert!(close(add(a, b), [4.0, 0.0, 2.0]) && close(scaled(a, 3.0), [3.0, 6.0, 6.0]));
+        assert!((length(a) - 3.0).abs() < 1e-12);
+        assert!(close(lerp(a, b, 0.25), [1.5, 1.0, 1.5]));
+        let m = mul(&translate(5.0, 5.0, 5.0), &rotate_z(90.0));
+        assert!(close(direction(&m, a), [-2.0, 1.0, 2.0]));
     }
 
     #[test]

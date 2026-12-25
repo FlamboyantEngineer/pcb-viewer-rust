@@ -30,7 +30,6 @@ pub use look::PairLook;
 pub use panel::{ContactEvents, ContactFilter, ContactPanel, class_name, describe};
 
 use pcb_scene3d::contact::{Geometry, GeometryError};
-use pcb_scene3d::math::{apply, normal_transform};
 
 use crate::MeshId;
 use crate::scene3d::Scene3dData;
@@ -49,16 +48,9 @@ pub fn geometry_of(
     scene: &Scene3dData,
     mut is_part: impl FnMut(MeshId) -> bool,
 ) -> Result<Geometry, GeometryError> {
-    let (mut positions, mut indices) = (Vec::new(), Vec::new());
-    for mesh in scene.meshes.iter().filter(|m| is_part(m.id)) {
-        let first = positions.len() as u32;
+    let meshes = scene.meshes.iter().filter(|m| is_part(m.id));
+    Geometry::from_parts(meshes.map(|mesh| {
         let placed = mesh.transform.map(f64::from);
-        positions.extend(mesh.positions().map(|p| apply(&placed, p.map(f64::from))));
-        let (_, mirrored) = normal_transform(&placed);
-        for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
-            let (b, c) = if mirrored { (c, b) } else { (b, c) };
-            indices.extend([a, b, c].map(|i| first.saturating_add(i)));
-        }
-    }
-    Geometry::new(&positions, &indices)
+        (mesh.positions(), &mesh.indices[..], placed)
+    }))
 }

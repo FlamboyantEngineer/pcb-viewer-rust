@@ -2,11 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::math::{Mat4, apply, cross, dot, sub};
-use crate::nearest::Soup;
+use crate::math::{Mat4, add, apply, cross, direction, dot, length, lerp, scaled, sub};
+use crate::nearest::{Soup, around, between_segments, on_triangle};
 
-use super::geometry::{Geometry, bounds_of, is_within};
-use super::{BodyId, Contact, ContactShape, Surface, SurfaceRef, V3};
+use super::{BodyId, Contact, ContactShape, Geometry, Surface, SurfaceRef, V3};
 
 /// Facets of two flat surfaces face each other when their planes are within this angle, radians
 /// (half a degree). Two round surfaces add half the angle between their facets; a round one on a flat
@@ -17,27 +16,6 @@ const PARALLEL: f64 = 0.0088;
 const POINT: f64 = 20.0;
 /// Pieces of lines joined into whole ones. A contact with more is given in pieces.
 const JOINED: usize = 4000;
-
-pub(super) fn add(a: V3, b: V3) -> V3 {
-    std::array::from_fn(|i| a[i] + b[i])
-}
-
-pub(super) fn scaled(a: V3, k: f64) -> V3 {
-    a.map(|v| v * k)
-}
-
-pub(super) fn length(v: V3) -> f64 {
-    dot(v, v).sqrt()
-}
-
-pub(super) fn between(a: V3, b: V3, t: f64) -> V3 {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-}
-
-/// A direction turned by a rigid matrix.
-fn turned(m: &Mat4, v: V3) -> V3 {
-    std::array::from_fn(|i| m[i] * v[0] + m[4 + i] * v[1] + m[8 + i] * v[2])
-}
 
 /// A body at its place.
 #[derive(Clone, Copy)]
@@ -66,11 +44,17 @@ impl Placed<'_> {
     }
 
     pub fn normal(&self, t: usize) -> V3 {
-        turned(self.pose, self.geometry.normal(t))
+        direction(self.pose, self.geometry.normal(t))
     }
 
     pub fn contains(&self, p: V3) -> bool {
         self.geometry.contains(apply(self.inverse, p))
+    }
+
+    /// Whether the surface comes within `limit` of a point.
+    pub fn is_within(&self, p: V3, limit: f64) -> bool {
+        let p = apply(self.inverse, p);
+        self.geometry.soup.is_within(p, limit)
     }
 
     pub fn clearance(&self, p: V3) -> f64 {
@@ -88,7 +72,7 @@ fn clip(polygon: &[V3], side: impl Fn(V3) -> f64) -> Vec<V3> {
             kept.push(p);
         }
         if (at_p > 0.0 && at_q < 0.0) || (at_p < 0.0 && at_q > 0.0) {
-            kept.push(between(p, q, at_p / (at_p - at_q)));
+            kept.push(lerp(p, q, at_p / (at_p - at_q)));
         }
     }
     kept
@@ -192,7 +176,7 @@ fn along(p: V3, q: V3, corners: [V3; 3], n: V3, reach: f64) -> Option<[V3; 2]> {
         let before = |v: V3| dot(out, sub(v, corners[i])) + reach * size;
         keep(before(p), before(q));
     }
-    (from <= to).then(|| [between(p, q, from), between(p, q, to)])
+    (from <= to).then(|| [lerp(p, q, from), lerp(p, q, to)])
 }
 
 /// Triangles of two bodies that lie within `reach` of each other.
@@ -270,7 +254,7 @@ pub(super) fn contacts(
 ) -> Vec<Contact> {
     let reach = near.iter().map(|n| n.reach).fold(0.0, f64::max);
     let mut patches = BTreeMap::new();
-    for pair in near {
+    for (k, pair) in near.iter().enumerate() {
         let facing = facing(a, pair.a, b, pair.b);
         // Without an inside a sheet has no side that faces the other.
         if facing == Facing::Across || (facing == Facing::Same && has_sides) {
@@ -282,17 +266,26 @@ pub(super) fn contacts(
             continue;
         }
         let key = (a.geometry.surface_of(pair.a), b.geometry.surface_of(pair.b));
-        let (_, polygons, total) = patches
+        let (_, pieces, total) = patches
             .entry(key)
             .or_insert_with(|| ((pair.a, pair.b), Vec::new(), 0.0));
-        polygons.push(polygon);
+        pieces.push((k, polygon));
         *total += size;
     }
     let mut found = Vec::new();
-    for (triangles, polygons, area) in patches.into_values() {
-        let (low, high) = bounds_of(polygons.iter().flatten().copied());
+    // The areas in triangles, and which of these each pair of `near` made.
+    let mut fans = Vec::new();
+    let mut own = vec![0..0; near.len()];
+    for (triangles, pieces, area) in patches.into_values() {
+        let (low, high) = around(pieces.iter().flat_map(|(_, p)| p).copied());
         // Faces that only share an edge overlap by the rounding of their corners.
         if area > reach * length(sub(high, low)) {
+            for (k, polygon) in &pieces {
+                let from = fans.len();
+                fans.extend((2..polygon.len()).map(|i| [polygon[0], polygon[i - 1], polygon[i]]));
+                own[*k] = from..fans.len();
+            }
+            let polygons = pieces.into_iter().map(|(_, polygon)| polygon).collect();
             found.push(Contact::new(
                 a,
                 b,
@@ -303,29 +296,24 @@ pub(super) fn contacts(
     }
 
     // A line or a point at the border of an area is part of it.
-    let areas = found.iter().flat_map(|c| match &c.shape {
-        ContactShape::Face { polygons, .. } => polygons.as_slice(),
-        _ => &[],
-    });
-    let fans = areas.flat_map(|p| {
-        let first = p.first().copied().unwrap_or_default();
-        p.windows(2)
-            .skip(1)
-            .map(move |pair| [first, pair[0], pair[1]])
-    });
-    let covered = Soup::new(fans);
+    let covered = Soup::new(fans.iter().copied());
     let least = POINT * reach;
-    let is_covered = |p: V3| is_within(&covered, p, least / 2.0);
+    let is_covered = |p: V3| covered.is_within(p, least / 2.0);
 
     let mut pieces = Vec::new();
-    for pair in near {
+    for (pair, own) in near.iter().zip(own) {
+        // Nearly every piece is on the rim of the area that the same two triangles share.
+        let is_covered = |p: V3| {
+            let is_near = |t| length(sub(on_triangle(p, t), p)) <= least / 2.0;
+            fans[own.clone()].iter().any(is_near) || is_covered(p)
+        };
         let (s, t) = (a.triangle(pair.a), b.triangle(pair.b));
         let (n, m) = (a.normal(pair.a), b.normal(pair.b));
         for i in 0..3 {
             let of_a = along(s[i], s[(i + 1) % 3], t, m, pair.reach);
             let of_b = along(t[i], t[(i + 1) % 3], s, n, pair.reach);
             for [p, q] in [of_a, of_b].into_iter().flatten() {
-                if !(is_covered(p) && is_covered(q) && is_covered(between(p, q, 0.5))) {
+                if !(is_covered(p) && is_covered(q) && is_covered(lerp(p, q, 0.5))) {
                     pieces.push(([p, q], (pair.a, pair.b)));
                 }
             }
@@ -345,18 +333,11 @@ pub(super) fn contacts(
     }
     let middles = short
         .into_iter()
-        .map(|([p, q], triangles)| (between(p, q, 0.5), triangles));
+        .map(|([p, q], triangles)| (lerp(p, q, 0.5), triangles));
     for (p, triangles) in std::iter::once((witness.0, (witness.1, witness.2))).chain(middles) {
-        let on_line = spots.iter().any(|&[from, to]| {
-            let way = sub(to, from);
-            let l = dot(way, way);
-            let t = if l > 0.0 {
-                (dot(sub(p, from), way) / l).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            length(sub(p, between(from, to, t))) <= least
-        });
+        let on_line = spots
+            .iter()
+            .any(|&[from, to]| length(sub(p, between_segments((p, p), (from, to)).1)) <= least);
         if !on_line && !is_covered(p) {
             spots.push([p, p]);
             found.push(Contact::new(a, b, triangles, ContactShape::Point { at: p }));

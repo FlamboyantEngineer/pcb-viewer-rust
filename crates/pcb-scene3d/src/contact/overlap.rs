@@ -1,10 +1,10 @@
 //! How much of two bodies is in the same place.
 
-use crate::math::{Mat4, cross, dot, sub};
+use crate::math::{Mat4, add, cross, dot, length, lerp, scaled, sub};
+use crate::nearest::{around, moved, normal_of};
 
 use super::V3;
-use super::geometry::{bounds_of, placed_box};
-use super::patch::{Placed, add, between, length, scaled};
+use super::patch::Placed;
 
 /// Columns across the longer side of the box looked at.
 const COLUMNS: usize = 96;
@@ -41,11 +41,7 @@ pub struct OverlapVolume {
 /// The depth is the smallest of how far each reaches to either side of the other's plane and of the
 /// length of the line. Faces that touch reach through by the rounding of their corners only.
 pub(super) fn crossing(s: [V3; 3], t: [V3; 3]) -> Option<(f64, [V3; 2])> {
-    let plane = |[a, b, c]: [V3; 3]| {
-        let n = cross(sub(b, a), sub(c, a));
-        let l = length(n);
-        (l > 0.0).then(|| (scaled(n, 1.0 / l), a))
-    };
+    let plane = |t: [V3; 3]| normal_of(&t).map(|n| (scaled(n, 1.0 / length(n)), t[0]));
     let (of_s, of_t) = (plane(s)?, plane(t)?);
     let cut = |corners: [V3; 3], (n, at): (V3, V3)| {
         let heights = corners.map(|p| dot(n, sub(p, at)));
@@ -59,7 +55,7 @@ pub(super) fn crossing(s: [V3; 3], t: [V3; 3]) -> Option<(f64, [V3; 2])> {
             let k = (i + 1) % 3;
             let (h, g) = (heights[i], heights[k]);
             if (h <= 0.0) != (g <= 0.0) {
-                ends.push(between(corners[i], corners[k], h / (h - g)));
+                ends.push(lerp(corners[i], corners[k], h / (h - g)));
             }
         }
         let &[p, q] = ends.as_slice() else {
@@ -133,6 +129,32 @@ impl Grid {
         [0, 1].map(|i| self.low[i] + (column[i] as f64 + 0.5) * self.step[i])
     }
 
+    /// The columns of row `x` that a triangle can cover, from the first to the one after the last.
+    /// `None` when no edge of it crosses the row.
+    fn cut(&self, corners: [[f64; 2]; 3], x: usize) -> Option<(usize, usize)> {
+        let row = self.center([x, 0])[0];
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..3 {
+            let (p, q) = (corners[i], corners[(i + 1) % 3]);
+            if p[0].min(q[0]) > row || p[0].max(q[0]) < row {
+                continue;
+            }
+            let way = q[0] - p[0];
+            // An edge along the row is in it with both ends, which the other two edges have too.
+            if way != 0.0 {
+                let at = p[1] + (q[1] - p[1]) * ((row - p[0]) / way);
+                low = low.min(at);
+                high = high.max(at);
+            }
+        }
+        // One column wider than it has to be, for the rounding of the crossing.
+        let column = |v: f64| (v - self.low[1]) / self.step[1] - 0.5;
+        (low <= high).then(|| {
+            let from = (column(low).ceil() - 1.0).max(0.0) as usize;
+            (from, (column(high).floor() + 2.0).max(0.0) as usize)
+        })
+    }
+
     fn read(&self, body: Placed<'_>) -> Vec<Heights> {
         let across = [(self.axis + 1) % 3, (self.axis + 2) % 3];
         let mut columns = vec![Heights::new(); self.count[0] * self.count[1]];
@@ -142,7 +164,7 @@ impl Grid {
         let mut over = Vec::new();
         body.geometry.search(
             |around| {
-                let (from, to) = placed_box(*around, body.pose);
+                let (from, to) = moved(around, body.pose);
                 (0..2).all(|i| from[across[i]] <= high[i] && to[across[i]] >= self.low[i])
             },
             |t| over.push(t),
@@ -170,8 +192,11 @@ impl Grid {
                 from..to
             };
             let sign = if normal[self.axis] > 0.0 { -1 } else { 1 };
+            let all = range(1);
             for x in range(0) {
-                for y in range(1) {
+                // Of a long and thin triangle this takes a few columns out of a large box.
+                let (from, to) = self.cut(flat, x).unwrap_or((all.start, all.end));
+                for y in all.start.max(from)..all.end.min(to) {
                     let at = self.center([x, y]);
                     let is_in = (0..3).all(|i| {
                         let (p, q) = (flat[i], flat[(i + 1) % 3]);
@@ -256,7 +281,7 @@ fn measure(a: Placed<'_>, b: Placed<'_>, area: (V3, V3), axis: usize) -> Option<
     }
     // Columns that could not be read are taken to be like the others.
     let missing = (grid.count[0] * grid.count[1]) as f64 / f64::from(read);
-    let (mut low, mut high) = bounds_of(places);
+    let (mut low, mut high) = around(places);
     for (k, i) in across.into_iter().enumerate() {
         low[i] = (low[i] - grid.step[k]).max(area.0[i]);
         high[i] = (high[i] + grid.step[k]).min(area.1[i]);
@@ -348,7 +373,7 @@ pub(super) fn overlap(
 pub(super) fn within_corner([p, q]: [V3; 2], n: V3, m: V3, depth: f64) -> V3 {
     let inward = add(n, m);
     let l = length(inward).max(1e-9);
-    add(between(p, q, 0.5), scaled(inward, -depth / l))
+    add(lerp(p, q, 0.5), scaled(inward, -depth / l))
 }
 
 /// Whether a matrix only turns and moves.

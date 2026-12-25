@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::jobs::run_indexed;
 use crate::math::{Mat4, rigid_inverse};
+use crate::nearest::{Box3, apart};
 
 use super::overlap::is_rigid;
-use super::pair::{apart, check, class_of};
+use super::pair::{check, class_of};
 use super::patch::Placed;
-use super::{BodyId, Class, Geometry, PairResult, Settings, SurfaceRef, V3, Validity};
+use super::{BodyId, Class, Geometry, PairResult, Settings, SurfaceRef, Validity};
 
 /// Most threads a check uses.
 const THREADS: usize = 8;
@@ -140,7 +141,7 @@ struct Body {
     geometry: Result<Arc<Geometry>, String>,
     pose: Mat4,
     inverse: Mat4,
-    bounds: (V3, V3),
+    bounds: Box3,
     /// Another number after each change.
     stamp: u64,
 }
@@ -374,7 +375,7 @@ impl Assembly {
 
     /// Pairs whose boxes are no farther apart than the gap, and how many others there are.
     fn candidates(&self) -> (Vec<[BodyId; 2]>, usize) {
-        let mut boxes: Vec<(BodyId, (V3, V3))> = (self.bodies.iter())
+        let mut boxes: Vec<(BodyId, Box3)> = (self.bodies.iter())
             .filter(|(_, b)| b.geometry.is_ok())
             .map(|(id, b)| (*id, b.bounds))
             .collect();
@@ -387,7 +388,7 @@ impl Assembly {
                 if box_b.0[0] > box_a.1[0] + reach {
                     break;
                 }
-                if apart(box_a, box_b) <= reach {
+                if apart(box_a, box_b) <= reach * reach {
                     near.push([*a.min(b), *a.max(b)]);
                 }
             }

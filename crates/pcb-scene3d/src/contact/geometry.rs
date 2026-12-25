@@ -1,12 +1,12 @@
 //! The triangles of a body, and what can be said about the solid they bound.
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, apply, cross, dot, sub};
-use crate::nearest::Soup;
+use crate::math::{Mat4, apply, cross, dot, length, normal_transform, scaled, sub};
+use crate::mesh::Mesh;
+use crate::nearest::{Box3, Soup, around, moved, normal_of};
 
 use super::V3;
 
@@ -91,42 +91,29 @@ pub enum Surface {
 #[derive(Debug)]
 pub struct Geometry {
     pub(super) soup: Soup,
-    triangles: Vec<[V3; 3]>,
+    /// Where the soup keeps each triangle.
+    places: Vec<u32>,
     /// Outward, of length 1; zero for a triangle without an area.
     normals: Vec<V3>,
-    /// Corners as numbers that are the same where triangles meet.
-    welded: Vec<[u32; 3]>,
     surfaces: Vec<Surface>,
-    /// How far the true surface may lie from each triangle.
+    /// How far the true surface may lie from each triangle, and the greatest of these.
     deviations: Vec<f32>,
+    deviation: f32,
+    /// What the host said of round surfaces.
+    stated: Option<f32>,
     /// Greatest angle between each triangle and its neighbours on the same surface, radians.
     bends: Vec<f32>,
     /// One triangle of each separate shell, with the bounds of the shell.
     shells: Vec<Shell>,
     validity: Validity,
-    bounds: (V3, V3),
+    bounds: Box3,
 }
 
 /// A connected part of the surface.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Shell {
     pub triangle: usize,
-    pub bounds: (V3, V3),
-}
-
-/// The box around points.
-pub(super) fn bounds_of(points: impl IntoIterator<Item = V3>) -> (V3, V3) {
-    let empty = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    points.into_iter().fold(empty, |(low, high), p| {
-        (
-            std::array::from_fn(|i| p[i].min(low[i])),
-            std::array::from_fn(|i| p[i].max(high[i])),
-        )
-    })
-}
-
-fn length(v: V3) -> f64 {
-    dot(v, v).sqrt()
+    pub bounds: Box3,
 }
 
 /// Whether a normal is that of a triangle without an area.
@@ -266,7 +253,7 @@ impl Geometry {
             };
             triangles.push([a, b, c]);
         }
-        let bounds = bounds_of(triangles.iter().flatten().copied());
+        let bounds = around(triangles.iter().flatten().copied());
         let size = length(sub(bounds.1, bounds.0));
         let reach = WELD + size * WELD_SHARE;
         let numbers = weld(positions, reach);
@@ -275,10 +262,11 @@ impl Geometry {
             .collect();
         let normals: Vec<V3> = triangles
             .iter()
-            .map(|&[a, b, c]| {
-                let n = cross(sub(b, a), sub(c, a));
-                let l = length(n);
-                if l > 0.0 { n.map(|v| v / l) } else { [0.0; 3] }
+            .map(|t| {
+                normal_of(t).map_or([0.0; 3], |n| {
+                    let l = length(n);
+                    n.map(|v| v / l)
+                })
             })
             .collect();
         if normals.iter().all(|n| is_zero(*n)) {
@@ -307,29 +295,31 @@ impl Geometry {
             if is_zero(normals[t]) {
                 continue;
             }
-            let (low, high) = bounds_of(*corners);
+            let (low, high) = around(*corners);
             let shell = shells
                 .entry(root(&mut parents, t as u32))
                 .or_insert_with(|| Shell {
                     triangle: t,
                     bounds: (low, high),
                 });
-            shell.bounds = bounds_of([shell.bounds.0, shell.bounds.1, low, high]);
+            shell.bounds = around([shell.bounds.0, shell.bounds.1, low, high]);
         }
         let mut shells: Vec<Shell> = shells.into_values().collect();
         shells.sort_unstable_by_key(|s| s.triangle);
 
+        let soup = Soup::new(triangles);
         let mut geometry = Self {
-            soup: Soup::new(triangles.iter().copied()),
+            places: soup.places(),
+            soup,
             normals,
             surfaces: Vec::new(),
             deviations: Vec::new(),
+            deviation: 0.0,
+            stated: None,
             bends: Vec::new(),
             shells,
             validity,
             bounds,
-            triangles,
-            welded,
         };
         geometry.face_outward();
         geometry.find_surfaces(&edges, None);
@@ -342,17 +332,34 @@ impl Geometry {
     /// # Errors
     /// As for [`Self::new`].
     pub fn from_meshes<'a>(
-        meshes: impl IntoIterator<Item = (&'a crate::mesh::Mesh, &'a Mat4)>,
+        meshes: impl IntoIterator<Item = (&'a Mesh, &'a Mat4)>,
+    ) -> Result<Self, GeometryError> {
+        Self::from_parts(meshes.into_iter().map(|(mesh, placed)| {
+            let points = mesh.positions.iter().copied();
+            (points, mesh.indices.as_slice(), *placed)
+        }))
+    }
+
+    /// [`Self::from_meshes`] for meshes kept in another way: the positions, the numbers of the corners
+    /// and the matrix of each.
+    ///
+    /// # Errors
+    /// As for [`Self::new`].
+    pub fn from_parts<'a, P: IntoIterator<Item = [f32; 3]>>(
+        parts: impl IntoIterator<Item = (P, &'a [u32], Mat4)>,
     ) -> Result<Self, GeometryError> {
         let (mut positions, mut indices) = (Vec::new(), Vec::new());
-        for (mesh, placed) in meshes {
-            let first = positions.len() as u32;
-            let points = mesh.positions.iter();
-            positions.extend(points.map(|p| apply(placed, p.map(f64::from))));
-            let (_, mirrored) = crate::math::normal_transform(placed);
-            for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
-                let (b, c) = if mirrored { (c, b) } else { (b, c) };
-                indices.extend([a, b, c].map(|i| first.saturating_add(i)));
+        for (points, corners, placed) in parts {
+            let first = positions.len();
+            positions.extend(points.into_iter().map(|p| apply(&placed, p.map(f64::from))));
+            let count = positions.len() - first;
+            if corners.iter().any(|&i| i as usize >= count) || positions.len() > u32::MAX as usize {
+                return Err(GeometryError::Index);
+            }
+            let (_, is_mirrored) = normal_transform(&placed);
+            for &[a, b, c] in corners.as_chunks::<3>().0 {
+                let (b, c) = if is_mirrored { (c, b) } else { (b, c) };
+                indices.extend([a, b, c].map(|i| first as u32 + i));
             }
         }
         Self::new(&positions, &indices)
@@ -364,11 +371,14 @@ impl Geometry {
     /// # Errors
     /// [`GeometryError::Faces`] when there is not one for each triangle.
     pub fn with_faces(mut self, faces: &[u64]) -> Result<Self, GeometryError> {
-        if faces.len() != self.triangles.len() {
+        if faces.len() != self.triangle_count() {
             return Err(GeometryError::Faces);
         }
         let size = length(sub(self.bounds.1, self.bounds.0));
-        let edges = edges_of(&self.triangles, &self.welded, WELD + size * WELD_SHARE);
+        let reach = WELD + size * WELD_SHARE;
+        let triangles: Vec<[V3; 3]> = self.all_triangles().map(|(t, _)| t).collect();
+        let numbers = weld(triangles.as_flattened(), reach);
+        let edges = edges_of(&triangles, numbers.as_chunks().0, reach);
         self.find_surfaces(&edges, Some(faces));
         Ok(self)
     }
@@ -382,10 +392,19 @@ impl Geometry {
         if !deviation.is_finite() || deviation < 0.0 {
             return Err(GeometryError::NotFinite);
         }
-        for (own, bend) in self.deviations.iter_mut().zip(&self.bends) {
-            *own = if *bend > 0.0 { deviation as f32 } else { 0.0 };
-        }
+        self.stated = Some(deviation as f32);
+        self.settle_deviations();
         Ok(self)
+    }
+
+    /// Puts what the host said in the place of the estimates.
+    fn settle_deviations(&mut self) {
+        if let Some(stated) = self.stated {
+            for (own, bend) in self.deviations.iter_mut().zip(&self.bends) {
+                *own = if *bend > 0.0 { stated } else { 0.0 };
+            }
+        }
+        self.deviation = self.deviations.iter().copied().fold(0.0, f32::max);
     }
 
     /// Whether there is an inside.
@@ -400,12 +419,12 @@ impl Geometry {
 
     /// How many triangles it has.
     pub fn triangle_count(&self) -> usize {
-        self.triangles.len()
+        self.places.len()
     }
 
     /// The corners of a triangle in the frame of the body.
     pub fn triangle(&self, triangle: usize) -> Option<[V3; 3]> {
-        self.triangles.get(triangle).copied()
+        self.places.get(triangle).map(|&at| self.soup.at(at))
     }
 
     /// The surface a triangle belongs to.
@@ -421,7 +440,7 @@ impl Geometry {
 
     /// The greatest distance a true surface may have from its triangles, millimetres.
     pub fn deviation(&self) -> f64 {
-        self.deviations.iter().copied().fold(0.0, f32::max).into()
+        self.deviation.into()
     }
 
     pub(super) fn normal(&self, triangle: usize) -> V3 {
@@ -441,18 +460,16 @@ impl Geometry {
     }
 
     pub(super) fn all_triangles(&self) -> impl Iterator<Item = ([V3; 3], V3)> {
-        self.triangles
-            .iter()
-            .copied()
-            .zip(self.normals.iter().copied())
+        let corners = self.places.iter().map(|&at| self.soup.at(at));
+        corners.zip(self.normals.iter().copied())
     }
 
     /// Puts the normals on the outside where the winding does not.
     fn face_outward(&mut self) {
         match self.validity {
             Validity::Closed => {
-                let volume: f64 = (self.triangles.iter())
-                    .map(|&[a, b, c]| {
+                let volume: f64 = (self.all_triangles())
+                    .map(|([a, b, c], _)| {
                         let o = self.bounds.0;
                         dot(sub(a, o), cross(sub(b, o), sub(c, o)))
                     })
@@ -465,10 +482,8 @@ impl Geometry {
                 }
             }
             Validity::Rewound => {
-                let inward: Vec<bool> = (0..self.triangles.len())
-                    .map(|t| {
-                        let n = self.normals[t];
-                        let [a, b, c] = self.triangles[t];
+                let inward: Vec<bool> = (self.all_triangles().enumerate())
+                    .map(|(t, ([a, b, c], n))| {
                         let middle: V3 = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
                         // Tilted a little more each time the line passes along an edge.
                         let tilted =
@@ -491,7 +506,7 @@ impl Geometry {
 
     /// Sorts the triangles into surfaces, and finds how much each bends away from its neighbours.
     fn find_surfaces(&mut self, edges: &Edges, faces: Option<&[u64]>) {
-        let count = self.triangles.len();
+        let count = self.triangle_count();
         let mut parents: Vec<u32> = (0..count as u32).collect();
         self.deviations = vec![0.0; count];
         self.bends = vec![0.0; count];
@@ -514,8 +529,8 @@ impl Geometry {
             // How far a triangle reaches from the edge: it lies along both planes.
             let along = cross(self.normals[s], self.normals[t]);
             let height = |t: usize| {
-                let away = cross(self.normals[t], along).map(|v| v / length(along));
-                let reaches = self.triangles[t].map(|p| dot(p, away));
+                let away = scaled(cross(self.normals[t], along), 1.0 / length(along));
+                let reaches = self.soup.at(self.places[t]).map(|p| dot(p, away));
                 reaches.into_iter().fold(f64::NEG_INFINITY, f64::max)
                     - reaches.into_iter().fold(f64::INFINITY, f64::min)
             };
@@ -537,6 +552,7 @@ impl Geometry {
                 })
                 .collect()
         };
+        self.settle_deviations();
     }
 
     /// How often a ray from `p` crosses the surface, and the sum of the crossings outward less those
@@ -545,7 +561,7 @@ impl Geometry {
         let (mut count, mut sum) = (0, 0);
         // A box edge that the ray only grazes may bound a triangle it meets.
         let slack = 1e-9 * (1.0 + length(sub(self.bounds.1, self.bounds.0)));
-        let meets = |(low, high): &(V3, V3)| {
+        let meets = |(low, high): &Box3| {
             let (mut near, mut far) = (0.0_f64, f64::INFINITY);
             for i in 0..3 {
                 let (from, to) = (low[i] - slack - p[i], high[i] + slack - p[i]);
@@ -612,15 +628,11 @@ impl Geometry {
 
     /// Distance of a point in the frame of the body to its surface.
     pub(super) fn clearance(&self, p: V3) -> f64 {
-        distance_to(&self.soup, p)
+        (self.soup.nearest_to(p, f64::INFINITY)).map_or(f64::INFINITY, |n| n.distance)
     }
 
     /// Gives the triangles in the boxes that `meets` accepts, in no particular order.
-    pub(super) fn search(
-        &self,
-        meets: impl FnMut(&(V3, V3)) -> bool,
-        mut found: impl FnMut(usize),
-    ) {
+    pub(super) fn search(&self, meets: impl FnMut(&Box3) -> bool, mut found: impl FnMut(usize)) {
         let walk = self.soup.search(meets, |_, t| {
             found(t);
             ControlFlow::<()>::Continue(())
@@ -629,88 +641,9 @@ impl Geometry {
     }
 
     /// The box around the placed body. It holds the turned box, so it can be larger than needed.
-    pub(super) fn placed_bounds(&self, pose: &Mat4) -> (V3, V3) {
-        placed_box(self.bounds, pose)
+    pub(super) fn placed_bounds(&self, pose: &Mat4) -> Box3 {
+        moved(&self.bounds, pose)
     }
-}
-
-/// Distance of a point to the nearest triangle, or infinity when there is none.
-fn distance_to(soup: &Soup, p: V3) -> f64 {
-    let least = Cell::new(f64::INFINITY);
-    let meets = |(low, high): &(V3, V3)| {
-        let out: V3 = std::array::from_fn(|i| (low[i] - p[i]).max(p[i] - high[i]).max(0.0));
-        dot(out, out) <= least.get()
-    };
-    let end = soup.search(meets, |corners, _| {
-        let way = sub(on_triangle(p, *corners), p);
-        let square = dot(way, way);
-        if square <= least.get() {
-            least.set(square);
-        }
-        if square > 0.0 {
-            ControlFlow::Continue(())
-        } else {
-            ControlFlow::Break(())
-        }
-    });
-    if end.is_break() {
-        0.0
-    } else {
-        least.get().sqrt()
-    }
-}
-
-/// Whether a triangle comes within `limit` of a point.
-pub(super) fn is_within(soup: &Soup, p: V3, limit: f64) -> bool {
-    let meets =
-        |(low, high): &(V3, V3)| (0..3).all(|i| low[i] - limit <= p[i] && p[i] <= high[i] + limit);
-    let end = soup.search(meets, |corners, _| {
-        let way = sub(on_triangle(p, *corners), p);
-        if dot(way, way) <= limit * limit {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    });
-    end.is_break()
-}
-
-/// The point of a triangle nearest to `p`.
-fn on_triangle(p: V3, corners: [V3; 3]) -> V3 {
-    let n = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
-    let square = dot(n, n);
-    let mut best = (f64::INFINITY, corners[0]);
-    let mut is_above = square > 0.0;
-    for i in 0..3 {
-        let (from, to) = (corners[i], corners[(i + 1) % 3]);
-        let (edge, way) = (sub(to, from), sub(p, from));
-        is_above &= dot(cross(edge, way), n) >= 0.0;
-        let long = dot(edge, edge);
-        let t = if long > 0.0 {
-            (dot(way, edge) / long).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let q: V3 = std::array::from_fn(|k| from[k] + edge[k] * t);
-        let away = sub(p, q);
-        if dot(away, away) < best.0 {
-            best = (dot(away, away), q);
-        }
-    }
-    if is_above {
-        let height = dot(sub(p, corners[0]), n) / square;
-        std::array::from_fn(|k| p[k] - n[k] * height)
-    } else {
-        best.1
-    }
-}
-
-/// The box around a placed box.
-pub(super) fn placed_box((low, high): (V3, V3), pose: &Mat4) -> (V3, V3) {
-    bounds_of((0..8).map(|k| {
-        let pick = |i: usize| if k >> i & 1 == 0 { low[i] } else { high[i] };
-        apply(pose, [pick(0), pick(1), pick(2)])
-    }))
 }
 
 enum Crossing {
