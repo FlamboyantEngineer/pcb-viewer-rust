@@ -84,7 +84,8 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 - **4.3** A plane faces out of its body. The rim of a flat face faces the way that face does.
 - **4.4** Chords that turn by more than 30 and up to 46 degrees, as those of a prism with eight sides, fit a
   circle and a polygon. Such a shape is `Ambiguous`, unless the mesh is shaded as round. Fewer sides are
-  flat faces. Curved surfaces of other kinds are `Freeform`. Neither can be aligned.
+  flat faces. Curved surfaces of other kinds, such as a countersink, a drafted post or a ball, are one
+  `Freeform` face each. Neither can be aligned.
 - **4.5** A `FeatureId` names the mesh, its instance and the revision of the instance's geometry. It stays
   through moves, layer changes and `filtered`. When the scene of the instance is built anew it is
   refused as `Stale`, unless the host gave the new scene the old revision (`with_revision`). A model

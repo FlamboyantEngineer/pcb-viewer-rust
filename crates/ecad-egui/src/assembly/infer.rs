@@ -4,7 +4,7 @@
 //! of narrow faces around one axis for a cylinder. What fits both ways is called ambiguous instead of
 //! being guessed.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
@@ -22,6 +22,8 @@ use crate::scene3d::wire::shared_edges;
 const WELD: f64 = 1.0 / 8192.0;
 /// A face this many times as large as those around it is one of its own and no part of a curve.
 const LARGE: f64 = 20.0;
+/// How far beside the axis the lines between the strips of a round wall may run, in millimetres.
+const SKEW: f64 = 1e-3;
 /// Names no face.
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -257,6 +259,15 @@ struct Ring {
     shape: Shape,
 }
 
+/// Two strips beside each other, in the order in which a wall was followed.
+type Step = (usize, usize);
+
+#[cfg(test)]
+thread_local! {
+    /// How many strips [`Rounds::grow`] has followed.
+    static FOLLOWED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Rounds<'a> {
     work: &'a Work,
     flats: &'a [Flat],
@@ -288,8 +299,43 @@ impl Rounds<'_> {
         bent.map(|f| f.area).sum::<f64>() > 0.5 * self.flats[strip].area
     }
 
-    /// The round wall that two strips beside each other belong to.
-    fn grow(&self, a: usize, b: usize, taken: &[bool]) -> Option<Ring> {
+    /// The line that two strips beside each other share, from one end to the other.
+    fn seam(&self, a: usize, b: usize) -> V3 {
+        let [a, b] = [a, b].map(|i| &self.flats[i].corners);
+        let mut shared = (a.iter())
+            .filter(|i| b.binary_search(i).is_ok())
+            .map(|i| self.work.corners[*i as usize]);
+        let first = shared.next().unwrap_or_default();
+        shared.map(|p| sub(p, first)).fold([0.0; 3], |far, way| {
+            if length(way) > length(far) { way } else { far }
+        })
+    }
+
+    /// Whether the strips narrow to one side, as those of a cone do: the lines between them do not run
+    /// all one way.
+    fn narrows(&self, steps: &[Step], axis: V3) -> bool {
+        // Strips one over the other share a line across the axis, which says nothing of it.
+        let seams = || {
+            let all = steps.iter().map(|(a, b)| self.seam(*a, *b));
+            all.filter(|s| dot(*s, axis).abs() > 0.5 * length(*s))
+        };
+        let whole = seams().fold([0.0; 3], |sum, seam| {
+            let sign = if dot(seam, axis) < 0.0 { -1.0 } else { 1.0 };
+            add(sum, scaled(seam, sign))
+        });
+        // From the lines themselves: the normals of narrow strips tell the axis less well.
+        unit(whole).is_some_and(|along| seams().any(|s| length(cross(s, along)) > SKEW))
+    }
+
+    /// The round wall that two strips beside each other belong to. When they belong to another curved
+    /// surface, all that was followed of it is added to `refused`.
+    fn grow(
+        &self,
+        a: usize,
+        b: usize,
+        taken: &[bool],
+        refused: &mut HashSet<Step>,
+    ) -> Option<Ring> {
         let axis = tidy(cross(self.flats[a].normal, self.flats[b].normal))?;
         let base = across(axis)?;
         let [first, second] = [self.ends(a, axis, base)?, self.ends(b, axis, base)?];
@@ -313,11 +359,14 @@ impl Rounds<'_> {
         };
         let mut strips = vec![a];
         let mut points = Vec::new();
-        let mut seen = std::collections::HashSet::from([a]);
+        let mut seen = HashSet::from([a]);
         let mut queue = VecDeque::from([a]);
+        let mut steps: Vec<Step> = Vec::new();
         let mut sharpest: f64 = 0.0;
         let mut turned = [0.0; 3];
         while let Some(strip) = queue.pop_front() {
+            #[cfg(test)]
+            FOLLOWED.set(FOLLOWED.get() + 1);
             let own = self.ends(strip, axis, base)?;
             points.extend(own);
             for other in &self.beside[strip] {
@@ -336,6 +385,7 @@ impl Rounds<'_> {
                 {
                     continue;
                 }
+                steps.push((strip, *other));
                 sharpest = sharpest.max(turn);
                 let step = cross(one, flat.normal);
                 let sign = if dot(step, axis) < 0.0 { -1.0 } else { 1.0 };
@@ -347,7 +397,11 @@ impl Rounds<'_> {
             }
         }
         let bent = strips.iter().filter(|s| self.bends_along(**s, axis));
-        if strips.len() < CHORDS || 2 * bent.count() >= strips.len() {
+        if strips.len() < CHORDS {
+            return None;
+        }
+        if 2 * bent.count() >= strips.len() || self.narrows(&steps, axis) {
+            refused.extend(steps);
             return None;
         }
         strips.sort_unstable();
@@ -381,16 +435,18 @@ impl Rounds<'_> {
 
     fn all(&self) -> Vec<Ring> {
         let mut taken = vec![false; self.flats.len()];
+        // Following a ball or a coil again from each pair of its strips would take cubic time.
+        let mut refused = HashSet::new();
         let mut out = Vec::new();
         for a in 0..self.flats.len() {
             for b in &self.beside[a] {
                 if taken[a] {
                     break;
                 }
-                if taken[*b] {
+                if taken[*b] || refused.contains(&(a, *b)) {
                     continue;
                 }
-                if let Some(ring) = self.grow(a, *b, &taken) {
+                if let Some(ring) = self.grow(a, *b, &taken, &mut refused) {
                     for strip in &ring.strips {
                         taken[*strip] = true;
                     }
@@ -562,6 +618,7 @@ impl Topology {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assembly::rotation;
     use crate::scene3d::MeshId;
     use pcb_scene3d::mesh::{Mesh, Xy, circle};
 
@@ -724,6 +781,107 @@ mod tests {
             faces.map(|f| f.triangles.len()).sum::<usize>()
         };
         assert_eq!(on(|s| *s == Shape::Freeform), 96, "all of it");
+    }
+
+    /// A round wall between two radii, the second one `height` above the first.
+    fn cone(low: f64, high: f64, height: f64, sides: u32) -> Mesh {
+        let mut mesh = Mesh::new("cone", 0);
+        let at = |i: u32, r: f64, z: f64| {
+            let a = f64::from(i % sides) / f64::from(sides) * std::f64::consts::TAU;
+            [r * a.cos(), r * a.sin(), z]
+        };
+        for i in 0..sides {
+            let [a, b] = [at(i, low, 0.0), at(i + 1, low, 0.0)];
+            let [c, d] = [at(i + 1, high, height), at(i, high, height)];
+            mesh.triangle(a, b, c);
+            mesh.triangle(a, c, d);
+        }
+        mesh
+    }
+
+    /// PV-ASM-4.4
+    #[test]
+    fn a_countersink_and_a_drafted_post_are_one_curved_face_each() {
+        for (low, high, height) in [(5.0, 4.5, 10.0), (3.0, 1.5, 1.5), (4.0, 3.9, 6.0)] {
+            for sides in [24, 48, 72, 128, 360] {
+                let t = found(&cone(low, high, height, sides));
+                let shapes: Vec<_> = t.faces.iter().map(|f| f.shape).collect();
+                assert_eq!(shapes, [Shape::Freeform], "{low} to {high}, {sides} sides");
+            }
+        }
+    }
+
+    /// PV-ASM-4.1
+    #[test]
+    fn fine_and_tilted_cylinders_far_from_the_origin_stay_cylinders() {
+        for (n, radius, height) in [
+            (0, 0.15, 6.0),
+            (1, 1.6, 1.6),
+            (2, 12.0, 40.0),
+            (3, 40.0, 1.0),
+        ] {
+            for sides in [16, 48, 120] {
+                let mesh = cone(radius, radius, height, sides);
+                let tilt = rotation([0.6, 0.0, 0.8], 23.0 * f64::from(n) + f64::from(sides));
+                let mut place = *tilt.matrix();
+                place[12..15].copy_from_slice(&[91.3, -47.7, 12.1]);
+                let place = Transform::new(place).unwrap();
+                let mut turned = cpu(&mesh);
+                // Rounded once more where it is, as an exporter leaves it.
+                let points = mesh.positions.iter().zip(&mesh.normals).flat_map(|(p, n)| {
+                    let p = place.point(p.map(f64::from)).map(|v| v as f32);
+                    let n = place.direction(n.map(f64::from)).map(|v| v as f32);
+                    [p[0], p[1], p[2], n[0], n[1], n[2]]
+                });
+                turned.vertices = points.collect();
+                let t = Topology::of(&turned, &Transform::IDENTITY, [0.0; 2]);
+                let [
+                    Face {
+                        shape:
+                            Shape::Cylinder {
+                                radius: r, axis, ..
+                            },
+                        ..
+                    },
+                ] = t.faces[..]
+                else {
+                    let shapes: Vec<_> = t.faces.iter().map(|f| f.shape).collect();
+                    panic!("r {radius}, {sides} sides: {shapes:?}");
+                };
+                assert!((r - radius).abs() < 1e-4, "{r} is not {radius}");
+                let along = place.direction([0.0, 0.0, 1.0]);
+                assert!(length(cross(axis, along)) < 1e-3, "{axis:?}");
+            }
+        }
+    }
+
+    /// PV-ASM-4.1, 4.4
+    #[test]
+    fn a_smooth_ring_is_followed_a_few_times_only() {
+        let (around, across) = (96, 96);
+        let mut mesh = Mesh::new("torus", 0);
+        let at = |i: u32, k: u32| {
+            let turn = |i: u32, n: u32| f64::from(i % n) / f64::from(n) * std::f64::consts::TAU;
+            let (a, b) = (turn(i, around), turn(k, across));
+            let r = 10.0 + 3.0 * b.cos();
+            [r * a.cos(), r * a.sin(), 3.0 * b.sin()]
+        };
+        for i in 0..around {
+            for k in 0..across {
+                mesh.triangle(at(i, k), at(i + 1, k), at(i + 1, k + 1));
+                mesh.triangle(at(i, k), at(i + 1, k + 1), at(i, k + 1));
+            }
+        }
+        FOLLOWED.set(0);
+        let t = found(&mesh);
+        let shapes: Vec<_> = t.faces.iter().map(|f| f.shape).collect();
+        assert_eq!(shapes, [Shape::Freeform]);
+        let strips = (around * across) as usize;
+        assert!(
+            FOLLOWED.get() < 10 * strips,
+            "{} of {strips}",
+            FOLLOWED.get()
+        );
     }
 
     #[test]
