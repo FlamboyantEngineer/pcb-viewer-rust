@@ -131,7 +131,7 @@ The same schemes in the 3D view (PV-V3D-3.2):
   them comes on screen, unless the one shown does, and its pin comes into view. The view stays where a person
   moved it while the selection is the same.
 - **5.5** `show_with` takes what a host adds: the pads of the selected pins, which are highlighted and come into
-  view with them, controls in the pane of the footprint, and a pane for a 3D model that the host keeps itself.
+  view with them, controls in the panes of the symbol and the footprint, and a pane for a 3D model that the host keeps itself.
   That pane still has the title and the count of triangles of the whole model.
 
 ## Desktop checks

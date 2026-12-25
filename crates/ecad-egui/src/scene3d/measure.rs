@@ -123,6 +123,9 @@ struct Session {
 
 type Found = Result<Option<Subject>, MeasureError>;
 
+/// How near two clicks are to be a double click, in points.
+const SAME_PLACE: f32 = 6.0;
+
 /// The state of measuring. The dimensions stay when Measure mode is turned off.
 #[derive(Default)]
 pub(super) struct Measuring {
@@ -133,6 +136,8 @@ pub(super) struct Measuring {
     /// The generation of the scene that the annotations were worked out for.
     known_for: Option<u64>,
     last: Remembered<(PickKey, PickFilter, bool), Found>,
+    /// Where the last click was.
+    clicked: Option<Pos2>,
     pub events: Vec<MeasureEvent>,
 }
 
@@ -560,10 +565,18 @@ impl Scene3dView {
                 self.tell(done.map(Some));
             }
         }
-        let clicked = response
+        let mut clicked = response
             .interact_pointer_pos()
-            // The second click of two at one place is none of its own.
-            .filter(|_| response.clicked() && !response.double_clicked());
+            .filter(|_| response.clicked());
+        if let Some(at) = clicked {
+            // The second click of two at one place is none of its own. Two in quick succession at
+            // different places pick two things.
+            let before = self.measuring.clicked.replace(at);
+            let is_same = before.is_some_and(|before| before.distance(at) < SAME_PLACE);
+            if response.double_clicked() && is_same {
+                clicked = None;
+            }
+        }
         let at = response.hover_pos().filter(|_| !response.dragged());
         let found = at
             .or(clicked)

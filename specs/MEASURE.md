@@ -89,8 +89,9 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 - **7.5** A pick that cannot be measured is refused with its reason, and the picks before it stay.
 - **7.6** Only what is shown can be picked. `measure_now` and dimensions do not depend on layers, the cut
   or the camera. A part that the host took out of the scene has no value until it is back.
-- **7.7** Dragging and scrolling move the camera, and a click selects no component. Handles and
-  alignments of assembly editing come first.
+- **7.7** Dragging and scrolling move the camera, and a click selects no component. An
+  alignment of assembly editing comes first; the handles of the selected instance are away meanwhile. Two clicks
+  in quick succession pick twice, unless they are at one place.
 - **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
   the distance, its parts along X, Y and Z and that of the middles.
 

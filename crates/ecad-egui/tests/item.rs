@@ -238,6 +238,26 @@ fn a_selected_pin_comes_into_view() {
     assert_eq!(shown.item.unit(), 1, "the choice of a person holds");
 }
 
+/// PV-V2D-5.5: a host puts its own controls in the pane of a symbol, for the unit on screen.
+#[test]
+fn a_host_adds_controls_to_the_symbol() {
+    let mut item = ItemView::new(SourceFormat::KiCad).with_symbol(&dual());
+    let mut host = Host::new();
+    host.frame(|ui| {
+        let panes = ItemPanes {
+            symbol: Some(&mut |ui, view| {
+                ui.label(format!("{} layers", view.drawing().layers.len()));
+            }),
+            ..ItemPanes::default()
+        };
+        item.show_with(ui, &BTreeSet::new(), panes);
+    });
+    let layers = item.symbol_views().next().map(|v| v.drawing().layers.len());
+    let expected = format!("{} layers", layers.expect("a symbol"));
+    let mut labels = host.nodes.iter().filter_map(|(_, n)| n.value());
+    assert!(labels.any(|l| l == expected));
+}
+
 /// PV-V2D-5.5: the pads of a selected pin come into view, and a host puts its own controls and model in the panes.
 #[test]
 fn a_host_adds_pads_controls_and_its_own_model() {
@@ -255,6 +275,7 @@ fn a_host_adds_pads_controls_and_its_own_model() {
                     shown = Some(ui.max_rect());
                     ui.label(format!("{} layers", view.drawing().layers.len()));
                 }),
+                symbol: None,
                 model: Some(ItemModel {
                     data: &data,
                     show: &mut |ui| {

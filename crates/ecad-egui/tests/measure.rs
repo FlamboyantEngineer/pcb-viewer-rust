@@ -821,6 +821,27 @@ fn the_camera_turns_while_measuring_and_other_clicks_come_back_afterwards() {
     assert_eq!((events.clicked, events.measure), (Some(None), vec![]));
 }
 
+/// PV-MEAS-7.7
+#[test]
+fn quick_clicks_and_the_place_of_a_handle_pick_what_is_there() {
+    let mut shown = Shown::measuring(Quantity::Clearance);
+    shown.view.set_assembly_editing(true);
+    shown.view.select_instance(Some(RIGHT)).unwrap();
+    shown.view.set_pivot(RIGHT, [0.0, -5.0, 0.0]).unwrap();
+    let fronts = [[-20.0, -5.0, 0.0], [0.0, -5.0, 0.0]];
+    for (n, at) in fronts.into_iter().enumerate() {
+        let at = shown.seen(at);
+        shown.harness.hover(at.x, at.y);
+        shown.frame();
+        for pressed in [true, false] {
+            shown.harness.primary(at.x, at.y, pressed);
+            shown.frame();
+        }
+        let done = shown.view.annotations().len();
+        assert_eq!(done, n, "after {} picks", n + 1);
+    }
+}
+
 /// PV-MEAS-2.4
 #[test]
 fn units_change_the_text_and_not_the_value() {

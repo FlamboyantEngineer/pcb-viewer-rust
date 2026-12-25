@@ -392,8 +392,12 @@ impl Scene3dView {
         self.last.0.contains(place).then_some(place)
     }
 
-    /// The handles, while there are any: none in align mode and for what cannot be moved.
+    /// The handles, while there are any: none in align and Measure mode, where they would take the clicks
+    /// that pick, and for what cannot be moved.
     fn handles(&self, rect: Rect) -> Option<super::gizmo::Gizmo> {
+        if self.is_measuring() {
+            return None;
+        }
         let editing = self.editing.as_ref().filter(|e| e.align.is_none())?;
         let instance = editing.selected?;
         self.free(instance).ok()?;

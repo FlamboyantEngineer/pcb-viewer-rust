@@ -184,30 +184,34 @@ impl Scene3dView {
         (name, axes): (&str, [CubePlace; 3]),
         color: Color32,
     ) {
-        let style = StrokeStyle {
-            height: CAPITALS,
-            width: CAPITALS * 0.8,
-            thickness: 0.0,
-            bold: false,
-            italic: false,
-            mirrored: false,
-            rotation: 0.0,
-            anchor: Anchor {
-                h: HAlign::Center,
-                v: VAlign::Middle,
-            },
-            metrics: Metrics::KiCad,
-            fit: 0.0,
-            line_spacing: 1.0,
-        };
-        for line in layout(name, [0.0, 0.0], &style).strokes {
-            // Drawings have Y down.
+        for line in letters(name) {
             let points = line
                 .iter()
-                .map(|[x, y]| self.cube_point(room, on(axes, *x, -*y)));
+                .map(|[x, y]| self.cube_point(room, on(axes, *x, *y)));
             painter.add(Shape::line(points.collect(), Stroke::new(1.2, color)));
         }
     }
+}
+
+/// The strokes of a name around the middle of a side, X to the right and Y up.
+fn letters(name: &str) -> Vec<Vec<[f32; 2]>> {
+    let style = StrokeStyle {
+        height: CAPITALS,
+        width: CAPITALS * 0.8,
+        thickness: 0.0,
+        bold: false,
+        italic: false,
+        mirrored: false,
+        rotation: 0.0,
+        anchor: Anchor {
+            h: HAlign::Center,
+            v: VAlign::Middle,
+        },
+        metrics: Metrics::KiCad,
+        fit: 0.0,
+        line_spacing: 1.0,
+    };
+    layout(name, [0.0, 0.0], &style).strokes
 }
 
 #[cfg(test)]
@@ -243,5 +247,18 @@ mod tests {
             assert!(dot(right.map(f32::from), to_right) > 0.99, "{name}");
             assert!(dot(up.map(f32::from), to_top) > 0.99, "{name}");
         }
+    }
+
+    /// PV-V3D-3.8
+    #[test]
+    fn the_letters_stand_on_their_feet() {
+        // The bar of a T is its widest stroke and lies over the foot of the stem.
+        let strokes = letters("T");
+        let points = || strokes.iter().flatten();
+        let wide = (strokes.iter().flat_map(|line| line.windows(2)))
+            .find(|w| (w[0][0] - w[1][0]).abs() > CAPITALS * 0.4)
+            .expect("a bar");
+        let lowest = points().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        assert!(wide[0][1] > lowest + CAPITALS * 0.5, "{strokes:?}");
     }
 }
