@@ -76,7 +76,8 @@ Sources: `crates/pcb-scene3d/src/`. Tests: `crates/pcb-scene3d/tests/`, mainly `
   set. Hidden models are left out; a component whose models are all hidden shows nothing.
 - **4.2** `ModelSource::Extruded` is built here. Other sources stay references for a `ModelLoader`.
 - **4.3** `placeholder` is a box over the pads for a component without a usable model, `None` when its
-  models are all hidden. Its height is `Component::height` when that is above 0, or half its shorter
+  models are all hidden, and for one without any model, without a height and with one pad at most: a mounting
+  hole or a test point has no body. Its height is `Component::height` when that is above 0, or half its shorter
   side within 0.3 to 3 mm.
 - **4.4** `Scene::repeated_models_first` sorts the components so that the models used most often come
   first and components with the same models follow each other.
