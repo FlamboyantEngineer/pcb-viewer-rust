@@ -351,14 +351,13 @@ pub(crate) fn read(mesh: &CpuMesh, parts: &[&Bound], primitive: u32, weights: [f
     };
     for bound in parts.iter().rev() {
         let part = bound.part();
-        let (mut reading, sample, mut interpolated) = part.samples.read(
+        let (mut reading, mut sample, mut interpolated) = part.samples.read(
             mesh,
             primitive as usize,
             weights,
             world,
             bound.layer.scale(),
         );
-        let mut sample = Some(sample);
         // The numbers of the volume itself, not of the slice drawn. Where the picture has no value,
         // at most one step of the slice from the edge of a gap, the probe has none either.
         let shown = reading.value().is_some();

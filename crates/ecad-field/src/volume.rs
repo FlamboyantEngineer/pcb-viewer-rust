@@ -241,33 +241,7 @@ impl<T: Value> Volume<T> for Grid3<T> {
 
     fn sample(&self, p: V3) -> VolumeHit<T> {
         let cell = Cell::at(self.back.point(p), self.size, self.interpolation);
-        if !cell.inside {
-            return VolumeHit::OUTSIDE;
-        }
-        let index = |[i, j, k]: [usize; 3]| (k * self.size[1] + j) * self.size[0] + i;
-        let sample = index(cell.nearest);
-        if self.interpolation == Interpolation::Nearest {
-            return VolumeHit {
-                reading: self.samples.get(sample),
-                sample: Some(sample),
-                interpolated: false,
-            };
-        }
-        let corners: [_; 8] = std::array::from_fn(|corner| {
-            let mut weight = 1.0;
-            let at = std::array::from_fn(|k| {
-                let (low, high, t) = cell.between[k];
-                let after = corner >> k & 1 == 1;
-                weight *= if after { t } else { 1.0 - t };
-                if after { high } else { low }
-            });
-            (self.samples.get(index(at)), weight)
-        });
-        VolumeHit {
-            reading: blend(&corners),
-            sample: Some(sample),
-            interpolated: cell.between.iter().any(|(_, _, t)| *t > 0.0),
-        }
+        cell.read(self.size, self.interpolation, |i| self.samples.get(i))
     }
 
     fn spacing(&self, _: V3) -> f64 {
@@ -471,15 +445,10 @@ impl<T: Value> PlaneStack<T> {
 
     fn read(&self, k: usize, p: V3) -> VolumeHit<T> {
         let grid = &self.planes[k];
-        let (at, _) = grid.locate(p);
-        if !grid.covers(at) {
-            return VolumeHit::OUTSIDE;
-        }
-        let hit = grid.read(at);
+        let hit = grid.read(grid.locate(p).0);
         VolumeHit {
-            reading: hit.reading,
-            sample: Some(self.starts[k] + hit.sample),
-            interpolated: hit.interpolated,
+            sample: hit.sample.map(|i| self.starts[k] + i),
+            ..hit
         }
     }
 }

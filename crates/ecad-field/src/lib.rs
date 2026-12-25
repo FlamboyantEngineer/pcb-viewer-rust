@@ -65,7 +65,7 @@ pub use cycle::Cycle;
 pub use frame::{FieldInfo, FrameId};
 pub use gaps::{GapRegion, GapRegions, gap_regions, grid_gaps};
 pub use geometry::{Plane, Transform, V3};
-pub use grid::{Grid2, GridHit, Interpolation, Stretch};
+pub use grid::{Grid2, Interpolation, Stretch};
 pub use hotspot::{Extreme, Hotspot, grid_hotspots, hotspots};
 pub use palette::Palette;
 pub use phasor::{Component, Phasor, TimeSign};

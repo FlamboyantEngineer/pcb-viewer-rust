@@ -83,7 +83,7 @@ impl SurfaceSamples {
         weights: [f64; 3],
         at: V3,
         scale: &ColorScale,
-    ) -> (Reading, SampleId, bool) {
+    ) -> (Reading, Option<SampleId>, bool) {
         match self {
             Self::Vertices(s) => {
                 let corners = mesh.indices.as_chunks::<3>().0.get(primitive);
@@ -99,11 +99,15 @@ impl SurfaceSamples {
                     }
                 }
                 let mixed = parts.iter().filter(|(_, w)| *w > 0.0).count() > 1;
-                (blend(&parts), SampleId::Vertex(corners[nearest]), mixed)
+                (
+                    blend(&parts),
+                    Some(SampleId::Vertex(corners[nearest])),
+                    mixed,
+                )
             }
             Self::Triangles(s) => (
                 s.get(primitive),
-                SampleId::Triangle(primitive as u32),
+                Some(SampleId::Triangle(primitive as u32)),
                 false,
             ),
             Self::Cells {
@@ -111,7 +115,7 @@ impl SurfaceSamples {
                 of_triangle,
             } => {
                 let cell = of_triangle.get(primitive).copied().unwrap_or(u32::MAX);
-                (values.get(cell as usize), SampleId::Cell(cell), false)
+                (values.get(cell as usize), Some(SampleId::Cell(cell)), false)
             }
             Self::Grid { grid, reach } => {
                 let hit = if scale.coefficients().wrap {
@@ -119,7 +123,11 @@ impl SurfaceSamples {
                 } else {
                     grid.sample(at, *reach)
                 };
-                (hit.reading, SampleId::Grid(hit.sample), hit.interpolated)
+                (
+                    hit.reading,
+                    hit.sample.map(SampleId::Grid),
+                    hit.interpolated,
+                )
             }
         }
     }
