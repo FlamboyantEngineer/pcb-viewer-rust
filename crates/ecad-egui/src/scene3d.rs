@@ -1779,7 +1779,7 @@ pub(crate) use gl::{Orphan, abandon, free_orphans};
 
 /// Whether a box lies wholly beyond one side of what a view-projection matrix shows. A box that
 /// is not finite is taken to be in view.
-fn out_of_view(vp: &[f32; 16], (low, high): &([f32; 3], [f32; 3])) -> bool {
+pub(crate) fn out_of_view(vp: &[f32; 16], (low, high): &([f32; 3], [f32; 3])) -> bool {
     // For each side, how far the corner nearest to it is inside, in clip coordinates.
     let row = |r: usize| [vp[r], vp[4 + r], vp[8 + r], vp[12 + r]];
     let w = row(3);

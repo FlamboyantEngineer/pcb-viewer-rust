@@ -71,7 +71,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **4.10** Values that are not drawn stay on the GPU while the host holds their `Samples`, so a frame
   that comes round again uploads nothing. A view keeps at most 128 MiB each of values in buffers, of
   grids and of arrows and lines that it does not draw, the least recently drawn go first. Meshes that
-  are not drawn are freed.
+  are not drawn are freed. A surface beside the picture is not drawn and keeps what it has on the GPU.
 - **4.11** The shader works out the phase of a `Cycle`. The amplitudes are uploaded once, and another
   angle uploads nothing.
 - **4.12** Where a scale is see-through, the triangles of a surface that face away are drawn before those

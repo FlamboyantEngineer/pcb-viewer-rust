@@ -19,7 +19,7 @@ use super::edges::EdgeGpu;
 use super::kept::{Kept, ROOM, Source};
 use super::layer::SurfaceSamples;
 use crate::glsl::ContextId;
-use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, Uploads, abandon};
+use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, Uploads, abandon, out_of_view};
 
 /// One surface to draw.
 pub(crate) struct FieldDraw<'a> {
@@ -556,7 +556,7 @@ impl FieldGpu {
             gl.uniform_1_i32(self.uniforms.get("u_palette"), 1);
             gl.uniform_1_f32(self.uniforms.get("u_density"), density);
         }
-        for draw in draws {
+        for draw in in_view(draws, vp) {
             self.draw(gl, draw, &resident);
             if draw.inspect.edges {
                 self.edges.draw(gl, draw, vp, density);
@@ -684,6 +684,15 @@ impl FieldGpu {
         }
         Some(())
     }
+}
+
+/// Those that can be seen. The others keep their buffers, so that panning uploads nothing.
+fn in_view<'a, 'b>(
+    draws: &'a [FieldDraw<'b>],
+    vp: &[f32; 16],
+) -> impl Iterator<Item = &'a FieldDraw<'b>> {
+    let draws = draws.iter();
+    draws.filter(|d| !out_of_view(vp, &d.mesh.bounds))
 }
 
 /// Made-up objects, for a test of what is left when a view is dropped.
@@ -823,6 +832,27 @@ mod tests {
             })
         });
         a == b
+    }
+
+    /// PV-FIELD-4.10
+    #[test]
+    fn a_field_beside_the_picture_is_not_drawn() {
+        let vp = pcb_scene3d::math::IDENTITY.map(|v| v as f32);
+        let samples = SurfaceSamples::Triangles(Samples::new(vec![1.0, 2.0]));
+        let scale = ColorScale::linear(0.0, 1.0).unwrap();
+        let (seen, mut beside) = (mesh(), mesh());
+        beside.bounds = ([2.0, 0.0, 0.0], [3.0, 1.0, 0.0]);
+        let draws = [&beside, &seen, &beside].map(|mesh| FieldDraw {
+            mesh,
+            samples: &samples,
+            scale: &scale,
+            lift: (0.0, 0.0),
+            first: false,
+            clip: None,
+            inspect: Inspect::default(),
+        });
+        let drawn: Vec<_> = in_view(&draws, &vp).map(|d| d.mesh.bounds).collect();
+        assert_eq!(drawn, [seen.bounds]);
     }
 
     #[test]
