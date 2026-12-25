@@ -12,5 +12,5 @@ bool kept(vec3 world) {
 
 vec3 vectorColor(float value, int why) {
     if (u_flat.a > 0.5) return u_flat.rgb;
-    return why == VALID ? scaleColor(value) : noValueColor(why);
+    return why == VALID ? scaleColor(settled(value)) : noValueColor(why);
 }

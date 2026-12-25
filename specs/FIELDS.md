@@ -36,6 +36,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
   under a thousandth of its own greatest.
 - **2.4** A value out of range has the colour of the end it passed, with a pattern. Not positive on a
   logarithmic scale, masked and not a number have patterns of their own. A missing value is not drawn.
+  A value past a bound by no more than a millionth, as interpolation leaves it, is at the bound.
 - **2.5** Isolines are counted from 0, or as lines for each decade. A bound that is a level has its line,
   also far from 0.
 - **2.6** Viridis, a diverging and a cyclic palette are built in.
@@ -80,7 +81,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **4.11** The shader works out the phase of a `Cycle`. The amplitudes are uploaded once, and another
   angle uploads nothing.
 - **4.12** Where a scale is see-through, the triangles of a surface that face away are drawn before those
-  that face the eye. A closed surface looks the same in whatever order its triangles come.
+  that face the eye. A closed surface looks the same in whatever order its triangles come. The 2D view
+  and the section view, which have no depth, do so with every scale: of a surface with two sides they
+  show the one that a probe reads.
 - **4.5** A layer of another revision is not drawn and not probed until its scene is back.
 - **4.6** Meshes that load later or are filtered keep the values given for them.
 - **4.7** `DrawingView::set_fields` shows the layers of the 3D scene in the 2D view, from the far side of
@@ -88,7 +91,9 @@ modules in those files, and `field-viewer --verify` for the pixels.
   apply.
 - **4.8** Without fields both views draw what they drew before. With one, an idle view asks for no
   frame.
-- **4.9** `fields_unavailable` is true when fields cannot be drawn. The views and the probes still work.
+- **4.9** `fields_unavailable` is true when fields cannot be drawn, or one of them because its grid is
+  too large for a texture. The views and the probes still work, and a view that finds it out asks for
+  another frame.
 
 ## PV-FIELD-5 Probes
 

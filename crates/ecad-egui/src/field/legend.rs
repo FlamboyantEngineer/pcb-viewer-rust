@@ -123,17 +123,20 @@ fn notes(scale: &ColorScale, stats: Option<&Stats>) -> Vec<(Sign, String)> {
     if let Some((least, most)) = stats.bounds
         && !matches!(scale.mapping(), Mapping::Cyclic { .. })
     {
-        let (lo, hi) = scale.range();
         let least = if scale.mapping() == Mapping::Log {
             let least = [stats.smallest_positive, stats.swings_down_to];
             (least.into_iter().flatten()).fold(f32::INFINITY, f32::min)
         } else {
             least
         };
-        if most > hi {
+        if scale.position(most) == Position::Above {
             notes.push((Sign::Above(scale.palette().color(1.0)), "above".into()));
         }
-        if least < lo {
+        // A swing that gets down to 0 passes everything below a logarithmic scale.
+        if matches!(
+            scale.position(least),
+            Position::Below | Position::NotPositive
+        ) {
             notes.push((Sign::Below(scale.palette().color(0.0)), "below".into()));
         }
     }

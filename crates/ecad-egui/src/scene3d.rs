@@ -1313,7 +1313,7 @@ impl Scene3dView {
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.failed;
-                let fields_failed = (g.fields.failed, g.vectors.failed);
+                let before = (g.fields.is_unavailable(), g.vectors.is_unavailable());
                 g.paint(
                     painter.gl(),
                     &data,
@@ -1327,7 +1327,8 @@ impl Scene3dView {
                     eye,
                     fwd,
                 );
-                if g.failed != failed || (g.fields.failed, g.vectors.failed) != fields_failed {
+                let after = (g.fields.is_unavailable(), g.vectors.is_unavailable());
+                if g.failed != failed || after != before {
                     // Let the host see [`Self::unavailable`] on an idle screen too.
                     ctx.request_repaint();
                 }
@@ -2606,7 +2607,8 @@ mod gl {
                             Some((up.vao, up.count))
                         };
                         let draws = fields.draws(data, filter, eye);
-                        self.fields.paint(gl, &draws, vp, fields.density, resident);
+                        self.fields
+                            .paint(gl, &draws, vp, fields.density, false, resident);
                         // As a field does, arrows and lines lie under what is see-through.
                         let below = vectors.layers(false);
                         self.vectors

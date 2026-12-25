@@ -325,9 +325,7 @@ impl Scene3dView {
     /// Whether fields cannot be drawn on this machine while the scene can. Probes and pins still
     /// give the numbers. Known after the first frame with a field.
     pub fn fields_unavailable(&self) -> bool {
-        self.gpu
-            .lock()
-            .is_ok_and(|g| g.fields.failed || g.fields.refused > 0)
+        self.gpu.lock().is_ok_and(|g| g.fields.is_unavailable())
     }
 
     /// Reads the place of a probe again, as after the fields changed to another frame, also when the

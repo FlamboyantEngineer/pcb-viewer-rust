@@ -101,7 +101,7 @@ impl Scene3dView {
     /// Whether arrows and lines cannot be drawn on this machine: they need OpenGL 3.3 or WebGL 2.
     /// They can still be probed. Known after the first frame with one.
     pub fn vectors_unavailable(&self) -> bool {
-        self.gpu.lock().is_ok_and(|g| g.vectors.failed)
+        self.gpu.lock().is_ok_and(|g| g.vectors.is_unavailable())
     }
 
     /// The arrow or line at a screen position of the last frame, also without the pointer there.

@@ -11,7 +11,7 @@ use egui::{
 
 use super::faces::FaceGpu;
 use crate::camera::Camera2d;
-use crate::field::gpu::{FieldDraw, FieldGpu};
+use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
 use crate::field::{FieldPlane, Pin, Probe, pins};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
@@ -156,7 +156,7 @@ impl SectionView {
     /// Whether the values cannot be drawn on this machine. Probes, pins and lines of equal value
     /// are still there. Known after the first frame with a field.
     pub fn field_unavailable(&self) -> bool {
-        self.gpu.lock().is_ok_and(|g| g.failed || g.refused > 0)
+        self.gpu.lock().is_ok_and(|g| g.is_unavailable())
     }
 
     /// The bodies the plane cuts, by the names of their meshes, without repeats.
@@ -491,38 +491,10 @@ impl SectionView {
             return;
         };
         let vp = view_proj(&self.camera, rect, section.plane);
-        let (scene, bound) = (Arc::clone(section.scene), Arc::clone(&self.bound));
-        let (scale, gpu) = (Arc::clone(scale), Arc::clone(&self.gpu));
-        let ctx = painter.ctx().clone();
-        let density = ctx.pixels_per_point();
-        let paint = egui_glow::CallbackFn::new(move |_, painter| {
-            let Ok(mut gpu) = gpu.lock() else {
-                return;
-            };
-            crate::scene3d::free_orphans(painter.gl());
-            let draws: Vec<_> = (bound.iter())
-                .filter_map(|b| {
-                    Some(FieldDraw {
-                        mesh: b.surface(&scene)?,
-                        samples: &b.part().samples,
-                        scale: &scale,
-                        lift: (0.0, 0.0),
-                        first: false,
-                        clip: None,
-                        inspect: b.layer.inspect,
-                    })
-                })
-                .collect();
-            let failed = gpu.failed;
-            gpu.paint(painter.gl(), &draws, &vp, density, |_| None);
-            if gpu.failed != failed {
-                ctx.request_repaint();
-            }
-        });
-        painter.add(egui::PaintCallback {
-            rect,
-            callback: Arc::new(paint),
-        });
+        let order = (0..self.bound.len()).collect();
+        let bound = (&self.bound, order);
+        let scale = Some(Arc::clone(scale));
+        paint_flat(painter, rect, &self.gpu, section.scene, bound, scale, vp);
     }
 }
 

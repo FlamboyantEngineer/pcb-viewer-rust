@@ -54,7 +54,7 @@ impl DrawingView {
     /// one.
     pub fn vectors_unavailable(&self) -> bool {
         let gpu = self.vectors.as_ref().and_then(|v| v.gpu.lock().ok());
-        gpu.is_some_and(|g| g.failed)
+        gpu.is_some_and(|g| g.is_unavailable())
     }
 
     fn vector_sight(&self, v: &CanvasVectors, rect: Rect) -> Sight {
@@ -109,10 +109,10 @@ impl DrawingView {
             };
             crate::scene3d::free_orphans(painter.gl());
             let drawn: Vec<&VectorLayer> = shown.iter().map(|i| &*layers[*i].0).collect();
-            let failed = gpu.failed;
+            let before = gpu.is_unavailable();
             gpu.begin(painter.gl(), &drawn);
             gpu.paint(painter.gl(), &drawn, &sight, density);
-            if gpu.failed != failed {
+            if gpu.is_unavailable() != before {
                 ctx.request_repaint();
             }
         });

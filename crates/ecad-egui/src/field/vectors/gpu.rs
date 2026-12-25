@@ -6,31 +6,18 @@
     reason = "each block only makes glow calls, with the context egui made current and handles of that context"
 )]
 
-use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use ecad_field::{Palette, Reading, V3, Validity};
+use ecad_field::{Reading, V3, Validity};
 use egui_glow::glow::{self, HasContext as _};
 
 use super::legend::outline;
 use super::pick::{ABOVE, Sight, head_length};
-use super::{Shape, VectorLayer, VectorPaint};
-use crate::field::gpu::texture;
+use super::{Part, Shape, VectorLayer, VectorPaint};
+use crate::field::gpu::{Coloured, Palettes};
 use crate::field::kept::{Kept, ROOM};
-use crate::glsl::ContextId;
+use crate::glsl::{ContextId, Once, Program, filled, uniforms};
 use crate::scene3d::{Orphan, abandon};
-
-/// The part of a layer that a buffer holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Part {
-    Arrows,
-    Dots,
-    Pieces,
-    Heads,
-}
-
-/// Every part, the heads after the lines they are on.
-const PARTS: [Part; 4] = [Part::Pieces, Part::Dots, Part::Arrows, Part::Heads];
 
 impl Part {
     /// How many numbers each vertex attribute of an instance has.
@@ -57,34 +44,34 @@ struct Instances {
     count: i32,
 }
 
-struct Program {
-    program: glow::Program,
-    uniforms: HashMap<&'static str, glow::UniformLocation>,
-}
+uniforms!(
+    /// Those of arrow.vert and line.vert with their fragment shaders. Each has a part of them.
+    GlyphUniforms {
+        vp,
+        eye,
+        pixel,
+        lift,
+        grow,
+        head,
+        fixed,
+        viewport,
+        radius,
+        least,
+        flat,
+        palette,
+        density,
+        clip,
+    }
+);
 
-/// The names of the uniforms of both programs.
-const UNIFORMS: [&str; 20] = [
-    "u_vp",
-    "u_eye",
-    "u_pixel",
-    "u_lift",
-    "u_grow",
-    "u_head",
-    "u_fixed",
-    "u_viewport",
-    "u_radius",
-    "u_least",
-    "u_flat",
-    "u_palette",
-    "u_log",
-    "u_wrap",
-    "u_offset",
-    "u_gain",
-    "u_low",
-    "u_high",
-    "u_density",
-    "u_clip[0]",
-];
+type GlyphProgram = Program<Coloured<GlyphUniforms>>;
+
+/// The meshes that are drawn for each instance.
+struct Meshes {
+    arrow: glow::Buffer,
+    indices: glow::Buffer,
+    line: glow::Buffer,
+}
 
 /// Width of the outline in points.
 const OUTLINE: f32 = 1.0;
@@ -93,14 +80,11 @@ const OUTLINE: f32 = 1.0;
 #[derive(Default)]
 pub(crate) struct VectorGpu {
     context: Option<ContextId>,
-    /// For arrows and for lines.
-    programs: Option<[Program; 2]>,
-    /// The meshes that are drawn for each instance, and how many vertices they have.
-    meshes: Option<[(glow::Buffer, i32); 2]>,
-    /// The shaders do not build here, or instances cannot be drawn.
-    pub failed: bool,
+    /// For arrows and for lines. Refused where the shaders do not build or instances cannot be drawn.
+    programs: Once<[GlyphProgram; 2]>,
+    meshes: Option<Meshes>,
     instances: Kept<(u64, Part), Instances, Weak<Shape>>,
-    palettes: HashMap<Palette, glow::Texture>,
+    palettes: Palettes,
 }
 
 // SAFETY: as for the scene's buffers: raw GL handles, touched only on the thread of their context.
@@ -115,48 +99,38 @@ impl Drop for VectorGpu {
         let mut left: Vec<Orphan> = instances
             .flat_map(|i| [Orphan::Array(i.vao), Orphan::Buffer(i.buffer)])
             .collect();
-        left.extend(self.palettes.drain().map(|(_, t)| Orphan::Texture(t)));
-        let meshes = self.meshes.take().into_iter().flatten();
-        left.extend(meshes.map(|(buffer, _)| Orphan::Buffer(buffer)));
+        left.extend(self.palettes.take());
+        let meshes = self.meshes.take().into_iter();
+        let meshes = meshes.flat_map(|m| [m.arrow, m.indices, m.line]);
+        left.extend(meshes.map(Orphan::Buffer));
         let programs = self.programs.take().into_iter().flatten();
-        left.extend(programs.map(|p| Orphan::Program(p.program)));
+        left.extend(programs.map(|p| Orphan::Program(p.handle)));
         abandon(&context, left);
     }
 }
 
-/// A cylinder with a cone along it, as triangles: see arrow.vert.
-fn arrow_mesh() -> Vec<f32> {
-    const SIDES: u32 = 8;
-    let mut out = Vec::new();
+/// Sides of the arrow.
+const SIDES: u16 = 8;
+/// Where the cone of the arrow begins in the indices.
+const CONE: usize = SIDES as usize * 9;
+const ARROW_INDICES: usize = SIDES as usize * 15;
+
+/// A cylinder with a cone along it, as corners (see arrow.vert) and triangles, those of the cone
+/// last.
+fn arrow_mesh() -> (Vec<[f32; 4]>, Vec<u16>) {
+    // The middle of the tail, the tip, the middle of the cone's foot, then for each side the ring of
+    // the tail, the end of the shaft and the foot of the cone.
+    let mut corners = vec![[0.0; 4], [0.0, 0.0, 2.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
     for i in 0..SIDES {
-        let around = |k: u32| {
-            let (s, c) = (std::f32::consts::TAU * k as f32 / SIDES as f32).sin_cos();
-            [c, s]
-        };
-        let (a, b) = (around(i), around(i + 1));
-        let mut put = |[x, y]: [f32; 2], along: f32, wide: f32| out.extend([x, y, along, wide]);
-        // The tail's face, the shaft, the foot of the cone and the cone.
-        for (at, along, wide) in [
-            (a, 0.0, 0.0),
-            (a, 0.0, 1.0),
-            (b, 0.0, 1.0),
-            (a, 0.0, 1.0),
-            (b, 0.0, 1.0),
-            (a, 1.0, 1.0),
-            (a, 1.0, 1.0),
-            (b, 0.0, 1.0),
-            (b, 1.0, 1.0),
-            (a, 1.0, 0.0),
-            (a, 1.0, 2.0),
-            (b, 1.0, 2.0),
-            (a, 1.0, 2.0),
-            (b, 1.0, 2.0),
-            (a, 2.0, 0.0),
-        ] {
-            put(at, along, wide);
-        }
+        let (y, x) = (std::f32::consts::TAU * f32::from(i) / f32::from(SIDES)).sin_cos();
+        corners.extend([(0.0, 1.0), (1.0, 1.0), (1.0, 2.0)].map(|(t, wide)| [x, y, t, wide]));
     }
-    out
+    let ring = |side: u16| [0, 1, 2].map(|k| 3 + side % SIDES * 3 + k);
+    let sides = (0..SIDES).map(|i| (ring(i), ring(i + 1)));
+    let shaft = sides.clone();
+    let shaft = shaft.flat_map(|([a, b, _], [c, d, _])| [0, a, c, a, c, b, b, c, d]);
+    let cone = sides.flat_map(|([.., a], [.., b])| [2, a, b, a, b, 1]);
+    (corners, shaft.chain(cone).collect())
 }
 
 /// Both ends of a line and both sides of it, as a strip.
@@ -222,20 +196,24 @@ fn program(
     name: &str,
     [vertex, fragment]: [&str; 2],
     attributes: &[&str],
-) -> Option<Program> {
+) -> Option<GlyphProgram> {
     let vertex = format!("{}{vertex}", include_str!("place.glsl"));
     let shared = concat!(include_str!("../colors.glsl"), include_str!("vector.glsl"));
     let fragment = format!("{shared}{fragment}");
-    let program = crate::glsl::compile(gl, name, &vertex, &fragment, attributes)?;
-    let at = |name| unsafe { gl.get_uniform_location(program, name) };
-    let uniforms = UNIFORMS.iter().filter_map(|n| Some((*n, at(n)?))).collect();
-    Some(Program { program, uniforms })
+    Program::new(gl, name, [&vertex, &fragment], attributes)
 }
 
 /// Whether one draw call can draw many instances here. WebGL 2 always can.
 fn has_instances(gl: &glow::Context) -> bool {
     let v = gl.version();
     v.is_embedded || (v.major, v.minor) >= (3, 3)
+}
+
+/// The buffers that layers need.
+fn keys(layers: &[&VectorLayer]) -> impl Iterator<Item = (u64, Part)> {
+    let of = |l: &&VectorLayer| (l.version, l.shape().parts());
+    let all = layers.iter().map(of);
+    all.flat_map(|(version, parts)| parts.iter().map(move |part| (version, *part)))
 }
 
 impl VectorGpu {
@@ -248,68 +226,68 @@ impl VectorGpu {
 
     /// Bytes of the arrows, lines and dots.
     pub fn size(&self) -> usize {
-        self.instances.size() + self.palettes.len() * 1024
+        self.instances.size() + self.palettes.size()
+    }
+
+    /// Whether arrows and lines cannot be drawn on this machine.
+    pub fn is_unavailable(&self) -> bool {
+        self.programs.is_refused()
     }
 
     /// Builds what all layers share. `None` when it cannot be built here.
     fn prepare(&mut self, gl: &glow::Context) -> Option<()> {
-        if self.programs.is_none() && !self.failed {
-            self.programs = has_instances(gl)
-                .then(|| {
-                    let arrow = [include_str!("arrow.vert"), include_str!("arrow.frag")];
-                    let line = [include_str!("line.vert"), include_str!("line.frag")];
-                    let of_arrow = ["a_corner", "a_from", "a_vector", "a_value"];
-                    let of_line = [
-                        "a_corner",
-                        "a_start",
-                        "a_start_value",
-                        "a_end",
-                        "a_end_value",
-                    ];
-                    let arrow = program(gl, "arrow", arrow, &of_arrow)?;
-                    let Some(line) = program(gl, "line", line, &of_line) else {
-                        unsafe { gl.delete_program(arrow.program) };
-                        return None;
-                    };
-                    Some([arrow, line])
-                })
-                .flatten();
-            self.failed = self.programs.is_none();
-        }
-        if self.programs.is_some() && self.meshes.is_none() {
-            let filled = |list: &[f32], each: usize| unsafe {
-                let buffer = gl.create_buffer().ok()?;
-                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                let bytes = bytemuck::cast_slice(list);
-                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
-                Some((buffer, (list.len() / each) as i32))
-            };
-            let arrow = filled(&arrow_mesh(), 4)?;
-            let Some(line) = filled(&LINE_MESH, 2) else {
-                unsafe { gl.delete_buffer(arrow.0) };
+        self.programs.get_or(|| {
+            if !has_instances(gl) {
+                return None;
+            }
+            let arrow = [include_str!("arrow.vert"), include_str!("arrow.frag")];
+            let line = [include_str!("line.vert"), include_str!("line.frag")];
+            let of_arrow = ["a_corner", "a_from", "a_vector", "a_value"];
+            let of_line = [
+                "a_corner",
+                "a_start",
+                "a_start_value",
+                "a_end",
+                "a_end_value",
+            ];
+            let arrow = program(gl, "arrow", arrow, &of_arrow)?;
+            let Some(line) = program(gl, "line", line, &of_line) else {
+                unsafe { gl.delete_program(arrow.handle) };
                 return None;
             };
-            self.meshes = Some([arrow, line]);
+            Some([arrow, line])
+        })?;
+        if self.meshes.is_none() {
+            let (corners, indices) = arrow_mesh();
+            // The indices belong to whatever vertex array is bound.
+            unsafe { gl.bind_vertex_array(None) };
+            let lists: [(u32, &[u8]); 3] = [
+                (glow::ARRAY_BUFFER, bytemuck::cast_slice(&corners)),
+                (glow::ELEMENT_ARRAY_BUFFER, bytemuck::cast_slice(&indices)),
+                (glow::ARRAY_BUFFER, bytemuck::cast_slice(&LINE_MESH)),
+            ];
+            let made = lists.map(|(target, bytes)| filled(gl, target, bytes));
+            let [Some(arrow), Some(indices), Some(line)] = made else {
+                for buffer in made.into_iter().flatten() {
+                    unsafe { gl.delete_buffer(buffer) };
+                }
+                return None;
+            };
+            self.meshes = Some(Meshes {
+                arrow,
+                indices,
+                line,
+            });
         }
-        self.meshes.map(|_| ())
-    }
-
-    fn palette(&mut self, gl: &glow::Context, palette: Palette) -> Option<glow::Texture> {
-        if let Some(t) = self.palettes.get(&palette) {
-            return Some(*t);
-        }
-        let format = (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE);
-        let t = texture(gl, [256, 1], format, Some(palette.table().as_flattened()))?;
-        self.palettes.insert(palette, t);
-        Some(t)
+        Some(())
     }
 
     /// A vertex array for a part, with an empty buffer.
     fn array(&self, gl: &glow::Context, part: Part) -> Option<Instances> {
-        let [arrow, line] = self.meshes?;
-        let (mesh, size) = match part {
-            Part::Arrows | Part::Heads => (arrow.0, 4),
-            Part::Dots | Part::Pieces => (line.0, 2),
+        let meshes = self.meshes.as_ref()?;
+        let (mesh, size, indices) = match part {
+            Part::Arrows | Part::Heads => (meshes.arrow, 4, Some(meshes.indices)),
+            Part::Dots | Part::Pieces => (meshes.line, 2, None),
         };
         unsafe {
             let vao = gl.create_vertex_array().ok()?;
@@ -318,6 +296,7 @@ impl VectorGpu {
                 return None;
             };
             gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, indices);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh));
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, size, glow::FLOAT, false, 0, 0);
@@ -343,12 +322,9 @@ impl VectorGpu {
     /// Uploads what `layers` have and the GPU has not. Buffers that are not kept are filled again
     /// before new ones are made, and freed when none is needed.
     fn upload(&mut self, gl: &glow::Context, layers: &[&VectorLayer]) {
-        let keys = layers
-            .iter()
-            .flat_map(|l| PARTS.map(|part| (l.version, part)));
-        let mut spare = self.instances.turn(&keys.collect(), ROOM);
+        let mut spare = self.instances.turn(&keys(layers).collect(), ROOM);
         for layer in layers {
-            for part in PARTS {
+            for &part in layer.shape().parts() {
                 let key = (layer.version, part);
                 if self.instances.get(&key).is_some() {
                     continue;
@@ -403,21 +379,21 @@ impl VectorGpu {
         if layers.is_empty() || self.meshes.is_none() {
             return;
         }
-        let Some(programs) = &self.programs else {
+        let Some(programs) = self.programs.get() else {
             return;
         };
         let size = sight.rect.size() * density;
         for p in programs {
-            let u = |name: &str| p.uniforms.get(name);
+            let at = &p.at.own;
             unsafe {
-                gl.use_program(Some(p.program));
-                gl.uniform_matrix_4_f32_slice(u("u_vp"), false, &sight.vp);
-                gl.uniform_4_f32_slice(u("u_eye"), &sight.eye);
-                gl.uniform_1_f32(u("u_pixel"), sight.pixel(size.y));
-                gl.uniform_2_f32(u("u_viewport"), size.x, size.y);
-                gl.uniform_4_f32_slice(u("u_clip[0]"), sight.clip.as_flattened());
-                gl.uniform_1_i32(u("u_palette"), 0);
-                gl.uniform_1_f32(u("u_density"), density);
+                gl.use_program(Some(p.handle));
+                gl.uniform_matrix_4_f32_slice(at.vp.as_ref(), false, &sight.vp);
+                gl.uniform_4_f32_slice(at.eye.as_ref(), &sight.eye);
+                gl.uniform_1_f32(at.pixel.as_ref(), sight.pixel(size.y));
+                gl.uniform_2_f32(at.viewport.as_ref(), size.x, size.y);
+                gl.uniform_4_f32_slice(at.clip.as_ref(), sight.clip.as_flattened());
+                gl.uniform_1_i32(at.palette.as_ref(), 0);
+                gl.uniform_1_f32(at.density.as_ref(), density);
             }
         }
         unsafe {
@@ -448,7 +424,7 @@ impl VectorGpu {
     ) -> Option<()> {
         let scale = layer.paint().scale();
         let palette = match scale {
-            Some(scale) => Some(self.palette(gl, scale.palette())?),
+            Some(scale) => Some(self.palettes.get(gl, scale.palette())?),
             None => None,
         };
         let opaque = |c: [u8; 3]| {
@@ -460,22 +436,15 @@ impl VectorGpu {
             VectorPaint::Magnitude(_) => [0.0; 4],
         };
         let edge = opaque(outline(layer.kind()));
-        let programs = self.programs.as_ref()?;
-        let [arrow_mesh, line_mesh] = self.meshes?;
+        let programs = self.programs.get()?;
         for p in programs {
-            let u = |name: &str| p.uniforms.get(name);
             unsafe {
-                gl.use_program(Some(p.program));
+                gl.use_program(Some(p.handle));
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, palette);
-                if let Some(c) = scale.map(ecad_field::ColorScale::coefficients) {
-                    gl.uniform_1_i32(u("u_log"), i32::from(c.log));
-                    gl.uniform_1_i32(u("u_wrap"), i32::from(c.wrap));
-                    gl.uniform_1_f32(u("u_offset"), c.offset);
-                    gl.uniform_1_f32(u("u_gain"), c.gain);
-                    gl.uniform_1_f32(u("u_low"), c.low);
-                    gl.uniform_1_f32(u("u_high"), c.high);
-                }
+            }
+            if let Some(scale) = scale {
+                p.at.scale.set(gl, scale);
             }
         }
         let width = layer.shape().width() / 2.0;
@@ -488,7 +457,7 @@ impl VectorGpu {
                 Pass::Soft | Pass::Solid => (ink, 0.0),
             };
             unsafe { gl.depth_mask(pass == Pass::Solid) };
-            for part in PARTS {
+            for &part in layer.shape().parts() {
                 let Some(i) = self.instances.get(&(layer.version, part)) else {
                     continue;
                 };
@@ -501,7 +470,7 @@ impl VectorGpu {
                     continue;
                 }
                 let p = &programs[usize::from(line)];
-                let u = |name: &str| p.uniforms.get(name);
+                let at = &p.at.own;
                 let half = if part == Part::Dots { layer.dot } else { width };
                 let fixed = if part == Part::Heads {
                     head_length(width) * density
@@ -510,22 +479,25 @@ impl VectorGpu {
                 };
                 let lift = if part == Part::Heads { ABOVE } else { 0.0 };
                 unsafe {
-                    gl.use_program(Some(p.program));
-                    gl.uniform_4_f32_slice(u("u_flat"), &color);
-                    gl.uniform_1_f32(u("u_lift"), sight.lift + lift);
-                    gl.uniform_1_f32(u("u_grow"), grow * density);
-                    gl.uniform_1_f32(u("u_head"), layer.shape().head());
-                    gl.uniform_1_f32(u("u_fixed"), fixed);
-                    gl.uniform_1_f32(u("u_radius"), (half + grow) * density);
+                    gl.use_program(Some(p.handle));
+                    gl.uniform_4_f32_slice(at.flat.as_ref(), &color);
+                    gl.uniform_1_f32(at.lift.as_ref(), sight.lift + lift);
+                    gl.uniform_1_f32(at.grow.as_ref(), grow * density);
+                    gl.uniform_1_f32(at.head.as_ref(), layer.shape().head());
+                    gl.uniform_1_f32(at.fixed.as_ref(), fixed);
+                    gl.uniform_1_f32(at.radius.as_ref(), (half + grow) * density);
                     let least = if pass == Pass::Solid { 0.99 } else { 0.05 };
-                    gl.uniform_1_f32(u("u_least"), least);
+                    gl.uniform_1_f32(at.least.as_ref(), least);
                     gl.bind_vertex_array(Some(i.vao));
-                    let (mode, mesh) = if line {
-                        (glow::TRIANGLE_STRIP, line_mesh)
+                    if line {
+                        gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, i.count);
                     } else {
-                        (glow::TRIANGLES, arrow_mesh)
-                    };
-                    gl.draw_arrays_instanced(mode, 0, mesh.1, i.count);
+                        let from = if part == Part::Heads { CONE } else { 0 };
+                        let (kind, bytes) = (glow::UNSIGNED_SHORT, size_of::<u16>());
+                        let count = (ARROW_INDICES - from) as i32;
+                        let offset = (from * bytes) as i32;
+                        gl.draw_elements_instanced(glow::TRIANGLES, count, kind, offset, i.count);
+                    }
                 }
             }
         }
@@ -579,12 +551,51 @@ mod tests {
         assert_eq!(numbers(&layer, Part::Pieces).len(), 0);
     }
 
+    /// How often each edge is used, by its corners.
+    fn edges(indices: &[u16]) -> std::collections::BTreeMap<[u16; 2], usize> {
+        let mut out = std::collections::BTreeMap::new();
+        for &[a, b, c] in indices.as_chunks::<3>().0 {
+            for [p, q] in [[a, b], [b, c], [c, a]] {
+                *out.entry([p.min(q), p.max(q)]).or_default() += 1;
+            }
+        }
+        out
+    }
+
     #[test]
     fn the_arrow_is_closed_and_ends_in_a_point() {
-        let mesh = arrow_mesh();
-        let corners = mesh.as_chunks::<4>().0;
-        assert_eq!(corners.len(), 8 * 15);
-        let tips = corners.iter().filter(|c| c[2] > 1.5);
-        assert!(tips.clone().all(|c| c[3] == 0.0) && tips.count() == 8);
+        let (corners, indices) = arrow_mesh();
+        assert_eq!((corners.len(), indices.len()), (27, ARROW_INDICES));
+        assert!(indices.iter().all(|i| usize::from(*i) < corners.len()));
+        let tips: Vec<_> = corners.iter().filter(|c| c[2] > 1.5).collect();
+        assert!(matches!(tips.as_slice(), [[.., wide]] if *wide == 0.0));
+        let (shaft, cone) = indices.split_at(CONE);
+        // The cone alone is what a head on a line shows, so it has no opening.
+        assert!(edges(cone).values().all(|n| *n == 2));
+        // The shaft is open where it ends in the foot of the cone.
+        let open: Vec<_> = edges(shaft).into_iter().filter(|(_, n)| *n != 2).collect();
+        assert_eq!(open.len(), usize::from(SIDES));
+        let at_neck = |i: u16| corners[usize::from(i)][2..] == [1.0, 1.0];
+        assert!(
+            open.iter()
+                .all(|([a, b], n)| *n == 1 && at_neck(*a) && at_neck(*b))
+        );
+    }
+
+    #[test]
+    fn a_layer_has_buffers_for_what_its_shape_can_have_only() {
+        let scene = Scene3dData::default();
+        let paint = || VectorPaint::Flat([0; 3]);
+        let (info, now) = (FieldInfo::default, SnapshotKey::default());
+        let arrows = VectorLayer::arrows(&scene, info(), now, Arrows::default(), paint());
+        let scale = ecad_field::ColorScale::linear(0.0, 1.0).unwrap();
+        let dots = VectorLayer::dots(&scene, info(), Vec::new(), scale);
+        let made = ecad_field::StreamLines::supplied(Vec::new(), now).unwrap();
+        let style = super::super::LineStyle::default();
+        let lines = VectorLayer::lines(&scene, info(), made, style, paint()).unwrap();
+        let of = |l: &VectorLayer| keys(&[l]).map(|(_, part)| part).collect::<Vec<_>>();
+        assert_eq!(of(&arrows), [Part::Dots, Part::Arrows]);
+        assert_eq!(of(&dots), [Part::Dots]);
+        assert_eq!(of(&lines), [Part::Pieces, Part::Heads]);
     }
 }

@@ -172,6 +172,15 @@ pub(crate) enum Shape {
     },
 }
 
+/// A kind of glyph, with an instance for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Part {
+    Pieces,
+    Dots,
+    Arrows,
+    Heads,
+}
+
 /// Pieces of a line that follow each other, and a ball that holds them.
 #[derive(Debug, Clone)]
 pub(crate) struct Run {
@@ -213,6 +222,15 @@ fn usable(p: V3) -> bool {
 }
 
 impl Shape {
+    /// The kinds of glyphs it can have, in the order in which they are drawn.
+    pub fn parts(&self) -> &'static [Part] {
+        match self {
+            Self::Arrows(_) => &[Part::Dots, Part::Arrows],
+            Self::Dots(_) => &[Part::Dots],
+            Self::Lines { .. } => &[Part::Pieces, Part::Heads],
+        }
+    }
+
     /// The arrows that can be drawn.
     pub fn arrows(&self) -> impl Iterator<Item = &Arrow> {
         let items = match self {

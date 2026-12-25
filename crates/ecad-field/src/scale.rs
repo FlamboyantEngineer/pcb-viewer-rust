@@ -346,8 +346,30 @@ impl ColorScale {
         self.coefficients
     }
 
-    /// Where a value lies, by the formula of [`Coefficients`]. The bounds lie at exactly 0 and 1.
-    /// On a cyclic scale both lie at 0.
+    /// A value that is past a bound by no more than a millionth is at the bound: interpolation and
+    /// arithmetic in single precision leave that much. `settled` of `colors.glsl` in `ecad-egui` is
+    /// the same.
+    fn settled(&self, value: f32) -> f32 {
+        let c = &self.coefficients;
+        let (low, high) = (c.low.abs(), c.high.abs());
+        // Far below the upper bound of a logarithmic scale a value still counts.
+        let [low, high] = if c.log {
+            [low, high]
+        } else {
+            [low.max(high); 2]
+        }
+        .map(|v| 1e-6 * v);
+        if value < c.low && value >= c.low - low {
+            c.low
+        } else if value > c.high && value <= c.high + high {
+            c.high
+        } else {
+            value
+        }
+    }
+
+    /// Where a value lies, by the formula of [`Coefficients`]. The bounds lie at exactly 0 and 1, and
+    /// so does what is past them by no more than a millionth. On a cyclic scale both lie at 0.
     #[must_use]
     pub fn position(&self, value: f32) -> Position {
         let c = &self.coefficients;
@@ -357,6 +379,7 @@ impl ColorScale {
         if c.log && value <= 0.0 {
             return Position::NotPositive;
         }
+        let value = self.settled(value);
         if value < c.low {
             return Position::Below;
         }
@@ -889,6 +912,20 @@ mod tests {
             .unwrap()
             .paint(Reading::Value(0.0));
         assert_eq!(zero, Ink::Color(p.color(0.0)));
+    }
+
+    /// PV-FIELD-2.4
+    #[test]
+    fn what_rounding_moves_past_a_bound_is_still_at_it() {
+        let s = ColorScale::linear(0.0, 3.3).unwrap();
+        assert_eq!(s.position(3.300_000_2), Position::At(1.0));
+        assert_eq!(s.position(-1e-6), Position::At(0.0));
+        assert_eq!(s.position(3.300_01), Position::Above);
+        assert_eq!(s.position(-1e-5), Position::Below);
+        let s = ColorScale::log(1e-6, 1e6).unwrap();
+        assert_eq!(s.position(1e6 + 0.5), Position::At(1.0));
+        assert_eq!(s.position(9e-7), Position::Below);
+        assert_eq!(s.position(0.0), Position::NotPositive);
     }
 
     #[test]

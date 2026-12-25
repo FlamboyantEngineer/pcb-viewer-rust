@@ -1,5 +1,5 @@
 in vec3 v_position;
-in float v_value;
+centroid in float v_value;
 in vec3 v_none;
 // Values from the vertices, or from a grid: its rows turn a scene point into grid coordinates and
 // a height above it.
@@ -87,6 +87,7 @@ void main() {
     } else if (v_none.z > edge) {
         why = NOT_FINITE;
     }
+    value = settled(value);
     // Neighbouring pixels are asked before any of them leaves.
     float level = (u_log == 1 ? log(max(value, 1e-38)) : value) * u_isoline_gain;
     float width = fwidth(level);

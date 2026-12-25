@@ -8,7 +8,7 @@ use egui::Rect;
 
 use super::DrawingView;
 use crate::camera::Camera2d;
-use crate::field::gpu::{FieldDraw, FieldGpu};
+use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind};
 use crate::field::{FieldLayer, Probe};
 use crate::scene3d::{CpuMesh, Scene3dData};
@@ -76,7 +76,7 @@ impl DrawingView {
     /// Whether fields cannot be drawn on this machine. Known after the first frame with one.
     pub fn fields_unavailable(&self) -> bool {
         let gpu = self.fields.as_ref().and_then(|f| f.gpu.lock().ok());
-        gpu.is_some_and(|g| g.failed || g.refused > 0)
+        gpu.is_some_and(|g| g.is_unavailable())
     }
 
     /// The parts shown, in drawing order: from the far side of the board to the near one, and the
@@ -150,38 +150,7 @@ impl DrawingView {
         };
         let order = self.field_order(f);
         let vp = view_proj(&self.camera, rect, f.scene.origin);
-        let (scene, bound, gpu) = (f.scene.clone(), f.bound.clone(), f.gpu.clone());
-        let ctx = painter.ctx().clone();
-        let density = ctx.pixels_per_point();
-        let paint = egui_glow::CallbackFn::new(move |_, painter| {
-            let Ok(mut gpu) = gpu.lock() else {
-                return;
-            };
-            crate::scene3d::free_orphans(painter.gl());
-            let draws: Vec<_> = (order.iter())
-                .filter_map(|&i| {
-                    let b = &bound[i];
-                    Some(FieldDraw {
-                        mesh: b.surface(&scene)?,
-                        samples: &b.part().samples,
-                        scale: b.layer.scale(),
-                        lift: (0.0, 0.0),
-                        first: false,
-                        clip: None,
-                        inspect: b.layer.inspect,
-                    })
-                })
-                .collect();
-            let failed = gpu.failed;
-            gpu.paint(painter.gl(), &draws, &vp, density, |_| None);
-            if gpu.failed != failed {
-                ctx.request_repaint();
-            }
-        });
-        painter.add(egui::PaintCallback {
-            rect,
-            callback: Arc::new(paint),
-        });
+        paint_flat(painter, rect, &f.gpu, &f.scene, (&f.bound, order), None, vp);
     }
 }
 

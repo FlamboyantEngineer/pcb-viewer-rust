@@ -7,7 +7,7 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use ecad_field::cycle::Amplitudes;
 use ecad_field::geometry::{cross, dot};
@@ -18,8 +18,11 @@ use super::Inspect;
 use super::edges::EdgeGpu;
 use super::kept::{Kept, ROOM, Source};
 use super::layer::SurfaceSamples;
-use crate::glsl::ContextId;
-use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan, Uploads, abandon, out_of_view};
+use super::pick::Bound;
+use crate::glsl::{ContextId, Once, Program, Uniforms, filled, uniforms};
+use crate::scene3d::{
+    BufferKey, Clip, CpuMesh, Orphan, Scene3dData, Uploads, abandon, out_of_view,
+};
 
 /// One surface to draw.
 pub(crate) struct FieldDraw<'a> {
@@ -47,41 +50,100 @@ pub(crate) struct Surface {
     pub size: usize,
 }
 
-/// The names of the uniforms, in the order of their locations.
-const UNIFORMS: [&str; 21] = [
-    "u_vp",
-    "u_model",
-    "u_grid",
-    "u_row",
-    "u_size",
-    "u_reach",
-    "u_values",
-    "u_palette",
-    "u_log",
-    "u_wrap",
-    "u_offset",
-    "u_gain",
-    "u_low",
-    "u_high",
-    "u_isoline_gain",
-    "u_opacity",
-    "u_density",
-    "u_clip",
-    "u_only_gaps",
-    "u_form",
-    "u_turn",
-];
+uniforms!(FieldUniforms {
+    vp,
+    model,
+    grid,
+    row,
+    size,
+    reach,
+    values,
+    palette,
+    isoline_gain,
+    opacity,
+    density,
+    clip,
+    only_gaps,
+    form,
+    turn,
+});
+
+uniforms!(
+    /// The numbers of a [`ColorScale`] that colors.glsl takes, in every program that includes it.
+    ScaleUniforms {
+        log,
+        wrap,
+        offset,
+        gain,
+        low,
+        high
+    }
+);
+
+/// The places of a program's own uniforms and of those of colors.glsl.
+pub(crate) struct Coloured<U> {
+    pub own: U,
+    pub scale: ScaleUniforms,
+}
+
+impl<U: Uniforms> Uniforms for Coloured<U> {
+    fn of(at: &dyn Fn(&str) -> Option<glow::UniformLocation>) -> Self {
+        Self {
+            own: U::of(at),
+            scale: ScaleUniforms::of(at),
+        }
+    }
+}
+
+impl ScaleUniforms {
+    /// Gives a scale to the program in use.
+    pub fn set(&self, gl: &glow::Context, scale: &ColorScale) {
+        let c = scale.coefficients();
+        unsafe {
+            gl.uniform_1_i32(self.log.as_ref(), i32::from(c.log));
+            gl.uniform_1_i32(self.wrap.as_ref(), i32::from(c.wrap));
+            gl.uniform_1_f32(self.offset.as_ref(), c.offset);
+            gl.uniform_1_f32(self.gain.as_ref(), c.gain);
+            gl.uniform_1_f32(self.low.as_ref(), c.low);
+            gl.uniform_1_f32(self.high.as_ref(), c.high);
+        }
+    }
+}
+
+/// The palettes that a painter has used, as textures.
+#[derive(Default)]
+pub(crate) struct Palettes(HashMap<Palette, glow::Texture>);
+
+impl Palettes {
+    /// `None` when the driver refuses it. A new one is bound to the first unit.
+    pub fn get(&mut self, gl: &glow::Context, palette: Palette) -> Option<glow::Texture> {
+        if let Some(t) = self.0.get(&palette) {
+            return Some(*t);
+        }
+        let format = (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE);
+        let t = texture(gl, [256, 1], format, Some(palette.table().as_flattened()))?;
+        self.0.insert(palette, t);
+        Some(t)
+    }
+
+    /// Bytes on the GPU.
+    pub fn size(&self) -> usize {
+        self.0.len() * 1024
+    }
+
+    /// Gives up its objects, for a view that is gone.
+    pub fn take(&mut self) -> impl Iterator<Item = Orphan> + '_ {
+        self.0.drain().map(|(_, t)| Orphan::Texture(t))
+    }
+}
 
 /// The GL objects of one view's fields.
 #[derive(Default)]
 pub(crate) struct FieldGpu {
     context: Option<ContextId>,
-    program: Option<glow::Program>,
-    uniforms: HashMap<&'static str, glow::UniformLocation>,
-    /// The shaders do not build here.
-    pub failed: bool,
+    program: Once<Program<Coloured<FieldUniforms>>>,
     /// Grids larger than a texture may be on this machine, or that the driver refused.
-    pub refused: usize,
+    refused: usize,
     pub uploaded: Uploads,
     /// Meshes as they are, for a view that has not uploaded them itself.
     shared: HashMap<BufferKey, Surface>,
@@ -90,7 +152,7 @@ pub(crate) struct FieldGpu {
     values: Kept<ValueKey, glow::Buffer, Numbers>,
     /// `None` for a grid that was refused.
     grids: Kept<ValueKey, Option<glow::Texture>, Numbers>,
-    palettes: HashMap<Palette, glow::Texture>,
+    palettes: Palettes,
     edges: EdgeGpu,
 }
 
@@ -105,10 +167,9 @@ impl Drop for FieldGpu {
         let surfaces = self.shared.drain().chain(self.apart.drain());
         let mut left: Vec<Orphan> = surfaces.flat_map(|(_, s)| s.orphans()).collect();
         left.extend(self.values.drain().map(Orphan::Buffer));
-        let textures = self.grids.drain().flatten();
-        let textures = textures.chain(self.palettes.drain().map(|(_, t)| t));
-        left.extend(textures.map(Orphan::Texture));
-        left.extend(self.program.take().map(Orphan::Program));
+        left.extend(self.grids.drain().flatten().map(Orphan::Texture));
+        left.extend(self.palettes.take());
+        left.extend(self.program.take().map(|p| Orphan::Program(p.handle)));
         left.extend(self.edges.take());
         abandon(&context, left);
     }
@@ -157,15 +218,13 @@ impl Surface {
             ];
             gl.bind_vertex_array(Some(vao));
             for (target, bytes) in lists.into_iter().flatten() {
-                let Ok(buffer) = gl.create_buffer() else {
+                let Some(buffer) = filled(gl, target, bytes) else {
                     gl.delete_vertex_array(vao);
                     for b in buffers {
                         gl.delete_buffer(b);
                     }
                     return None;
                 };
-                gl.bind_buffer(target, Some(buffer));
-                gl.buffer_data_u8_slice(target, bytes, glow::STATIC_DRAW);
                 buffers.push(buffer);
             }
             gl.enable_vertex_attrib_array(0);
@@ -253,7 +312,7 @@ fn parts(samples: &Samples, i: usize) -> ([[f32; 3]; 2], Validity) {
 
 /// The samples of a draw in the order of its vertices, as 32 bits each: the parts, then a byte for
 /// each reason to have no value.
-fn vertex_values(samples: &SurfaceSamples, triangles: usize) -> Vec<u32> {
+fn vertex_values(samples: &SurfaceSamples) -> Vec<u32> {
     let list = samples.samples();
     let form = Form::of(list);
     let mut out = Vec::new();
@@ -275,13 +334,10 @@ fn vertex_values(samples: &SurfaceSamples, triangles: usize) -> Vec<u32> {
     };
     match samples {
         SurfaceSamples::Vertices(s) => (0..s.len()).for_each(|i| put(i, 1)),
-        SurfaceSamples::Triangles(_) => (0..triangles).for_each(|t| put(t, 3)),
-        SurfaceSamples::Cells { of_triangle, .. } => (0..triangles).for_each(|t| {
-            put(
-                of_triangle.get(t).map_or(usize::MAX, |cell| *cell as usize),
-                3,
-            );
-        }),
+        SurfaceSamples::Triangles(s) => (0..s.len()).for_each(|t| put(t, 3)),
+        SurfaceSamples::Cells { of_triangle, .. } => {
+            of_triangle.iter().for_each(|cell| put(*cell as usize, 3));
+        }
         SurfaceSamples::Grid { .. } => {}
     }
     out
@@ -311,11 +367,11 @@ fn texels(samples: &Samples) -> Vec<f32> {
 enum ValueKey {
     /// One value per vertex, for every mesh with that many.
     Vertices(u64),
-    /// Three for each triangle of a mesh.
-    Triangles(u64, BufferKey),
+    /// Three for each triangle, for every mesh with that many.
+    Triangles(u64),
     /// The same through a map from triangles to cells, by its address. The [`Numbers`] hold that
     /// address for as long as this key is looked for.
-    Cells(u64, BufferKey, usize),
+    Cells(u64, usize),
     /// Texels in rows of this length. Where the grid lies is not part of them.
     Grid(u64, [usize; 2]),
 }
@@ -323,13 +379,12 @@ enum ValueKey {
 impl ValueKey {
     fn of(draw: &FieldDraw<'_>) -> Self {
         let stored = draw.samples.samples().stamp().number();
-        let mesh = || BufferKey::of(draw.mesh);
         match draw.samples {
             SurfaceSamples::Vertices(_) => Self::Vertices(stored),
-            SurfaceSamples::Triangles(_) => Self::Triangles(stored, mesh()),
+            SurfaceSamples::Triangles(_) => Self::Triangles(stored),
             SurfaceSamples::Cells { of_triangle, .. } => {
                 let map = Arc::as_ptr(of_triangle).cast::<u32>().addr();
-                Self::Cells(stored, mesh(), map)
+                Self::Cells(stored, map)
             }
             SurfaceSamples::Grid { grid, .. } => Self::Grid(stored, grid.size()),
         }
@@ -378,30 +433,13 @@ impl FieldGpu {
         surfaces.map(|s| s.size).sum::<usize>()
             + self.values.size()
             + self.grids.size()
-            + self.palettes.len() * 1024
+            + self.palettes.size()
             + self.edges.size()
     }
 
-    fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
-        if self.program.is_none() && !self.failed {
-            self.program = crate::glsl::compile(
-                gl,
-                "field",
-                include_str!("field.vert"),
-                concat!(
-                    include_str!("../scene3d/clip.glsl"),
-                    include_str!("colors.glsl"),
-                    include_str!("field.frag")
-                ),
-                &["a_pos", "a_normal", "a_first", "a_none", "a_second"],
-            );
-            self.failed = self.program.is_none();
-            if let Some(program) = self.program {
-                let at = |name| unsafe { gl.get_uniform_location(program, name) };
-                self.uniforms = UNIFORMS.iter().filter_map(|n| Some((*n, at(n)?))).collect();
-            }
-        }
-        self.program
+    /// Whether something of a field cannot be drawn on this machine.
+    pub fn is_unavailable(&self) -> bool {
+        self.program.is_refused() || self.refused > 0
     }
 
     /// Frees the meshes that this frame does not draw, and values that are not kept.
@@ -425,18 +463,6 @@ impl FieldGpu {
             .iter()
             .filter(|key| matches!(self.grids.get(key), Some(None)));
         self.refused = refused.count();
-    }
-
-    fn palette(&mut self, gl: &glow::Context, palette: Palette) -> Option<glow::Texture> {
-        if let Some(t) = self.palettes.get(&palette) {
-            return Some(*t);
-        }
-        let texels = palette.table();
-        let bytes = Some(texels.as_flattened());
-        let format = (glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE);
-        let t = texture(gl, [256, 1], format, bytes)?;
-        self.palettes.insert(palette, t);
-        Some(t)
     }
 
     fn grid(
@@ -477,18 +503,12 @@ impl FieldGpu {
         if let Some(v) = self.values.get(&key) {
             return Some(*v);
         }
-        let list = vertex_values(draw.samples, draw.mesh.indices.len() / 3);
-        let buffer = unsafe {
-            let buffer = gl.create_buffer().ok()?;
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            let bytes: &[u8] = bytemuck::cast_slice(&list);
-            self.uploaded.values += bytes.len() as u64;
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
-            buffer
-        };
-        let size = size_of_val(list.as_slice());
+        let list = vertex_values(draw.samples);
+        let bytes: &[u8] = bytemuck::cast_slice(&list);
+        let buffer = filled(gl, glow::ARRAY_BUFFER, bytes)?;
+        self.uploaded.values += bytes.len() as u64;
         self.values
-            .insert(key, buffer, size, Numbers::of(draw.samples));
+            .insert(key, buffer, bytes.len(), Numbers::of(draw.samples));
         Some(buffer)
     }
 
@@ -527,14 +547,16 @@ impl FieldGpu {
         Some(found)
     }
 
-    /// Draws in order, over what is there. A depth test compares with `LEQUAL`. `resident` gives the
-    /// vertex array of a mesh that is already on the GPU, with positions at location 0.
+    /// Draws in order, over what is there. A depth test compares with `LEQUAL`; in a `flat` view there
+    /// is none, and the order decides. `resident` gives the vertex array of a mesh that is already on
+    /// the GPU, with positions at location 0.
     pub fn paint(
         &mut self,
         gl: &Arc<glow::Context>,
         draws: &[FieldDraw<'_>],
         vp: &[f32; 16],
         density: f32,
+        flat: bool,
         resident: impl Fn(&CpuMesh) -> Option<(glow::VertexArray, i32)>,
     ) {
         self.adopt(ContextId::of(gl));
@@ -542,22 +564,44 @@ impl FieldGpu {
         if draws.is_empty() {
             return;
         }
-        let Some(program) = self.program(gl) else {
+        let made = self.program.get_or(|| {
+            let fragment = concat!(
+                include_str!("../scene3d/clip.glsl"),
+                include_str!("colors.glsl"),
+                include_str!("field.frag")
+            );
+            let attributes = ["a_pos", "a_normal", "a_first", "a_none", "a_second"];
+            Program::new(
+                gl,
+                "field",
+                [include_str!("field.vert"), fragment],
+                &attributes,
+            )
+        });
+        let Some(Program { handle, at }) = made else {
             return;
         };
+        let (program, own) = (*handle, &at.own);
         unsafe {
             gl.use_program(Some(program));
             gl.enable(glow::BLEND);
             gl.blend_equation(glow::FUNC_ADD);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.disable(glow::CULL_FACE);
-            gl.uniform_matrix_4_f32_slice(self.uniforms.get("u_vp"), false, vp);
-            gl.uniform_1_i32(self.uniforms.get("u_values"), 0);
-            gl.uniform_1_i32(self.uniforms.get("u_palette"), 1);
-            gl.uniform_1_f32(self.uniforms.get("u_density"), density);
+            gl.uniform_matrix_4_f32_slice(own.vp.as_ref(), false, vp);
+            gl.uniform_1_i32(own.values.as_ref(), 0);
+            gl.uniform_1_i32(own.palette.as_ref(), 1);
+            gl.uniform_1_f32(own.density.as_ref(), density);
         }
+        // The draws of a layer follow each other with one scale.
+        let mut scale: Option<&ColorScale> = None;
         for draw in in_view(draws, vp) {
-            self.draw(gl, draw, &resident);
+            if scale.is_none_or(|s| !std::ptr::eq(s, draw.scale)) {
+                scale = self.set_scale(gl, draw.scale).map(|()| draw.scale);
+            }
+            if scale.is_some() {
+                self.draw(gl, draw, flat, &resident);
+            }
             if draw.inspect.edges {
                 self.edges.draw(gl, draw, vp, density);
                 unsafe { gl.use_program(Some(program)) };
@@ -573,14 +617,29 @@ impl FieldGpu {
         }
     }
 
+    /// Gives the program the colours of what is drawn next.
+    fn set_scale(&mut self, gl: &glow::Context, scale: &ColorScale) -> Option<()> {
+        let palette = self.palettes.get(gl, scale.palette())?;
+        let at = &self.program.get()?.at;
+        at.scale.set(gl, scale);
+        unsafe {
+            let gain = scale.coefficients().isoline_gain;
+            gl.uniform_1_f32(at.own.isoline_gain.as_ref(), gain);
+            gl.uniform_1_f32(at.own.opacity.as_ref(), scale.opacity());
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(palette));
+        }
+        Some(())
+    }
+
     /// Draws one surface. What the driver refuses is left out.
     fn draw(
         &mut self,
         gl: &glow::Context,
         draw: &FieldDraw<'_>,
+        flat: bool,
         resident: &impl Fn(&CpuMesh) -> Option<(glow::VertexArray, i32)>,
     ) -> Option<()> {
-        let palette = self.palette(gl, draw.scale.palette())?;
         let apart = matches!(
             draw.samples,
             SurfaceSamples::Triangles(_) | SurfaceSamples::Cells { .. }
@@ -590,8 +649,9 @@ impl FieldGpu {
             Some(found) => found,
             None => self.surface(gl, draw.mesh, apart)?,
         };
+        let samples = draw.samples.samples();
+        let form = Form::of(samples);
         let mut mode = 0;
-        let mut values = None;
         if let SurfaceSamples::Grid { grid, reach } = draw.samples {
             let texture = self.grid(gl, draw, grid)?;
             mode = match grid.interpolation {
@@ -600,52 +660,23 @@ impl FieldGpu {
             };
             let rows = grid.rows().map(|r| r.map(|v| v as f32));
             let [w, h] = grid.size().map(|n| n as i32);
+            let at = &self.program.get()?.at.own;
             unsafe {
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.uniform_4_f32_slice(self.uniforms.get("u_row"), rows.as_flattened());
-                gl.uniform_2_i32(self.uniforms.get("u_size"), w, h);
-                gl.uniform_1_f32(self.uniforms.get("u_reach"), *reach as f32);
+                gl.uniform_4_f32_slice(at.row.as_ref(), rows.as_flattened());
+                gl.uniform_2_i32(at.size.as_ref(), w, h);
+                gl.uniform_1_f32(at.reach.as_ref(), *reach as f32);
+                gl.bind_vertex_array(Some(vao));
             }
         } else {
-            values = Some(self.values(gl, draw)?);
-        }
-        let u = |name: &str| self.uniforms.get(name);
-        let samples = draw.samples.samples();
-        let form = Form::of(samples);
-        let turn = samples
-            .cycle()
-            .map_or([1.0, 0.0], |(_, degrees)| Cycle::factors(degrees));
-        let c = draw.scale.coefficients();
-        unsafe {
-            gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(palette));
-            gl.uniform_matrix_4_f32_slice(u("u_model"), false, &draw.mesh.transform);
-            gl.uniform_1_i32(u("u_grid"), mode);
-            gl.uniform_1_i32(u("u_form"), form as i32);
-            gl.uniform_2_f32(u("u_turn"), turn[0] as f32, turn[1] as f32);
-            gl.uniform_1_i32(u("u_only_gaps"), i32::from(draw.inspect.only_gaps));
-            gl.uniform_1_i32(u("u_log"), i32::from(c.log));
-            gl.uniform_1_i32(u("u_wrap"), i32::from(c.wrap));
-            for (name, v) in [
-                ("u_offset", c.offset),
-                ("u_gain", c.gain),
-                ("u_low", c.low),
-                ("u_high", c.high),
-                ("u_isoline_gain", c.isoline_gain),
-                ("u_opacity", draw.scale.opacity()),
-            ] {
-                gl.uniform_1_f32(u(name), v);
-            }
-            let planes = Clip::equations(draw.clip);
-            gl.uniform_4_f32_slice(u("u_clip"), planes.as_flattened());
-            draw.set_depth(gl);
-            gl.bind_vertex_array(Some(vao));
-            if let Some(values) = values {
+            let values = self.values(gl, draw)?;
+            // The scene has its normals at location 1.
+            let part = form.width() as i32;
+            let flags = part * form.parts() as i32 * 4;
+            unsafe {
+                gl.bind_vertex_array(Some(vao));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(values));
-                // The scene has its normals at location 1.
-                let part = form.width() as i32;
-                let flags = part * form.parts() as i32 * 4;
                 for (at, offset) in [(2, 0), (4, part * 4)].into_iter().take(form.parts()) {
                     gl.enable_vertex_attrib_array(at);
                     gl.vertex_attrib_pointer_f32(at, part, glow::FLOAT, false, flags + 4, offset);
@@ -653,14 +684,29 @@ impl FieldGpu {
                 gl.enable_vertex_attrib_array(3);
                 gl.vertex_attrib_pointer_f32(3, 3, glow::UNSIGNED_BYTE, true, flags + 4, flags);
             }
-            // A closed body seen through shows its far side behind its near side, whatever the order
-            // of its triangles is. A mirrored one winds the other way.
+        }
+        let turn = samples
+            .cycle()
+            .map_or([1.0, 0.0], |(_, degrees)| Cycle::factors(degrees));
+        let at = &self.program.get()?.at.own;
+        unsafe {
+            gl.uniform_matrix_4_f32_slice(at.model.as_ref(), false, &draw.mesh.transform);
+            gl.uniform_1_i32(at.grid.as_ref(), mode);
+            gl.uniform_1_i32(at.form.as_ref(), form as i32);
+            gl.uniform_2_f32(at.turn.as_ref(), turn[0] as f32, turn[1] as f32);
+            gl.uniform_1_i32(at.only_gaps.as_ref(), i32::from(draw.inspect.only_gaps));
+            let planes = Clip::equations(draw.clip);
+            gl.uniform_4_f32_slice(at.clip.as_ref(), planes.as_flattened());
+            draw.set_depth(gl);
+            // Where neither the depth nor a solid near side covers it, the far side of a closed body
+            // is drawn before its near side, whatever the order of its triangles is. A mirrored one
+            // winds the other way.
             let hidden = if is_mirrored(&draw.mesh.transform) {
                 [glow::BACK, glow::FRONT]
             } else {
                 [glow::FRONT, glow::BACK]
             };
-            let passes: &[u32] = if draw.scale.opacity() < 1.0 {
+            let passes: &[u32] = if flat || draw.scale.opacity() < 1.0 {
                 gl.enable(glow::CULL_FACE);
                 &hidden
             } else {
@@ -684,6 +730,52 @@ impl FieldGpu {
         }
         Some(())
     }
+}
+
+/// Paints fields in a view that looks straight at them and has no depth: those of `order` in that
+/// order, by `scale` in place of their own if there is one.
+pub(crate) fn paint_flat(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    gpu: &Arc<Mutex<FieldGpu>>,
+    scene: &Arc<Scene3dData>,
+    (bound, order): (&Arc<Vec<Bound>>, Vec<usize>),
+    scale: Option<Arc<ColorScale>>,
+    vp: [f32; 16],
+) {
+    let (scene, bound, gpu) = (Arc::clone(scene), Arc::clone(bound), Arc::clone(gpu));
+    let ctx = painter.ctx().clone();
+    let density = ctx.pixels_per_point();
+    let paint = egui_glow::CallbackFn::new(move |_, painter| {
+        let Ok(mut gpu) = gpu.lock() else {
+            return;
+        };
+        crate::scene3d::free_orphans(painter.gl());
+        let draws: Vec<_> = (order.iter())
+            .filter_map(|&i| {
+                let b = bound.get(i)?;
+                Some(FieldDraw {
+                    mesh: b.surface(&scene)?,
+                    samples: &b.part().samples,
+                    scale: scale.as_deref().unwrap_or(b.layer.scale()),
+                    lift: (0.0, 0.0),
+                    first: false,
+                    clip: None,
+                    inspect: b.layer.inspect,
+                })
+            })
+            .collect();
+        let before = gpu.is_unavailable();
+        gpu.paint(painter.gl(), &draws, &vp, density, true, |_| None);
+        // The host asked before the frame was painted.
+        if gpu.is_unavailable() != before {
+            ctx.request_repaint();
+        }
+    });
+    painter.add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(paint),
+    });
 }
 
 /// Those that can be seen. The others keep their buffers, so that panning uploads nothing.
@@ -720,7 +812,10 @@ impl FieldGpu {
         ));
         let mut made = Self::default();
         made.context = Some(context.clone());
-        made.program = Some(glow::NativeProgram(id));
+        made.program = Once::Made(Program {
+            handle: glow::NativeProgram(id),
+            at: Coloured::of(&|_| None),
+        });
         made.shared.insert(key, surface());
         made.apart.insert(key, surface());
         let numbers = || Numbers {
@@ -737,7 +832,7 @@ impl FieldGpu {
         made.grids
             .insert(ValueKey::Grid(2, [1, 1]), None, 0, numbers());
         let palette = glow::NativeTexture(id);
-        made.palettes.insert(Palette::Viridis, palette);
+        made.palettes.0.insert(Palette::Viridis, palette);
         made
     }
 }
@@ -818,11 +913,13 @@ mod tests {
 
     /// The same upload may serve both only when every vertex or texel of it is the same.
     fn shares(a: &SurfaceSamples, b: &SurfaceSamples) -> bool {
-        let mesh = mesh();
+        // Two meshes with buffers of their own.
+        let meshes = [mesh(), mesh()];
+        assert!(BufferKey::of(&meshes[0]) != BufferKey::of(&meshes[1]));
         let scale = ColorScale::linear(0.0, 1.0).unwrap();
-        let [a, b] = [a, b].map(|samples| {
+        let [a, b] = [(a, &meshes[0]), (b, &meshes[1])].map(|(samples, mesh)| {
             ValueKey::of(&FieldDraw {
-                mesh: &mesh,
+                mesh,
                 samples,
                 scale: &scale,
                 lift: (0.0, 0.0),
@@ -855,6 +952,18 @@ mod tests {
         assert_eq!(drawn, [seen.bounds]);
     }
 
+    /// PV-FIELD-4.9
+    #[test]
+    fn a_grid_that_the_driver_refused_makes_fields_unavailable() {
+        let mut gpu = FieldGpu::default();
+        assert!(!gpu.is_unavailable());
+        gpu.refused = 1;
+        assert!(gpu.is_unavailable());
+        gpu.refused = 0;
+        gpu.program = Once::Refused;
+        assert!(gpu.is_unavailable());
+    }
+
     #[test]
     fn an_upload_is_for_one_way_to_give_the_samples() {
         let two = Samples::new(vec![10.0, 20.0]);
@@ -863,12 +972,13 @@ mod tests {
         let triangles = SurfaceSamples::Triangles(two);
         assert!(!shares(&a, &b), "cells of other triangles");
         assert!(!shares(&a, &triangles) && !shares(&b, &triangles));
-        let first = |s| vertex_values(s, 2).first().map(|v| f32::from_bits(*v));
+        let first = |s| vertex_values(s).first().map(|v| f32::from_bits(*v));
         assert_eq!(
             [&a, &b, &triangles].map(first),
             [10.0, 20.0, 10.0].map(Some)
         );
-        assert!(shares(&a, &a.clone()), "the same cells again");
+        assert!(shares(&a, &a.clone()), "the same cells on another mesh");
+        assert!(shares(&triangles, &triangles.clone()));
 
         let six = Samples::new(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
         let wide = grid(&six, [3, 2], 0.0);

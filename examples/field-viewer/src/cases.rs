@@ -6,11 +6,12 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
 use ecad_egui::field::{ResultSurface, SurfaceSamples};
 use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, Surface, ViewPreset};
-use ecad_egui::{FieldLayer, Projection};
+use ecad_egui::{Camera2d, DrawingView, FieldLayer, Highlight, Projection};
 use ecad_field::phasor::Complex;
 use ecad_field::trace::trace;
 use ecad_field::{
@@ -19,6 +20,8 @@ use ecad_field::{
     TimeSign, Tracing, Transform, V3, Validity,
 };
 use ecad_model::Board;
+use ecad_model::geometry::{Contour, Point, mm};
+use ecad_model::layer::Side;
 use eframe::egui::{self, ColorImage, Ui};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
@@ -35,7 +38,20 @@ const MASKED: [[u8; 3]; 2] = [[77; 3], [107; 3]];
 
 type Failed = Box<dyn std::error::Error>;
 
+/// How a scene is seen.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// In parallel from the top.
+    #[default]
+    Top,
+    /// In perspective from a side.
+    Oblique,
+    /// In the 2D view, from this side.
+    Flat(Side),
+}
+
 /// What a view shows and what has to be seen.
+#[derive(Default)]
 struct Step {
     name: String,
     scene: Arc<Scene3dData>,
@@ -46,6 +62,7 @@ struct Step {
     values: Option<u64>,
     lines: Option<Lines>,
     against: Option<Against>,
+    seen: Seen,
 }
 
 /// Places that look as in the picture of the step before, or all differ from it.
@@ -114,8 +131,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
         layers,
         places: inside.into_iter().zip(seen.map(Reading::Value)).collect(),
         values,
-        lines: None,
-        against: None,
+        ..Step::default()
     };
     let (straight, crossed) = (cells(&same)?, cells(&turned)?);
     let next_frame = {
@@ -213,8 +229,7 @@ fn associations() -> Result<Vec<Step>, Failed> {
             layers,
             places,
             values,
-            lines: None,
-            against: None,
+            ..Step::default()
         });
     }
     Ok(steps)
@@ -287,8 +302,7 @@ fn cycles() -> Result<Vec<Step>, Failed> {
                     layers: vec![Arc::new(first.turned(&frame)?)],
                     places: places.collect(),
                     values: (index > 0).then_some(0),
-                    lines: None,
-                    against: None,
+                    ..Step::default()
                 });
             }
         }
@@ -381,8 +395,7 @@ fn two_boards() -> Result<Vec<Step>, Failed> {
             layers: vec![Arc::clone(made.with_limit(50.0)?.layer())],
             places: places.clone(),
             values: Some(values),
-            lines: None,
-            against: None,
+            ..Step::default()
         })
     };
     // One texture serves every mesh of both boards.
@@ -457,7 +470,7 @@ fn lines_at_a_masked_corner() -> Result<Step, Failed> {
             places,
             around: [0.0, -1.0, 0.0],
         }),
-        against: None,
+        ..Step::default()
     })
 }
 
@@ -477,9 +490,7 @@ fn on_glass() -> Result<Step, Failed> {
         scene: Arc::new(scene),
         layers: vec![Arc::new(made)],
         places: places.map(|(p, v)| (p, Reading::Value(v))).to_vec(),
-        values: None,
-        lines: None,
-        against: None,
+        ..Step::default()
     })
 }
 
@@ -511,13 +522,11 @@ fn seen_through() -> Result<Vec<Step>, Failed> {
             name: name.into(),
             scene: Arc::clone(&scene),
             layers: vec![Arc::new(made)],
-            places: Vec::new(),
-            values: None,
-            lines: None,
             against: same.map(|same| Against {
                 places: vec![[1.5, -1.0, 1.0], [-1.5, 1.0, 1.0]],
                 same,
             }),
+            ..Step::default()
         })
     };
     Ok(vec![
@@ -527,11 +536,116 @@ fn seen_through() -> Result<Vec<Step>, Failed> {
     ])
 }
 
+/// A plate of many triangles whose values are all at one bound of the scale, with a second one at the
+/// other bound that is what makes it the automatic scale.
+fn at_the_bounds() -> Result<Vec<Step>, Failed> {
+    const MANY: usize = 20;
+    let [x, y] = PLATE;
+    let mut scene = build_scene(&Board::default(), &SceneOptions::default());
+    let mut mesh = Mesh::new("plate", 0);
+    let along = |i: usize, far: f32| f64::from(far) * (2.0 * i as f64 / MANY as f64 - 1.0);
+    for j in 0..MANY {
+        for i in 0..MANY {
+            let corner = |a, b| [along(i + a, x), along(j + b, y), 0.0];
+            let [a, b, c, d] = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
+            mesh.triangle(a, b, c);
+            mesh.triangle(a, c, d);
+        }
+    }
+    scene.meshes = vec![mesh];
+    let data = Arc::new(Scene3dData::from_scene(
+        &scene,
+        &Board::default(),
+        &mut NoModels,
+    ));
+    let Some(plate) = data.meshes.first() else {
+        return Err("no plate".into());
+    };
+    let places: Vec<V3> = (0..60 * 40)
+        .map(|k| {
+            let at = |i: i32, n: i32, far: f32| {
+                f64::from(far) * (1.9 * f64::from(i) / f64::from(n) - 0.93)
+            };
+            [at(k % 60, 60, x), at(k / 60, 40, y), 0.0]
+        })
+        .collect();
+    let mut steps = Vec::new();
+    for (name, value, other) in [("upper", 3.3, 0.0), ("lower", -5.1, 7.3)] {
+        let count = plate.positions().len();
+        let corners = Samples::new(vec![value; count]);
+        let cells = Samples::new(vec![value, other]);
+        let mut on_corners = layer(&data)?;
+        on_corners.on_vertices(&data, plate.id, corners)?;
+        let mut on_cells = layer(&data)?;
+        on_cells.on_cells(&data, plate.id, cells, vec![0; plate.indices.len() / 3])?;
+        let scale = ColorScale::linear(value.min(other), value.max(other))?;
+        for (how, made) in [("corners", on_corners), ("cells", on_cells)] {
+            steps.push(Step {
+                name: format!("at-the-{name}-bound-{how}"),
+                scene: Arc::clone(&data),
+                layers: vec![Arc::new(made.with_scale(scale.clone()))],
+                places: places.iter().map(|p| (*p, Reading::Value(value))).collect(),
+                seen: Seen::Oblique,
+                ..Step::default()
+            });
+        }
+    }
+    Ok(steps)
+}
+
+/// The two faces of a board, which are one mesh, in the 2D view from both sides.
+fn both_sides() -> Result<Vec<Step>, Failed> {
+    let [x, y] = PLATE;
+    let board = Board {
+        thickness: mm(1.6),
+        outlines: vec![Contour::rect(
+            Point::new(mm(-f64::from(x)), mm(-f64::from(y))),
+            Point::new(mm(f64::from(x)), mm(f64::from(y))),
+        )],
+        ..Board::default()
+    };
+    let built = build_scene(&board, &SceneOptions::default());
+    let scene = Arc::new(Scene3dData::from_scene(&built, &board, &mut NoModels));
+    let faces = scene.meshes.iter().find(|m| &*m.name == "board_faces");
+    let faces = faces.ok_or("no laminate")?;
+    let values: Vec<f32> = faces
+        .positions()
+        .map(|[_, _, z]| if z < 0.0 { 0.0 } else { 60.0 })
+        .collect();
+    let mut made = layer(&scene)?;
+    made.on_vertices(&scene, faces.id, Samples::new(values))?;
+    let made = Arc::new(made);
+    let sides = [
+        ("top", Side::Top, 60.0, 0.8),
+        ("bottom", Side::Bottom, 0.0, -0.8),
+    ];
+    let steps = sides.map(|(name, side, value, z)| Step {
+        name: format!("flat-from-the-{name}"),
+        scene: Arc::clone(&scene),
+        layers: vec![Arc::clone(&made)],
+        places: [[1.5, -1.0, z], [-1.5, 1.0, z]]
+            .map(|p| (p, Reading::Value(value)))
+            .to_vec(),
+        seen: Seen::Flat(side),
+        ..Step::default()
+    });
+    Ok(steps.into())
+}
+
+fn drawing_of_nothing(side: Side) -> DrawingView {
+    let options = BoardOptions {
+        side,
+        ..BoardOptions::default()
+    };
+    DrawingView::new(Arc::new(board_drawing(&Board::default(), &options)))
+}
+
 /// Shows the steps one after the other and closes the window.
 pub struct Cases {
     steps: std::vec::IntoIter<Step>,
     now: Option<Step>,
     view: Scene3dView,
+    flat: DrawingView,
     folder: PathBuf,
     frames: u32,
     /// Bytes of values uploaded before this step.
@@ -540,6 +654,8 @@ pub struct Cases {
     wrong: usize,
     last: Option<Arc<ColorImage>>,
     pictures: Pictures,
+    /// Where the view was drawn.
+    rect: egui::Rect,
 }
 
 fn all() -> Result<Vec<Step>, Failed> {
@@ -549,6 +665,8 @@ fn all() -> Result<Vec<Step>, Failed> {
     steps.push(lines_at_a_masked_corner()?);
     steps.push(on_glass()?);
     steps.extend(seen_through()?);
+    steps.extend(at_the_bounds()?);
+    steps.extend(both_sides()?);
     Ok(steps)
 }
 
@@ -578,6 +696,7 @@ impl Cases {
             steps: steps.into_iter(),
             now: None,
             view: Scene3dView::new(plate().0),
+            flat: drawing_of_nothing(Side::Top),
             folder,
             frames: 0,
             before: 0,
@@ -585,6 +704,7 @@ impl Cases {
             wrong: 0,
             last: None,
             pictures: Pictures::default(),
+            rect: egui::Rect::NOTHING,
         })
     }
 
@@ -605,6 +725,20 @@ impl Cases {
             near.distance /= 14.0;
             self.view.restore_camera(near);
         }
+        if step.seen == Seen::Oblique {
+            self.view.camera.projection = Projection::Perspective;
+            (self.view.camera.yaw, self.view.camera.pitch) = (-50.0, 35.0);
+        }
+        if let Seen::Flat(side) = step.seen {
+            self.flat = drawing_of_nothing(side);
+            let [x, y, _] = step.scene.to_board([0.0; 3]);
+            self.flat.restore_camera(Camera2d {
+                center: [x, y],
+                scale: 60.0,
+                ..self.flat.camera
+            });
+            self.flat.set_fields(&step.scene, step.layers.clone());
+        }
         self.view.set_fields(step.layers.clone());
         let lines = step.lines.iter();
         let lines = lines.map(|l| (Arc::clone(&l.layer), l.layer.snapshot()));
@@ -617,12 +751,21 @@ impl Cases {
         let mut said = Vec::new();
         let scale = step.layers.last().map(|l| l.scale().clone());
         for (place, want) in &step.places {
-            let at = self.view.project(place.map(|v| v as f32));
+            let place = place.map(|v| v as f32);
+            let (at, probe) = if let Seen::Flat(_) = step.seen {
+                let [x, y, _] = step.scene.to_board(place);
+                let on_board = [x, y];
+                let at = self.flat.camera.to_screen(self.rect, on_board);
+                (Some(at), self.flat.probe_at(on_board))
+            } else {
+                let at = self.view.project(place);
+                (at, at.and_then(|at| self.view.probe_at(at)))
+            };
             let (Some(at), Some(scale)) = (at, &scale) else {
                 said.push(format!("{place:?} is not seen"));
                 continue;
             };
-            let probe = self.view.probe_at(at).map(|p| p.reading);
+            let probe = probe.map(|p| p.reading);
             if !probe.is_some_and(|p| alike(p, *want)) {
                 said.push(format!("{place:?} reads {probe:?}, not {want:?}"));
             }
@@ -708,7 +851,12 @@ impl Script for Cases {
             self.out = format!("OpenGL {name}, software renderer: {software}\n");
         }
         if self.advance(ui.ctx()).map_err(|e| e.to_string())? {
-            self.view.show(ui, &BTreeSet::new());
+            self.rect = ui.available_rect_before_wrap();
+            if let Some(Seen::Flat(_)) = self.now.as_ref().map(|s| s.seen) {
+                self.flat.show(ui, &Highlight::default(), &[]);
+            } else {
+                self.view.show(ui, &BTreeSet::new());
+            }
             return Ok(None);
         }
         let table = std::mem::take(&mut self.out);
@@ -727,7 +875,7 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 46);
+        assert_eq!(steps.len(), 52);
         for s in &steps {
             let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
             let against = s.against.as_ref().map_or(0, |a| a.places.len());

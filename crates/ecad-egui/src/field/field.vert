@@ -11,7 +11,8 @@ uniform highp vec2 u_turn;
 // The same arithmetic as scene.vert: the field must have exactly the depth of the surface it is on.
 invariant gl_Position;
 out vec3 v_position;
-out float v_value;
+// Not worked out past the corners at the edge of a surface.
+centroid out float v_value;
 out vec3 v_none;
 
 void main() {

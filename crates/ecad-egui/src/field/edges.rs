@@ -11,17 +11,21 @@ use std::collections::{HashMap, HashSet};
 use egui_glow::glow::{self, HasContext as _};
 
 use super::gpu::{FieldDraw, Surface};
+use crate::glsl::{Once, Program, uniforms};
 use crate::scene3d::wire::shared_edges;
 use crate::scene3d::{BufferKey, Clip, CpuMesh, Orphan};
 
-const UNIFORMS: [&str; 4] = ["u_vp", "u_model", "u_density", "u_clip"];
+uniforms!(EdgeUniforms {
+    vp,
+    model,
+    density,
+    clip
+});
 
 /// The GL objects of the edges of one view.
 #[derive(Default)]
 pub(super) struct EdgeGpu {
-    program: Option<glow::Program>,
-    uniforms: HashMap<&'static str, glow::UniformLocation>,
-    failed: bool,
+    program: Once<Program<EdgeUniforms>>,
     meshes: HashMap<BufferKey, Surface>,
 }
 
@@ -56,7 +60,7 @@ impl EdgeGpu {
     /// Gives up its objects, for a view that is gone.
     pub fn take(&mut self) -> Vec<Orphan> {
         let meshes = self.meshes.drain().flat_map(|(_, s)| s.orphans());
-        let program = self.program.take().map(Orphan::Program);
+        let program = self.program.take().map(|p| Orphan::Program(p.handle));
         meshes.chain(program).collect()
     }
 
@@ -74,24 +78,6 @@ impl EdgeGpu {
         for (_, unused) in self.meshes.extract_if(|key, _| !used.contains(key)) {
             unused.free(gl);
         }
-    }
-
-    fn program(&mut self, gl: &glow::Context) -> Option<glow::Program> {
-        if self.program.is_none() && !self.failed {
-            let fragment = concat!(
-                include_str!("../scene3d/clip.glsl"),
-                include_str!("edges.frag")
-            );
-            let vertex = include_str!("edges.vert");
-            self.program =
-                crate::glsl::compile(gl, "edges", vertex, fragment, &["a_pos", "a_corner"]);
-            self.failed = self.program.is_none();
-            if let Some(program) = self.program {
-                let at = |name| unsafe { gl.get_uniform_location(program, name) };
-                self.uniforms = UNIFORMS.iter().filter_map(|n| Some((*n, at(n)?))).collect();
-            }
-        }
-        self.program
     }
 
     fn mesh(&mut self, gl: &glow::Context, mesh: &CpuMesh) -> Option<(glow::VertexArray, i32)> {
@@ -119,16 +105,22 @@ impl EdgeGpu {
         vp: &[f32; 16],
         density: f32,
     ) -> Option<()> {
-        let program = self.program(gl)?;
         let (vao, count) = self.mesh(gl, draw.mesh)?;
-        let u = |name: &str| self.uniforms.get(name);
+        let Program { handle, at } = self.program.get_or(|| {
+            let fragment = concat!(
+                include_str!("../scene3d/clip.glsl"),
+                include_str!("edges.frag")
+            );
+            let sources = [include_str!("edges.vert"), fragment];
+            Program::new(gl, "edges", sources, &["a_pos", "a_corner"])
+        })?;
         unsafe {
-            gl.use_program(Some(program));
-            gl.uniform_matrix_4_f32_slice(u("u_vp"), false, vp);
-            gl.uniform_matrix_4_f32_slice(u("u_model"), false, &draw.mesh.transform);
-            gl.uniform_1_f32(u("u_density"), density);
+            gl.use_program(Some(*handle));
+            gl.uniform_matrix_4_f32_slice(at.vp.as_ref(), false, vp);
+            gl.uniform_matrix_4_f32_slice(at.model.as_ref(), false, &draw.mesh.transform);
+            gl.uniform_1_f32(at.density.as_ref(), density);
             let planes = Clip::equations(draw.clip);
-            gl.uniform_4_f32_slice(u("u_clip"), planes.as_flattened());
+            gl.uniform_4_f32_slice(at.clip.as_ref(), planes.as_flattened());
             draw.set_depth(gl);
             gl.bind_vertex_array(Some(vao));
             gl.draw_arrays(glow::TRIANGLES, 0, count);
