@@ -12,11 +12,11 @@ const PARALLEL: f64 = 2e-6;
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Alignment {
-    /// Millimetres. Between two faces it is the gap along the normal of the target. Along an edge or
-    /// an axis it moves the part on, in the direction of the target.
+    /// Millimetres. With a face it is the gap along the normal of the target, or of the source when the
+    /// target is an edge. Between two edges or axes it moves the part on, in the direction of the target.
     pub offset: f64,
     /// Turns the source the other way round: faces look the same way in place of touching, edges and
-    /// axes run against each other.
+    /// axes run against each other. Between an edge and a face, where nothing turns, it does nothing.
     pub reversed: bool,
 }
 
@@ -50,14 +50,48 @@ fn datum(shape: &Shape) -> Result<Datum, AssemblyError> {
     Ok(Datum { kind, point, along })
 }
 
-/// The data of two shapes that can be aligned with each other.
-fn pair(source: &Shape, target: &Shape) -> Result<(Datum, Datum), AssemblyError> {
-    let (source, target) = (datum(source)?, datum(target)?);
-    if source.kind == target.kind {
-        Ok((source, target))
-    } else {
-        Err(AssemblyError::Incompatible)
+/// How two shapes go together.
+enum Pair {
+    /// Of one kind: the part turns and moves.
+    Alike(Datum, Datum),
+    /// An edge or a rim and a face: the part moves by this along the normal of the face, without a
+    /// turn, until they touch.
+    Touching { normal: V3, travel: f64 },
+}
+
+/// The least of a straight edge or a rim along a direction. `None` for what is neither.
+fn lowest(shape: &Shape, along: V3) -> Option<f64> {
+    match *shape {
+        Shape::Line { from, to } => Some(dot(from, along).min(dot(to, along))),
+        Shape::Circle {
+            center,
+            axis,
+            radius,
+        } => {
+            let tilt = length(cross(unit(axis)?, along));
+            Some(dot(center, along) - radius * tilt)
+        }
+        Shape::Plane { .. } | Shape::Cylinder { .. } | Shape::Freeform | Shape::Ambiguous => None,
     }
+}
+
+fn pair(source: &Shape, target: &Shape) -> Result<Pair, AssemblyError> {
+    let (from, to) = (datum(source)?, datum(target)?);
+    if from.kind == to.kind {
+        return Ok(Pair::Alike(from, to));
+    }
+    let above = |edge: &Shape, face: &Datum| {
+        lowest(edge, face.along).map(|low| low - dot(face.point, face.along))
+    };
+    let touching = if to.kind == Kind::Plane {
+        above(source, &to).map(|gap| (to.along, -gap))
+    } else if from.kind == Kind::Plane {
+        above(target, &from).map(|gap| (from.along, gap))
+    } else {
+        None
+    };
+    let (normal, travel) = touching.ok_or(AssemblyError::Incompatible)?;
+    Ok(Pair::Touching { normal, travel })
 }
 
 /// The smallest turn that takes direction `from` to `to`, as an axis and an angle in degrees.
@@ -90,9 +124,13 @@ pub(super) fn fits(source: &Shape, target: &Shape) -> Result<(), AssemblyError> 
 ///
 /// - Two planes: the faces touch, or lie flush when reversed.
 /// - Two straight edges: they lie on one line.
-/// - Two circles or cylinders, in any pairing: they have one axis. The radii do not count.
+/// - Two circles: they have one axis and one middle, so that the rims touch or lie within each other.
+/// - A cylinder and a cylinder or a circle: they have one axis. The radii do not count, here and above.
+/// - A straight edge or a circle and a plane, either way round: the part moves along the normal of the
+///   plane until the edge touches it, and does not turn. An edge that is not parallel to the plane
+///   touches it with its nearest point, outside of the body that the plane belongs to.
 ///
-/// The part turns by the smallest angle that does it, about `pivot`, and then moves the shortest
+/// Otherwise the part turns by the smallest angle that does it, about `pivot`, and then moves the shortest
 /// way. So it keeps its place along a face, along an edge or along an axis, and its angle about a
 /// normal or an axis, as far as the turn leaves them. Edges and axes have no direction of their own:
 /// the nearer one is taken, or the other one when reversed.
@@ -111,7 +149,27 @@ pub fn align(
     if !(how.offset.is_finite() && pose.is_finite() && pivot.iter().all(|v| v.is_finite())) {
         return Err(AssemblyError::Range);
     }
-    let (source, target) = pair(source, target)?;
+    let finite = |pose: Pose| pose.is_finite().then_some(pose).ok_or(AssemblyError::Range);
+    let are_rims = matches!(
+        (source, target),
+        (Shape::Circle { .. }, Shape::Circle { .. })
+    );
+    let (source, target) = match pair(source, target)? {
+        Pair::Alike(source, target) => (source, target),
+        Pair::Touching { normal, travel } => {
+            // The gap is on the outer side of the face, whichever of the two has it.
+            let is_on_target = matches!(target, Shape::Plane { .. });
+            let gap = if is_on_target {
+                how.offset
+            } else {
+                -how.offset
+            };
+            return finite(Pose {
+                position: add(pose.position, scaled(normal, travel + gap)),
+                ..*pose
+            });
+        }
+    };
     let runs_along = match target.kind {
         Kind::Plane => how.reversed,
         // The nearer way round.
@@ -127,16 +185,14 @@ pub fn align(
     let (line, far) = (target.along, dot(gap, target.along));
     let step = match target.kind {
         Kind::Plane => scaled(line, far + how.offset),
+        // Their middles meet.
+        Kind::Axis if are_rims => add(gap, scaled(line, how.offset)),
         Kind::Edge | Kind::Axis => add(sub(gap, scaled(line, far)), scaled(line, how.offset)),
     };
-    let placed = Pose {
+    finite(Pose {
         position: add(turned.position, step),
         ..turned
-    };
-    placed
-        .is_finite()
-        .then_some(placed)
-        .ok_or(AssemblyError::Range)
+    })
 }
 
 #[cfg(test)]
@@ -226,6 +282,35 @@ mod tests {
         assert!(near(axis, [0.0, 0.0, -1.0]));
     }
 
+    /// PV-ASM-6.7
+    #[test]
+    fn two_rims_get_one_axis_and_one_middle() {
+        let start = Pose::at([10.0, 0.0, 8.0]);
+        let hole = Shape::Circle {
+            center: [14.0, 3.0, 7.2],
+            axis: UP,
+            radius: 1.6,
+        };
+        let post = Shape::Circle {
+            center: [-20.0, 5.0, 3.0],
+            axis: [0.0, 0.6, 0.8],
+            radius: 3.0,
+        };
+        for offset in [0.0, 0.5] {
+            let how = Alignment {
+                offset,
+                reversed: false,
+            };
+            let placed = align(&start, start.position, &hole, &post, how).unwrap();
+            let Shape::Circle { center, axis, .. } = carried(&hole, &start, &placed) else {
+                panic!("a circle stays one");
+            };
+            let there = add([-20.0, 5.0, 3.0], scaled([0.0, 0.6, 0.8], offset));
+            assert!(near(center, there), "{center:?}");
+            assert!(near(axis, [0.0, 0.6, 0.8]), "{axis:?}");
+        }
+    }
+
     /// PV-ASM-6.2
     #[test]
     fn an_edge_lies_on_the_line_of_the_other_the_nearer_way_round() {
@@ -262,6 +347,74 @@ mod tests {
         }
     }
 
+    /// PV-ASM-6.6
+    #[test]
+    fn an_edge_goes_to_a_face_and_the_part_does_not_turn() {
+        let start = Pose {
+            position: [7.0, -3.0, 20.0],
+            rotation: [20.0, -35.0, 60.0],
+        };
+        let floor = Shape::Plane {
+            point: [100.0, 50.0, 4.0],
+            normal: UP,
+        };
+        let flat = Shape::Line {
+            from: [0.0, 0.0, 18.0],
+            to: [9.0, 2.0, 18.0],
+        };
+        let steep = Shape::Line {
+            from: [0.0, 0.0, 25.0],
+            to: [0.0, 0.0, 18.0],
+        };
+        let rim = Shape::Circle {
+            center: [1.0, 2.0, 18.0],
+            axis: [0.0, 0.0, -3.0],
+            radius: 5.0,
+        };
+        // Its lowest point is 5 mm times the sine of 30 degrees under its centre.
+        let tilted = Shape::Circle {
+            center: [1.0, 2.0, 20.5],
+            axis: [0.5, 0.0, 0.75_f64.sqrt()],
+            radius: 5.0,
+        };
+        for edge in [flat, steep, rim, tilted] {
+            for reversed in [false, true] {
+                let how = Alignment {
+                    offset: 0.5,
+                    reversed,
+                };
+                let placed = align(&start, [9.0; 3], &edge, &floor, how).unwrap();
+                assert_eq!(placed.rotation, start.rotation);
+                assert!(
+                    near(placed.position, [7.0, -3.0, 6.5]),
+                    "{edge:?} {placed:?}"
+                );
+            }
+        }
+    }
+
+    /// PV-ASM-6.6
+    #[test]
+    fn a_face_goes_to_an_edge_from_its_outer_side() {
+        let start = Pose::at([0.0, 0.0, 30.0]);
+        let under = Shape::Plane {
+            point: [0.0, 0.0, 29.0],
+            normal: [0.0, 0.0, -1.0],
+        };
+        let edge = Shape::Line {
+            from: [5.0, 0.0, 3.0],
+            to: [5.0, 9.0, 8.0],
+        };
+        let how = Alignment {
+            offset: 0.25,
+            reversed: false,
+        };
+        // The highest point of the edge is a quarter of a millimetre under the face.
+        let placed = align(&start, start.position, &under, &edge, how).unwrap();
+        assert!(near(placed.position, [0.0, 0.0, 9.25]), "{placed:?}");
+        assert_eq!(placed.rotation, start.rotation);
+    }
+
     /// PV-ASM-6.4
     #[test]
     fn what_does_not_go_together_is_refused_with_the_reason() {
@@ -282,7 +435,12 @@ mod tests {
         let refused = |a: &Shape, b: &Shape| {
             align(&pose, [0.0; 3], a, b, Alignment::default()).expect_err("refused")
         };
-        for (a, b) in [(plane, line), (line, circle), (circle, plane)] {
+        let cylinder = Shape::Cylinder {
+            point: [0.0; 3],
+            axis: UP,
+            radius: 1.0,
+        };
+        for (a, b) in [(line, circle), (cylinder, plane), (cylinder, line)] {
             assert_eq!(refused(&a, &b), AssemblyError::Incompatible);
             assert_eq!(refused(&b, &a), AssemblyError::Incompatible);
         }

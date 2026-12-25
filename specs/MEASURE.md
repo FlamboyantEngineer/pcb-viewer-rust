@@ -54,6 +54,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   parallel only when they are.
 - **3.5** Faces and edges of an instance that is scaled or mirrored give `NotRigid`. Its bodies can be measured.
   A point picked on it has the tolerance of the mesh it is on.
+- **3.6** With a round edge or wall among its subjects a clearance has `centers` too: the distance from the
+  middle of the edge or the axis of the wall, and between two of them from the one to the other.
 
 ## PV-MEAS-4 Radii
 
@@ -89,6 +91,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   or the camera. A part that the host took out of the scene has no value until it is back.
 - **7.7** Dragging and scrolling move the camera, and a click selects no component. Handles and
   alignments of assembly editing come first.
+- **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
+  the distance, its parts along X, Y and Z and that of the middles.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
 dimensions saves `Annotation::query` in a form of its own and gives it back to `annotate`; revisions

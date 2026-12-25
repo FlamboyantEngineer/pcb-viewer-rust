@@ -5,6 +5,7 @@
 
 mod cache;
 mod clip;
+mod cube;
 pub(crate) mod cut;
 mod edit;
 mod fields;
@@ -34,6 +35,7 @@ pub(crate) mod wire;
 
 pub use cache::{ModelCache, PreparedModel};
 pub use clip::Clip;
+pub use cube::CubePlace;
 pub use edit::{AlignState, AlignStep, AssemblyEvent, AssemblySettings, DragState, FeatureFilter};
 pub use gizmo::{Axis, Handle};
 pub use handle::PlaneDrag;
@@ -978,8 +980,15 @@ pub struct Scene3dView {
     /// A plane shown as a frame with a handle. Dragging it gives [`Scene3dEvents::plane_dragged`];
     /// it is the host that moves the plane, and what else goes with it.
     pub plane_handle: Option<ecad_field::Plane>,
+    /// Whether the frame of [`Self::plane_handle`] has two more handles, which turn the plane about its
+    /// middle in steps of 5 degrees. Off at first.
+    pub plane_turns: bool,
     grab: Option<handle::Grab>,
-    handle_hot: bool,
+    handle_hot: Option<handle::Grip>,
+    /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
+    /// corner looks from there. Off at first.
+    pub view_cube: bool,
+    cube_hot: Option<CubePlace>,
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     editing: Option<Box<edit::Editing>>,
@@ -1054,8 +1063,11 @@ impl Scene3dView {
             clip: None,
             cuts: cut::Cuts::default(),
             plane_handle: None,
+            plane_turns: false,
             grab: None,
-            handle_hot: false,
+            handle_hot: None,
+            view_cube: false,
+            cube_hot: None,
             assembly: AssemblySettings::default(),
             editing: None,
             measure: MeasureSettings::default(),
@@ -1322,6 +1334,7 @@ impl Scene3dView {
             return ev;
         }
         ev.plane_dragged = self.drag_handle(ui, rect);
+        self.click_cube(ui, rect);
         let aspect = rect.width() / rect.height();
         if !self.fitted {
             self.frame(aspect);
@@ -1439,6 +1452,7 @@ impl Scene3dView {
         ev.assembly = std::mem::take(&mut self.assembly_events);
         self.paint_measurements(&ui.painter_at(rect), rect);
         ev.measure = std::mem::take(&mut self.measuring.events);
+        self.paint_cube(ui, rect);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {
             let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));

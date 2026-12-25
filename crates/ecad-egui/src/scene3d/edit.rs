@@ -75,7 +75,7 @@ pub struct AssemblySettings {
 pub enum AssemblyEvent {
     /// A click selected an instance, or none on empty space. Also when the selected one is gone.
     Selected(Option<u32>),
-    /// A gesture began at this pose.
+    /// A gesture began at this pose. An alignment does with its source, which tells what moves.
     Began {
         /// The instance.
         instance: u32,
@@ -112,7 +112,7 @@ pub enum AssemblyEvent {
 /// What an alignment waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AlignStep {
-    /// A face or an edge of the moving instance.
+    /// A face or an edge of the instance that is to move.
     Source,
     /// A face or an edge of another instance.
     Target,
@@ -123,8 +123,8 @@ pub enum AlignStep {
 /// An alignment under way.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlignState {
-    /// The instance that moves.
-    pub instance: u32,
+    /// The instance that moves: the one that the source is on.
+    pub instance: Option<u32>,
     /// What it waits for.
     pub step: AlignStep,
     /// The feature of the moving instance, where it is shown now.
@@ -136,7 +136,7 @@ pub struct AlignState {
     /// Offset and direction.
     pub how: Alignment,
     /// Where the instance was.
-    pub from: Pose,
+    pub from: Option<Pose>,
     /// Where it goes. It is shown there.
     pub proposal: Option<Pose>,
     /// Why the last pick or option was refused.
@@ -167,10 +167,18 @@ struct Drag {
     over: bool,
 }
 
-struct Session {
+/// The part of an alignment that its source decides.
+#[derive(Clone, Copy)]
+struct Moving {
     instance: u32,
     start: (Transform, Pose),
-    source: Option<FeatureId>,
+    source: FeatureId,
+}
+
+#[derive(Default)]
+struct Session {
+    moving: Option<Moving>,
+    /// Only while something moves.
     target: Option<FeatureId>,
     how: Alignment,
     proposal: Option<Pose>,
@@ -349,8 +357,8 @@ impl Scene3dView {
     fn moving(&self) -> Option<u32> {
         let editing = self.editing.as_ref()?;
         let drag = editing.drag.as_ref().filter(|d| !d.over);
-        let align = editing.align.as_ref().map(|a| a.instance);
-        drag.map(|d| d.instance).or(align)
+        let align = editing.align.as_ref().and_then(|a| a.moving);
+        drag.map(|d| d.instance).or(align.map(|m| m.instance))
     }
 
     fn is_busy(&self) -> bool {
@@ -453,7 +461,9 @@ impl Scene3dView {
             self.revert(instance, start);
         } else if let Some(session) = editing.align.take() {
             editing.hovered = None;
-            self.revert(session.instance, session.start);
+            if let Some(moving) = session.moving {
+                self.revert(moving.instance, moving.start);
+            }
         }
     }
 
@@ -481,15 +491,17 @@ impl Scene3dView {
         let Some(editing) = self.editing.as_deref_mut() else {
             return;
         };
-        if let Some(session) = &mut editing.align {
-            let instance = session.instance;
+        if let Some(session) = &mut editing.align
+            && let Some(moving) = &mut session.moving
+        {
+            let instance = moving.instance;
             if let Ok(pose) = data.movable(instance) {
                 // As for a drag: where only the preview was carried along, the start stays.
                 if session.proposal != Some(pose) {
-                    session.start = (data.instance_transform(instance), pose);
+                    moving.start = (data.instance_transform(instance), pose);
                 }
             } else {
-                let pose = session.start.1;
+                let pose = moving.start.1;
                 editing.align = None;
                 let event = AssemblyEvent::Cancelled { instance, pose };
                 self.assembly_events.push(event);
@@ -506,19 +518,37 @@ impl Scene3dView {
         self.solve_again();
     }
 
-    /// Drops the source and the target of the alignment that the instances no longer have.
+    /// Drops the source and the target of the alignment that the instances no longer have. Without its
+    /// source it begins anew.
     fn drop_gone(&mut self) {
         let align = self.editing.as_mut().and_then(|e| e.align.as_mut());
         let Some(session) = align else {
             return;
         };
         let (features, data) = (&mut self.finder.features, &self.data);
-        let mut is_there = |id: &FeatureId| features.get(data, *id).is_ok();
-        let kept = (session.source, session.target);
-        session.source = session.source.filter(&mut is_there);
-        session.target = session.target.filter(&mut is_there);
-        if kept != (session.source, session.target) {
+        let mut is_gone = |id: FeatureId| features.get(data, id).is_err();
+        let is_target_gone = session.target.is_some_and(&mut is_gone);
+        let is_source_gone = session.moving.is_some_and(|m| is_gone(m.source));
+        if is_target_gone {
+            session.target = None;
+        }
+        if is_target_gone || is_source_gone {
             session.problem = Some(AssemblyError::Stale);
+        }
+        if is_source_gone {
+            self.drop_source();
+        }
+    }
+
+    /// Puts the instance back that the alignment moves, and waits for a source.
+    fn drop_source(&mut self) {
+        let align = self.editing.as_mut().and_then(|e| e.align.as_mut());
+        let Some(session) = align else {
+            return;
+        };
+        (session.target, session.proposal) = (None, None);
+        if let Some(moving) = session.moving.take() {
+            self.revert(moving.instance, moving.start);
         }
     }
 
@@ -575,34 +605,20 @@ impl Scene3dView {
         meshes.is_empty() || meshes.iter().any(seen)
     }
 
-    /// Begins to align the selected instance. The handles make place for faces and edges, and clicks
-    /// choose those until [`Self::apply_align`] or [`Self::cancel_gesture`].
+    /// Begins to align one instance with another. The handles make place for faces and edges, and clicks
+    /// choose those until [`Self::apply_align`] or [`Self::cancel_gesture`]. What is chosen first goes
+    /// to what is chosen second: nothing has to be selected before.
     ///
     /// # Errors
-    /// [`AssemblyError::Off`], [`AssemblyError::UnknownInstance`] without a selection,
-    /// [`AssemblyError::Busy`] during a gesture, and [`AssemblyError::Locked`],
-    /// [`AssemblyError::Fixed`] or [`AssemblyError::NotRigid`] for one that cannot be moved.
+    /// [`AssemblyError::Off`], and [`AssemblyError::Busy`] during a drag or an alignment.
     pub fn begin_align(&mut self) -> Result<(), AssemblyError> {
-        let selected = self.edit()?.selected;
-        let instance = selected.ok_or(AssemblyError::UnknownInstance)?;
-        if self.is_busy() {
+        let is_busy = self.is_busy() || self.is_aligning();
+        let editing = self.edit()?;
+        if is_busy {
             return Err(AssemblyError::Busy);
         }
-        let pose = self.free(instance)?;
-        let start = (self.data.instance_transform(instance), pose);
-        let editing = self.edit()?;
         editing.hot = None;
-        editing.align = Some(Session {
-            instance,
-            start,
-            source: None,
-            target: None,
-            how: Alignment::default(),
-            proposal: None,
-            problem: None,
-        });
-        self.assembly_events
-            .push(AssemblyEvent::Began { instance, pose });
+        editing.align = Some(Session::default());
         Ok(())
     }
 
@@ -612,49 +628,47 @@ impl Scene3dView {
         let session = editing.align.as_ref()?;
         let mut get = |id: Option<FeatureId>| self.finder.features.get(&self.data, id?).ok();
         Some(AlignState {
-            instance: session.instance,
-            step: match (session.source, session.target) {
+            instance: session.moving.map(|m| m.instance),
+            step: match (session.moving, session.target) {
                 (None, _) => AlignStep::Source,
                 (Some(_), None) => AlignStep::Target,
                 (Some(_), Some(_)) => AlignStep::Ready,
             },
-            source: get(session.source),
+            source: get(session.moving.map(|m| m.source)),
             target: get(session.target),
             hovered: get(editing.hovered.map(|f| f.id)),
             how: session.how,
-            from: session.start.1,
+            from: session.moving.map(|m| m.start.1),
             proposal: session.proposal,
             problem: session.problem,
         })
     }
 
-    /// The features that the alignment can take in its step: those of the moving instance, or those of
-    /// all others that go with the source. Only what is shown and what can be aligned.
+    /// The features that the alignment can take in its step: those of every instance that can be moved,
+    /// or those that go with the source, of all other instances. Only what is shown and what can be
+    /// aligned.
     ///
     /// # Errors
     /// [`AssemblyError::Incomplete`] without an alignment.
     pub fn eligible_features(&mut self) -> Result<Vec<Feature>, AssemblyError> {
         let state = self.align_state().ok_or(AssemblyError::Incomplete)?;
         let mut out = Vec::new();
-        match state.source {
-            None => out.extend(self.features(state.instance)?),
-            Some(source) => {
-                for other in self.data.instances() {
-                    if other == state.instance {
-                        continue;
-                    }
-                    match self.features(other) {
-                        Ok(all) => {
-                            out.extend(
-                                all.into_iter()
-                                    .filter(|f| source.shape.fits(&f.shape).is_ok()),
-                            );
-                        }
-                        // A scaled one has none.
-                        Err(AssemblyError::NotRigid) => {}
-                        Err(e) => return Err(e),
-                    }
-                }
+        for instance in self.data.instances() {
+            let is_asked = match state.instance {
+                None => self.free(instance).is_ok(),
+                Some(moving) => instance != moving,
+            };
+            if !is_asked {
+                continue;
+            }
+            match self.features(instance) {
+                Ok(all) => out.extend(all.into_iter().filter(|f| {
+                    let goes = |source: Feature| source.shape.fits(&f.shape).is_ok();
+                    state.source.is_none_or(goes)
+                })),
+                // A scaled one has none.
+                Err(AssemblyError::NotRigid) => {}
+                Err(e) => return Err(e),
             }
         }
         let shown = self.filter();
@@ -665,14 +679,16 @@ impl Scene3dView {
         Ok(out)
     }
 
-    /// Chooses a feature, as a click on it does. One of the moving instance becomes the source and one of
-    /// another instance the target, in place of an earlier one. With both the instance is shown where it
-    /// goes.
+    /// Chooses a feature, as a click on it does. The first one becomes the source: its instance is the
+    /// one that moves, and is selected. After that, one of another instance becomes the target and one of
+    /// the moving instance the source, in place of an earlier one. With both the instance is shown where
+    /// it goes.
     ///
     /// # Errors
     /// What was chosen before stays with every one of these.
     /// - [`AssemblyError::Incomplete`] without an alignment.
-    /// - [`AssemblyError::WrongInstance`] for a target before there is a source.
+    /// - [`AssemblyError::Locked`], [`AssemblyError::Fixed`] and [`AssemblyError::NotRigid`] for a source
+    ///   on an instance that cannot be moved.
     /// - [`AssemblyError::Hidden`] when the part it is on is not shown.
     /// - [`AssemblyError::Unsupported`], [`AssemblyError::Ambiguous`] and
     ///   [`AssemblyError::Incompatible`] for a shape that cannot be used.
@@ -692,26 +708,36 @@ impl Scene3dView {
             return Err(AssemblyError::Hidden);
         }
         picked.shape.usable()?;
-        let is_source = id.mesh.instance == state.instance;
+        let instance = id.mesh.instance;
+        let is_first = state.instance.is_none();
+        let is_source = is_first || state.instance == Some(instance);
         let other = if is_source {
             state.target
         } else {
             state.source
         };
-        match other {
-            Some(other) => picked.shape.fits(&other.shape)?,
-            None if is_source => {}
-            None => return Err(AssemblyError::WrongInstance),
+        if let Some(other) = other {
+            picked.shape.fits(&other.shape)?;
+        }
+        if is_first {
+            let start = (self.data.instance_transform(instance), self.free(instance)?);
+            self.begin_moving(Moving {
+                instance,
+                start,
+                source: id,
+            })?;
+            return Ok(AlignStep::Target);
         }
         let session = self.session()?;
-        let kept = (session.source, session.target);
+        let kept = (session.moving, session.target);
         if is_source {
-            session.source = Some(id);
+            session.moving = session.moving.map(|m| Moving { source: id, ..m });
         } else {
             session.target = Some(id);
         }
         if let Err(e) = self.solve() {
-            (self.session()?.source, self.session()?.target) = kept;
+            let session = self.session()?;
+            (session.moving, session.target) = kept;
             return Err(e);
         }
         Ok(match self.session()?.target {
@@ -720,23 +746,41 @@ impl Scene3dView {
         })
     }
 
+    /// The first pick of an alignment: it selects what moves.
+    fn begin_moving(&mut self, moving: Moving) -> Result<(), AssemblyError> {
+        let (instance, pose) = (moving.instance, moving.start.1);
+        self.session()?.moving = Some(moving);
+        let before = self.edit()?.selected.replace(instance);
+        if before != Some(instance) {
+            let event = AssemblyEvent::Selected(Some(instance));
+            self.assembly_events.push(event);
+        }
+        self.assembly_events
+            .push(AssemblyEvent::Began { instance, pose });
+        Ok(())
+    }
+
     fn session(&mut self) -> Result<&mut Session, AssemblyError> {
         let align = self.edit()?.align.as_mut();
         align.ok_or(AssemblyError::Incomplete)
     }
 
-    /// Goes back to a step: the source or the target is chosen again, and what comes after it.
+    /// Goes back to a step: the source or the target is chosen again, and what comes after it. The next
+    /// source can be on any instance, and the gesture of the one before ends as cancelled.
     ///
     /// # Errors
     /// [`AssemblyError::Incomplete`] without an alignment.
     pub fn align_again(&mut self, step: AlignStep) -> Result<(), AssemblyError> {
         let session = self.session()?;
+        session.problem = None;
         match step {
-            AlignStep::Source => (session.source, session.target) = (None, None),
+            AlignStep::Source => {
+                self.drop_source();
+                return Ok(());
+            }
             AlignStep::Target => session.target = None,
             AlignStep::Ready => {}
         }
-        session.problem = None;
         self.solve()
     }
 
@@ -759,18 +803,22 @@ impl Scene3dView {
     /// Works out where the instance goes and shows it there, or where it was while something is missing.
     fn solve(&mut self) -> Result<(), AssemblyError> {
         let session = self.session()?;
-        let (instance, start, how) = (session.instance, session.start, session.how);
-        let proposal = match (session.source, session.target) {
-            (Some(source), Some(target)) => {
+        let (how, target) = (session.how, session.target);
+        let Some(moving) = session.moving else {
+            return Ok(());
+        };
+        let (instance, start) = (moving.instance, moving.start);
+        let proposal = match target {
+            Some(target) => {
                 let shown = self.data.instance_transform(instance);
-                let source = self.feature(source)?.shape;
+                let source = self.feature(moving.source)?.shape;
                 // Always from the start, so that trying one thing after the other leaves no trace.
                 let source = source.placed(&start.0.after(&shown.inverse()));
                 let target = self.feature(target)?.shape;
                 let pivot = start.0.point(self.own_pivot(instance));
                 Some(align(&start.1, pivot, &source, &target, how)?)
             }
-            _ => None,
+            None => None,
         };
         self.session()?.proposal = proposal;
         match proposal {
@@ -791,8 +839,9 @@ impl Scene3dView {
         {
             session.problem = Some(problem);
             session.proposal = None;
-            let (instance, start) = (session.instance, session.start);
-            self.show_at(instance, start, false);
+            if let Some(moving) = session.moving {
+                self.show_at(moving.instance, moving.start, false);
+            }
         }
     }
 
@@ -804,11 +853,11 @@ impl Scene3dView {
     pub fn apply_align(&mut self) -> Result<Pose, AssemblyError> {
         let session = self.session()?;
         let pose = session.proposal.ok_or(AssemblyError::Incomplete)?;
-        let (instance, start) = (session.instance, session.start);
+        let moving = session.moving.ok_or(AssemblyError::Incomplete)?;
         let editing = self.edit()?;
         editing.align = None;
         editing.hovered = None;
-        self.commit(instance, start);
+        self.commit(moving.instance, moving.start);
         Ok(pose)
     }
 
@@ -1245,18 +1294,14 @@ impl Scene3dView {
 
     /// Draws the selection, the handles, the features and the numbers over the scene.
     pub(super) fn paint_editing(&mut self, painter: &Painter, rect: Rect) {
-        let Some(instance) = self.selected_instance() else {
-            return;
+        // In align mode the box is around what moves, not around what happened to be selected before.
+        let boxed = if self.is_aligning() {
+            self.moving()
+        } else {
+            self.selected_instance()
         };
-        let (low, high) = self.data.instance_box(instance);
-        if low[0] <= high[0] {
-            let place = self.data.instance_transform(instance);
-            let lines = box_lines(|p| place.point(p), low.map(f64::from), high.map(f64::from));
-            for line in lines {
-                if let [Some(a), Some(b)] = line.map(|p| self.project(p.map(|v| v as f32))) {
-                    painter.line_segment([a, b], Stroke::new(1.0, SELECTED.gamma_multiply(0.8)));
-                }
-            }
+        if let Some(instance) = boxed {
+            self.paint_box(painter, instance);
         }
         if let Some(state) = self.align_state() {
             let chosen = [(state.source, SOURCE), (state.target, TARGET)];
@@ -1280,11 +1325,26 @@ impl Scene3dView {
         gizmo.paint(painter, drag.map(|d| d.handle).or(hot));
         if let Some(drag) = drag
             && let Some(at) = gizmo.place(drag.handle).or_else(|| {
-                let pivot = self.pivot(instance)?;
+                let pivot = self.pivot(drag.instance)?;
                 self.project(pivot.map(|v| v as f32))
             })
         {
             write(painter, rect, at, &self.readout(&drag));
+        }
+    }
+
+    /// The box around an instance.
+    fn paint_box(&self, painter: &Painter, instance: u32) {
+        let (low, high) = self.data.instance_box(instance);
+        if low[0] > high[0] {
+            return;
+        }
+        let place = self.data.instance_transform(instance);
+        let lines = box_lines(|p| place.point(p), low.map(f64::from), high.map(f64::from));
+        for line in lines {
+            if let [Some(a), Some(b)] = line.map(|p| self.project(p.map(|v| v as f32))) {
+                painter.line_segment([a, b], Stroke::new(1.0, SELECTED.gamma_multiply(0.8)));
+            }
         }
     }
 

@@ -27,7 +27,8 @@ const GROUND: Color32 = Color32::from_black_alpha(200);
 /// What the pointer finds in Measure mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum PickFilter {
-    /// What suits the quantity: points for distances, faces for areas, faces and edges else.
+    /// What suits the quantity: points for distances, faces for areas, corners, edges and faces for
+    /// clearances, edges and faces else.
     #[default]
     Auto,
     /// Ends and middles of straight edges, middles of round ones, and places on a surface.
@@ -131,7 +132,7 @@ pub(super) struct Measuring {
     last_id: u64,
     /// The generation of the scene that the annotations were worked out for.
     known_for: Option<u64>,
-    last: Remembered<(PickKey, PickFilter), Found>,
+    last: Remembered<(PickKey, PickFilter, bool), Found>,
     pub events: Vec<MeasureEvent>,
 }
 
@@ -169,8 +170,8 @@ fn prompt(quantity: Quantity, picks: usize) -> &'static str {
         (Quantity::Distance, _) => "Pick the second point",
         (Quantity::Along(_), 0) => "Pick where the distance begins",
         (Quantity::Along(_), _) => "Pick where the distance ends",
-        (Quantity::Clearance, 0) => "Pick the first face, edge or body",
-        (Quantity::Clearance, _) => "Pick what the clearance is to",
+        (Quantity::Clearance, 0) => "Pick a corner, an edge or a face",
+        (Quantity::Clearance, _) => "Pick what to measure to",
         (Quantity::Angle, 0) => "Pick a straight edge, a flat face or an axis",
         (Quantity::Angle, _) => "Pick the other side of the angle",
         (Quantity::Radius, _) => "Pick a round edge or wall",
@@ -402,7 +403,9 @@ impl Scene3dView {
 
     fn subject_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
         let (filter, features) = suited(self.measure.filter, self.measure.quantity);
-        let key = (self.solid_key(rect, shown, at), filter);
+        let has_corners =
+            (self.measure.filter, self.measure.quantity) == (PickFilter::Auto, Quantity::Clearance);
+        let key = (self.solid_key(rect, shown, at), filter, has_corners);
         if let Some(found) = self.measuring.last.get(&key) {
             return found;
         }
@@ -417,10 +420,35 @@ impl Scene3dView {
                 .map_err(MeasureError::from),
             PickFilter::Auto | PickFilter::Edges | PickFilter::Faces => (self
                 .feature_under(rect, shown, at, features))
-            .map(|f| f.map(|f| Subject::Feature(f.id)))
+            .map(|f| {
+                let feature = f?;
+                let corner = if has_corners {
+                    self.corner_near(&feature, at)
+                } else {
+                    None
+                };
+                Some(corner.map_or(Subject::Feature(feature.id), |spot| {
+                    Subject::Spot(feature.id, spot)
+                }))
+            })
             .map_err(MeasureError::from),
         };
         self.measuring.last.put(key, found)
+    }
+
+    /// The end of a straight edge that is meant by a point of the screen. An edge that is short on the
+    /// screen keeps its middle half for itself.
+    fn corner_near(&self, edge: &Feature, at: Pos2) -> Option<Spot> {
+        let [from, to] =
+            [Spot::Start, Spot::End].map(|s| s.of(&edge.shape).and_then(|p| self.seen(p)));
+        let (from, to) = (from?, to?);
+        let reach = SPOT_REACH.min(from.distance(to) / 4.0);
+        let (far, spot) = if from.distance(at) <= to.distance(at) {
+            (from.distance(at), Spot::Start)
+        } else {
+            (to.distance(at), Spot::End)
+        };
+        (far <= reach).then_some(spot)
     }
 
     fn body_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Subject> {
@@ -735,13 +763,27 @@ impl Scene3dView {
             }
             _ => None,
         };
-        if measurement.query.quantity == Quantity::Distance
+        let has_parts = matches!(
+            measurement.query.quantity,
+            Quantity::Distance | Quantity::Clearance
+        );
+        if has_parts
+            && !measurement.is_touching()
             && let Some(parts) = measurement.components_text(unit)
         {
             text = format!("{text}\n{parts}");
         }
         if measurement.is_touching() {
             text += "\ntouching or crossing";
+        }
+        if let (Some(centers), Some(line)) = (&measurement.centers, measurement.centers_text(unit))
+        {
+            text = format!("{text}\n{line}");
+            if let [a, b] = centers.witnesses.as_slice() {
+                self.segment(painter, *a, *b, 0.8, color);
+                self.dot(painter, *a, color);
+                self.dot(painter, *b, color);
+            }
         }
         if let Some(at) = at.and_then(|p| self.seen(p)) {
             write(painter, rect, at, &text, color, labels);

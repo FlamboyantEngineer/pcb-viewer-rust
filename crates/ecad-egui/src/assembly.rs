@@ -59,8 +59,6 @@ pub enum AssemblyError {
     UnknownFeature,
     /// The feature is on a part of the scene that is not shown.
     Hidden,
-    /// The source has to be on the moving instance and the target on another one.
-    WrongInstance,
     /// The feature is no plane, straight edge, circle or cylinder.
     Unsupported,
     /// The triangles fit more than one shape, such as a cylinder and a prism with eight sides.
@@ -84,7 +82,6 @@ impl std::fmt::Display for AssemblyError {
             Self::Stale => "the geometry was replaced after this feature was found",
             Self::UnknownFeature => "there is no such feature",
             Self::Hidden => "the feature is hidden",
-            Self::WrongInstance => "the source is on the moving part and the target on another one",
             Self::Unsupported => "only planes, straight edges, circles and cylinders are aligned",
             Self::Ambiguous => "the triangles fit more than one shape",
             Self::Incompatible => "these two features cannot be aligned with each other",

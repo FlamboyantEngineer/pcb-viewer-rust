@@ -81,6 +81,10 @@ and the test modules in those files.
   (PV-ASM-3.4). It is off by default, and then no input goes there.
 - **3.7** A pan ends where the target is about the size of the scene and half the view beside it. A camera
   that the host puts farther out stays there.
+- **3.8** `Scene3dView::view_cube` shows a cube in the upper right corner that turns with the view. A click
+  on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
+  along the diagonal, as `OrbitCamera::look_from` does. The front is −Y. The view keeps its target and its
+  distance and gets nothing of the click. Off by default.
 
 ## PV-V3D-4 Look
 

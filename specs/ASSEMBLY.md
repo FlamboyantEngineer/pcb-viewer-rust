@@ -121,32 +121,43 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
 - **6.1** Two planes touch face to face. The offset is the gap along the normal of the target and can be
   negative. Reversed, both face the same way.
 - **6.2** Two straight edges come to lie on one line.
-- **6.3** Two circles, two cylinders or one of each get one axis, whatever their radii. For edges and
+- **6.3** Two cylinders, or a cylinder and a circle, get one axis, whatever their radii. Two circles as in 6.7. For edges and
   axes the offset moves the part on along the target. They run in the nearer direction, or in the other one when
   reversed.
 - **6.4** Other pairs are `Incompatible`. Shapes that are not known well enough say `Unsupported` or
   `Ambiguous`.
-- **6.5** The part turns by the smallest angle about its pivot and moves the shortest way. What the pair
+- **6.5** Two shapes of one kind: the part turns by the smallest angle about its pivot and moves the
+  shortest way. What the pair
   leaves free stays: the place along a face, along an edge or along an axis, and as far as the turn
   allows the angle about it.
+- **6.6** A straight edge or a circle and a plane, either one of them on the moving part: the part moves
+  along the normal of the plane until the two touch, and never turns. So the rim of a cylinder that stands
+  on the plane goes where its end face would. An edge that is not parallel to the plane touches it with its
+  nearest point, and an arc counts as its whole circle. The offset is the gap on the outer side of the
+  plane. Reversed changes nothing.
+- **6.7** Two circles get one axis and one middle, whatever their radii: the rim of a hole lies on the end
+  of the post. The offset takes them apart along the axis.
 
 ## PV-ASM-7 Align mode
 
-- **7.1** `begin_align` starts with the selected instance. The handles go away until it ends.
+- **7.1** `begin_align` needs no selection. What is picked first goes to what is picked second: the first
+  pick is the source, its instance is the one that moves, and it becomes the selected one. The handles go
+  away until the mode ends.
 - **7.2** Hovering shows the face or edge that a click takes. An edge within 6 points comes before the face
   beside it. `AssemblySettings::filter` leaves faces or edges out. Source, target and what is hovered
   have their own colours. `align_pick` takes a feature by its name and does the same as a click.
-- **7.3** The source is on the moving instance and the target on another one. `align_state` tells the step,
+- **7.3** A source on an instance that is locked or cannot be moved is refused (3.8, 1.5). With a source
+  chosen, a pick on another instance is the target, and one on the moving instance another source. `align_state` tells the step,
   the picks and the pose that is shown; `eligible_features` lists what fits the step. A pick that cannot be
   used is told as `Refused` with the reason, and those before stay. Either can be chosen again at any
-  time (`align_again`), and the camera moves as always.
+  time (`align_again`), the source on any instance, and the camera moves as always.
 - **7.4** With both chosen the instance is shown where it goes, worked out from where it was at the start.
-  `apply_align` ends the mode with one `Committed`. Escape and `cancel_gesture` put the instance back at
+  The gesture has its `Began` with the first source. `apply_align` ends the mode with one `Committed`. Escape and `cancel_gesture` put the instance back at
   every step, also after `set_data` with a scene that was made from the one shown (3.9). Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
   the target moves later, the aligned instance stays.
 - **7.5** Offset and direction (`set_alignment`) can change at every step.
-- **7.6** While the mode is on, `begin_align` and moves of the instance by the host are refused as `Busy`.
-  Another instance can be moved, and the shown pose follows it.
+- **7.6** While the mode is on, `begin_align` is refused as `Busy`, and so are another selection and moves of
+  the moving instance by the host once there is a source. Another instance can be moved, and the shown pose follows it.
 - **7.7** Hidden parts cannot be chosen, nor edges that something covers. The face that a cut leaves is no
   feature.
 

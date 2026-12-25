@@ -289,11 +289,14 @@ impl Script {
             same("the way the bottom faces", normal, [0.0, 0.0, -1.0])?;
             let z = bottom.point([0.0, 0.0, -0.8])[2];
             same("the height of the bottom", [0.0, 0.0, z], [0.0, 0.0, 5.0])?;
-            v.view.assembly.filter = FeatureFilter::Edges;
             v.view.begin_align().map_err(|e| e.to_string())
         });
-        s.click(BOARD_1, [HOLE[0] - 1.1, HOLE[1], 0.8]);
-        s.run(|v| step(v, AlignStep::Target));
+        // The wall of the hole, so that the board keeps its height: two rims would meet.
+        s.click(BOARD_1, [HOLE[0], HOLE[1] + 1.1, 0.5]);
+        s.run(|v| {
+            v.view.assembly.filter = FeatureFilter::Edges;
+            step(v, AlignStep::Target)
+        });
         s.click(STANDOFF, [0.0, -1.1, 5.0]);
         s.run(|v| {
             step(v, AlignStep::Ready)?;

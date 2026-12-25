@@ -8,7 +8,7 @@ use pcb_scene3d::nearest::{Soup, nearest};
 
 use super::solid::{DIGITS, Solid, Solids, rounding, stretch};
 use super::{
-    Anchor, BodyId, BodyPart, Direction, MeasureError, Measurement, Method, Quantity, Query,
+    Anchor, BodyId, BodyPart, Direction, MeasureError, Measurement, Method, Quantity, Query, Spot,
     Subject,
 };
 use crate::assembly::{Certainty, Feature, FeatureId, Features, Shape};
@@ -104,7 +104,9 @@ impl Measurer {
         if !all.all(|v| v.is_finite()) {
             return Err(MeasureError::Range);
         }
+        let centers = self.centers(scene, features, query).map(Box::new);
         Ok(Measurement {
+            centers,
             query: query.clone(),
             value: found.value,
             unit: query.quantity.unit(),
@@ -118,6 +120,35 @@ impl Measurer {
 }
 
 impl Measurer {
+    /// A clearance once more, from the middles and axes of what is round. `None` when nothing is, or
+    /// when that has no value.
+    fn centers(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        query: &Query,
+    ) -> Option<Measurement> {
+        if query.quantity != Quantity::Clearance {
+            return None;
+        }
+        let mut middle = |subject: &Subject| {
+            let Subject::Feature(id) = subject else {
+                return *subject;
+            };
+            match features.get(scene, *id).map(|f| f.shape) {
+                Ok(Shape::Circle { .. }) => Subject::Spot(*id, Spot::Center),
+                Ok(Shape::Cylinder { .. }) => Subject::Axis(*id),
+                _ => *subject,
+            }
+        };
+        let subjects: Vec<Subject> = query.subjects.iter().map(&mut middle).collect();
+        if subjects == query.subjects {
+            return None;
+        }
+        self.measure(scene, features, &Query::new(Quantity::Clearance, subjects))
+            .ok()
+    }
+
     /// Whether a quantity can be measured of a subject, whatever the other one is. The triangles of a
     /// body are put in order only for a value.
     ///
@@ -412,8 +443,16 @@ impl Ask<'_> {
             return Err(MeasureError::Same);
         }
         let is_axis = |s: &Subject| matches!(s, Subject::Axis(_));
-        if is_axis(a) || is_axis(b) {
-            return self.axis_clearance(a, b);
+        let has_extent = |s: &Subject| matches!(s, Subject::Feature(_) | Subject::Body(_));
+        match (a, b) {
+            (Subject::Axis(id), other) if has_extent(other) => {
+                return self.axis_to_solid(*id, other, true);
+            }
+            (other, Subject::Axis(id)) if has_extent(other) => {
+                return self.axis_to_solid(*id, other, false);
+            }
+            _ if is_axis(a) || is_axis(b) => return self.axis_clearance(a, b),
+            _ => {}
         }
         let ((solid_a, at_a), (solid_b, at_b)) = (self.solid(a)?, self.solid(b)?);
         let found = nearest(
@@ -434,6 +473,37 @@ impl Ask<'_> {
         let grain = solid_a.grain * stretch(&at_a.is) + solid_b.grain * stretch(&at_b.is);
         between.touches = found.distance <= grain;
         Ok(between)
+    }
+
+    /// From an endless line to a face, an edge or a body.
+    fn axis_to_solid(
+        &mut self,
+        id: FeatureId,
+        other: &Subject,
+        is_first: bool,
+    ) -> Result<Found, MeasureError> {
+        /// Longer than any assembly, in millimetres, and short enough for the digits of `f64`.
+        const ENDLESS: f64 = 1e5;
+        let (line, tilt) = self.axis(id)?;
+        let (solid, at) = self.solid(other)?;
+        let (on, along) = line.is;
+        let [from, to] = [-ENDLESS, ENDLESS].map(|far| add(on, scaled(along, far)));
+        let still = Transform::IDENTITY;
+        let found = nearest(
+            &Soup::new([[from, to, to]]),
+            still.matrix(),
+            &solid.soup,
+            at.is.matrix(),
+        )
+        .ok_or(MeasureError::NoGeometry)?;
+        let tolerance = line.tolerance + at.tolerance + swing(line.is, found.a, tilt);
+        let (p, q) = if is_first {
+            (found.a, found.b)
+        } else {
+            (found.b, found.a)
+        };
+        let method = line.method.max(at.method);
+        Ok(Found::between(found.distance, p, q, method, tolerance))
     }
 
     /// From an endless line to a point or to another one.
