@@ -1,6 +1,7 @@
 //! The scenes of the cases. Lengths are in millimetres.
 
 use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use ecad_field::geometry::{add, dot, length, scaled, sub, unit};
 use ecad_field::{ColorScale, FieldError, FieldInfo, FrameId, Palette, Plane, Samples, V3};
@@ -491,7 +492,7 @@ fn through_sphere(
     let shape = sphere(center, radius);
     let out = |p: &V3| dot(field(*p), scaled(sub(*p, center), 1.0 / radius)) as f32;
     let values = Samples::new(shape.0.iter().map(out).collect::<Vec<_>>());
-    surface(scene, info, scale, &shape, values).map(std::sync::Arc::new)
+    surface(scene, info, scale, &shape, values).map(Arc::new)
 }
 
 fn charge() -> Result<Lesson, FieldError> {
@@ -714,7 +715,7 @@ fn induction() -> Result<Lesson, FieldError> {
         color: ELECTRIC,
     };
     let path = ring(LOOP, 0.0, 720);
-    let (shown_in, colors) = (std::sync::Arc::clone(&scene), scale.clone());
+    let (shown_in, colors) = (Arc::clone(&scene), scale.clone());
     let moments = Moments::new(move |frame| {
         let (scene, scale) = (&shown_in, &colors);
         let at = angle(frame);
@@ -736,7 +737,7 @@ fn induction() -> Result<Lesson, FieldError> {
         let sum = along(&path, |p| induced(omega, at, p).1);
         let flux = |at: f64| through_disc(CORE, 0.0, |p| induced(omega, at, p).0);
         Ok(Moment {
-            surfaces: vec![std::sync::Arc::new(shown)],
+            surfaces: vec![Arc::new(shown)],
             arrows: vec![b, e],
             rows: vec![
                 row("∮ E · dl along the loop", sum, "mV"),
@@ -834,6 +835,7 @@ fn displacement() -> Result<Lesson, FieldError> {
         .with_unit("nT")
         .with_opacity(0.6)?;
     let plane = swinging_slice(
+        &scene,
         info("B across", "nT", FrameId::default()),
         &scale,
         &upright()?,
@@ -859,7 +861,7 @@ fn displacement() -> Result<Lesson, FieldError> {
     let sums = [HIGH, 0.0].map(|z| along(&ring(LOOP, z, 720), around_wire));
     // V mm at the peak of E.
     let through = through_disc(ROUND_PLATE, 0.0, |p| in_gap(omega, p));
-    let shown_in = std::sync::Arc::clone(&scene);
+    let shown_in = Arc::clone(&scene);
     let moments = Moments::new(move |frame| {
         let scene = &shown_in;
         let (sin, cos) = angle(frame).sin_cos();
@@ -888,7 +890,7 @@ fn displacement() -> Result<Lesson, FieldError> {
         let flux = |at: f64| through * at.sin();
         let term = MU_0 * EPSILON_0 * change(omega, angle(frame), flux) * 1e-6;
         Ok(Moment {
-            planes: vec![plane.at(scene, frame)?],
+            planes: vec![Arc::new(plane.turned(frame)?)],
             arrows: vec![b, e, i],
             rows: vec![
                 row("∮ B · dl around the wire", sums[0] * cos, "nT mm"),
@@ -926,7 +928,7 @@ fn displacement() -> Result<Lesson, FieldError> {
 fn over((layer, key): Vectors) -> Vectors {
     let mut layer = (*layer).clone();
     layer.on_top = true;
-    (std::sync::Arc::new(layer), key)
+    (Arc::new(layer), key)
 }
 
 /// The electric constant times the magnetic one, in s²/m².
@@ -958,6 +960,7 @@ fn wave() -> Result<Lesson, FieldError> {
     let area = [[-20.0, -HIGH], [20.0, HIGH]];
     let parts = |field: &dyn Fn(f64, f64) -> f64, x: f64| [field(x, 0.0), field(x, PI / 2.0)];
     let e_plane = swinging_slice(
+        &scene,
         info("E along z", "V/m", FrameId::default()),
         &e_scale,
         &upright()?,
@@ -965,6 +968,7 @@ fn wave() -> Result<Lesson, FieldError> {
         |p| parts(&electric, p[0]),
     )?;
     let b_plane = swinging_slice(
+        &scene,
         info("B along y", "nT", FrameId::default()),
         &b_scale,
         &flat,
@@ -972,7 +976,7 @@ fn wave() -> Result<Lesson, FieldError> {
         |p| parts(&magnetic, p[0]),
     )?;
     let places: Vec<V3> = (-19..=19).map(|x| [f64::from(x), 0.0, 0.0]).collect();
-    let shown_in = std::sync::Arc::clone(&scene);
+    let shown_in = Arc::clone(&scene);
     let moments = Moments::new(move |frame| {
         let scene = &shown_in;
         let at = angle(frame);
@@ -1000,7 +1004,10 @@ fn wave() -> Result<Lesson, FieldError> {
         let later = |f: &dyn Fn(f64, f64) -> f64| change(omega, at, |t| f(0.0, t));
         // In units that keep both sides of an equation of one size.
         Ok(Moment {
-            planes: vec![e_plane.at(scene, frame)?, b_plane.at(scene, frame)?],
+            planes: vec![
+                Arc::new(e_plane.turned(frame)?),
+                Arc::new(b_plane.turned(frame)?),
+            ],
             arrows: vec![over(e), over(b)],
             rows: vec![
                 row("∂E/∂x", slope(&electric) * 1e-3, "kV/m²"),

@@ -153,47 +153,24 @@ pub fn slice(
     )?))
 }
 
-/// A flat box whose colours swing.
-#[derive(Debug, Clone)]
-pub struct Swing {
-    info: FieldInfo,
-    scale: ColorScale,
-    grid: Grid2,
-    cycle: Cycle,
-}
-
-impl Swing {
-    pub fn at(&self, scene: &Scene3dData, frame: &FrameId) -> Result<Arc<FieldPlane>, FieldError> {
-        let samples = self.cycle.at(frame.phase.unwrap_or(0.0));
-        let info = FieldInfo {
-            frame: *frame,
-            ..self.info.clone()
-        };
-        let grid = Arc::new(self.grid.with_samples(samples)?);
-        FieldPlane::grid(scene, info, self.scale.clone(), &grid).map(Arc::new)
-    }
-}
-
-/// A [`slice`] at every moment of a turn, from the parts that go with the cosine and the sine.
+/// A [`slice`] to be [turned](FieldPlane::turned) to any moment, from the parts that go with the cosine
+/// and the sine.
 pub fn swinging_slice(
+    scene: &Scene3dData,
     info: FieldInfo,
     scale: &ColorScale,
     plane: &Plane,
     [from, to]: [[f64; 2]; 2],
     value: impl Fn(V3) -> [f64; 2],
-) -> Result<Swing, FieldError> {
+) -> Result<FieldPlane, FieldError> {
     let mut parts = Vec::new();
     let grid = Grid2::over(plane, from, to, [FINE, FINE], |p| {
         parts.push(value(p).map(|v| v as f32));
         Reading::Value(0.0_f32)
     })?;
     let cycle = Cycle::number(&Samples::<Complex>::new(parts), TimeSign::Minus);
-    Ok(Swing {
-        info,
-        scale: scale.clone(),
-        grid,
-        cycle,
-    })
+    let grid = Arc::new(grid.with_samples(cycle.at(0.0))?);
+    FieldPlane::grid(scene, info, scale.clone(), &grid)
 }
 
 /// A surface of its own triangles with a value at each corner.
