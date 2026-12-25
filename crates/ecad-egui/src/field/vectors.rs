@@ -33,9 +33,9 @@ mod work;
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
-use ecad_field::arrows::{Arrow, Still};
+use ecad_field::arrows::Arrow;
 use ecad_field::geometry::{add, length, scaled, sub, unit};
 use ecad_field::trace::{FieldLine, Origin};
 use ecad_field::{
@@ -157,7 +157,34 @@ pub(crate) struct Dot {
     pub at: V3,
     pub reading: Reading,
     pub sample: usize,
+    /// What the mark of a sample lies on. `None` for a vector of 0.
+    pub on: Option<Ground>,
 }
+
+/// The surface under the mark of a sample.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Ground {
+    /// Across the surface, of length 1.
+    pub normal: V3,
+    /// About how far one mark lies from the next, millimetres.
+    pub apart: f64,
+}
+
+/// Half the width of the dot of a vector of 0, points.
+const DOT: f32 = 2.0;
+
+impl Dot {
+    /// Half its width in points where a point is this many millimetres. Marks stay apart from each
+    /// other. `line.vert` does the same.
+    pub fn half(&self, point: f64) -> f32 {
+        self.on.map_or(DOT, |on| {
+            ((on.apart / point) as f32 * 0.38).clamp(0.8, LARGEST_MARK)
+        })
+    }
+}
+
+/// Half the width of the largest mark, points.
+pub(crate) const LARGEST_MARK: f32 = 3.0;
 
 #[derive(Debug)]
 pub(crate) enum Shape {
@@ -168,8 +195,29 @@ pub(crate) enum Shape {
         made: StreamLines,
         style: LineStyle,
         heads: Vec<Head>,
-        runs: Vec<Run>,
     },
+}
+
+/// A shape and what follows from it, worked out when it is first asked for.
+#[derive(Debug)]
+pub(crate) struct Glyphs {
+    shape: Shape,
+    runs: OnceLock<Vec<Run>>,
+    stats: OnceLock<Stats>,
+}
+
+/// A layer to draw or to pick from.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Drawn<'a> {
+    pub layer: &'a VectorLayer,
+    /// The dots that count, in order. `None` for all.
+    pub only: Option<&'a [Range<usize>]>,
+}
+
+impl<'a> From<&'a VectorLayer> for Drawn<'a> {
+    fn from(layer: &'a VectorLayer) -> Self {
+        Self { layer, only: None }
+    }
 }
 
 /// A kind of glyph, with an instance for each.
@@ -181,43 +229,80 @@ pub(crate) enum Part {
     Heads,
 }
 
-/// Pieces of a line that follow each other, and a ball that holds them.
+/// Glyphs of one kind that follow each other, and a ball that holds their places.
 #[derive(Debug, Clone)]
 pub(crate) struct Run {
+    pub part: Part,
+    /// The line, for pieces.
     pub line: usize,
     pub from: Range<usize>,
     pub centre: V3,
     pub radius: f64,
 }
 
-/// Pieces in a run.
-const RUN: usize = 64;
-
-fn runs(shape: &Shape) -> Vec<Run> {
-    let mut out = Vec::new();
-    for (line, l) in shape.lines().iter().enumerate() {
-        for start in (0..l.points.len()).step_by(RUN) {
-            let from = start..start + RUN;
-            let mut low = [f64::INFINITY; 3];
-            let mut high = [f64::NEG_INFINITY; 3];
-            for p in shape.pieces(line, from.clone()).flat_map(|s| s.ends) {
-                low = std::array::from_fn(|k| low[k].min(p[k]));
-                high = std::array::from_fn(|k| high[k].max(p[k]));
-            }
-            if low[0] <= high[0] {
-                out.push(Run {
-                    line,
-                    from,
-                    centre: scaled(add(low, high), 0.5),
-                    radius: length(sub(high, low)) / 2.0,
-                });
-            }
-        }
+impl Run {
+    /// `size` is how far a glyph reaches from its places, millimetres. `None` without places.
+    fn new(
+        (part, line): (Part, usize),
+        from: Range<usize>,
+        places: impl Iterator<Item = V3>,
+        size: f64,
+    ) -> Option<Self> {
+        let none = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let (low, high) = places.fold(none, |(low, high), p| {
+            (
+                std::array::from_fn(|k| low[k].min(p[k])),
+                std::array::from_fn(|k| high[k].max(p[k])),
+            )
+        });
+        (low[0] <= high[0]).then(|| Self {
+            part,
+            line,
+            from,
+            centre: scaled(add(low, high), 0.5),
+            radius: length(sub(high, low)) / 2.0 + size,
+        })
     }
-    out
 }
 
-fn usable(p: V3) -> bool {
+/// Pieces of a line in a run, and other glyphs in one.
+const PIECES: usize = 64;
+const RUN: usize = 8;
+
+/// The radius of an arrow's head as a part of its length, as in `arrow.vert`.
+pub(crate) const HEAD: f64 = 0.11;
+
+fn runs(shape: &Shape) -> Vec<Run> {
+    let few = |count: usize, most: usize| {
+        let starts = (0..count).step_by(most);
+        starts.map(move |s| s..(s + most).min(count))
+    };
+    let lines = shape.lines().iter().enumerate();
+    let pieces = lines.flat_map(|(line, l)| {
+        few(l.points.len(), PIECES).filter_map(move |from| {
+            let places = shape.pieces(line, from.clone()).flat_map(|s| s.ends);
+            Run::new((Part::Pieces, line), from, places, 0.0)
+        })
+    });
+    let arrows = few(shape.count(Part::Arrows), RUN).filter_map(|from| {
+        let all = || from.clone().filter_map(|i| shape.arrow(i));
+        let size = all().map(|a| length(a.vector)).fold(0.0, f64::max) * HEAD;
+        let places = all().flat_map(|a| [a.from, a.tip()]);
+        Run::new((Part::Arrows, 0), from.clone(), places, size)
+    });
+    let dots = few(shape.count(Part::Dots), RUN).filter_map(|from| {
+        let places = from.clone().filter_map(|i| Some(shape.dot(i)?.at));
+        Run::new((Part::Dots, 0), from.clone(), places, 0.0)
+    });
+    let heads = few(shape.count(Part::Heads), RUN).filter_map(|from| {
+        let places = shape.heads().get(from.clone())?.iter().map(|h| h.at);
+        Run::new((Part::Heads, 0), from, places, 0.0)
+    });
+    pieces.chain(dots).chain(arrows).chain(heads).collect()
+}
+
+/// Whether a place can be drawn.
+pub(crate) fn usable(p: V3) -> bool {
     p.iter().all(|v| (*v as f32).is_finite())
 }
 
@@ -231,33 +316,52 @@ impl Shape {
         }
     }
 
-    /// The arrows that can be drawn.
-    pub fn arrows(&self) -> impl Iterator<Item = &Arrow> {
-        let items = match self {
-            Self::Arrows(a) => a.items.as_slice(),
-            Self::Dots(_) | Self::Lines { .. } => &[],
+    /// How many arrows, dots or heads it has, with those that cannot be drawn.
+    fn count(&self, part: Part) -> usize {
+        match (self, part) {
+            (Self::Arrows(a), Part::Arrows) => a.items.len(),
+            (Self::Arrows(a), Part::Dots) => a.zero.len(),
+            (Self::Dots(dots), Part::Dots) => dots.len(),
+            (Self::Lines { heads, .. }, Part::Heads) => heads.len(),
+            _ => 0,
+        }
+    }
+
+    /// An arrow, if it can be drawn.
+    pub fn arrow(&self, i: usize) -> Option<&Arrow> {
+        let Self::Arrows(a) = self else {
+            return None;
         };
-        let drawn = |a: &&Arrow| {
+        a.items.get(i).filter(|a| {
             usable(a.from)
                 && usable(a.vector)
                 && length(a.vector.map(|v| f64::from(v as f32))) > 0.0
-        };
-        items.iter().filter(drawn)
+        })
     }
 
-    /// The dots, among them the vectors of 0.
-    pub fn dots(&self) -> impl Iterator<Item = Dot> {
-        let (zero, dots): (&[Still], &[Dot]) = match self {
-            Self::Arrows(a) => (&a.zero, &[]),
-            Self::Dots(dots) => (&[], dots),
-            Self::Lines { .. } => (&[], &[]),
+    /// The arrows that can be drawn.
+    pub fn arrows(&self) -> impl Iterator<Item = &Arrow> {
+        (0..self.count(Part::Arrows)).filter_map(|i| self.arrow(i))
+    }
+
+    /// A dot, among them the vectors of 0, if it can be drawn.
+    pub fn dot(&self, i: usize) -> Option<Dot> {
+        let dot = match self {
+            Self::Arrows(a) => a.zero.get(i).map(|s| Dot {
+                at: s.at,
+                reading: Reading::Value(0.0),
+                sample: s.sample,
+                on: None,
+            }),
+            Self::Dots(dots) => dots.get(i).copied(),
+            Self::Lines { .. } => None,
         };
-        let zero = zero.iter().map(|s| Dot {
-            at: s.at,
-            reading: Reading::Value(0.0),
-            sample: s.sample,
-        });
-        zero.chain(dots.iter().copied()).filter(|s| usable(s.at))
+        dot.filter(|d| usable(d.at))
+    }
+
+    /// The dots that can be drawn.
+    pub fn dots(&self) -> impl Iterator<Item = Dot> {
+        (0..self.count(Part::Dots)).filter_map(|i| self.dot(i))
     }
 
     pub fn segments(&self) -> impl Iterator<Item = Segment> {
@@ -290,14 +394,6 @@ impl Shape {
                 readings: [read(first), read(first + 1)],
             })
         })
-    }
-
-    /// Runs of pieces with a ball around each, to pass over most of a line at once.
-    pub fn runs(&self) -> &[Run] {
-        match self {
-            Self::Arrows(_) | Self::Dots(_) => &[],
-            Self::Lines { runs, .. } => runs,
-        }
     }
 
     pub fn heads(&self) -> &[Head] {
@@ -387,11 +483,9 @@ pub struct VectorLayer {
     quantity: Quantity,
     paint: VectorPaint,
     on: Arc<[MeshId]>,
-    shape: Arc<Shape>,
+    glyphs: Arc<Glyphs>,
     /// Names the shape for the buffers made of it.
     pub(crate) version: u64,
-    /// Half the width of a dot, points.
-    pub(crate) dot: f32,
     /// Whether it is drawn and probed.
     pub visible: bool,
     /// Drawn over everything and probed through everything, to look for what is hidden.
@@ -418,9 +512,12 @@ impl VectorLayer {
             quantity: Quantity::Field,
             paint,
             on: Arc::default(),
-            shape: Arc::new(shape),
+            glyphs: Arc::new(Glyphs {
+                shape,
+                runs: OnceLock::new(),
+                stats: OnceLock::new(),
+            }),
             version: VERSIONS.fetch_add(1, Ordering::Relaxed),
-            dot: pick::DOT,
             visible: true,
             on_top: false,
         }
@@ -469,11 +566,10 @@ impl VectorLayer {
             made: lines,
             style,
             heads: Vec::new(),
-            runs: Vec::new(),
         };
-        let made = (heads(&shape, style.heads_mm), runs(&shape));
-        if let Shape::Lines { heads, runs, .. } = &mut shape {
-            (*heads, *runs) = made;
+        let made = heads(&shape, style.heads_mm);
+        if let Shape::Lines { heads, .. } = &mut shape {
+            *heads = made;
         }
         Ok(Self::new(scene, info, snapshot, shape, paint))
     }
@@ -542,7 +638,7 @@ impl VectorLayer {
 
     /// What it shows.
     pub fn kind(&self) -> VectorKind {
-        match &*self.shape {
+        match self.shape() {
             Shape::Arrows(_) | Shape::Dots(_) => VectorKind::Arrows(self.quantity),
             Shape::Lines { made, .. } => match made.origin {
                 Origin::Traced => VectorKind::Lines(self.quantity),
@@ -553,7 +649,7 @@ impl VectorLayer {
 
     /// Counts and bounds of the magnitudes, for an automatic scale and the legend.
     pub fn stats(&self) -> Stats {
-        match &*self.shape {
+        *self.glyphs.stats.get_or_init(|| match self.shape() {
             Shape::Arrows(a) => {
                 let zero = a.zero.iter().map(|_| 0.0);
                 let all = a.items.iter().map(|a| a.magnitude).chain(zero);
@@ -564,16 +660,21 @@ impl VectorLayer {
                 let lines = made.lines.iter().filter_map(|l| l.magnitudes.as_ref());
                 Stats::of(lines.flat_map(Samples::iter))
             }
-        }
+        })
     }
 
     pub(crate) fn shape(&self) -> &Shape {
-        &self.shape
+        &self.glyphs.shape
+    }
+
+    /// Its glyphs in runs with a ball around each, to pass over most of them at once.
+    pub(crate) fn runs(&self) -> &[Run] {
+        self.glyphs.runs.get_or_init(|| runs(self.shape()))
     }
 
     /// Tells whether any layer with this shape is left.
-    pub(crate) fn held(&self) -> Weak<Shape> {
-        Arc::downgrade(&self.shape)
+    pub(crate) fn held(&self) -> Weak<Glyphs> {
+        Arc::downgrade(&self.glyphs)
     }
 
     /// Whether it may be shown in this scene while `now` is what the host shows.
@@ -628,6 +729,15 @@ mod tests {
         let l = lines(vec![[0.0; 3], [1e6, 0.0, 0.0]], 1e-6);
         let n = l.shape().heads().len();
         assert!((49_000..=50_001).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn magnitudes_are_counted_once_for_a_layer_and_its_copies() {
+        let made = lines(vec![[1.0; 3], [2.0; 3]], 0.0);
+        let copy = made.clone().with_paint(VectorPaint::Flat([9; 3]));
+        let stats = made.stats();
+        assert_eq!(stats.bounds, Some((1.0, 2.0)));
+        assert_eq!(copy.glyphs.stats.get(), Some(&stats));
     }
 
     #[test]

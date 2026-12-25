@@ -9,7 +9,7 @@ use egui::{Pos2, Rect};
 use super::samples::{MarkFrame, Marks};
 use super::{Clip, Filter, PickKey, Projection, Remembered, Scene3dData, Scene3dView};
 use crate::field::vectors::pick::{Sight, pick};
-use crate::field::vectors::{self, VectorLayer, VectorProbe};
+use crate::field::vectors::{self, Drawn, VectorLayer, VectorProbe};
 
 /// Millimetres by which arrows and lines are drawn nearer to the eye than they are, so that those
 /// on copper are seen through its coating. Far less than a layer of laminate is thick.
@@ -55,9 +55,11 @@ impl VectorFrame {
     }
 
     /// Those over everything, or those that are hidden by what is before them.
-    pub fn layers(&self, on_top: bool) -> Vec<&VectorLayer> {
+    pub fn layers(&self, on_top: bool) -> Vec<Drawn<'_>> {
         let all = self.drawn().map(|(_, l)| &*l.0);
-        all.filter(|l| l.on_top == on_top).collect()
+        all.filter(|l| l.on_top == on_top)
+            .map(Drawn::from)
+            .collect()
     }
 }
 
@@ -127,6 +129,7 @@ impl Scene3dView {
             eye: [eye.0[0], eye.0[1], eye.0[2], eye.1],
             lift: LIFT,
             clip: Clip::kept(self.clip.as_ref().filter(|c| c.cuts_everything())),
+            flat: false,
         };
         VectorFrame {
             marks: self.mark_frame(&sight, shown),
@@ -151,7 +154,7 @@ impl Scene3dView {
         let (fields, data) = (self.field_frame(1.0), Arc::clone(&self.data));
         let surfaces = LazyCell::new(|| fields.candidates(&data, shown));
         let seen = |p: V3, front: f64| self.sees(&surfaces, p, f64::from(LIFT) + front);
-        let drawn = vectors.drawn().map(|(i, l)| (i, &*l.0));
+        let drawn = vectors.drawn().map(|(i, l)| (i, Drawn::from(&*l.0)));
         let probe = pick(&vectors.sight, drawn, at, seen);
         self.vectors.last.put(key, probe.map(|p| p.0))
     }

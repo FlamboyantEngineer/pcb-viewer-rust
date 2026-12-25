@@ -7,7 +7,7 @@ need no view, so they can run on another thread. `ecad-egui` draws the results i
 
 Sources: `crates/ecad-field/src/` (`gaps.rs`, `hotspot.rs`, `profile.rs`) and
 `crates/ecad-egui/src/` (`field/diagnostics.rs`, `field/edges.rs`, `field/places.rs`,
-`field/profile.rs`, `scene3d/marks.rs`, `scene3d/profile.rs`). Tests: the test modules in those files
+`field/profile.rs`, `scene3d/samples.rs`, `scene3d/profile.rs`). Tests: the test modules in those files
 and `crates/ecad-egui/tests/diagnostics.rs`.
 
 A sample is a number the host gave: at a vertex, for a triangle, for a cell or at a point of a grid.
@@ -38,7 +38,13 @@ Places are in the scene, in millimetres with Z up.
 - **46.5** `MarkChoice` picks samples without a value, or those near a place.
 - **46.6** A mark has the colour of its value or the sign of the reason to have none. `mark_at` and
   `Scene3dEvents::mark` name the sample and give its value as the host gave it.
-- **46.7** Marks that do not change are uploaded once and ask for no frame.
+- **46.7** Marks that do not change are uploaded once and ask for no frame. Those of all bodies are drawn
+  together.
+- **46.8** A mark is hidden by what is before it, also by a surface close above its own while the whole
+  board is in view. On its own surface it is seen whole at any angle.
+- **46.9** `LayerPlaces` keeps where the samples of a layer lie. Marks, gaps and hotspots of the next frame
+  are read from it without a look at the triangles. It is refused for a layer whose samples lie
+  elsewhere.
 
 ## PV-FIELD-47 Places without a value
 
@@ -56,6 +62,7 @@ Places are in the scene, in millimetres with Z up.
   samples with their exact value, place, unit and number. Two are at least the separation apart.
 - **48.2** A sample of a grid counts only where the surface is. Given the scene shown, samples on hidden
   layers do not count.
+  Samples that two grids share at different places count at both.
 - **48.3** `Scene3dView::hotspots` marks them with a diamond. One that something hides is an empty
   outline. One on a hidden layer or in front of the clip is not shown.
 
@@ -69,12 +76,15 @@ Places are in the scene, in millimetres with Z up.
 - **49.4** No value is made up between two places that have one.
 - **49.5** For a plane the line is moved into it.
 - **49.6** `profile_plot` draws the values over the distance with their unit. The curve ends at a gap,
-  whose reason is written on the background. It gives the place under the pointer.
+  whose reason is written on the background, and where a phase begins its next turn on the scale. It
+  gives the place under the pointer.
 - **49.7** `Scene3dView::profile` draws the line, dotted where it has no value, and marks one place.
 - **49.8** `Scene3dView::scale_bar` draws a length in a parallel projection. In perspective there is no one
   scale and no bar.
 - **49.9** The example `field-viewer` saves beside every picture the words that take it again: the cameras,
   the field and its phase, the planes, what is shown and the size of the window.
+- **49.10** `FieldLayer::profile_places` keeps where the line meets the surfaces, to read the profile of the
+  next frame there.
 
 ## Known gaps
 

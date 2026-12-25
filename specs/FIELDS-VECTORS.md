@@ -93,14 +93,16 @@ computes a field quantity.
 ## PV-FIELD-35 Probes
 
 - **35.1** `Scene3dEvents::vector` and `ViewEvents::vector` name the arrow or line under the pointer,
-  within 3 points beside it; `vector_clicked` the one clicked. `vector_at` asks without the pointer.
+  within 3 points beside it, on the head of an arrow as on its shaft; `vector_clicked` the one clicked. `vector_at` asks without the pointer.
 - **35.2** A probe has the vector, the magnitude, the unit, the frame, the place, and the sample or the
   line. The vector of an arrow is that of its sample, whatever the length drawn.
 - **35.3** On a line the magnitude is mixed between its points, and missing beside a point without
   one. The vector of a traced line has the direction of the line. A supplied path has none.
 - **35.4** What a surface hides is not picked, by the rules for probes on surfaces: see-through
   surroundings hide nothing. A layer drawn over everything is always picked.
-- **35.5** Of several under the pointer the nearest to the eye is picked.
+- **35.5** Of several under the pointer the nearest to the eye is picked, and of those at one place the
+  last of the last layer, which is drawn on top. The 2D view draws without depth, so there it is the
+  last drawn, whatever the height.
 - **35.6** `Scene3dView::surface_at` gives the visible surface also when no field is shown, as a place
   to trace from.
 

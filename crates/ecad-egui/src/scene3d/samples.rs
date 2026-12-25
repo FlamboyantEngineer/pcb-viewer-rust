@@ -1,19 +1,16 @@
 //! The marks of samples in the 3D view.
 
 use std::cell::LazyCell;
+use std::ops::Range;
 use std::sync::Arc;
 
 use ecad_field::V3;
 use egui::{Pos2, Rect};
 
 use super::{Clip, Filter, PickKey, Remembered, Scene3dView};
-use crate::field::diagnostics::LARGEST;
 use crate::field::vectors::pick::{Sight, pick};
-use crate::field::vectors::{VectorItem, VectorLayer};
+use crate::field::vectors::{Drawn, VectorItem, VectorLayer};
 use crate::field::{MarkProbe, SampleMarks, same_layers};
-
-/// Most millimetres by which marks are drawn nearer to the eye than they are.
-const MOST_LIFT: f32 = 0.5;
 
 /// The marks of a view.
 #[derive(Default)]
@@ -22,30 +19,51 @@ pub(super) struct Marks {
     pub last: Remembered<PickKey, Option<MarkProbe>>,
 }
 
-/// The place of some marks in the list of the view, of their group in them, and the marks.
-type Dots = (usize, usize, VectorLayer);
+/// Some marks by their place in the list of the view, and which of them.
+type Chosen = (usize, Vec<Range<usize>>);
 
 /// The marks of one frame: those on meshes that the clip leaves whole, then those it cuts.
 pub(super) struct MarkFrame {
-    whole: Vec<Dots>,
-    cut: Vec<Dots>,
+    list: Vec<Arc<SampleMarks>>,
+    whole: Vec<Chosen>,
+    cut: Vec<Chosen>,
     sights: [Sight; 2],
 }
 
 impl MarkFrame {
-    fn lists(&self) -> [(&[Dots], &Sight); 2] {
+    /// What to draw and how it is seen, with the places in the list of the view.
+    fn seen(&self) -> impl Iterator<Item = (Vec<(usize, Drawn<'_>)>, &Sight)> {
         let [whole, cut] = &self.sights;
         [(&self.whole, whole), (&self.cut, cut)]
+            .into_iter()
+            .filter(|(some, _)| !some.is_empty())
+            .map(|(some, sight)| {
+                let drawn = some.iter().filter_map(|(i, only)| {
+                    let layer = self.list.get(*i)?.dots();
+                    let only = Some(only.as_slice());
+                    Some((*i, Drawn { layer, only }))
+                });
+                (drawn.collect(), sight)
+            })
     }
 
     pub fn layers(&self) -> impl Iterator<Item = &VectorLayer> {
-        self.whole.iter().chain(&self.cut).map(|(_, _, l)| l)
+        let all = self.whole.iter().chain(&self.cut);
+        all.filter_map(|(i, _)| self.list.get(*i).map(|m| m.dots()))
     }
 
     /// What to draw and how it is seen.
-    pub fn parts(&self) -> impl Iterator<Item = (Vec<&VectorLayer>, &Sight)> {
-        let some = self.lists().into_iter().filter(|(l, _)| !l.is_empty());
-        some.map(|(list, sight)| (list.iter().map(|(_, _, l)| l).collect(), sight))
+    pub fn parts(&self) -> impl Iterator<Item = (Vec<Drawn<'_>>, &Sight)> {
+        self.seen()
+            .map(|(drawn, sight)| (drawn.into_iter().map(|(_, d)| d).collect(), sight))
+    }
+}
+
+/// Adds marks to those before them, as one range where nothing is between.
+fn put(ranges: &mut Vec<Range<usize>>, next: Range<usize>) {
+    match ranges.last_mut() {
+        Some(last) if last.end == next.start => last.end = next.end,
+        _ => ranges.push(next),
     }
 }
 
@@ -81,22 +99,13 @@ impl Scene3dView {
     }
 
     pub(super) fn mark_frame(&self, sight: &Sight, shown: &Filter) -> MarkFrame {
-        // A disc stands upright on the screen. Seen at a low angle half of it would be below its
-        // surface when it was not lifted by its own size.
-        let pixel = sight.pixel(sight.rect.height());
-        let depth = match self.camera.projection {
-            super::Projection::Perspective => self.camera.distance,
-            super::Projection::Parallel => 1.0,
-        };
-        let point = pixel * depth;
-        let lift = (point * LARGEST).clamp(sight.lift, MOST_LIFT.max(sight.lift));
         let clip = self.clip.as_ref();
         let with = |clip| Sight {
-            lift,
             clip: Clip::kept(clip),
             ..*sight
         };
         let mut frame = MarkFrame {
+            list: self.vectors.marks.list.clone(),
             whole: Vec::new(),
             cut: Vec::new(),
             sights: [with(None), with(clip)],
@@ -105,7 +114,8 @@ impl Scene3dView {
             if self.shows_materials() || !marks.visible || !self.is_of_a_field(marks) {
                 continue;
             }
-            for (k, mesh) in marks.meshes().enumerate() {
+            let (mut whole, mut cut) = (Vec::new(), Vec::new());
+            for (mesh, range) in marks.surfaces() {
                 let is_cut = match mesh {
                     Some(id) => {
                         if !self.data.mesh(id).is_some_and(|m| shown.has(m)) {
@@ -115,12 +125,12 @@ impl Scene3dView {
                     }
                     None => clip.is_some_and(Clip::cuts_everything) && !self.is_whole_plane(marks),
                 };
-                let list = if is_cut {
-                    &mut frame.cut
-                } else {
-                    &mut frame.whole
-                };
-                list.extend(marks.dots(k, point).map(|dots| (i, k, dots)));
+                put(if is_cut { &mut cut } else { &mut whole }, range);
+            }
+            for (list, some) in [(&mut frame.whole, whole), (&mut frame.cut, cut)] {
+                if !some.is_empty() {
+                    list.push((i, some));
+                }
             }
         }
         frame
@@ -144,24 +154,24 @@ impl Scene3dView {
         let (fields, data) = (self.field_frame(1.0), Arc::clone(&self.data));
         let surfaces = LazyCell::new(|| fields.candidates(&data, shown));
         let mut best: Option<(f64, MarkProbe)> = None;
-        for (list, sight) in marks.lists() {
+        for (drawn, sight) in marks.seen() {
             let lift = f64::from(sight.lift);
             let seen = |p: V3, front: f64| self.sees(&surfaces, p, lift + front);
-            let layers = list.iter().enumerate().map(|(k, (_, _, l))| (k, l));
-            let Some((found, depth)) = pick(sight, layers, at, seen) else {
+            let Some((found, depth)) = pick(sight, drawn, at, seen) else {
                 continue;
             };
-            let (Some((i, group, _)), VectorItem::Arrow { sample }) =
-                (list.get(found.layer), found.item)
-            else {
+            let VectorItem::Arrow { sample: mark } = found.item else {
                 continue;
             };
-            let of = &self.vectors.marks.list[*i];
+            let of = marks.list.get(found.layer);
+            let Some((mesh, sample)) = of.and_then(|m| m.named(mark)) else {
+                continue;
+            };
             if best.as_ref().is_none_or(|(far, _)| depth < *far) {
                 let probe = MarkProbe {
-                    mesh: of.meshes().nth(*group).flatten(),
+                    mesh,
                     field: found.field,
-                    sample: of.name(*group, sample),
+                    sample,
                     world: found.world,
                     reading: found.magnitude,
                 };
@@ -170,5 +180,63 @@ impl Scene3dView {
         }
         let probe = best.map(|(_, probe)| probe);
         self.vectors.marks.last.put(key, probe)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::field::{FieldLayer, MarkChoice};
+    use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
+    use ecad_field::{ColorScale, FieldInfo, Samples, Transform};
+
+    #[test]
+    fn marks_on_many_bodies_are_drawn_at_once() {
+        let mut data = Scene3dData::default();
+        let corners = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        for index in 0..300_u32 {
+            let id = MeshId {
+                index,
+                ..MeshId::default()
+            };
+            let mut place = Transform::IDENTITY.matrix().map(|v| v as f32);
+            place[12] = index as f32;
+            data.meshes
+                .push(CpuMesh::plain(id, "body", &corners, &[0, 1, 2], place));
+        }
+        let data = Arc::new(data);
+        let scale = ColorScale::linear(0.0, 1.0).unwrap();
+        let mut layer = FieldLayer::new(&data, FieldInfo::default(), scale);
+        for mesh in &data.meshes {
+            let values = Samples::new(vec![0.5; 3]);
+            layer.on_vertices(&data, mesh.id, values).unwrap();
+        }
+        let marks = SampleMarks::of_layer(&data, &layer, &MarkChoice::default());
+        assert_eq!(
+            marks.named(601),
+            Some((Some(data.meshes[200].id), crate::field::SampleId::Vertex(1)))
+        );
+        let mut view = Scene3dView::new(Arc::clone(&data));
+        view.set_fields(vec![Arc::new(layer)]);
+        view.set_sample_marks(vec![Arc::new(marks)]);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 100.0));
+        let ranges = |view: &Scene3dView, shown: &Filter| {
+            let frame = view.vector_frame(rect, shown).marks;
+            let of = |(drawn, _): (Vec<Drawn<'_>>, _)| {
+                drawn
+                    .iter()
+                    .map(|d| d.only.unwrap().to_vec())
+                    .collect::<Vec<_>>()
+            };
+            frame.parts().map(of).collect::<Vec<_>>()
+        };
+        let all = view.filter();
+        assert_eq!(ranges(&view, &all), [[[0..900]]]);
+        let plane = ecad_field::Plane::across([0.0; 3], [1.0, 0.0, 0.0]).unwrap();
+        view.clip = Some(Clip::new(plane).only([data.meshes[100].id]));
+        assert_eq!(
+            ranges(&view, &all),
+            [vec![vec![0..300, 303..900]], vec![vec![300..303]]]
+        );
     }
 }

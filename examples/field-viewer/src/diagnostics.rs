@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use ecad_egui::field::{
-    FieldLayer, Inspect, LayerGaps, MarkChoice, Pin, Profile, ProfileMark, SampleMarks, gap_list,
-    profile_plot,
+    FieldLayer, Inspect, LayerGaps, LayerPlaces, MarkChoice, Pin, Profile, ProfileMark,
+    ProfilePlaces, SampleMarks, gap_list, profile_plot,
 };
 use ecad_egui::scene3d::Scene3dView;
 use ecad_egui::{FieldPlane, scene3d::Scene3dData};
@@ -193,6 +193,9 @@ impl From {
 #[derive(Debug, Default)]
 pub struct Checked {
     from: Option<From>,
+    /// Where the samples of the layer and the places of the profile lie, for the next frame.
+    places: Option<LayerPlaces>,
+    along: Option<ProfilePlaces>,
     marks: Option<Arc<SampleMarks>>,
     gaps: Option<LayerGaps>,
     profile: Option<Arc<Profile>>,
@@ -264,21 +267,54 @@ impl Checked {
             near: (checks.marks == Marked::Near).then(|| (from.probe.unwrap_or(PAD), 1.0)),
             ..MarkChoice::default()
         };
-        self.marks = match (checks.marks, layer, data.plane) {
+        let listed = checks.inspect.only_gaps || checks.marks == Marked::Gaps;
+        let wanted = checks.marks != Marked::Off || listed || checks.hotspots.is_some();
+        self.places = match (layer.filter(|_| wanted), self.places.take()) {
+            (Some(layer), Some(places)) if places.fits(scene, layer) => Some(places),
+            (Some(layer), _) => Some(LayerPlaces::of(scene, layer)),
+            (None, _) => None,
+        };
+        let on_layer = layer.zip(self.places.as_ref());
+        self.marks = match (checks.marks, on_layer, data.plane) {
             (Marked::Off, _, _) | (_, None, None) => None,
-            (_, Some(layer), _) => Some(SampleMarks::of_layer(scene, layer, &choice)),
+            (_, Some((layer, places)), _) => Some(places.marks(scene, layer, &choice)?),
             (_, None, Some(plane)) => Some(SampleMarks::of_plane(scene, plane, &choice)),
         }
         .map(Arc::new);
-        let listed = checks.inspect.only_gaps || checks.marks == Marked::Gaps;
-        self.gaps = match (layer, data.plane) {
-            (Some(layer), _) if listed => Some(layer.gaps(scene, 6)),
+        self.gaps = match (on_layer, data.plane) {
+            (Some((layer, places)), _) if listed => Some(places.gaps(scene, layer, 6)?),
             (None, Some(plane)) if listed => Some(plane.gaps(scene, 6)),
             _ => None,
         };
-        self.profile = profile(from, state, data)?.map(Arc::new);
-        let found = match (checks.hotspots, layer, data.plane) {
-            (Some(which), Some(layer), _) => layer.hotspots(scene, which, 5, 1.0)?,
+        let on_surface = match (checks.along, data.layer) {
+            (Along::Surface, Some(layer)) if checks.profile.len() > 1 => Some(layer),
+            _ => None,
+        };
+        let same_line = self.from.as_ref().is_some_and(|f| {
+            f.checks.profile == checks.profile
+                && f.clip == from.clip
+                && Arc::ptr_eq(&f.scene, &from.scene)
+        });
+        let along = self.along.take().filter(|_| same_line);
+        self.profile = if let Some(layer) = on_surface {
+            let read = along.and_then(|a| Some((a.read(scene, layer).ok()?, a)));
+            let (line, along) = if let Some(read) = read {
+                read
+            } else {
+                let (clip, up) = (from.clip.as_ref(), [0.0, 0.0, 1.0]);
+                let along = layer.profile_places(scene, clip, &checks.profile, SPACING, up, 0.3)?;
+                (along.read(scene, layer)?, along)
+            };
+            self.along = Some(along);
+            Some(line)
+        } else {
+            profile(from, state, data)?
+        }
+        .map(Arc::new);
+        let found = match (checks.hotspots, on_layer, data.plane) {
+            (Some(which), Some((layer, places)), _) => {
+                places.hotspots(scene, layer, which, 5, 1.0)?
+            }
             (Some(which), None, Some(plane)) => plane.hotspots(scene, which, 5, 1.0)?,
             _ => Vec::new(),
         };
@@ -399,21 +435,18 @@ impl Checked {
     }
 }
 
-/// The line asked for. `None` without one, or without what it is to be read from.
+/// The places of a profile.
+const SPACING: Spacing = Spacing::Count(600);
+
+/// The line asked for, but for one on the surfaces. `None` without one, or without what it is to be read from.
 fn profile(from: &From, state: &State, data: &Data<'_>) -> Result<Option<Profile>, FieldError> {
     let path = &from.checks.profile;
     if path.len() < 2 {
         return Ok(None);
     }
-    let spacing = Spacing::Count(600);
-    let up = [0.0, 0.0, 1.0];
     Ok(match (from.checks.along, data) {
-        (Along::Surface, Data { layer: Some(l), .. }) => {
-            let clip = from.clip.as_ref();
-            Some(l.profile(&from.scene, clip, path, spacing, up, 0.3)?)
-        }
         (Along::Plane, Data { plane: Some(p), .. }) => {
-            Some(p.profile(&from.scene, path, spacing)?)
+            Some(p.profile(&from.scene, path, SPACING)?)
         }
         (
             Along::Volume,
@@ -423,7 +456,7 @@ fn profile(from: &From, state: &State, data: &Data<'_>) -> Result<Option<Profile
         ) => {
             let info = state.field.map(|f| info(f, state.frame));
             let info = info.unwrap_or_default();
-            Some(Profile::of_volume(info, &***v, path, spacing)?)
+            Some(Profile::of_volume(info, &***v, path, SPACING)?)
         }
         _ => None,
     })

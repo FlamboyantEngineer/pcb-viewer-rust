@@ -10,7 +10,8 @@ bool kept(vec3 world) {
     return dot(u_clip[0], p) >= 0.0 && dot(u_clip[1], p) >= 0.0;
 }
 
+// What has no data is drawn all the same, with the sign of the list of gaps.
 vec3 vectorColor(float value, int why) {
     if (u_flat.a > 0.5) return u_flat.rgb;
-    return why == VALID ? scaleColor(settled(value)) : noValueColor(why);
+    return why == VALID ? scaleColor(settled(value)) : noValueColor(why == MISSING ? NO_DATA : why);
 }

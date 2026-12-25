@@ -6,6 +6,8 @@
     reason = "each block only makes glow calls, with the context egui made current and handles of that context"
 )]
 
+use std::cell::Cell;
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use ecad_field::{Reading, V3, Validity};
@@ -13,7 +15,7 @@ use egui_glow::glow::{self, HasContext as _};
 
 use super::legend::outline;
 use super::pick::{ABOVE, Sight, head_length};
-use super::{Part, Shape, VectorLayer, VectorPaint};
+use super::{DOT, Drawn, Glyphs, Part, Shape, VectorLayer, VectorPaint};
 use crate::field::gpu::{Coloured, Palettes};
 use crate::field::kept::{Kept, ROOM};
 use crate::glsl::{ContextId, Once, Program, filled, uniforms};
@@ -26,6 +28,11 @@ impl Part {
             Self::Arrows | Self::Heads => &[3, 3, 2],
             Self::Dots | Self::Pieces => &[3, 2, 3, 2],
         }
+    }
+
+    /// How many bytes an instance has.
+    fn stride(self) -> i32 {
+        self.attributes().iter().sum::<i32>() * 4
     }
 }
 
@@ -41,7 +48,30 @@ struct Instances {
     vao: glow::VertexArray,
     buffer: glow::Buffer,
     part: Part,
-    count: i32,
+    count: usize,
+    /// The instance at which a draw call starts.
+    first: Cell<usize>,
+}
+
+impl Instances {
+    /// Draws some of them. Their array and their buffer are bound.
+    fn draw(&self, gl: &glow::Context, range: &Range<usize>) {
+        if self.first.replace(range.start) != range.start {
+            start_at(gl, self.part, range.start);
+        }
+        let count = range.len() as i32;
+        let from = match self.part {
+            Part::Pieces | Part::Dots => {
+                unsafe { gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, count) };
+                return;
+            }
+            Part::Arrows => 0,
+            Part::Heads => CONE,
+        };
+        let (kind, offset) = (glow::UNSIGNED_SHORT, (from * size_of::<u16>()) as i32);
+        let indices = (ARROW_INDICES - from) as i32;
+        unsafe { gl.draw_elements_instanced(glow::TRIANGLES, indices, kind, offset, count) };
+    }
 }
 
 uniforms!(
@@ -56,6 +86,7 @@ uniforms!(
         fixed,
         viewport,
         radius,
+        marks,
         least,
         flat,
         palette,
@@ -83,7 +114,7 @@ pub(crate) struct VectorGpu {
     /// For arrows and for lines. Refused where the shaders do not build or instances cannot be drawn.
     programs: Once<[GlyphProgram; 2]>,
     meshes: Option<Meshes>,
-    instances: Kept<(u64, Part), Instances, Weak<Shape>>,
+    instances: Kept<(u64, Part), Instances, Weak<Glyphs>>,
     palettes: Palettes,
 }
 
@@ -140,9 +171,6 @@ fn near(p: V3) -> [f32; 3] {
     p.map(|v| v as f32)
 }
 
-/// `NO_DATA` of colors.glsl: a sample whose value is missing has the sign of the list of gaps.
-const NO_DATA: f32 = 4.0;
-
 /// The value and why there is none, as the shaders take them.
 fn told(reading: Reading) -> [f32; 2] {
     let why = reading.validity();
@@ -172,12 +200,11 @@ fn numbers(layer: &VectorLayer, part: Part) -> Vec<f32> {
         }
         Part::Dots => {
             for s in shape.dots() {
-                let at = near(s.at);
-                let mut value = told(s.reading);
-                if s.reading == Reading::None(Validity::Missing) {
-                    value[1] = NO_DATA;
+                let (at, value) = (near(s.at), told(s.reading));
+                match s.on {
+                    Some(on) => put([&at, &value, &near(on.normal), &[on.apart as f32, 0.0]]),
+                    None => put([&at, &value, &at, &value]),
                 }
-                put([&at, &value, &at, &value]);
             }
         }
         Part::Pieces => {
@@ -207,6 +234,17 @@ fn program(
 fn has_instances(gl: &glow::Context) -> bool {
     let v = gl.version();
     v.is_embedded || (v.major, v.minor) >= (3, 3)
+}
+
+/// Has the vertex array that is bound read its instances from `first` on, out of the buffer that is
+/// bound. A draw call cannot start at another instance in OpenGL 3.3 and WebGL 2.
+fn start_at(gl: &glow::Context, part: Part, first: usize) {
+    let stride = part.stride();
+    let mut offset = first as i32 * stride;
+    for (at, count) in (1..).zip(part.attributes()) {
+        unsafe { gl.vertex_attrib_pointer_f32(at, *count, glow::FLOAT, false, stride, offset) };
+        offset += count * 4;
+    }
 }
 
 /// The buffers that layers need.
@@ -301,20 +339,18 @@ impl VectorGpu {
             gl.enable_vertex_attrib_array(0);
             gl.vertex_attrib_pointer_f32(0, size, glow::FLOAT, false, 0, 0);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            let stride = part.attributes().iter().sum::<i32>() * 4;
-            let mut offset = 0;
-            for (at, count) in (1..).zip(part.attributes()) {
+            for at in 1..=part.attributes().len() as u32 {
                 gl.enable_vertex_attrib_array(at);
-                gl.vertex_attrib_pointer_f32(at, *count, glow::FLOAT, false, stride, offset);
                 gl.vertex_attrib_divisor(at, 1);
-                offset += count * 4;
             }
+            start_at(gl, part, 0);
             gl.bind_vertex_array(None);
             Some(Instances {
                 vao,
                 buffer,
                 part,
                 count: 0,
+                first: Cell::new(0),
             })
         }
     }
@@ -338,9 +374,8 @@ impl VectorGpu {
                 let Some(mut made) = made else {
                     continue;
                 };
-                let each = part.attributes().iter().sum::<i32>() as usize;
-                made.count = (list.len() / each) as i32;
                 let bytes: &[u8] = bytemuck::cast_slice(&list);
+                made.count = bytes.len() / part.stride() as usize;
                 unsafe {
                     gl.bind_buffer(glow::ARRAY_BUFFER, Some(made.buffer));
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::DYNAMIC_DRAW);
@@ -369,13 +404,7 @@ impl VectorGpu {
 
     /// Draws layers in order, by the depth test as it is set, and writes depth. `density` is the physical pixels of a
     /// point. The program and the vertex array are not those from before.
-    pub fn paint(
-        &mut self,
-        gl: &glow::Context,
-        layers: &[&VectorLayer],
-        sight: &Sight,
-        density: f32,
-    ) {
+    pub fn paint(&mut self, gl: &glow::Context, layers: &[Drawn<'_>], sight: &Sight, density: f32) {
         if layers.is_empty() || self.meshes.is_none() {
             return;
         }
@@ -404,7 +433,7 @@ impl VectorGpu {
             gl.disable(glow::POLYGON_OFFSET_FILL);
         }
         for layer in layers {
-            self.draw(gl, layer, sight, density);
+            self.draw(gl, *layer, sight, density);
         }
         unsafe {
             gl.bind_vertex_array(None);
@@ -418,7 +447,7 @@ impl VectorGpu {
     fn draw(
         &mut self,
         gl: &glow::Context,
-        layer: &VectorLayer,
+        Drawn { layer, only }: Drawn<'_>,
         sight: &Sight,
         density: f32,
     ) -> Option<()> {
@@ -448,6 +477,8 @@ impl VectorGpu {
             }
         }
         let width = layer.shape().width() / 2.0;
+        let marks = matches!(layer.shape(), Shape::Dots(_));
+        let dot = if marks { 0.0 } else { DOT };
         // The outlines all lie behind: that of one piece would else cover its neighbour, as it is
         // wider than the piece. Then the soft edges, which must not keep what comes after them from
         // the same pixel, and last what is solid.
@@ -471,7 +502,7 @@ impl VectorGpu {
                 }
                 let p = &programs[usize::from(line)];
                 let at = &p.at.own;
-                let half = if part == Part::Dots { layer.dot } else { width };
+                let half = if part == Part::Dots { dot } else { width };
                 let fixed = if part == Part::Heads {
                     head_length(width) * density
                 } else {
@@ -486,18 +517,15 @@ impl VectorGpu {
                     gl.uniform_1_f32(at.head.as_ref(), layer.shape().head());
                     gl.uniform_1_f32(at.fixed.as_ref(), fixed);
                     gl.uniform_1_f32(at.radius.as_ref(), (half + grow) * density);
+                    gl.uniform_1_i32(at.marks.as_ref(), i32::from(marks));
                     let least = if pass == Pass::Solid { 0.99 } else { 0.05 };
                     gl.uniform_1_f32(at.least.as_ref(), least);
                     gl.bind_vertex_array(Some(i.vao));
-                    if line {
-                        gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, i.count);
-                    } else {
-                        let from = if part == Part::Heads { CONE } else { 0 };
-                        let (kind, bytes) = (glow::UNSIGNED_SHORT, size_of::<u16>());
-                        let count = (ARROW_INDICES - from) as i32;
-                        let offset = (from * bytes) as i32;
-                        gl.draw_elements_instanced(glow::TRIANGLES, count, kind, offset, i.count);
-                    }
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(i.buffer));
+                }
+                let all = 0..i.count;
+                for range in only.unwrap_or(std::slice::from_ref(&all)) {
+                    i.draw(gl, range);
                 }
             }
         }

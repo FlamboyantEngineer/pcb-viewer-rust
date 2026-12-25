@@ -600,3 +600,74 @@ fn a_clip_takes_lines_away_and_shows_those_behind_what_it_opens() {
         assert_eq!(shown.at([-6.0, -2.0, -3.0]).map(|p| p.layer), Some(1));
     }
 }
+
+/// PV-FIELD-35.5: without depth on the screen what is drawn last covers the rest.
+#[test]
+fn in_2d_what_is_drawn_last_is_picked_whatever_its_height() {
+    let data = scene();
+    // They cross at (6, 0) seen from above.
+    let upper = |on_top| {
+        let mut layer = arrows(&data, NOW, &[[5.0, 0.0, 0.8]], &[[1.0, 0.0, 0.0]]);
+        layer.on_top = on_top;
+        (Arc::new(layer), NOW)
+    };
+    let lower = || {
+        let layer = arrows(&data, NOW, &[[6.0, -1.0, -0.8]], &[[0.0, 1.0, 0.0]]);
+        (Arc::new(layer), NOW)
+    };
+    let both = arrows(
+        &data,
+        NOW,
+        &[[5.0, 0.0, 0.8], [6.0, -1.0, -0.8]],
+        &[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    );
+    let drawing = board_drawing(&board(), &BoardOptions::default());
+    let mut flat = DrawingView::new(Arc::new(drawing));
+    let mut harness = Harness::new();
+    let mut picked = |layers: Vec<_>| {
+        flat.set_vectors(&data, layers, 1.0);
+        harness.frame_only(|ui| {
+            flat.show(ui, &Highlight::default(), &[]);
+        });
+        let at = data.to_board([6.0, 0.0, 0.0]);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let at = flat.camera.to_screen(rect, [at[0], at[1]]);
+        let probe = flat.vector_at(at).unwrap();
+        (probe.layer, probe.world[2])
+    };
+    assert_eq!(picked(vec![upper(false), lower()]), (1, -0.8));
+    assert_eq!(picked(vec![upper(true), lower()]), (1, -0.8));
+    assert_eq!(picked(vec![lower(), upper(false)]), (1, 0.8));
+    assert_eq!(picked(vec![(Arc::new(both), NOW)]), (0, -0.8));
+}
+
+/// PV-FIELD-35.5
+#[test]
+fn of_layers_at_one_place_the_last_is_picked() {
+    let data = scene();
+    let still = || arrows(&data, NOW, &[[-8.0, 1.0, 2.0]], &[[0.0; 3]]);
+    let mut shown = Shown::new(&data, vec![still(), still()]);
+    assert_eq!(shown.at([-8.0, 1.0, 2.0]).unwrap().layer, 1);
+}
+
+/// PV-FIELD-35.1 for an arrow seen along its axis, as those across a board are from above.
+#[test]
+fn an_arrow_that_points_at_the_viewer_is_found_on_its_whole_head() {
+    let data = scene();
+    for along in [1.0, -1.0_f32] {
+        let layer = arrows(&data, NOW, &[[-8.0, 1.0, 3.0]], &[[0.0, 0.0, along]]);
+        let mut shown = Shown::new(&data, vec![layer]);
+        shown.view.camera.projection = Projection::Parallel;
+        shown.frame();
+        shown.view.camera.distance *= shown.view.points_per_mm().unwrap() / 60.0;
+        shown.frame();
+        assert!((shown.view.points_per_mm().unwrap() - 60.0).abs() < 0.1);
+        shown.view.camera.target = [-8.0, 1.0, 0.0];
+        // The head is 0.22 mm in radius, and the shaft 0.07 mm.
+        for beside in [0.0, 0.12, 0.18, 0.26] {
+            let probe = shown.at([-8.0 + beside, 1.0, 3.0]);
+            assert!(probe.is_some(), "{along}: {beside} mm beside the axis");
+        }
+        assert_eq!(shown.at([-8.0, 1.0 + 0.3, 3.0]), None);
+    }
+}

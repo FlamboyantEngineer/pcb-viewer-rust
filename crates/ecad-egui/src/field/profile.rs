@@ -12,10 +12,11 @@ use egui::{
     Align2, Color32, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2,
 };
 
-use super::pick::{Bound, Candidate, Picker, bind, bind_planes};
+use super::pick::{Bound, Candidate, Picker, Spot, bind, bind_planes, read};
 use super::pins::reason;
+use super::places::is_same_surface;
 use super::{FieldLayer, FieldPlane, Probe, SampleId};
-use crate::scene3d::{Clip, MeshId, Scene3dData};
+use crate::scene3d::{Clip, CpuMesh, MeshId, Scene3dData};
 
 /// The values of one field along a line, as plain data.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,25 +132,86 @@ impl FieldLayer {
         across: V3,
         reach: f64,
     ) -> Result<Profile, FieldError> {
+        let places = self.profile_places(scene, clip, path, spacing, across, reach)?;
+        places.read(scene, self)
+    }
+
+    /// The places of [`Self::profile`] on the surfaces, to read them in frame after frame of a field.
+    ///
+    /// # Errors
+    /// As [`Self::profile`].
+    pub fn profile_places(
+        &self,
+        scene: &Scene3dData,
+        clip: Option<&Clip>,
+        path: &[V3],
+        spacing: Spacing,
+        across: V3,
+        reach: f64,
+    ) -> Result<ProfilePlaces, FieldError> {
         let up = unit(across).ok_or(FieldError::Range)?;
         if !(reach.is_finite() && reach >= 0.0) {
             return Err(FieldError::Range);
         }
         let bound = bind(scene, &[self.switched_on()]);
+        let surfaces: Vec<_> = candidates(scene, clip, &bound).collect();
         let mut picker = Picker::default();
-        Profile::read(self.info(), path, spacing, |p| {
-            let mut nearest: Option<(f64, Probe)> = None;
+        let mut on = Vec::new();
+        profile_with(path, spacing, |p| {
+            let mut nearest: Option<(f64, Spot)> = None;
             for way in [scaled(up, -1.0), up] {
                 let start = add(p, scaled(way, -BESIDE));
-                let found = picker.probe(candidates(scene, clip, &bound), start, way);
+                let found = picker.place(&surfaces, start, way);
                 let found = found.filter(|(far, _)| *far <= reach + 2.0 * BESIDE);
-                if let Some((far, probe)) = found
-                    && nearest.as_ref().is_none_or(|(near, _)| far < *near)
+                if let Some((far, spot)) = found
+                    && nearest.is_none_or(|(near, _)| far < near)
                 {
-                    nearest = Some((far, probe));
+                    nearest = Some((far, spot));
                 }
             }
-            nearest.map(|(_, probe)| probe)
+            on.push(nearest.map(|(_, spot)| spot));
+            VolumeHit::<f32>::OUTSIDE
+        })?;
+        Ok(ProfilePlaces {
+            path: path.to_vec(),
+            spacing,
+            surfaces: surfaces.iter().map(|c| c.mesh.clone()).collect(),
+            on,
+        })
+    }
+}
+
+/// The places of a line on the surfaces of a layer. Finding them takes most of the time of
+/// [`FieldLayer::profile`], and they hold for each frame on the same surfaces.
+#[derive(Debug, Clone)]
+pub struct ProfilePlaces {
+    path: Vec<V3>,
+    spacing: Spacing,
+    surfaces: Vec<CpuMesh>,
+    /// For each place of the profile where it is on them.
+    on: Vec<Option<Spot>>,
+}
+
+impl ProfilePlaces {
+    /// The values of `layer` at these places.
+    ///
+    /// # Errors
+    /// [`FieldError::Revision`] when the layer is on other surfaces or they were moved.
+    pub fn read(&self, scene: &Scene3dData, layer: &FieldLayer) -> Result<Profile, FieldError> {
+        let bound = bind(scene, &[layer.switched_on()]);
+        let parts: Vec<(&CpuMesh, &Bound)> = (bound.iter())
+            .filter_map(|b| Some((b.surface(scene)?, b)))
+            .collect();
+        let mut pairs = parts.iter().zip(&self.surfaces);
+        let same = pairs.all(|((now, _), then)| now.id == then.id && is_same_surface(now, then));
+        if parts.len() != self.surfaces.len() || !same {
+            return Err(FieldError::Revision);
+        }
+        let mut on = self.on.iter();
+        Profile::read(layer.info(), &self.path, self.spacing, |_| {
+            let spot = on.next().copied().flatten()?;
+            let (mesh, bound) = parts.get(spot.surface)?;
+            read(mesh, &[bound], spot.triangle, spot.weights)
         })
     }
 }
@@ -240,22 +302,18 @@ struct Curve {
 fn curve(profile: &Profile, scale: &ColorScale, plot: Rect) -> Curve {
     let long = profile.length().max(f64::MIN_POSITIVE);
     let x = |d: f64| plot.left() + (d / long) as f32 * plot.width();
-    let turn = match scale.mapping() {
-        Mapping::Cyclic { .. } => Some(scale.range().1 - scale.range().0),
-        _ => None,
-    };
+    let turns = matches!(scale.mapping(), Mapping::Cyclic { .. });
     let mut out = Curve::default();
-    let mut before: Option<(f32, f32)> = None;
-    let mut open = false;
+    // How high the place before was drawn, unless it was a gap.
+    let mut before: Option<f32> = None;
     let points = &profile.points;
     for (i, p) in points.iter().enumerate() {
         let (reading, at) = (p.reading(), x(p.distance));
         let placed = reading.value().and_then(|v| match scale.position(v) {
-            Position::At(t) => Some((v, pos2(at, plot.bottom() - t * plot.height()))),
+            Position::At(t) => Some((t, pos2(at, plot.bottom() - t * plot.height()))),
             _ => None,
         });
-        let Some((v, place)) = placed else {
-            open = false;
+        let Some((t, place)) = placed else {
             let why = match reading {
                 // Not positive on a logarithmic scale.
                 Reading::Value(_) => "zero or less",
@@ -274,14 +332,13 @@ fn curve(profile: &Profile, scale: &ColorScale, plot: Rect) -> Curve {
             before = None;
             continue;
         };
-        let jumps =
-            turn.is_some_and(|turn| before.is_some_and(|(b, _)| (v - b).abs() > turn / 2.0));
+        // The end of a turn lies next to its start.
+        let joined = before.is_some_and(|b| !turns || (t - b).abs() <= 0.5);
         match out.pieces.last_mut() {
-            Some(piece) if open && !jumps => piece.push(place),
+            Some(piece) if joined => piece.push(place),
             _ => out.pieces.push(vec![place]),
         }
-        open = true;
-        before = Some((v, at));
+        before = Some(t);
     }
     for piece in &mut out.pieces {
         thin(piece);
@@ -525,6 +582,25 @@ mod tests {
         let scale = vertical(&p, Some(&phase)).unwrap();
         let pieces = curve(&p, &scale, PLOT).pieces;
         assert_eq!(pieces.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+    }
+
+    /// A value and the scale can start their turn at different places.
+    #[test]
+    fn a_phase_is_joined_by_where_it_is_drawn() {
+        let phase = ColorScale::cyclic(-180.0, 360.0).unwrap();
+        let pieces = |values: &[f32]| {
+            let p = made(
+                &values
+                    .iter()
+                    .copied()
+                    .map(Reading::Value)
+                    .collect::<Vec<_>>(),
+            );
+            let pieces = curve(&p, &phase, PLOT).pieces;
+            pieces.iter().map(Vec::len).collect::<Vec<_>>()
+        };
+        assert_eq!(pieces(&[170.0, 190.0]), [1, 1]);
+        assert_eq!(pieces(&[350.0, 359.0, 1.0, 10.0]), [4]);
     }
 
     #[test]

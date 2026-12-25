@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
-use ecad_egui::field::{ResultSurface, SurfaceMesh, SurfaceSamples};
+use ecad_egui::field::{MarkChoice, ResultSurface, SampleMarks, SurfaceMesh, SurfaceSamples};
 use ecad_egui::review::Difference;
 use ecad_egui::scene3d::{MeshId, Scene3dData, Scene3dView, Surface, Uploads, ViewPreset};
 use ecad_egui::{Camera2d, DrawingView, FieldLayer, Highlight, Projection};
@@ -64,8 +64,19 @@ struct Step {
     keeps_geometry: bool,
     lines: Option<Lines>,
     against: Option<Against>,
+    marks: Option<Marks>,
     seen: Seen,
 }
+
+/// Marks of samples, seen from far away.
+struct Marks {
+    marks: Arc<SampleMarks>,
+    /// Places of samples with whether the whole mark is drawn there.
+    places: Vec<(V3, bool)>,
+}
+
+/// The value of the samples with marks.
+const MARKED: f32 = 50.0;
 
 /// Places that look as in the picture of the step before, or all differ from it.
 struct Against {
@@ -677,6 +688,53 @@ fn on_a_prepared_surface() -> Result<Vec<Step>, Failed> {
     ])
 }
 
+/// Marks on a plate where a point of the picture is wider than the plate above it is away. That one
+/// covers the half with the second mark.
+fn marks_from_far() -> Result<Vec<Step>, Failed> {
+    let (scene, _) = plate();
+    let [x, y] = PLATE;
+    let level = |right: f32, z| -> Result<_, FieldError> {
+        let surface = ResultSurface {
+            name: "level",
+            positions: &[[-x, -y, z], [right, -y, z], [right, y, z], [-x, y, z]],
+            indices: &[0, 1, 2, 0, 2, 3],
+            transform: Transform::default(),
+            on: None,
+        };
+        SurfaceMesh::new(&scene, &surface)
+    };
+    let (lower, upper) = (level(x, 0.1)?, level(0.0, 0.2)?);
+    let put = |surfaces: &[&SurfaceMesh], value| -> Result<_, FieldError> {
+        let mut made = layer(&scene)?;
+        for surface in surfaces {
+            let samples = SurfaceSamples::Triangles(Samples::new(vec![value; 2]));
+            made.on(&scene, surface, samples)?;
+        }
+        Ok(made)
+    };
+    let shown = Arc::new(put(&[&lower, &upper], 10.0)?);
+    let marked = put(&[&lower], MARKED)?;
+    let marks = Arc::new(SampleMarks::of_layer(
+        &scene,
+        &marked,
+        &MarkChoice::default(),
+    ));
+    let (a, b) = (f64::from(x) / 3.0, f64::from(y) / 3.0);
+    let seen = [("top", Seen::Top), ("side", Seen::Oblique)];
+    let steps = seen.map(|(name, seen)| Step {
+        name: format!("marks-from-the-{name}"),
+        scene: Arc::clone(&scene),
+        layers: vec![Arc::clone(&shown)],
+        marks: Some(Marks {
+            marks: Arc::clone(&marks),
+            places: vec![([a, -b, 0.1], true), ([-a, b, 0.1], false)],
+        }),
+        seen,
+        ..Step::default()
+    });
+    Ok(steps.into())
+}
+
 /// Shows the steps one after the other and closes the window.
 pub struct Cases {
     steps: std::vec::IntoIter<Step>,
@@ -705,6 +763,7 @@ fn all() -> Result<Vec<Step>, Failed> {
     steps.extend(at_the_bounds()?);
     steps.extend(both_sides()?);
     steps.extend(on_a_prepared_surface()?);
+    steps.extend(marks_from_far()?);
     Ok(steps)
 }
 
@@ -781,6 +840,14 @@ impl Cases {
         let lines = step.lines.iter();
         let lines = lines.map(|l| (Arc::clone(&l.layer), l.layer.snapshot()));
         self.view.set_vectors(lines.collect());
+        let marks = step.marks.iter().map(|m| Arc::clone(&m.marks));
+        self.view.set_sample_marks(marks.collect());
+        if step.marks.is_some() {
+            let mut far = self.view.camera;
+            far.fit(step.scene.bounds);
+            far.distance *= 12.0;
+            self.view.restore_camera(far);
+        }
         self.frames = 0;
         self.before = self.view.uploads();
     }
@@ -827,6 +894,20 @@ impl Cases {
                 ));
             }
         }
+        for (place, want) in step.marks.iter().flat_map(|m| &m.places) {
+            let at = self.view.project(place.map(|v| v as f32));
+            let ink = |at| pixel(image, at, density);
+            let is_mark = |at| {
+                let scale = scale.as_ref();
+                scale.is_some_and(|s| has(ink(at), s, Reading::Value(MARKED)))
+            };
+            // The middle and near the rim on each side.
+            let around = [(0.0, 0.0), (2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)];
+            let drawn = at.map(|at| around.map(|(x, y)| is_mark(at + egui::vec2(x, y))));
+            if drawn != Some([*want; 5]) {
+                said.push(format!("{place:?}: a mark is drawn {drawn:?}, not {want}"));
+            }
+        }
         if let (Some(against), Some(last)) = (&step.against, &self.last) {
             for place in &against.places {
                 let at = self.view.project(place.map(|v| v as f32));
@@ -848,7 +929,8 @@ impl Cases {
         let held = self.view.gpu_memory().fields;
         let lines = step.lines.as_ref().map_or(0, |l| l.places.len());
         let against = step.against.as_ref().map_or(0, |a| a.places.len());
-        let places = step.places.len() + lines + against;
+        let marks = step.marks.as_ref().map_or(0, |m| m.places.len());
+        let places = step.places.len() + lines + against + marks;
         let state = if said.is_empty() { "ok   " } else { "WRONG" };
         writeln!(
             self.out,
@@ -917,13 +999,14 @@ mod tests {
     #[test]
     fn every_case_has_places_and_layers_of_its_scene() {
         let steps = all().unwrap();
-        assert_eq!(steps.len(), 54);
+        assert_eq!(steps.len(), 56);
         for s in &steps {
             let lines = s.lines.as_ref().map_or(0, |l| l.places.len());
             let against = s.against.as_ref().map_or(0, |a| a.places.len());
+            let marks = s.marks.as_ref().map_or(0, |m| m.places.len());
             let is_first = s.name == "seen-through-near";
             assert!(
-                s.places.len() + lines + against >= 2 || is_first,
+                s.places.len() + lines + against + marks >= 2 || is_first,
                 "{}",
                 s.name
             );

@@ -46,14 +46,16 @@ mod sampler;
 mod surface;
 pub mod vectors;
 
-pub use diagnostics::{Inspect, LayerGap, LayerGaps, MarkChoice, MarkProbe, SampleMarks, gap_list};
+pub use diagnostics::{
+    Inspect, LayerGap, LayerGaps, LayerPlaces, MarkChoice, MarkProbe, SampleMarks, gap_list,
+};
 pub(crate) use layer::Part;
 pub use layer::{FieldLayer, SurfaceSamples};
 pub use legend::color_legend;
 pub use pick::{Probe, SampleId};
 pub use pins::Pin;
 pub use plane::FieldPlane;
-pub use profile::{Profile, ProfileMark, ProfilePlotEvents, profile_plot};
+pub use profile::{Profile, ProfileMark, ProfilePlaces, ProfilePlotEvents, profile_plot};
 pub use sampler::Sampler;
 pub use surface::{ResultSurface, SurfaceMesh};
 

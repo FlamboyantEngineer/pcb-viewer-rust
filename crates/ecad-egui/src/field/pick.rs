@@ -166,6 +166,16 @@ struct Hit {
     weights: [f64; 3],
 }
 
+/// A place on one of several surfaces.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Spot {
+    /// Which of them.
+    pub surface: usize,
+    pub triangle: u32,
+    /// How much each of its corners counts.
+    pub weights: [f64; 3],
+}
+
 /// A mesh that was met.
 struct Met {
     // Held so that the addresses in its key stay its own.
@@ -273,6 +283,22 @@ impl Picker {
         let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights)?;
         probe.cut_face = on.cut_face;
         Some((hit.distance, probe))
+    }
+
+    /// Where on the surfaces [`Self::probe`] would read, with the distance.
+    pub fn place<'a, C: Borrow<Candidate<'a>>>(
+        &mut self,
+        candidates: impl IntoIterator<Item = C>,
+        origin: V3,
+        dir: V3,
+    ) -> Option<(f64, Spot)> {
+        let (surface, hit, _) = self.first(candidates, origin, dir)?;
+        let spot = Spot {
+            surface,
+            triangle: hit.primitive,
+            weights: hit.weights,
+        };
+        Some((hit.distance, spot))
     }
 
     /// The place in the list and the distance of the surface that [`Self::probe`] would read.

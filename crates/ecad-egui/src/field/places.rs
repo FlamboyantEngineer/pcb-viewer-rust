@@ -1,10 +1,10 @@
 //! Where on a surface each sample lies.
 
-use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
+use ecad_field::geometry::{add, cross, dot, length, scaled, sub, unit};
 use ecad_field::{Grid2, Interpolation, Transform, V3};
 
 use super::layer::SurfaceSamples;
-use crate::scene3d::CpuMesh;
+use crate::scene3d::{BufferKey, CpuMesh};
 
 /// The triangle of a sample that lies on none.
 const NONE: u32 = u32::MAX;
@@ -12,9 +12,11 @@ const NONE: u32 = u32::MAX;
 const EDGE: f64 = 1e-6;
 
 /// The place of every sample that has a say on a surface.
-pub(crate) struct Places<'a> {
-    mesh: &'a CpuMesh,
-    samples: &'a SurfaceSamples,
+#[derive(Debug, Clone)]
+pub(crate) struct Places {
+    mesh: CpuMesh,
+    /// Of these only how they belong to the surface counts here, not their values.
+    samples: SurfaceSamples,
     to_scene: Transform,
     /// The triangle each sample lies on.
     on: Vec<u32>,
@@ -69,12 +71,22 @@ fn whole(low: f64, high: f64, count: usize) -> std::ops::Range<usize> {
     from.min(count)..to.min(count)
 }
 
-impl<'a> Places<'a> {
-    pub fn of(mesh: &'a CpuMesh, samples: &'a SurfaceSamples) -> Option<Self> {
+/// Where a grid begins and where its steps end.
+pub(super) fn frame(grid: &Grid2) -> [V3; 3] {
+    [(0, 0), (1, 0), (0, 1)].map(|(i, j)| grid.position(i, j))
+}
+
+/// Whether two meshes are the same triangles at the same place.
+pub(super) fn is_same_surface(a: &CpuMesh, b: &CpuMesh) -> bool {
+    BufferKey::of(a) == BufferKey::of(b) && a.transform == b.transform
+}
+
+impl Places {
+    pub fn of(mesh: &CpuMesh, samples: &SurfaceSamples) -> Option<Self> {
         let count = samples.samples().len();
         let mut places = Self {
-            mesh,
-            samples,
+            mesh: mesh.clone(),
+            samples: samples.clone(),
             to_scene: Transform::new(mesh.transform.map(f64::from)).ok()?,
             on: vec![NONE; count],
             used: Vec::new(),
@@ -107,6 +119,29 @@ impl<'a> Places<'a> {
             }
         }
         Some(places)
+    }
+
+    /// Whether samples given in this way on this mesh have the same places, whatever their values.
+    pub fn fits(&self, mesh: &CpuMesh, samples: &SurfaceSamples) -> bool {
+        let alike = match (&self.samples, samples) {
+            (SurfaceSamples::Vertices(_), SurfaceSamples::Vertices(_))
+            | (SurfaceSamples::Triangles(_), SurfaceSamples::Triangles(_)) => true,
+            (
+                SurfaceSamples::Cells { of_triangle: a, .. },
+                SurfaceSamples::Cells { of_triangle: b, .. },
+            ) => a == b,
+            (
+                SurfaceSamples::Grid { grid: a, reach: x },
+                SurfaceSamples::Grid { grid: b, reach: y },
+            ) => {
+                (a.size(), a.interpolation, x) == (b.size(), b.interpolation, y)
+                    && frame(a) == frame(b)
+            }
+            _ => false,
+        };
+        alike
+            && self.samples.samples().len() == samples.samples().len()
+            && is_same_surface(&self.mesh, mesh)
     }
 
     /// The middle of each cell, or of its triangle nearest to that when it lies on none.
@@ -201,7 +236,7 @@ impl<'a> Places<'a> {
     /// that lies beside the surface.
     pub fn on_surface(&self, sample: usize) -> Option<(u32, [f64; 3])> {
         let triangle = *self.on.get(sample).filter(|t| **t != NONE)?;
-        let weights = match self.samples {
+        let weights = match &self.samples {
             SurfaceSamples::Vertices(_) => {
                 let indices = self
                     .mesh
@@ -229,7 +264,7 @@ impl<'a> Places<'a> {
 
     /// Where a sample lies in the scene. `None` when it has no say on the surface.
     pub fn place(&self, sample: usize) -> Option<V3> {
-        if let SurfaceSamples::Grid { grid, .. } = self.samples {
+        if let SurfaceSamples::Grid { grid, .. } = &self.samples {
             let width = grid.size()[0];
             let used = self.used.get(sample).is_some_and(|u| *u);
             return used.then(|| grid.position(sample % width, sample / width));
@@ -239,16 +274,28 @@ impl<'a> Places<'a> {
         Some(self.to_scene.point(mixed(corners, weights)))
     }
 
+    /// The direction across the surface at a sample, or 0 where it has none.
+    pub fn normal(&self, sample: usize) -> V3 {
+        let corners = match &self.samples {
+            SurfaceSamples::Grid { grid, .. } => Some(frame(grid)),
+            _ => (self.on.get(sample))
+                .and_then(|t| self.mesh.triangle(*t as usize))
+                .map(|corners| corners.map(|p| self.to_scene.point(p))),
+        };
+        let across = corners.and_then(|[a, b, c]| unit(cross(sub(b, a), sub(c, a))));
+        across.unwrap_or_default()
+    }
+
     /// The pairs of samples that lie side by side, also when the triangles there do not share their
     /// vertices.
     pub fn links(&self) -> Vec<[usize; 2]> {
-        let sample_of = |t: u32| match self.samples {
+        let sample_of = |t: u32| match &self.samples {
             SurfaceSamples::Cells { of_triangle, .. } => of_triangle
                 .get(t as usize)
                 .map_or(usize::MAX, |c| *c as usize),
             _ => t as usize,
         };
-        match self.samples {
+        match &self.samples {
             SurfaceSamples::Grid { grid, .. } => {
                 ecad_field::gaps::grid_links(grid.size()).collect()
             }
