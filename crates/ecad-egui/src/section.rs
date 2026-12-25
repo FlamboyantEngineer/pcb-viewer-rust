@@ -25,6 +25,7 @@
 //! ```
 
 mod control;
+mod faces;
 mod view;
 
 pub(crate) use view::paint_bar;

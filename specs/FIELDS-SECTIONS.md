@@ -121,9 +121,13 @@ points to.
 - **27.5** Pins farther than 0.02 mm from the plane are not shown.
 - **27.6** Without a change it asks for no frame.
 - **27.7** An instance that was moved, also in the same `Scene3dData`, is cut where it is now.
+- **27.8** The cut faces are drawn from buffers that are uploaded once for a cut. Pan and zoom upload none
+  of them again. Where the shaders do not build, egui draws the faces.
 
 ## Known gaps
 
+- The section view and a clip of the 3D view in the same plane each make their own cut. Outlines in the
+  section view are made again with each pan and zoom.
 - What fills or plugs a via is in the scene as its end faces only, so a cut through it has no face
   there.
 - A phase given at the vertices of a mesh, or mixed between the planes of a volume, still jumps at ±180°.

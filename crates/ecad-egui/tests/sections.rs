@@ -1205,3 +1205,49 @@ fn a_part_that_was_moved_is_cut_where_it_is_now() {
     assert_eq!(block_at(&view, 40.0), None);
     assert_eq!(block_at(&view, 80.0), Some((1, "block".into())));
 }
+
+/// PV-FIELD-27.8
+#[test]
+fn a_pan_gives_egui_no_faces_again() {
+    // Rings of 2000 holes through a plate.
+    let mut plate = Mesh::new("plate", 0);
+    let square =
+        |x: f64, y: f64, half: f64| ring([[x - half, y - half, 0.0], [x + half, y + half, 0.0]]);
+    let holes = (0..50_u8).flat_map(|i| (0..40_u8).map(move |k| (i, k)));
+    let holes = holes.map(|(i, k)| square(f64::from(i) - 24.5, f64::from(k) - 19.5, 0.3));
+    let rings: Vec<_> = std::iter::once(square(0.0, 0.0, 30.0))
+        .chain(holes)
+        .collect();
+    plate.prism(&rings, 0.0, 1.6);
+    let mut built = pcb_scene3d::Scene::default();
+    built.meshes.push(plate);
+    let gray = [0.7, 0.7, 0.7, 1.0];
+    (built.materials).push(Material::from_srgb_f32("metal", gray, 0.9, 0.3));
+    let data = Scene3dData::from_scene(&built, &Board::default(), &mut NoModels);
+    let data = Arc::new(data);
+    let level = Plane::across([0.0, 0.0, 0.8], [0.0, 0.0, 1.0]).unwrap();
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    let content = Section {
+        scene: &data,
+        plane: &level,
+        field: None,
+        pins: &[],
+    };
+    for _ in 0..3 {
+        let out = harness.output(|ui| {
+            flat.show(ui, &content);
+        });
+        let shapes = || out.shapes.iter().map(|s| &s.shape);
+        let vertices = shapes().map(|s| match s {
+            egui::Shape::Mesh(mesh) => mesh.vertices.len(),
+            _ => 0,
+        });
+        assert_eq!(vertices.sum::<usize>(), 0);
+        let callbacks = shapes().filter(|s| matches!(s, egui::Shape::Callback(_)));
+        assert_eq!(callbacks.count(), 1, "they are drawn from buffers");
+        flat.camera.pan(egui::vec2(5.0, 3.0));
+    }
+    let inside = flat.probe_at(&content, [0.0, 0.0]).unwrap();
+    assert!(inside.cut_face && &*inside.name == "plate");
+    assert_eq!(flat.probe_at(&content, [0.5, 0.5]), None, "a hole");
+}

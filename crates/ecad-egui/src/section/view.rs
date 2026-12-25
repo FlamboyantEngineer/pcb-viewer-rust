@@ -9,12 +9,13 @@ use egui::{
     pos2, vec2,
 };
 
+use super::faces::FaceGpu;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldDraw, FieldGpu};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
 use crate::field::{FieldPlane, Pin, Probe, pins};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
-use crate::scene3d::{MeshId, Scene3dData};
+use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Corners nearer than this on the screen are drawn as one, in points.
 const DETAIL: f32 = 0.5;
@@ -54,7 +55,8 @@ pub struct SectionEvents {
 /// The section as it was last drawn, kept while nothing changes.
 #[derive(Default)]
 struct Picture {
-    made_for: Option<(Plane, Camera2d, Rect, u64)>,
+    made_for: Option<(Plane, Camera2d, Rect, u64, bool)>,
+    /// Only on a machine that cannot draw them from buffers.
     faces: Vec<Shape>,
     lines: Vec<Shape>,
     /// The values of lines and where they stand. They are laid out in every frame: what egui lays
@@ -71,7 +73,7 @@ pub struct SectionView {
     pub background: Color32,
     axes: Option<[V3; 2]>,
     cutter: Cutter,
-    bodies: Vec<Placed>,
+    bodies: Arc<Vec<Placed>>,
     /// The scene and the plane that `bodies` is complete for.
     cut_for: Option<(SceneKey, Plane)>,
     /// Rises with the bodies and the field.
@@ -81,6 +83,7 @@ pub struct SectionView {
     /// The scene and the field that `bound` was made for.
     bound_for: Option<SceneKey>,
     gpu: Arc<Mutex<FieldGpu>>,
+    faces: Arc<Mutex<FaceGpu>>,
     picker: Picker,
     picture: Picture,
 }
@@ -101,13 +104,14 @@ impl Default for SectionView {
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             axes: None,
             cutter: Cutter::default(),
-            bodies: Vec::new(),
+            bodies: Arc::default(),
             cut_for: None,
             serial: 0,
             field: None,
             bound: Arc::default(),
             bound_for: None,
             gpu: Arc::default(),
+            faces: Arc::default(),
             picker: Picker::default(),
             picture: Picture::default(),
         }
@@ -124,6 +128,11 @@ type SceneKey = (usize, u64);
 
 fn identity(scene: &Arc<Scene3dData>) -> SceneKey {
     (Arc::as_ptr(scene).addr(), scene.generation())
+}
+
+/// The insides of the bodies that are cut, the lowest first.
+fn faces(bodies: &[Placed]) -> impl Iterator<Item = &CpuMesh> + Clone {
+    bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref())
 }
 
 /// The values, when they lie in the plane.
@@ -210,11 +219,12 @@ impl SectionView {
         }
         let mut complete = true;
         if !cut {
-            (self.bodies, complete) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            let (bodies, all) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            (self.bodies, complete) = (Arc::new(bodies), all);
             self.cut_for = complete.then_some((scene, *section.plane));
             self.serial += 1;
         }
-        let faces = self.bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref());
+        let faces = faces(&self.bodies);
         let own = self.bound.iter().filter_map(|b| b.surface(section.scene));
         self.picker.retain(faces.chain(own));
         !complete
@@ -229,7 +239,7 @@ impl SectionView {
     pub fn probe_at(&mut self, section: &Section<'_>, at: [f64; 2]) -> Option<Probe> {
         let n = section.plane.normal();
         let from = add(section.plane.point(at), scaled(n, AWAY));
-        let faces = self.bodies.iter().filter_map(|(_, cut)| cut.cap.as_ref());
+        let faces = faces(&self.bodies);
         let faces = faces.map(|mesh| Candidate {
             mesh,
             clip: None,
@@ -286,6 +296,7 @@ impl SectionView {
         painter.rect_filled(rect, 0.0, self.background);
         self.draw(ui, rect, section);
         painter.extend(self.picture.faces.iter().cloned());
+        self.paint_faces(&painter, rect, section);
         self.paint_field(&painter, rect, section);
         painter.extend(self.picture.lines.iter().cloned());
         for (place, text) in &self.picture.labels {
@@ -332,7 +343,8 @@ impl SectionView {
     /// Makes the shapes of the bodies and the lines of equal value, when they are not those of the
     /// last frame.
     fn draw(&mut self, ui: &Ui, rect: Rect, section: &Section<'_>) {
-        let now = (*section.plane, self.camera, rect, self.serial);
+        let flat_faces = self.faces.lock().is_ok_and(|g| g.failed);
+        let now = (*section.plane, self.camera, rect, self.serial, flat_faces);
         if self.picture.made_for == Some(now) {
             return;
         }
@@ -340,11 +352,11 @@ impl SectionView {
             made_for: Some(now),
             ..Picture::default()
         };
-        for (i, cut) in &self.bodies {
+        for (i, cut) in &*self.bodies {
             let Some(mesh) = section.scene.meshes.get(*i) else {
                 continue;
             };
-            if let Some(cap) = &cut.cap {
+            if let Some(cap) = cut.cap.as_ref().filter(|_| flat_faces) {
                 let color = rgb(muted(cap.color));
                 let mut face = Mesh::default();
                 for p in cap.positions() {
@@ -451,6 +463,27 @@ impl SectionView {
                 Shape::line(points, Stroke::new(1.0, ink))
             });
         }
+    }
+
+    fn paint_faces(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
+        let vp = view_proj(&self.camera, rect, section.plane);
+        let (bodies, gpu) = (Arc::clone(&self.bodies), Arc::clone(&self.faces));
+        let ctx = painter.ctx().clone();
+        let paint = egui_glow::CallbackFn::new(move |_, painter| {
+            let Ok(mut gpu) = gpu.lock() else {
+                return;
+            };
+            crate::scene3d::free_orphans(painter.gl());
+            let failed = gpu.failed;
+            gpu.paint(painter.gl(), faces(&bodies), &vp);
+            if gpu.failed != failed {
+                ctx.request_repaint();
+            }
+        });
+        painter.add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(paint),
+        });
     }
 
     fn paint_field(&self, painter: &Painter, rect: Rect, section: &Section<'_>) {
