@@ -7,7 +7,7 @@ use ecad_field::{ColorScale, FrameId, Plane, Reading, V3, Validity};
 
 use crate::field::vectors::VectorPaint;
 use crate::field::{FieldLayer, Pin, Probe, Surroundings};
-use crate::scene3d::{Clip, LayerVisibility, MeshId, OrbitCamera, Scene3dView};
+use crate::scene3d::{Clip, MeshId, Scene3dView, SceneState};
 
 /// How far the place of a pin may have moved in its mesh for it to be the same one, millimetres.
 const SAME: f64 = 1e-3;
@@ -145,7 +145,7 @@ pub enum Seeds {
 /// frame index=3 time=1.5e-9 frequency=2400000000.0 phase=135.0
 /// camera target=0.0,0.0,0.0 yaw=-60.0 pitch=45.0 distance=40.0 fov=35.0 projection=perspective
 /// around ghost=0.15
-/// show others=on top_soldermask=off models=off
+/// show others=on top_soldermask=off models=off show_copper=off wireframe=on
 /// clip plane=0.0,2.0,0.0,0.0,-1.0,0.0,1.0,0.0,0.0 only=0.-.12,0.4.0
 /// layer id=e-field visible=on scale=log,0.1,100.0,viridis,1.0,off unit=V/m
 /// plane id=e-field at=0.0,0.0,1.4,0.0,0.0,1.0,1.0,0.0,0.0 scale=linear,0.0,5.0,magma,1.0,0.5 unit=V/m
@@ -157,7 +157,8 @@ pub enum Seeds {
 /// A plane is a point in it, its normal and the direction of its first axis. A scale is its mapping
 /// (`linear`, `log`, `symmetric` or `cyclic`), its bounds, its palette, its opacity and its distance
 /// of isolines. A mesh is its instance, component and index. `around` is `solid=on`,
-/// `hidden=on`, `through=on` or `ghost` with an opacity; seeds are `points`, `line`, `plane` or `grid`.
+/// `hidden=on`, `through=on` or `ghost` with an opacity. `show` has the layers, and those of the switches
+/// `show_components`, `show_board`, `show_copper` and `wireframe` that are not as in a new view; seeds are `points`, `line`, `plane` or `grid`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ReviewState {
     /// [`Scene3dData::revision`](crate::Scene3dData::revision). Pins and a clip of chosen meshes hold
@@ -166,12 +167,10 @@ pub struct ReviewState {
     pub scene: Option<u64>,
     /// The frame shown.
     pub frame: Option<FrameId>,
-    /// The camera and its projection.
-    pub camera: Option<OrbitCamera>,
+    /// The camera, the layers and the switches ([`Scene3dView::state`]).
+    pub view: SceneState,
     /// How bodies without a field are shown.
     pub around: Surroundings,
-    /// The layers of the scene shown and hidden ([`Scene3dView::layers`]).
-    pub shown: LayerVisibility,
     /// The cut.
     pub clip: Option<SavedClip>,
     /// The fields on surfaces.
@@ -318,9 +317,8 @@ impl ReviewState {
         Self {
             scene: Some(view.data().revision()),
             frame: None,
-            camera: Some(view.camera),
+            view: view.state(),
             around: view.surroundings,
-            shown: view.layers.clone(),
             clip: view.clip.as_ref().map(|c| SavedClip {
                 planes: c.planes().copied().collect(),
                 only: c.only_meshes().map(|m| m.copied().collect()),
@@ -333,8 +331,8 @@ impl ReviewState {
         }
     }
 
-    /// Gives a view the camera, the cut, the surroundings, the layers shown and the pins, and its fields, planes, arrows
-    /// and lines their scales and visibility, by their identifiers. What it has beyond that stays as
+    /// Gives a view the camera, the switches, the cut, the surroundings, the layers shown and the pins, and
+    /// its fields, planes, arrows and lines their scales and visibility, by their identifiers. What it has beyond that stays as
     /// it is. Pins are read from the fields the view has now. Returns what was not found.
     ///
     /// No buffer is uploaded again for it.
@@ -345,11 +343,11 @@ impl ReviewState {
         if let Some(saved) = self.scene.filter(|_| !same_scene) {
             lost.push(NotRestored::Scene { saved, shown });
         }
-        if let Some(camera) = self.camera {
-            view.restore_camera(camera);
-        }
+        view.restore(SceneState {
+            camera: self.view.camera.or(view.state().camera),
+            ..self.view.clone()
+        });
         view.surroundings = self.around;
-        view.layers = self.shown.clone();
         let clip = self.clip.as_ref();
         if clip.is_some_and(|c| c.only.is_some()) && !same_scene {
             view.clip = None;

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ecad_egui::assembly::Pose;
 use ecad_egui::field::vectors::{VectorLayer, VectorPaint};
 use ecad_egui::field::{FieldLayer, Pin, ResultSurface, SurfaceSamples};
 use ecad_egui::review::{
@@ -761,6 +762,8 @@ fn a_saved_view_comes_back_from_its_text() {
         .collect();
     view.layers.set(SceneLayer::BottomCopper, false);
     view.layers.set(SceneLayer::InnerCopper(2), true);
+    view.show_components = false;
+    view.wireframe = true;
     let mut state = ReviewState::of(&view);
     state.frame = Some(FrameId {
         index: 3,
@@ -814,9 +817,8 @@ fn a_saved_view_comes_back_from_its_text() {
 
     let mut again = full(&scene, false);
     assert_eq!(read.apply(&mut again), []);
-    assert_eq!(again.camera, view.camera);
+    assert_eq!(again.state(), view.state());
     assert_eq!(again.surroundings, view.surroundings);
-    assert_eq!(again.layers, view.layers);
     assert_eq!(again.pins.len(), 2);
     for (pin, saved) in again.pins.iter().zip(view.pins.clone()) {
         // Read from the fields that are shown now.
@@ -1265,4 +1267,131 @@ fn the_difference_of_two_waves_turns_with_them() {
             assert!((got - want).abs() < 1e-4, "{index} at {x}: {got} {want}");
         }
     }
+}
+
+/// PV-FIELD-43.9: two frequencies at one phase, turned together.
+#[test]
+fn a_turned_difference_names_the_frame_of_each_field() {
+    let scene = scene();
+    let of = |index: usize, frequency: f64, phase: f64| FrameId {
+        index,
+        frequency: Some(frequency),
+        phase: Some(phase),
+        ..FrameId::default()
+    };
+    let [a, b] = [of(0, 1e9, 0.0), of(1, 2e9, 0.0)].map(|frame| {
+        let layer = swinging(&scene, 1.0, 2.0);
+        Arc::new(layer.turned(&frame).unwrap())
+    });
+    let stated = Stated {
+        frames: FrameMatch::ANY,
+        ..STATED
+    };
+    let first = Difference::new(&scene, &a, &b, stated, 0.0).unwrap();
+    let before = "SWING (#0, 1 GHz, 0°) − SWING (#1, 2 GHz, 0°)";
+    assert_eq!(first.layer().info().name, before);
+    let turned = first.turned(&of(0, 1e9, 90.0)).unwrap();
+    let after = "SWING (#0, 1 GHz, 90°) − SWING (#1, 2 GHz, 90°)";
+    assert_eq!(turned.layer().info().name, after);
+    let frames = turned.fields().each_ref().map(|l| l.info().frame);
+    assert_eq!(frames, [of(0, 1e9, 90.0), of(1, 2e9, 90.0)]);
+    assert_eq!(turned.layer().info().frame, frames[0]);
+}
+
+/// PV-FIELD-43.10: results on a surface of their own, on a board that is moved and put back.
+#[test]
+fn a_difference_hides_and_comes_back_with_its_fields() {
+    let one = scene();
+    let mut both = (*one).clone();
+    let at = |x: f64| Pose::at([x, 0.0, 0.0]);
+    both.append(&one, &at(30.0).transform().unwrap(), 1, 0)
+        .unwrap();
+    let there = both.instance_pose(1).unwrap();
+    let on = both.meshes.iter().find(|m| m.id.instance == 1).unwrap().id;
+    let own = |scene: &Scene3dData, value: f32| {
+        let scale = ColorScale::linear(0.0, 1.0).unwrap();
+        let mut layer = FieldLayer::new(scene, info("f", phase(0)), scale);
+        let surface = ResultSurface {
+            name: "own",
+            positions: &[[24.0, -4.0, 3.0], [32.0, -4.0, 3.0], [24.0, 4.0, 3.0]],
+            indices: &[0, 1, 2],
+            transform: Transform::IDENTITY,
+            on: Some(on),
+        };
+        let samples = SurfaceSamples::Triangles(Samples::new(vec![value]));
+        layer.on_surface(scene, &surface, samples).unwrap();
+        Arc::new(layer)
+    };
+    let (a, b) = (own(&both, 5.0), own(&both, 2.0));
+    let mut away = both.clone();
+    away.set_instance_pose(1, at(80.0)).unwrap();
+    let made = Difference::new(&away, &a, &b, STATED, 0.0).unwrap();
+    let read = |scene: &Scene3dData, layer: &Arc<FieldLayer>| {
+        let mut view = Scene3dView::new(Arc::new(scene.clone()));
+        view.set_fields(vec![Arc::clone(layer)]);
+        view.camera.preset(ViewPreset::Top);
+        Harness::new().frame_only(|ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        let at = view.project([25.0, -2.0, 3.0]).unwrap();
+        view.surface_at(at).and_then(|p| p.reading.value())
+    };
+    assert_eq!((read(&away, &a), read(&away, made.layer())), (None, None));
+    let mut back = away.clone();
+    back.set_instance_pose(1, there).unwrap();
+    assert_eq!(read(&back, made.layer()), Some(3.0));
+
+    // Results for two places of the board are never shown together.
+    let late = own(&away, 2.0);
+    let e = Difference::new(&away, &a, &late, STATED, 0.0).unwrap_err();
+    assert_eq!(e, DifferenceError::Revision);
+    // Values on the meshes go along with them.
+    let [x, y] = [(&both, 9.0), (&away, 4.0)]
+        .map(|(scene, v)| Arc::new(layer(scene, info("f", phase(0)), |_| V(v))));
+    assert!(Difference::new(&away, &x, &y, STATED, 0.0).is_ok());
+}
+
+/// PV-FIELD-40.11
+#[test]
+fn loading_is_said_after_a_wait_of_its_own() {
+    let mut frames = sequence::<u8>(8, Prefetch::default());
+    let mut window = Window::default();
+    let mut said = |after: f64, frames: &mut FrameSequence<u8>| {
+        let mut asked = Vec::new();
+        window.frame(after, |ui| {
+            asked.extend(frames.update(ui.ctx()));
+            let corner = egui::Align2::RIGHT_TOP;
+            frames.paint_loading(ui, ui.max_rect(), corner, egui::Color32::WHITE);
+        });
+        (window.texts().pop(), asked)
+    };
+    let (text, asked) = said(0.0, &mut frames);
+    assert_eq!(text, None);
+    frames.fail(asked[0].ticket);
+    assert_eq!(said(1.0, &mut frames).0.as_deref(), Some("Not available"));
+    frames.select(&phase(1)).unwrap();
+    assert_eq!(said(0.0, &mut frames).0, None, "it has only begun");
+    assert_eq!(said(0.5, &mut frames).0.as_deref(), Some("Loading"));
+}
+
+/// PV-FIELD-44.1: before its first picture a view has no camera to keep.
+#[test]
+fn a_view_saved_before_it_was_shown_is_fitted_when_it_comes_back() {
+    let scene = scene();
+    let shown = |view: &mut Scene3dView| {
+        Harness::new().frame_only(|ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        view.camera
+    };
+    let fitted = shown(&mut Scene3dView::new(Arc::clone(&scene)));
+    let state = ReviewState::of(&Scene3dView::new(Arc::clone(&scene)));
+    assert!(!state.to_string().contains("camera"), "{state}");
+    let mut again = Scene3dView::new(Arc::clone(&scene));
+    assert_eq!(state.apply(&mut again), []);
+    assert_eq!(shown(&mut again), fitted);
+    // A view that has a camera keeps it.
+    again.camera.yaw = 77.0;
+    state.apply(&mut again);
+    assert_eq!(shown(&mut again).yaw, 77.0);
 }

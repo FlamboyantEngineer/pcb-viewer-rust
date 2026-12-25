@@ -313,7 +313,10 @@ impl<T> FrameSequence<T> {
     ) -> Option<Rect> {
         let waits = self.is_waiting();
         let text = match self.state() {
-            FrameState::Unavailable => "Not available",
+            FrameState::Unavailable => {
+                self.waits_since = None;
+                "Not available"
+            }
             FrameState::Ready(_) if !waits => {
                 self.waits_since = None;
                 return None;
