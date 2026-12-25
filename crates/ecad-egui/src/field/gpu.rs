@@ -143,7 +143,7 @@ pub(crate) struct FieldGpu {
     context: Option<ContextId>,
     program: Once<Program<Coloured<FieldUniforms>>>,
     /// Grids larger than a texture may be on this machine, or that the driver refused.
-    refused: usize,
+    pub refused: usize,
     pub uploaded: Uploads,
     /// Meshes as they are, for a view that has not uploaded them itself.
     shared: HashMap<BufferKey, Surface>,

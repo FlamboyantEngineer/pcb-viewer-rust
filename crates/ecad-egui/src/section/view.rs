@@ -710,7 +710,7 @@ mod tests {
             (id, made)
         };
         assert_eq!(frame(&mut view), (None, 0));
-        view.gpu.lock().unwrap().failed = true;
+        view.gpu.lock().unwrap().refused = 1;
         let (id, made) = frame(&mut view);
         assert!(id.is_some() && made == 1);
         // The same view needs no other one, and a moved one does.

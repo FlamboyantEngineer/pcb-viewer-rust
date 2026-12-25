@@ -113,7 +113,7 @@ fn block(name: &str, color: [f32; 4]) -> (Mesh, Material) {
     (Mesh::block(name, [0.0; 3], [1.0, 2.0, 3.0]), material)
 }
 
-/// PV-V3D-2.12
+/// PV-V3D-2.14
 #[test]
 fn bodies_that_are_no_board_make_a_scene_each_in_its_colour() {
     let colors = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.5]];
