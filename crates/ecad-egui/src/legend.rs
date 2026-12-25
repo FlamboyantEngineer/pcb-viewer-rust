@@ -3,9 +3,9 @@
 
 use ecad_draw::LayerKind;
 use ecad_model::Board;
-use egui::{Align, Color32, Layout, Response, ScrollArea, Sense, Ui, UiBuilder, Vec2, vec2};
+use egui::{Color32, Response, ScrollArea, Sense, Ui, Vec2, vec2};
 use rusty_components::{
-    Button, Glyph, List, ListRow, MenuItem, Size, Theme, Variant, context_menu, tooltip,
+    Button, Glyph, List, ListRow, Menu, MenuItem, Size, Theme, Variant, context_menu, tooltip,
 };
 
 use crate::canvas::DrawingView;
@@ -41,19 +41,9 @@ pub enum LayerAction {
     HideAll,
 }
 
-/// Side of the square in a layer's colour.
-const SWATCH: f32 = 12.0;
-/// Space between the eye and the colour.
-const GAP: f32 = 4.0;
-
-/// Room at the left of the names for the eye and the colour. The names bring their own padding.
-fn lead_width(ui: &Ui) -> f32 {
-    Size::Xs.control_height(Theme::of(ui).tokens) + GAP + SWATCH
-}
-
 /// A list of layers of any view, 2D or 3D: an eye button, a colour and a name for each,
-/// from left to right, `Show all` and `Hide all` above, and `Show only this layer` in the context
-/// menu of a row and on Alt-click. The list is one tab stop, the arrow keys move between its rows,
+/// from left to right. The context menu of a row has `Show only this layer`, which Alt-click does
+/// too, `Show all` and `Hide all`. The list is one tab stop, the arrow keys move between its rows,
 /// and the eyes and menus are reached from the keyboard too. It changes nothing by itself.
 #[derive(Debug)]
 #[must_use = "show it with `list.show(ui)`"]
@@ -90,41 +80,28 @@ impl<'a> LayerList<'a> {
         self.show_with(ui, |_| ())
     }
 
-    /// [`Self::show`] with more buttons after `Hide all`.
-    pub fn show_with(self, ui: &mut Ui, more: impl FnOnce(&mut Ui)) -> Option<LayerAction> {
+    /// [`Self::show`] with more items after `Hide all` in the context menu.
+    pub fn show_with(
+        self,
+        ui: &mut Ui,
+        mut more: impl FnMut(&mut Menu<'_>),
+    ) -> Option<LayerAction> {
         let mut asked = None;
-        ui.horizontal_wrapped(|ui| {
-            for (label, on, action) in [
-                ("Show all", true, LayerAction::ShowAll),
-                ("Hide all", false, LayerAction::HideAll),
-            ] {
-                let of_use = self.rows.iter().any(|r| r.shown != on);
-                if ui.add(small(label).enabled(of_use)).clicked() {
-                    asked = Some(action);
-                }
-            }
-            more(ui);
-        });
         let mut rows = |ui: &mut Ui| {
-            let mut names = ui.available_rect_before_wrap();
-            names.min.x += lead_width(ui);
-            let names = UiBuilder::new().max_rect(names);
-            ui.scope_builder(names, |ui| {
-                List::new("layers").label("Layers").show(ui, |list| {
-                    let every: Vec<usize>;
-                    let order = if let Some(order) = self.order {
-                        order
-                    } else {
-                        every = (0..self.rows.len()).collect();
-                        &every
+            List::new("layers").label("Layers").show(ui, |list| {
+                let every: Vec<usize>;
+                let order = if let Some(order) = self.order {
+                    order
+                } else {
+                    every = (0..self.rows.len()).collect();
+                    &every
+                };
+                for &i in order {
+                    let Some(row) = self.rows.get(i) else {
+                        continue;
                     };
-                    for &i in order {
-                        let Some(row) = self.rows.get(i) else {
-                            continue;
-                        };
-                        asked = asked.or(self.row(list, i, row));
-                    }
-                })
+                    asked = asked.or(self.row(list, i, row, &mut more));
+                }
             });
         };
         match self.max_height {
@@ -141,37 +118,31 @@ impl<'a> LayerList<'a> {
         list: &mut rusty_components::ListUi<'_>,
         i: usize,
         row: &ListedLayer,
+        more: &mut impl FnMut(&mut Menu<'_>),
     ) -> Option<LayerAction> {
         let mut asked = None;
         let item = ListRow::new(&row.key, &row.name)
             .action()
             .current(row.active)
             .size(Size::Xs);
-        let name = list.row(item);
-        // A list row has room for controls only after its name, so these go beside the list.
-        let mut lead = name.rect;
-        lead.max.x = name.rect.min.x;
-        lead.min.x = lead.max.x - lead_width(list.ui());
-        let mut ui = list.ui().new_child(
-            UiBuilder::new()
-                .id_salt(&row.key)
-                .max_rect(lead)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        ui.spacing_mut().item_spacing.x = GAP;
-        let glyph = if row.shown {
-            Glyph::Eye
-        } else {
-            Glyph::EyeSlash
+        let lead = |ui: &mut Ui| {
+            let glyph = if row.shown {
+                Glyph::Eye
+            } else {
+                Glyph::EyeSlash
+            };
+            let eye = Button::icon(glyph, format!("Show {}", row.name))
+                .selected(row.shown)
+                .variant(Variant::Ghost)
+                .size(Size::Xs);
+            let eye = ui.add(eye);
+            // Takes clicks for the context menu, without being a stop of the Tab key.
+            let (rect, swatch) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::CLICK);
+            let color = row.color.gamma_multiply(if row.shown { 1.0 } else { 0.35 });
+            ui.painter().rect_filled(rect, 2.0, color);
+            (eye, swatch)
         };
-        let eye = Button::icon(glyph, format!("Show {}", row.name))
-            .selected(row.shown)
-            .variant(Variant::Ghost)
-            .size(Size::Xs);
-        let eye = ui.add(eye);
-        let (swatch, _) = ui.allocate_exact_size(Vec2::splat(SWATCH), Sense::hover());
-        let color = row.color.gamma_multiply(if row.shown { 1.0 } else { 0.35 });
-        ui.painter().rect_filled(swatch, 2.0, color);
+        let ((eye, swatch), name, ()) = list.row_between(item, lead, |_| ());
         if name.clicked() {
             asked = Some(if name.ctx.input(|i| i.modifiers.alt) {
                 LayerAction::Only(i)
@@ -183,20 +154,27 @@ impl<'a> LayerList<'a> {
             asked = Some(LayerAction::Toggle(i));
         }
         let alone = row.shown && self.rows.iter().filter(|r| r.shown).count() == 1;
-        for part in [&name, &eye] {
+        for part in [&name, &eye, &swatch] {
             context_menu(part, |menu| {
                 let only = MenuItem::new("Show only this layer").enabled(!alone);
                 if menu.add(only).clicked() {
                     asked = Some(LayerAction::Only(i));
                 }
+                menu.separator();
+                for (label, on, action) in [
+                    ("Show all", true, LayerAction::ShowAll),
+                    ("Hide all", false, LayerAction::HideAll),
+                ] {
+                    let of_use = self.rows.iter().any(|r| r.shown != on);
+                    if menu.add(MenuItem::new(label).enabled(of_use)).clicked() {
+                        asked = Some(action);
+                    }
+                }
+                more(menu);
             });
         }
         asked
     }
-}
-
-fn small(label: &str) -> Button {
-    Button::new(label).size(Size::Xs).variant(Variant::Ghost)
 }
 
 /// How [`layer_legend_with`] lists the layers of a view.
@@ -207,12 +185,13 @@ pub struct LegendOptions<'a> {
     pub stack: Option<&'a Board>,
     /// Scrolls the rows when they are higher than this, in points.
     pub max_height: Option<f32>,
-    /// Leaves out the buttons `Copper` and `Defaults`.
+    /// Leaves `Copper` and `Defaults` out of the context menu.
     pub plain: bool,
 }
 
 /// Lists the view's layers. Clicking a name makes the layer active, the eye toggles it,
-/// Alt-click (or the context menu) shows only that layer. Returns whether anything changed.
+/// Alt-click shows only that layer. The context menu of a row does that too, and shows all layers,
+/// none, the copper or the default ones. Returns whether anything changed.
 pub fn layer_legend(ui: &mut Ui, view: &mut DrawingView) -> bool {
     layer_legend_with(ui, view, LegendOptions::default())
 }
@@ -245,15 +224,15 @@ pub fn layer_legend_with(ui: &mut Ui, view: &mut DrawingView, options: LegendOpt
         list = list.max_height(height);
     }
     let (mut copper, mut defaults) = (false, false);
-    let asked = list.show_with(ui, |ui| {
+    let asked = list.show_with(ui, |menu| {
         if options.plain {
             return;
         }
         let layers = &view.drawing().layers;
         if layers.iter().any(|l| l.kind == LayerKind::Copper) {
-            copper = ui.add(small("Copper")).clicked();
+            copper |= menu.item("Copper").clicked();
         }
-        defaults = ui.add(small("Defaults")).clicked();
+        defaults |= menu.item("Defaults").clicked();
     });
     let drawing = view.drawing().clone();
     let show = |view: &mut DrawingView, shown: &dyn Fn(usize) -> bool| {
@@ -333,7 +312,7 @@ pub fn navigation_legend(ui: &mut Ui, scheme: &mut NavigationScheme, kind: ViewK
         (row.clicked() || row.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle),
     );
     popup.frame(egui::Frame::NONE).show(|ui| {
-        rusty_components::Menu::show_inline(ui, Size::Md, |menu| {
+        Menu::show_inline(ui, Size::Md, |menu| {
             for other in NavigationScheme::ALL {
                 menu.radio(scheme, other, other.label());
             }

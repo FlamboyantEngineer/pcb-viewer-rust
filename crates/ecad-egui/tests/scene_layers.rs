@@ -374,17 +374,17 @@ fn a_click_in_the_legend_hides_a_layer_and_an_alt_click_shows_only_it() {
         let shown = v.layer_rows().into_iter().filter(|row| row.visible);
         (changed, at, shown.map(|row| row.layer).collect::<Vec<_>>())
     };
-    let click = |pos: egui::Pos2, modifiers| {
+    let click = |pos: egui::Pos2, button, modifiers| {
         [true, false].map(|pressed| egui::Event::PointerButton {
             pos,
-            button: egui::PointerButton::Primary,
+            button,
             pressed,
             modifiers,
         })
     };
     let none = egui::Modifiers::NONE;
     assert!(!frame(Vec::new(), none).0);
-    let (changed, at, all) = frame(Vec::new(), none);
+    let (changed, mut at, all) = frame(Vec::new(), none);
     assert!(!changed);
     for (text, shown, modifiers) in [
         ("Top copper", all.len() - 1, none),
@@ -393,10 +393,24 @@ fn a_click_in_the_legend_hides_a_layer_and_an_alt_click_shows_only_it() {
         ("Show all", all.len(), none),
         ("Hide all", 0, none),
     ] {
+        if text.ends_with("all") {
+            let row = at("Top copper").expect("a row to open the menu on");
+            let _ = frame(vec![egui::Event::PointerMoved(row)], none);
+            let _ = frame(
+                click(row, egui::PointerButton::Secondary, none).to_vec(),
+                none,
+            );
+            for _ in 0..3 {
+                (_, at, _) = frame(Vec::new(), none);
+            }
+        }
         let pos = at(text).unwrap_or_else(|| panic!("{text} is not listed"));
         let hover = vec![egui::Event::PointerMoved(pos)];
         assert!(!frame(hover, modifiers).0, "{text}");
-        let (changed, _, visible) = frame(click(pos, modifiers).to_vec(), modifiers);
+        let (changed, _, visible) = {
+            let press = click(pos, egui::PointerButton::Primary, modifiers);
+            frame(press.to_vec(), modifiers)
+        };
         assert!(changed, "{text}");
         assert_eq!(visible.len(), shown, "{text}: {visible:?}");
     }

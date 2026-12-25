@@ -7,14 +7,14 @@ use super::Scene3dView;
 use crate::legend::{LayerAction, LayerList, ListedLayer};
 
 /// Lists the layers that the scene of `view` has, as [`LayerList`] does: the eye and the name
-/// show or hide a layer, an Alt-click or the context menu shows only that one. `board` gives the
-/// names of the inner layers. Returns whether anything was asked for.
+/// show or hide a layer, an Alt-click shows only that one, and the context menu has that,
+/// `Show all` and `Hide all`. `board` gives the names of the inner layers. Returns whether anything
+/// was asked for.
 pub fn scene_legend(ui: &mut Ui, view: &mut Scene3dView, board: &Board) -> bool {
     scene_legend_within(ui, view, board, f32::INFINITY)
 }
 
-/// [`scene_legend`] whose rows scroll when they are higher than `max_height` points. `Show all` and
-/// `Hide all` stay above them.
+/// [`scene_legend`] whose rows scroll when they are higher than `max_height` points.
 pub fn scene_legend_within(
     ui: &mut Ui,
     view: &mut Scene3dView,
