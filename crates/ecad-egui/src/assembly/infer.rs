@@ -4,11 +4,14 @@
 //! of narrow faces around one axis for a cylinder. What fits both ways is called ambiguous instead of
 //! being guessed.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::ops::ControlFlow;
+use std::sync::OnceLock;
 
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::math::normal_transform;
+use pcb_scene3d::nearest::Soup;
 
 use super::Shape;
 use super::outline::{
@@ -16,6 +19,8 @@ use super::outline::{
     fit_circle, off_round, tidy,
 };
 use crate::scene3d::CpuMesh;
+use crate::scene3d::grid::Grid;
+use crate::scene3d::picking::face;
 use crate::scene3d::wire::shared_edges;
 
 /// Corners nearer to each other than about this, in millimetres, are one.
@@ -24,6 +29,10 @@ const WELD: f64 = 1.0 / 8192.0;
 const LARGE: f64 = 20.0;
 /// How far beside the axis the lines between the strips of a round wall may run, in millimetres.
 const SKEW: f64 = 1e-3;
+/// Farther than the thickness of any board, in millimetres.
+const THROUGH: f32 = 100.0;
+/// From this cosine on a coating faces the way of the face under it.
+pub(super) const ALIKE: f64 = 0.99;
 /// Names no face.
 pub(crate) const NONE: u32 = u32::MAX;
 
@@ -43,6 +52,26 @@ pub(crate) struct Topology {
     pub edges: Vec<Edge>,
     /// The face of each triangle of the mesh, [`NONE`] for one without an area.
     pub face_of: Vec<u32>,
+    /// The box of each edge, as a triangle from corner to corner of it.
+    boxes: Soup,
+    /// Where the triangles of the mesh are, once a coating on them was asked for.
+    grid: OnceLock<Grid>,
+}
+
+/// The least and the greatest coordinates of some points.
+fn around(points: &[V3]) -> (V3, V3) {
+    let none = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    points.iter().fold(none, |(low, high), p| {
+        let each = |of: fn(f64, f64) -> f64, b: V3| [0, 1, 2].map(|k| of(b[k], p[k]));
+        (each(f64::min, low), each(f64::max, high))
+    })
+}
+
+/// Whether a point lies in a triangle, seen along `normal`.
+fn covers([a, b, c]: [V3; 3], normal: V3, p: V3) -> bool {
+    let side = |from: V3, to: V3| dot(cross(sub(to, from), sub(p, from)), normal);
+    let sides = [side(a, b), side(b, c), side(c, a)];
+    sides.iter().all(|s| *s >= -1e-9) || sides.iter().all(|s| *s <= 1e-9)
 }
 
 /// Triangles in one plane that hang together.
@@ -606,12 +635,53 @@ impl Topology {
                 *axis = scaled(*axis, -1.0);
             }
         }
+        let boxes = edges.iter().map(|e| {
+            let (low, high) = around(&e.points);
+            [low, high, high]
+        });
         Self {
+            boxes: Soup::new(boxes),
             corners: work.corners,
             faces,
             edges,
             face_of,
+            grid: OnceLock::new(),
         }
+    }
+
+    /// The numbers of the edges whose boxes, and all boxes around them, `is_near` accepts, in order.
+    pub fn edges_near(&self, mut is_near: impl FnMut(V3, V3) -> bool) -> Vec<usize> {
+        let mut found = Vec::new();
+        let _: ControlFlow<()> = self.boxes.search(
+            |(low, high)| is_near(*low, *high),
+            |_, i| {
+                found.push(i);
+                ControlFlow::Continue(())
+            },
+        );
+        found.sort_unstable();
+        found
+    }
+
+    /// The flat faces of `mesh`, which this was made of and `place` puts into the frame of its instance,
+    /// that lie over or under a point of that frame, seen along the direction they face.
+    pub fn under(&self, mesh: &CpuMesh, place: &Transform, at: V3, facing: V3) -> BTreeSet<u32> {
+        let back = place.inverse();
+        let single = |v: V3| v.map(|c| c as f32);
+        let grid = self.grid.get_or_init(|| Grid::new(mesh));
+        let (from, way) = (single(back.point(at)), single(back.direction(facing)));
+        let triangles = mesh.indices.as_chunks::<3>().0;
+        grid.along(from, way, -THROUGH, THROUGH)
+            .filter_map(|t| {
+                let of = *self.face_of.get(t as usize)?;
+                let Shape::Plane { normal, .. } = self.faces.get(of as usize)?.shape else {
+                    return None;
+                };
+                let corners = face(mesh, *triangles.get(t as usize)?)?;
+                let corners = corners.map(|p| place.point(p.map(f64::from)));
+                (dot(normal, facing) >= ALIKE && covers(corners, normal, at)).then_some(of)
+            })
+            .collect()
     }
 }
 

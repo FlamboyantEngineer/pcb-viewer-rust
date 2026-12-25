@@ -1294,3 +1294,267 @@ fn a_field_with_triangles_of_its_own_changes_no_pick() {
     shown.view.set_fields(vec![Arc::new(layer)]);
     assert_eq!(picked(&mut shown), before);
 }
+
+/// A plate of 100 by 100 by 1.6 mm with `rows` times `rows` round holes.
+fn drilled(rows: u32) -> Scene3dData {
+    let mut mesh = Mesh::new("drilled", 0);
+    let mut rings = vec![rectangle(50.0, 50.0)];
+    let step = 100.0 / f64::from(rows);
+    for i in 0..rows * rows {
+        let at = [i % rows, i / rows].map(|k| (f64::from(k) + 0.5) * step - 50.0);
+        rings.push(circle(at, step / 4.0, 24));
+    }
+    mesh.prism(&rings, -0.8, 0.8);
+    solid(vec![mesh])
+}
+
+/// The shapes that a frame adds to the picture.
+fn painted(shown: &mut Shown) -> Vec<egui::Shape> {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+        ..egui::RawInput::default()
+    };
+    let view = &mut shown.view;
+    let out = shown.harness.ctx.run_ui(input, |ui| {
+        view.show(ui, &BTreeSet::new());
+    });
+    out.shapes.into_iter().map(|s| s.shape).collect()
+}
+
+/// PV-ASM-7.2
+#[test]
+fn a_face_with_many_holes_is_painted_once_while_nothing_moves() {
+    let mut scene = Scene3dData::default();
+    (scene.append(&drilled(20), &place([0.0; 3]), 1, 0)).unwrap();
+    let mut shown = Shown::new(scene);
+    shown.view.set_assembly_editing(true);
+    shown.select(1);
+    shown.view.begin_align().unwrap();
+    let top = shown.level(1, 0.8, 1.0);
+    let before = painted(&mut shown).len();
+    shown.view.align_pick(top.id).unwrap();
+    let fill = |shapes: &[egui::Shape]| {
+        let largest = shapes.iter().filter_map(|s| match s {
+            egui::Shape::Mesh(mesh) => Some(Arc::clone(mesh)),
+            _ => None,
+        });
+        largest.max_by_key(|m| m.indices.len()).unwrap()
+    };
+    let one = painted(&mut shown);
+    // One line around each hole, and the four sides.
+    assert_eq!(one.len() - before, 1 + 400 + 4);
+    let face = fill(&one);
+    // The corners of the plate and of its holes, each of them once.
+    assert_eq!(face.vertices.len(), 4 + 400 * 24);
+    assert!(face.indices.len() / 3 > 400 * 24);
+    assert!(Arc::ptr_eq(&face, &fill(&painted(&mut shown))));
+    shown.view.camera.distance *= 1.1;
+    assert!(!Arc::ptr_eq(&face, &fill(&painted(&mut shown))));
+}
+
+/// PV-ASM-3.9, PV-ASM-7.4
+#[test]
+fn a_scene_made_of_the_one_shown_does_not_make_a_preview_the_start() {
+    let mut shown = Shown::editing(Projection::Perspective);
+    shown.select(LEFT);
+    let start = shown.pose(LEFT);
+    shown.view.begin_align().unwrap();
+    let bottom = shown.level(LEFT, -0.8, -1.0);
+    let floor = shown.level(TRAY, 0.0, 1.0);
+    shown.view.align_pick(bottom.id).unwrap();
+    shown.view.align_pick(floor.id).unwrap();
+    let there = shown.pose(LEFT);
+    assert_ne!(there, start);
+    let same = shown.view.data().filtered(|_| true);
+    shown.view.set_data(Arc::new(same));
+    assert_eq!(shown.pose(LEFT), there);
+    assert_eq!(shown.view.align_state().unwrap().from, start);
+    shown.key(Key::Escape);
+    assert_eq!(shown.pose(LEFT), start);
+
+    // The same while an arrow is dragged.
+    let at = shown.handle(Handle::Move(Axis::Z));
+    shown.press(at);
+    shown.move_to(at + shown.way(Axis::Z) * 5.0);
+    assert_ne!(shown.pose(LEFT), start);
+    let same = shown.view.data().filtered(|_| true);
+    shown.view.set_data(Arc::new(same));
+    let events = shown.frame().assembly;
+    let back = AssemblyEvent::Cancelled {
+        instance: LEFT,
+        pose: start,
+    };
+    assert_eq!(events.last(), Some(&back));
+    assert_eq!(shown.pose(LEFT), start);
+
+    // A scene that has it elsewhere decides.
+    shown.release(at);
+    shown.press(at);
+    shown.move_to(at + shown.way(Axis::Z) * 5.0);
+    let mut other = shown.view.data().filtered(|_| true);
+    let elsewhere = Pose::at([-30.0, 30.0, 50.0]);
+    other.set_instance_pose(LEFT, elsewhere).unwrap();
+    shown.view.set_data(Arc::new(other));
+    assert_eq!(shown.pose(LEFT), elsewhere);
+}
+
+/// PV-ASM-1.6
+#[test]
+fn arrows_come_back_with_an_undo_at_any_angle() {
+    use ecad_egui::field::vectors::{VectorLayer, VectorPaint};
+    use ecad_field::arrows::{ArrowLength, ArrowStyle, at_points};
+    use ecad_field::{Basis, ColorScale, FieldInfo, Samples, SnapshotKey};
+    let part = post();
+    let style = ArrowStyle::new(ArrowLength::Direction, 2.0, 0.0);
+    let up = Samples::new(vec![[0.0, 0.0, 1.0_f32]]);
+    for degrees in 0..360 {
+        let (s, c) = f64::from(degrees).to_radians().sin_cos();
+        #[rustfmt::skip]
+        let matrix = [
+            c, s, 0.0, 0.0,
+            -s, c, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            5.0, 0.0, 0.0, 1.0,
+        ];
+        let mut scene = Scene3dData::default();
+        (scene.append(&part, &Transform::new(matrix).unwrap(), 1, 0)).unwrap();
+        let made = at_points(&[[0.0; 3]], &up, &Basis::World, &style, None).unwrap();
+        let paint = VectorPaint::Magnitude(ColorScale::linear(0.0, 1.0).unwrap());
+        let now = SnapshotKey::default();
+        let layer = VectorLayer::arrows(&scene, FieldInfo::default(), now, made, paint);
+        let from = scene.instance_pose(1).unwrap();
+        let mut view = Scene3dView::new(Arc::new(scene));
+        view.set_vectors(vec![(Arc::new(layer), now)]);
+        assert_eq!(view.outdated_vectors().count(), 0);
+        view.set_instance_pose(1, Pose::at([1.0; 3])).unwrap();
+        assert_eq!(view.outdated_vectors().count(), 1);
+        view.set_instance_pose(1, from).unwrap();
+        assert_eq!(view.outdated_vectors().count(), 0, "at {degrees} degrees");
+    }
+}
+
+/// PV-ASM-5.4
+#[test]
+fn an_alignment_follows_shapes_that_the_host_gives_later() {
+    let mut shown = Shown::editing(Projection::Perspective);
+    shown.select(POST);
+    let start = shown.pose(POST);
+    let rim = |x: f64| SuppliedFeature {
+        number: 3,
+        kind: FeatureKind::Edge,
+        shape: Shape::Circle {
+            center: [x, 0.0, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            radius: 1.6,
+        },
+        triangles: Vec::new(),
+        outline: Vec::new(),
+    };
+    shown.view.supply_features(POST, vec![rim(0.0)]).unwrap();
+    shown.view.begin_align().unwrap();
+    let own = shown.feature(POST, |f| f.certainty == Certainty::Exact);
+    // The laminate and the plating around it have the same rim.
+    let rims = shown.view.features(RIGHT).unwrap().into_iter();
+    let mut rims = rims.filter(|f| {
+        matches!(f.shape, Shape::Circle { center, .. }
+            if length(sub(center, [45.0, 40.0, 0.8])) < 1e-3)
+    });
+    let hole = rims.next().unwrap();
+    shown.view.align_pick(own.id).unwrap();
+    shown.view.align_pick(hole.id).unwrap();
+    close(shown.pose(POST).position, [45.0, 40.0, 0.0], NEAR);
+    shown.view.supply_features(POST, vec![rim(1.0)]).unwrap();
+    close(shown.pose(POST).position, [44.0, 40.0, 0.0], NEAR);
+
+    // One that does not go with the target any more, and then none at all.
+    let flat = SuppliedFeature {
+        shape: Shape::Plane {
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+        },
+        ..rim(0.0)
+    };
+    shown.view.supply_features(POST, vec![flat]).unwrap();
+    let state = shown.view.align_state().unwrap();
+    assert_eq!(state.problem, Some(AssemblyError::Incompatible));
+    assert_eq!((state.proposal, shown.pose(POST)), (None, start));
+    let refused = shown.view.apply_align();
+    assert_eq!(refused, Err(AssemblyError::Incomplete));
+    shown.view.supply_features(POST, Vec::new()).unwrap();
+    let state = shown.view.align_state().unwrap();
+    assert_eq!((state.step, state.proposal), (AlignStep::Source, None));
+    assert_eq!(state.problem, Some(AssemblyError::Stale));
+    assert_eq!(shown.pose(POST), start);
+}
+
+/// PV-ASM-3.6
+#[test]
+fn a_scene_without_some_of_its_parts_keeps_its_bounds_when_one_is_put_back() {
+    let mut whole = assembly();
+    let turned = Pose {
+        position: [-30.0, 30.0, 0.0],
+        rotation: [0.0, 0.0, 31.0],
+    };
+    whole.set_instance_pose(LEFT, turned).unwrap();
+    let mut few = whole.filtered(|m| m.id.instance == POST);
+    assert_eq!(few.bounds, whole.bounds);
+    let start = few.instance_pose(POST).unwrap();
+    for scene in [&mut few, &mut whole] {
+        let away = Pose::at([50.0, -30.0, 40.0]);
+        scene.set_instance_pose(POST, away).unwrap();
+    }
+    // The boxes of what is left out are those of its turned boxes, which can be larger.
+    for k in 0..3 {
+        assert!(few.bounds.0[k] <= whole.bounds.0[k] && few.bounds.1[k] >= whole.bounds.1[k]);
+        assert!(few.bounds.0[k] > whole.bounds.0[k] - 10.0);
+    }
+    assert!((few.bounds.1[2] - 48.0).abs() < 1e-4);
+    for scene in [&mut few, &mut whole] {
+        scene.set_instance_pose(POST, start).unwrap();
+    }
+    assert_eq!(few.bounds, whole.bounds);
+}
+
+/// PV-ASM-7.3
+#[test]
+fn the_eligible_features_are_those_on_what_is_shown() {
+    let mut shown = Shown::editing(Projection::Perspective);
+    let laminate = |m: &ecad_egui::scene3d::CpuMesh| m.surface == Surface::Laminate;
+    let on = shown.view.data().meshes.iter().find(|m| laminate(m));
+    let on = on.unwrap().id;
+    let given = |number, triangles| SuppliedFeature {
+        number,
+        kind: FeatureKind::Face,
+        shape: Shape::Plane {
+            point: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+        },
+        triangles,
+        outline: Vec::new(),
+    };
+    // One on the laminate and one that is on no part.
+    let supplied = vec![given(1, vec![(on, 0)]), given(2, Vec::new())];
+    (shown.view.supply_features(on.instance, supplied)).unwrap();
+    shown.select(TRAY);
+    shown.view.begin_align().unwrap();
+    let floor = shown.level(TRAY, 0.0, 1.0);
+    shown.view.align_pick(floor.id).unwrap();
+    for show_board in [true, false] {
+        shown.view.show_board = show_board;
+        let mut expected = Vec::new();
+        for instance in [LEFT, RIGHT, POST] {
+            expected.extend(shown.view.features(instance).unwrap());
+        }
+        expected.retain(|f| {
+            let is_board = match f.id.part {
+                ecad_egui::assembly::FeaturePart::Supplied(number) => number == 1,
+                // The post is no component either and is hidden with the boards.
+                _ => f.id.mesh.component.is_none(),
+            };
+            f.shape.fits(&floor.shape).is_ok() && (show_board || !is_board)
+        });
+        assert_eq!(shown.view.eligible_features().unwrap(), expected);
+        let numbers = expected.iter().filter(|f| f.certainty == Certainty::Exact);
+        assert_eq!(numbers.count(), if show_board { 2 } else { 1 });
+    }
+}
