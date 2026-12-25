@@ -9,7 +9,6 @@ mod window;
 use std::process::ExitCode;
 
 use ecad_model::Design;
-use eframe::egui;
 
 use options::{Action, Options};
 use window::Window;
@@ -33,37 +32,16 @@ fn run(options: Options) -> Result<String, String> {
         return Ok(report::text(&name, &board, &analysis));
     }
     let window = Window::new(board, options.analysis, analysis);
-    let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Solids for analysis: {name}"))
-            .with_inner_size(capture::SIZE),
-        depth_buffer: 24,
-        renderer: eframe::Renderer::Glow,
-        ..eframe::NativeOptions::default()
-    };
+    let native = viewer_shell::options(format!("Solids for analysis: {name}"), capture::SIZE);
     if let Action::Capture(folder) = options.action {
         return capture::run(native, window, folder);
     }
-    eframe::run_native(
-        "analysis-viewer",
-        native,
-        Box::new(|_| Ok(Box::new(window))),
-    )
-    .map_err(|e| e.to_string())?;
+    viewer_shell::open("analysis-viewer", native, window)?;
     Ok(String::new())
 }
 
 fn main() -> ExitCode {
-    match Options::read(std::env::args().skip(1)).and_then(run) {
-        Ok(text) => {
-            print!("{text}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    }
+    viewer_shell::exit(Options::read(std::env::args().skip(1)).and_then(run))
 }
 
 #[cfg(test)]

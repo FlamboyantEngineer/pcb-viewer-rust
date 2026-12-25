@@ -3,9 +3,8 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ecad_egui::field::vectors::{LineStyle, VectorLayer, VectorPaint};
 use ecad_egui::field::{ResultSurface, SurfaceSamples};
@@ -20,13 +19,13 @@ use ecad_field::{
     TimeSign, Tracing, Transform, V3, Validity,
 };
 use ecad_model::Board;
-use eframe::egui::{self, ColorImage, Ui, ViewportCommand};
+use eframe::egui::{self, ColorImage, Ui};
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
+use viewer_shell::{Pictures, Script};
 
 use crate::board::BoardScene;
-use crate::capture::write;
 use crate::verify::{close, pixel};
 
 /// Frames before a picture is taken: the first one fits the camera.
@@ -518,8 +517,7 @@ pub struct Cases {
     out: String,
     wrong: usize,
     last: Option<Arc<ColorImage>>,
-    done: Sender<Result<String, String>>,
-    pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
+    pictures: Pictures,
 }
 
 fn all() -> Result<Vec<Step>, Failed> {
@@ -550,11 +548,10 @@ fn has(got: [u8; 3], scale: &ColorScale, reading: Reading) -> bool {
 }
 
 impl Cases {
-    /// All cases, whose pictures go to `folder`. The table is sent as the window closes.
-    pub fn new(folder: PathBuf) -> Result<(Self, Receiver<Result<String, String>>), String> {
+    /// All cases, whose pictures go to `folder`.
+    pub fn new(folder: PathBuf) -> Result<Self, String> {
         let steps = all().map_err(|e| e.to_string())?;
-        let (done, table) = channel();
-        let made = Self {
+        Ok(Self {
             steps: steps.into_iter(),
             now: None,
             view: Scene3dView::new(plate().0),
@@ -564,10 +561,8 @@ impl Cases {
             out: String::new(),
             wrong: 0,
             last: None,
-            done,
-            pictures: channel(),
-        };
-        Ok((made, table))
+            pictures: Pictures::default(),
+        })
     }
 
     fn begin(&mut self) {
@@ -656,12 +651,12 @@ impl Cases {
             writeln!(self.out, "      {line}")?;
         }
         self.wrong += usize::from(!said.is_empty());
-        let path = self.folder.join(&step.name).with_extension("png");
-        write(Path::new(&path), image)
+        viewer_shell::save(&self.folder, &step.name, image)?;
+        Ok(())
     }
 
     fn advance(&mut self, ctx: &egui::Context) -> Result<bool, Failed> {
-        if let Ok(image) = self.pictures.1.try_recv()
+        if let Some(image) = self.pictures.take()?
             && let Some(step) = self.now.take()
         {
             self.check(&step, &image, ctx.pixels_per_point())?;
@@ -673,18 +668,14 @@ impl Cases {
         }
         self.frames += 1;
         if self.frames == FRAMES {
-            let taken = self.pictures.0.clone();
-            ctx.request_screenshot(move |image| {
-                // The window was closed meanwhile.
-                let _ = taken.send(image);
-            });
+            self.pictures.request(ctx);
         }
         Ok(self.now.is_some())
     }
 }
 
-impl eframe::App for Cases {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+impl Script for Cases {
+    fn step(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) -> Result<Option<String>, String> {
         use eframe::glow::HasContext as _;
         if self.out.is_empty()
             && let Some(gl) = frame.gl()
@@ -693,20 +684,16 @@ impl eframe::App for Cases {
             let name = &gl.version().vendor_info;
             self.out = format!("OpenGL {name}, software renderer: {software}\n");
         }
-        let ctx = ui.ctx().clone();
-        let outcome = match self.advance(&ctx) {
-            Ok(true) => {
-                self.view.show(ui, &BTreeSet::new());
-                ctx.request_repaint();
-                return;
-            }
-            Ok(false) if self.wrong == 0 => Ok(std::mem::take(&mut self.out)),
-            Ok(false) => Err(std::mem::take(&mut self.out)),
-            Err(e) => Err(e.to_string()),
-        };
-        // Without a receiver nobody waits for the table.
-        let _ = self.done.send(outcome);
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+        if self.advance(ui.ctx()).map_err(|e| e.to_string())? {
+            self.view.show(ui, &BTreeSet::new());
+            return Ok(None);
+        }
+        let table = std::mem::take(&mut self.out);
+        if self.wrong == 0 {
+            Ok(Some(table))
+        } else {
+            Err(table)
+        }
     }
 }
 

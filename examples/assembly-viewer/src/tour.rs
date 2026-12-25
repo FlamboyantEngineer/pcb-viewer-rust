@@ -3,18 +3,15 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ecad_egui::assembly::{AlignStep, Axis, FeatureFilter, Handle, LengthUnit, Pose, Shape};
 use ecad_egui::scene3d::Projection;
 use ecad_field::V3;
 use ecad_field::geometry::{length, sub};
-use eframe::egui::{
-    self, ColorImage, Event, Key, Modifiers, PointerButton, Pos2, Ui, Vec2, ViewportCommand,
-};
+use eframe::egui::{self, Event, Key, Pos2, Ui, Vec2};
+use viewer_shell::Pictures;
 
 use crate::parts::{BOARD_1, BOARD_2, ENCLOSURE, STANDOFF};
 use crate::viewer::Viewer;
@@ -43,9 +40,6 @@ enum Act {
     Shot(&'static str),
 }
 
-/// What is printed at the end, or the step that failed.
-pub type Outcome = Result<String, String>;
-
 /// The example, led through the tour.
 pub struct Tour {
     viewer: Viewer,
@@ -56,8 +50,9 @@ pub struct Tour {
     pointer: Pos2,
     waiting: Option<&'static str>,
     saved: Vec<PathBuf>,
-    done: Sender<Outcome>,
-    pictures: (Sender<Arc<ColorImage>>, Receiver<Arc<ColorImage>>),
+    /// Why an act of the pointer could not be done.
+    failed: Option<String>,
+    pictures: Pictures,
 }
 
 fn seen(viewer: &Viewer, p: V3) -> Option<Pos2> {
@@ -334,22 +329,11 @@ fn step(viewer: &mut Viewer, wanted: AlignStep) -> Check {
     })
 }
 
-fn write(path: &Path, image: &ColorImage) -> Result<(), Box<dyn std::error::Error>> {
-    let [width, height] = image.resolution();
-    let picture = ecad_raster::Image {
-        width: width.try_into()?,
-        height: height.try_into()?,
-        rgba: image.as_raw().to_vec(),
-    };
-    Ok(std::fs::write(path, picture.to_png()?)?)
-}
-
 impl Tour {
-    /// A tour that saves into `folder`, which has to exist. The outcome is sent as the window closes.
-    pub fn new(viewer: Viewer, folder: PathBuf) -> (Self, Receiver<Outcome>) {
-        let (done, outcome) = channel();
+    /// A tour that saves into `folder`, which has to exist.
+    pub fn new(viewer: Viewer, folder: PathBuf) -> Self {
         let acts = Script::all();
-        let tour = Self {
+        Self {
             viewer,
             folder,
             count: acts.len(),
@@ -358,14 +342,13 @@ impl Tour {
             pointer: Pos2::ZERO,
             waiting: None,
             saved: Vec::new(),
-            done,
-            pictures: channel(),
-        };
-        (tour, outcome)
+            failed: None,
+            pictures: Pictures::default(),
+        }
     }
 
     /// Takes the next act, if it is one of the pointer or a key, and makes its events.
-    fn events(&mut self) -> Result<Vec<Event>, String> {
+    fn input(&mut self) -> Result<Vec<Event>, String> {
         let is_input = |act: &mut Act| !matches!(act, Act::Do(_) | Act::Shot(_));
         if self.frames < SETTLE || self.waiting.is_some() {
             return Ok(Vec::new());
@@ -377,24 +360,8 @@ impl Tour {
         let place = match act {
             Act::To(place) => place(&self.viewer),
             Act::By(way) => way(&self.viewer).map(|w| self.pointer + w),
-            Act::Button(pressed) => {
-                return Ok(vec![Event::PointerButton {
-                    pos: self.pointer,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                }]);
-            }
-            Act::Press(key) => {
-                let event = |pressed| Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: Modifiers::NONE,
-                };
-                return Ok(vec![event(true), event(false)]);
-            }
+            Act::Button(pressed) => return Ok(vec![viewer_shell::primary(self.pointer, pressed)]),
+            Act::Press(key) => return Ok(viewer_shell::key(key).into()),
             Act::Do(_) | Act::Shot(_) => return Ok(Vec::new()),
         };
         self.pointer = place.ok_or("there is no such place in the view")?;
@@ -403,11 +370,10 @@ impl Tour {
 
     /// Takes the next act when it is a call or a picture, and the picture that has arrived.
     fn act(&mut self, ctx: &egui::Context) -> Check {
-        if let Ok(image) = self.pictures.1.try_recv()
+        if let Some(image) = self.pictures.take()?
             && let Some(name) = self.waiting.take()
         {
-            let path = self.folder.join(name).with_extension("png");
-            write(&path, &image).map_err(|e| format!("{}: {e}", path.display()))?;
+            let path = viewer_shell::save(&self.folder, name, &image)?;
             self.saved.push(path);
         }
         if self.frames < SETTLE || self.waiting.is_some() {
@@ -422,60 +388,34 @@ impl Tour {
             }
             Some(Act::Shot(name)) => {
                 self.waiting = Some(name);
-                let taken = self.pictures.0.clone();
-                ctx.request_screenshot(move |image| {
-                    // The tour is gone when the window was closed meanwhile.
-                    let _ = taken.send(image);
-                });
+                self.pictures.request(ctx);
                 Ok(())
             }
             Some(Act::To(_) | Act::By(_) | Act::Button(_) | Act::Press(_)) | None => Ok(()),
         }
     }
-
-    fn finish(&mut self, ctx: &egui::Context, outcome: Outcome) {
-        self.acts.clear();
-        // Without a receiver nobody waits for the outcome.
-        let _ = self.done.send(outcome);
-        ctx.send_viewport_cmd(ViewportCommand::Close);
-    }
-
-    fn fail(&mut self, ctx: &egui::Context, error: &str) {
-        let at = self.count - self.acts.len();
-        self.finish(ctx, Err(format!("act {at} of {}: {error}", self.count)));
-    }
 }
 
-impl eframe::App for Tour {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        // No other pointer than its own.
-        input.events.clear();
-        input.focused = true;
-        match self.events() {
-            Ok(events) => input.events.extend(events),
-            Err(error) => self.fail(ctx, &error),
-        }
+impl viewer_shell::Script for Tour {
+    fn events(&mut self) -> Vec<Event> {
+        let input = self.input();
+        input.unwrap_or_else(|error| {
+            self.failed = Some(error);
+            Vec::new()
+        })
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn step(&mut self, ui: &mut Ui, _: &mut eframe::Frame) -> Result<Option<String>, String> {
         let ctx = ui.ctx().clone();
         ctx.set_pixels_per_point(DENSITY);
         self.viewer.show(ui);
-        let was_busy = !self.acts.is_empty() || self.waiting.is_some();
-        if let Err(error) = self.act(&ctx) {
-            self.fail(&ctx, &error);
-        } else if was_busy && self.acts.is_empty() && self.waiting.is_none() {
-            let saved = self
-                .saved
-                .iter()
-                .map(|path| format!("{}\n", path.display()));
-            let report = format!(
-                "{}{} acts, all as expected\n",
-                saved.collect::<String>(),
-                self.count
-            );
-            self.finish(&ctx, Ok(report));
-        }
-        ctx.request_repaint();
+        let done = self.failed.take().map_or_else(|| self.act(&ctx), Err);
+        let (at, count) = (self.count - self.acts.len(), self.count);
+        done.map_err(|error| format!("act {at} of {count}: {error}"))?;
+        let is_over = self.acts.is_empty() && self.waiting.is_none();
+        Ok(is_over.then(|| {
+            let saved = viewer_shell::lines(&self.saved);
+            format!("{saved}{count} acts, all as expected\n")
+        }))
     }
 }
