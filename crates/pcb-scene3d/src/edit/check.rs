@@ -1,17 +1,18 @@
 //! What an edited model is checked for.
 
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::EditError;
-use super::model::{Model, Totals, body_totals, is_closed, triangles_of};
-use super::overlap::{Triangle, back_to_back, crossing, is_partly_inside, open_sides};
+use super::model::{Model, Totals, body_totals, is_closed, triangles_of, volume_from};
+use super::overlap::{Skin, open_sides};
 use crate::feature::Feature;
 use crate::loaders::ModelError;
-use crate::math::apply;
+use crate::math::{Mat4, apply};
 use crate::step::TOLERANCE_MM;
 use crate::step::source::{BodyKind, Bounds, Face, Source, bounds, distance};
-use crate::step::surgery::Edited;
+use crate::step::surgery::{Edited, pieces};
 
 /// What a [`Check`] is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -21,15 +22,15 @@ pub enum CheckKind {
     Reimport,
     /// Nothing changed outside the target.
     Unrelated,
-    /// Every edge of a solid has a face on both sides.
+    /// Every edge of a solid has a face on both sides, and each of its shells is one piece.
     Closed,
     /// All faces of a solid look outward.
     Orientation,
-    /// Every new face can be drawn.
+    /// Every face can be drawn.
     Drawn,
     /// The drawn faces of a solid leave no gap.
     Watertight,
-    /// No face passes through another one of its body, or lies on it back to back.
+    /// No new face passes through another one of its body, or lies on it back to back.
     Crossing,
     /// No body reaches into another.
     Overlap,
@@ -187,15 +188,31 @@ pub(super) fn report(
         }
     }
     let all_faces: BTreeSet<u64> = new.faces().keys().copied().collect();
-    let new_faces = edited.map_or(&all_faces, |e| &e.faces);
+    let old = active.source();
+    let change = Change {
+        new_faces: edited.map_or(&all_faces, |e| &e.faces),
+        is_given: edited.is_none_or(|e| e.is_given),
+        old: old.filter(|_| edited.is_some()),
+        was_inside_out: old.is_some_and(|old| {
+            let mut targets = targets.iter();
+            targets.any(|b| body_totals(old, *b).is_ok_and(|t| t.volume.is_some_and(|v| v <= 0.0)))
+        }),
+    };
+    let mut skins = Skins(BTreeMap::new());
     for &body in bodies.iter().filter(|b| new.bodies().contains_key(b)) {
         if stop.load(Ordering::Relaxed) {
             return Err(EditError::Cancelled);
         }
-        let old = active.source().filter(|_| targets.contains(&body));
-        check_body(&mut checks, new, body, new_faces, old).map_err(EditError::Reimport)?;
+        check_body(&mut checks, new, body, &change, &mut skins).map_err(EditError::Reimport)?;
     }
-    overlaps(&mut checks, new, &bodies, edited.is_some(), stop)?;
+    overlaps(
+        &mut checks,
+        new,
+        &bodies,
+        edited.is_some(),
+        &mut skins,
+        stop,
+    )?;
     let keeps_size =
         edited.is_some_and(|e| !e.split.is_empty() || e.bodies.iter().all(|b| targets.contains(b)));
     size(&mut checks, &before, &after, keeps_size);
@@ -311,10 +328,14 @@ fn volume(
     before: &BTreeSet<u64>,
     after: &BTreeSet<u64>,
 ) -> Result<(), ModelError> {
+    // Where the triangles leave a gap a sum depends on the point it is taken from, so that all are
+    // taken from one.
+    let first = before.first().map(|b| body_totals(old, *b)).transpose()?;
+    let from = first.map_or([0.0; 3], |t| t.bounds.0);
     let sum = |source: &Source, bodies: &BTreeSet<u64>| {
         let mut sum = Some(0.0);
         for body in bodies.iter().filter(|b| source.bodies().contains_key(b)) {
-            let own = body_totals(source, *body)?.volume;
+            let own = volume_from(source, *body, from)?;
             sum = sum.zip(own).map(|(a, b)| a + b);
         }
         Ok::<_, ModelError>(sum)
@@ -334,25 +355,75 @@ fn volume(
     Ok(())
 }
 
-/// The checks of one body that the edit changed. `old` has the same body when it was there before.
+/// The bodies as they are drawn, made when they are first compared.
+struct Skins(BTreeMap<u64, Skin>);
+
+impl Skins {
+    fn add(&mut self, source: &Source, body: u64) -> Result<(), ModelError> {
+        if let Entry::Vacant(place) = self.0.entry(body) {
+            place.insert(Skin::new(&triangles_of(source, body)?));
+        }
+        Ok(())
+    }
+}
+
+/// What is to be held against an edit.
+struct Change<'a> {
+    new_faces: &'a BTreeSet<u64>,
+    /// Whether the new faces came as a body or a file of its own. What is wrong with them was so
+    /// before the edit.
+    is_given: bool,
+    /// The model before, when it has something to do with this one.
+    old: Option<&'a Source>,
+    was_inside_out: bool,
+}
+
+impl Change<'_> {
+    /// The grade of a defect, by whether it is one of a new face.
+    fn grade(&self, is_new: bool) -> State {
+        if is_new && !self.is_given {
+            State::Failed
+        } else {
+            State::Warning
+        }
+    }
+}
+
+/// The checks of one body that the edit changed.
 fn check_body(
     checks: &mut Checks,
     source: &Source,
     body: u64,
-    new_faces: &BTreeSet<u64>,
-    old: Option<&Source>,
+    change: &Change,
+    skins: &mut Skins,
 ) -> Result<(), ModelError> {
     let read = &source.bodies()[&body];
     let name = Feature::Body(body);
     let is_solid = read.kind == BodyKind::Solid;
+    // In how many pieces a shell is.
+    let parts = |of: &Source, shell: u64| {
+        let whole = BTreeSet::new();
+        pieces(of, shell, &of.uses(shell, &whole), &whole).len()
+    };
+    let is_new = |face: &u64| change.new_faces.contains(face);
+    let mut fell_apart = None;
     let mut open = Vec::new();
     let mut turned = Vec::new();
+    let mut is_turned_by_edit = false;
     for shell in &read.shells {
+        let old = change.old.filter(|o| o.shells().contains_key(shell));
         let before = old.map(|o| o.uses(*shell, &BTreeSet::new()));
+        let count = parts(source, *shell);
+        if is_solid && count > 1 {
+            fell_apart = Some(change.grade(count > old.map_or(1, |o| parts(o, *shell))));
+        }
         for (edge, uses) in source.uses(*shell, &BTreeSet::new()) {
             match uses[..] {
                 [(_, a), (_, b)] if a != b => {}
-                [_, _] => turned.push(Feature::Edge(edge)),
+                [(a, _), (b, _)] => {
+                    is_turned_by_edit |= is_new(&a) || is_new(&b);
+                    turned.push(Feature::Edge(edge));
+                }
                 _ => {
                     let was = before.as_ref().and_then(|b| b.get(&edge));
                     let was_open = was.is_some_and(|u| u.len() == uses.len());
@@ -361,8 +432,13 @@ fn check_body(
             }
         }
     }
-    let is_new = |(was, _): &(bool, Feature)| !was;
-    let (state, message) = if open.is_empty() {
+    let opened = |(was, _): &(bool, Feature)| !was;
+    let (state, message) = if let Some(state) = fell_apart.filter(|_| open.is_empty()) {
+        (
+            state,
+            format!("{name} has a shell of several pieces that do not hang together"),
+        )
+    } else if open.is_empty() {
         (
             State::Passed,
             format!("{name} has faces on both sides of every edge"),
@@ -372,7 +448,7 @@ fn check_body(
             State::Warning,
             format!("{name} is an open surface with {} open edges", open.len()),
         )
-    } else if open.iter().any(is_new) {
+    } else if open.iter().any(opened) {
         (
             State::Failed,
             format!("{name} is not closed: {} edges are open", open.len()),
@@ -394,10 +470,13 @@ fn check_body(
     let inside_out = totals.volume.is_some_and(|v| v <= 0.0);
     let (state, message) = match (turned.is_empty(), inside_out) {
         (false, _) => (
-            State::Failed,
+            change.grade(is_turned_by_edit),
             format!("faces of {name} disagree on where outside is"),
         ),
-        (true, true) => (State::Failed, format!("{name} is inside out")),
+        (true, true) => (
+            change.grade(!change.was_inside_out),
+            format!("{name} is inside out"),
+        ),
         (true, false) if is_solid && totals.volume.is_none() => (
             State::NotChecked,
             format!("faces of {name} agree with each other; it has no volume to tell outside by"),
@@ -406,20 +485,16 @@ fn check_body(
     };
     checks.add(CheckKind::Orientation, state, message).features = turned;
     let faces = source.faces_of(name);
-    let not_drawn: Vec<u64> = faces
-        .iter()
-        .filter(|f| source.triangles(**f).is_ok_and(<[_]>::is_empty))
-        .copied()
-        .collect();
-    let fresh = not_drawn.iter().any(|f| new_faces.contains(f));
-    let (state, message) = match (not_drawn.len(), fresh) {
+    let mut not_drawn = faces;
+    not_drawn.retain(|f| source.is_drawn(*f) == Ok(false));
+    let (state, message) = match (not_drawn.len(), not_drawn.iter().any(is_new)) {
         (0, _) => (State::Passed, format!("every face of {name} can be drawn")),
         (n, true) => (
-            State::Failed,
+            change.grade(true),
             format!("{n} faces of {name} cannot be cut into triangles"),
         ),
         (n, false) => (
-            State::Warning,
+            change.grade(false),
             format!("{n} faces of {name} could not be cut into triangles before either"),
         ),
     };
@@ -443,39 +518,29 @@ fn check_body(
             .add(CheckKind::Watertight, state, message)
             .tolerance_mm = Some(JOINT_MM);
     }
-    let asks = |a: u64, b: u64| a != b && (new_faces.contains(&a) || new_faces.contains(&b));
-    let through = crossing(&triangles, DEPTH_MM, asks);
-    let flat = back_to_back(&triangles, JOINT_MM, asks);
-    let (state, message, features) = match through {
-        Ok(None) if matches!(flat, Ok(Some(_))) => {
-            let pair = flat
-                .ok()
-                .flatten()
-                .map_or_else(Vec::new, |(a, b)| vec![a, b]);
-            (
-                State::Failed,
-                format!("{name} has no thickness between two faces that lie on each other"),
-                pair.into_iter().map(Feature::Face).collect(),
-            )
-        }
-        Ok(None) if flat.is_ok() => (
+    skins.add(source, body)?;
+    let skin = &skins.0[&body];
+    let (state, message, pair) = if let Some((a, b)) = skin.crossing(change.new_faces, DEPTH_MM) {
+        (
+            change.grade(true),
+            format!("faces #{a} and #{b} pass through each other"),
+            vec![a, b],
+        )
+    } else if let Some((a, b)) = skin.back_to_back(change.new_faces, JOINT_MM) {
+        (
+            change.grade(true),
+            format!("{name} has no thickness between two faces that lie on each other"),
+            vec![a, b],
+        )
+    } else {
+        (
             State::Passed,
             format!("no new face of {name} crosses another"),
             Vec::new(),
-        ),
-        Ok(Some((a, b))) => (
-            State::Failed,
-            format!("faces #{a} and #{b} pass through each other"),
-            vec![Feature::Face(a), Feature::Face(b)],
-        ),
-        Ok(None) | Err(()) => (
-            State::NotChecked,
-            format!("{name} has too many triangles"),
-            Vec::new(),
-        ),
+        )
     };
     let check = checks.add(CheckKind::Crossing, state, message);
-    check.features = features;
+    check.features = pair.into_iter().map(Feature::Face).collect();
     check.tolerance_mm = Some(DEPTH_MM);
     Ok(())
 }
@@ -487,43 +552,40 @@ fn overlaps(
     source: &Source,
     changed: &BTreeSet<u64>,
     is_edit: bool,
+    skins: &mut Skins,
     stop: &AtomicBool,
 ) -> Result<(), EditError> {
-    struct Placed {
+    struct Placed<'a> {
         body: u64,
+        at: &'a Mat4,
         around: Bounds,
-        faces: Vec<u64>,
-        triangles: Vec<Triangle>,
         is_closed: bool,
     }
     let mut placed = Vec::new();
     for (&id, body) in source.bodies() {
         let own = triangles_of(source, id).map_err(EditError::Reimport)?;
         let is_closed = body.kind == BodyKind::Solid && is_closed(source, id);
-        for place in &body.placements {
-            let triangles: Vec<Triangle> = own
-                .iter()
-                .map(|(_, t)| t.map(|p| apply(place, p)))
-                .collect();
-            if let Some(around) = bounds(triangles.iter().flatten().copied()) {
+        for at in &body.placements {
+            let corners = own.iter().flat_map(|(_, t)| *t).map(|p| apply(at, p));
+            if let Some(around) = bounds(corners) {
                 placed.push(Placed {
                     body: id,
+                    at,
                     around,
-                    faces: own.iter().map(|(face, _)| *face).collect(),
-                    triangles,
                     is_closed,
                 });
             }
         }
     }
+    placed.sort_by(|a, b| a.around.0[0].total_cmp(&b.around.0[0]));
     // Pairs that both came from the edit, and all others.
     let mut found: [BTreeSet<(u64, u64)>; 2] = Default::default();
-    let mut unknown = 0;
     for (i, a) in placed.iter().enumerate() {
-        for b in &placed[i + 1..] {
-            if stop.load(Ordering::Relaxed) {
-                return Err(EditError::Cancelled);
-            }
+        if stop.load(Ordering::Relaxed) {
+            return Err(EditError::Cancelled);
+        }
+        let before_end = |b: &&Placed| b.around.0[0] < a.around.1[0] - DEPTH_MM;
+        for b in placed[i + 1..].iter().take_while(before_end) {
             let (one, other) = (changed.contains(&a.body), changed.contains(&b.body));
             let apart = (0..3).any(|k| {
                 a.around.0[k] >= b.around.1[k] - DEPTH_MM
@@ -532,23 +594,15 @@ fn overlaps(
             if !(one || other) || apart {
                 continue;
             }
-            let tagged = |second: bool, p: &Placed| -> Vec<((bool, u64), Triangle)> {
-                let faces = p.faces.iter().map(|f| (second, *f));
-                faces.zip(p.triangles.iter().copied()).collect()
-            };
-            let both = [tagged(false, a), tagged(true, b)].concat();
-            let through = crossing(&both, DEPTH_MM, |a, b| a.0 != b.0);
-            let within = || {
-                (b.is_closed && is_partly_inside(&a.triangles, &b.triangles, DEPTH_MM))
-                    || (a.is_closed && is_partly_inside(&b.triangles, &a.triangles, DEPTH_MM))
-            };
-            match through {
-                Err(()) => unknown += 1,
-                Ok(None) if !within() => {}
-                Ok(_) => {
-                    let is_mistake = one && other && is_edit;
-                    found[usize::from(!is_mistake)].insert((a.body, b.body));
-                }
+            for body in [a.body, b.body] {
+                skins.add(source, body).map_err(EditError::Reimport)?;
+            }
+            let (skin, beside) = (&skins.0[&a.body], &skins.0[&b.body]);
+            let there = (beside, b.at, b.is_closed);
+            if skin.shares_room(a.at, a.is_closed, there, DEPTH_MM) {
+                let is_mistake = one && other && is_edit;
+                let pair = (a.body.min(b.body), a.body.max(b.body));
+                found[usize::from(!is_mistake)].insert(pair);
             }
         }
     }
@@ -567,10 +621,7 @@ fn overlaps(
         check.features = bodies.into_iter().map(Feature::Body).collect();
         check.tolerance_mm = Some(DEPTH_MM);
     }
-    if unknown > 0 {
-        let message = format!("{unknown} pairs of bodies have too many triangles to compare");
-        checks.add(CheckKind::Overlap, State::NotChecked, message);
-    } else if is_clear {
+    if is_clear {
         let message = "no changed body reaches into another";
         checks
             .add(CheckKind::Overlap, State::Passed, message)

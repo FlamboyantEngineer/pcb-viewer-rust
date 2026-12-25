@@ -11,15 +11,15 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::{
-    Index, Parameter, Record, TOLERANCE_MM, args, as_f64, as_ref, read_shells, refs, repair,
-    sound_records,
+    Index, Loading, Parameter, Record, Records, TOLERANCE_MM, args, as_f64, as_ref, mesh_shells,
+    refs, repair,
 };
 use crate::feature::Feature;
-use crate::loaders::ModelError;
+use crate::loaders::{LoadedModel, ModelError};
 use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, sub};
 
 /// A point or a direction.
@@ -301,10 +301,23 @@ pub struct Group {
 }
 
 /// Triangles by face, and the chords of the edges.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Shape {
+    /// The faces that can be drawn. One too thin to see has no triangles.
     pub(crate) faces: BTreeMap<u64, Vec<[Vec3; 3]>>,
     pub(crate) edges: BTreeMap<u64, Vec<Vec3>>,
+    /// The faces of what looks like a thing of its own on a body.
+    features: Vec<Vec<u64>>,
+}
+
+/// What is made of the records of a file, once for all copies of a [`Source`].
+#[derive(Debug, Default)]
+struct Made {
+    /// The records, until there is a shape.
+    records: Mutex<Option<Records>>,
+    shape: OnceLock<Shape>,
+    /// The model as it is shown, until it is taken.
+    shown: Mutex<Option<LoadedModel>>,
 }
 
 /// A STEP file with its exact geometry.
@@ -317,7 +330,8 @@ pub struct Source {
     edges: BTreeMap<u64, Edge>,
     products: BTreeMap<u64, Product>,
     unresolved: Vec<Finding>,
-    shape: OnceLock<Shape>,
+    is_in_degrees: bool,
+    made: Arc<Made>,
 }
 
 impl Source {
@@ -327,8 +341,8 @@ impl Source {
     ///
     /// Why the file cannot be read, as [`crate::loaders::read_bytes`] gives it.
     pub fn read(text: &str) -> Result<Self, ModelError> {
-        let (data, _) = sound_records(text)?;
-        let index = Index::new(&data.entities);
+        let records = Records::read(text)?;
+        let index = Index::new(&records.data.entities);
         let mut out = Self {
             text: text.to_owned(),
             bodies: BTreeMap::new(),
@@ -337,13 +351,15 @@ impl Source {
             edges: BTreeMap::new(),
             products: BTreeMap::new(),
             unresolved: Vec::new(),
-            shape: OnceLock::new(),
+            is_in_degrees: repair::angles_are_degrees(&index),
+            made: Arc::default(),
         };
         out.read_bodies(&index)?;
         if out.faces.is_empty() {
             return Err(ModelError::Empty);
         }
         out.read_products(&index);
+        *lock(&out.made.records) = Some(records);
         Ok(out)
     }
 
@@ -660,7 +676,23 @@ impl Source {
         while let Some((edge, forward)) = open.pop_first() {
             let mut edges = vec![Coedge { edge, forward }];
             let (start, mut at) = ends(edge, forward);
-            while at != start {
+            // Where each corner on the way is left. One that comes again ends a loop of its own,
+            // which touches this one there.
+            let mut left = HashMap::from([(start, 0)]);
+            loop {
+                if let Some(&first) = left.get(&at) {
+                    let own = edges.split_off(first);
+                    left.retain(|_, place| *place < first);
+                    out.push(OpenLoop {
+                        shell,
+                        edges: own,
+                        is_closed: true,
+                    });
+                    if edges.is_empty() {
+                        break;
+                    }
+                }
+                left.insert(at, edges.len());
                 let next = from.get_mut(&at).and_then(|leaving| {
                     std::iter::from_fn(|| leaving.pop()).find(|e| open.contains_key(e))
                 });
@@ -669,11 +701,13 @@ impl Source {
                 edges.push(Coedge { edge, forward });
                 at = ends(edge, forward).1;
             }
-            out.push(OpenLoop {
-                shell,
-                edges,
-                is_closed: at == start,
-            });
+            if !edges.is_empty() {
+                out.push(OpenLoop {
+                    shell,
+                    edges,
+                    is_closed: false,
+                });
+            }
         }
         out
     }
@@ -756,7 +790,7 @@ impl Source {
         let mut open: Vec<(Bounds, u64)> = uses
             .iter()
             .filter(|(_, u)| u.len() == 1)
-            .filter_map(|(id, _)| Some((bounds_of(self.edges.get(id)?.ends), *id)))
+            .filter_map(|(id, _)| Some((bounds(self.edges.get(id)?.ends)?, *id)))
             .collect();
         open.sort_by(|a, b| a.0.0[0].total_cmp(&b.0.0[0]));
         let near = |a: Vec3, b: Vec3| (0..3).all(|k| (a[k] - b[k]).abs() <= SEW_MM);
@@ -791,14 +825,13 @@ impl Source {
     ///
     /// As [`Self::read`].
     pub fn inferred_groups(&self) -> Result<Vec<Group>, ModelError> {
-        let parts = super::parts::parts(&self.text).ok_or(ModelError::Damaged)?;
+        let shape = self.shape(&AtomicBool::new(false))?;
         let mut out = Vec::new();
-        for part in parts.iter().filter(|p| p.id.contains('.')) {
-            let Some(body) = (part.faces.first()).and_then(|f| self.body_of(Feature::Face(*f)))
-            else {
+        for faces in &shape.features {
+            let Some(body) = (faces.first()).and_then(|f| self.body_of(Feature::Face(*f))) else {
                 continue;
             };
-            let own: BTreeSet<u64> = part.faces.iter().copied().collect();
+            let own: BTreeSet<u64> = faces.iter().copied().collect();
             let edges = |faces: &BTreeSet<u64>| -> BTreeSet<u64> {
                 let faces = faces.iter().filter_map(|f| self.faces.get(f));
                 faces.flat_map(Face::edges).map(|e| e.edge).collect()
@@ -808,7 +841,7 @@ impl Source {
             out.push(Group {
                 body,
                 boundary: boundary.collect(),
-                faces: part.faces.clone(),
+                faces: faces.clone(),
             });
         }
         Ok(out)
@@ -817,11 +850,17 @@ impl Source {
     /// The triangles of the faces, made now unless they are there. `stop` ends the work, with
     /// [`ModelError::Unknown`].
     pub(crate) fn shape(&self, stop: &AtomicBool) -> Result<&Shape, ModelError> {
-        if let Some(shape) = self.shape.get() {
+        // Only one thread makes it; the others wait for that.
+        let mut kept = lock(&self.made.records);
+        if let Some(shape) = self.made.shape.get() {
             return Ok(shape);
         }
+        let Some(records) = &*kept else {
+            return Err(ModelError::Unknown);
+        };
         let mut shape = Shape::default();
-        let read = read_shells(&self.text, TOLERANCE_MM, |_, shell| {
+        let mut shown = Loading::default();
+        mesh_shells(records, TOLERANCE_MM, |index, shell| {
             if stop.load(Ordering::Relaxed) {
                 return Err(ModelError::Unknown);
             }
@@ -837,19 +876,59 @@ impl Source {
                         [a, c, b]
                     }
                 });
-                shape.faces.insert(face.id, triangles.collect());
+                let triangles: Vec<_> = triangles.collect();
+                if face.is_thin || !triangles.is_empty() {
+                    shape.faces.insert(face.id, triangles);
+                }
             }
             let edges = shell.edges.iter();
             (shape.edges).extend(edges.map(|(id, line)| (*id, line.iter().map(mm).collect())));
+            if !index.void_shells.contains(&shell.id) {
+                let groups = super::parts::features(index, &shell.faces);
+                let standing = groups.iter().skip(1);
+                (shape.features)
+                    .extend(standing.map(|g| g.iter().map(|&i| shell.faces[i].id).collect()));
+            }
+            shown.add(&shell);
             Ok(())
-        });
-        read?;
-        // Another thread may have been faster; its triangles are the same.
-        Ok(self.shape.get_or_init(|| shape))
+        })?;
+        *kept = None;
+        *lock(&self.made.shown) = Some(shown.model);
+        Ok(self.made.shape.get_or_init(|| shape))
+    }
+
+    /// The model as a loader of the file shows it, when it was made with the triangles and nobody
+    /// took it yet.
+    pub(crate) fn take_shown(&self) -> Option<LoadedModel> {
+        lock(&self.made.shown).take()
+    }
+
+    /// Whether the file measures plane angles in degrees.
+    pub(crate) fn is_in_degrees(&self) -> bool {
+        self.is_in_degrees
+    }
+
+    /// Looks something up in the records of the file.
+    pub(super) fn with_records<T>(&self, ask: impl FnOnce(&Index) -> T) -> Result<T, ModelError> {
+        if let Some(records) = &*lock(&self.made.records) {
+            return Ok(ask(&Index::new(&records.data.entities)));
+        }
+        let records = Records::read(&self.text)?;
+        Ok(ask(&Index::new(&records.data.entities)))
+    }
+
+    /// Whether a face can be drawn, be it as nothing because it has no width.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`].
+    pub fn is_drawn(&self, face: u64) -> Result<bool, ModelError> {
+        let shape = self.shape(&AtomicBool::new(false))?;
+        Ok(shape.faces.contains_key(&face))
     }
 
     /// The triangles of a face in its body's coordinates, counter-clockwise seen from outside. Empty
-    /// for a face that is not there or cannot be cut.
+    /// for a face that is not there, cannot be cut ([`Self::is_drawn`]) or has no width.
     ///
     /// # Errors
     ///
@@ -875,6 +954,11 @@ impl Source {
             edge.map(Edge::points).unwrap_or_default()
         })
     }
+}
+
+/// What a lock holds. Whoever panicked with it left it whole.
+fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// How far apart two points may be that sewing takes for one, millimetres.
@@ -1021,10 +1105,7 @@ fn read_edge(index: &Index, id: u64, scale: f64) -> Option<Edge> {
         Some(p.map(|c| c * scale))
     };
     let ends = [point(vertices[0])?, point(vertices[1])?];
-    let mut curve = as_ref(a.get(3)?)?;
-    if let Some(on) = index.record(curve, "SURFACE_CURVE") {
-        curve = args(on).get(1).and_then(as_ref).unwrap_or(curve);
-    }
+    let curve = as_ref(a.get(3)?)?;
     let kind = index.kind(curve)?;
     let curve = match (kind.as_str(), index.record(curve, "CIRCLE").map(args)) {
         ("LINE", _) => Curve::Line,
@@ -1063,16 +1144,18 @@ pub(crate) fn bounds(points: impl IntoIterator<Item = Vec3>) -> Option<Bounds> {
     }))
 }
 
-fn bounds_of([a, b]: [Vec3; 2]) -> Bounds {
-    (
-        std::array::from_fn(|k| a[k].min(b[k])),
-        std::array::from_fn(|k| a[k].max(b[k])),
-    )
+/// The plane of a closed line of points.
+pub(crate) struct Flat {
+    /// With the normal about which the line runs counter-clockwise.
+    pub(crate) frame: Frame,
+    /// How far the points are from it at most.
+    pub(crate) off: f64,
+    /// What the line encloses.
+    pub(crate) area: f64,
 }
 
-/// A plane through a closed line of points, with the normal about which it runs counter-clockwise,
-/// and how far the points are from it. `None` when the points enclose no area.
-pub(crate) fn plane_through(line: &[Vec3]) -> Option<(Frame, f64)> {
+/// A plane through a closed line of points. `None` when the points enclose no area.
+pub(crate) fn plane_through(line: &[Vec3]) -> Option<Flat> {
     let origin = *line.first()?;
     let mut sum = [0.0; 3];
     for pair in line.windows(2) {
@@ -1083,7 +1166,8 @@ pub(crate) fn plane_through(line: &[Vec3]) -> Option<(Frame, f64)> {
         .iter()
         .map(|p| distance(*p, origin))
         .fold(0.0, f64::max);
-    if dot(sum, sum).sqrt() <= 1e-9 * size * size || size <= 0.0 {
+    let area = dot(sum, sum).sqrt() / 2.0;
+    if 2.0 * area <= 1e-9 * size * size || size <= 0.0 {
         return None;
     }
     let axis = normalize(sum);
@@ -1099,7 +1183,11 @@ pub(crate) fn plane_through(line: &[Vec3]) -> Option<(Frame, f64)> {
         axis,
         reference,
     };
-    Some((frame, off.fold(0.0, f64::max)))
+    Some(Flat {
+        frame,
+        off: off.fold(0.0, f64::max),
+        area,
+    })
 }
 
 /// `bounds` of points moved by a placement.

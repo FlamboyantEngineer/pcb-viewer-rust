@@ -177,6 +177,32 @@ impl Solid {
         face
     }
 
+    /// A flat face without a width that counts, between the straight edge from `a` to `b` and a
+    /// curve that bows out to `middle`. The faces that come next take the curve for the edge.
+    pub fn sliver(&mut self, normal: P, [a, b]: [P; 2], middle: P) -> u64 {
+        let straight = self.edge(a, b);
+        let ends = [self.vertex(a), self.vertex(b)];
+        let points = [a, middle, b].map(|p| self.triple("CARTESIAN_POINT", p));
+        let [p, q, r] = points;
+        let curve = self.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{p},#{q},#{r}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),\
+             .UNSPECIFIED.)"
+        ));
+        let [from, to] = ends;
+        let bowed = self.add(&format!("EDGE_CURVE('',#{from},#{to},#{curve},.T.)"));
+        self.edges.remove(&(to, from));
+        self.edges.insert((from, to), bowed);
+        let back = self.edge(b, a);
+        let around = self.add(&format!("EDGE_LOOP('',(#{straight},#{back}))"));
+        let bound = self.add(&format!("FACE_OUTER_BOUND('',#{around},.T.)"));
+        let across = [0, 1, 2].map(|k| b[k] - a[k]);
+        let frame = self.frame(a, normal, across);
+        let plane = self.add(&format!("PLANE('',#{frame})"));
+        let face = self.add(&format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)"));
+        self.faces.push(face);
+        face
+    }
+
     /// Leaves out a face again, so that its place is a hole.
     pub fn forget(&mut self, face: u64) {
         self.faces.retain(|f| *f != face);
@@ -185,6 +211,19 @@ impl Solid {
     /// Makes a closed solid of the faces so far. The next body shares no edges with it.
     pub fn solid(&mut self, name: &str, color: Option<P>) -> u64 {
         self.body("CLOSED_SHELL", name, color)
+    }
+
+    /// The same with a void: the last `walls` faces, which look out of the room that they enclose.
+    pub fn hollow(&mut self, name: &str, walls: usize) -> u64 {
+        let void = self.faces.split_off(self.faces.len() - walls);
+        let [outer, void] = [std::mem::take(&mut self.faces), void].map(|faces| {
+            let faces: Vec<String> = faces.iter().map(|f| format!("#{f}")).collect();
+            self.add(&format!("CLOSED_SHELL('',({}))", faces.join(",")))
+        });
+        let void = self.add(&format!("ORIENTED_CLOSED_SHELL('',*,#{void},.F.)"));
+        let body = self.add(&format!("BREP_WITH_VOIDS('{name}',#{outer},(#{void}))"));
+        self.bodies.push(body);
+        body
     }
 
     /// The same as a surface model.
@@ -210,7 +249,21 @@ impl Solid {
     }
 
     /// Colours a body or a face.
-    pub fn color(&mut self, item: u64, [r, g, b]: P) {
+    pub fn color(&mut self, item: u64, color: P) {
+        self.style("STYLED_ITEM", &format!("#{item}"), color);
+    }
+
+    /// Colours a face over the colour that was given last.
+    pub fn color_over(&mut self, face: u64, color: P) {
+        let base = self.styled.last().expect("a colour to go over");
+        self.style(
+            "OVER_RIDING_STYLED_ITEM",
+            &format!("#{face},#{base}"),
+            color,
+        );
+    }
+
+    fn style(&mut self, kind: &str, of: &str, [r, g, b]: P) {
         let rgb = self.add(&format!("COLOUR_RGB('',{r:?},{g:?},{b:?})"));
         let fill = self.add(&format!("FILL_AREA_STYLE_COLOUR('',#{rgb})"));
         let fill = self.add(&format!("FILL_AREA_STYLE('',(#{fill}))"));
@@ -218,56 +271,77 @@ impl Solid {
         let side = self.add(&format!("SURFACE_SIDE_STYLE('',(#{side}))"));
         let usage = self.add(&format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
         let style = self.add(&format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
-        let item = self.add(&format!("STYLED_ITEM('',(#{style}),#{item})"));
+        let item = self.add(&format!("{kind}('',(#{style}),{of})"));
         self.styled.push(item);
     }
 
     /// The file of the bodies made with [`Self::solid`] and [`Self::surface`]. With `places`, an
     /// assembly has them at each of these points, turned a quarter about Z.
-    pub fn file(mut self, places: &[P]) -> String {
+    pub fn file(self, places: &[P]) -> String {
+        let bodies = self.bodies.clone();
+        self.assembly(&[(bodies, places.to_vec())])
+    }
+
+    /// The file of the bodies as an assembly with one part for each, at a point of its own and
+    /// turned a quarter about Z.
+    pub fn apart(self, places: &[P]) -> String {
+        let bodies = self.bodies.iter().zip(places);
+        let parts: Vec<_> = bodies.map(|(b, place)| (vec![*b], vec![*place])).collect();
+        self.assembly(&parts)
+    }
+
+    /// Bodies by the part they are in, and the places of each part.
+    fn assembly(mut self, parts: &[(Vec<u64>, Vec<P>)]) -> String {
         let list = |ids: &[u64]| {
             let ids: Vec<String> = ids.iter().map(|id| format!("#{id}")).collect();
             ids.join(",")
         };
         let origin = self.frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let bodies = list(&self.bodies);
-        let part = self.add(&format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({bodies},#{origin}),#2)"
-        ));
-        if !places.is_empty() {
+        let mut shapes = Vec::new();
+        for (bodies, places) in parts {
+            let bodies = list(bodies);
+            let shape = self.add(&format!(
+                "ADVANCED_BREP_SHAPE_REPRESENTATION('',({bodies},#{origin}),#2)"
+            ));
             let mut frames = Vec::new();
             for place in places {
                 frames.push(self.frame(*place, [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]));
             }
+            shapes.push((shape, frames));
+        }
+        let all: Vec<u64> = shapes.iter().flat_map(|(_, f)| f).copied().collect();
+        if !all.is_empty() {
             let context = self.add("APPLICATION_CONTEXT('')");
             let context = self.add(&format!("PRODUCT_DEFINITION_CONTEXT('',#{context},'')"));
-            let product = |s: &mut Self, name: &str| {
+            let product = |s: &mut Self, name: &str, shape: u64| {
                 let product = s.add(&format!("PRODUCT('{name}','','',())"));
                 let made = s.add(&format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
-                s.add(&format!("PRODUCT_DEFINITION('','',#{made},#{context})"))
+                let made = s.add(&format!("PRODUCT_DEFINITION('','',#{made},#{context})"));
+                let of = s.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{made})"));
+                s.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{of},#{shape})"));
+                made
             };
-            let (of_part, of_whole) = (product(&mut self, "part"), product(&mut self, "whole"));
-            let all = self.add(&format!("SHAPE_REPRESENTATION('',({}),#2)", list(&frames)));
-            for (definition, shape) in [(of_part, part), (of_whole, all)] {
-                let of = self.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{definition})"));
-                self.add(&format!("SHAPE_DEFINITION_REPRESENTATION(#{of},#{shape})"));
-            }
-            for (i, frame) in frames.iter().enumerate() {
-                let to = self.add(&format!(
-                    "ITEM_DEFINED_TRANSFORMATION('','',#{origin},#{frame})"
-                ));
-                let relation = self.add(&format!(
-                    "(REPRESENTATION_RELATIONSHIP('','',#{part},#{all}) \
-                     REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{to}) \
-                     SHAPE_REPRESENTATION_RELATIONSHIP())"
-                ));
-                let usage = self.add(&format!(
-                    "NEXT_ASSEMBLY_USAGE_OCCURRENCE('','use {i}','',#{of_whole},#{of_part},$)"
-                ));
-                let of = self.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{usage})"));
-                self.add(&format!(
-                    "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{relation},#{of})"
-                ));
+            let all = self.add(&format!("SHAPE_REPRESENTATION('',({}),#2)", list(&all)));
+            let whole = product(&mut self, "whole", all);
+            for (shape, frames) in &shapes {
+                let part = product(&mut self, "part", *shape);
+                for (i, frame) in frames.iter().enumerate() {
+                    let to = self.add(&format!(
+                        "ITEM_DEFINED_TRANSFORMATION('','',#{origin},#{frame})"
+                    ));
+                    let relation = self.add(&format!(
+                        "(REPRESENTATION_RELATIONSHIP('','',#{shape},#{all}) \
+                         REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{to}) \
+                         SHAPE_REPRESENTATION_RELATIONSHIP())"
+                    ));
+                    let usage = self.add(&format!(
+                        "NEXT_ASSEMBLY_USAGE_OCCURRENCE('','use {i}','',#{whole},#{part},$)"
+                    ));
+                    let of = self.add(&format!("PRODUCT_DEFINITION_SHAPE('','',#{usage})"));
+                    self.add(&format!(
+                        "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{relation},#{of})"
+                    ));
+                }
             }
         }
         if !self.styled.is_empty() {

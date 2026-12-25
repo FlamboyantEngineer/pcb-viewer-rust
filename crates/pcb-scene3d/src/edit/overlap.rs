@@ -1,15 +1,13 @@
 //! Whether triangles pass through one another, and whether one body is inside another.
 
-use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 
-use crate::math::{cross, dot, normalize, sub};
+use crate::math::{Mat4, apply, cross, dot, mul, normalize, rigid_inverse, sub};
+use crate::nearest::Soup;
 use crate::step::source::{Bounds, Vec3, bounds, distance};
 
 pub(super) type Triangle = [Vec3; 3];
-
-/// Pairs of triangles whose boxes are compared before giving up.
-const MAX_PAIRS: usize = 50_000_000;
 
 /// Points of a body that are tried for being inside another.
 const SAMPLES: usize = 256;
@@ -23,10 +21,10 @@ fn meet(a: &Bounds, b: &Bounds) -> bool {
 }
 
 /// A triangle, with what of it is on the outline of its face.
-struct Piece<'a, T> {
-    around: Bounds,
-    tag: T,
-    corners: &'a Triangle,
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    face: u64,
+    corners: Triangle,
     /// Whether each side, from its corner to the next one, ends the face.
     sides: [bool; 3],
     /// Whether each corner lies on the outline.
@@ -38,100 +36,160 @@ fn place(p: Vec3) -> [i64; 3] {
     p.map(|v| (v * 1e6).round() as i64)
 }
 
-/// The triangles with the outlines of the faces, which their tags tell apart.
-fn pieces<T: Copy + Eq + Hash>(triangles: &[(T, Triangle)]) -> Vec<Piece<'_, T>> {
-    let key = |tag: T, t: &Triangle, k: usize| {
-        let (a, b) = (place(t[k]), place(t[(k + 1) % 3]));
-        (tag, a.min(b), a.max(b))
-    };
-    let mut count: HashMap<_, u32> = HashMap::new();
-    for (tag, t) in triangles {
-        for k in 0..3 {
-            *count.entry(key(*tag, t, k)).or_default() += 1;
+/// A body as it is drawn, in its own coordinates, ready to be compared with others.
+#[derive(Debug)]
+pub(super) struct Skin {
+    pieces: Vec<Piece>,
+    soup: Soup,
+    /// The places of its largest triangles.
+    largest: Vec<usize>,
+}
+
+impl Skin {
+    /// The triangles, each with its face.
+    pub(super) fn new(triangles: &[(u64, Triangle)]) -> Self {
+        let key = |face: u64, t: &Triangle, k: usize| {
+            let (a, b) = (place(t[k]), place(t[(k + 1) % 3]));
+            (face, a.min(b), a.max(b))
+        };
+        let mut count: HashMap<_, u32> = HashMap::new();
+        for (face, t) in triangles {
+            for k in 0..3 {
+                *count.entry(key(*face, t, k)).or_default() += 1;
+            }
+        }
+        let outline: HashSet<_> = count
+            .iter()
+            .filter(|(_, n)| **n == 1)
+            .flat_map(|((face, a, b), _)| [(*face, *a), (*face, *b)])
+            .collect();
+        let pieces = triangles.iter().map(|(face, t)| Piece {
+            face: *face,
+            corners: *t,
+            sides: std::array::from_fn(|k| count[&key(*face, t, k)] == 1),
+            ends: std::array::from_fn(|k| outline.contains(&(*face, place(t[k])))),
+        });
+        let area = |i: &usize| {
+            let t = triangles[*i].1;
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            dot(n, n)
+        };
+        let mut largest: Vec<usize> = (0..triangles.len()).collect();
+        largest.sort_by(|a, b| area(b).total_cmp(&area(a)));
+        largest.truncate(SAMPLES);
+        Self {
+            pieces: pieces.collect(),
+            soup: Soup::new(triangles.iter().map(|(_, t)| *t)),
+            largest,
         }
     }
-    let outline: HashSet<_> = count
-        .iter()
-        .filter(|(_, n)| **n == 1)
-        .flat_map(|((tag, a, b), _)| [(*tag, *a), (*tag, *b)])
-        .collect();
-    triangles
-        .iter()
-        .map(|(tag, t)| Piece {
-            around: box_of(t),
-            tag: *tag,
-            corners: t,
-            sides: std::array::from_fn(|k| count[&key(*tag, t, k)] == 1),
-            ends: std::array::from_fn(|k| outline.contains(&(*tag, place(t[k])))),
+
+    /// The first piece whose box meets one, of those that `is_wanted` says yes to.
+    fn find(&self, around: &Bounds, is_wanted: impl Fn(&Piece) -> bool) -> Option<&Piece> {
+        let found = self.soup.search(
+            |b| meet(b, around),
+            |t, i| match self.pieces.get(i) {
+                Some(piece) if meet(&box_of(t), around) && is_wanted(piece) => {
+                    ControlFlow::Break(piece)
+                }
+                _ => ControlFlow::Continue(()),
+            },
+        );
+        found.break_value()
+    }
+
+    fn of_faces<'a>(&'a self, faces: &'a BTreeSet<u64>) -> impl Iterator<Item = &'a Piece> {
+        self.pieces.iter().filter(|p| faces.contains(&p.face))
+    }
+
+    /// Two faces that pass through each other by more than `depth`, the first of them one of
+    /// `faces`.
+    pub(super) fn crossing(&self, faces: &BTreeSet<u64>, depth: f64) -> Option<(u64, u64)> {
+        self.of_faces(faces).find_map(|one| {
+            let other = self.find(&box_of(&one.corners), |other| {
+                one.face != other.face && cross_each_other(one, other, depth)
+            })?;
+            Some((one.face, other.face))
         })
-        .collect()
+    }
+
+    /// Two faces that lie on each other back to back, closer than `near`, the first of them one of
+    /// `faces`: between them a body has no thickness.
+    pub(super) fn back_to_back(&self, faces: &BTreeSet<u64>, near: f64) -> Option<(u64, u64)> {
+        let normal = |t: &Triangle| normalize(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+        self.of_faces(faces).find_map(|one| {
+            let (lo, hi) = box_of(&one.corners);
+            let around = (lo.map(|v| v - near), hi.map(|v| v + near));
+            let up = normal(&one.corners);
+            let other = self.find(&around, |other| {
+                let (a, b) = (&one.corners, &other.corners);
+                one.face != other.face
+                    && dot(up, normal(b)) <= -0.999
+                    && (covers_middle(a, b, near) || covers_middle(b, a, near))
+            })?;
+            Some((one.face, other.face))
+        })
+    }
+
+    /// Whether this body, placed by `at`, shares more than `depth` of room with another one. A body
+    /// that is not closed has no inside to share.
+    pub(super) fn shares_room(
+        &self,
+        at: &Mat4,
+        is_closed: bool,
+        (other, there, other_closed): (&Self, &Mat4, bool),
+        depth: f64,
+    ) -> bool {
+        // Each piece of the smaller one is looked up in the tree of the larger.
+        let (small, large, by) = if self.pieces.len() <= other.pieces.len() {
+            (self, other, mul(&rigid_inverse(there), at))
+        } else {
+            (other, self, mul(&rigid_inverse(at), there))
+        };
+        let crosses = small.pieces.iter().any(|piece| {
+            let moved = Piece {
+                corners: piece.corners.map(|p| apply(&by, p)),
+                ..*piece
+            };
+            let is_through = |other: &Piece| cross_each_other(&moved, other, depth);
+            large.find(&box_of(&moved.corners), is_through).is_some()
+        });
+        crosses
+            || (other_closed && self.is_partly_inside(at, other, there, depth))
+            || (is_closed && other.is_partly_inside(there, self, at, depth))
+    }
+
+    /// Whether a part of this body that is deeper than `depth` under its surface lies inside the
+    /// closed body `other`.
+    fn is_partly_inside(&self, at: &Mat4, other: &Self, there: &Mat4, depth: f64) -> bool {
+        let Some(around) = other.soup.bounds() else {
+            return false;
+        };
+        let by = mul(&rigid_inverse(there), at);
+        self.largest.iter().any(|i| {
+            let [a, b, c] = self.pieces[*i].corners;
+            let normal = normalize(cross(sub(b, a), sub(c, a)));
+            let p = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0 - depth * normal[k]);
+            let p = apply(&by, p);
+            (0..3).all(|k| (around.0[k]..=around.1[k]).contains(&p[k])) && other.turns(p) > 0.9
+        })
+    }
+
+    /// How often a closed body goes around a point: 1 inside, 0 outside.
+    fn turns(&self, p: Vec3) -> f64 {
+        let angles = self.pieces.iter().map(|piece| {
+            let [a, b, c] = piece.corners.map(|v| sub(v, p));
+            let [x, y, z] = [a, b, c].map(|v| dot(v, v).sqrt());
+            let volume = dot(a, cross(b, c));
+            let below = x * y * z + dot(a, b) * z + dot(b, c) * x + dot(c, a) * y;
+            2.0 * volume.atan2(below)
+        });
+        angles.sum::<f64>() / (4.0 * std::f64::consts::PI)
+    }
 }
 
-/// The first pair that passes through each other by more than `depth`, of those that `asks` wants
-/// to know about. The tag of a triangle names its face. `Err` when there are too many to compare.
-pub(super) fn crossing<T: Copy + Eq + Hash>(
-    triangles: &[(T, Triangle)],
-    depth: f64,
-    asks: impl Fn(T, T) -> bool,
-) -> Result<Option<(T, T)>, ()> {
-    let mut sorted = pieces(triangles);
-    sorted.sort_by(|a, b| a.around.0[0].total_cmp(&b.around.0[0]));
-    let mut pairs = 0usize;
-    for (i, one) in sorted.iter().enumerate() {
-        for other in &sorted[i + 1..] {
-            if other.around.0[0] > one.around.1[0] {
-                break;
-            }
-            pairs += 1;
-            if pairs > MAX_PAIRS {
-                return Err(());
-            }
-            if meet(&one.around, &other.around)
-                && asks(one.tag, other.tag)
-                && (pierces(one, other, depth) || pierces(other, one, depth))
-            {
-                return Ok(Some((one.tag, other.tag)));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// The first two faces that lie on each other back to back, closer than `near`, of those that `asks`
-/// wants to know about: between them a body has no thickness. `Err` when there are too many to
-/// compare.
-pub(super) fn back_to_back<T: Copy + Eq>(
-    triangles: &[(T, Triangle)],
-    near: f64,
-    asks: impl Fn(T, T) -> bool,
-) -> Result<Option<(T, T)>, ()> {
-    let mut sorted: Vec<(Bounds, T, &Triangle)> = triangles
-        .iter()
-        .map(|(tag, t)| (box_of(t), *tag, t))
-        .collect();
-    sorted.sort_by(|a, b| a.0.0[0].total_cmp(&b.0.0[0]));
-    let normal = |t: &Triangle| normalize(cross(sub(t[1], t[0]), sub(t[2], t[0])));
-    let mut pairs = 0usize;
-    for (i, (around, tag, one)) in sorted.iter().enumerate() {
-        for (beside, other_tag, other) in &sorted[i + 1..] {
-            if beside.0[0] > around.1[0] + near {
-                break;
-            }
-            pairs += 1;
-            if pairs > MAX_PAIRS {
-                return Err(());
-            }
-            let apart = (0..3)
-                .any(|k| beside.0[k] > around.1[k] + near || around.0[k] > beside.1[k] + near);
-            if apart || !asks(*tag, *other_tag) || dot(normal(one), normal(other)) > -0.999 {
-                continue;
-            }
-            if covers_middle(one, other, near) || covers_middle(other, one, near) {
-                return Ok(Some((*tag, *other_tag)));
-            }
-        }
-    }
-    Ok(None)
+fn cross_each_other(one: &Piece, other: &Piece, depth: f64) -> bool {
+    pierces(one, other, depth) || pierces(other, one, depth)
 }
 
 /// Whether the middle of `one` lies on `other`.
@@ -147,8 +205,8 @@ fn covers_middle(one: &Triangle, other: &Triangle, near: f64) -> bool {
 
 /// Whether a side of `one` goes through the face of `other`, with more than `depth` on both sides
 /// and to the outline of the face.
-fn pierces<T>(one: &Piece<T>, other: &Piece<T>, depth: f64) -> bool {
-    let [a, b, c] = *other.corners;
+fn pierces(one: &Piece, other: &Piece, depth: f64) -> bool {
+    let [a, b, c] = other.corners;
     let normal = normalize(cross(sub(b, a), sub(c, a)));
     let height = one.corners.map(|p| dot(sub(p, a), normal));
     (0..3).any(|k| {
@@ -167,41 +225,6 @@ fn pierces<T>(one: &Piece<T>, other: &Piece<T>, depth: f64) -> bool {
             dot(sub(at, from), inward) > needed && (!other.ends[j] || distance(at, from) > depth)
         })
     })
-}
-
-/// Whether a part of `one` that is deeper than `depth` under its surface lies inside the closed body
-/// `other`.
-pub(super) fn is_partly_inside(one: &[Triangle], other: &[Triangle], depth: f64) -> bool {
-    let Some(around) = bounds(other.iter().flatten().copied()) else {
-        return false;
-    };
-    let area = |t: &Triangle| {
-        let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-        dot(n, n)
-    };
-    let mut largest: Vec<&Triangle> = one.iter().collect();
-    largest.sort_by(|a, b| area(b).total_cmp(&area(a)));
-    largest.iter().take(SAMPLES).any(|t| {
-        let [a, b, c] = **t;
-        let normal = normalize(cross(sub(b, a), sub(c, a)));
-        let p: Vec3 = std::array::from_fn(|k| (a[k] + b[k] + c[k]) / 3.0 - depth * normal[k]);
-        (0..3).all(|k| (around.0[k]..=around.1[k]).contains(&p[k])) && turns(p, other) > 0.9
-    })
-}
-
-/// How often a closed body goes around a point: 1 inside, 0 outside.
-fn turns(p: Vec3, body: &[Triangle]) -> f64 {
-    let angle: f64 = body
-        .iter()
-        .map(|t| {
-            let [a, b, c] = t.map(|v| sub(v, p));
-            let [x, y, z] = [a, b, c].map(|v| dot(v, v).sqrt());
-            let volume = dot(a, cross(b, c));
-            let below = x * y * z + dot(a, b) * z + dot(b, c) * x + dot(c, a) * y;
-            2.0 * volume.atan2(below)
-        })
-        .sum();
-    angle / (4.0 * std::f64::consts::PI)
 }
 
 /// Whether a triangle has a point in a box.
@@ -251,6 +274,7 @@ pub(super) fn open_sides(triangles: impl Iterator<Item = Triangle>, near: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::{IDENTITY, translate};
 
     fn cube(at: f64, size: f64) -> Vec<Triangle> {
         let corner = |i: usize| -> Vec3 {
@@ -270,36 +294,68 @@ mod tests {
         .collect()
     }
 
-    /// Tagged by body and face; a cube has two triangles for each.
-    fn both(a: &[Triangle], b: &[Triangle]) -> Vec<((u8, usize), Triangle)> {
-        let tag = |body, i: usize, t: &Triangle| ((body, i / 2), *t);
-        let a = a.iter().enumerate().map(|(i, t)| tag(0, i, t));
-        a.chain(b.iter().enumerate().map(|(i, t)| tag(1, i, t)))
-            .collect()
+    /// A cube has two triangles for each face.
+    fn skin(triangles: &[Triangle]) -> Skin {
+        let faces = triangles.iter().enumerate();
+        Skin::new(&faces.map(|(i, t)| (i as u64 / 2, *t)).collect::<Vec<_>>())
     }
 
     /// PV-REPAIR-4.5
     #[test]
     fn bodies_that_touch_do_not_overlap_and_ones_that_share_room_do() {
-        let one = cube(0.0, 2.0);
-        assert_eq!(open_sides(one.iter().copied(), 1e-6), 0);
-        assert!((turns([1.0, 1.5, 0.5], &one) - 1.0).abs() < 1e-9);
-        assert!(turns([1.0, 1.5, 2.5], &one).abs() < 1e-9);
-        let through = |other: &[Triangle]| crossing(&both(&one, other), 0.02, |a, b| a.0 != b.0);
+        let cube_skin = |at, size| skin(&cube(at, size));
+        let one = cube_skin(0.0, 2.0);
+        assert_eq!(open_sides(cube(0.0, 2.0).into_iter(), 1e-6), 0);
+        assert!((one.turns([1.0, 1.5, 0.5]) - 1.0).abs() < 1e-9);
+        assert!(one.turns([1.0, 1.5, 2.5]).abs() < 1e-9);
+        let shares = |other: &Skin, there: &Mat4| {
+            let answers = [
+                one.shares_room(&IDENTITY, true, (other, there, true), 0.02),
+                other.shares_room(there, true, (&one, &IDENTITY, true), 0.02),
+            ];
+            assert_eq!(answers[0], answers[1]);
+            answers[0]
+        };
         // Side by side, with a common face.
-        let beside: Vec<Triangle> = one
-            .iter()
-            .map(|t| t.map(|[x, y, z]| [x + 2.0, y, z]))
-            .collect();
-        assert_eq!(through(&beside), Ok(None));
-        assert!(!is_partly_inside(&beside, &one, 0.02) && !is_partly_inside(&one, &beside, 0.02));
+        assert!(!shares(&one, &translate(2.0, 0.0, 0.0)));
+        assert!(!shares(&one, &translate(1.99, 0.0, 0.0)));
         // One corner in the other; its side meets the face between the two triangles of it.
-        assert!(through(&cube(1.3, 2.0)).is_ok_and(|c| c.is_some()));
+        assert!(shares(&cube_skin(1.3, 2.0), &IDENTITY));
+        assert!(shares(&one, &translate(1.3, 1.3, 1.3)));
         // Wholly inside, and the same body twice: no side goes through a triangle.
-        let inside = cube(0.5, 0.5);
-        assert_eq!(through(&inside), Ok(None));
-        assert!(is_partly_inside(&inside, &one, 0.02));
-        assert!(is_partly_inside(&one, &one, 0.02));
+        assert!(shares(&cube_skin(0.5, 0.5), &IDENTITY));
+        assert!(shares(&one, &IDENTITY));
+        // An open one has no inside.
+        let within = cube_skin(0.5, 0.5);
+        let is_shared = one.shares_room(&IDENTITY, false, (&within, &IDENTITY, false), 0.02);
+        assert!(!is_shared);
+    }
+
+    /// PV-REPAIR-4.4: no body has too many triangles to look at.
+    #[test]
+    fn a_body_of_many_triangles_is_compared_with_itself() {
+        // Two long strips, one of which lies on, under or through the other. All of their triangles
+        // reach over the same range of x.
+        let sheet = |z: fn(f64) -> f64, face: u64, up: bool| {
+            (0..6000).flat_map(move |i| {
+                let at = |x: f64, y: i32| [x, f64::from(y), z(f64::from(y))];
+                let [a, b, c, d] = [at(0.0, i), at(1.0, i), at(1.0, i + 1), at(0.0, i + 1)];
+                let two = [[a, b, c], [a, c, d]];
+                two.map(|[a, b, c]| (face, if up { [a, b, c] } else { [a, c, b] }))
+            })
+        };
+        let flat = || sheet(|_| 0.0, 1, true);
+        let with =
+            |other: Vec<(u64, Triangle)>| Skin::new(&flat().chain(other).collect::<Vec<_>>());
+        let new = BTreeSet::from([2]);
+        let apart = with(sheet(|_| -1.0, 2, false).collect());
+        assert_eq!(apart.crossing(&new, 0.02), None);
+        assert_eq!(apart.back_to_back(&new, 1e-4), None);
+        let on = with(sheet(|_| 0.0, 2, false).collect());
+        assert_eq!(on.crossing(&new, 0.02), None);
+        assert_eq!(on.back_to_back(&new, 1e-4), Some((2, 1)));
+        let through = with(sheet(|y| y - 100.5, 2, false).collect());
+        assert_eq!(through.crossing(&new, 0.02), Some((2, 1)));
     }
 
     /// PV-REPAIR-2.3
