@@ -9,7 +9,6 @@ use std::sync::{Arc, OnceLock};
 
 use crate::phasor::{Complex, Component, Phasor, TimeSign, moment, sin_cos};
 use crate::sample::Stamp;
-use crate::scale::Peak;
 use crate::{Reading, Samples, Stats, Validity, blend};
 
 /// The two parts of what swings. At the angle `a` it is `first cos a + second sin a`.
@@ -169,7 +168,10 @@ impl Cycle {
 
     /// What the numbers do over the whole cycle, for one scale and one legend at every moment: the
     /// bounds hold each of them always, and one that is 0 or negative at some moment counts as such.
-    /// The smallest above 0 is the smallest that a sample swings to. Worked out once.
+    /// The smallest above 0 is the smallest that a sample swings to, but no less than a thousandth of
+    /// the greatest it reaches: a length that nearly gets to 0 would leave most of a logarithmic scale
+    /// without a value. For one that does get to 0 it is the greatest. [`Stats::swings_down_to`] says
+    /// how far below that the numbers get. Worked out once.
     #[must_use]
     pub fn stats(&self) -> Stats {
         *self.0.stats.get_or_init(|| {
@@ -182,12 +184,27 @@ impl Cycle {
             let least = (0..self.len()).filter_map(|i| Some(ends(i).value()?[0]));
             let non_positive = least.clone().filter(|v| *v <= 0.0).count();
             let low = least.fold(f32::INFINITY, f32::min);
-            Stats {
+            let mut stats = Stats {
                 bounds: most.bounds.map(|(lo, hi)| (lo.min(low), hi)),
                 non_positive,
-                peak: most.peak.map(|p| Peak { set: 0, ..p }),
                 ..most
+            };
+            let least_of = |a: Option<f32>, b: f32| Some(a.map_or(b, |a| a.min(b)));
+            for [least, most] in (0..self.len()).filter_map(|i| ends(i).value()) {
+                if most <= 0.0 {
+                    continue;
+                }
+                let shown = if least > 0.0 {
+                    least.max(most * NEARLY_ZERO)
+                } else {
+                    most
+                };
+                stats.smallest_positive = least_of(stats.smallest_positive, shown);
+                if least < shown {
+                    stats.swings_down_to = least_of(stats.swings_down_to, least.max(0.0));
+                }
             }
+            stats
         })
     }
 
@@ -241,6 +258,9 @@ impl Cycle {
     }
 }
 
+/// The part of its greatest length up to which a length counts as nearly 0.
+const NEARLY_ZERO: f32 = 1e-3;
+
 /// What a complex amplitude has of the cosine and of the sine.
 pub(crate) fn parts([re, im]: Complex, sign: TimeSign) -> [f32; 2] {
     match sign {
@@ -275,6 +295,7 @@ pub(crate) fn axes([a, b]: [[f32; 3]; 2]) -> [f64; 2] {
 mod tests {
     use super::*;
     use crate::phasor::{component, instant};
+    use crate::{ColorScale, Mapping, Position};
 
     fn phasors() -> Samples<Phasor> {
         Samples::from_readings([
@@ -350,6 +371,33 @@ mod tests {
         let turning = Cycle::component(&phasors(), Component::Magnitude, TimeSign::Plus);
         // Only the vector that swings along a line gets to 0.
         assert_eq!(turning.stats().non_positive, 1);
+    }
+
+    /// PV-FIELD-2.3
+    #[test]
+    fn a_logarithmic_scale_holds_every_length_of_a_turning_vector() {
+        let turning = |a: f32, b: f32| Reading::Value([[a, 0.0], [0.0, -b], [0.0, 0.0]]);
+        let of = |list: Vec<Reading<Phasor>>| {
+            let phasors = Samples::from_readings(list);
+            Cycle::component(&phasors, Component::Magnitude, TimeSign::Plus)
+        };
+        let cycle = of(vec![turning(1.0, 5.0), turning(40.0, 50.0)]);
+        let scale = ColorScale::automatic(Mapping::Log, &cycle.stats());
+        let scale = scale.unwrap().unwrap();
+        for degrees in 0..360 {
+            for v in cycle.at(f64::from(degrees)).iter() {
+                let at = scale.position(v.value().unwrap());
+                assert!(matches!(at, Position::At(_)), "{v:?} at {degrees}");
+            }
+        }
+        // One that comes close to 0 does not stretch the scale over decades without values.
+        let thin = of(vec![turning(1e-5, 5.0)]).stats();
+        assert!((thin.smallest_positive.unwrap() - 5e-3).abs() < 1e-8);
+        assert!((thin.swings_down_to.unwrap() - 1e-5).abs() < 1e-9);
+        let line = of(vec![turning(0.0, 5.0)]).stats();
+        assert_eq!((line.smallest_positive, line.non_positive), (Some(5.0), 1));
+        assert_eq!(line.union(thin).swings_down_to, Some(0.0));
+        assert_eq!(cycle.stats().swings_down_to, None);
     }
 
     #[test]

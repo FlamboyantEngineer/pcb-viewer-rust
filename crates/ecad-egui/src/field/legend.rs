@@ -125,7 +125,8 @@ fn notes(scale: &ColorScale, stats: Option<&Stats>) -> Vec<(Sign, String)> {
     {
         let (lo, hi) = scale.range();
         let least = if scale.mapping() == Mapping::Log {
-            stats.smallest_positive.unwrap_or(f32::INFINITY)
+            let least = [stats.smallest_positive, stats.swings_down_to];
+            (least.into_iter().flatten()).fold(f32::INFINITY, f32::min)
         } else {
             least
         };
@@ -205,7 +206,7 @@ impl Sign {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ecad_field::Samples;
+    use ecad_field::{Cycle, Samples, TimeSign};
 
     #[test]
     fn a_legend_names_only_what_the_samples_have() {
@@ -221,6 +222,11 @@ mod tests {
         let log = ColorScale::log(1.0, 10.0).unwrap();
         assert_eq!(texts(&log, vec![0.0, 2.0]), ["zero or less"]);
         assert_eq!(texts(&log, vec![0.5, 2.0]), ["below"]);
+        // PV-FIELD-2.7: at some moments of a swing there are values below the scale.
+        let swings = Cycle::number(&Samples::new(vec![[5.0, 0.0]]), TimeSign::Plus);
+        let list = notes(&log, Some(&swings.stats())).into_iter();
+        let texts: Vec<_> = list.map(|(_, text)| text).collect();
+        assert_eq!(texts, ["below", "zero or less"]);
     }
 
     #[test]

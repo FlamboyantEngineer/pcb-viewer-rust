@@ -16,7 +16,7 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **1.2** Each sample has a value or a reason for having none: masked by the host, missing, or not a
   number. 0 is a value.
 - **1.3** Between samples a value is mixed only when every corner that counts has one. A gap is never
-  filled.
+  filled. A mix lies between the least and the greatest of its corners, so a flat area keeps its value.
 - **1.4** `Samples::version` differs between any two sets of samples. Views upload a set once.
 - **1.5** `Grid2` has samples at equal steps in two directions, which need not be perpendicular.
   `Interpolation::Nearest` shows a cell around each sample.
@@ -31,12 +31,16 @@ modules in those files, and `field-viewer --verify` for the pixels.
 - **2.2** The mapping is linear, logarithmic, symmetric about 0 or cyclic. The bounds lie at exactly 0
   and 1; those of a cyclic scale are the same colour.
 - **2.3** `ColorScale::automatic` holds every value of a `Stats`. A constant field gets a range around
-  its value. Without a value there is no scale. `Stats::union` joins layers and frames.
+  its value. Without a value there is no scale. `Stats::union` joins layers and frames. For a `Cycle` it
+  holds every moment, except on a logarithmic scale those of a number that gets to 0 or of a length
+  under a thousandth of its own greatest.
 - **2.4** A value out of range has the colour of the end it passed, with a pattern. Not positive on a
   logarithmic scale, masked and not a number have patterns of their own. A missing value is not drawn.
-- **2.5** Isolines are counted from 0, or as lines for each decade.
+- **2.5** Isolines are counted from 0, or as lines for each decade. A bound that is a level has its line,
+  also far from 0.
 - **2.6** Viridis, a diverging and a cyclic palette are built in.
-- **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has.
+- **2.7** `color_legend` shows the bar, ticks, unit, isolines and each special case that the data has,
+  for a `Cycle` at any moment.
 
 ## PV-FIELD-3 Layers
 

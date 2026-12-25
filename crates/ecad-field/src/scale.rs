@@ -323,17 +323,19 @@ impl ColorScale {
             let v = f64::from(v);
             (if log { v.ln() } else { v }) * gain
         };
-        // A bound that is a level is not to miss it by rounding.
+        let [low, high] = [self.lo, self.hi].map(count);
+        // A bound that is a level is not to miss it by rounding, neither its own nor that of the gain.
+        let slack = |n: f64| 1e-6 + n.abs() * 2.0 * f64::from(f32::EPSILON);
         let (first, last) = (
-            (count(self.lo) - 1e-6).ceil() as i64,
-            (count(self.hi) + 1e-6).floor() as i64,
+            (low - slack(low)).ceil() as i64,
+            (high + slack(high)).floor() as i64,
         );
         if last < first || (last - first) as u64 >= most as u64 {
             return Vec::new();
         }
         let value = |n: i64| {
             let v = n as f64 / gain;
-            (if log { v.exp() } else { v }) as f32
+            ((if log { v.exp() } else { v }) as f32).clamp(self.lo, self.hi)
         };
         (first..=last).map(value).collect()
     }
@@ -602,6 +604,10 @@ pub struct Stats {
     pub bounds: Option<(f32, f32)>,
     /// The smallest value above 0.
     pub smallest_positive: Option<f32>,
+    /// The least that numbers which swing get to, 0 at least, where that is below
+    /// [`Self::smallest_positive`]. Only a [`Cycle`](crate::Cycle) has it. On a logarithmic scale they
+    /// are out of range at some moments.
+    pub swings_down_to: Option<f32>,
     /// The value furthest from 0, the first of equals.
     pub peak: Option<Peak>,
     /// Values that count.
@@ -673,6 +679,7 @@ impl Stats {
                 (a.0.min(b.0), a.1.max(b.1))
             }),
             smallest_positive: either(self.smallest_positive, other.smallest_positive, f32::min),
+            swings_down_to: either(self.swings_down_to, other.swings_down_to, f32::min),
             peak: either(self.peak, later, |a, b| {
                 if b.value.abs() > a.value.abs() { b } else { a }
             }),
@@ -755,6 +762,31 @@ mod tests {
     }
 
     const TURN: Mapping = Mapping::Cyclic { period: 360.0 };
+
+    /// PV-FIELD-2.5
+    #[test]
+    fn a_line_at_a_bound_far_from_zero_is_there() {
+        for base in [100.0_f32, 317.0, 1000.0, 5000.0] {
+            for (step, count) in [(0.05_f32, 9_u8), (0.1, 7), (0.2, 12), (0.3, 10)] {
+                // A bound that is a level itself, as near as an f32 can be.
+                let first = (f64::from(base) / f64::from(step)).round();
+                let level = |n: u8| ((first + f64::from(n)) * f64::from(step)) as f32;
+                let scale = ColorScale::linear(level(0), level(count)).unwrap();
+                let scale = scale.with_isolines(Some(step)).unwrap();
+                let levels = scale.isoline_levels(60);
+                assert_eq!(levels.len(), usize::from(count) + 1, "{base} {step}");
+                for level in levels {
+                    at(&scale, level);
+                }
+            }
+        }
+        let scale = ColorScale::linear(100.0, 100.7).unwrap();
+        let scale = scale.with_isolines(Some(0.1)).unwrap();
+        assert_eq!(scale.isoline_levels(60).len(), 8);
+        let between = ColorScale::linear(100.03, 100.67).unwrap();
+        let between = between.with_isolines(Some(0.1)).unwrap();
+        assert_eq!(between.isoline_levels(60).len(), 6);
+    }
 
     #[test]
     fn positions_follow_the_mapping() {
