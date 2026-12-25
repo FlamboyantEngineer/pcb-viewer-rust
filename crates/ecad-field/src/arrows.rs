@@ -234,8 +234,8 @@ fn closest(mut a: V3, mut b: V3) -> f64 {
             (a, b) = (b, a);
         }
         let rest = sub(b, scaled(a, (dot(a, b) / dot(a, a)).round()));
-        // Written so that a NaN ends it too.
-        if !(length(rest) < length(b) * (1.0 - 1e-12)) {
+        let is_shorter = length(rest) < length(b) * (1.0 - 1e-12);
+        if !is_shorter {
             return length(a);
         }
         b = rest;
