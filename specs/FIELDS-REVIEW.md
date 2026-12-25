@@ -18,7 +18,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
 - **40.4** `Playback::step` pauses one frame on or back. Past an end it goes on at the other one, except
   in the mode that plays once.
 - **40.5** The slider of `frame_controls` stops at frames only. Beside it stands the name of the frame,
-  and pointing at that gives the exact one. The row has one size for all frames.
+  and pointing at that gives the exact one. The row has one size for all frames and, while the playback
+  is smooth, for all instants between them.
 - **40.6** `FrameSequence::select` shows only a frame that is in the list with exactly the same parts.
 - **40.7** A repaint is asked for only while playing, at the time the next frame is due, or at once
   while the playback is smooth (40.12). While paused or
@@ -33,7 +34,8 @@ module of `scene3d.rs`, and `field-viewer --verify` for the pixels.
   takes 0.4 s, for which it asks for one repaint. It has no background and moves nothing.
 - **40.12** With `Playback::smooth` every picture is of its own instant. `Playback::moment` names it: the
   phase and the time go evenly from one frame to the next, a phase the shorter way round, so that a
-  turn closes without a jump. It is for a host that can make any instant, as from a `Cycle`, which
+  turn closes without a jump. Half a turn goes up, or back while the loop mode turns back. The phase
+  runs on from the number of its frame. It is for a host that can make any instant, as from a `Cycle`, which
   uploads nothing. Pausing stays at the instant; a step, a choice and the slider land on frames.
 - **40.13** `Playback::speed` slows time down or speeds it up, from the frame and the instant shown on.
   `frame_controls` offers a tenth to four times.

@@ -87,8 +87,8 @@ pub struct FrameSequence<T> {
     cache: FrameCache<T>,
     /// Frames that are not asked for again.
     refused: BTreeSet<usize>,
-    /// The characters of the longest name of a frame.
-    widest: usize,
+    /// The characters of the longest name of a frame, and of an instant between two.
+    widest: [usize; 2],
     /// Since when a view has seen it wait, on the clock of egui.
     waits_since: Option<f64>,
 }
@@ -114,7 +114,7 @@ impl<T> FrameSequence<T> {
         }
         Ok(Self {
             playback: Playback::new(frames.len(), rate)?,
-            widest: widest(&frames),
+            widest: [false, true].map(|smooth| Playback::widest_label(&frames, smooth)),
             waits_since: None,
             frames,
             next: None,
@@ -297,7 +297,7 @@ impl<T> FrameSequence<T> {
     /// [`frame_controls`] for this sequence. Returns whether something changed.
     pub fn controls(&mut self, ui: &mut Ui) -> bool {
         let frames = Arc::clone(&self.frames);
-        let widest = self.widest;
+        let widest = self.widest[usize::from(self.playback.smooth)];
         self.control(|p| controls_row(ui, p, &frames, widest))
     }
 
@@ -339,7 +339,8 @@ impl<T> FrameSequence<T> {
 /// with every digit. Returns whether something changed. `frames` are the names, in order. The row
 /// is as wide in every frame.
 pub fn frame_controls(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId]) -> bool {
-    controls_row(ui, playback, frames, widest(frames))
+    let widest = Playback::widest_label(frames, playback.smooth);
+    controls_row(ui, playback, frames, widest)
 }
 
 /// The speeds to choose from.
@@ -348,12 +349,6 @@ const SPEEDS: [f64; 6] = [0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 /// Seconds that a frame may take before a view says that it is loading. Frames that keep
 /// coming one by one would make the word flicker.
 const PATIENCE: f64 = 0.4;
-
-/// The characters of the longest name.
-fn widest(frames: &[FrameId]) -> usize {
-    let lengths = frames.iter().map(|f| f.label().chars().count());
-    lengths.max().unwrap_or(0)
-}
 
 fn controls_row(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId], widest: usize) -> bool {
     let before = playback.clone();
@@ -413,9 +408,7 @@ fn controls_row(ui: &mut Ui, playback: &mut Playback, frames: &[FrameId], widest
         if playback.current() < frames.len() {
             let frame = playback.moment(frames);
             let label = playback.moment_label(frames);
-            // Padded to the longest name, so that the row does not wrap in some frames only. Tenths of a
-            // degree take two more.
-            let widest = widest + if playback.smooth { 2 } else { 0 };
+            // Padded to the longest name, so that the row does not wrap in some frames only.
             let label = format!("{label:<widest$}");
             ui.monospace(label)
                 .on_hover_text(format!("{}, of {} frames", frame.exact(), last + 1));

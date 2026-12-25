@@ -116,8 +116,8 @@ impl Playback {
     /// The name of what to show now: the current one of `frames`, or while [`Self::smooth`] the
     /// instant that is as far on the way to the next frame as its time has gone by. That has the index
     /// and the frequency of the current frame, and its own time and phase. A phase goes the shorter
-    /// way round, so the last frame of a turn leads into the first; a time never runs back to the
-    /// first frame.
+    /// way round, so the last frame of a turn leads into the first, and may leave 0 to 360 on it. Half a
+    /// turn goes up, or back the way it came. A time never runs back to the first frame.
     #[must_use]
     pub fn moment(&self, frames: &[FrameId]) -> FrameId {
         let now = frames.get(self.current).copied().unwrap_or_default();
@@ -134,16 +134,22 @@ impl Playback {
             (time, _) => time,
         };
         let phase = match (now.phase, next.phase) {
-            (Some(a), Some(b)) => {
-                let way = (b - a + 180.0).rem_euclid(360.0) - 180.0;
-                Some((a + way * self.elapsed).rem_euclid(360.0))
-            }
+            (Some(a), Some(b)) => Some(a + self.way(a, b) * self.elapsed),
             (phase, _) => phase,
         };
         FrameId { time, phase, ..now }
     }
 
-    /// The [`FrameId::label`] of [`Self::moment`], with tenths of a degree while [`Self::smooth`].
+    /// From one phase to the next, the shorter way round.
+    fn way(&self, from: f64, to: f64) -> f64 {
+        let way = (to - from + 180.0).rem_euclid(360.0) - 180.0;
+        let back = self.mode == LoopMode::Bounce && self.backward;
+        if way <= -180.0 && !back { 180.0 } else { way }
+    }
+
+    /// The [`FrameId::label`] of [`Self::moment`]. While [`Self::smooth`] it has tenths of a degree,
+    /// and of a time as many digits as tell a hundredth of the way to the next frame. It is never
+    /// longer than [`Self::widest_label`].
     #[must_use]
     pub fn moment_label(&self, frames: &[FrameId]) -> String {
         let moment = self.moment(frames);
@@ -151,11 +157,57 @@ impl Playback {
             return moment.label();
         }
         let tenths = |v: f64| (v * 10.0).round() / 10.0;
+        let ends: Vec<Option<f64>> = (self.wanted(2).iter())
+            .map(|i| frames.get(*i).and_then(|f| f.time))
+            .collect();
+        let time = match (moment.time, ends.as_slice()) {
+            // A frame has its own name, as has one from which no time leads on.
+            (Some(v), &[Some(now), Some(next)]) if v.to_bits() != now.to_bits() => {
+                let unit = 10_f64.powf((next - now).abs().log10().floor() - 2.0);
+                Some((v / unit).round() * unit).filter(|v| v.is_finite())
+            }
+            (time, _) => time,
+        };
         FrameId {
+            time,
             phase: moment.phase.map(tenths),
             ..moment
         }
         .label()
+    }
+
+    /// The most characters that [`Self::moment_label`] has for any of these frames and, when
+    /// `smooth`, for any instant between them, in every loop mode. A label with that much room moves
+    /// nothing beside it.
+    #[must_use]
+    pub fn widest_label(frames: &[FrameId], smooth: bool) -> usize {
+        let width = |f: &FrameId| f.label().chars().count();
+        let own = frames.iter().map(width).max().unwrap_or(0);
+        if !smooth {
+            return own;
+        }
+        let any = |f: fn(&FrameId) -> bool| frames.iter().any(f);
+        // A sign, six digits with a point, a space and a unit with its prefix.
+        let time = 10 + usize::from(any(|f| f.time.is_some_and(|t| t < 0.0)));
+        let largest = |sign: f64| {
+            let phases = frames.iter().filter_map(|f| f.phase);
+            phases.map(|p| p * sign).fold(0.0, f64::max)
+        };
+        // The way to the next frame is half a turn at most, and tenths take two more.
+        let whole = |v: f64| format!("{:.0}", v.floor()).len();
+        let above = whole(largest(1.0) + 180.0);
+        let below = 1 + whole(largest(-1.0) + 180.0);
+        let phase = above.max(below) + 3;
+        let between = frames.iter().map(|f| {
+            let rest = FrameId {
+                time: None,
+                phase: None,
+                ..*f
+            };
+            let time = f.time.map_or(0, |_| 2 + time);
+            width(&rest) + time + f.phase.map_or(0, |_| 2 + phase)
+        });
+        between.max().unwrap_or(0).max(own)
     }
 
     /// Shows a frame, playing or not. It gets its full time.
@@ -646,6 +698,93 @@ mod tests {
         p.advance(1.0);
         assert_eq!(p.moment(&frames), frames[1]);
         assert_eq!(p.moment(&[]), FrameId::default());
+    }
+
+    fn phases(list: &[f64]) -> Vec<FrameId> {
+        let frame = |(index, phase): (usize, &f64)| FrameId {
+            index,
+            phase: Some(*phase),
+            ..FrameId::default()
+        };
+        list.iter().enumerate().map(frame).collect()
+    }
+
+    /// PV-FIELD-40.12
+    #[test]
+    fn two_frames_half_a_turn_apart_go_round_forward() {
+        let frames = phases(&[0.0, 180.0]);
+        let mut p = playing(2, 1.0, LoopMode::Repeat);
+        p.smooth = true;
+        for i in 1..20 {
+            p.advance(0.25);
+            let phase = p.moment(&frames).phase.unwrap();
+            let want = f64::from(i) * 45.0;
+            assert_eq!((phase - want).rem_euclid(360.0), 0.0, "{phase}, not {want}");
+        }
+        // Back the way it came.
+        let mut p = playing(2, 1.0, LoopMode::Bounce);
+        p.smooth = true;
+        let mut seen = |seconds| {
+            p.advance(seconds);
+            p.moment(&frames).phase.unwrap()
+        };
+        assert_eq!([1.0, 0.25, 0.5].map(&mut seen), [180.0, 135.0, 45.0]);
+    }
+
+    /// PV-FIELD-40.5, PV-FIELD-40.12
+    #[test]
+    fn a_phase_runs_on_from_the_number_of_its_frame() {
+        let frames = phases(&[-180.0, -90.0, 0.0, 90.0]);
+        let mut p = playing(4, 1.0, LoopMode::Repeat);
+        p.smooth = true;
+        let mut labels = vec![p.moment_label(&frames)];
+        for _ in 0..2 {
+            p.advance(0.5);
+            labels.push(p.moment_label(&frames));
+        }
+        assert_eq!(labels, ["#0, -180°", "#0, -135°", "#1, -90°"]);
+    }
+
+    /// PV-FIELD-40.5
+    #[test]
+    fn no_instant_has_a_longer_name_than_the_room_for_it() {
+        let times = |list: &[f64]| -> Vec<FrameId> {
+            let frame = |(index, time): (usize, &f64)| FrameId {
+                index,
+                time: Some(*time),
+                ..FrameId::default()
+            };
+            list.iter().enumerate().map(frame).collect()
+        };
+        let mut both = phases(&[-10.0, 0.0, 95.0, 300.0]);
+        for (frame, time) in both.iter_mut().zip([-1e-9, 0.0, 3e-7, 1.0]) {
+            frame.time = Some(time);
+        }
+        for frames in [
+            times(&[0.0, 1e-9, 2e-9]),
+            times(&[-2.5e-6, 1.0 / 3.0, 7.0]),
+            phases(&[0.0, 120.0, 240.0]),
+            phases(&[300.0, 200.0, 100.0, 0.0]),
+            phases(&[0.0, 185.0]),
+            both,
+        ] {
+            let most = Playback::widest_label(&frames, true);
+            for mode in [LoopMode::Repeat, LoopMode::Bounce] {
+                let mut p = playing(frames.len(), 1.0, mode);
+                p.smooth = true;
+                for _ in 0..600 {
+                    let label = p.moment_label(&frames);
+                    assert!(label.chars().count() <= most, "{label}: {most}");
+                    p.advance(1.0 / 60.0);
+                }
+            }
+        }
+        let frames = times(&[0.0, 1e-9, 2e-9]);
+        let mut p = playing(3, 1.0, LoopMode::Repeat);
+        p.smooth = true;
+        p.advance(0.137_123);
+        assert_eq!(p.moment_label(&frames), "#0, 140 ps");
+        assert_eq!(Playback::widest_label(&frames, false), "#1, 1 ns".len());
     }
 
     /// PV-FIELD-40.13
