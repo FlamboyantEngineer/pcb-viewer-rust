@@ -626,6 +626,7 @@ mod tests {
             magnitude: 1.0,
             sample: 0,
             at: [0.0; 3],
+            shortened: false,
         };
         let arrows = Arrows {
             items: [[0.0; 3], [f64::NAN; 3], [1e-300; 3], [1.0; 3]]

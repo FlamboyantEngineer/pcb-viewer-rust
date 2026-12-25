@@ -548,6 +548,7 @@ mod tests {
             magnitude,
             sample: 0,
             at: [1.0, 2.0, 3.0],
+            shortened: false,
         };
         let arrows = Arrows {
             items: vec![

@@ -24,8 +24,10 @@ computes a field quantity.
 - **31.1** `arrows::on_grid` and `arrows::at_points` make arrows from samples, in the axes of the scene
   or of a `Basis`. A basis turns a vector and keeps its magnitude. The same input gives the same arrows.
 - **31.2** The length shows the direction only, the magnitude in proportion, or its logarithm between
-  two bounds. No arrow is longer than `longest_mm`; those cut short are counted.
-- **31.3** Arrows stand at least `spacing_mm` apart, and farther when there would be more than `most`.
+  two bounds. No arrow is longer than `longest_mm`; those cut short are counted,
+  each once.
+- **31.3** Arrows stand at least `spacing_mm` apart, in every direction and also on a grid whose sides
+  are not perpendicular, and farther when there would be more than `most`.
 - **31.4** A sample without a value gets no arrow and is counted.
 - **31.5** A vector of 0 gives no arrow. It is listed apart and drawn as a dot.
 - **31.6** With a surface, only the part of a vector along it is kept. The parts removed that are
