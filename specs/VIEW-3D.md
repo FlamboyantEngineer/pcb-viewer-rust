@@ -103,7 +103,8 @@ and the test modules in those files.
   of vias are on their own layer.
 - **4.9** `layer_rows` lists the layers the scene has, with their colour and whether they are shown.
   `scene_legend` (feature `legend`) draws them as the list of the 2D view (PV-V2D-4.4), for pointer,
-  keyboard and screen reader; a click on a name shows or hides its layer. `scene_legend_within` scrolls
+  keyboard and screen reader; a click on a name shows or hides its layer, and the menu has
+  no `Copper` or `Defaults`. `scene_legend_within` scrolls
   the rows past a height.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
 

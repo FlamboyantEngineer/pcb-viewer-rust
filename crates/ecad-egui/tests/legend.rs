@@ -2,6 +2,7 @@
 
 mod fixture;
 
+use ecad_draw::LayerKind;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_egui::legend::{LegendOptions, layer_legend_with};
 use ecad_egui::{DrawingView, NavigationScheme, ViewKind, navigation_legend};
@@ -44,17 +45,43 @@ fn layers_are_toggled_isolated_and_made_active_by_name() {
     assert_eq!(host.named(Role::List, "Layers").role(), Role::List);
     let all = v.drawing().layers.len();
 
-    let hide = host.centre(Role::Button, "Hide all");
-    host.press(hide, PointerButton::Primary, Modifiers::NONE);
-    assert!(settle(&mut host, &mut v, options));
-    assert_eq!(shown(&v), [""; 0]);
-    let show = host.centre(Role::Button, "Show all");
-    host.press(show, PointerButton::Primary, Modifiers::NONE);
-    assert!(settle(&mut host, &mut v, options));
-    assert_eq!(shown(&v).len(), all);
-
     let top = Layer::TOP_COPPER.key();
     let name = v.drawing().layer(&top).expect("top copper").name.clone();
+    let row = host.centre(Role::Button, &name);
+    let choose = |host: &mut Host, v: &mut DrawingView, at, item: &str| {
+        host.press(at, PointerButton::Secondary, Modifiers::NONE);
+        settle(host, v, options);
+        let item = host.centre(Role::MenuItem, item);
+        host.press(item, PointerButton::Primary, Modifiers::NONE);
+        assert!(settle(host, v, options));
+    };
+    let opened: Vec<String> = shown(&v).into_iter().map(str::to_owned).collect();
+    for item in ["Show all", "Hide all", "Copper", "Defaults"] {
+        assert!(!host.has(Role::Button, item), "{item} is in the menu");
+    }
+    choose(&mut host, &mut v, row, "Hide all");
+    assert_eq!(shown(&v), [""; 0]);
+    let eye = host.centre(Role::Button, &format!("Show {name}"));
+    choose(&mut host, &mut v, eye, "Copper");
+    assert!(v.is_visible(&top) && v.is_visible(&Layer::BOTTOM_COPPER.key()));
+    let kinds = v.drawing().layers.iter().filter(|l| v.is_visible(&l.key));
+    let other = kinds.map(|l| l.kind).find(|kind| {
+        !matches!(
+            kind,
+            LayerKind::Copper | LayerKind::Outline | LayerKind::Drill
+        )
+    });
+    assert_eq!(other, None);
+    // Between the eye and the name is the colour.
+    let eye_end = host.named(Role::Button, &format!("Show {name}")).bounds();
+    let name_start = host.named(Role::Button, &name).bounds();
+    let middle = f64::midpoint(eye_end.expect("eye").x1, name_start.expect("name").x0);
+    let swatch = egui::pos2(middle as f32, row.y);
+    choose(&mut host, &mut v, swatch, "Defaults");
+    assert_eq!(shown(&v), opened);
+    choose(&mut host, &mut v, row, "Show all");
+    assert_eq!(shown(&v).len(), all);
+
     let eye = host.centre(Role::Button, &format!("Show {name}"));
     host.press(eye, PointerButton::Primary, Modifiers::NONE);
     assert!(settle(&mut host, &mut v, options));

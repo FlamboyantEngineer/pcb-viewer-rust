@@ -107,9 +107,10 @@ The same schemes in the 3D view (PV-V3D-3.2):
 - **4.4** `legend::layer_legend` (feature `legend`) is a list of layers with colours and switches, made
   of `rusty-components` widgets. Each row has the eye, the colour and the name, from left to right. It
   returns whether something changed. The list is one tab stop with the
-  arrow keys between its rows; a name makes its layer active, the eye shows or hides it, and Alt-click or
-  the row's menu, which Shift+F10 opens, shows only that layer. `LegendOptions::stack` lists the layers from the
-  top face down whichever side is viewed. `LayerList` is the same list for the layers of any other view.
+  arrow keys between its rows; a name makes its layer active, the eye shows or hides it, and Alt-click
+  shows only that layer. A right-click on the name, the eye or the colour or Shift+F10 opens its menu: `Show only this
+  layer`, `Show all`, `Hide all`, `Copper` (the copper, outline and drill layers) and `Defaults`. There are no
+  buttons above the list. `LegendOptions::stack` lists the layers from the top face down whichever side is viewed. `LayerList` is the same list for the layers of any other view.
 - **4.5** Views on the same OpenGL context share one offscreen layer target per pixel size.
   When a view changes size, switches to CPU layers or closes, the next layer target request,
   or the next paint of a 3D view, frees any sizes that no view still uses. `free_dropped` does so
