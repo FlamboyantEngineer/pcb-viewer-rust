@@ -20,7 +20,7 @@ use super::{
 };
 use crate::feature::Feature;
 use crate::loaders::{LoadedModel, ModelError};
-use crate::math::{IDENTITY, Mat4, apply, cross, dot, mul, normalize, sub};
+use crate::math::{IDENTITY, Mat4, apply, cross, dot, length, mul, normalize, sub};
 
 /// A point or a direction.
 pub type Vec3 = [f64; 3];
@@ -1124,8 +1124,7 @@ fn read_edge(index: &Index, id: u64, scale: f64) -> Option<Edge> {
 }
 
 pub(crate) fn distance(a: Vec3, b: Vec3) -> f64 {
-    let d = sub(a, b);
-    dot(d, d).sqrt()
+    length(sub(a, b))
 }
 
 pub(crate) fn half(a: Vec3, b: Vec3) -> Vec3 {
@@ -1166,7 +1165,7 @@ pub(crate) fn plane_through(line: &[Vec3]) -> Option<Flat> {
         .iter()
         .map(|p| distance(*p, origin))
         .fold(0.0, f64::max);
-    let area = dot(sum, sum).sqrt() / 2.0;
+    let area = length(sum) / 2.0;
     if 2.0 * area <= 1e-9 * size * size || size <= 0.0 {
         return None;
     }

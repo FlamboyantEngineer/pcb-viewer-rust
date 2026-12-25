@@ -3,8 +3,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use crate::math::{Mat4, apply, cross, dot, mul, normalize, rigid_inverse, sub};
-use crate::nearest::Soup;
+use crate::math::{Mat4, apply, cross, dot, lerp, mul, normalize, rigid_inverse, sub};
+use crate::nearest::{Soup, solid_angle};
 use crate::step::source::{Bounds, Vec3, bounds, distance};
 
 pub(super) type Triangle = [Vec3; 3];
@@ -177,13 +177,10 @@ impl Skin {
 
     /// How often a closed body goes around a point: 1 inside, 0 outside.
     fn turns(&self, p: Vec3) -> f64 {
-        let angles = self.pieces.iter().map(|piece| {
-            let [a, b, c] = piece.corners.map(|v| sub(v, p));
-            let [x, y, z] = [a, b, c].map(|v| dot(v, v).sqrt());
-            let volume = dot(a, cross(b, c));
-            let below = x * y * z + dot(a, b) * z + dot(b, c) * x + dot(c, a) * y;
-            2.0 * volume.atan2(below)
-        });
+        let angles = self
+            .pieces
+            .iter()
+            .map(|piece| solid_angle(p, &piece.corners));
         angles.sum::<f64>() / (4.0 * std::f64::consts::PI)
     }
 }
@@ -216,7 +213,7 @@ fn pierces(one: &Piece, other: &Piece, depth: f64) -> bool {
         }
         let (p, q) = (one.corners[k], one.corners[(k + 1) % 3]);
         let t = h / (h - g);
-        let at: Vec3 = std::array::from_fn(|i| p[i] + t * (q[i] - p[i]));
+        let at = lerp(p, q, t);
         (0..3).all(|j| {
             let (from, to) = (other.corners[j], other.corners[(j + 1) % 3]);
             let inward = normalize(cross(normal, sub(to, from)));
@@ -245,7 +242,7 @@ pub(super) fn reaches(t: &Triangle, (lo, hi): Bounds) -> bool {
                 }
                 if (h > 0.0 && g < 0.0) || (h < 0.0 && g > 0.0) {
                     let s = h / (h - g);
-                    next.push(std::array::from_fn(|i| p[i] + s * (q[i] - p[i])));
+                    next.push(lerp(p, q, s));
                 }
             }
             cut = next;

@@ -393,7 +393,6 @@ version = "0.1.0"
 dependencies = [
  "ecad-egui",
  "ecad-field",
- "ecad-model",
  "eframe",
  "pcb-scene3d",
  "viewer-shell",
@@ -1599,7 +1598,6 @@ version = "0.1.0"
 dependencies = [
  "ecad-egui",
  "ecad-field",
- "ecad-model",
  "eframe",
  "pcb-scene3d",
  "viewer-shell",

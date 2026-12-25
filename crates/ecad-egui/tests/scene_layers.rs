@@ -16,7 +16,8 @@ use ecad_model::geometry::{Contour, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, Side};
 use fixture::Harness;
 use pcb_scene3d::loaders::NoModels;
-use pcb_scene3d::{SceneOptions, build_scene};
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{Material, SceneOptions, build_scene};
 
 fn part(x: f64, side: Side, do_not_populate: bool) -> Component {
     let at = |d: f64| Point::from_mm(x + d, d);
@@ -105,6 +106,53 @@ fn hovered(h: &mut Harness, v: &mut Scene3dView) -> [Option<usize>; 2] {
 
 fn listed(v: &Scene3dView) -> Vec<SceneLayer> {
     v.layer_rows().iter().map(|row| row.layer).collect()
+}
+
+fn block(name: &str, color: [f32; 4]) -> (Mesh, Material) {
+    let material = Material::from_srgb_f32(name, color, 0.0, 0.5);
+    (Mesh::block(name, [0.0; 3], [1.0, 2.0, 3.0]), material)
+}
+
+/// PV-V3D-2.12
+#[test]
+fn bodies_that_are_no_board_make_a_scene_each_in_its_colour() {
+    let colors = [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.5]];
+    let data = Scene3dData::from_meshes([block("a", colors[0]), block("b", colors[1])]);
+    assert_eq!(data.bounds, ([0.0; 3], [1.0, 2.0, 3.0]));
+    for (mesh, (name, color)) in data.meshes.iter().zip([("a", colors[0]), ("b", colors[1])]) {
+        assert_eq!((&*mesh.name, mesh.component), (name, None));
+        let off = (0..4).map(|k| (mesh.color[k] - color[k]).abs());
+        assert!(off.fold(0.0, f32::max) < 1e-3, "{:?}", mesh.color);
+    }
+    assert_eq!(data.meshes.len(), 2);
+}
+
+/// PV-V3D-2.10
+#[test]
+fn the_components_of_an_assembly_have_numbers_of_their_own() {
+    let one = Scene3dData::build(&board(), &options(), &mut NoModels);
+    let post = Scene3dData::from_meshes([block("post", [1.0; 4])]);
+    let at = |x: f64| ecad_egui::assembly::Pose::at([x, 0.0, 0.0]).transform();
+    let place = |x: f64| at(x).unwrap();
+    let none = Scene3dData::default();
+    let parts = [
+        (7, &none, place(0.0)),
+        (1, &one, place(100.0)),
+        (3, &post, place(150.0)),
+        (2, &one, place(200.0)),
+    ];
+    let all = Scene3dData::assembled(parts).unwrap();
+    let numbers: BTreeSet<_> = (all.meshes.iter())
+        .filter_map(|m| Some((m.component?, m.id.instance, m.id.component?)))
+        .collect();
+    let expected = [(0, 1, 0), (1, 1, 1), (2, 2, 0), (3, 2, 1)];
+    assert_eq!(numbers, BTreeSet::from(expected));
+    // Nothing of the empty scene, whose box is at the origin.
+    let (low, high) = all.bounds;
+    assert!((low[0] - (100.0 + one.bounds.0[0])).abs() < 1e-3);
+    assert!((high[0] - (200.0 + one.bounds.1[0])).abs() < 1e-3);
+    let twice = Scene3dData::assembled([(1, &one, place(0.0)), (1, &post, place(0.0))]);
+    assert!(twice.is_err());
 }
 
 /// PV-V3D-2.5

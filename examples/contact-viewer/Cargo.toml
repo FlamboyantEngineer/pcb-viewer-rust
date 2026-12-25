@@ -11,7 +11,6 @@ publish = false
 [dependencies]
 ecad-egui = { path = "../../crates/ecad-egui" }
 ecad-field = { workspace = true }
-ecad-model = { workspace = true }
 pcb-scene3d = { workspace = true }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 viewer-shell = { path = "../shell" }

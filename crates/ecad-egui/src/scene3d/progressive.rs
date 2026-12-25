@@ -6,7 +6,8 @@ use ecad_model::board::Model3d;
 use pcb_scene3d::SceneLayer;
 use pcb_scene3d::loaders::{ModelError, ModelKey, ModelLoader};
 use pcb_scene3d::math::{IDENTITY, mul};
-use pcb_scene3d::{ComponentNode, Scene};
+use pcb_scene3d::mesh::Mesh;
+use pcb_scene3d::{ComponentNode, Material, Scene};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -138,6 +139,18 @@ impl Scene3dData {
             data.push(m, &scene.materials, m32(&IDENTITY), None);
         }
         data
+    }
+
+    /// A scene of bodies that are no board, such as an enclosure, each with its material. The number
+    /// a mesh has for its material does not matter.
+    pub fn from_meshes(bodies: impl IntoIterator<Item = (Mesh, Material)>) -> Self {
+        let mut scene = Scene::default();
+        for (mut mesh, material) in bodies {
+            mesh.material = scene.materials.len();
+            scene.materials.push(material);
+            scene.meshes.push(mesh);
+        }
+        Self::board_only(&scene)
     }
 
     /// Converts a built scene and loads each distinct model once.

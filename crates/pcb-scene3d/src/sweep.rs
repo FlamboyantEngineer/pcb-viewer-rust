@@ -59,6 +59,7 @@ pub(crate) fn sweep(boxes: &[Flat], reach: f64, mut meet: impl FnMut(usize, usiz
 mod tests {
     use super::*;
 
+    /// PV-SOLID-5.1
     #[test]
     fn a_sweep_gives_every_two_near_boxes_once() {
         let mut seed = 3_u64;

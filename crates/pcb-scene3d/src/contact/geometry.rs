@@ -6,7 +6,7 @@ use std::ops::ControlFlow;
 
 use crate::math::{Mat4, add, apply, cross, dot, length, normal_transform, scaled, sub};
 use crate::mesh::Mesh;
-use crate::nearest::{Box3, Soup, around, moved, normal_of};
+use crate::nearest::{Box3, Soup, around, moved, normal_of, solid_angle};
 
 use super::V3;
 
@@ -682,12 +682,8 @@ impl Geometry {
         let turns: f64 = self
             .all_triangles()
             .map(|([a, b, c], n)| {
-                let [a, b, c] = [a, b, c].map(|q| sub(q, p));
-                let (la, lb, lc) = (length(a), length(b), length(c));
-                let volume = dot(a, cross(b, c));
-                let below = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
                 let wound = dot(cross(sub(b, a), sub(c, a)), n);
-                2.0 * volume.atan2(below) * wound.signum()
+                solid_angle(p, &[a, b, c]) * wound.signum()
             })
             .sum();
         turns > std::f64::consts::TAU

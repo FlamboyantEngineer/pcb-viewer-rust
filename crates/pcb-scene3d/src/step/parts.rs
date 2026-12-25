@@ -18,7 +18,7 @@ use truck_meshalgo::prelude::*;
 use super::text::Draft;
 use super::{FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, args, as_ref, refs};
 use super::{Records, exchange, is_representation, mesh_shells};
-use crate::math::{dot, normalize};
+use crate::math::{dot, length, normalize};
 use crate::mesh::Mesh;
 
 /// A part of a STEP model: a solid, or a feature standing on one of its faces.
@@ -425,7 +425,7 @@ fn area(mesh: &PolygonMesh) -> f64 {
     (mesh.faces().triangle_iter())
         .map(|t| {
             let n = cross_of(t.map(|v| positions[v.pos]));
-            dot(n, n).sqrt() / 2.0
+            length(n) / 2.0
         })
         .sum()
 }

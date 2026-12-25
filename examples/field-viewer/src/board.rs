@@ -114,15 +114,8 @@ impl BoardScene {
         let mut meshes = self.scene.meshes.iter();
         Arc::new(self.data.filtered(|part| match meshes.next() {
             Some(mesh) => shows(state, mesh),
-            None => state.components && part.component.is_some_and(|c| self.has_body(c)),
+            None => state.components && part.component.is_some(),
         }))
-    }
-
-    /// Whether a component is more than a hole or a test point. The scene has a box for those
-    /// too, which would cover the hole.
-    fn has_body(&self, component: usize) -> bool {
-        let pads = self.board.pads.iter();
-        pads.filter(|p| p.component == Some(component)).count() > 1
     }
 
     /// The pads a name such as `U1.9` stands for. A pad made of several pieces has them all.
@@ -203,8 +196,9 @@ mod tests {
             ..State::default()
         };
         let all = b.visible(&state).meshes.len();
+        assert_eq!(all, b.data.meshes.len());
         // The test point and the two mounting holes get no box.
-        assert_eq!(all, b.data.meshes.len() - 3);
+        assert_eq!(b.data.components.len(), b.board.components.len() - 3);
         state.lid = false;
         assert_eq!(b.visible(&state).meshes.len(), all - 1);
         state.hidden.insert("top_copper");

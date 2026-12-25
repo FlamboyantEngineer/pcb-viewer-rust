@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 use ecad_field::geometry::{V3, add, dot, scaled};
 use ecad_field::{ColorScale, Ink, Plane, Reading, number, plane_box};
 use egui::{
-    Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
-    pos2, vec2,
+    Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
+    TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 
 use super::faces::FaceGpu;
+use super::raster;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
@@ -22,7 +23,7 @@ const DETAIL: f32 = 0.5;
 /// How far a pin may lie beside the plane and still be shown, in millimetres.
 const BESIDE: f64 = 0.02;
 /// From where a probe looks at the plane, in millimetres in front of it.
-const AWAY: f64 = 50.0;
+pub(super) const AWAY: f64 = 50.0;
 
 /// What a [`SectionView`] shows.
 #[derive(Debug, Clone, Copy)]
@@ -55,9 +56,11 @@ pub struct SectionEvents {
 /// The section as it was last drawn, kept while nothing changes.
 #[derive(Default)]
 struct Picture {
-    made_for: Option<(Plane, Camera2d, Rect, u64, bool)>,
+    made_for: Option<(Plane, Camera2d, Rect, u64, [bool; 2])>,
     /// Only on a machine that cannot draw them from buffers.
     faces: Vec<Shape>,
+    /// The values, on such a machine too.
+    values: Option<TextureHandle>,
     lines: Vec<Shape>,
     /// The values of lines and where they stand. They are laid out in every frame: what egui lays
     /// out is good only until it builds its fonts again.
@@ -153,8 +156,9 @@ impl SectionView {
         self.axes = Some([plane.u(), plane.v()]);
     }
 
-    /// Whether the values cannot be drawn on this machine. Probes, pins and lines of equal value
-    /// are still there. Known after the first frame with a field.
+    /// Whether the values cannot be drawn from buffers on this machine. egui then gets a picture of
+    /// them, in places some points wide, so a host has nothing to do. The lines of equal value are on
+    /// it where [`FieldPlane::contours`] has them. Known after the first frame with a field.
     pub fn field_unavailable(&self) -> bool {
         self.gpu.lock().is_ok_and(|g| g.is_unavailable())
     }
@@ -298,6 +302,10 @@ impl SectionView {
         painter.extend(self.picture.faces.iter().cloned());
         self.paint_faces(&painter, rect, section);
         self.paint_field(&painter, rect, section);
+        if let Some(values) = &self.picture.values {
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            painter.image(values.id(), rect, whole, Color32::WHITE);
+        }
         painter.extend(self.picture.lines.iter().cloned());
         for (place, text) in &self.picture.labels {
             painter.extend(label(*place, small(&painter, text.clone()), 170));
@@ -344,7 +352,9 @@ impl SectionView {
     /// last frame.
     fn draw(&mut self, ui: &Ui, rect: Rect, section: &Section<'_>) {
         let flat_faces = self.faces.lock().is_ok_and(|g| g.failed);
-        let now = (*section.plane, self.camera, rect, self.serial, flat_faces);
+        let no_buffers = self.field.is_some() && self.field_unavailable();
+        let flat = [flat_faces, no_buffers];
+        let now = (*section.plane, self.camera, rect, self.serial, flat);
         if self.picture.made_for == Some(now) {
             return;
         }
@@ -388,6 +398,18 @@ impl SectionView {
                     });
                 }
             }
+        }
+        if let Some((_, scale)) = self.field.as_ref().filter(|_| no_buffers) {
+            let (camera, plane) = (self.camera, section.plane);
+            let place = |[x, y]: [f32; 2]| {
+                let at = rect.min + vec2(x, y) * rect.size();
+                plane.point(camera.to_world(rect, at).map(f64::from))
+            };
+            let (picker, up) = (&mut self.picker, plane.normal());
+            let values =
+                raster::picture(section.scene, &self.bound, scale, picker, rect, up, place);
+            let how = TextureOptions::NEAREST;
+            picture.values = Some(ui.ctx().load_texture("section-values", values, how));
         }
         if let Some((field, _)) = &self.field {
             self.draw_contours(ui, rect, section.plane, field, &mut picture);
@@ -653,5 +675,48 @@ mod tests {
         let points = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 30.0)];
         assert_eq!(halfway(&points, 40.0), Some(pos2(10.0, 10.0)));
         assert_eq!(halfway(&points[..1], 0.0), None);
+    }
+
+    /// PV-FIELD-27.9
+    #[test]
+    fn egui_gets_a_picture_of_the_values_only_where_buffers_cannot_draw_them() {
+        let scene = Arc::new(Scene3dData::default());
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let value = |p: V3| Reading::Value(p[0] as f32);
+        let grid = ecad_field::Grid2::over(&plane, [0.0; 2], [4.0; 2], [5; 2], value).unwrap();
+        let scale = ColorScale::linear(0.0, 4.0).unwrap();
+        let info = ecad_field::FieldInfo::default();
+        let field = FieldPlane::grid(&scene, info, scale, &Arc::new(grid)).unwrap();
+        let field = Arc::new(field);
+        let (ctx, mut view) = (egui::Context::default(), SectionView::default());
+        let frame = |view: &mut SectionView| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let section = Section {
+                    scene: &scene,
+                    plane: &plane,
+                    field: Some(&field),
+                    pins: &[],
+                };
+                view.show(ui, &section);
+            });
+            let id = view.picture.values.as_ref().map(TextureHandle::id);
+            let made = out
+                .textures_delta
+                .set
+                .iter()
+                .filter(|(i, _)| Some(*i) == id.as_ref());
+            let made = made.count();
+            out.textures_delta.clear();
+            (id, made)
+        };
+        assert_eq!(frame(&mut view), (None, 0));
+        view.gpu.lock().unwrap().failed = true;
+        let (id, made) = frame(&mut view);
+        assert!(id.is_some() && made == 1);
+        // The same view needs no other one, and a moved one does.
+        assert_eq!(frame(&mut view), (id, 0));
+        view.camera.pan(vec2(5.0, 0.0));
+        let (moved, made) = frame(&mut view);
+        assert!(moved.is_some() && moved != id && made == 1);
     }
 }

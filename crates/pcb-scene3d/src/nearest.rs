@@ -482,6 +482,15 @@ pub(crate) fn normal_of(t: &[V3; 3]) -> Option<V3> {
     (dot(normal, normal) > noise * noise * long).then_some(normal)
 }
 
+/// How much of the view from `p` a triangle takes, of 4π: more than 0 when `p` is behind it. The sum
+/// over a closed surface that faces outward is 4π inside of it and 0 outside.
+pub(crate) fn solid_angle(p: V3, t: &[V3; 3]) -> f64 {
+    let [a, b, c] = t.map(|q| sub(q, p));
+    let [la, lb, lc] = [a, b, c].map(length);
+    let below = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+    2.0 * dot(a, cross(b, c)).atan2(below)
+}
+
 /// The point of `t`'s plane nearest to `p`, when it is within the triangle. `None` also for a
 /// triangle without an area, whose edges say all there is.
 fn above(p: V3, t: &[V3; 3]) -> Option<V3> {

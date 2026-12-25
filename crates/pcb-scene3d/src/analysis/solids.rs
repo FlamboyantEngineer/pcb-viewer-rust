@@ -13,7 +13,7 @@ use ecad_model::layer::{Layer, LayerSpan, Side, StackEntry, StackMaterial};
 use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
 use i_overlay::float::single::SingleFloatOverlay;
 
-use super::contacts::{Boxed, SAME_HEIGHT, conductors, contacts, edge_box, sweep};
+use super::contacts::{SAME_HEIGHT, conductors, contacts, edge_box};
 use super::finding::{Finding, Severity, Thickness};
 use super::{
     Analysis, AnalysisOptions, HoleRef, Origin, Part, Role, Solid, SolidId, holds, region_area,
@@ -26,6 +26,7 @@ use crate::levels::Levels;
 use crate::mesh::Xy;
 use crate::regions::{Section, is_built, run_jobs};
 use crate::surface::{Region, bounds, clipped, combine, overlaps, wind};
+use crate::sweep::{Flat, sweep};
 use crate::{Builder, Overlay, Plate, SceneOptions};
 
 /// Smallest piece that is kept, mm²: a square of 0.1 µm.
@@ -46,7 +47,7 @@ struct Prism {
 }
 
 /// Rings with their boxes, for asking whether points are inside without walking every ring.
-struct Rings<'a>(Vec<(Boxed, &'a Vec<Xy>)>);
+struct Rings<'a>(Vec<(Flat, &'a Vec<Xy>)>);
 
 impl<'a> Rings<'a> {
     fn of(rings: impl IntoIterator<Item = &'a Vec<Xy>>) -> Self {
@@ -55,7 +56,7 @@ impl<'a> Rings<'a> {
     }
 
     /// The rings that count for points in a box.
-    fn near(&self, limits: &Boxed) -> Self {
+    fn near(&self, limits: &Flat) -> Self {
         let near = self.0.iter().filter(|(b, _)| overlaps(b, limits));
         Self(near.copied().collect())
     }
@@ -279,7 +280,7 @@ fn shafts<'a>(bores: &'a [Bore], section: &Section<'_>, slabs: &[Slab]) -> Vec<S
     let rings = || section.area.iter().flatten();
     boxes.extend(rings().flat_map(|ring| segments(ring)).map(edge_box));
     let holes = out.len();
-    sweep(&boxes, |i, j| {
+    sweep(&boxes, SAME_LINE, |i, j| {
         let is_met = overlaps(&boxes[i], &boxes[j]);
         if let Some(shaft) = out.get_mut(i.min(j)).filter(|_| i.max(j) >= holes) {
             shaft.is_at_edge |= is_met;
@@ -289,7 +290,7 @@ fn shafts<'a>(bores: &'a [Bore], section: &Section<'_>, slabs: &[Slab]) -> Vec<S
     let area = Rings::of(rings());
     out.retain(|s| s.is_at_edge || area.contain(s.bore.ring[0]));
     let boxes: Vec<_> = out.iter().map(|s| s.bounds).collect();
-    sweep(&boxes, |i, j| {
+    sweep(&boxes, SAME_LINE, |i, j| {
         out[i].near.push(j);
         out[j].near.push(i);
     });
@@ -581,7 +582,7 @@ fn covered_twice(regions: &[(Option<NetId>, Region)]) -> Region {
 }
 
 /// The box around boxes.
-fn box_of(boxes: impl Iterator<Item = Boxed>) -> Option<Boxed> {
+fn box_of(boxes: impl Iterator<Item = Flat>) -> Option<Flat> {
     boxes.reduce(|a, b| {
         [
             a[0].min(b[0]),
@@ -608,7 +609,7 @@ fn part_nets(foils: &mut [(Option<NetId>, Region)]) -> Vec<([NetId; 2], f64)> {
             net_of.push(net);
         }
     }
-    sweep(&boxes, |i, j| {
+    sweep(&boxes, SAME_LINE, |i, j| {
         let (spot, shape) = (i.min(j), i.max(j));
         if let Some(nets) = nets_at.get_mut(spot)
             && let Some(at) = shape.checked_sub(boxes.len() - net_of.len())
@@ -744,7 +745,7 @@ fn layout(
             let boxes = || metal.iter().filter_map(|shape| bounds(&shape[..1]));
             let Some(all) = box_of(boxes()) else { continue };
             let boxes: Vec<_> = boxes().collect();
-            let meets = |t: &Boxed| overlaps(&all, t) && boxes.iter().any(|b| overlaps(b, t));
+            let meets = |t: &Flat| overlaps(&all, t) && boxes.iter().any(|b| overlaps(b, t));
             let near: Region = (taken.iter().zip(&taken_boxes))
                 .filter(|(_, t)| t.as_ref().is_some_and(meets))
                 .map(|(shape, _)| shape.clone())

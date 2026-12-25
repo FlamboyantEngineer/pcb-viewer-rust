@@ -4,11 +4,10 @@ use std::sync::Arc;
 
 use ecad_egui::contact::geometry_of;
 use ecad_egui::scene3d::Scene3dData;
+use pcb_scene3d::Material;
 use pcb_scene3d::contact::{BodyId, Geometry, GeometryError};
-use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::math::{Mat4, mul, rotate_x, rotate_z, translate};
-use pcb_scene3d::mesh::{Mesh, Xy, circle};
-use pcb_scene3d::{Material, Scene};
+use pcb_scene3d::mesh::{Mesh, Xy, circle, rectangle};
 
 /// One body of the assembly. Copies of a part share its scene and its geometry.
 #[derive(Debug, Clone)]
@@ -30,9 +29,9 @@ pub const CONNECTOR: BodyId = 14;
 /// The lid, which hides the rest.
 pub const LID: BodyId = 2;
 
-fn rectangle(half: Xy) -> Vec<Xy> {
-    let [x, y] = half;
-    vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+/// A rectangle around the origin.
+fn around([x, y]: Xy) -> Vec<Xy> {
+    rectangle([-x, -y], [x, y])
 }
 
 fn solid(rings: &[Vec<Xy>], from: f64, to: f64) -> Mesh {
@@ -42,12 +41,12 @@ fn solid(rings: &[Vec<Xy>], from: f64, to: f64) -> Mesh {
 }
 
 fn block(half: Xy, from: f64, to: f64) -> Mesh {
-    solid(&[rectangle(half)], from, to)
+    solid(&[around(half)], from, to)
 }
 
 /// A box without a lid, walls and floor 2 mm thick.
 fn tray() -> Mesh {
-    let (outer, inner) = (rectangle([32.0, 22.0]), rectangle([30.0, 20.0]));
+    let (outer, inner) = (around([32.0, 22.0]), around([30.0, 20.0]));
     let mut mesh = Mesh::new("body", 0);
     mesh.wall(&outer, 0.0, 14.0, true);
     mesh.wall(&inner, 2.0, 14.0, false);
@@ -81,7 +80,7 @@ fn can() -> Mesh {
 
 /// A pyramid 6.4 mm high.
 fn spring() -> Mesh {
-    let base = rectangle([1.5, 1.5]);
+    let base = around([1.5, 1.5]);
     let mut mesh = Mesh::new("body", 0);
     mesh.flat(std::slice::from_ref(&base), 0.0, false);
     for (i, p) in base.iter().enumerate() {
@@ -93,7 +92,7 @@ fn spring() -> Mesh {
 
 /// A cover of sheet without thickness, open below.
 fn cover() -> Mesh {
-    let ring = rectangle([4.0, 3.0]);
+    let ring = around([4.0, 3.0]);
     let mut mesh = Mesh::new("body", 0);
     mesh.wall(&ring, 0.0, 2.4, true);
     mesh.flat(&[ring], 2.4, true);
@@ -106,12 +105,8 @@ pub(crate) fn prepare(
     color: [f32; 3],
 ) -> Result<(Arc<Scene3dData>, Arc<Geometry>), GeometryError> {
     let [r, g, b] = color;
-    let scene = Scene {
-        materials: vec![Material::from_srgb_f32("body", [r, g, b, 1.0], 0.0, 0.5)],
-        meshes: vec![mesh],
-        ..Scene::default()
-    };
-    let scene = Scene3dData::from_scene(&scene, &ecad_model::Board::default(), &mut NoModels);
+    let material = Material::from_srgb_f32("body", [r, g, b, 1.0], 0.0, 0.5);
+    let scene = Scene3dData::from_meshes([(mesh, material)]);
     let geometry = geometry_of(&scene, |_| true)?;
     Ok((Arc::new(scene), Arc::new(geometry)))
 }
@@ -127,7 +122,7 @@ pub fn parts() -> Result<Vec<Part>, GeometryError> {
     let corners = [[-22.0, -12.0], [22.0, -12.0], [22.0, 12.0], [-22.0, 12.0]];
     let at = |[x, y]: Xy, z: f64| translate(x, y, z);
 
-    let mut plate = vec![rectangle([27.0, 17.0])];
+    let mut plate = vec![around([27.0, 17.0])];
     plate.extend(corners.map(|c| circle(c, 1.6, 48)));
     let standoff = [circle([0.0; 2], 2.5, 32), circle([0.0; 2], 1.5, 32)];
     let cable = |along: f64| {

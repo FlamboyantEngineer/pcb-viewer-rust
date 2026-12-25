@@ -48,13 +48,15 @@ and the test modules in those files.
 - **2.9** The instances that `append` adds can be moved, by the host and with handles
   ([ASSEMBLY.md](ASSEMBLY.md)).
 - **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
-  gives a scene whose box is that of what was added.
+  gives a scene whose box is that of what was added. `assembled` appends several scenes and numbers their
+  components on.
 - **2.11** The materials of its solids and the interfaces between them are in [MATERIALS.md](MATERIALS.md).
 - **2.12** `reuse_buffers` gives a scene that was built again the buffers of the meshes that are as they were, so
   that a view uploads only what is new.
 - **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
   and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
   bodies (PV-CONTACT-6.4).
+- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material.
 
 ## PV-V3D-3 Camera and input
 
@@ -77,6 +79,8 @@ and the test modules in those files.
 
 - **3.6** The handles and the align mode of assembly editing take the pointer before the camera
   (PV-ASM-3.4). It is off by default, and then no input goes there.
+- **3.7** A pan ends where the target is about the size of the scene and half the view beside it. A camera
+  that the host puts farther out stays there.
 
 ## PV-V3D-4 Look
 

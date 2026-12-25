@@ -262,26 +262,45 @@ impl FieldLayer {
     /// [`Cycle`](ecad_field::Cycle).
     pub fn turned(&self, frame: &FrameId) -> Result<Self, FieldError> {
         let degrees = frame.phase.ok_or(FieldError::Phase)?;
-        let turn = |s: &Samples| s.turned(degrees).ok_or(FieldError::Phase);
+        let info = FieldInfo {
+            frame: *frame,
+            ..self.info.clone()
+        };
+        self.changed(info, |s| s.turned(degrees).ok_or(FieldError::Phase))
+    }
+
+    /// The same surfaces with what `change` gives in place of their samples, as many as there were.
+    pub(super) fn changed(
+        &self,
+        info: FieldInfo,
+        change: impl Fn(&Samples) -> Result<Samples, FieldError>,
+    ) -> Result<Self, FieldError> {
+        let change = |old: &Samples| {
+            let new = change(old)?;
+            let (expected, got) = (old.len(), new.len());
+            (expected == got)
+                .then_some(new)
+                .ok_or(FieldError::Length { expected, got })
+        };
         // One grid lies on many meshes, and stays one.
         let mut grids: HashMap<*const Grid2, Arc<Grid2>> = HashMap::new();
         let mut parts = Vec::with_capacity(self.parts.len());
         for part in &self.parts {
             let samples = match &part.samples {
-                SurfaceSamples::Vertices(s) => SurfaceSamples::Vertices(turn(s)?),
-                SurfaceSamples::Triangles(s) => SurfaceSamples::Triangles(turn(s)?),
+                SurfaceSamples::Vertices(s) => SurfaceSamples::Vertices(change(s)?),
+                SurfaceSamples::Triangles(s) => SurfaceSamples::Triangles(change(s)?),
                 SurfaceSamples::Cells {
                     values,
                     of_triangle,
                 } => SurfaceSamples::Cells {
-                    values: turn(values)?,
+                    values: change(values)?,
                     of_triangle: Arc::clone(of_triangle),
                 },
                 SurfaceSamples::Grid { grid, reach } => {
                     let grid = match grids.entry(Arc::as_ptr(grid)) {
                         Entry::Occupied(made) => Arc::clone(made.get()),
                         Entry::Vacant(place) => {
-                            let made = grid.turned(degrees).ok_or(FieldError::Phase)?;
+                            let made = grid.with_samples(change(grid.samples())?)?;
                             Arc::clone(place.insert(Arc::new(made)))
                         }
                     };
@@ -297,10 +316,7 @@ impl FieldLayer {
             });
         }
         Ok(Self {
-            info: FieldInfo {
-                frame: *frame,
-                ..self.info.clone()
-            },
+            info,
             scale: self.scale.clone(),
             parts,
             ..*self

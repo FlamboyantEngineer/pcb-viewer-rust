@@ -650,25 +650,32 @@ fn odd_tolerances_still_build_round_boards() {
     }
 }
 
-/// S38-11: a part whose models are all hidden shows nothing, not the box for a missing model.
+/// S38-11, PV-SCN-4.3: a part whose models are all hidden shows nothing, not the box for a missing model.
+/// Neither does a mounting hole or a test point, which has one pad and no body.
 #[test]
-fn hidden_models_have_no_placeholder() {
+fn hidden_models_and_single_pads_have_no_placeholder() {
     let mut hidden = Model3d::from_path("a.step");
     hidden.visible = false;
     let shown = Model3d::from_path("b.step");
     let mut b = board();
-    for models in [
-        vec![hidden.clone()],
-        vec![hidden, shown.clone()],
-        vec![shown],
-        Vec::new(),
+    for (models, height, pads) in [
+        (vec![hidden.clone()], None, 2),
+        (vec![hidden, shown.clone()], None, 1),
+        (vec![shown], None, 1),
+        (Vec::new(), None, 2),
+        (Vec::new(), None, 1),
+        (Vec::new(), Some(0), 1),
+        (Vec::new(), Some(mm(1.0)), 1),
     ] {
-        b.pads.push(Pad {
-            component: Some(b.components.len()),
-            ..pad(0.0, 0.0)
-        });
+        for _ in 0..pads {
+            b.pads.push(Pad {
+                component: Some(b.components.len()),
+                ..pad(0.0, 0.0)
+            });
+        }
         b.components.push(Component {
             models,
+            height,
             ..Component::default()
         });
     }
@@ -677,7 +684,7 @@ fn hidden_models_have_no_placeholder() {
         .iter()
         .map(|c| c.placeholder.is_some())
         .collect();
-    assert_eq!(boxes, [false, true, true, true]);
+    assert_eq!(boxes, [false, true, true, true, false, false, true]);
 }
 
 /// S38-12: the finish is matched by word.
@@ -715,10 +722,12 @@ fn a_component_without_a_height_gets_the_estimated_one() {
             height,
             ..Component::default()
         });
-        b.pads.push(Pad {
-            component: Some(0),
-            ..pad(0.0, 0.0)
-        });
+        for _ in 0..2 {
+            b.pads.push(Pad {
+                component: Some(0),
+                ..pad(0.0, 0.0)
+            });
+        }
         let s = scene(&b);
         let (lo, hi) = s.components[0]
             .placeholder

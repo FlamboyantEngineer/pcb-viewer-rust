@@ -4,8 +4,8 @@ use std::sync::{Arc, OnceLock};
 
 use ecad_field::geometry::{add, scaled, sub};
 use ecad_field::{
-    ColorScale, Contours, FieldError, FieldInfo, Grid2, Interpolation, Plane, Reading, Stats,
-    Transform, V3, Validity, Volume, contours, plane_box, slice,
+    ColorScale, Contours, FieldError, FieldInfo, FrameId, Grid2, Interpolation, Plane, Reading,
+    Samples, Stats, Transform, V3, Validity, Volume, contours, plane_box, slice,
 };
 
 use super::Inspect;
@@ -209,6 +209,49 @@ impl FieldPlane {
         self
     }
 
+    /// The same places with other values, such as those of another moment or in another unit. Its
+    /// geometry is neither made nor uploaded again. `samples` are as many and in the same order as those
+    /// drawn; a probe reads them, also where those before were taken from a volume.
+    ///
+    /// # Errors
+    /// [`FieldError::Length`] for another number of samples.
+    pub fn with_samples(
+        &self,
+        info: FieldInfo,
+        scale: ColorScale,
+        samples: &Samples,
+    ) -> Result<Self, FieldError> {
+        let layer = self.layer.changed(info, |_| Ok(samples.clone()))?;
+        Ok(self.of_layer(layer.with_scale(scale)))
+    }
+
+    /// The plane at another moment of the [`Cycle`](ecad_field::Cycle) its samples are of, as
+    /// [`FieldLayer::turned`].
+    ///
+    /// # Errors
+    /// [`FieldError::Phase`] when `frame` has no phase or the samples are not of a cycle.
+    pub fn turned(&self, frame: &FrameId) -> Result<Self, FieldError> {
+        Ok(self.of_layer(self.layer.turned(frame)?))
+    }
+
+    /// The plane with a layer that has other samples on the same surface.
+    fn of_layer(&self, layer: FieldLayer) -> Self {
+        let grid = layer.parts.iter().find_map(|p| match &p.samples {
+            SurfaceSamples::Grid { grid, .. } => Some(Arc::clone(grid)),
+            SurfaceSamples::Vertices(_)
+            | SurfaceSamples::Triangles(_)
+            | SurfaceSamples::Cells { .. } => None,
+        });
+        Self {
+            layer: Arc::new(layer),
+            plane: self.plane,
+            volume: None,
+            grid,
+            contours: Arc::default(),
+            is_clipped: self.is_clipped,
+        }
+    }
+
     /// Finds the lines of equal value that the scale asks for.
     fn trace(&self) -> Option<Contours> {
         let scale = self.scale();
@@ -338,6 +381,8 @@ pub(crate) const NOTHING: Reading = Reading::None(Validity::Missing);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ecad_field::phasor::Complex;
+    use ecad_field::{Cycle, TimeSign};
 
     /// PV-FIELD-21.6
     #[test]
@@ -357,5 +402,92 @@ mod tests {
         let scale = made.scale().clone().with_isolines(None).unwrap();
         let other = made.with_scale(scale);
         assert!(other.contours.get().is_none() && other.contours().is_none());
+    }
+
+    /// PV-FIELD-25.11
+    #[test]
+    fn other_values_keep_the_surface_of_a_plane() {
+        let scene = Scene3dData::default();
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let surface = ResultSurface {
+            name: "quarter",
+            positions: &[[0.0; 3], [4.0, 0.0, 0.0], [0.0, 4.0, 0.0]],
+            indices: &[0, 1, 2],
+            transform: Transform::IDENTITY,
+            on: None,
+        };
+        let scale = || ColorScale::linear(0.0, 4.0).unwrap();
+        let values = |v: [f32; 3]| Samples::new(v.to_vec());
+        let first = SurfaceSamples::Vertices(values([1.0, 2.0, 3.0]));
+        let made = FieldPlane::mesh(
+            &scene,
+            FieldInfo::default(),
+            scale(),
+            &plane,
+            &surface,
+            first,
+        );
+        let made = made.unwrap().clipped();
+        let info = FieldInfo {
+            unit: "mV".into(),
+            ..FieldInfo::default()
+        };
+        let wide = ColorScale::linear(0.0, 4000.0).unwrap();
+        let next = values([1e3, 2e3, 3e3]);
+        let other = made.with_samples(info.clone(), wide.clone(), &next);
+        let other = other.unwrap();
+        let vertices =
+            |p: &FieldPlane| Arc::clone(&p.layer.own_surfaces().next().unwrap().vertices);
+        assert!(Arc::ptr_eq(&vertices(&made), &vertices(&other)));
+        assert_eq!((other.info(), other.scale()), (&info, &wide));
+        assert_eq!(other.stats().bounds, Some((1e3, 3e3)));
+        assert_eq!(made.stats().bounds, Some((1.0, 3.0)));
+        assert!(other.is_clipped());
+        let short = made.with_samples(info, wide, &Samples::new(vec![1.0]));
+        let expected = FieldError::Length {
+            expected: 3,
+            got: 1,
+        };
+        assert_eq!(short.err(), Some(expected));
+        let frame = FrameId {
+            phase: Some(90.0),
+            ..FrameId::default()
+        };
+        assert_eq!(made.turned(&frame).err(), Some(FieldError::Phase));
+    }
+
+    /// PV-FIELD-25.11
+    #[test]
+    fn a_plane_at_another_moment_has_its_values_and_lines() {
+        let scene = Scene3dData::default();
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let at = |p: V3| Reading::Value(p[0] as f32);
+        let grid = Grid2::over(&plane, [0.0; 2], [4.0; 2], [5; 2], at).unwrap();
+        // The cosine goes with x, the sine with 3.
+        let parts = grid.samples().iter().filter_map(Reading::value);
+        let parts: Vec<_> = parts.map(|x| [x, 3.0]).collect();
+        let cycle = Cycle::number(&Samples::<Complex>::new(parts), TimeSign::Minus);
+        let grid = Arc::new(grid.with_samples(cycle.at(0.0)).unwrap());
+        let scale = ColorScale::linear(-4.0, 4.0).unwrap();
+        let scale = scale.with_isolines(Some(1.5)).unwrap();
+        let made = FieldPlane::grid(&scene, FieldInfo::default(), scale, &grid).unwrap();
+        assert!(made.contours().is_some_and(|c| !c.lines.is_empty()));
+        let frame = FrameId {
+            phase: Some(180.0),
+            ..FrameId::default()
+        };
+        let turned = made.turned(&frame).unwrap();
+        assert_eq!(turned.info().frame, frame);
+        let value = turned.samples().unwrap().samples().get(3).value().unwrap();
+        assert!((value + 3.0).abs() < 1e-6, "{value}");
+        let levels = |p: &FieldPlane| {
+            p.contours()
+                .unwrap()
+                .lines
+                .iter()
+                .map(|l| l.level)
+                .fold(0.0, f32::min)
+        };
+        assert!(levels(&made) >= 0.0 && levels(&turned) < -1.0);
     }
 }

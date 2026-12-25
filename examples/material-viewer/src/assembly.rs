@@ -8,7 +8,7 @@ use ecad_model::board::{Component, Model3d, ModelSource, Pad, Track};
 use ecad_model::geometry::{Color, Contour, Point, Shape, Size, mm};
 use ecad_model::layer::{Layer, LayerSpan, Side};
 use pcb_scene3d::loaders::{LoadedModel, ModelLoader};
-use pcb_scene3d::mesh::{Mesh, Xy, circle};
+use pcb_scene3d::mesh::{Mesh, Xy, circle, rectangle};
 use pcb_scene3d::{Material, SceneOptions, build_scene};
 
 /// Half the size of the chip's body, and its height.
@@ -44,13 +44,13 @@ pub struct Assembly {
     pub chip_top: f64,
 }
 
-/// A rectangle around the origin, counter-clockwise.
-pub fn rectangle([x, y]: Xy) -> Vec<Xy> {
-    vec![[-x, -y], [x, -y], [x, y], [-x, y]]
+/// A rectangle around the origin.
+fn around([x, y]: Xy) -> Vec<Xy> {
+    rectangle([-x, -y], [x, y])
 }
 
-fn block(mesh: &mut Mesh, [x0, y0]: Xy, [x1, y1]: Xy, low: f64, high: f64) {
-    mesh.prism(&[vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]], low, high);
+fn block(mesh: &mut Mesh, from: Xy, to: Xy, low: f64, high: f64) {
+    mesh.prism(&[rectangle(from, to)], low, high);
 }
 
 /// The models of the board, by the name of their file.
@@ -177,7 +177,7 @@ fn board() -> Board {
 
 /// The housing with its gasket, and how many triangles are the housing's.
 fn housing(board_bottom: f64) -> (Mesh, u32) {
-    let (outer, inner) = (rectangle(OUTER), rectangle(INNER));
+    let (outer, inner) = (around(OUTER), around(INNER));
     let bosses = BOSSES.map(|at| circle(at, BOSS, 32));
     let mut mesh = Mesh::new("housing", 0);
     mesh.flat(std::slice::from_ref(&outer), BOTTOM, false);
@@ -191,7 +191,7 @@ fn housing(board_bottom: f64) -> (Mesh, u32) {
         mesh.flat(&[boss], board_bottom, true);
     }
     let metal = mesh.triangle_count() as u32;
-    let ring = [OUTER.map(|v| v - 0.5), INNER.map(|v| v + 0.5)].map(rectangle);
+    let ring = [OUTER.map(|v| v - 0.5), INNER.map(|v| v + 0.5)].map(around);
     mesh.prism(&ring, RIM, LID);
     (mesh, metal)
 }
@@ -221,7 +221,7 @@ impl Assembly {
         let (mut case, metal) = housing(board_bottom);
         case.material = first;
         let mut cover = Mesh::new("lid", first + 1);
-        cover.prism(&[rectangle(OUTER)], LID, LID + lid);
+        cover.prism(&[around(OUTER)], LID, LID + lid);
         let mut pad = Mesh::new("gap pad", first + 2);
         block(&mut pad, [-9.0, -5.0], [1.0, 5.0], chip_top, LID);
         scene.meshes.extend([case, cover, pad]);

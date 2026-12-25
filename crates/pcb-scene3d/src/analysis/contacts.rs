@@ -9,6 +9,7 @@ use crate::edges::{SAME_LINE, segments, shared};
 use crate::mesh::Xy;
 use crate::regions::run_jobs;
 use crate::surface::{Region, bounds, combine};
+use crate::sweep::{Flat, sweep};
 
 /// Smallest shared area that counts as a contact, mm²: a tenth of a square micrometre. Corners
 /// that meet in a point share less.
@@ -17,10 +18,7 @@ const LEAST_AREA: f64 = 1e-7;
 /// Largest difference between heights that count as one, mm.
 pub(super) const SAME_HEIGHT: f64 = 1e-9;
 
-/// `[min x, min y, max x, max y]`.
-pub(super) type Boxed = [f64; 4];
-
-pub(super) fn edge_box([a, b]: [Xy; 2]) -> Boxed {
+pub(super) fn edge_box([a, b]: [Xy; 2]) -> Flat {
     [
         a[0].min(b[0]),
         a[1].min(b[1]),
@@ -29,47 +27,13 @@ pub(super) fn edge_box([a, b]: [Xy; 2]) -> Boxed {
     ]
 }
 
-/// Calls `meet` once for every two boxes that overlap or come within [`SAME_LINE`].
-///
-/// The plane is cut into strips along X, and in each one the boxes are passed from left to right.
-pub(super) fn sweep(boxes: &[Boxed], mut meet: impl FnMut(usize, usize)) {
-    let (low, high) = (boxes.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| {
-        (lo.min(b[1]), hi.max(b[3]))
-    });
-    let count = ((boxes.len() as f64).sqrt() / 2.0).ceil();
-    // Boxes without a height are all in the first strip.
-    let strip = |y: f64| ((y - low) / (high - low) * count).clamp(0.0, count - 1.0) as u32;
-    let mut entries: Vec<(u32, usize)> = (boxes.iter().enumerate())
-        .flat_map(|(i, b)| (strip(b[1])..=strip(b[3] + SAME_LINE)).map(move |s| (s, i)))
-        .collect();
-    entries.sort_unstable_by(|(s, i), (t, j)| {
-        (s.cmp(t))
-            .then(boxes[*i][0].total_cmp(&boxes[*j][0]))
-            .then(i.cmp(j))
-    });
-    for (at, &(here, i)) in entries.iter().enumerate() {
-        let a = &boxes[i];
-        for &(there, j) in &entries[at + 1..] {
-            let b = &boxes[j];
-            if there != here || b[0] > a[2] + SAME_LINE {
-                break;
-            }
-            // Two boxes can meet in several strips. The one where the upper one begins counts.
-            if a[1] <= b[3] + SAME_LINE && b[1] <= a[3] + SAME_LINE && strip(a[1].max(b[1])) == here
-            {
-                meet(i, j);
-            }
-        }
-    }
-}
-
 /// A solid that can be in a contact.
 struct Body<'a> {
     /// Its index.
     at: usize,
     solid: &'a Solid,
     /// The boxes of its rings, the outline first.
-    boxes: Vec<Boxed>,
+    boxes: Vec<Flat>,
 }
 
 /// Solids, by index, and an area they share.
@@ -119,9 +83,9 @@ fn walls_between(bodies: &[Body<'_>], lo: f64, hi: f64) -> Vec<Shared> {
         .filter(|b| b.solid.bottom < middle && middle < b.solid.top)
         .collect();
     // Only outlines of bodies that come close are compared.
-    let boxes: Vec<Boxed> = here.iter().map(|b| b.boxes[0]).collect();
+    let boxes: Vec<Flat> = here.iter().map(|b| b.boxes[0]).collect();
     let mut close = vec![false; here.len()];
-    sweep(&boxes, |i, j| {
+    sweep(&boxes, SAME_LINE, |i, j| {
         close[i] = true;
         close[j] = true;
     });
@@ -132,9 +96,9 @@ fn walls_between(bodies: &[Body<'_>], lo: f64, hi: f64) -> Vec<Shared> {
             rings.flat_map(|ring| segments(ring).map(|e| (b.at, e)))
         })
         .collect();
-    let boxes: Vec<Boxed> = edges.iter().map(|(_, e)| edge_box(*e)).collect();
+    let boxes: Vec<Flat> = edges.iter().map(|(_, e)| edge_box(*e)).collect();
     let mut found = Vec::new();
-    sweep(&boxes, |i, j| {
+    sweep(&boxes, SAME_LINE, |i, j| {
         let ((a, first), (b, second)) = (edges[i], edges[j]);
         // Material is on the left of every edge, so walls that face each other run in opposite
         // directions.
@@ -156,9 +120,9 @@ fn on_top(bodies: &[Body<'_>]) -> Vec<Shared> {
     let levels: Vec<_> = ends.chunk_by(|a, b| b.0 - a.0 <= SAME_HEIGHT).collect();
     let found = run_jobs(levels.len(), |i| {
         let level = levels[i];
-        let boxes: Vec<Boxed> = level.iter().map(|(_, _, b)| b.boxes[0]).collect();
+        let boxes: Vec<Flat> = level.iter().map(|(_, _, b)| b.boxes[0]).collect();
         let mut found = Vec::new();
-        sweep(&boxes, |i, j| {
+        sweep(&boxes, SAME_LINE, |i, j| {
             let ((_, up, a), (_, other_up, b)) = (level[i], level[j]);
             if up != other_up && a.at != b.at {
                 found.push((a.at, b.at, common_area(a, b)));
@@ -188,10 +152,10 @@ fn common_area(a: &Body<'_>, b: &Body<'_>) -> f64 {
 
 /// The part of a section in a box, as a region for the non-zero rule: a ring that leaves the box
 /// goes along its sides until it comes back.
-fn within_box(body: &Body<'_>, limits: &Boxed) -> Region {
+fn within_box(body: &Body<'_>, limits: &Flat) -> Region {
     let [x0, y0, x1, y1] = *limits;
     let rings = body.solid.rings.iter().zip(&body.boxes);
-    let meets = |b: &Boxed| b[0] < x1 && x0 < b[2] && b[1] < y1 && y0 < b[3];
+    let meets = |b: &Flat| b[0] < x1 && x0 < b[2] && b[1] < y1 && y0 < b[3];
     let rings = rings.filter(|(_, b)| meets(b)).map(|(ring, b)| {
         let mut ring = ring.clone();
         for (axis, limit, is_least) in
@@ -274,59 +238,6 @@ mod tests {
     use super::*;
     use crate::mesh::circle;
     use ecad_model::board::{HoleFill, ValueSource};
-
-    /// The next of a row of numbers from 0 to 1 that look random.
-    fn random(state: &mut u64) -> f64 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (*state >> 33) as f64 / (1u64 << 31) as f64
-    }
-
-    /// PV-SOLID-5.1
-    #[test]
-    fn every_two_boxes_that_meet_are_found_once() {
-        let mut state = 1;
-        let mut boxes: Vec<Boxed> = (0..600)
-            .map(|i| {
-                let [x, y, w, h] = [(); 4].map(|()| random(&mut state));
-                // Small ones, wide ones, high ones and some without any size.
-                let [w, h] = match i % 5 {
-                    0 => [w * 8.0, h * 0.1],
-                    1 => [w * 0.1, h * 8.0],
-                    2 => [0.0, 0.0],
-                    _ => [w * 0.3, h * 0.3],
-                };
-                [x * 10.0, y * 10.0, x * 10.0 + w, y * 10.0 + h]
-            })
-            .collect();
-        // Neighbours above and beside that are half of the least distance away.
-        for i in 0..200 {
-            let [x0, y0, x1, y1] = boxes[i];
-            let gap = SAME_LINE / 2.0;
-            boxes.push([x0, y1 + gap, x1, y1 + 0.2]);
-            boxes.push([x1 + gap, y0, x1 + 0.2, y1]);
-        }
-        let mut found = Vec::new();
-        sweep(&boxes, |i, j| found.push((i.min(j), i.max(j))));
-        found.sort_unstable();
-        let meets = |a: &Boxed, b: &Boxed| {
-            (0..2).all(|k| a[k] <= b[k + 2] + SAME_LINE && b[k] <= a[k + 2] + SAME_LINE)
-        };
-        let expected: Vec<_> = (0..boxes.len())
-            .flat_map(|i| (i + 1..boxes.len()).map(move |j| (i, j)))
-            .filter(|&(i, j)| meets(&boxes[i], &boxes[j]))
-            .collect();
-        assert!(expected.len() > 2000);
-        assert_eq!(found, expected);
-        // All on one line, and none at all.
-        let mut count = 0;
-        sweep(&[[0.0, 1.0, 2.0, 1.0], [1.0, 1.0, 3.0, 1.0]], |_, _| {
-            count += 1;
-        });
-        sweep(&[], |_, _| count += 1);
-        assert_eq!(count, 1);
-    }
 
     fn solid(rings: Vec<Vec<Xy>>, bottom: f64, top: f64) -> Solid {
         Solid {
