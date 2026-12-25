@@ -918,7 +918,7 @@ mod tests {
     fn shares(a: &SurfaceSamples, b: &SurfaceSamples) -> bool {
         // Two meshes with buffers of their own.
         let meshes = [mesh(), mesh()];
-        assert!(BufferKey::of(&meshes[0]) != BufferKey::of(&meshes[1]));
+        assert_ne!(BufferKey::of(&meshes[0]), BufferKey::of(&meshes[1]));
         let scale = ColorScale::linear(0.0, 1.0).unwrap();
         let [a, b] = [(a, &meshes[0]), (b, &meshes[1])].map(|(samples, mesh)| {
             ValueKey::of(&FieldDraw {

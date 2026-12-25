@@ -282,7 +282,7 @@ mod tests {
         assert_ne!(other.mesh.id, surface.mesh.id);
         let scene = Scene3dData::default().with_revision(7);
         let samples = SurfaceSamples::Triangles(Samples::new(vec![1.0]));
-        let mut layer = a.clone();
+        let mut layer = a;
         assert_eq!(
             layer.on(&scene, &surface, samples),
             Err(FieldError::Revision)

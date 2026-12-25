@@ -82,16 +82,12 @@ impl<U: Uniforms> Program<U> {
 }
 
 /// What is made at its first use, once: when the driver refuses it, it is not asked again.
+#[derive(Default)]
 pub(crate) enum Once<T> {
+    #[default]
     New,
     Refused,
     Made(T),
-}
-
-impl<T> Default for Once<T> {
-    fn default() -> Self {
-        Self::New
-    }
 }
 
 impl<T> Once<T> {

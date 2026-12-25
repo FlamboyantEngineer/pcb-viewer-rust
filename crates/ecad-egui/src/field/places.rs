@@ -78,7 +78,8 @@ pub(super) fn frame(grid: &Grid2) -> [V3; 3] {
 
 /// Whether two meshes are the same triangles at the same place.
 pub(super) fn is_same_surface(a: &CpuMesh, b: &CpuMesh) -> bool {
-    BufferKey::of(a) == BufferKey::of(b) && a.transform == b.transform
+    let place = |m: &CpuMesh| m.transform.map(f32::to_bits);
+    BufferKey::of(a) == BufferKey::of(b) && place(a) == place(b)
 }
 
 impl Places {

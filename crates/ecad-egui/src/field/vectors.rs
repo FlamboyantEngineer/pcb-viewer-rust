@@ -292,7 +292,7 @@ fn runs(shape: &Shape) -> Vec<Run> {
     });
     let dots = few(shape.count(Part::Dots), RUN).filter_map(|from| {
         let places = from.clone().filter_map(|i| Some(shape.dot(i)?.at));
-        Run::new((Part::Dots, 0), from.clone(), places, 0.0)
+        Run::new((Part::Dots, 0), from, places, 0.0)
     });
     let heads = few(shape.count(Part::Heads), RUN).filter_map(|from| {
         let places = shape.heads().get(from.clone())?.iter().map(|h| h.at);

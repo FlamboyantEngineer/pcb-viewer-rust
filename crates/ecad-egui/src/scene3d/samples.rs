@@ -231,7 +231,8 @@ mod tests {
             frame.parts().map(of).collect::<Vec<_>>()
         };
         let all = view.filter();
-        assert_eq!(ranges(&view, &all), [[[0..900]]]);
+        let one = 0..900;
+        assert_eq!(ranges(&view, &all), [[[one]]]);
         let plane = ecad_field::Plane::across([0.0; 3], [1.0, 0.0, 0.0]).unwrap();
         view.clip = Some(Clip::new(plane).only([data.meshes[100].id]));
         assert_eq!(
