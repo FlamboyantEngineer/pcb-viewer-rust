@@ -38,6 +38,8 @@ points to.
 - **21.5** On a cyclic scale a grid is read the short way round between two samples, in the picture and
   by the probe. A line at the end of the turn is drawn once, and no line runs along the jump of the
   numbers.
+- **21.6** `FieldPlane::contours` finds the lines at the first call, so a plane that only the 3D view
+  shows costs none. Another scale finds them anew.
 
 ## PV-FIELD-22 Cuts through bodies
 

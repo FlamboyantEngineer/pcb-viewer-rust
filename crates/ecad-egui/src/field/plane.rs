@@ -1,11 +1,11 @@
 //! Values on a plane of its own, through or beside the bodies of a scene.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ecad_field::geometry::{add, scaled, sub};
 use ecad_field::{
-    ColorScale, Contours, FieldError, FieldInfo, Grid2, Interpolation, Plane, Reading, Samples,
-    Stats, Transform, V3, Validity, Volume, contours, plane_box, slice,
+    ColorScale, Contours, FieldError, FieldInfo, Grid2, Interpolation, Plane, Reading, Stats,
+    Transform, V3, Validity, Volume, contours, plane_box, slice,
 };
 
 use super::Inspect;
@@ -32,7 +32,8 @@ pub struct FieldPlane {
     /// What a probe asks, when the samples drawn were taken from it.
     volume: Option<Arc<dyn Volume<f32>>>,
     grid: Option<Arc<Grid2>>,
-    contours: Option<Arc<Contours>>,
+    /// Traced when they are first asked for. Clones with the same scale share them.
+    contours: Arc<OnceLock<Option<Contours>>>,
     is_clipped: bool,
 }
 
@@ -138,16 +139,14 @@ impl FieldPlane {
         };
         let mut layer = FieldLayer::new(scene, info, scale);
         layer.on_surface(scene, &surface, samples)?;
-        let mut made = Self {
+        Ok(Self {
             layer: Arc::new(layer),
             plane: *plane,
             volume: None,
             grid: Some(Arc::clone(grid)),
-            contours: None,
+            contours: Arc::default(),
             is_clipped: false,
-        };
-        made.trace();
-        Ok(made)
+        })
     }
 
     /// Triangles that the host has sliced already, with their samples. Triangles that are not there
@@ -175,7 +174,7 @@ impl FieldPlane {
             plane: *plane,
             volume: None,
             grid: None,
-            contours: None,
+            contours: Arc::default(),
             is_clipped: false,
         })
     }
@@ -205,37 +204,23 @@ impl FieldPlane {
     #[must_use]
     pub fn with_scale(mut self, scale: ColorScale) -> Self {
         self.layer = Arc::new((*self.layer).clone().with_scale(scale));
-        self.trace();
+        self.contours = Arc::default();
         self
     }
 
     /// Finds the lines of equal value that the scale asks for.
-    fn trace(&mut self) {
+    fn trace(&self) -> Option<Contours> {
         let scale = self.scale();
-        let levels = scale.isoline_levels(MOST_LEVELS);
-        let Some(grid) = self.grid.as_ref().filter(|_| !levels.is_empty()) else {
-            self.contours = None;
-            return;
-        };
-        let trace = |grid: &Grid2, levels: &[f32]| {
-            contours(grid, &self.plane, levels, MOST_PIECES, &|| true)
-        };
-        let found = if scale.coefficients().wrap {
-            let (start, end) = scale.range();
-            let mut all = Contours::default();
+        let mut levels = scale.isoline_levels(MOST_LEVELS);
+        let (start, end) = scale.range();
+        let period = (scale.coefficients().wrap).then_some(end - start);
+        if period.is_some() {
             // The end of the turn is its start.
-            for level in levels.into_iter().filter(|v| *v < end) {
-                let near = near_level(grid, level, end - start);
-                let some = near.and_then(|g| trace(&g, &[level])).ok().flatten();
-                let some = some.unwrap_or_default();
-                all.lines.extend(some.lines);
-                all.truncated |= some.truncated;
-            }
-            Some(all)
-        } else {
-            trace(grid, &levels).ok().flatten()
-        };
-        self.contours = found.map(Arc::new);
+            levels.retain(|v| *v < end);
+        }
+        let grid = self.grid.as_ref().filter(|_| !levels.is_empty())?;
+        let found = contours(grid, &self.plane, &levels, period, MOST_PIECES, &|| true);
+        found.ok().flatten()
     }
 
     /// Where it lies.
@@ -263,9 +248,11 @@ impl FieldPlane {
         self.grid.as_ref()
     }
 
-    /// The lines of equal value, when the scale has some and the samples are a grid.
+    /// The lines of equal value, when the scale has some and the samples are a grid. The first call
+    /// finds them, and a [`SectionView`](crate::section::SectionView) makes it when it shows the plane.
+    /// For a large grid, make it on the thread that makes the plane. The 3D view needs none of them.
     pub fn contours(&self) -> Option<&Contours> {
-        self.contours.as_deref()
+        self.contours.get_or_init(|| self.trace()).as_ref()
     }
 
     pub(crate) fn layer(&self) -> &Arc<FieldLayer> {
@@ -309,24 +296,6 @@ impl FieldPlane {
     }
 }
 
-/// Values that go round once in each `period`, as the ones nearest to `level`. Those farther than a
-/// quarter turn from it are left out: between them the numbers jump, and no line runs there.
-fn near_level(grid: &Grid2, level: f32, period: f32) -> Result<Grid2, FieldError> {
-    let readings = grid.samples().iter().map(|r| match r {
-        Reading::Value(v) => {
-            let off = v - level;
-            let off = off - period * (off / period).round();
-            if off.abs() < period / 4.0 {
-                Reading::Value(level + off)
-            } else {
-                NOTHING
-            }
-        }
-        none @ Reading::None(_) => none,
-    });
-    grid.with_samples(Samples::from_readings(readings))
-}
-
 /// Places for each cell of a volume where a plane runs across the cells, whose borders then are no
 /// rows of the slice.
 const PER_CELL: f64 = 4.0;
@@ -368,3 +337,28 @@ fn shift(to: V3) -> Result<Transform, FieldError> {
 
 /// What a probe of a plane without a surface under it gives.
 pub(crate) const NOTHING: Reading = Reading::None(Validity::Missing);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PV-FIELD-21.6
+    #[test]
+    fn lines_are_found_when_they_are_asked_for_and_once_for_all_clones() {
+        let plane = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+        let value = |p: V3| Reading::Value(p[0] as f32);
+        let grid = Grid2::over(&plane, [0.0; 2], [4.0; 2], [5; 2], value).unwrap();
+        let scale = ColorScale::linear(0.0, 4.0).unwrap();
+        let scale = scale.with_isolines(Some(1.5)).unwrap();
+        let scene = Scene3dData::default();
+        let made = FieldPlane::grid(&scene, FieldInfo::default(), scale, &Arc::new(grid));
+        let made = made.unwrap();
+        let clone = made.clone().clipped();
+        assert!(made.contours.get().is_none());
+        assert_eq!(clone.contours().unwrap().lines.len(), 2);
+        assert!(made.contours.get().is_some());
+        let scale = made.scale().clone().with_isolines(None).unwrap();
+        let other = made.with_scale(scale);
+        assert!(other.contours.get().is_none() && other.contours().is_none());
+    }
+}
