@@ -355,6 +355,33 @@ pub struct StackEntry {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub loss_tangent: Option<f64>,
+    /// Whether a dielectric is a cured core or a prepreg, when the source says so.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub kind: Option<crate::stackup::DielectricKind>,
+    /// What the layer is made of, in the words of the source, such as `FR4` or `PP-006`.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "String::is_empty")
+    )]
+    pub substance: String,
+    /// The thickness is fixed, because an impedance depends on it (KiCad `locked`).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub thickness_locked: bool,
+    /// The other electrical, thermal and mechanical figures that the source has for the material.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "crate::stackup::MaterialProperties::is_empty"
+        )
+    )]
+    pub properties: crate::stackup::MaterialProperties,
 }
 
 /// Display information about a layer used in a design.

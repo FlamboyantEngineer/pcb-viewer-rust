@@ -45,6 +45,8 @@ pub enum Owner {
         /// Pin index.
         pin: usize,
     },
+    /// A layer of the stack-up, by index in the layers of [`Board::stack`].
+    StackLayer(usize),
 }
 
 /// The kind of object an [`Owner`] names.
@@ -74,6 +76,8 @@ pub enum OwnerKind {
     SheetSymbol,
     /// [`Owner::SheetPin`].
     SheetPin,
+    /// [`Owner::StackLayer`].
+    StackLayer,
 }
 
 /// A set of [`OwnerKind`]s: what a pointer may pick. Small and hashable, so that it can be part
@@ -132,6 +136,7 @@ impl Owner {
             Owner::Wire(_) => OwnerKind::Wire,
             Owner::SheetSymbol(_) => OwnerKind::SheetSymbol,
             Owner::SheetPin { .. } => OwnerKind::SheetPin,
+            Owner::StackLayer(_) => OwnerKind::StackLayer,
         }
     }
 

@@ -45,6 +45,7 @@ pub mod font;
 #[cfg(feature = "liberation-fonts")]
 pub mod lettering;
 pub mod sheet;
+pub mod stackup;
 pub mod tess;
 #[cfg(feature = "liberation-fonts")]
 mod truetype;
@@ -1234,7 +1235,7 @@ fn rank(o: Owner) -> u8 {
         Owner::Label(_) | Owner::Via(_) => 1,
         Owner::Track(_) | Owner::Wire(_) => 2,
         Owner::Component(_) | Owner::Symbol(_) => 3,
-        Owner::SheetSymbol(_) => 5,
+        Owner::SheetSymbol(_) | Owner::StackLayer(_) => 5,
         Owner::Zone(_) => 4,
     }
 }

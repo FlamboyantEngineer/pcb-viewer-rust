@@ -16,7 +16,9 @@ and Gerber live in sibling repositories and fill the same model.
 
 ![Schematic sheet with power supply, microcontroller, memory, LEDs and a header](docs/images/schematic.png)
 
-All pictures come from the demo design in `examples/`; see [how to make them](docs/images/README.md).
+![Stack-up of an eight-layer board from the side, with micro, blind, buried and through vias and a table of materials](docs/images/stackup.png)
+
+All pictures come from the demo designs in `examples/`; see [how to make them](docs/images/README.md).
 
 ## Crates
 
