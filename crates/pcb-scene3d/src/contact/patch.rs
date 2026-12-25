@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::math::{Mat4, add, apply, cross, direction, dot, length, lerp, scaled, sub};
+use crate::math::{
+    Mat4, add, apply, clip_convex, cross, direction, dot, length, lerp, scaled, sub,
+};
 use crate::nearest::{Box3, Soup, apart, around, between_segments, on_triangle};
 use crate::sweep::{Flat, sweep};
 
@@ -76,22 +78,6 @@ impl Placed<'_> {
     }
 }
 
-/// Keeps the part of a convex polygon where `side` is not negative.
-fn clip(polygon: &[V3], side: impl Fn(V3) -> f64) -> Vec<V3> {
-    let mut kept = Vec::with_capacity(polygon.len() + 1);
-    for (i, &p) in polygon.iter().enumerate() {
-        let q = polygon[(i + 1) % polygon.len()];
-        let (at_p, at_q) = (side(p), side(q));
-        if at_p >= 0.0 {
-            kept.push(p);
-        }
-        if (at_p > 0.0 && at_q < 0.0) || (at_p < 0.0 && at_q > 0.0) {
-            kept.push(lerp(p, q, at_p / (at_p - at_q)));
-        }
-    }
-    kept
-}
-
 /// Area of a flat polygon.
 pub(super) fn area(polygon: &[V3]) -> f64 {
     let Some((&first, rest)) = polygon.split_first() else {
@@ -145,10 +131,10 @@ pub(super) fn shared(a: Placed<'_>, s: usize, b: Placed<'_>, t: usize, reach: f6
         let across = cross(n, sub(to, from));
         // The normal may not follow the winding.
         let sign = dot(across, sub(middle, from)).signum();
-        polygon = clip(&polygon, |p| sign * dot(across, sub(p, from)));
+        polygon = clip_convex(&polygon, |p| sign * dot(across, sub(p, from)));
     }
-    polygon = clip(&polygon, |p| reach - dot(n, sub(p, other[0])));
-    clip(&polygon, |p| reach + dot(n, sub(p, other[0])))
+    polygon = clip_convex(&polygon, |p| reach - dot(n, sub(p, other[0])));
+    clip_convex(&polygon, |p| reach + dot(n, sub(p, other[0])))
 }
 
 /// The part of a line from `p` to `q` within `reach` of a triangle.

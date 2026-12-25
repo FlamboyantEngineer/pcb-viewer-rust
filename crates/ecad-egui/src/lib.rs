@@ -63,6 +63,7 @@ pub mod legend;
 pub mod material;
 pub mod measure;
 pub mod navigation;
+mod plate;
 pub mod review;
 pub mod scene3d;
 pub mod section;

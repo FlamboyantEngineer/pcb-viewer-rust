@@ -220,12 +220,51 @@ pub fn normalize<T: Real>(v: [T; 3]) -> [T; 3] {
     }
 }
 
+/// The part of a flat convex polygon where `side` is not negative. `side` has to be linear, such as the
+/// height over a plane. A corner on the line stays, and comes once.
+pub fn clip_convex(polygon: &[[f64; 3]], side: impl Fn([f64; 3]) -> f64) -> Vec<[f64; 3]> {
+    let mut kept = Vec::with_capacity(polygon.len() + 1);
+    for (&p, &q) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let (at_p, at_q) = (side(p), side(q));
+        if at_p >= 0.0 {
+            kept.push(p);
+        }
+        if (at_p > 0.0 && at_q < 0.0) || (at_p < 0.0 && at_q > 0.0) {
+            kept.push(lerp(p, q, at_p / (at_p - at_q)));
+        }
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: [f64; 3], b: [f64; 3]) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_shape_is_cut_through_its_corners_and_its_edges() {
+        let square = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        // The line goes through two corners: each is there once and no other point beside it.
+        let half = clip_convex(&square, |[x, y, _]| x - y);
+        assert_eq!(half.len(), 3);
+        for corner in [square[0], square[1], square[2]] {
+            assert!(half.iter().any(|p| close(*p, corner)));
+        }
+        let strip = clip_convex(&square, |[x, _, _]| 0.5 - x);
+        assert_eq!(strip.len(), 4);
+        assert!(strip.iter().any(|p| close(*p, [0.5, 2.0, 0.0])));
+        // An edge on the line stays, a shape beyond it does not.
+        assert_eq!(clip_convex(&square, |[x, _, _]| x).len(), 4);
+        assert_eq!(clip_convex(&square, |[x, _, _]| -1.0 - x).len(), 0);
+        assert_eq!(clip_convex(&[], |_| 1.0).len(), 0);
     }
 
     /// S3-16: the viewer draws in `f32` with the same helpers the scene uses in `f64`.

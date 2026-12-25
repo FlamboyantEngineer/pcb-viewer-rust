@@ -26,6 +26,7 @@ mod profile;
 mod progressive;
 mod replace;
 mod samples;
+mod screen;
 mod stream;
 mod surface;
 mod vectors;
