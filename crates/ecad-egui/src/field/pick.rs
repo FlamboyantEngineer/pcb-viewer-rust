@@ -1,7 +1,6 @@
 //! What is under a ray, and what the fields say there.
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use ecad_field::geometry::{add, cross, dot, length, scaled, sub};
@@ -10,8 +9,8 @@ use ecad_field::{FieldInfo, Reading, Transform, V3, Validity};
 use super::layer::{FieldLayer, Place};
 use super::places::mixed;
 use super::plane::{FieldPlane, NOTHING};
-use crate::scene3d::grid::Grid;
-use crate::scene3d::{BufferKey, Clip, CpuMesh, MeshId, Scene3dData, ray_box};
+use crate::scene3d::{Clip, CpuMesh, MeshId, Scene3dData};
+pub(crate) use ecad_scene::internal::{Picker, Spot, slack};
 
 /// Which of the samples given a value comes from, or the nearest one when it is mixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,228 +146,21 @@ pub(crate) fn bind_planes(scene: &Scene3dData, planes: &[Arc<FieldPlane>]) -> Ve
         .collect()
 }
 
-/// A surface that a ray may meet.
-#[derive(Clone)]
-pub(crate) struct Candidate<'a> {
-    pub mesh: &'a CpuMesh,
-    /// What takes parts of it away.
-    pub clip: Option<&'a Clip>,
-    pub cut_face: bool,
-    /// The parts drawn on it, the last on top.
-    pub parts: Vec<&'a Bound>,
-}
+/// A surface that a ray may meet, with the fields drawn on it.
+pub(crate) type Candidate<'a> = ecad_scene::internal::Candidate<'a, Bound>;
 
-struct Hit {
-    distance: f64,
-    /// How much of the way along the ray goes across the surface, from 0 to 1.
-    steep: f64,
-    primitive: u32,
-    weights: [f64; 3],
-}
-
-/// A place on one of several surfaces.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Spot {
-    /// Which of them.
-    pub surface: usize,
-    pub triangle: u32,
-    /// How much each of its corners counts.
-    pub weights: [f64; 3],
-}
-
-/// A mesh that was met.
-struct Met {
-    // Held so that the addresses in its key stay its own.
-    _buffers: (Arc<[f32]>, Arc<[u32]>),
-    grid: Grid,
-}
-
-/// The surfaces already met, indexed in their own frame so that placements share them.
-#[derive(Default)]
-pub(crate) struct Picker {
-    grids: HashMap<BufferKey, Met>,
-}
-
-/// Two-sided, in double precision so that the place it gives is as good as the vertices are.
-pub(crate) fn intersect(origin: V3, dir: V3, [a, b, c]: [V3; 3]) -> Option<(f64, [f64; 3])> {
-    let (ab, ac) = (sub(b, a), sub(c, a));
-    let p = cross(dir, ac);
-    let det = dot(ab, p);
-    if det == 0.0 {
-        return None;
-    }
-    let t = sub(origin, a);
-    let u = dot(t, p) / det;
-    let q = cross(t, ab);
-    let v = dot(dir, q) / det;
-    let distance = dot(ac, q) / det;
-    // A ray along a shared edge must not slip between the two triangles.
-    let edge = -1e-9;
-    let inside = u >= edge && v >= edge && u + v <= 1.0 - edge && distance >= 0.0;
-    inside.then(|| (distance, [1.0 - u - v, u, v].map(|w| w.clamp(0.0, 1.0))))
-}
-
-impl Picker {
-    /// Forgets all surfaces but these.
-    pub fn retain<'a>(&mut self, meshes: impl IntoIterator<Item = &'a CpuMesh>) {
-        let used: std::collections::HashSet<_> = meshes.into_iter().map(BufferKey::of).collect();
-        self.keep(|key| used.contains(key));
-    }
-
-    /// How many surfaces it has indexed.
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.grids.len()
-    }
-
-    /// Forgets all surfaces but those whose buffers `is_used` knows.
-    pub fn keep(&mut self, is_used: impl Fn(&BufferKey) -> bool) {
-        self.grids.retain(|key, _| is_used(key));
-    }
-
-    /// The first place at which the ray meets the mesh where `clip` leaves it.
-    fn hit(
-        &mut self,
-        mesh: &CpuMesh,
-        clip: Option<&Clip>,
-        origin: V3,
-        dir: V3,
-        limit: f64,
-    ) -> Option<Hit> {
-        let there = |distance: f64| clip.is_none_or(|c| !c.removes_along(origin, dir, distance));
-        let single = |v: V3| v.map(|x| x as f32);
-        ray_box(single(origin), single(dir), &padded(&mesh.bounds))?;
-        let back = Transform::new(mesh.transform.map(f64::from))
-            .ok()?
-            .inverse();
-        let (origin, dir) = (back.point(origin), back.direction(dir));
-        let met = (self.grids.entry(BufferKey::of(mesh))).or_insert_with(|| Met {
-            _buffers: (Arc::clone(&mesh.vertices), Arc::clone(&mesh.indices)),
-            grid: Grid::new(mesh),
-        });
-        let (near, far) = ray_box(single(origin), single(dir), &padded(&met.grid.bounds))?;
-        let far = far.min(limit as f32);
-        let mut best: Option<Hit> = None;
-        for i in (met.grid).along(single(origin), single(dir), near, far) {
-            let Some(corners) = mesh.triangle(i as usize) else {
-                continue;
-            };
-            if let Some((distance, weights)) = intersect(origin, dir, corners)
-                && best.as_ref().is_none_or(|b| distance < b.distance)
-                && there(distance)
-            {
-                let across = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
-                let long = (dot(across, across) * dot(dir, dir)).sqrt();
-                best = Some(Hit {
-                    distance,
-                    steep: (dot(across, dir) / long).abs().max(1e-3),
-                    primitive: i,
-                    weights,
-                });
-            }
-        }
-        best
-    }
-
-    /// The nearest of the surfaces on the ray. Of surfaces at the same place it is one with a field
-    /// before one without, then the last.
-    pub fn probe<'a, C: Borrow<Candidate<'a>>>(
-        &mut self,
-        candidates: impl IntoIterator<Item = C>,
-        origin: V3,
-        dir: V3,
-    ) -> Option<(f64, Probe)> {
-        let (_, hit, on) = self.first(candidates, origin, dir)?;
-        let on = on.borrow();
-        let mut probe = read(on.mesh, &on.parts, hit.primitive, hit.weights)?;
-        probe.cut_face = on.cut_face;
-        Some((hit.distance, probe))
-    }
-
-    /// Where on the surfaces [`Self::probe`] would read, with the distance.
-    pub fn place<'a, C: Borrow<Candidate<'a>>>(
-        &mut self,
-        candidates: impl IntoIterator<Item = C>,
-        origin: V3,
-        dir: V3,
-    ) -> Option<(f64, Spot)> {
-        let (surface, hit, _) = self.first(candidates, origin, dir)?;
-        let spot = Spot {
-            surface,
-            triangle: hit.primitive,
-            weights: hit.weights,
-        };
-        Some((hit.distance, spot))
-    }
-
-    /// The place in the list and the distance of the surface that [`Self::probe`] would read.
-    pub fn nearest<'a, C: Borrow<Candidate<'a>>>(
-        &mut self,
-        candidates: impl IntoIterator<Item = C>,
-        origin: V3,
-        dir: V3,
-    ) -> Option<(usize, f64)> {
-        let (place, hit, _) = self.first(candidates, origin, dir)?;
-        Some((place, hit.distance))
-    }
-
-    /// Whether the ray meets any of the surfaces nearer than at `before`. The first one found is
-    /// enough.
-    pub fn hides<'a, C: Borrow<Candidate<'a>>>(
-        &mut self,
-        candidates: impl IntoIterator<Item = C>,
-        origin: V3,
-        dir: V3,
-        before: f64,
-    ) -> bool {
-        candidates.into_iter().any(|on| {
-            let on = on.borrow();
-            let hit = self.hit(on.mesh, on.clip, origin, dir, before);
-            hit.is_some_and(|hit| hit.distance < before)
-        })
-    }
-
-    fn first<'a, C: Borrow<Candidate<'a>>>(
-        &mut self,
-        candidates: impl IntoIterator<Item = C>,
-        origin: V3,
-        dir: V3,
-    ) -> Option<(usize, Hit, C)> {
-        let mut best: Option<(usize, Hit, C)> = None;
-        for (place, item) in candidates.into_iter().enumerate() {
-            let candidate = item.borrow();
-            // Surfaces in one plane are found apart by the more the lower the ray meets them.
-            let limit = best.as_ref().map_or(f64::INFINITY, |(_, h, _)| {
-                h.distance + slack(h.distance) / h.steep
-            });
-            let Some(hit) = self.hit(candidate.mesh, candidate.clip, origin, dir, limit) else {
-                continue;
-            };
-            let wins = best.as_ref().is_none_or(|(_, old, on)| {
-                let gap = hit.distance - old.distance;
-                if gap.abs() * hit.steep.max(old.steep) <= slack(old.distance) {
-                    !candidate.parts.is_empty() || on.borrow().parts.is_empty()
-                } else {
-                    gap < 0.0
-                }
-            });
-            if wins {
-                best = Some((place, hit, item));
-            }
-        }
-        best
-    }
-}
-
-/// What rounding can move a hit by, across the surface: far less than the thickness of a coating.
-pub(crate) fn slack(distance: f64) -> f64 {
-    distance.abs() * 1e-7 + 1e-5
-}
-
-/// A box with room for rounding, also when it is flat.
-pub(crate) fn padded(b: &([f32; 3], [f32; 3])) -> ([f32; 3], [f32; 3]) {
-    let pad = |v: f32| v.abs() * 1e-6 + 1e-4;
-    (b.0.map(|v| v - pad(v)), b.1.map(|v| v + pad(v)))
+/// What the nearest of the surfaces on the ray says there, with the distance ([`Picker::place`]).
+pub(crate) fn probe<'a, C: Borrow<Candidate<'a>>>(
+    picker: &mut Picker,
+    candidates: impl IntoIterator<Item = C>,
+    origin: V3,
+    dir: V3,
+) -> Option<(f64, Probe)> {
+    let (distance, spot, on) = picker.place(candidates, origin, dir)?;
+    let on = on.borrow();
+    let mut probe = read(on.mesh, &on.parts, spot.triangle, spot.weights)?;
+    probe.cut_face = on.cut_face;
+    Some((distance, probe))
 }
 
 /// A place this near to another, in millimetres, is the same.
@@ -549,7 +341,7 @@ impl Bound {
             parts: vec![self],
         };
         let start = add(probe.world, scaled(n, 1.0));
-        let hit = Picker::default().probe([candidate], start, scaled(n, -1.0));
+        let hit = self::probe(&mut Picker::default(), [candidate], start, scaled(n, -1.0));
         Some(hit.map_or(again, |(_, there)| there))
     }
 }

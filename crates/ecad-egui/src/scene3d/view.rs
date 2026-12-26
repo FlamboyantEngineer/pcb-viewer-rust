@@ -7,10 +7,10 @@ use ecad_model::layer::Side;
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
 
 use super::draw::{Eye, Frame};
-use super::layers::{Filter, Looks};
+use super::layers::Filter;
 use super::look::{Look, NET_COLOR};
 use super::{
-    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, MeasureEvent,
+    AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, Looks, MeasureEvent,
     MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle,
     Projection, Scene3dData, SceneContext, ViewCube, cube, cut, edit, fields, gl, handle, hover,
     marks, materials, measure, press, turn, vectors,
@@ -543,12 +543,20 @@ impl Scene3dView {
             rect,
             camera: self.camera,
             filter: filter.clone(),
-            generation: self.data.generation,
+            generation: self.data.generation(),
             cut: self.cuts.serial,
             materials: self.material_serial(),
             highlight: self.highlight_serial,
             setting: None,
         }
+    }
+
+    /// The ray of a point of the screen as the view was last shown: where it begins and its direction, of
+    /// length 1. `None` before the view was shown and outside of it. [`ecad_scene::ray_box`] tells whether it
+    /// meets a box.
+    pub fn ray(&self, at: Pos2) -> Option<([f32; 3], [f32; 3])> {
+        let rect = self.last.0;
+        (rect.is_positive() && rect.contains(at)).then(|| self.ray_at(rect, at))
     }
 
     /// The ray of a point of the view, which lies in `rect`.
@@ -751,7 +759,7 @@ impl Scene3dView {
 mod tests {
     use super::*;
     use crate::canvas::fixture::Harness;
-    use crate::scene3d::data::tests::mesh;
+    use crate::scene3d::fixture::{self, mesh};
     use crate::scene3d::{Surface, ViewPreset, m32};
     use pcb_scene3d::mesh::Mesh;
 
@@ -783,11 +791,10 @@ mod tests {
         };
         for size in [100.0_f32, 600.0, 1000.0, 2000.0] {
             let half = size / 2.0;
-            let mut view = Scene3dView::new(Arc::new(Scene3dData {
-                meshes: vec![mesh(None, 0.0)],
-                bounds: ([-half, -half, -0.85], [half, half, 0.85]),
-                ..Scene3dData::default()
-            }));
+            let mut view = Scene3dView::new(Arc::new(fixture::scene(
+                vec![mesh(None, 0.0)],
+                ([-half, -half, -0.85], [half, half, 0.85]),
+            )));
             view.frame(1.0);
             let m = view.view_proj(1.0);
             let places = (0..2500).map(|i| {

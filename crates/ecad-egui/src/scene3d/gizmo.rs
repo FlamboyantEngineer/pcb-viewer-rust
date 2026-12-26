@@ -26,18 +26,16 @@ const PIECES: u32 = 24;
 const DARK: Color32 = Color32::from_black_alpha(170);
 const HOT: Color32 = Color32::from_rgb(0xff, 0xe0, 0x4d);
 
-impl Axis {
-    /// The other two, in the order in which a turn goes from one to the other.
-    fn others(self) -> [V3; 2] {
-        [1, 2].map(|k| Self::ALL[(self.index() + k) % 3].direction())
-    }
+/// The other two, in the order in which a turn goes from one to the other.
+fn others(axis: Axis) -> [V3; 2] {
+    [1, 2].map(|k| Axis::ALL[(axis.index() + k) % 3].direction())
+}
 
-    fn color(self) -> Color32 {
-        match self {
-            Self::X => Color32::from_rgb(0xf2, 0x5c, 0x5c),
-            Self::Y => Color32::from_rgb(0x6c, 0xd0, 0x5e),
-            Self::Z => Color32::from_rgb(0x5b, 0x9d, 0xff),
-        }
+fn color_of(axis: Axis) -> Color32 {
+    match axis {
+        Axis::X => Color32::from_rgb(0xf2, 0x5c, 0x5c),
+        Axis::Y => Color32::from_rgb(0x6c, 0xd0, 0x5e),
+        Axis::Z => Color32::from_rgb(0x5b, 0x9d, 0xff),
     }
 }
 
@@ -123,7 +121,7 @@ impl Gizmo {
             if hot == Some(handle) {
                 (HOT, 3.5)
             } else {
-                (axis.color(), 2.0)
+                (color_of(axis), 2.0)
             }
         };
         for axis in Axis::ALL {
@@ -190,7 +188,7 @@ impl Scene3dView {
             // One that points at the eye is only its tip, over the pivot.
             let on = |part: f64| seen(add(pivot, scaled(way, reach * part)));
             arrows[axis.index()] = [on(FOOT)?, on(1.0)?];
-            let [u, v] = axis.others();
+            let [u, v] = others(axis);
             // In the quarter nearest to the eye. There the three arcs lie side by side, and elsewhere over
             // each other.
             let first = match (dot(u, sight) <= 0.0, dot(v, sight) <= 0.0) {
@@ -229,7 +227,7 @@ impl Scene3dView {
                 let sight = lens.sight(pivot);
                 let near =
                     |v: V3| scaled(v, -dot(v, sight).signum() * std::f64::consts::FRAC_1_SQRT_2);
-                let [u, v] = axis.others().map(near);
+                let [u, v] = others(axis).map(near);
                 let on = add(pivot, scaled(add(u, v), gizmo.reach * ARC));
                 Hold::around(lens, pivot, axis.direction(), on, at)
             }

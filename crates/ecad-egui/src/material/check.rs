@@ -5,9 +5,9 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use super::interface::places;
-use super::region::{Fingerprints, own_name, own_regions};
 use super::{Assignment, Basis, Feature, Interface, MaterialMap, Part, Region, RegionId};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData};
+use ecad_scene::internal::{Fingerprints, own_name, own_regions};
 
 /// What is known of the material of a region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -123,24 +123,6 @@ impl fmt::Display for Problem {
                 write!(f, "the contact of interface {id} was found before a move")
             }
         }
-    }
-}
-
-impl fmt::Display for RegionId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.feature {
-            Feature::Layer(layer) => write!(f, "layer {}", layer.id())?,
-            Feature::Mesh(n) => write!(f, "mesh {n}")?,
-            Feature::Solid(n) => write!(f, "solid {n}")?,
-            Feature::Face(n) => write!(f, "face {n}")?,
-        }
-        if let Some(part) = self.component {
-            write!(f, " of component {part}")?;
-        }
-        if self.instance != 0 {
-            write!(f, " in instance {}", self.instance)?;
-        }
-        Ok(())
     }
 }
 

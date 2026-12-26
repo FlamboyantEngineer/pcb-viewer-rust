@@ -168,43 +168,41 @@ fn ink_on(background: Color32) -> Color32 {
     }
 }
 
-impl CubeArrow {
-    /// The way of the middle from the middle of the cube, with half a side as 1, and the side of the square
-    /// that takes a click, in points.
-    fn place(self) -> (Vec2, f32) {
-        let (way, side) = match self {
-            Self::Up => (vec2(0.0, -1.45), 20.0),
-            Self::Down => (vec2(0.0, 1.45), 20.0),
-            Self::Left => (vec2(-1.45, 0.0), 20.0),
-            Self::Right => (vec2(1.45, 0.0), 20.0),
-            Self::CounterClockwise => (arc(66.0), 24.0),
-            Self::Clockwise => (arc(24.0), 24.0),
-        };
-        (way, side)
-    }
+/// The way of the middle from the middle of the cube, with half a side as 1, and the side of the square
+/// that takes a click, in points.
+fn place_of(arrow: CubeArrow) -> (Vec2, f32) {
+    let (way, side) = match arrow {
+        CubeArrow::Up => (vec2(0.0, -1.45), 20.0),
+        CubeArrow::Down => (vec2(0.0, 1.45), 20.0),
+        CubeArrow::Left => (vec2(-1.45, 0.0), 20.0),
+        CubeArrow::Right => (vec2(1.45, 0.0), 20.0),
+        CubeArrow::CounterClockwise => (arc(66.0), 24.0),
+        CubeArrow::Clockwise => (arc(24.0), 24.0),
+    };
+    (way, side)
+}
 
-    /// The head, and the line to it of an arrow that is bent.
-    fn drawing(self) -> ([Vec2; 3], Vec<Vec2>) {
-        let straight = |way: Vec2| {
-            let base = way * 1.6;
-            let across = way.rot90() * 0.28;
-            [way * 1.3, base + across, base - across]
-        };
-        let bent = |from: f32, to: f32| {
-            let steps = (0..=8u8).map(|i| arc(from + (to - from) * f32::from(i) / 8.0));
-            let along = arc(to).rot90().normalized() * if to > from { 1.0 } else { -1.0 };
-            let out = arc(to).normalized() * 0.2;
-            let head = [arc(to) + along * 0.32, arc(to) + out, arc(to) - out];
-            (head, steps.collect())
-        };
-        match self {
-            Self::Up => (straight(vec2(0.0, -1.0)), Vec::new()),
-            Self::Down => (straight(vec2(0.0, 1.0)), Vec::new()),
-            Self::Left => (straight(vec2(-1.0, 0.0)), Vec::new()),
-            Self::Right => (straight(vec2(1.0, 0.0)), Vec::new()),
-            Self::CounterClockwise => bent(52.0, 76.0),
-            Self::Clockwise => bent(38.0, 14.0),
-        }
+/// The head, and the line to it of an arrow that is bent.
+fn drawing_of(arrow: CubeArrow) -> ([Vec2; 3], Vec<Vec2>) {
+    let straight = |way: Vec2| {
+        let base = way * 1.6;
+        let across = way.rot90() * 0.28;
+        [way * 1.3, base + across, base - across]
+    };
+    let bent = |from: f32, to: f32| {
+        let steps = (0..=8u8).map(|i| arc(from + (to - from) * f32::from(i) / 8.0));
+        let along = arc(to).rot90().normalized() * if to > from { 1.0 } else { -1.0 };
+        let out = arc(to).normalized() * 0.2;
+        let head = [arc(to) + along * 0.32, arc(to) + out, arc(to) - out];
+        (head, steps.collect())
+    };
+    match arrow {
+        CubeArrow::Up => (straight(vec2(0.0, -1.0)), Vec::new()),
+        CubeArrow::Down => (straight(vec2(0.0, 1.0)), Vec::new()),
+        CubeArrow::Left => (straight(vec2(-1.0, 0.0)), Vec::new()),
+        CubeArrow::Right => (straight(vec2(1.0, 0.0)), Vec::new()),
+        CubeArrow::CounterClockwise => bent(52.0, 76.0),
+        CubeArrow::Clockwise => bent(38.0, 14.0),
     }
 }
 
@@ -314,7 +312,7 @@ impl CubeFrame {
     }
 
     fn arrow(&self, arrow: CubeArrow) -> Rect {
-        let (way, side) = arrow.place();
+        let (way, side) = place_of(arrow);
         let middle = self.middle + way * self.half();
         Rect::from_center_size(middle, Vec2::splat(side * self.scale))
     }
@@ -381,7 +379,7 @@ impl CubeFrame {
         for arrow in CubeArrow::ALL {
             let color = ink(arrow);
             let place = |p: Vec2| self.middle + p * self.half();
-            let (head, line) = arrow.drawing();
+            let (head, line) = drawing_of(arrow);
             let head = head.map(place).to_vec();
             painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
             if !line.is_empty() {

@@ -4,17 +4,13 @@
 //! (`NativeOptions::depth_buffer = 24`, `WebOptions::depth_buffer = 24`).
 
 mod align;
-mod cache;
-mod camera;
 mod clicks;
-mod clip;
-mod coats;
 mod cube;
-pub(crate) mod cut;
-mod data;
 mod draw;
 mod edit;
 mod fields;
+#[cfg(test)]
+mod fixture;
 mod flat;
 mod gizmo;
 #[expect(
@@ -23,12 +19,10 @@ mod gizmo;
     reason = "each block only makes glow calls, with the context egui made current and handles of that context"
 )]
 mod gl;
-pub(crate) mod grid;
 mod handle;
 mod highlight;
 mod hold;
 mod hover;
-mod instance;
 mod layers;
 #[cfg(feature = "legend")]
 mod legend;
@@ -36,15 +30,11 @@ mod look;
 mod marks;
 mod materials;
 mod measure;
-mod models;
 mod motion;
-mod net;
 mod order;
 pub(crate) mod picking;
 mod press;
 mod profile;
-mod progressive;
-mod replace;
 mod samples;
 mod screen;
 #[expect(
@@ -54,49 +44,66 @@ mod screen;
 )]
 mod store;
 mod stream;
-mod surface;
 mod turn;
 mod vectors;
 mod view;
-pub(crate) mod wire;
 
-pub use cache::{ModelCache, PreparedModel};
-pub use camera::{CubeArrow, CubePlace, OrbitCamera, Projection, ViewPreset};
-pub use clip::Clip;
+/// What this crate needs of [`ecad_scene`] beyond its public types, by the names of its modules.
+mod camera {
+    pub(super) use ecad_scene::internal::{Angles, Direction, PARALLEL_BACK};
+}
+mod clip {
+    pub(super) use ecad_scene::Clip;
+    pub(super) use ecad_scene::internal::Equations;
+}
+pub(crate) mod cut {
+    pub(crate) use ecad_scene::internal::{
+        Cap, CutFrame, Cuts, Cutter, Placed, Rank, SHADING, muted,
+    };
+}
+mod instance {
+    pub(super) use ecad_scene::internal::{corners, join, joined};
+}
+mod progressive {
+    pub(super) use ecad_scene::internal::{Limit, Progress, Snapshot};
+}
+pub(crate) mod wire {
+    pub(crate) use ecad_scene::internal::{edges, ink, outline, shared_edges};
+}
+
 pub use cube::{CubeNames, ViewCube};
-pub use data::{CpuMesh, MeshId, Scene3dData, triangles_text};
-pub use handle::{PlaneEvent, PlaneGrip, PlaneHandle};
+pub use handle::{PlaneGrip, PlaneHandle};
 pub use highlight::{HighlightedMesh, MeshHighlight};
-pub use layers::{InstanceLook, LayerRow, LayerVisibility, SceneState};
+pub use layers::LayerRow;
 #[cfg(feature = "legend")]
 pub use legend::{scene_controls, scene_legend, scene_legend_within};
 pub use look::NET_FADE;
 pub use marks::{Overlay3d, SceneContext};
-pub use models::MemoryModels;
-pub use net::{NetHighlighter, NetOverlay};
 pub use picking::Hit;
-pub use progressive::ComponentBatches;
 pub use stream::ModelStream;
-pub use surface::Surface;
 pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};
+
+pub use crate::section::PlaneEvent;
+pub use ecad_scene::{
+    Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, InstanceLook, LayerVisibility,
+    MemoryModels, MeshId, ModelCache, NetHighlighter, NetOverlay, OrbitCamera, PreparedModel,
+    Projection, Scene3dData, SceneLayer, SceneState, Surface, ViewPreset, triangles_text,
+};
 
 pub use crate::assembly::{
     AlignPicks, AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState,
     FeatureFilter, Handle, MovingPick,
 };
 pub use crate::measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
-pub use pcb_scene3d::SceneLayer;
 
-pub(crate) use camera::ray_box;
-pub(crate) use data::{EMPTY_BOX, grow, place_key};
-pub(crate) use draw::{BufferKey, out_of_view};
-pub(crate) use layers::Looks;
+pub(crate) use draw::out_of_view;
+#[cfg(test)]
+use ecad_scene::internal::m32;
+use ecad_scene::internal::normal_matrix;
+pub(crate) use ecad_scene::internal::{BufferKey, EMPTY_BOX, Looks, grow, place_key};
 pub(crate) use store::{Orphan, abandon, free_orphans};
 pub(crate) use view::Remembered;
 
-use data::{m32, next_generation, normal_matrix};
 use layers::Filter;
 use look::is_drawn_as_lines;
-#[cfg(test)]
-use look::material;
 use view::{PickKey, Shown};

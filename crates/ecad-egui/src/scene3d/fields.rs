@@ -9,11 +9,12 @@ use egui::{Painter, Pos2, Rect};
 use super::camera::PARALLEL_BACK;
 use super::clip::Clip;
 use super::cut::CutFrame;
-use super::layers::Looks;
 use super::materials::MaterialFrame;
-use super::{Filter, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView};
+use super::{
+    Filter, Looks, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
+};
 use crate::field::gpu::FieldDraw;
-use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, read};
+use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, probe, read};
 use crate::field::pins;
 use crate::field::{FieldLayer, FieldPlane, Pin, Probe, Surroundings, same_layers};
 
@@ -461,7 +462,12 @@ impl Scene3dView {
         let (origin, dir) = self.ray_at(rect, at);
         let data = Arc::clone(&self.data);
         let candidates = frame.candidates(&data, shown);
-        let hit = (self.picker()).probe(&candidates, origin.map(f64::from), dir.map(f64::from));
+        let hit = probe(
+            self.picker(),
+            &candidates,
+            origin.map(f64::from),
+            dir.map(f64::from),
+        );
         hit.map(|(_, probe)| probe.within(&data))
     }
 

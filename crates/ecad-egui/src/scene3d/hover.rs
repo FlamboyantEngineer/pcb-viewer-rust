@@ -545,8 +545,8 @@ impl Scene3dView {
         }
         let mut shapes = vec![Shape::mesh(fill)];
         let width = match feature.kind {
-            FeatureKind::Face => 1.5,
             FeatureKind::Edge => 3.5,
+            _ => 1.5,
         };
         let mut draw = |line: Vec<Pos2>| {
             if line.len() < 2 {

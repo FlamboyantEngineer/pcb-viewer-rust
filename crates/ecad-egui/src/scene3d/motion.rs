@@ -61,17 +61,14 @@ impl Scene3dView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene3d::{Scene3dData, ViewPreset};
+    use crate::scene3d::{ViewPreset, fixture};
     use egui::{pos2, vec2};
     use std::sync::Arc;
 
     /// PV-V3D-3.7
     #[test]
     fn a_pan_ends_beside_the_scene_and_comes_back_from_anywhere() {
-        let data = Scene3dData {
-            bounds: ([-50.0, -40.0, -1.0], [50.0, 40.0, 3.0]),
-            ..Scene3dData::default()
-        };
+        let data = fixture::scene(Vec::new(), ([-50.0, -40.0, -1.0], [50.0, 40.0, 3.0]));
         let mut view = Scene3dView::new(Arc::new(data));
         view.camera.preset(ViewPreset::Top);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));

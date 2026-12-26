@@ -10,9 +10,8 @@ use ecad_model::board::Model3d;
 use pcb_scene3d::Scene;
 use pcb_scene3d::loaders::ModelError;
 
-use super::cache::PreparedModel;
 use super::progressive::{Limit, Progress, Snapshot};
-use super::{Scene3dData, Scene3dView};
+use super::{PreparedModel, Scene3dData, Scene3dView};
 
 /// How much one call adds when models load between frames, counted in vertices: a few milliseconds.
 const PER_CALL: Limit = Limit::Work(1_000_000);

@@ -5,7 +5,7 @@ outcome the active model once it has been checked. A caller can be a person with
 an agent. Nothing here needs a view.
 
 Sources: `crates/pcb-scene3d/src/{edit,feature}.rs`, `edit/`, `step/{source,text,surgery}.rs` (feature
-`step`), and `crates/ecad-egui/src/scene3d/replace.rs`. Tests: `crates/pcb-scene3d/tests/edit.rs`,
+`step`), and `crates/ecad-scene/src/scene3d/replace.rs`. Tests: `crates/pcb-scene3d/tests/edit.rs`,
 `crates/ecad-egui/tests/replace.rs` and the test modules in the sources. A runnable example is
 `crates/pcb-scene3d/examples/modeledit.rs`.
 

@@ -5,7 +5,7 @@ use ecad_field::{ColorScale, Ink};
 use egui::{Color32, ColorImage, Rect};
 
 use super::view::AWAY;
-use crate::field::pick::{Bound, Candidate, Picker};
+use crate::field::pick::{Bound, Candidate, Picker, probe};
 use crate::field::{Inspect, SurfaceSamples};
 use crate::scene3d::Scene3dData;
 
@@ -82,7 +82,7 @@ pub(super) fn picture(
                 // to answer.
                 samples.read(mesh, 0, [0.0; 3], p, scale).0
             } else {
-                let hit = picker.probe([&on], add(p, scaled(up, AWAY)), scaled(up, -1.0));
+                let hit = probe(picker, [&on], add(p, scaled(up, AWAY)), scaled(up, -1.0));
                 let Some((_, probe)) = hit else {
                     continue;
                 };
