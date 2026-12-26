@@ -165,7 +165,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   of a board are ordered by their height, from the side the eye is on. What is before, between and behind see-through
   boards is ordered by their planes. Other meshes are ordered by a plane between them, or by the distance of their
   middle where there is none or where more than 200 lie together. Meshes that pass through each other have no right
-  order.
+  order. The face of a cut covers what is left of its part when the eye is on the open side of the plane, and is
+  covered by it from the other side.
 - **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call.
 - **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
   from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the

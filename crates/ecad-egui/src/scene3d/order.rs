@@ -34,6 +34,13 @@ fn is_layer(mesh: &CpuMesh) -> bool {
     mesh.id.component.is_none() && !mesh.is_model()
 }
 
+/// Whether the eye is on the open side of a cut face. All that is left of the part is behind the face then,
+/// and before it otherwise. The third axis of a cut face points to the open side.
+fn is_facing(cap: &CpuMesh, eye: V3) -> bool {
+    let m = cap.transform.map(f64::from);
+    dot([m[8], m[9], m[10]], sub(eye, [m[12], m[13], m[14]])) > 0.0
+}
+
 /// The see-through layers of one board.
 struct Board {
     /// Upward from it in the scene, one unit long.
@@ -201,8 +208,13 @@ pub(super) fn see_through(draws: &[Draw<'_>], eye: [f32; 3], boxes: &mut Boxes) 
             continue;
         };
         if draw.is_cap {
-            // What is left of the board is behind the plane.
-            add(place, f64::INFINITY, i, Sides::Both);
+            let covers = is_facing(draw.mesh, eye);
+            let at = if covers {
+                f64::INFINITY
+            } else {
+                f64::NEG_INFINITY
+            };
+            add(place, at, i, Sides::Both);
             continue;
         }
         let (low, high) = heights(draw.mesh, board.up, boxes);
@@ -231,7 +243,12 @@ pub(super) fn see_through(draws: &[Draw<'_>], eye: [f32; 3], boxes: &mut Boxes) 
             is_behind(&bodies[*a].0.bounds, &bodies[*b].0.bounds, eye)
         });
         for (at, body) in ordered.into_iter().enumerate() {
-            for i in &bodies[body].1 {
+            let is_covered = |i: &&usize| draws[**i].is_cap && !is_facing(draws[**i].mesh, eye);
+            let list = &bodies[body].1;
+            for i in list.iter().filter(is_covered) {
+                add(place, at as f64, *i, Sides::Both);
+            }
+            for i in list.iter().filter(|i| !is_covered(i)) {
                 if draws[*i].is_cap {
                     add(place, at as f64, *i, Sides::Both);
                 } else {

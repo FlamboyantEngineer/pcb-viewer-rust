@@ -222,8 +222,11 @@ impl Cuts {
     }
 }
 
-/// Which meshes of a highlighted net are cut. They go with those of the board on the same layer.
+/// Which meshes of a highlighted net are cut. They go with those of their board on the same layer.
 fn overlay_cut(clip: Option<&Clip>, scene: &Scene3dData, net: Option<&Scene3dData>) -> Vec<bool> {
+    fn layer(mesh: &CpuMesh) -> (u32, Option<&str>) {
+        (mesh.id.instance, mesh.layer_id())
+    }
     let (Some(clip), Some(net)) = (clip, net) else {
         return Vec::new();
     };
@@ -231,11 +234,9 @@ fn overlay_cut(clip: Option<&Clip>, scene: &Scene3dData, net: Option<&Scene3dDat
         return vec![true; net.meshes.len()];
     }
     let board = scene.meshes.iter().filter(|m| !m.is_model());
-    let cut: HashSet<_> = (board.filter(|m| clip.cuts(m.id)))
-        .map(CpuMesh::layer_id)
-        .collect();
+    let cut: HashSet<_> = (board.filter(|m| clip.cuts(m.id))).map(layer).collect();
     let copper = net.meshes.iter();
-    copper.map(|m| cut.contains(&m.layer_id())).collect()
+    copper.map(|m| cut.contains(&layer(m))).collect()
 }
 
 /// `CUT` in `scene.frag`, beside the numbers of [`super::Surface`].

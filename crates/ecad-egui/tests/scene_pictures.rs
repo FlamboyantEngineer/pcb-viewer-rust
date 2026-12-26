@@ -10,14 +10,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
-use ecad_egui::{Clip, Projection};
+use ecad_egui::{Clip, InstanceLook, Projection};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
 use ecad_model::board::Track;
 use ecad_model::geometry::{Contour, Shape, mm};
 use ecad_model::layer::Layer;
 use pcb_scene3d::mesh::Mesh;
-use pcb_scene3d::{Material, SceneOptions, loaders::NoModels};
+use pcb_scene3d::{Material, SceneOptions, build_scene, loaders::NoModels};
 use screen::{Api, SIZE, Screen};
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 0.7];
@@ -310,6 +310,79 @@ fn a_cut_face_is_solid_and_its_hatch_stands_out_from_it() {
         faces[0] == faces[1] && faces[2] == faces[3],
         "the face is as solid in a clear body"
     );
+}
+
+/// PV-V3D-4.12
+#[test]
+fn a_faded_cover_in_the_scene_of_a_board_is_seen_over_its_parts() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let board = fixture::board(2, 2);
+    let mut scene = build_scene(&board, &SceneOptions::default());
+    let mut cover = Mesh::new("cover", scene.materials.len());
+    cover.prism(
+        &[vec![
+            [-15.0, -15.0],
+            [15.0, -15.0],
+            [15.0, 15.0],
+            [-15.0, 15.0],
+        ]],
+        3.0,
+        5.0,
+    );
+    scene.materials.push(Material::from_srgb_f32(
+        "red",
+        [1.0, 0.0, 0.0, 1.0],
+        0.0,
+        0.5,
+    ));
+    scene.meshes.push(cover);
+    let data = Scene3dData::from_scene(&scene, &board, &mut NoModels);
+    let part = data.meshes.iter().find(|m| m.component.is_some()).unwrap();
+    let (low, high) = part.bounds;
+    let middle = [0, 1].map(|k| f32::midpoint(low[k], high[k]));
+    let mut view = view_of(data);
+    view.camera.preset(ViewPreset::Top);
+    let look = InstanceLook {
+        opacity: 0.8,
+        ..InstanceLook::default()
+    };
+    view.set_instance_look(0, look);
+    let picture = screen.picture(&mut view, &BTreeSet::new());
+    let seen = picture.at(view.project([middle[0], middle[1], 5.0]).unwrap());
+    assert!(seen[0] > 150 && seen[1] < 60, "{seen:?}");
+}
+
+/// PV-V3D-4.12
+#[test]
+fn a_faded_part_covers_its_cut_face_when_that_is_behind_it() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let body = block("block", [-10.0; 3], [10.0; 3], [0.8, 0.8, 0.8, 1.0]);
+    let mut board = two_sided();
+    for mesh in &mut board.meshes {
+        mesh.color = [0.8, 0.8, 0.8, 1.0];
+    }
+    for (part, distance, far) in [(body, 60.0, 60), (board, 8.0, 60)] {
+        let mut view = cut_view(assembled(&[(&part, [0.0; 3])]), [0.0; 3], distance);
+        let look = InstanceLook {
+            opacity: 0.7,
+            ..InstanceLook::default()
+        };
+        view.set_instance_look(1, look);
+        // How much the hatch stands out, from the side that is open and from the other one.
+        let [open, closed] = [-90.0, 90.0].map(|yaw| {
+            view.camera.yaw = yaw;
+            let picture = screen.picture(&mut view, &BTreeSet::new());
+            let middle = view.project([0.0; 3]).unwrap();
+            let mut face: Vec<u8> = (picture.around(middle, far).iter()).map(|p| p[1]).collect();
+            face.sort_unstable();
+            face[face.len() * 19 / 20] - face[face.len() / 20]
+        });
+        assert!(open > 40 && closed < open / 2, "{open} {closed}");
+    }
 }
 
 /// PV-FIELD-24.4

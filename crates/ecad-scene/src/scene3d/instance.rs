@@ -18,13 +18,16 @@ type Box3 = ([f32; 3], [f32; 3]);
 /// How many vertices of a mesh share a box in [`Part::blocks`].
 const BLOCK: usize = 64;
 
+/// Reading fewer vertices than this takes less time than finding those that count.
+const LARGE: usize = 64 * BLOCK;
+
 /// A mesh as the appended scene had it.
 #[derive(Debug, Clone)]
 pub(super) struct Part {
     pub transform: [f32; 16],
     pub bounds: Box3,
     pub coats: Coats,
-    /// The boxes around each [`BLOCK`] vertices in the mesh's own frame, made when it is first moved.
+    /// The boxes around each [`BLOCK`] vertices of a [`LARGE`] mesh in its own frame, made when it is first moved.
     /// They tell which vertices can be the outermost ones of the turned mesh.
     blocks: OnceLock<Arc<[Box3]>>,
 }
@@ -39,9 +42,12 @@ impl Part {
         }
     }
 
-    /// [`exact`] for the mesh of this part, without reading every vertex each time.
+    /// [`exact`] for the mesh of this part, without reading every vertex of a large one each time.
     fn exact(&self, mesh: &CpuMesh, by: &[f32; 16]) -> Box3 {
         let vertices = mesh.vertices.as_chunks::<6>().0;
+        if vertices.len() < LARGE {
+            return exact(mesh, by);
+        }
         let own = |chunk: &[[f32; 6]], out: &mut Box3, by: Option<&[f32; 16]>| {
             #[cfg(test)]
             READ.set(READ.get() + chunk.len());
@@ -58,7 +64,7 @@ impl Part {
             });
             boxes.collect()
         });
-        let reach: Vec<Box3> = blocks.iter().map(|b| padded(&turned(b, by))).collect();
+        let reach: Vec<Box3> = blocks.iter().map(|b| padded(&around(b, by))).collect();
         let mut out = EMPTY_BOX;
         let read = |i: usize, out: &mut Box3| {
             if let Some(chunk) = vertices.chunks(BLOCK).nth(i) {
@@ -155,6 +161,16 @@ fn turned(b: &Box3, by: &[f32; 16]) -> Box3 {
         grow(&mut out, apply(by, p));
     }
     out
+}
+
+/// As [`turned`] for a box that is not empty, by its middle and its half sides in place of its corners.
+fn around((low, high): &Box3, by: &[f32; 16]) -> Box3 {
+    let middle = apply(by, [0, 1, 2].map(|k| f32::midpoint(low[k], high[k])));
+    let half = [0, 1, 2].map(|k| (high[k] - low[k]) / 2.0);
+    let reach = [0, 1, 2]
+        .map(|i| by[i].abs() * half[0] + by[4 + i].abs() * half[1] + by[8 + i].abs() * half[2]);
+    let end = |sign: f32| [0, 1, 2].map(|i| middle[i] + sign * reach[i]);
+    (end(-1.0), end(1.0))
 }
 
 /// Makes a box hold another one, which may be empty.

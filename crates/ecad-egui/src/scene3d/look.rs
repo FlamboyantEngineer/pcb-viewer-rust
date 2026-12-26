@@ -15,7 +15,8 @@ pub(super) fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
 /// Whether a wireframe leaves a mesh out: what lies on or in a board. The triangles of its copper, mask,
 /// print and holes would hide the shapes that a wireframe is for.
 fn is_left_out(wireframe: bool, m: &CpuMesh) -> bool {
-    wireframe && !m.is_model() && !is_laminate(m)
+    // Without a material of a board it is another body in its scene.
+    wireframe && !m.is_model() && m.surface != Surface::Model && !is_laminate(m)
 }
 
 /// Whether a mesh is the body of a board, or of a rigid or flexible region of one.
@@ -288,6 +289,12 @@ mod tests {
             );
             assert_eq!(view.frame_look().leaves_out(&board), !is_drawn);
         }
+        // A body put into the scene of a board beside its layers, such as a housing, is on the board's layer.
+        let mut housing = mesh(None, 0.0);
+        housing.layer = super::super::SceneLayer::Board;
+        housing.surface = Surface::Model;
+        assert!(view.frame_look().lines(&housing, housing.color).is_some());
+        assert!(!view.frame_look().leaves_out(&housing));
         let mut invisible = mesh(Some(1), 0.0);
         invisible.color[3] = 0.0;
         assert_eq!(view.frame_look().lines(&invisible, invisible.color), None);
