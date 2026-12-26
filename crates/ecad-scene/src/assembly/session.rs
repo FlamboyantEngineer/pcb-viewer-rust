@@ -210,6 +210,11 @@ impl DragState {
 
 /// An axis of the scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Axis {
     /// To the right on a board seen from the top.
     X,
@@ -230,6 +235,16 @@ impl Axis {
             Self::X => 0,
             Self::Y => 1,
             Self::Z => 2,
+        }
+    }
+
+    /// The one after it: Y after X, and X after Z.
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::X => Self::Y,
+            Self::Y => Self::Z,
+            Self::Z => Self::X,
         }
     }
 

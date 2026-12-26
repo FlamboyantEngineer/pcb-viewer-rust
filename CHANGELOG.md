@@ -92,6 +92,9 @@ fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPl
 }
 ```
 
+`AxisSection` is a section by the numbers that a person types: across an axis, with two angles from there. It takes the
+same events with `follow` and keeps the numbers that it was given.
+
 ### Looks, the unit and the view cube
 
 | Before | Now |
@@ -225,11 +228,11 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
   `measure::{MeasureSession, MeasureStage, Annotations}` are the steps of the two tools; `contact::clearances` and
-  `contact::bodies_of` check a scene, and `Clearances::body` names the bodies of a pair; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
+  `contact::bodies_of` check a scene, `contact::ClearanceChecker` checks one again after each move, and `Clearances::body` names the bodies of a pair; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
   `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give its
   geometry.
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
-  `Query`, `Annotation` and `SectionPlane`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
+  `Query`, `Annotation`, `SectionPlane` and `AxisSection`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
   built again, as long as `Features::VERSION` is the same.
 - **Dimensions that come back**: `Scene3dView::restore_annotation` puts back a saved `Annotation::query`, also while a
   part of it is missing, and `rebind_annotations` says that a part that was loaded again has the saved geometry.

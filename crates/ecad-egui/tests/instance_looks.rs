@@ -448,7 +448,14 @@ fn a_new_view_of_an_isolated_part_is_framed_on_it() {
     shown.view.set_instance_look(1, ghost());
     shown.view.fit();
     shown.frame();
-    assert!(shown.view.camera.target[0].abs() < 1e-3, "ghosts are seen");
+    let camera = |shown: &Shown| (shown.view.camera.target[0], shown.view.camera.distance);
+    let (target, distance) = camera(&shown);
+    assert!((target - 20.0).abs() < 1e-3, "ghosts are only around it");
+    assert!(distance < far * 0.8);
+    shown.view.set_instance_look(2, ghost());
+    shown.view.fit();
+    shown.frame();
+    assert!(camera(&shown).0.abs() < 1e-3, "there are only ghosts");
 }
 
 /// PV-V3D-3.4, PV-V3D-6.3

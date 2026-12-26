@@ -131,7 +131,10 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
   of other instances, where they are now. It gives the report and the names of the bodies as for measuring;
   `Clearances::body` turns a number of the report into such a name. Bodies
   without usable geometry are in the report with the reason. Bodies of one instance are not checked with each other.
-  Copies of a part share their geometry within a call. A host that asks after each move keeps an `Assembly`.
+  Copies of a part share their geometry within a call.
+- **6.9** `ClearanceChecker` does the same for a scene that is checked again and again, as after each move. It keeps the
+  geometry of the bodies and what is known of each pair, and looks only at what is new, was moved or has other
+  buffers. What is gone from the scene is let go. The answers are those of a check from nothing.
 
 ## PV-CONTACT-7 Size
 

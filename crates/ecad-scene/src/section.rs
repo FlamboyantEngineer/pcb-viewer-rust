@@ -1,8 +1,9 @@
 //! Where a section through a scene lies.
 
-use ecad_field::geometry::{V3, dot, scaled};
+use ecad_field::geometry::{V3, add, dot, scaled, sub};
 use ecad_field::{FieldError, Plane};
 
+use crate::assembly::Axis;
 use crate::scene3d::{OrbitCamera, Scene3dData, cut};
 
 /// What the handles of a plane did.
@@ -144,14 +145,8 @@ impl SectionPlane {
             ..Self::default()
         };
         let axis = section.axis();
-        let (low, high) = scene.bounds;
-        if low[0] <= high[0] {
-            let middle = [0, 1, 2].map(|k| f64::midpoint(f64::from(low[k]), f64::from(high[k])));
-            section.offset = dot(middle, axis);
-        }
-        let (_, ahead) = camera.ray([0.0, 0.0], 1.0);
-        let ahead = ahead.map(f64::from);
-        section.reversed = (section.plane()).is_ok_and(|p| dot(p.normal(), ahead) > 0.0);
+        section.offset = dot(middle(scene), axis);
+        section.reversed = (section.plane()).is_ok_and(|p| is_seen_from_behind(&p, camera));
         section
     }
 
@@ -201,6 +196,161 @@ impl SectionPlane {
     }
 }
 
+/// The middle of a scene, or the origin when nothing is in it.
+fn middle(scene: &Scene3dData) -> V3 {
+    let (low, high) = scene.bounds;
+    if low[0] > high[0] {
+        return [0.0; 3];
+    }
+    [0, 1, 2].map(|k| f64::midpoint(f64::from(low[k]), f64::from(high[k])))
+}
+
+fn is_seen_from_behind(plane: &Plane, camera: &OrbitCamera) -> bool {
+    let (_, ahead) = camera.ray([0.0, 0.0], 1.0);
+    dot(plane.normal(), ahead.map(f64::from)) > 0.0
+}
+
+/// A section by the numbers that a person types: across an axis of the scene, and turned from there by an
+/// angle about each of the two other axes. It is plain data for a host to keep, and has the numbers that were
+/// given, not others that mean the same plane.
+///
+/// ```
+/// use ecad_scene::assembly::Axis;
+/// use ecad_scene::section::AxisSection;
+///
+/// let mut section = AxisSection::across(Axis::Z);
+/// section.offset = 2.0;
+/// section.angles = [30.0, 0.0];
+/// let normal = section.plane()?.normal();
+/// assert!((normal[2] - 30_f64.to_radians().cos()).abs() < 1e-12);
+/// # Ok::<(), ecad_field::FieldError>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub struct AxisSection {
+    /// The axis that it is square to while both angles are 0.
+    pub axis: Axis,
+    /// How far its direction is turned about each of [`Self::turns_about`], counter-clockwise in degrees. The
+    /// turn about the second is made first, so that both axes stay where they are.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub angles: [f64; 2],
+    /// How far it is from the origin along [`Self::direction`], in millimetres. Without a turn it is the
+    /// coordinate on the axis.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub offset: f64,
+    /// Whether what a clip takes away is on the side where the coordinate is less.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub reversed: bool,
+}
+
+impl AxisSection {
+    /// The section across an axis through the origin.
+    #[must_use]
+    pub fn across(axis: Axis) -> Self {
+        Self {
+            axis,
+            angles: [0.0; 2],
+            offset: 0.0,
+            reversed: false,
+        }
+    }
+
+    /// The section through the middle of a scene that opens it for a camera, as
+    /// [`SectionPlane::through_middle`].
+    #[must_use]
+    pub fn through_middle(axis: Axis, scene: &Scene3dData, camera: &OrbitCamera) -> Self {
+        let mut section = Self::across(axis);
+        section.center(scene);
+        section.reversed = (section.plane()).is_ok_and(|p| is_seen_from_behind(&p, camera));
+        section
+    }
+
+    /// The axes of the two angles.
+    #[must_use]
+    pub fn turns_about(&self) -> [Axis; 2] {
+        [self.axis.next(), self.axis.next().next()]
+    }
+
+    /// The direction in which [`Self::offset`] grows.
+    #[must_use]
+    pub fn direction(&self) -> V3 {
+        let [(sin, cos), (up, level)] = self.angles.map(|a| a.to_radians().sin_cos());
+        let [first, second] = self.turns_about().map(Axis::direction);
+        let parts = [
+            scaled(self.axis.direction(), level * cos),
+            scaled(first, up),
+            scaled(second, -level * sin),
+        ];
+        parts.into_iter().fold([0.0; 3], add)
+    }
+
+    /// The plane, with its normal toward the side that a clip takes away.
+    ///
+    /// # Errors
+    /// [`FieldError::Transform`] when a number is not finite.
+    pub fn plane(&self) -> Result<Plane, FieldError> {
+        let direction = self.direction();
+        let side = if self.reversed { -1.0 } else { 1.0 };
+        Plane::across(scaled(direction, self.offset), scaled(direction, side))
+    }
+
+    /// Moves it to the middle of a scene.
+    pub fn center(&mut self, scene: &Scene3dData) {
+        self.offset = dot(middle(scene), self.direction());
+    }
+
+    /// Gives it other angles. The point of it that is nearest to the middle of the scene stays in it.
+    pub fn turn(&mut self, angles: [f64; 2], scene: &Scene3dData) {
+        let (center, before) = (middle(scene), self.direction());
+        let away = dot(center, before) - self.offset;
+        let stays = sub(center, scaled(before, away));
+        self.angles = angles;
+        self.offset = dot(stays, self.direction());
+    }
+
+    /// Takes the place of a plane. It keeps its axis and its side, and with them angles that go on from those it
+    /// has.
+    pub fn set_plane(&mut self, plane: &Plane) {
+        self.take(plane);
+    }
+
+    /// As [`Self::set_plane`]. Whether it was turned.
+    fn take(&mut self, plane: &Plane) -> bool {
+        let side = if self.reversed { -1.0 } else { 1.0 };
+        let direction = scaled(plane.normal(), side);
+        let is_turned = dot(direction, self.direction()) <= 1.0 - 1e-12;
+        if is_turned {
+            let [first, second] = self.turns_about().map(Axis::direction);
+            let [a, b, c] = [self.axis.direction(), first, second].map(|k| dot(direction, k));
+            // Along the first axis itself, a turn about it changes nothing.
+            if a.hypot(c) > 1e-9 {
+                self.angles[0] = rounded((-c).atan2(a).to_degrees(), 1e9);
+            }
+            self.angles[1] = rounded(b.clamp(-1.0, 1.0).asin().to_degrees(), 1e9);
+        }
+        self.offset = rounded(dot(plane.origin(), self.direction()), 1e9);
+        is_turned
+    }
+
+    /// Goes along with the handles of [`Self::plane`], as [`SectionPlane::follow`] without heights to snap to. A
+    /// commit changes nothing.
+    pub fn follow(&mut self, event: &PlaneEvent) {
+        match event {
+            PlaneEvent::Previewed { plane, .. } => {
+                if !self.take(plane) {
+                    self.offset = rounded(self.offset, 1e3);
+                }
+            }
+            PlaneEvent::Cancelled { plane } => self.set_plane(plane),
+            PlaneEvent::Began | PlaneEvent::Committed { .. } => {}
+        }
+    }
+}
+
 fn rounded(value: f64, digits: f64) -> f64 {
     (value * digits).round() / digits
 }
@@ -238,6 +388,9 @@ pub fn layer_heights(scene: &Scene3dData) -> Vec<LayerHeight> {
 
 #[cfg(test)]
 mod tests {
+    use pcb_scene3d::Material;
+    use pcb_scene3d::mesh::Mesh;
+
     use super::*;
 
     fn at(facing: Facing, offset: f64, reversed: bool) -> Plane {
@@ -345,5 +498,86 @@ mod tests {
         let mut back = turned;
         back.reset();
         assert_eq!(back, SectionPlane::default());
+    }
+
+    /// PV-FIELD-26.9
+    #[test]
+    fn a_section_across_an_axis_keeps_the_numbers_that_were_typed() {
+        let close = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+        let turned = |v: V3, about: Axis, degrees: f64| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let (u, w) = (about.next().index(), about.next().next().index());
+            let mut out = v;
+            out[u] = v[u] * cos - v[w] * sin;
+            out[w] = v[u] * sin + v[w] * cos;
+            out
+        };
+        for axis in Axis::ALL {
+            for reversed in [false, true] {
+                let straight = AxisSection {
+                    offset: 3.0,
+                    reversed,
+                    ..AxisSection::across(axis)
+                };
+                let side = if reversed { -1.0 } else { 1.0 };
+                let normal = straight.plane().unwrap().normal();
+                assert!(close(normal, scaled(axis.direction(), side)));
+                for angles in [[30.0, 0.0], [0.0, -20.0], [-75.0, 50.0], [120.0, 10.0]] {
+                    let section = AxisSection { angles, ..straight };
+                    // First about the second axis, then about the first, both where they are.
+                    let [first, second] = section.turns_about();
+                    let way = turned(axis.direction(), second, angles[1]);
+                    let way = turned(way, first, angles[0]);
+                    assert!(close(section.direction(), way), "{axis:?} {angles:?}");
+                    let plane = section.plane().unwrap();
+                    let mut found = straight;
+                    found.set_plane(&plane);
+                    for (a, b) in found.angles.iter().zip(angles) {
+                        assert!((a - b).abs() < 1e-6, "{found:?}");
+                    }
+                    assert!((found.offset - 3.0).abs() < 1e-9 && found.reversed == reversed);
+                }
+            }
+        }
+        // Numbers that say the same in another way stay as they were given.
+        let mut steep = AxisSection::across(Axis::Z);
+        steep.angles = [10.0, 120.0];
+        let before = steep;
+        steep.follow(&PlaneEvent::Previewed {
+            plane: steep.plane().unwrap().moved(1.25),
+            reach: 0.1,
+        });
+        assert_eq!((steep.angles, steep.offset), (before.angles, 1.25));
+        // Square to the axis of the first angle that one means nothing, and stays.
+        steep.angles = [25.0, 0.0];
+        steep.set_plane(&Plane::across([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap());
+        assert_eq!((steep.angles, steep.offset), ([25.0, 90.0], 1.0));
+        steep.offset = f64::NAN;
+        assert_eq!(steep.plane(), Err(FieldError::Transform));
+    }
+
+    /// PV-FIELD-26.9
+    #[test]
+    fn a_section_across_an_axis_turns_about_what_is_under_the_middle() {
+        let block = Mesh::block("block", [0.0; 3], [20.0, 10.0, 4.0]);
+        let metal = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+        let scene = Scene3dData::from_meshes([(block, metal)]);
+        let camera = OrbitCamera::default();
+        let mut section = AxisSection::through_middle(Axis::Z, &scene, &camera);
+        assert_eq!(
+            (section.offset, section.reversed),
+            (2.0, false),
+            "seen from above"
+        );
+        section.offset = 3.0;
+        section.turn([30.0, 0.0], &scene);
+        section.turn([30.0, 20.0], &scene);
+        let plane = section.plane().unwrap();
+        assert!(plane.distance([10.0, 5.0, 3.0]).abs() < 0.2, "{section:?}");
+        section.turn([0.0, 0.0], &scene);
+        section.center(&scene);
+        assert_eq!(section.offset, 2.0);
+        let empty = AxisSection::through_middle(Axis::X, &Scene3dData::default(), &camera);
+        assert_eq!(empty.offset, 0.0);
     }
 }

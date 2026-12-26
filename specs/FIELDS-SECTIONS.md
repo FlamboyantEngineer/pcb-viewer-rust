@@ -156,6 +156,10 @@ points to.
   same ways (PV-ASM-3.6). The wheel and the other buttons over a handle are the camera's. While faces are chosen,
   in align and Measure mode, the frame stays and has no handles.
 - **26.8** With the feature `serde` a `SectionPlane` is saved. What a file lacks has its default.
+- **26.9** `AxisSection` is a section by the numbers that a person types: across X, Y or Z, an angle about each of the
+  two other axes, its place along its direction and its side. It keeps the numbers that it was given, also those that say
+  the same in another way. `turn` keeps the point under the middle of the scene in the plane, `follow` and `set_plane` take
+  a plane and go on from the axis and the side it has, and turning the side round moves nothing. With `serde` it is saved.
 
 ## PV-FIELD-27 The section view
 

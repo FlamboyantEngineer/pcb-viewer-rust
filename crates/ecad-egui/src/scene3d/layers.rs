@@ -179,18 +179,20 @@ impl Scene3dView {
         }
     }
 
-    /// The box around the instances that are not hidden, or around all when all are.
+    /// The box around what is shown and can be pointed at. Without any of that it is around what is shown,
+    /// and around all when nothing is.
     pub(super) fn shown_bounds(&self) -> ([f32; 3], [f32; 3]) {
         if self.given.looks.all().is_empty() {
             return self.data.bounds;
         }
-        let shown = (self.data.meshes.iter()).filter(|m| self.given.looks.seen(m.id) > 0.0);
-        let bounds = instance::joined(shown.map(|m| &m.bounds));
-        if bounds == EMPTY_BOX {
-            self.data.bounds
-        } else {
-            bounds
-        }
+        let looks = &self.given.looks;
+        let around = |is_in: &dyn Fn(&CpuMesh) -> bool| {
+            let shown = (self.data.meshes.iter()).filter(|m| looks.seen(m.id) > 0.0 && is_in(m));
+            let bounds = instance::joined(shown.map(|m| &m.bounds));
+            (bounds != EMPTY_BOX).then_some(bounds)
+        };
+        let found = around(&|m| looks.is_pickable(m.id.instance)).or_else(|| around(&|_| true));
+        found.unwrap_or(self.data.bounds)
     }
 
     pub(super) fn filter(&self) -> Filter {

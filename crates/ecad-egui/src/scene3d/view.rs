@@ -449,7 +449,8 @@ impl Scene3dView {
         self.gpu.lock().is_ok_and(|g| g.is_refused())
     }
 
-    /// Frames the scene on the next frame, without the instances that are hidden.
+    /// Frames the scene on the next frame, without the instances that are hidden. Those that the pointer goes
+    /// through ([`InstanceLook::pickable`](super::InstanceLook::pickable)) are only there for the others, and count when there is nothing else.
     pub fn fit(&mut self) {
         self.picture.fitted = false;
     }
