@@ -69,7 +69,8 @@ points to.
 - **24.3** Drawing, the wireframe, a highlight, the pins, component picks and probes ask the same
   question. A ray passes through what is taken away and meets the first thing that is left, in both
   projections, from below and on a board that is turned.
-- **24.4** A cut through a body has a face in a muted colour of the body, with a hatch that no value has.
+- **24.4** A cut through a body has a face in a muted colour of the body, with a hatch that no value has:
+  dark lines on a light face and light ones on a dark face, leaning the other way in the next part.
   The hatch lies on the face and does not follow the screen. A body that gets another colour gives it to
   its cut face.
   A probe on it has `cut_face` and no value.

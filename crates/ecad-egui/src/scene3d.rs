@@ -9,6 +9,7 @@ mod cube;
 pub(crate) mod cut;
 mod edit;
 mod fields;
+mod flat;
 mod gizmo;
 pub(crate) mod grid;
 mod handle;
@@ -2653,7 +2654,10 @@ mod gl {
                         let Some(up) = self.buffers.get_mut(&key) else {
                             continue;
                         };
-                        let pattern = painted.map_or(0, |look| look.pattern);
+                        let pattern = match cap {
+                            Some(_) => super::cut::lean(m.id),
+                            None => painted.map_or(0, |look| look.pattern),
+                        };
                         gl.uniform_1_i32(u.pattern.as_ref(), pattern);
                         let period = match cap {
                             Some(_) => super::cut::hatch(data.bounds),

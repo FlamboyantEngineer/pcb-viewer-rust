@@ -7,6 +7,7 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2,
 };
 
+use super::flat::flat_polygon;
 use super::{OrbitCamera, Scene3dView, ViewPreset, cross, dot};
 
 /// The side of the square that the cube turns in, in points.
@@ -17,7 +18,12 @@ const HALF: f32 = 27.0;
 const BESIDE: f32 = 1.12;
 /// Where the line of an axis ends and where its name is, from the middle of the cube.
 const AXIS_END: f32 = 1.5;
-const AXIS_NAME: f32 = 1.77;
+/// From the end of the line of an axis to its name.
+const TO_NAME: f32 = 0.27;
+/// The farthest from the middle of the cube that a name is, to a side of the screen or up and down.
+const NAME_REACH: f32 = 2.35;
+/// Room around the middle of a name.
+const NAME_ROOM: f32 = 0.24;
 /// The axes: the name, the way and the colour.
 const AXES: [(&str, usize, Color32); 3] = [
     ("X", 0, Color32::from_rgb(0xe5, 0x48, 0x4d)),
@@ -119,6 +125,13 @@ fn nearest(way: [f32; 3]) -> CubePlace {
         found = true;
         if v < 0.0 { -1 } else { 1 }
     })
+}
+
+/// A point of the line of an axis: all of them pass the same corner, front left and below.
+fn axis_point(axis: usize, along: f32) -> [f32; 3] {
+    let mut p = [-BESIDE; 3];
+    p[axis] = along;
+    p
 }
 
 /// The sides: the name, the way out, and the ways to the right and up of who looks at it.
@@ -334,11 +347,11 @@ impl Scene3dView {
             let fill = base.lerp_to_gamma(ink, 0.05 + 0.13 * (1.0 - facing));
             let square = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
             let outline = square.map(|(x, y)| self.cube_point(room, on(axes, x, y)));
-            painter.add(Shape::convex_polygon(outline.to_vec(), fill, edge));
+            painter.add(flat_polygon(outline.to_vec(), fill, edge));
             for (_, corners) in cells(axes).filter(|(place, _)| Some(*place) == self.cube_hot) {
                 let corners = corners.map(|p| self.cube_point(room, p)).to_vec();
                 let hot = visuals.selection.bg_fill;
-                painter.add(Shape::convex_polygon(corners, hot, Stroke::NONE));
+                painter.add(flat_polygon(corners, hot, Stroke::NONE));
             }
             self.paint_name(
                 &painter,
@@ -352,42 +365,51 @@ impl Scene3dView {
         }
     }
 
-    /// Where an axis is drawn: the point where its line begins, beside an edge of the cube, and whether
-    /// the line is before the cube. They leave from the upright edge at the front left.
-    fn axis_line(&self, axis: usize) -> ([f32; 3], bool) {
-        let (_, forward, _, _) = self.camera.basis();
-        let is_above = forward[2] <= 0.0;
-        // X and Y run along the edge below when they come towards a viewer above, and along the upper one
-        // when they go away. So the name is beside the cube, and not behind it.
-        let is_coming = forward[axis] < 0.0;
-        let is_low = axis == 2 || is_coming == is_above;
-        let mut corner = [-BESIDE, -BESIDE, if is_low { -BESIDE } else { BESIDE }];
-        if axis == 2 && !is_above && forward[0] < 0.0 && forward[1] < 0.0 {
-            // From below and behind, the cube would hide that edge and the name.
-            corner = [BESIDE, BESIDE, -BESIDE];
-        }
+    /// The end of the line of an axis from the corner where they all begin, front left and below, and
+    /// whether the line is before the cube. A line behind the cube goes on until its name comes out.
+    /// `None` when it would leave the room of the cube before.
+    fn axis_end(&self, axis: usize) -> Option<(f32, bool)> {
+        let (_, forward, right, up) = self.camera.basis();
         // A line beside the cube is before it when it lies beyond a side that is seen.
         let is_before = [0, 1, 2]
             .into_iter()
-            .any(|k| k != axis && corner[k] * forward[k] < -0.02);
-        (corner, is_before)
+            .any(|k| k != axis && forward[k] > 0.02);
+        if is_before {
+            return Some((AXIS_END, true));
+        }
+        let room = Self::view_cube_room(Rect::ZERO);
+        let ends = (0..60u8).map(|step| 1.2 + 0.05 * f32::from(step));
+        let is_clear = |name: [f32; 3]| {
+            let middle = self.cube_point(room, name);
+            (0..8u8).all(|k| {
+                let around = Vec2::angled(f32::from(k) * std::f32::consts::FRAC_PI_4);
+                let p = middle + around * NAME_ROOM * HALF;
+                self.cube_place_at(room, p).is_none()
+            })
+        };
+        let is_near = |name: [f32; 3]| {
+            let (x, y) = (dot(name, right), dot(name, up));
+            x.abs().max(y.abs()) <= NAME_REACH
+        };
+        let found = ends
+            .map(|end| (end, axis_point(axis, end + TO_NAME)))
+            .find(|(_, name)| is_clear(*name))
+            .filter(|(_, name)| is_near(*name))
+            .map(|(end, _)| (end, false));
+        // One that comes straight at the viewer ends before the cube.
+        found.or_else(|| (forward[axis] < -0.75).then_some((AXIS_END, true)))
     }
 
     /// Draws the axes that are before the cube, or those behind it.
     fn paint_axes(&self, painter: &Painter, room: Rect, before: bool) {
         for (name, axis, color) in AXES {
-            let (corner, is_before) = self.axis_line(axis);
-            if is_before != before {
+            let Some((end, _)) = self.axis_end(axis).filter(|(_, is)| *is == before) else {
                 continue;
-            }
-            let at = |along: f32| {
-                let mut p = corner;
-                p[axis] = along;
-                self.cube_point(room, p)
             };
-            painter.line_segment([at(-BESIDE), at(AXIS_END)], Stroke::new(1.8, color));
+            let at = |along: f32| self.cube_point(room, axis_point(axis, along));
+            painter.line_segment([at(-BESIDE), at(end)], Stroke::new(1.8, color));
             let font = FontId::proportional(12.0);
-            painter.text(at(AXIS_NAME), Align2::CENTER_CENTER, name, font, color);
+            painter.text(at(end + TO_NAME), Align2::CENTER_CENTER, name, font, color);
         }
     }
 
@@ -569,25 +591,32 @@ mod tests {
 
     /// PV-V3D-3.9
     #[test]
-    fn the_cube_hides_no_name_of_an_axis() {
-        let room = Rect::from_min_size(Pos2::ZERO, Vec2::splat(ROOM));
+    fn the_names_of_the_axes_come_out_from_behind_the_cube() {
+        let room = Scene3dView::view_cube_room(Rect::ZERO);
         let mut view = Scene3dView::new(super::super::Scene3dData::default().into());
         for yaw in (0..360u16).step_by(15) {
             for pitch in [-60, -35, -10, 0, 10, 35, 60i8] {
                 view.camera.yaw = f32::from(yaw) + 1.0;
                 view.camera.pitch = f32::from(pitch);
+                let (_, forward, _, _) = view.camera.basis();
                 for (name, axis, _) in AXES {
-                    let (mut p, is_before) = view.axis_line(axis);
-                    p[axis] = AXIS_NAME;
-                    let at = view.cube_point(room, p);
+                    let Some((end, is_before)) = view.axis_end(axis) else {
+                        // Only one that goes nearly straight away from the viewer.
+                        assert!(forward[axis] > 0.75, "{name} at {yaw} {pitch}");
+                        continue;
+                    };
+                    let at = view.cube_point(room, axis_point(axis, end + TO_NAME));
                     let is_hidden = !is_before && view.cube_place_at(room, at).is_some();
                     assert!(!is_hidden, "{name} at {yaw} {pitch}");
-                    assert!(
-                        room.shrink(4.0).contains(at),
-                        "{name} at {yaw} {pitch}: {at:?}"
-                    );
+                    assert!(room.contains(at), "{name} at {yaw} {pitch}: {at:?}");
                 }
             }
         }
+        // The first look at a scene has all three.
+        view.camera = OrbitCamera::default();
+        assert!(
+            AXES.iter()
+                .all(|(_, axis, _)| view.axis_end(*axis).is_some())
+        );
     }
 }
