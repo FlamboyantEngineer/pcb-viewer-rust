@@ -123,6 +123,16 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
     flag.
 - **3.10** In the KiCad style, text above or below a pin is anchored 0.3556 mm (14 mil)
   from the pin centre line. This matches KiCad 11 SVG plots with the default 6 mil line.
+- **3.11** In the KiCad style a stacked pin (PV-SCH-4.7) shows its numbers as KiCad 10 and 11 do:
+  - all of them in brackets on one line, if that is no longer than the pin or 1.27 mm, or the list is one range;
+  - else one below the other, 1.3 text heights apart, between two braces. The column is above the pin, left of a
+    vertical one, and changes sides with a mirrored symbol. Below a name on the pin it stays below;
+  - or, as the symbol asks, the lowest number alone, with an icon of three bars, with the icon and the
+    count in smaller figures, or the icon alone. A line longer than the pin moves toward its free end;
+  - the icon is also drawn beside the pin name when the symbol asks for it.
+- **3.12** In the Altium style a pin with `pad_numbers` shows those pads, separated by commas, in place of its
+  number, and its own number in grey on the other side of the line. Altium's documentation gives the grey
+  number but not its place.
 
 ## PV-DRAW-4 Picking
 
