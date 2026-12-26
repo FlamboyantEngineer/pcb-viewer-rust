@@ -1160,9 +1160,9 @@ fn an_idle_section_view_asks_for_no_frame() {
 
 #[test]
 fn large_bodies_are_cut_over_several_frames() {
-    // Three columns of thin rings, 200 000 triangles each.
-    let mut built = pcb_scene3d::Scene::default();
-    for i in 0..3_u8 {
+    // Three columns of thin rings, 200 000 triangles each, as three parts.
+    let gray = [0.7, 0.7, 0.7, 1.0];
+    let column = |i: u8| {
         let mut mesh = Mesh::new(format!("column_{i}"), 0);
         let round = (0..50_u8).map(|k| {
             let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / 50.0).sin_cos();
@@ -1173,11 +1173,13 @@ fn large_bodies_are_cut_over_several_frames() {
             let z = f64::from(k) * 0.002;
             mesh.wall(&round, z, z + 0.002, true);
         }
-        built.meshes.push(mesh);
-    }
-    let gray = [0.7, 0.7, 0.7, 1.0];
-    (built.materials).push(Material::from_srgb_f32("metal", gray, 0.9, 0.3));
-    let data = Scene3dData::from_scene(&built, &Board::default(), &mut NoModels);
+        Scene3dData::from_meshes([(mesh, Material::from_srgb_f32("metal", gray, 0.9, 0.3))])
+    };
+    let columns = [0, 1, 2].map(column);
+    let parts = (1..)
+        .zip(&columns)
+        .map(|(i, part)| (i, part, Transform::IDENTITY));
+    let data = Scene3dData::assembled(parts).unwrap();
     let mut shown = Shown {
         harness: Harness::new(),
         view: Scene3dView::new(Arc::new(data)),
@@ -1202,7 +1204,7 @@ fn large_bodies_are_cut_over_several_frames() {
         let more = shown.harness.ctx.has_requested_repaint();
         faces.push((seen.iter().filter(|s| **s).count(), more));
     }
-    assert_eq!(faces[0], (2, true), "{faces:?}");
+    assert_eq!(faces[0], (1, true), "{faces:?}");
     assert_eq!(faces[2].0, 3, "{faces:?}");
 }
 
@@ -1526,4 +1528,57 @@ fn a_click_on_the_cube_turns_the_view_gently() {
     let own = shown.view.camera;
     shown.settle();
     assert_eq!(shown.view.camera, own);
+}
+
+/// PV-FIELD-24.10: a view that no longer cuts holds nothing of a scene it no longer shows.
+#[test]
+fn a_view_forgets_the_scene_that_was_cut() {
+    let old = scene();
+    let held = Arc::clone(&old.meshes[0].vertices);
+    let mut shown = Shown::new(Arc::new(old));
+    let level = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    shown.view.clip = Some(Clip::new(level));
+    shown.frame();
+    assert!(Arc::weak_count(&held) > 0);
+    shown.view.clip = None;
+    shown.frame();
+    shown.view.set_data(Arc::new(scene()));
+    shown.frame();
+    assert_eq!(Arc::weak_count(&held), 0);
+}
+
+/// PV-FIELD-24.4: the file reader gives a solid with one painted face as two open meshes.
+#[test]
+fn a_solid_with_a_painted_face_shows_no_inside_when_it_is_cut() {
+    let around = ring([[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]]);
+    let (mut body, mut top) = (Mesh::new("step0", 0), Mesh::new("step1", 0));
+    body.wall(&around, 0.0, 10.0, true);
+    body.flat(std::slice::from_ref(&around), 0.0, false);
+    top.flat(&[around], 10.0, true);
+    let paint = |c| Material::from_srgb_f32("paint", c, 0.0, 0.5);
+    let gray = paint([0.6, 0.6, 0.6, 1.0]);
+    let data = Scene3dData::from_meshes([(body, gray), (top, paint([0.9, 0.1, 0.1, 1.0]))]);
+    let data = Arc::new(data);
+    let plane = Plane::across([0.0, 0.0, 5.0], [0.0, -1.0, 0.0]).unwrap();
+    let mut shown = Shown::new(Arc::clone(&data));
+    shown.view.camera.preset(ViewPreset::Front);
+    shown.view.clip = Some(Clip::new(plane));
+    shown.frame();
+    let at = shown.view.project([1.0, 0.0, 6.0]).unwrap();
+    let probe = shown.view.surface_at(at).unwrap();
+    assert!(probe.cut_face && probe.world[1].abs() < 1e-6, "{probe:?}");
+    assert_eq!(probe.mesh, Some(data.meshes[0].id));
+    // The section view fills it too.
+    let content = Section {
+        scene: &data,
+        plane: &plane,
+        field: None,
+        pins: &[],
+    };
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    harness.frame_only(|ui| {
+        flat.show(ui, &content);
+    });
+    let probe = flat.probe_at(&content, plane.project([1.0, 0.0, 6.0]));
+    assert!(probe.is_some_and(|p| p.cut_face));
 }

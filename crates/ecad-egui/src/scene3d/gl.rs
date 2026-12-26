@@ -752,7 +752,10 @@ impl Gpu {
                     } else {
                         fields.cut.of(m)
                     };
-                    let planes = super::Clip::equations(clip);
+                    let planes = cap.map_or_else(
+                        || super::Clip::equations(clip),
+                        |cap| fields.cut.beside(cap),
+                    );
                     gl.uniform_4_f32_slice(u.clip.as_ref(), planes.as_flattened());
                     let (mut tint, mut fade) = look.of(on_net);
                     if !on_net && cap.is_none() {
