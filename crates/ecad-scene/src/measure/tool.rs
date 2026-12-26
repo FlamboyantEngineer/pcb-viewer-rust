@@ -315,10 +315,8 @@ impl Annotations {
 ///     dimensions: &mut Annotations,
 ///     subjects: [Subject; 2],
 /// ) -> Result<f64, MeasureError> {
-///     let settings = MeasureSettings {
-///         quantity: Quantity::Clearance,
-///         ..MeasureSettings::default()
-///     };
+///     let mut settings = MeasureSettings::default();
+///     settings.quantity = Quantity::Clearance;
 ///     let mut features = Features::default();
 ///     let mut stage = MeasureStage::new(scene, &mut features, &settings, dimensions);
 ///     let mut session = MeasureSession::default();

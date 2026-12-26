@@ -173,6 +173,7 @@ with `depth_buffer: 24`.
 ## Documentation
 
 - [Specifications](specs/README.md): what each crate promises, with limits and known gaps.
+- [Changes](CHANGELOG.md): what a program has to change for a new version.
 - [Analysis viewer](examples/analysis-viewer/README.md): a board as closed solids, with plated edges and castellations.
 - [Measure viewer](examples/measure-viewer/README.md): distances, clearances, angles, radii and areas of known bodies in 3D.
 - [Model conventions](specs/CONVENTIONS.md): units, axes, bottom-side parts, text rotation, polarity.

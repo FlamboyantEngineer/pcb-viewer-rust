@@ -121,7 +121,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   hand. Nothing is found under the pointer meanwhile. With an `animation_time` of 0 in the style, or 0 seconds, the
   camera is there at once. `state` has the camera that the turn ends with.
 - **3.12** `ViewCube` says in which corner the cube is, how far from the edges, how large, how small a view may be
-  that shows it (280 points by default), what the sides are called and whether there are arrows and axes. Without
+  that shows it (200 points by default), what the sides are called and whether there are arrows and axes. Without
   arrows the axes stay in a view straight at a side. `view_cube_room` is its square, for a host that puts something beside it.
 - **3.13** The cube and its arrows lie over all else in the view: under them nothing is hovered or clicked and
   no handle is taken. Beside its outline the view is free. The wheel and a drag that begins on the cube move the
