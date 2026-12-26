@@ -249,8 +249,10 @@ fn a_host_adds_controls_to_the_symbol() {
         let mut unit = |ui: &mut Ui, view: &mut DrawingView| {
             ui.label(format!("{} layers", view.drawing().layers.len()));
         };
-        let mut panes = ItemPanes::default();
-        panes.symbol = Some(&mut unit);
+        let panes = ItemPanes {
+            symbol: Some(&mut unit),
+            ..ItemPanes::default()
+        };
         item.show_with(ui, &BTreeSet::new(), panes);
     });
     let layers = item.symbol_views().next().map(|v| v.drawing().layers.len());
@@ -278,13 +280,15 @@ fn a_host_adds_pads_controls_and_its_own_model() {
                 ui.label("Drawn by the host");
                 tell.then(|| ui.max_rect())
             };
-            let mut panes = ItemPanes::default();
-            panes.pads = selected.iter().map(|_| 0).collect();
-            panes.footprint = Some(&mut controls);
-            panes.model = Some(ItemModel {
-                data: &data,
-                show: &mut model,
-            });
+            let panes = ItemPanes {
+                pads: selected.iter().map(|_| 0).collect(),
+                footprint: Some(&mut controls),
+                model: Some(ItemModel {
+                    data: &data,
+                    show: &mut model,
+                }),
+                ..ItemPanes::default()
+            };
             item.show_with(ui, selected, panes);
         });
         let labels = host.nodes.iter().filter(|(_, n)| n.role() == Role::Label);

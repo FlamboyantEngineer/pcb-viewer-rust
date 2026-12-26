@@ -22,7 +22,7 @@ These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, 
 - **Saved with a view**: `SceneState`, `ViewState`, `ReviewState`, `SavedClip`, `SavedLayer`, `SavedPlane`,
   `SavedVectors`, `SavedPin`.
 - **Settings**, made with `default()` and changed by assignment: `OrbitCamera`, `AssemblySettings`,
-  `MeasureSettings`, `ItemPanes`. `Alignment` has `new`, `with_offset` and `with_reversed` too.
+  `MeasureSettings`. `Alignment` has `new`, `with_offset` and `with_reversed` too.
 - **Enums**: `AssemblyEvent`, `AlignStep`, `FeatureFilter`, `FeatureKind`, `FeaturePart`, `Certainty`, `Shape`,
   `Handle`, `MeasureEvent`, `MeasureError`, `PickFilter`, `Quantity`, `Spot`, `Subject`, `BodyPart`, `Unit`, `Method`,
   `ViewPreset`, `Surface`, `NetOverlay`, `MaterialEvent`, `Coloring`, `Others`, `RegionState`, `Problem`, `Link`,
