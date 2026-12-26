@@ -111,6 +111,8 @@ struct Books {
     is_plane_held: bool,
     /// How often align mode was turned on, less how often its end was told.
     aligning: usize,
+    /// The same of Measure mode.
+    measuring: usize,
     counts: [usize; 6],
 }
 
@@ -170,6 +172,9 @@ impl Books {
                 (event, held) => panic!("{event:?} while held: {held}"),
             }
         }
+        let ends = events.measure.iter().filter(|e| **e == MeasureEvent::Ended);
+        let left = self.measuring.checked_sub(ends.count());
+        self.measuring = left.expect("Measure mode was on");
         let measured = |e: &&MeasureEvent| matches!(e, MeasureEvent::Measured { .. });
         self.counts[5] += events.measure.iter().filter(measured).count();
     }
@@ -269,6 +274,9 @@ impl Desk {
         let moving = aligned.and_then(|a| a.moving());
         assert_eq!(drag.or(moving.map(|m| m.instance)), open);
         assert_eq!(usize::from(self.view.is_aligning()), self.books.aligning);
+        assert_eq!(usize::from(self.view.is_measuring()), self.books.measuring);
+        let is_one = !self.view.is_aligning() || !self.view.is_measuring();
+        assert!(is_one, "two tools are on");
         for instance in data.instances() {
             let shown = data.instance_pose(instance);
             if Some(instance) != open {
@@ -552,7 +560,9 @@ impl Desk {
         match self.dice.below(6) {
             0 => {
                 let on = !self.dice.one_in(3);
+                let was_on = self.view.is_measuring();
                 self.view.set_measuring(on);
+                self.books.measuring += usize::from(!was_on && on);
                 format!("measuring {on}")
             }
             1 | 2 => {

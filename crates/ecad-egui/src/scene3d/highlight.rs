@@ -122,15 +122,15 @@ impl Scene3dView {
     /// faces included. The scene stays as it is and nothing is uploaded; layers, fields and materials
     /// that are shown go on. It stays for another scene, by the names of the meshes. `None` ends it.
     pub fn set_highlight(&mut self, highlight: Option<Arc<MeshHighlight>>) {
-        if self.highlight != highlight {
-            self.highlight = highlight;
-            self.highlight_serial += 1;
+        if self.given.highlight != highlight {
+            self.given.highlight = highlight;
+            self.given.highlight_serial += 1;
         }
     }
 
     /// What stands out.
     pub fn highlight(&self) -> Option<&Arc<MeshHighlight>> {
-        self.highlight.as_ref()
+        self.given.highlight.as_ref()
     }
 }
 

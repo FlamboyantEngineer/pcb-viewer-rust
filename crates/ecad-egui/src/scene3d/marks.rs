@@ -149,7 +149,7 @@ impl Scene3dView {
     /// seen, so a place does not move with what stands on it. `None` outside the view of the last
     /// frame and where the view looks past the plane.
     pub fn board_point_at(&self, pos: Pos2) -> Option<(Pt, Side)> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         if !rect.is_positive() || !rect.contains(pos) {
             return None;
         }
@@ -259,7 +259,7 @@ impl Scene3dView {
             [false, true] => self.turn_to(Side::Bottom),
             _ => {}
         }
-        self.fitted = true;
+        self.picture.fitted = true;
         self.camera.target = [0, 1, 2].map(|i| f32::midpoint(low[i], high[i]));
         let size = [0, 1, 2]
             .map(|i| high[i] - low[i])
@@ -309,7 +309,7 @@ impl Scene3dView {
         let width = (area.max[0] - area.min[0]).max(area.max[1] - area.min[1]);
         camera.distance = camera.distance.min((width + AROUND) * 2.5);
         // A turn goes on beside it when the direction stays.
-        (self.camera, self.fitted) = (camera, true);
+        (self.camera, self.picture.fitted) = (camera, true);
     }
 }
 

@@ -11,6 +11,7 @@ use egui::{Color32, Context, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use super::edit::DARK;
 use super::instance::corners;
+use super::tool::Tool;
 use super::{CpuMesh, Filter, MeshId, PickKey, Remembered, Scene3dData, Scene3dView};
 use crate::assembly::{
     AssemblyError, Drawn, Feature, FeatureFilter, FeatureId, FeatureKind, FeaturePart, Features,
@@ -191,11 +192,13 @@ impl Scene3dView {
         instance: u32,
         features: Vec<SuppliedFeature>,
     ) -> Result<(), AssemblyError> {
-        (self.finder.features).supply(&self.data, instance, features)?;
-        self.finder.features_changed();
-        self.measuring.features_changed();
-        if let Some(editing) = self.editing.as_deref_mut() {
-            editing.hovered = None;
+        (self.tools.finder.features).supply(&self.data, instance, features)?;
+        self.tools.finder.features_changed();
+        self.tools.measuring.features_changed();
+        match &mut self.tools.on {
+            Tool::Select => {}
+            Tool::Align(session) => session.hovered = None,
+            Tool::Measure(session) => session.features_changed(),
         }
         self.align_again_after_change();
         Ok(())
@@ -206,7 +209,7 @@ impl Scene3dView {
     /// # Errors
     /// Those of [`Features::all`].
     pub fn features(&mut self, instance: u32) -> Result<Vec<Feature>, AssemblyError> {
-        self.finder.features.all(&self.data, instance)
+        self.tools.finder.features.all(&self.data, instance)
     }
 
     /// A feature by its name, see [`Features::get`].
@@ -214,14 +217,15 @@ impl Scene3dView {
     /// # Errors
     /// Those of [`Features::get`].
     pub fn feature(&mut self, id: FeatureId) -> Result<Feature, AssemblyError> {
-        self.finder.features.get(&self.data, id)
+        self.tools.finder.features.get(&self.data, id)
     }
 
     /// Whether a feature is on a part of the scene that is shown.
     pub(super) fn is_shown(&self, id: FeatureId, shown: &Filter) -> bool {
         let seen = |id: &MeshId| self.data.mesh(*id).is_some_and(|m| shown.has(m));
         // One that the host gave without triangles is hidden with its instance only.
-        self.looks.shows(id.mesh.instance) && self.finder.features.is_on(&self.data, id, seen)
+        self.given.looks.shows(id.mesh.instance)
+            && self.tools.finder.features.is_on(&self.data, id, seen)
     }
 
     /// The feature at a point of the last frame that a click there would take in align mode, with
@@ -230,7 +234,7 @@ impl Scene3dView {
     /// # Errors
     /// Why the surface there has no feature.
     pub fn feature_at(&mut self, at: Pos2) -> Result<Option<Feature>, AssemblyError> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         if !rect.contains(at) {
             return Ok(None);
         }
@@ -246,9 +250,9 @@ impl Scene3dView {
         at: Pos2,
         filter: FeatureFilter,
     ) -> Found {
-        self.finder.keep_on();
+        self.tools.finder.keep_on();
         let key = (self.solid_key(rect, shown, at), filter);
-        if let Some(found) = self.finder.last.get(&key) {
+        if let Some(found) = self.tools.finder.last.get(&key) {
             return found;
         }
         let found = self.look_for(rect, shown, at, filter);
@@ -256,7 +260,7 @@ impl Scene3dView {
             return found;
         }
         // It is forgotten when a part that could not be looked at yet is ready.
-        self.finder.last.put(key, found)
+        self.tools.finder.last.put(key, found)
     }
 
     /// Takes the faces and edges of parts that were found elsewhere, such as on the thread that loaded
@@ -265,40 +269,43 @@ impl Scene3dView {
     /// [`Self::data`] does not have are left out, and features that were supplied go with
     /// [`Self::supply_features`].
     pub fn adopt_features(&mut self, features: Features) {
-        self.finder.features.absorb(&self.data, features);
-        self.finder.last.forget();
-        self.measuring.forget_last();
+        self.tools.finder.features.absorb(&self.data, features);
+        self.tools.finder.last.forget();
+        self.tools.measuring.forget_last();
     }
 
     /// Takes what threads have ready for this frame, and begins with what comes next.
     pub(super) fn begin_work(&mut self, ctx: &Context) {
         let ctx = ctx.clone();
         let wake: Wake = Arc::new(move || ctx.request_repaint());
-        if self.finder.turn(&self.data, &wake) {
-            self.finder.last.forget();
-            self.measuring.forget_last();
+        if self.tools.finder.turn(&self.data, &wake) {
+            self.tools.finder.last.forget();
+            self.tools.measuring.forget_last();
         }
-        let (tool, mut site) = self.measure_site();
-        tool.turn(&mut site, &wake);
+        let (features, dimensions) = (
+            &mut self.tools.finder.features,
+            &mut self.tools.measuring.dimensions,
+        );
+        dimensions.turn(&self.data, features, &wake);
     }
 
     /// Asks for another frame while there is work that no thread does.
     pub(super) fn end_work(&self, ctx: &Context) {
-        let preparing = &self.finder.preparing;
+        let preparing = &self.tools.finder.preparing;
         let is_waiting = preparing.thread.is_none() && !preparing.wanted.is_empty();
-        if is_waiting || self.measuring.tool.wants_frame() {
+        if is_waiting || self.tools.measuring.dimensions.wants_frame() {
             ctx.request_repaint();
         }
     }
 
     fn look_for(&mut self, rect: Rect, shown: &Filter, at: Pos2, filter: FeatureFilter) -> Found {
-        self.finder.preparing.wanted.clear();
+        self.tools.finder.preparing.wanted.clear();
         if filter != FeatureFilter::Faces {
             let reach = EDGE_REACH[usize::from(filter == FeatureFilter::Edges)];
             let edge = self.edge_at(rect, shown, at, reach);
-            if !self.finder.preparing.wanted.is_empty() {
+            if !self.tools.finder.preparing.wanted.is_empty() {
                 let hit = self.solid(rect, shown, at).and_then(|hit| hit.mesh);
-                let wanted = &mut self.finder.preparing.wanted;
+                let wanted = &mut self.tools.finder.preparing.wanted;
                 if let Some(first) = wanted.iter().position(|id| Some(*id) == hit) {
                     wanted.swap(0, first);
                     return Err(AssemblyError::Pending);
@@ -318,7 +325,7 @@ impl Scene3dView {
         let (Some(mesh), false) = (hit.mesh, hit.cut_face) else {
             return Ok(None);
         };
-        let (finder, data) = (&mut self.finder, &self.data);
+        let (finder, data) = (&mut self.tools.finder, &self.data);
         let mut is_ready = true;
         for id in finder.features.needed_at(data, mesh, hit.primitive) {
             is_ready &= data.mesh(id).is_none_or(|m| finder.is_ready(data, m));
@@ -341,7 +348,7 @@ impl Scene3dView {
         let mut near: Vec<Near> = Vec::new();
         let data = Arc::clone(&self.data);
         // Taken out so that the view can be asked meanwhile.
-        let mut finder = std::mem::take(&mut self.finder);
+        let mut finder = std::mem::take(&mut self.tools.finder);
         let mut look = |id: FeatureId, points: &[V3], place: &Transform, view: &Self| {
             if let Some((off, place)) = view.nearest_on(points, place, at)
                 && off <= reach
@@ -408,7 +415,7 @@ impl Scene3dView {
                 look(id, &edge.points, &place, self);
             }
         }
-        self.finder = finder;
+        self.tools.finder = finder;
         // What the host gave stands for the edge found at the same place.
         let rank = |n: &Near| {
             let given = matches!(n.id.part, FeaturePart::Supplied(_));
@@ -434,7 +441,7 @@ impl Scene3dView {
         surfaces: impl FnOnce() -> &'a [Candidate<'a>],
     ) -> bool {
         let clip = self.data.mesh(id.mesh);
-        let clip = clip.and_then(|m| self.cuts.frame.of(m));
+        let clip = clip.and_then(|m| self.picture.cuts.frame.of(m));
         if clip.is_some_and(|c| c.removes(place)) || !self.is_shown(id, shown) {
             return false;
         }
@@ -480,7 +487,7 @@ impl Scene3dView {
     }
 
     fn picture(&mut self, id: FeatureId) -> &mut Picture {
-        let pictures = &mut self.finder.pictures;
+        let pictures = &mut self.tools.finder.pictures;
         let picture = if let Some(i) = pictures.iter().position(|p| p.id == id) {
             pictures.remove(i)
         } else {
@@ -489,7 +496,7 @@ impl Scene3dView {
             }
             Picture {
                 id,
-                drawn: Arc::new(self.finder.features.drawn(&self.data, id)),
+                drawn: Arc::new(self.tools.finder.features.drawn(&self.data, id)),
                 painted: Remembered::default(),
             }
         };
@@ -503,7 +510,7 @@ impl Scene3dView {
 
     /// Draws a feature over the scene.
     pub(super) fn paint_feature(&mut self, painter: &Painter, feature: &Feature, color: Color32) {
-        let key = (self.last, self.data.arrangement(), color);
+        let key = (self.picture.last, self.data.arrangement(), color);
         let picture = self.picture(feature.id);
         let shapes = if let Some(shapes) = picture.painted.get(&key) {
             shapes
@@ -629,11 +636,11 @@ mod tests {
             out.textures_delta.clear();
         }
         let data = Arc::clone(&view.data);
-        let topology = view.finder.features.topology(&data, &data.meshes[0]);
+        let topology = view.tools.finder.features.topology(&data, &data.meshes[0]);
         let topology = topology.topology;
         let all: usize = topology.edges.iter().map(|e| e.points.len()).sum();
         assert!(all > 2 * 400 * 24);
-        let rect = view.last.0;
+        let rect = view.picture.last.0;
         for (x, y) in [(2.5, 1.2), (-22.5, 13.7), (48.0, -50.0)] {
             let at = view.seen([x, y, 0.8]).unwrap();
             SEEN.set(0);
@@ -700,7 +707,7 @@ mod tests {
             }
         });
         view.supply_features(1, given.collect()).unwrap();
-        let rect = view.last.0;
+        let rect = view.picture.last.0;
         let found = |view: &mut Scene3dView, at: V3| {
             let at = view.seen(at).unwrap();
             SEEN.set(0);
@@ -731,7 +738,7 @@ mod tests {
         let mut scene = Scene3dData::default();
         (scene.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
         let mut view = Scene3dView::new(Arc::new(scene));
-        view.finder.preparing.has_threads = false;
+        view.tools.finder.preparing.has_threads = false;
         view.set_measuring(true);
         view.measure.quantity = crate::measure::Quantity::Clearance;
         let mut harness = crate::canvas::fixture::Harness::new();
@@ -760,7 +767,7 @@ mod tests {
         }
         let later = (0..5).position(|_| frame(&mut view, 400.0));
         assert!(later.is_some_and(|n| n > 0));
-        assert_eq!(view.finder.preparing.wanted.len(), 0);
+        assert_eq!(view.tools.finder.preparing.wanted.len(), 0);
     }
 
     /// PV-ASM-7.8

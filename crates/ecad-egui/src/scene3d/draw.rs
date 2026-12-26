@@ -753,7 +753,9 @@ mod tests {
         let data = Arc::clone(view.data());
         view.camera.fit(data.bounds);
         let net = view.net_overlay().cloned();
-        view.cuts.update(view.clip.as_ref(), &data, net.as_deref());
+        view.picture
+            .cuts
+            .update(view.clip.as_ref(), &data, net.as_deref());
         let filter = view.filter();
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0));
         let (fields, vectors) = (view.field_frame(1.0), view.vector_frame(rect, &filter));

@@ -438,33 +438,33 @@ impl Scene3dView {
     /// says whether and how they are shown. Another map uploads no geometry of the scene, only the
     /// lists of triangles of a mesh that is divided in another way. `None` forgets the map.
     pub fn set_materials(&mut self, map: Option<Arc<MaterialMap>>) {
-        let same = match (&map, &self.materials.map) {
+        let same = match (&map, &self.values.materials.map) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
         };
         if !same {
-            self.materials.set_map(map);
+            self.values.materials.set_map(map);
         }
     }
 
     /// The map given.
     pub fn materials(&self) -> Option<&Arc<MaterialMap>> {
-        self.materials.map.as_ref()
+        self.values.materials.map.as_ref()
     }
 
     /// The map held against the scene shown: the regions with their states, and what does not fit.
     pub fn checked_materials(&mut self) -> Option<Arc<Checked>> {
-        let map = self.materials.map.as_ref()?;
-        let checked = self.materials.checked.get_or_insert_with(|| {
-            Arc::new(map.check_with(&self.data, &mut self.materials.memory))
+        let map = self.values.materials.map.as_ref()?;
+        let checked = self.values.materials.checked.get_or_insert_with(|| {
+            Arc::new(map.check_with(&self.data, &mut self.values.materials.memory))
         });
         Some(Arc::clone(checked))
     }
 
     /// The colour that a material has in this view.
     pub fn material_color(&self, material: usize) -> Option<Color32> {
-        let map = self.materials.map.as_ref()?;
+        let map = self.values.materials.map.as_ref()?;
         let all = colors(&map.materials, self.material_view.coloring);
         all.get(material).copied()
     }
@@ -478,35 +478,35 @@ impl Scene3dView {
         let key = FrameKey {
             view: self.material_view.clone(),
             dim: self.dim,
-            net: self.net.is_some(),
-            parts: Arc::clone(&self.selected),
+            net: self.given.net.is_some(),
+            parts: Arc::clone(&self.picture.selected),
         };
-        if let Some((last, frame)) = &self.materials.frame
+        if let Some((last, frame)) = &self.values.materials.frame
             && *last == key
         {
             return Some(Arc::clone(frame));
         }
-        let map = self.materials.map.as_ref()?;
+        let map = self.values.materials.map.as_ref()?;
         let frame = Arc::new(MaterialFrame::new(&key, map, &checked, &self.data));
-        self.materials.serial += 1;
-        self.materials.frame = Some((key, Arc::clone(&frame)));
+        self.values.materials.serial += 1;
+        self.values.materials.frame = Some((key, Arc::clone(&frame)));
         Some(frame)
     }
 
     /// Whether the scene is coloured by material, so that fields and vectors wait.
     pub(super) fn shows_materials(&self) -> bool {
-        self.material_view.active && self.materials.map.is_some()
+        self.material_view.active && self.values.materials.map.is_some()
     }
 
     /// Names what is shown of the materials. `None` while they are not.
     pub(super) fn material_serial(&mut self) -> Option<u64> {
-        self.material_frame().map(|_| self.materials.serial)
+        self.material_frame().map(|_| self.values.materials.serial)
     }
 
     /// The region at a screen position of the last frame, also without the pointer there. What is
     /// see-through or hidden is passed. `None` too while materials are not shown.
     pub fn region_at(&mut self, at: Pos2) -> Option<RegionId> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let shown = self.filter();
         let hit = rect.contains(at).then(|| self.region(rect, &shown, at));
         hit??.region
@@ -528,7 +528,7 @@ impl Scene3dView {
         let fields = self.solid_frame();
         let frame = fields.materials.as_ref()?;
         let key = self.pick_key(rect, shown, at);
-        if let Some(hit) = self.materials.last_pick.get(&key) {
+        if let Some(hit) = self.values.materials.last_pick.get(&key) {
             return hit;
         }
         let (origin, dir) = self.ray_at(rect, at);
@@ -572,7 +572,7 @@ impl Scene3dView {
         }
         let used = surfaces.iter().map(|(_, m, _)| BufferKey::of(m));
         let used: HashSet<BufferKey> = used.collect();
-        let picker = &mut self.materials.picker;
+        let picker = &mut self.values.materials.picker;
         picker.keep(|key| used.contains(key));
         let (origin, dir) = (origin.map(f64::from), dir.map(f64::from));
         let candidates = surfaces.iter().map(|(_, mesh, cut_face)| Candidate {
@@ -595,7 +595,7 @@ impl Scene3dView {
                 },
             })
         });
-        self.materials.last_pick.put(key, hit)
+        self.values.materials.last_pick.put(key, hit)
     }
 
     /// Adds what the pointer finds of the materials to the events of a frame.
@@ -628,14 +628,14 @@ impl Scene3dView {
     fn patches(&mut self, shown: &Filter) -> Option<(PatchKey, Arc<Vec<Patch>>)> {
         let frame = self.material_frame()?;
         let key = PatchKey {
-            frame: self.materials.serial,
+            frame: self.values.materials.serial,
             clip: self.clip.clone().filter(super::Clip::cuts_everything),
             shown: shown.clone(),
         };
-        if let Some(patches) = self.materials.patches.get(&key) {
+        if let Some(patches) = self.values.materials.patches.get(&key) {
             return Some((key, patches));
         }
-        let map = self.materials.map.clone()?;
+        let map = self.values.materials.map.clone()?;
         let mut patches = Vec::new();
         if !frame.patches.is_empty() {
             let index = self.data.index();
@@ -656,7 +656,11 @@ impl Scene3dView {
                 Some(Patch::new(i, patch, key.clip.as_ref(), mark))
             }));
         }
-        let patches = self.materials.patches.put(key.clone(), Arc::new(patches));
+        let patches = self
+            .values
+            .materials
+            .patches
+            .put(key.clone(), Arc::new(patches));
         Some((key, patches))
     }
 
@@ -672,23 +676,23 @@ impl Scene3dView {
         let Some((key, patches)) = self.patches(shown) else {
             return Arc::default();
         };
-        let key = (key, self.last);
-        if let Some(placed) = self.materials.placed.get(&key) {
+        let key = (key, self.picture.last);
+        if let Some(placed) = self.values.materials.placed.get(&key) {
             return placed;
         }
-        let Some(map) = self.materials.map.clone() else {
+        let Some(map) = self.values.materials.map.clone() else {
             return Arc::default();
         };
         #[cfg(test)]
         {
-            self.materials.placings += patches.len();
+            self.values.materials.placings += patches.len();
         }
         let placed = patches.iter().filter_map(|patch| {
             let id = map.interfaces.get(patch.interface)?.id;
             self.place(patch, id)
         });
         let placed = Arc::new(placed.collect());
-        self.materials.placed.put(key, placed)
+        self.values.materials.placed.put(key, placed)
     }
 
     fn place(&self, patch: &Patch, id: u64) -> Option<Placed> {
@@ -715,7 +719,7 @@ impl Scene3dView {
     /// Draws the contact patches with the text of both links.
     pub(super) fn paint_interfaces(&mut self, painter: &Painter, shown: &Filter) {
         let placed = self.place_interfaces(shown);
-        let Some(map) = self.materials.map.clone() else {
+        let Some(map) = self.values.materials.map.clone() else {
             return;
         };
         let interface = |patch: &Placed| map.interfaces.get(patch.interface);
@@ -880,19 +884,19 @@ mod tests {
         let (mut h, mut view) = shown(&data, &map);
         let at = view.project([5.0, 5.0, 2.0]).unwrap();
         frame(&mut h, &mut view);
-        view.materials.placings = 0;
+        view.values.materials.placings = 0;
         h.hover(at.x, at.y);
         assert_eq!(frame(&mut h, &mut view).interface_hovered, Some(7));
-        assert_eq!(view.materials.placings, 0, "nothing has changed");
+        assert_eq!(view.values.materials.placings, 0, "nothing has changed");
         view.camera.yaw += 5.0;
         h.click(at.x, at.y);
         assert_eq!(frame(&mut h, &mut view).interface_clicked, Some(7));
-        assert_eq!(view.materials.placings, 1);
+        assert_eq!(view.values.materials.placings, 1);
         view.clip = Some(super::super::Clip::new(
             ecad_field::Plane::across([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap(),
         ));
         frame(&mut h, &mut view);
-        assert_eq!(view.materials.placings, 2);
+        assert_eq!(view.values.materials.placings, 2);
         let at = view.project([5.0, 5.0, 2.0]).unwrap();
         assert_eq!(view.interface_at(at), None, "it is cut away there");
     }
@@ -1020,6 +1024,7 @@ mod tests {
         };
         view.set_instance_pose(2, place(41.0)).unwrap();
         let moved = view
+            .values
             .materials
             .checked
             .clone()

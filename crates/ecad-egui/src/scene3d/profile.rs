@@ -14,7 +14,7 @@ impl Scene3dView {
     /// Points of the screen for each millimetre, the same at any depth. `None` in perspective and
     /// before the first frame.
     pub fn points_per_mm(&self) -> Option<f32> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let tall = 2.0 * (self.camera.fov.to_radians() / 2.0).tan() * self.camera.distance;
         let parallel = self.camera.projection == Projection::Parallel && rect.is_positive();
         parallel.then(|| rect.height() / tall)
@@ -71,11 +71,11 @@ impl Scene3dView {
             return;
         };
         let key = (self.pick_key(Rect::ZERO, shown, Pos2::ZERO), point.point);
-        let known = self.fields.on_profile.get(&key);
+        let known = self.values.fields.on_profile.get(&key);
         let seen = known.unwrap_or_else(|| {
             let (frame, data) = (self.field_frame(1.0), Arc::clone(&self.data));
             let seen = self.sees(&frame.candidates(&data, shown), point.point, 0.05);
-            self.fields.on_profile.put(key, seen)
+            self.values.fields.on_profile.put(key, seen)
         });
         let fill = if seen {
             Color32::from_rgb(255, 214, 64)

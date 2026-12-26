@@ -90,8 +90,8 @@ pub use scene3d::{
 };
 pub use scene3d::{CubeArrow, CubeNames, CubePlace, ViewCube};
 pub use scene3d::{
-    Hit, InstanceLook, LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d,
-    PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
+    HandlesOf, Hit, InstanceLook, LayerRow, LayerVisibility, ModelCache, ModelStream, NoHandles,
+    Overlay3d, PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
 };
 #[cfg(feature = "legend")]
 pub use scene3d::{scene_controls, scene_legend, scene_legend_within};

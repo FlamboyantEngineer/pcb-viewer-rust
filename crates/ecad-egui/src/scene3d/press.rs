@@ -83,13 +83,7 @@ impl Button {
 impl Scene3dView {
     /// Whether a handle is in the hand.
     pub(super) fn is_holding(&self) -> bool {
-        matches!(self.hand.press, Press::Plane(_) | Press::Instance(_))
-    }
-
-    /// Whether handles can be there at all. While faces and edges are chosen they would take the clicks
-    /// that pick.
-    pub(super) fn has_handles(&self) -> bool {
-        !self.is_measuring() && !self.is_aligning()
+        matches!(self.tools.hand.press, Press::Plane(_) | Press::Instance(_))
     }
 
     fn grip_at(&self, rect: Rect, at: Pos2) -> Option<Grip> {
@@ -99,12 +93,12 @@ impl Scene3dView {
 
     /// Ends the gesture of the handle in the hand, if there is one.
     pub(super) fn end_press(&mut self, is_committed: bool) -> bool {
-        match std::mem::replace(&mut self.hand.press, Press::Over) {
+        match std::mem::replace(&mut self.tools.hand.press, Press::Over) {
             Press::Plane(grab) => self.end_plane(&grab, is_committed),
             Press::Instance(drag) if is_committed => self.commit(drag.instance, drag.start),
             Press::Instance(drag) => self.revert(drag.instance, drag.start),
             Press::Free => {
-                self.hand.press = Press::Free;
+                self.tools.hand.press = Press::Free;
                 return false;
             }
             Press::Over => return false,
@@ -114,11 +108,11 @@ impl Scene3dView {
 
     /// Whether something has come between the hand and what it holds.
     fn is_interrupted(&self, rect: Rect) -> bool {
-        match &self.hand.press {
+        match &self.tools.hand.press {
             Press::Free | Press::Over => false,
-            Press::Plane(_) => !self.has_handles() || self.plane_knobs(rect).is_empty(),
+            Press::Plane(_) => self.plane_knobs(rect).is_empty(),
             Press::Instance(drag) => {
-                !self.has_handles() || self.assembly.locked.contains(&drag.instance)
+                self.is_choosing() || self.assembly.locked.contains(&drag.instance)
             }
         }
     }
@@ -130,10 +124,10 @@ impl Scene3dView {
         let frame = ui.ctx().cumulative_frame_nr();
         let (has_focus, has_lost_it) = ui.input(|i| {
             let lost = i.events.contains(&Event::WindowFocused(false));
-            (i.focused, lost || self.hand.had_focus && !i.focused)
+            (i.focused, lost || self.tools.hand.had_focus && !i.focused)
         });
-        let was_away = has_lost_it || frame > self.hand.frame + 1;
-        (self.hand.frame, self.hand.had_focus) = (frame, has_focus);
+        let was_away = has_lost_it || frame > self.tools.hand.frame + 1;
+        (self.tools.hand.frame, self.tools.hand.had_focus) = (frame, has_focus);
         if self.is_holding() {
             let is_lost = !button.is_down && !button.is_released;
             let is_escaped = || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -141,14 +135,14 @@ impl Scene3dView {
                 self.end_press(false);
             }
         }
-        if matches!(self.hand.press, Press::Over)
+        if matches!(self.tools.hand.press, Press::Over)
             && (button.is_pressed || !button.is_down && !button.is_released)
         {
             // The press it was about has ended unseen.
-            self.hand.press = Press::Free;
+            self.tools.hand.press = Press::Free;
         }
-        self.hand.hot = None;
-        if matches!(self.hand.press, Press::Free) {
+        self.tools.hand.hot = None;
+        if matches!(self.tools.hand.press, Press::Free) {
             // Of a widget over the view egui gives the click to that and the drag to the view.
             let top = ui.ctx().viewport(|v| v.hits.click.map(|w| w.id));
             let is_covered = top.is_some_and(|id| id != response.id);
@@ -169,23 +163,23 @@ impl Scene3dView {
                 && !response.dragged()
                 && !button.is_down
             {
-                self.hand.hot = button.at.and_then(|at| self.grip_at(rect, at));
+                self.tools.hand.hot = button.at.and_then(|at| self.grip_at(rect, at));
             }
         }
-        let is_captured = !matches!(self.hand.press, Press::Free);
+        let is_captured = !matches!(self.tools.hand.press, Press::Free);
         if is_captured {
             if let Some(at) = button.at {
                 self.drag_to(rect, at);
             }
             if !button.is_down {
                 self.end_press(true);
-                self.hand.press = Press::Free;
+                self.tools.hand.press = Press::Free;
             }
         }
         if let Some(grip) = self.held_grip() {
-            self.hand.hot = Some(grip);
+            self.tools.hand.hot = Some(grip);
         }
-        if self.hand.hot.is_some() {
+        if self.tools.hand.hot.is_some() {
             ui.set_cursor_icon(if is_captured {
                 CursorIcon::Grabbing
             } else {
@@ -196,7 +190,7 @@ impl Scene3dView {
     }
 
     fn held_grip(&self) -> Option<Grip> {
-        match &self.hand.press {
+        match &self.tools.hand.press {
             Press::Plane(grab) => Some(Grip::Plane(grab.grip)),
             Press::Instance(drag) => Some(Grip::Instance(drag.handle)),
             Press::Free | Press::Over => None,
@@ -211,7 +205,7 @@ impl Scene3dView {
     }
 
     fn drag_to(&mut self, rect: Rect, at: Pos2) {
-        match self.hand.press {
+        match self.tools.hand.press {
             Press::Plane(grab) => self.drag_plane(rect, grab, at),
             Press::Instance(drag) => self.drag_instance(rect, drag, at),
             Press::Free | Press::Over => {}

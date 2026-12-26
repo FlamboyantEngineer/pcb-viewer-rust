@@ -1,18 +1,19 @@
-//! Align mode in the view: it hands the steps to [`Session`] and shows and tells what follows.
+//! Align mode in the view: it hands the steps to [`AlignSession`] and shows and tells what follows.
 
-use super::Scene3dView;
+use super::tool::Tool;
+use super::{CpuMesh, Scene3dView};
 use crate::assembly::{
-    AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent, Feature, FeatureId, Pose,
-    Session, Stage,
+    AlignSession, AlignStage, AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent,
+    Feature, FeatureId, Pose,
 };
 
 impl Scene3dView {
     /// Turns align mode on or off. It needs assembly editing, is off at first and starts with the
     /// default [`Alignment`]. While it is on, the handles make place for faces and edges and clicks
     /// choose those, one alignment after the other. What is chosen first goes to what is chosen second:
-    /// nothing has to be selected before. Turning it on ends a drag, and turning it off an alignment
-    /// under way, as cancelled. The end of the mode, by this or by Escape, is told as
-    /// [`AssemblyEvent::AlignEnded`].
+    /// nothing has to be selected before. Turning it on ends a drag and Measure mode, and turning it off
+    /// an alignment under way, as cancelled. The end of the mode, by this, by Escape or by
+    /// [`Self::set_measuring`], is told as [`AssemblyEvent::AlignEnded`].
     ///
     /// # Errors
     /// [`AssemblyError::Off`] for turning it on without assembly editing.
@@ -22,54 +23,55 @@ impl Scene3dView {
         }
         if on {
             self.edit()?;
-            self.cancel_gesture();
-            let editing = self.edit()?;
-            editing.align = Some(Session::default());
+            self.switch_to(Tool::Align(AlignSession::default()));
         } else {
-            self.end_aligning();
+            self.switch_to(Tool::Select);
         }
         Ok(())
     }
 
-    /// Turns align mode off, if it is on.
-    pub(super) fn end_aligning(&mut self) {
-        self.cancel_alignment();
-        let Some(editing) = self.editing.as_deref_mut() else {
-            return;
-        };
-        if editing.align.take().is_some() {
-            editing.hovered = None;
-            self.assembly_events.push(AssemblyEvent::AlignEnded);
+    /// Whether align mode is on.
+    pub fn is_aligning(&self) -> bool {
+        matches!(self.tools.on, Tool::Align(_))
+    }
+
+    pub(super) fn session(&mut self) -> Result<&mut AlignSession, AssemblyError> {
+        self.edit()?;
+        match &mut self.tools.on {
+            Tool::Align(session) => Ok(session),
+            Tool::Select | Tool::Measure(_) => Err(AssemblyError::Incomplete),
         }
     }
 
-    /// Whether align mode is on.
-    pub fn is_aligning(&self) -> bool {
-        self.editing.as_ref().is_some_and(|e| e.align.is_some())
-    }
-
-    pub(super) fn session(&mut self) -> Result<&mut Session, AssemblyError> {
-        let align = self.edit()?.align.as_mut();
-        align.ok_or(AssemblyError::Incomplete)
+    /// Asks the session about the scene, and about what of it is shown.
+    fn ask_session<R>(
+        &mut self,
+        ask: impl FnOnce(&mut AlignSession, &mut AlignStage<'_>) -> R,
+    ) -> Result<R, AssemblyError> {
+        self.session()?;
+        let shown = self.filter();
+        let is_shown = |instance: u32, mesh: Option<&CpuMesh>| {
+            mesh.map_or_else(|| shown.looks.shows(instance), |mesh| shown.has(mesh))
+        };
+        let Tool::Align(session) = &mut self.tools.on else {
+            return Err(AssemblyError::Incomplete);
+        };
+        let stage = AlignStage::new(&self.data, &mut self.tools.finder.features);
+        let mut stage = (stage.with_locked(&self.assembly.locked)).with_shown(&is_shown);
+        Ok(ask(session, &mut stage))
     }
 
     /// Does a step of the alignment and shows and tells what comes of it: a gesture that ended, one that
     /// began, and where the instance is now.
     fn align_step<R>(
         &mut self,
-        step: impl FnOnce(&mut Session, &mut Stage<'_>) -> R,
+        step: impl FnOnce(&mut AlignSession, &mut AlignStage<'_>) -> R,
     ) -> Result<R, AssemblyError> {
-        let editing = self.editing.as_deref_mut().ok_or(AssemblyError::Off)?;
-        let session = editing.align.as_mut().ok_or(AssemblyError::Incomplete)?;
-        let before = session.moving();
-        let mut stage = Stage {
-            scene: &self.data,
-            features: &mut self.finder.features,
-            locked: &self.assembly.locked,
-            looks: &self.looks,
-        };
-        let out = step(session, &mut stage);
-        let (now, place) = (session.moving(), session.place());
+        let (before, out, now, place) = self.ask_session(|session, stage| {
+            let before = session.moving();
+            let out = step(session, stage);
+            (before, out, session.moving(), session.place())
+        })?;
         let is_same = before.map(|m| m.instance) == now.map(|m| m.instance);
         if let Some(moving) = before.filter(|_| !is_same) {
             self.revert(moving.instance, moving.start);
@@ -85,12 +87,15 @@ impl Scene3dView {
 
     /// The first pick of an alignment: it selects what moves.
     fn begin_moving(&mut self, instance: u32, pose: Pose) {
-        let before = (self.editing.as_deref_mut()).and_then(|e| e.selected.replace(instance));
+        let before = self.edit().ok();
+        let before = before.and_then(|e| e.selected.replace(instance));
         if before != Some(instance) {
             let event = AssemblyEvent::Selected(Some(instance));
-            self.assembly_events.push(event);
+            self.tools.editor.events.push(event);
         }
-        self.assembly_events
+        self.tools
+            .editor
+            .events
             .push(AssemblyEvent::Began { instance, pose });
     }
 
@@ -107,13 +112,12 @@ impl Scene3dView {
     /// Something that an alignment looks at has changed.
     pub(super) fn align_again_after_change(&mut self) {
         // Outside of align mode there is nothing to do.
-        let _ = self.align_step(Session::refresh);
+        let _ = self.align_step(AlignSession::refresh);
     }
 
     /// Another scene is shown.
     pub(super) fn align_in_other_scene(&mut self) {
-        let align = self.editing.as_mut().and_then(|e| e.align.as_mut());
-        let Some(session) = align else {
+        let Tool::Align(session) = &mut self.tools.on else {
             return;
         };
         if session.scene_replaced(&self.data)
@@ -126,15 +130,7 @@ impl Scene3dView {
 
     /// Align mode while it is on: the options, what was picked and where the instance goes.
     pub fn align_state(&mut self) -> Option<AlignState> {
-        let editing = self.editing.as_deref()?;
-        let session = editing.align.as_ref()?;
-        let mut stage = Stage {
-            scene: &self.data,
-            features: &mut self.finder.features,
-            locked: &self.assembly.locked,
-            looks: &self.looks,
-        };
-        Some(session.state(&mut stage, editing.hovered))
+        self.ask_session(|session, stage| session.state(stage)).ok()
     }
 
     /// The features that can be picked next: those of every instance that can be moved, or those that
@@ -144,8 +140,7 @@ impl Scene3dView {
     /// # Errors
     /// [`AssemblyError::Off`] and [`AssemblyError::Incomplete`] outside of align mode.
     pub fn eligible_features(&mut self) -> Result<Vec<Feature>, AssemblyError> {
-        let shown = self.filter();
-        self.align_step(|session, stage| session.eligible(stage, |m| shown.has(m)))?
+        self.ask_session(|session, stage| session.eligible(stage))?
     }
 
     /// Chooses a feature, as a click on it does. The first one becomes the source: its instance is the
@@ -164,8 +159,7 @@ impl Scene3dView {
     /// - [`AssemblyError::Stale`] and the others of
     ///   [`Features::get`](crate::assembly::Features::get).
     pub fn align_pick(&mut self, id: FeatureId) -> Result<AlignStep, AssemblyError> {
-        let shown = self.filter();
-        self.align_step(|session, stage| session.pick(stage, id, |m| shown.has(m)))?
+        self.align_step(|session, stage| session.pick(stage, id))?
     }
 
     /// Goes back to a step: the source or the target is chosen again, and what comes after it. The next
@@ -203,8 +197,9 @@ impl Scene3dView {
             self.align_again_after_change();
             return Err(problem);
         }
-        self.session()?.drop_picks();
-        self.edit()?.hovered = None;
+        let session = self.session()?;
+        session.drop_picks();
+        session.hovered = None;
         self.commit(moving.instance, moving.start);
         Ok(pose)
     }

@@ -102,20 +102,23 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 
 ## PV-MEAS-7 Measure mode
 
-- **7.1** `Scene3dView::set_measuring` turns it on. While it is off, clicks, probes and the camera do what they
-  did. `Scene3dView::measure` has the quantity, what the pointer finds and the unit.
+- **7.1** `Scene3dView::set_measuring` turns it on. One tool is on at a time: this ends a drag of a handle and
+  align mode, and align mode ends this. The end is told as `Ended`, once, whoever ended it, after the `Cancelled` of
+  picks that were there. While it is off, clicks, probes and the camera do what they did.
+  `Scene3dView::measure` has the quantity, what the pointer finds and the unit.
 - **7.2** What is under the pointer is marked and the value shown before the last click. A dimension then
   stays on the picture. It is the answer to the same query by a call, in both projections.
   The triangles of a body or a face are put in order when a value needs them, not when the pointer passes
   over it.
-- **7.3** Escape drops the picks and keeps the dimensions. With nothing picked the key is left to the host.
+- **7.3** Escape drops the picks and keeps the dimensions. With nothing picked the key is left to the host,
+  and in a text field to that field.
 - **7.4** For an area each click adds a face or takes it out again (`Dropped`). Enter, or `finish_measuring`, ends it.
 - **7.5** A pick that cannot be measured is refused with its reason, and the picks before it stay.
 - **7.6** Only what is shown can be picked. An end or the middle of an edge is taken only where it can be seen
   itself: not where the cut took it away or something opaque is before it. The edge is picked then. `measure_now` and dimensions do not depend on layers, the cut
   or the camera. The look of an instance changes no value either; while it hides a subject the dimension is not drawn. A part that the host took out of the scene has no value until it is back.
-- **7.7** Dragging and scrolling move the camera, and a click selects no component. An
-  alignment of assembly editing comes first; the handles of the selected instance are away meanwhile. Clicks
+- **7.7** Dragging and scrolling move the camera, and a click selects no component. The
+  handles of the selected instance and of a plane are away meanwhile. Clicks
   in quick succession pick once each, but two or three at one place count as one.
 - **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
   the distance, its parts along X, Y and Z and the one of 3.6 with its name. `MeasureState::prompt` says what
@@ -133,6 +136,9 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   an edge with an end behind the eye is found, marked and measured. A dimension has its text at the middle
   of the part that is in the picture, and none when nothing of it is.
 - **7.11** Texts make room for each other within the picture, first upward and then downward.
+- **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Dimensions` keeps the
+  values, for a scene, its features and settings (`MeasureSite`). `Dimensions::settle` waits for values that are
+  pending. The view hands its clicks to the same types.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
 dimensions saves `Annotation::query` in a form of its own and gives it back to `annotate`; revisions

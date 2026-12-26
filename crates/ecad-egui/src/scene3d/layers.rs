@@ -257,14 +257,14 @@ impl Scene3dView {
     /// on the layer [`SceneLayer::NotFitted`] and all others on [`SceneLayer::Models`]. `None`, the
     /// initial value, follows the board as it is drawn. Loads and uploads nothing.
     pub fn set_not_fitted(&mut self, parts: Option<BTreeSet<usize>>) {
-        self.not_fitted = parts.map(Arc::new);
+        self.given.not_fitted = parts.map(Arc::new);
     }
 
     /// The camera and the switches, to keep a view over a reload of its board. During a turn the camera is
     /// the one that it ends with ([`Self::settled_camera`]).
     pub fn state(&self) -> SceneState {
         SceneState {
-            camera: self.fitted.then(|| self.settled_camera()),
+            camera: self.picture.fitted.then(|| self.settled_camera()),
             layers: self.layers.clone(),
             show_components: self.show_components,
             show_board: self.show_board,
@@ -308,9 +308,9 @@ impl Scene3dView {
             look.opacity = share(look.opacity);
         }
         looks.retain(|_, look| *look != InstanceLook::default());
-        if *self.looks.0 != looks {
-            self.looks = Looks(Arc::new(looks));
-            self.cuts.set_looks(self.looks.clone());
+        if *self.given.looks.0 != looks {
+            self.given.looks = Looks(Arc::new(looks));
+            self.picture.cuts.set_looks(self.given.looks.clone());
         }
     }
 
@@ -323,7 +323,7 @@ impl Scene3dView {
 
     /// The looks that were set and are not the default.
     pub fn instance_looks(&self) -> &BTreeMap<u32, InstanceLook> {
-        &self.looks.0
+        &self.given.looks.0
     }
 
     /// Whether any of an instance is shown.
@@ -350,10 +350,10 @@ impl Scene3dView {
 
     /// The box around the instances that are not hidden, or around all when all are.
     pub(super) fn shown_bounds(&self) -> ([f32; 3], [f32; 3]) {
-        if self.looks.0.is_empty() {
+        if self.given.looks.0.is_empty() {
             return self.data.bounds;
         }
-        let shown = (self.data.meshes.iter()).filter(|m| self.looks.seen(m.id) > 0.0);
+        let shown = (self.data.meshes.iter()).filter(|m| self.given.looks.seen(m.id) > 0.0);
         let bounds = instance::joined(shown.map(|m| &m.bounds));
         if bounds == EMPTY_BOX {
             self.data.bounds
@@ -370,8 +370,8 @@ impl Scene3dView {
                 copper: self.show_copper,
             },
             layers: self.layers.clone(),
-            not_fitted: self.not_fitted.clone(),
-            looks: self.looks.clone(),
+            not_fitted: self.given.not_fitted.clone(),
+            looks: self.given.looks.clone(),
         }
     }
 }

@@ -438,14 +438,16 @@ impl Scene3dView {
     /// The middle of an arrow beside the view cube, as in the last frame. `None` while there are none,
     /// for the view is not straight at a side.
     pub fn view_cube_arrow_position(&self, arrow: CubeArrow) -> Option<Pos2> {
-        let frame = self.cube_frame(self.last.0).filter(|frame| frame.arrows)?;
+        let frame = self
+            .cube_frame(self.picture.last.0)
+            .filter(|frame| frame.arrows)?;
         Some(frame.arrow(arrow).center())
     }
 
     /// A point of the screen where a click takes a place of the view cube, as in the last frame. `None`
     /// for a place on the far side and without a cube.
     pub fn view_cube_position(&self, place: CubePlace) -> Option<Pos2> {
-        let frame = self.cube_frame(self.last.0)?;
+        let frame = self.cube_frame(self.picture.last.0)?;
         let mut all = frame.seen().flat_map(cells);
         let (_, corners) = all.find(|(own, _)| *own == place)?;
         let seen = corners.map(|p| frame.point(p).to_vec2());
@@ -458,7 +460,7 @@ impl Scene3dView {
     pub(super) fn click_cube(&mut self, rect: Rect, whole: &Response) -> Response {
         let mut response = whole.clone();
         let Some(frame) = self.cube_frame(rect) else {
-            self.cube = Pointing::default();
+            self.tools.cube = Pointing::default();
             return response;
         };
         let (is_pressed, is_down, pressed_at) = (whole.ctx).input(|i| {
@@ -471,11 +473,11 @@ impl Scene3dView {
         let is_ours = whole.is_pointer_button_down_on() || whole.flags.contains(Flags::CLICKED);
         let at = whole.interact_pointer_pos();
         if is_pressed {
-            self.cube.pressed = pressed_at.filter(|_| is_ours).and_then(|at| frame.hit(at));
+            self.tools.cube.pressed = pressed_at.filter(|_| is_ours).and_then(|at| frame.hit(at));
         }
-        let pressed = self.cube.pressed.filter(|_| is_ours);
+        let pressed = self.tools.cube.pressed.filter(|_| is_ours);
         if !is_down {
-            self.cube.pressed = None;
+            self.tools.cube.pressed = None;
         }
         if pressed.is_some() {
             let own = Flags::CLICKED | Flags::LONG_TOUCHED | Flags::IS_POINTER_BUTTON_DOWN_ON;
@@ -491,19 +493,19 @@ impl Scene3dView {
             whole.ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         // What passes under the pointer during a turn is not meant.
-        self.cube.hot = over.filter(|hit| !is_turning || matches!(hit, Hit::Arrow(_)));
+        self.tools.cube.hot = over.filter(|hit| !is_turning || matches!(hit, Hit::Arrow(_)));
         if let (Some(hit), Some(at)) = (pressed, at)
             && whole.clicked_by(PointerButton::Primary)
         {
             let mut goal = self.settled_camera();
             match hit {
                 Hit::Arrow(arrow) => {
-                    self.cube.clicked = None;
+                    self.tools.cube.clicked = None;
                     goal.turn_quarter(arrow);
                     self.start_turn(goal);
                 }
                 Hit::Place(place) => {
-                    let before = self.cube.clicked.replace(at);
+                    let before = self.tools.cube.clicked.replace(at);
                     let is_same = before.is_some_and(|before| before.distance(at) < SAME_PLACE);
                     let is_quick = whole.double_clicked() || whole.triple_clicked();
                     // Once more at the same place means what was there the first time.
@@ -530,7 +532,7 @@ impl Scene3dView {
             // They lie on the background of the view, whatever the style of the panels is.
             let plain = ink_on(self.background);
             frame.paint_arrows(&painter, |arrow| {
-                let is_hot = self.cube.hot == Some(Hit::Arrow(arrow));
+                let is_hot = self.tools.cube.hot == Some(Hit::Arrow(arrow));
                 if is_hot {
                     visuals.hyperlink_color
                 } else {
@@ -550,7 +552,7 @@ impl Scene3dView {
             let fill = (visuals.window_fill).lerp_to_gamma(ink, 0.05 + 0.13 * (1.0 - facing));
             let seen = |corners: [[f32; 3]; 4]| corners.map(|p| frame.point(p)).to_vec();
             painter.add(flat_polygon(seen(outline(side)), fill, edge));
-            let is_hot = |place| self.cube.hot == Some(Hit::Place(place));
+            let is_hot = |place| self.tools.cube.hot == Some(Hit::Place(place));
             for (_, corners) in cells(side).filter(|(place, _)| is_hot(*place)) {
                 let hot = visuals.selection.bg_fill;
                 painter.add(flat_polygon(seen(corners), hot, Stroke::NONE));

@@ -9,7 +9,7 @@ use super::gizmo::{pos, spot};
 use super::hold::{Hold, Lens};
 use super::instance::corners;
 use super::press::{Grip, Press};
-use super::{Scene3dData, Scene3dView};
+use super::{HandlesOf, Scene3dData, Scene3dView};
 use crate::assembly::{LengthStep, Snap, trimmed};
 
 /// How far from its middle a handle can be taken hold of, in points.
@@ -205,7 +205,7 @@ impl Scene3dView {
     /// A point of the screen where a handle of the plane can be taken hold of, as in the last frame.
     /// `None` when that handle is not there, such as while faces are chosen in align and Measure mode.
     pub fn plane_handle_position(&self, grip: PlaneGrip) -> Option<Pos2> {
-        let rect = self.last.0;
+        let rect = self.picture.last.0;
         let knobs = self.plane_knobs(rect);
         let at = self.knob_seen(rect, knobs.iter().find(|k| k.grip == grip)?)?;
         rect.contains(at).then_some(at)
@@ -224,7 +224,7 @@ impl Scene3dView {
     }
 
     fn grabbed(&self) -> Option<&Grab> {
-        match &self.hand.press {
+        match &self.tools.hand.press {
             Press::Plane(grab) => Some(grab),
             Press::Free | Press::Instance(_) | Press::Over => None,
         }
@@ -250,6 +250,7 @@ impl Scene3dView {
                     .all(|k| (low[*k]..=high[*k]).contains(&at[*k]))
         };
         let rest = self
+            .tools
             .plane_state
             .rest
             .map(|r| r.pivot)
@@ -268,9 +269,12 @@ impl Scene3dView {
     /// The handles of the plane that are there and where they are in the scene.
     pub(super) fn plane_knobs(&self, rect: Rect) -> Vec<Knob> {
         let mut knobs = Vec::new();
-        let Some(handle) = self.plane_handle.filter(|_| self.has_handles()) else {
+        let Some(handle) = self.plane_handle else {
             return knobs;
         };
+        if self.why_no_handles(HandlesOf::Plane).is_some() {
+            return knobs;
+        }
         let lens = self.lens(rect);
         let Some(middle) = self.anchor(&lens, &handle, rect) else {
             return knobs;
@@ -330,9 +334,9 @@ impl Scene3dView {
         let Some(hold) = hold else {
             return;
         };
-        let rest = self.plane_state.rest;
+        let rest = self.tools.plane_state.rest;
         let rest = rest.filter(|r| length(sub(on_plane(&plane, r.pivot), middle)) < IN_PLANE);
-        self.hand.press = Press::Plane(Grab {
+        self.tools.hand.press = Press::Plane(Grab {
             grip,
             from: plane,
             home: rest.map_or(plane, |r| r.home),
@@ -342,7 +346,7 @@ impl Scene3dView {
             travel: 0.0,
             shown: plane,
         });
-        self.plane_state.events.push(PlaneEvent::Began);
+        self.tools.plane_state.events.push(PlaneEvent::Began);
     }
 
     pub(super) fn drag_plane(&mut self, rect: Rect, mut grab: Grab, at: Pos2) {
@@ -374,11 +378,11 @@ impl Scene3dView {
         };
         let is_new = plane != grab.shown;
         (grab.travel, grab.shown) = (travel, plane);
-        self.hand.press = Press::Plane(grab);
+        self.tools.hand.press = Press::Plane(grab);
         if is_new {
             let reach = SNAP * lens.grain(grab.anchor).unwrap_or_default();
             let event = PlaneEvent::Previewed { plane, reach };
-            self.plane_state.events.push(event);
+            self.tools.plane_state.events.push(event);
         }
     }
 
@@ -386,12 +390,13 @@ impl Scene3dView {
     pub(super) fn end_plane(&mut self, grab: &Grab, is_committed: bool) {
         if !is_committed || grab.shown == grab.from {
             let plane = grab.from;
-            self.plane_state
+            self.tools
+                .plane_state
                 .events
                 .push(PlaneEvent::Cancelled { plane });
             return;
         }
-        self.plane_state.rest = Some(match grab.grip {
+        self.tools.plane_state.rest = Some(match grab.grip {
             PlaneGrip::TurnU | PlaneGrip::TurnV => Rest {
                 pivot: grab.anchor,
                 home: grab.home,
@@ -401,7 +406,7 @@ impl Scene3dView {
                 home: grab.shown,
             },
         });
-        self.plane_state.events.push(PlaneEvent::Committed {
+        self.tools.plane_state.events.push(PlaneEvent::Committed {
             from: grab.from,
             to: grab.shown,
         });
@@ -431,7 +436,7 @@ impl Scene3dView {
             let Some(at) = lens.seen(knob.at).map(pos) else {
                 continue;
             };
-            let is_hot = self.hand.hot == Some(Grip::Plane(knob.grip));
+            let is_hot = self.tools.hand.hot == Some(Grip::Plane(knob.grip));
             let ink = if is_hot { Color32::WHITE } else { INK };
             if knob.grip == PlaneGrip::Move {
                 let [x, y] = lens.pull(knob.at, plane.normal());

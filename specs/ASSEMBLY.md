@@ -80,7 +80,8 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   `restore_instance_pose` moves a locked instance too, for undo, a loaded file or a program. One that is locked
   during its gesture goes back to where it began.
   An instance has no handles either while a plane shows its own ones to move and turn it, or while
-  it is hidden (PV-V3D-7.2).
+  it is hidden (PV-V3D-7.2). `Scene3dView::why_no_handles` tells a host which of these it is, or that align or
+  Measure mode is on.
 - **3.9** A drag goes on through `set_data` when the new scene has its instance with the same revision, where the
   drag began or where the drag showed it. Otherwise it ends as `Cancelled`, and the instances are shown where the
   new scene has them. A scene that was made from the one shown at any time during a gesture still knows that the
@@ -180,7 +181,8 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
 
 ## PV-ASM-7 Align mode
 
-- **7.1** `set_aligning(true)` turns the mode on. It ends a drag and needs no selection. What is picked first goes to what is picked second: the first
+- **7.1** `set_aligning(true)` turns the mode on. It ends a drag at once, and Measure mode, as one tool is on at a
+  time. It needs no selection. What is picked first goes to what is picked second: the first
   pick is the source, its instance is the one that moves, and it becomes the selected one. The handles go
   away until the mode ends, which is told as `AlignEnded`, once, whoever ended it. Each time the mode begins
   with the default options.
@@ -210,6 +212,9 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
 - **7.8** The faces and edges of a mesh of many triangles are looked for on a thread, the part under the pointer
   first. Until they are there the pointer finds `Pending` on it, and other parts as always. On the web they are
   looked for in one frame, once the pointer was on the part for more than ten.
+- **7.9** The steps need no view: `assembly::AlignSession` has the picks, the options, the state and the pose
+  that follows, for a scene, its features, the locked instances and what is shown (`AlignStage`). The view hands
+  its clicks to the same type, so a program gets the poses that a pointer gets.
 
 ## Known gaps
 

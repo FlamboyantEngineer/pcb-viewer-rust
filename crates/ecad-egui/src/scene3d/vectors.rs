@@ -81,21 +81,21 @@ impl Scene3dView {
     /// revision or whose instances were elsewhere. [`Self::surroundings`] holds for them as for fields. A [`Self::clip`] of all bodies cuts
     /// them too; one of chosen meshes leaves them whole.
     pub fn set_vectors(&mut self, layers: Vec<(Arc<VectorLayer>, SnapshotKey)>) {
-        if !vectors::same(&self.vectors.layers, &layers) {
-            self.vectors.layers = Arc::new(layers);
-            self.vectors.changed();
+        if !vectors::same(&self.values.vectors.layers, &layers) {
+            self.values.vectors.layers = Arc::new(layers);
+            self.values.vectors.changed();
         }
     }
 
     /// The arrows and lines given.
     pub fn vectors(&self) -> &[(Arc<VectorLayer>, SnapshotKey)] {
-        &self.vectors.layers
+        &self.values.vectors.layers
     }
 
     /// The layers left out because they belong to another snapshot or scene than what is shown. Their
     /// places are those in [`Self::vectors`].
     pub fn outdated_vectors(&self) -> impl Iterator<Item = usize> {
-        let all = self.vectors.layers.iter().enumerate();
+        let all = self.values.vectors.layers.iter().enumerate();
         all.filter(move |(_, (l, now))| !l.is_current(now, &self.data))
             .map(|(i, _)| i)
     }
@@ -108,7 +108,7 @@ impl Scene3dView {
 
     /// The arrow or line at a screen position of the last frame, also without the pointer there.
     pub fn vector_at(&mut self, at: Pos2) -> Option<VectorProbe> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let shown = self.filter();
         rect.contains(at).then(|| self.vector(rect, &shown, at))?
     }
@@ -121,7 +121,7 @@ impl Scene3dView {
         };
         // They wait with the fields while the scene is coloured by material.
         let waits = self.shows_materials();
-        let layers = Arc::clone(&self.vectors.layers);
+        let layers = Arc::clone(&self.values.vectors.layers);
         let all = layers.iter().enumerate();
         let sight = Sight {
             vp: self.view_proj(rect.width() / rect.height()),
@@ -143,11 +143,11 @@ impl Scene3dView {
     }
 
     pub(super) fn vector(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<VectorProbe> {
-        if self.shows_materials() || !self.vectors.any() {
+        if self.shows_materials() || !self.values.vectors.any() {
             return None;
         }
         let key = self.pick_key(rect, shown, at);
-        if let Some(probe) = self.vectors.last.get(&key) {
+        if let Some(probe) = self.values.vectors.last.get(&key) {
             return probe;
         }
         let vectors = self.vector_frame(rect, shown);
@@ -156,6 +156,6 @@ impl Scene3dView {
         let seen = |p: V3, front: f64| self.sees(&surfaces, p, f64::from(LIFT) + front);
         let drawn = vectors.drawn().map(|(i, l)| (i, Drawn::from(&*l.0)));
         let probe = pick(&vectors.sight, drawn, at, seen);
-        self.vectors.last.put(key, probe.map(|p| p.0))
+        self.values.vectors.last.put(key, probe.map(|p| p.0))
     }
 }

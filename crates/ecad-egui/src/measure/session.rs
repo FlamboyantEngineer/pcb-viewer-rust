@@ -64,8 +64,11 @@ pub enum MeasureEvent {
         /// The value.
         measurement: Measurement,
     },
-    /// Escape dropped the picks.
+    /// The picks were dropped, by Escape or by the end of the mode.
     Cancelled,
+    /// Measure mode was turned off, by the host or because another tool was turned on. It follows the
+    /// `Cancelled` of picks that were there.
+    Ended,
 }
 
 /// A dimension on the picture. It follows the instances it measures.

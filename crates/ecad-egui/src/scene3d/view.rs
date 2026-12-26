@@ -4,16 +4,17 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use ecad_model::layer::Side;
-use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
+use egui::{Color32, Pos2, Rect, Response, Sense, Ui, pos2};
 
 use super::draw::{Eye, Frame};
 use super::layers::{Filter, Looks};
 use super::look::{Look, NET_COLOR};
+use super::tool::Tools;
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, MeasureEvent,
     MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle,
-    Projection, Scene3dData, SceneContext, ViewCube, cube, cut, edit, fields, gl, handle, hover,
-    marks, materials, measure, press, turn, vectors,
+    Projection, Scene3dData, SceneContext, ViewCube, cut, fields, gl, marks, materials, turn,
+    vectors,
 };
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
@@ -70,7 +71,7 @@ pub struct Scene3dEvents {
     pub context: Option<SceneContext>,
     /// The view's own response, for a context menu, a tooltip or
     /// [`takes_keys`](crate::takes_keys). `None` only in a value that no view made.
-    pub response: Option<egui::Response>,
+    pub response: Option<Response>,
 }
 
 /// Bytes of buffers and textures, as they were given to the driver.
@@ -159,6 +160,77 @@ impl<K: PartialEq, T: Clone> Remembered<K, T> {
     }
 }
 
+/// What the host has given beside the scene, and how the parts of the scene look by it.
+#[derive(Default)]
+pub(super) struct Given {
+    pub looks: Looks,
+    pub net: Option<Arc<Scene3dData>>,
+    pub not_fitted: Option<Arc<BTreeSet<usize>>>,
+    pub highlight: Option<Arc<MeshHighlight>>,
+    /// Rises with each change of `highlight`.
+    pub highlight_serial: u64,
+}
+
+/// What is shown on the surfaces of the scene and around it.
+#[derive(Default)]
+pub(super) struct Values {
+    pub fields: fields::Fields,
+    pub vectors: vectors::Vectors,
+    pub materials: materials::Materials,
+}
+
+/// The picture on the screen: how the last frame was drawn and what is known of it.
+pub(super) struct Picture {
+    /// Whether the camera is where it is to stay, not about to be fitted.
+    pub fitted: bool,
+    /// Where the view is, and the matrix of its camera.
+    pub last: (Rect, [f32; 16]),
+    pub cuts: cut::Cuts,
+    /// The components that the last frame was asked to highlight.
+    pub selected: Arc<BTreeSet<usize>>,
+    /// What is under a point, so that a resting pointer is picked once.
+    pub last_pick: Remembered<PickKey, Option<Hit>>,
+    #[cfg(test)]
+    picks: u64,
+}
+
+impl Default for Picture {
+    fn default() -> Self {
+        Self {
+            fitted: false,
+            last: (Rect::NOTHING, [0.0; 16]),
+            cuts: cut::Cuts::default(),
+            selected: Arc::default(),
+            last_pick: Remembered::default(),
+            #[cfg(test)]
+            picks: 0,
+        }
+    }
+}
+
+/// One frame, once the camera is where it stays.
+pub(super) struct Pass<'a> {
+    pub ui: &'a Ui,
+    pub rect: Rect,
+    /// Without what the view cube has.
+    pub response: Response,
+    /// Whether a handle has the pointer.
+    pub is_captured: bool,
+    pub filter: Filter,
+}
+
+impl Pass<'_> {
+    /// Where the pointer is while it drags nothing.
+    pub fn resting_at(&self) -> Option<Pos2> {
+        (self.response.hover_pos()).filter(|_| !self.response.dragged())
+    }
+
+    /// Where the view was clicked in this frame. A finger is gone from it when its tap ends.
+    pub fn clicked_at(&self) -> Option<Pos2> {
+        (self.response.interact_pointer_pos()).filter(|_| self.response.clicked())
+    }
+}
+
 /// An interactive 3D view of a board. Keep it between frames.
 #[expect(
     clippy::struct_excessive_bools,
@@ -183,7 +255,6 @@ pub struct Scene3dView {
     /// Draw the models and other bodies as the edges of their triangles, seen through, and a board as
     /// the edges of its outline. A highlighted net keeps its faces.
     pub wireframe: bool,
-    pub(super) looks: Looks,
     /// Background colour.
     pub background: Color32,
     /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
@@ -191,34 +262,23 @@ pub struct Scene3dView {
     /// While a net is highlighted, how far everything else fades toward the background:
     /// 0 leaves it as it is, 1 hides it. [`NET_FADE`] by default; hosts may change it.
     pub dim: f32,
-    pub(super) net: Option<Arc<Scene3dData>>,
     /// What cuts the scene open. The rest of it, its fields, highlights, wireframe and pins follow,
     /// and picks and probes go through the opening. The camera and the buffers of the scene stay.
     pub clip: Option<Clip>,
-    pub(super) cuts: cut::Cuts,
     /// A plane shown as a frame with handles. Dragging them gives [`Scene3dEvents::plane`]; it is the host
     /// that moves the plane, and what else goes with it.
     pub plane_handle: Option<PlaneHandle>,
-    pub(super) plane_state: handle::PlaneState,
-    pub(super) hand: press::Hand,
     /// The cube in a corner that turns with the view. A click on a side, an edge or a corner turns the camera
     /// there. The axes X, Y and Z are beside it, or arrows when the view is straight at a side. `None` at
     /// first.
     pub view_cube: Option<ViewCube>,
-    pub(super) cube: cube::Pointing,
     /// How long a turn of the camera takes, in seconds: by [`Self::view_cube`] and [`Self::glide_to`]. With 0,
     /// or an `animation_time` of 0 in the style, the camera is there at once.
     pub turn_seconds: f32,
-    pub(super) turn: turn::Turn,
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
-    pub(super) editing: Option<Box<edit::Editing>>,
     /// What Measure mode measures, and the unit of all measurements on the screen.
     pub measure: MeasureSettings,
-    pub(super) measuring: Box<measure::Measuring>,
-    pub(super) finder: hover::Finder,
-    /// What [`Scene3dEvents::assembly`] of the next frame tells.
-    pub(super) assembly_events: Vec<AssemblyEvent>,
     /// How meshes without a field are shown while a field is.
     pub surroundings: Surroundings,
     /// Probes that stay on the picture.
@@ -234,21 +294,10 @@ pub struct Scene3dView {
     pub scale_bar: bool,
     /// Whether and how the materials given to [`Self::set_materials`] are shown.
     pub material_view: crate::material::MaterialView,
-    pub(super) materials: materials::Materials,
-    pub(super) highlight: Option<Arc<MeshHighlight>>,
-    /// Rises with each change of `highlight`.
-    pub(super) highlight_serial: u64,
-    pub(super) fields: fields::Fields,
-    pub(super) vectors: vectors::Vectors,
-    pub(super) not_fitted: Option<Arc<BTreeSet<usize>>>,
-    pub(super) fitted: bool,
-    pub(super) last: (Rect, [f32; 16]),
-    /// The components that the last frame was asked to highlight.
-    pub(super) selected: Arc<BTreeSet<usize>>,
-    /// What is under a point, so that a resting pointer is picked once.
-    last_pick: Remembered<PickKey, Option<Hit>>,
-    #[cfg(test)]
-    picks: u64,
+    pub(super) given: Given,
+    pub(super) values: Values,
+    pub(super) picture: Picture,
+    pub(super) tools: Box<Tools>,
 }
 
 #[expect(
@@ -277,44 +326,25 @@ impl Scene3dView {
             show_copper: true,
             layers: LayerVisibility::default(),
             wireframe: false,
-            looks: Looks::default(),
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
             dim: NET_FADE,
-            net: None,
             clip: None,
-            cuts: cut::Cuts::default(),
             plane_handle: None,
-            plane_state: handle::PlaneState::default(),
-            hand: press::Hand::default(),
             view_cube: None,
-            cube: cube::Pointing::default(),
             turn_seconds: turn::SECONDS,
-            turn: turn::Turn::default(),
             assembly: AssemblySettings::default(),
-            editing: None,
             measure: MeasureSettings::default(),
-            measuring: Box::default(),
-            finder: hover::Finder::default(),
-            assembly_events: Vec::new(),
             surroundings: Surroundings::default(),
             pins: Vec::new(),
             hotspots: Vec::new(),
             profile: None,
             scale_bar: false,
             material_view: crate::material::MaterialView::default(),
-            materials: materials::Materials::default(),
-            highlight: None,
-            highlight_serial: 0,
-            fields: fields::Fields::default(),
-            vectors: vectors::Vectors::default(),
-            not_fitted: None,
-            fitted: false,
-            last: (Rect::NOTHING, [0.0; 16]),
-            selected: Arc::default(),
-            last_pick: Remembered::default(),
-            #[cfg(test)]
-            picks: 0,
+            given: Given::default(),
+            values: Values::default(),
+            picture: Picture::default(),
+            tools: Box::default(),
         }
     }
 
@@ -336,30 +366,30 @@ impl Scene3dView {
 
     /// Forgets what was worked out for the scene as it was.
     fn scene_changed(&mut self) {
-        self.materials.scene_changed(&self.data);
+        self.values.materials.scene_changed(&self.data);
         self.instances_moved();
     }
 
     /// Forgets what depends on where the instances of the scene are.
     pub(super) fn instances_moved(&mut self) {
-        self.last_pick.forget();
-        self.cuts.scene_changed();
-        self.fields.scene_changed();
-        self.materials.scene_moved(&self.data);
-        self.vectors.changed();
+        self.picture.last_pick.forget();
+        self.picture.cuts.scene_changed();
+        self.values.fields.scene_changed();
+        self.values.materials.scene_moved(&self.data);
+        self.values.vectors.changed();
     }
 
     /// Highlights a net: `overlay` is its copper from [`NetHighlighter`](super::NetHighlighter), drawn over the
     /// board in [`Self::net_color`] while the rest fades by [`Self::dim`]. It follows
     /// [`Self::layers`] like the board. `None` ends the highlight.
     pub fn set_net_overlay(&mut self, overlay: Option<Arc<Scene3dData>>) {
-        self.net = overlay;
-        self.cuts.scene_changed();
+        self.given.net = overlay;
+        self.picture.cuts.scene_changed();
     }
 
     /// The highlighted net's copper.
     pub fn net_overlay(&self) -> Option<&Arc<Scene3dData>> {
-        self.net.as_ref()
+        self.given.net.as_ref()
     }
 
     /// The scene shown.
@@ -386,7 +416,7 @@ impl Scene3dView {
     pub fn shown_selection(&self) -> BTreeSet<usize> {
         self.shown_meshes()
             .filter_map(|m| m.component)
-            .filter(|part| self.selected.contains(part))
+            .filter(|part| self.picture.selected.contains(part))
             .collect()
     }
 
@@ -406,19 +436,19 @@ impl Scene3dView {
 
     /// Frames the scene on the next frame, without the instances that are hidden.
     pub fn fit(&mut self) {
-        self.fitted = false;
+        self.picture.fitted = false;
     }
 
     /// Restore an existing camera without refitting on the next frame.
     pub fn restore_camera(&mut self, camera: OrbitCamera) {
-        self.turn = turn::Turn::default();
+        self.tools.turn = turn::Turn::default();
         self.camera = camera;
-        self.fitted = true;
+        self.picture.fitted = true;
     }
 
     /// Whether the camera is where it is to stay, not about to be fitted.
     pub(crate) fn is_fitted(&self) -> bool {
-        self.fitted
+        self.picture.fitted
     }
 
     /// What the paints of this view have given to the graphics memory so far.
@@ -442,15 +472,15 @@ impl Scene3dView {
     /// Frames the scene for a viewport's aspect ratio. Without meshes there is nothing to
     /// frame yet, so the scene that follows is.
     pub(super) fn frame(&mut self, aspect: f32) {
-        self.fitted = !self.data.meshes.is_empty();
-        if self.fitted {
+        self.picture.fitted = !self.data.meshes.is_empty();
+        if self.picture.fitted {
             self.camera.fit_aspect(self.shown_bounds(), aspect);
         }
     }
 
     /// Colours of this frame. A highlighted net without copper to draw fades the rest too.
     pub(super) fn look(&self) -> Look {
-        let dim = self.net.is_some().then_some(self.dim);
+        let dim = self.given.net.is_some().then_some(self.dim);
         Look {
             wireframe: self.wireframe,
             instance: self.tinted_instance(),
@@ -460,7 +490,7 @@ impl Scene3dView {
 
     /// Screen position of a scene point in the last frame, when in front of the camera.
     pub fn project(&self, p: [f32; 3]) -> Option<Pos2> {
-        let (rect, m) = self.last;
+        let (rect, m) = self.picture.last;
         let x = m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12];
         let y = m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13];
         let w = m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15];
@@ -488,7 +518,7 @@ impl Scene3dView {
     fn nearest(&self, near: f32) -> f32 {
         let is_parallel = self.camera.projection == Projection::Parallel;
         // Planes with values, arrows and lines may reach far beyond the scene.
-        if is_parallel || self.vectors.any() || self.fields.reach_beyond() {
+        if is_parallel || self.values.vectors.any() || self.values.fields.reach_beyond() {
             return near;
         }
         let (eye, forward, _, _) = self.camera.basis();
@@ -514,18 +544,18 @@ impl Scene3dView {
         } else {
             self.pick_key(rect, filter, at)
         };
-        if let Some(hit) = self.last_pick.get(&key) {
+        if let Some(hit) = self.picture.last_pick.get(&key) {
             return hit;
         }
         #[cfg(test)]
         {
-            self.picks += 1;
+            self.picture.picks += 1;
         }
         let (o, d) = self.ray_at(rect, at);
         let (o, d) = (o.map(f64::from), d.map(f64::from));
         let (frame, data) = (self.field_frame(1.0), Arc::clone(&self.data));
         let hit = frame.pick(&data, filter, self.picker(), o, d);
-        self.last_pick.put(key, hit)
+        self.picture.last_pick.put(key, hit)
     }
 
     /// What an answer about a point of the view depends on.
@@ -544,9 +574,9 @@ impl Scene3dView {
             camera: self.camera,
             filter: filter.clone(),
             generation: self.data.generation,
-            cut: self.cuts.serial,
+            cut: self.picture.cuts.serial,
             materials: self.material_serial(),
-            highlight: self.highlight_serial,
+            highlight: self.given.highlight_serial,
             setting: None,
         }
     }
@@ -573,109 +603,149 @@ impl Scene3dView {
         overlays: &[Overlay3d],
     ) -> Scene3dEvents {
         let (rect, whole) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let mut ev = Scene3dEvents {
-            response: Some(whole.clone()),
-            ..Scene3dEvents::default()
-        };
+        let mut ev = Scene3dEvents::default();
         if rect.width() < 2.0 || rect.height() < 2.0 {
+            ev.response = Some(whole);
             return ev;
         }
-        let mut response = self.click_cube(rect, &whole);
-        let aspect = rect.width() / rect.height();
-        if !self.fitted {
-            self.frame(aspect);
-        }
-        // Before the turn goes on: the handles are taken where the last picture had them.
-        let is_captured = self.hand_input(ui, rect, &response);
-        self.align_input(ui);
-        ev.plane = std::mem::take(&mut self.plane_state.events);
-        self.follow_turn(ui);
-        if self.is_turning() {
-            // What passes under the pointer is not meant.
-            cube::leave(&mut response);
-        }
-        ev.response = Some(response.clone());
-        if response.clicked() {
-            response.request_focus();
-        }
-        if !is_captured {
-            // The wheel and a drag move the view also over the cube.
-            self.navigate(rect, &whole);
-        }
-        // Faces and edges are chosen then, and no components.
-        let is_choosing = self.is_aligning() || self.is_measuring();
-        if (self.cuts).update(self.clip.as_ref(), &self.data, self.net.as_deref()) {
+        let (response, is_captured) = self.input(ui, &whole);
+        let pass = Pass {
+            ui,
+            rect,
+            response,
+            is_captured,
+            filter: self.filter(),
+        };
+        self.picture.selected = Arc::new(selected.clone());
+        let overlays = self.pointer(&pass, overlays, &mut ev);
+        self.paint(&pass, &overlays, ev.overlay);
+        ev.plane = std::mem::take(&mut self.tools.plane_state.events);
+        ev.assembly = std::mem::take(&mut self.tools.editor.events);
+        ev.measure = self.tools.measuring.dimensions.take_events();
+        ev.response = Some(pass.response);
+        ev
+    }
+
+    /// What is under the pointer, and what a click there does. Returns where the overlays are.
+    fn pointer<'a>(
+        &mut self,
+        pass: &Pass<'_>,
+        overlays: &'a [Overlay3d],
+        ev: &mut Scene3dEvents,
+    ) -> Vec<Option<(&'a Overlay3d, marks::Placed)>> {
+        if (self.picture.cuts).update(self.clip.as_ref(), &self.data, self.given.net.as_deref()) {
             // The rest of a large scene is cut in the next frames.
-            ui.ctx().request_repaint();
+            pass.ui.ctx().request_repaint();
         }
-        let filter = self.filter();
-        // Not while the view turns or moves under the pointer, as in the 2D view.
-        if let Some(p) = response.hover_pos()
-            && !response.dragged()
-            && !is_captured
-            && !is_choosing
-        {
-            ev.hovered = self.pick(rect, &filter, p);
-            ev.probe = self.probe(rect, &filter, p);
-            ev.vector = self.vector(rect, &filter, p);
-            ev.mark = self.mark(rect, &filter, p);
+        self.picture.last = (pass.rect, self.view_proj(pass.rect.aspect_ratio()));
+        self.begin_work(pass.ui.ctx());
+        if !pass.is_captured && !self.is_choosing() {
+            self.scene_pointer(pass, ev);
+        }
+        self.tool_pointer(pass);
+        self.end_work(pass.ui.ctx());
+        let placed = overlays.iter().map(|o| Some((o, self.place_overlay(o)?)));
+        let placed: Vec<_> = placed.collect();
+        self.marker_pointer(pass, &placed, ev);
+        placed
+    }
+
+    /// What of the scene is under the pointer and clicked. Not while the view turns or moves under the
+    /// pointer, as in the 2D view.
+    fn scene_pointer(&mut self, pass: &Pass<'_>, ev: &mut Scene3dEvents) {
+        let (rect, filter, response) = (pass.rect, &pass.filter, &pass.response);
+        let (resting, clicked) = (pass.resting_at(), pass.clicked_at());
+        if let Some(p) = resting {
+            ev.hovered = self.pick(rect, filter, p);
+            ev.probe = self.probe(rect, filter, p);
+            ev.vector = self.vector(rect, filter, p);
+            ev.mark = self.mark(rect, filter, p);
+        }
+        if let Some(p) = clicked {
+            ev.clicked = Some(self.pick(rect, filter, p));
+            ev.probe_clicked = self.probe(rect, filter, p);
+            ev.vector_clicked = self.vector(rect, filter, p);
+            ev.additive =
+                (pass.ui).input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
+            ev.pin_clicked = self.pin_at(p, rect, filter);
         }
         if let Some(p) = response.interact_pointer_pos()
-            && !is_captured
-            && !is_choosing
+            && response.double_clicked()
         {
-            if response.clicked() {
-                ev.clicked = Some(self.pick(rect, &filter, p));
-                ev.probe_clicked = self.probe(rect, &filter, p);
-                ev.vector_clicked = self.vector(rect, &filter, p);
-                ev.additive =
-                    ui.input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift);
-            }
-            if response.double_clicked() {
-                ev.double_clicked = self.pick(rect, &filter, p);
-            }
+            ev.double_clicked = self.pick(rect, filter, p);
         }
+        self.material_events(rect, filter, resting, clicked, ev);
+    }
 
-        let vp = self.view_proj(aspect);
-        self.last = (rect, vp);
-        self.begin_work(ui.ctx());
-        if !is_captured && !is_choosing {
-            let pointer = response.hover_pos().filter(|_| !response.dragged());
-            let click = (response.interact_pointer_pos()).filter(|_| response.clicked());
-            self.material_events(rect, &filter, pointer, click, &mut ev);
+    /// Which overlay and which place of the board is under the pointer, whatever tool is on.
+    fn marker_pointer(
+        &mut self,
+        pass: &Pass<'_>,
+        overlays: &[Option<(&Overlay3d, marks::Placed)>],
+        ev: &mut Scene3dEvents,
+    ) {
+        let response = &pass.response;
+        let top_at = |p: Pos2| {
+            let mut hit = overlays.iter();
+            hit.rposition(|o| o.as_ref().is_some_and(|(_, placed)| placed.is_hit(p)))
+        };
+        if let Some(p) = response.hover_pos().or(pass.clicked_at()) {
+            ev.overlay = top_at(p);
+            ev.pointer = self.board_point_at(p);
         }
-        if !is_captured && (self.is_aligning() || !self.is_measuring()) {
-            self.edit_pointer(rect, &filter, &response);
-        }
-        // Also while a part is dragged, so that its dimensions follow it.
-        self.sort_out();
-        if !is_captured {
-            self.measure_pointer(ui, rect, &filter, &response);
-        }
-        self.end_work(ui.ctx());
-        ui.painter().rect_filled(rect, 0.0, self.background);
-        if response.clicked()
-            && !is_captured
-            && !is_choosing
+        if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
         {
-            ev.pin_clicked = self.pin_at(p, rect, &filter);
+            ev.context = Some(SceneContext {
+                point: self.board_point_at(p),
+                hit: self.pick(pass.rect, &pass.filter, p),
+                overlay: top_at(p),
+            });
         }
-        self.selected = Arc::new(selected.clone());
+    }
+
+    /// Draws the scene and over it what each part has, the last on top.
+    fn paint(
+        &mut self,
+        pass: &Pass<'_>,
+        overlays: &[Option<(&Overlay3d, marks::Placed)>],
+        pointed: Option<usize>,
+    ) {
+        let (rect, filter) = (pass.rect, &pass.filter);
+        self.paint_scene(pass);
+        let painter = pass.ui.painter_at(rect);
+        self.paint_handle(&painter, rect);
+        self.paint_profile(&painter, filter);
+        self.paint_pins(&painter, rect, filter);
+        self.paint_interfaces(&painter, filter);
+        self.paint_scale_bar(&painter, rect);
+        self.paint_editing(&painter, rect);
+        self.paint_measurements(&painter, rect);
+        for (i, overlay) in overlays.iter().enumerate() {
+            if let Some((overlay, placed)) = overlay {
+                placed.paint(&painter, overlay, pointed == Some(i));
+            }
+        }
+        self.paint_cube(pass.ui, rect);
+    }
+
+    /// Hands the scene to OpenGL, which draws it when egui comes to it.
+    fn paint_scene(&mut self, pass: &Pass<'_>) {
+        let (ui, rect, filter) = (pass.ui, pass.rect, pass.filter.clone());
+        ui.painter().rect_filled(rect, 0.0, self.background);
         let fields = self.field_frame(ui.ctx().pixels_per_point());
         let vectors = self.vector_frame(rect, &filter);
         let data = self.data.clone();
-        let net = self.net.clone().filter(|n| !n.meshes.is_empty());
+        let net = self.given.net.clone().filter(|n| !n.meshes.is_empty());
         let look = self.look();
         let gpu = self.gpu.clone();
-        let selected = Arc::clone(&self.selected);
+        let selected = Arc::clone(&self.picture.selected);
         let eye = Eye {
-            vp,
+            vp: self.picture.last.1,
             at: self.camera.viewpoint(),
             forward: self.camera.basis().1,
         };
         let ctx = ui.ctx().clone();
-        let drawn = filter.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
                 let failed = g.is_refused();
@@ -686,7 +756,7 @@ impl Scene3dView {
                     look,
                     eye,
                     selected: &selected,
-                    filter: &drawn,
+                    filter: &filter,
                     fields: &fields,
                     vectors: &vectors,
                 };
@@ -703,47 +773,6 @@ impl Scene3dView {
             rect,
             callback: Arc::new(cb),
         });
-        self.paint_handle(&ui.painter_at(rect), rect);
-        self.paint_profile(&ui.painter_at(rect), &filter);
-        self.paint_pins(&ui.painter_at(rect), rect, &filter);
-        self.paint_interfaces(&ui.painter_at(rect), &filter);
-        self.paint_scale_bar(&ui.painter_at(rect), rect);
-        self.paint_editing(&ui.painter_at(rect), rect);
-        ev.assembly = std::mem::take(&mut self.assembly_events);
-        self.paint_measurements(&ui.painter_at(rect), rect);
-        ev.measure = std::mem::take(&mut self.measuring.tool.events);
-        let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
-        let top_at = |p: Pos2| {
-            let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));
-            placed.iter().rposition(hit)
-        };
-        // A finger is gone from the view in the frame in which its tap ends.
-        let tapped = || {
-            response
-                .interact_pointer_pos()
-                .filter(|_| response.clicked())
-        };
-        if let Some(p) = response.hover_pos().or_else(tapped) {
-            ev.overlay = top_at(p);
-            ev.pointer = self.board_point_at(p);
-        }
-        if response.secondary_clicked()
-            && let Some(p) = response.interact_pointer_pos()
-        {
-            ev.context = Some(SceneContext {
-                point: self.board_point_at(p),
-                hit: self.pick(rect, &filter, p),
-                overlay: top_at(p),
-            });
-        }
-        let painter = ui.painter_at(rect);
-        for (i, (overlay, placed)) in overlays.iter().zip(&placed).enumerate() {
-            if let Some(placed) = placed {
-                placed.paint(&painter, overlay, ev.overlay == Some(i));
-            }
-        }
-        self.paint_cube(ui, rect);
-        ev
     }
 }
 
@@ -760,14 +789,14 @@ mod tests {
         let original = Arc::new(Scene3dData::default());
         let mut view = Scene3dView::new(original.clone());
         let gpu = view.gpu.clone();
-        view.fitted = true;
+        view.picture.fitted = true;
         view.camera.yaw = 72.0;
         view.camera.distance = 5.0;
         let next = Arc::new(original.filtered(|_| false));
         view.set_data(next.clone());
         assert!(Arc::ptr_eq(&next, view.data()));
         assert!(Arc::ptr_eq(&gpu, &view.gpu));
-        assert!(view.fitted);
+        assert!(view.picture.fitted);
         assert!((view.camera.yaw - 72.0).abs() < f32::EPSILON);
         assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
     }
@@ -897,23 +926,23 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(part(frame(&mut h, &mut view).hovered), Some(1));
         }
-        assert_eq!(view.picks, 1);
+        assert_eq!(view.picture.picks, 1);
         // A click where the pointer rests takes the answer there is.
         h.click(above.x, above.y);
         assert_eq!(part(frame(&mut h, &mut view).clicked.flatten()), Some(1));
-        assert_eq!(view.picks, 1);
+        assert_eq!(view.picture.picks, 1);
         h.hover(below.x, below.y);
         frame(&mut h, &mut view);
-        assert_eq!(view.picks, 2, "a moved pointer picks again");
+        assert_eq!(view.picture.picks, 2, "a moved pointer picks again");
         view.set_data(scene());
         frame(&mut h, &mut view);
-        assert_eq!(view.picks, 3, "another scene picks again");
+        assert_eq!(view.picture.picks, 3, "another scene picks again");
 
         h.hover(above.x, above.y);
         frame(&mut h, &mut view);
         h.primary(above.x, above.y, true);
         frame(&mut h, &mut view);
-        let (before, yaw) = (view.picks, view.camera.yaw);
+        let (before, yaw) = (view.picture.picks, view.camera.yaw);
         for i in 1..5_u8 {
             h.hover(above.x + 10.0 * f32::from(i), above.y);
             assert_eq!(part(frame(&mut h, &mut view).hovered), None);
@@ -922,7 +951,7 @@ mod tests {
             (view.camera.yaw - yaw).abs() > 1.0,
             "the drag turns the view"
         );
-        assert_eq!(view.picks, before);
+        assert_eq!(view.picture.picks, before);
     }
 
     #[test]

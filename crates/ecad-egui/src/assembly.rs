@@ -26,7 +26,7 @@ mod pose;
 mod session;
 
 pub use align::{Alignment, Relation, align};
-pub(crate) use aligning::{Session, Stage};
+pub use aligning::{AlignSession, AlignStage};
 pub use feature::{
     Certainty, Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, SuppliedFeature,
 };

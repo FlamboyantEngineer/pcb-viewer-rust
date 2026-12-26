@@ -112,7 +112,7 @@ impl Scene3dView {
     /// view.glide_to(goal);
     /// ```
     pub fn glide_to(&mut self, goal: OrbitCamera) {
-        if self.fitted {
+        if self.picture.fitted {
             self.start_turn(goal);
         } else {
             self.restore_camera(goal);
@@ -120,7 +120,7 @@ impl Scene3dView {
     }
 
     pub(super) fn start_turn(&mut self, goal: OrbitCamera) {
-        self.turn = Turn {
+        self.tools.turn = Turn {
             angles: Way::new(Angles::of(&self.camera), Angles::of(&goal)),
             framing: Way::new(Framing::of(&self.camera), Framing::of(&goal)),
         };
@@ -131,7 +131,7 @@ impl Scene3dView {
     /// another view. Without a turn it is [`Self::camera`].
     pub fn settled_camera(&self) -> OrbitCamera {
         let mut camera = self.camera;
-        let turn = self.turn.left(&camera);
+        let turn = self.tools.turn.left(&camera);
         if let Some(way) = turn.angles {
             way.to.put(&mut camera);
         }
@@ -143,18 +143,18 @@ impl Scene3dView {
 
     /// Whether the camera is on its way to another view ([`Self::glide_to`]).
     pub fn is_turning(&self) -> bool {
-        let turn = self.turn.left(&self.camera);
+        let turn = self.tools.turn.left(&self.camera);
         turn.angles.is_some() || turn.framing.is_some()
     }
 
     /// Goes on with a turn. It waits while a plane or a part is in the hand, for that follows the pointer
     /// by the camera it was taken with.
     pub(super) fn follow_turn(&mut self, ui: &Ui) {
-        let mut turn = self.turn.left(&self.camera);
+        let mut turn = self.tools.turn.left(&self.camera);
         if self.is_holding() {
             turn.angles.iter_mut().for_each(Way::rest);
             turn.framing.iter_mut().for_each(Way::rest);
-            self.turn = turn;
+            self.tools.turn = turn;
             return;
         }
         let now = ui.input(|i| i.time);
@@ -173,7 +173,7 @@ impl Scene3dView {
             way.shown.put(&mut self.camera);
             turn.framing = turn.framing.filter(|_| !is_over);
         }
-        self.turn = turn;
+        self.tools.turn = turn;
         if self.is_turning() {
             ui.ctx().request_repaint();
         }
@@ -185,9 +185,9 @@ impl Scene3dView {
         if delta == Vec2::ZERO {
             return;
         }
-        let angles = self.turn.left(&self.camera).angles;
+        let angles = self.tools.turn.left(&self.camera).angles;
         self.camera.orbit(delta);
-        self.turn.angles = angles
+        self.tools.turn.angles = angles
             .filter(|w| (w.shown.roll - w.to.roll).abs() > 0.0)
             .map(|mut way| {
                 if (way.from.yaw, way.from.pitch) != (way.to.yaw, way.to.pitch) {

@@ -31,7 +31,7 @@ mod tool;
 pub(crate) use desk::REST;
 pub(crate) use solid::stretch;
 pub use solve::Measurer;
-pub(crate) use tool::{Site, Tool};
+pub use tool::{Dimensions, MeasureSession, MeasureSite};
 
 pub use session::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 

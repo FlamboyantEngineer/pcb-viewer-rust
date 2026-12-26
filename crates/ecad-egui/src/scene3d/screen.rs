@@ -27,7 +27,7 @@ impl Scene3dView {
     /// What the last frame shows of the scene, with a little around it: in front of the nearest depth
     /// and between the four borders.
     fn sides(&self) -> [Side; 5] {
-        let (_, m) = self.last;
+        let (_, m) = self.picture.last;
         let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]].map(f64::from);
         let [x, y, z, w] = [0, 1, 2, 3].map(row);
         let border = |axis: Side, sign: f64| [0, 1, 2, 3].map(|i| AROUND * w[i] + sign * axis[i]);
@@ -107,7 +107,7 @@ impl Scene3dView {
 
     /// Screen position of a point and its depth, for a place between two of them.
     fn seen_at(&self, p: V3) -> Option<(Pos2, f32)> {
-        let (_, m) = self.last;
+        let (_, m) = self.picture.last;
         let q = p.map(|v| v as f32);
         let w = m[3] * q[0] + m[7] * q[1] + m[11] * q[2] + m[15];
         Some((self.project(q)?, w))
