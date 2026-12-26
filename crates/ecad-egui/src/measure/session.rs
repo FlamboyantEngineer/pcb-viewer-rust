@@ -1,7 +1,6 @@
 //! What a host sets for Measure mode and what it is told: settings, state and events.
 
 use super::{MeasureError, Measurement, Quantity, Query, Subject};
-use crate::assembly::LengthUnit;
 
 /// What the pointer finds in Measure mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -31,8 +30,6 @@ pub struct MeasureSettings {
     pub quantity: Quantity,
     /// What the pointer finds.
     pub filter: PickFilter,
-    /// The unit of what is written on the screen. Values are always in millimetres and degrees.
-    pub unit: LengthUnit,
 }
 
 impl Default for MeasureSettings {
@@ -40,7 +37,6 @@ impl Default for MeasureSettings {
         Self {
             quantity: Quantity::Distance,
             filter: PickFilter::Auto,
-            unit: LengthUnit::Mm,
         }
     }
 }
@@ -97,6 +93,87 @@ pub struct MeasureState {
     pub is_pending: bool,
     /// Why the last pick was refused, or why what is under the pointer cannot be picked.
     pub problem: Option<MeasureError>,
-    /// What to do next, for a person.
-    pub prompt: &'static str,
+    /// What to do next.
+    pub prompt: MeasurePrompt,
+}
+
+/// What Measure mode waits for, in the terms of the quantity and the filter that are set. A host with
+/// another language has its own text for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MeasurePrompt {
+    /// The first point of a distance.
+    FirstPoint,
+    /// Its second point.
+    SecondPoint,
+    /// The begin of a distance along an axis.
+    Begin,
+    /// Its end.
+    End,
+    /// What a clearance is measured from.
+    Clearance,
+    /// What it is measured to.
+    ClearanceTo,
+    /// One side of an angle.
+    Angle,
+    /// Its other side.
+    AngleTo,
+    /// What has a radius.
+    Round,
+    /// The same, while only edges are found.
+    RoundEdge,
+    /// The same, while only faces are found.
+    RoundWall,
+    /// Another face for an area, or its end.
+    MoreFaces,
+    /// A point, while only those are found.
+    Point,
+    /// A point after another pick.
+    NextPoint,
+    /// An edge, while only those are found.
+    Edge,
+    /// An edge after another pick.
+    NextEdge,
+    /// A face, for an area or while only those are found.
+    Face,
+    /// A face after another pick.
+    NextFace,
+    /// What has an axis, while only those are found.
+    Axis,
+    /// What has an axis after another pick.
+    NextAxis,
+    /// A whole body, while only those are found.
+    Part,
+    /// A whole body after another pick.
+    NextPart,
+}
+
+impl std::fmt::Display for MeasurePrompt {
+    /// What to do next, for a person who reads English.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::FirstPoint => "Pick the first point",
+            Self::SecondPoint => "Pick the second point",
+            Self::Begin => "Pick where the distance begins",
+            Self::End => "Pick where the distance ends",
+            Self::Clearance => "Pick a corner, an edge or a face",
+            Self::ClearanceTo => "Pick what to measure to",
+            Self::Angle => "Pick a straight edge, a flat face or an axis",
+            Self::AngleTo => "Pick the other side of the angle",
+            Self::Round => "Pick a round edge or wall",
+            Self::RoundEdge => "Pick a round edge",
+            Self::RoundWall => "Pick a round wall",
+            Self::MoreFaces => "Pick more faces, or press Enter to finish",
+            Self::Point => "Pick a point",
+            Self::NextPoint => "Now pick a point",
+            Self::Edge => "Pick an edge",
+            Self::NextEdge => "Now pick an edge",
+            Self::Face => "Pick a face",
+            Self::NextFace => "Now pick a face",
+            Self::Axis => "Pick a straight edge, or a round edge or wall",
+            Self::NextAxis => "Now pick a straight edge, or a round edge or wall",
+            Self::Part => "Pick a part",
+            Self::NextPart => "Now pick a part",
+        })
+    }
 }

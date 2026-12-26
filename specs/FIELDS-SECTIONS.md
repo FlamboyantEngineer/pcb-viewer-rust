@@ -134,7 +134,8 @@ points to.
 - **26.1** `SectionPlane` is level, upright along X or along Y, or tilted by two angles. Its offset is a
   scene coordinate in millimetres. `reversed` turns it to be seen from the other side.
   `SectionPlane::through_middle` cuts a scene in two and takes the half away that is nearer to the camera.
-- **26.2** `section_controls` sets all of them and has a way back to the start.
+- **26.2** `section_controls` sets all of them and has a way back to the start. Lengths are written and typed in the unit it
+  is given. Choosing a unit moves nothing.
 - **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of the board. A level
   section can be put on one of them, and snaps to them when it is dragged.
 - **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle, a `PlaneHandle`. It moves the

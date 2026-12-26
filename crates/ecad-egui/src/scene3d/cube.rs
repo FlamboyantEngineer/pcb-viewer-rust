@@ -13,9 +13,9 @@ use egui::{
 use pcb_scene3d::math::dot;
 
 use super::camera::Direction;
-use super::flat::flat_polygon;
+use super::flat::{contains, flat_polygon};
 use super::press::pressed_at;
-use super::{CubeArrow, CubePlace, Scene3dView};
+use super::{Axis, CubeArrow, CubePlace, Scene3dLook, Scene3dView};
 
 /// The size at first: the side of the square that the cube turns in, in points. What has a length in
 /// points here has it at this size.
@@ -36,12 +36,6 @@ const TO_NAME: f32 = 0.27;
 const NAME_REACH: f32 = 2.35;
 /// Room around the middle of a name.
 const NAME_ROOM: f32 = 0.24;
-/// The axes: the name, the way and the colour.
-const AXES: [(&str, usize, Color32); 3] = [
-    ("X", 0, Color32::from_rgb(0xe5, 0x48, 0x4d)),
-    ("Y", 1, Color32::from_rgb(0x30, 0xa4, 0x6c)),
-    ("Z", 2, Color32::from_rgb(0x3e, 0x7b, 0xfa)),
-];
 /// Where the middle of a side ends and its edges begin, with half a side as 1.
 const INNER: f32 = 0.56;
 /// Height of the capitals on the sides, with half a side as 1.
@@ -257,16 +251,6 @@ fn cells(side: Side) -> impl Iterator<Item = (CubePlace, [[f32; 3]; 4])> {
     })
 }
 
-/// Whether a point is within a polygon without dents.
-fn is_within(polygon: &[Pos2; 4], p: Pos2) -> bool {
-    let [a, b, c, d] = *polygon;
-    let sides = [(a, b), (b, c), (c, d), (d, a)].map(|(from, to)| {
-        let (along, to_p) = (to - from, p - from);
-        along.x * to_p.y - along.y * to_p.x
-    });
-    sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
-}
-
 /// The cube as one camera sees it.
 #[derive(Debug, Clone, Copy)]
 struct CubeFrame {
@@ -306,7 +290,7 @@ impl CubeFrame {
     }
 
     fn place_at(&self, at: Pos2) -> Option<CubePlace> {
-        let is_here = |corners: [[f32; 3]; 4]| is_within(&corners.map(|p| self.point(p)), at);
+        let is_here = |corners: [[f32; 3]; 4]| contains(&corners.map(|p| self.point(p)), at);
         let side = self.seen().find(|side| is_here(outline(*side)))?;
         let mut cells = cells(side);
         let cell = cells.find(|(_, corners)| is_here(*corners));
@@ -339,7 +323,7 @@ impl CubeFrame {
             (0..8u8).all(|k| {
                 let around = Vec2::angled(f32::from(k) * std::f32::consts::FRAC_PI_4);
                 let p = middle + around * NAME_ROOM * self.half();
-                !outlines.iter().any(|side| is_within(side, p))
+                !outlines.iter().any(|side| contains(side, p))
             })
         };
         let is_near = |name: [f32; 3]| {
@@ -364,12 +348,19 @@ impl CubeFrame {
     }
 
     /// Draws the axes that are before the cube, or those behind it.
-    fn paint_axes(&self, painter: &Painter, ends: [Option<(f32, bool)>; 3], before: bool) {
-        for (name, axis, color) in AXES {
-            let Some((end, _)) = ends[axis].filter(|(_, is)| *is == before) else {
+    fn paint_axes(
+        &self,
+        painter: &Painter,
+        look: &Scene3dLook,
+        ends: [Option<(f32, bool)>; 3],
+        before: bool,
+    ) {
+        for axis in Axis::ALL {
+            let Some((end, _)) = ends[axis.index()].filter(|(_, is)| *is == before) else {
                 continue;
             };
-            let at = |along: f32| self.point(axis_point(axis, along));
+            let (name, color) = (axis.label(), look.axis(axis));
+            let at = |along: f32| self.point(axis_point(axis.index(), along));
             let line = Stroke::new(1.8 * self.scale, color);
             painter.line_segment([at(-BESIDE), at(end)], line);
             let font = FontId::proportional(12.0 * self.scale);
@@ -543,7 +534,7 @@ impl Scene3dView {
         } else {
             [None; 3]
         };
-        frame.paint_axes(&painter, ends, false);
+        frame.paint_axes(&painter, &self.look, ends, false);
         for side in frame.seen() {
             let facing = frame.facing(side);
             // A side that is seen at a slant is a little nearer to the ink.
@@ -558,7 +549,7 @@ impl Scene3dView {
             let name = cube.names.of(CubePlace(side[0]));
             frame.paint_name(&painter, side, name, ink.gamma_multiply(facing.sqrt()));
         }
-        frame.paint_axes(&painter, ends, true);
+        frame.paint_axes(&painter, &self.look, ends, true);
     }
 }
 
@@ -705,7 +696,7 @@ mod tests {
                 view.camera.pitch = f32::from(pitch);
                 let frame = frame(&view);
                 let ends = frame.axis_ends();
-                for (name, axis, _) in AXES {
+                for (name, axis) in Axis::ALL.map(|a| (a.label(), a.index())) {
                     let Some((end, is_before)) = ends[axis] else {
                         // Only one that goes nearly straight away from the viewer.
                         assert!(frame.forward[axis] > 0.75, "{name} at {yaw} {pitch}");

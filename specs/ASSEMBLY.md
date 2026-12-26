@@ -45,6 +45,8 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   already does nothing, so a panel can write back what it was told. Alignments do not snap either.
 - **2.5** At X = 12.7 mm the units show 12.7 mm, 0.5 in and 500 mil. One step on from there is 13.7 mm,
   0.6 in or 600 mil.
+- **2.6** `Scene3dView::unit` is the one unit of the view: of drags and their steps, dimensions and the scale bar. The controls
+  of a section take it too.
 
 ## PV-ASM-3 Selecting and dragging
 

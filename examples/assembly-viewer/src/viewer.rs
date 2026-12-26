@@ -172,7 +172,7 @@ impl Viewer {
             shown: shown.to_owned(),
             text: String::new(),
             instance: self.view.selected_instance(),
-            unit: self.view.assembly.unit,
+            unit: self.view.unit,
         });
         typed.place = response.rect;
         typed.text = text;
@@ -261,10 +261,10 @@ impl Viewer {
         ui.strong("Units and steps");
         ui.horizontal(|ui| {
             for unit in LengthUnit::ALL {
-                ui.selectable_value(&mut self.view.assembly.unit, unit, unit.symbol());
+                ui.selectable_value(&mut self.view.unit, unit, unit.symbol());
             }
         });
-        let unit = self.view.assembly.unit;
+        let unit = self.view.unit;
         let snap = self.view.assembly.snap;
         ui.horizontal(|ui| {
             let step = &mut self.view.assembly.snap.length;
@@ -299,7 +299,7 @@ impl Viewer {
     fn pose(&mut self, ui: &mut Ui, instance: u32, pose: Pose) {
         let name = self.document.part(instance).map_or("", |p| p.name);
         ui.strong(format!("Place of {name}"));
-        let unit = self.view.assembly.unit;
+        let unit = self.view.unit;
         egui::Grid::new("pose").num_columns(4).show(ui, |ui| {
             for (i, axis) in ["X", "Y", "Z"].into_iter().enumerate() {
                 let label = format!("{axis}, {}", unit.symbol());
@@ -316,11 +316,7 @@ impl Viewer {
 
     fn align(&mut self, ui: &mut Ui, state: &AlignState) {
         ui.strong("Align");
-        ui.label(match state.step() {
-            AlignStep::Source => "Click a face or an edge. Its part moves.",
-            AlignStep::Ready => "Apply, or change the options below.",
-            _ => "Click the face or the edge of another part that it goes to.",
-        });
+        ui.label(state.step().to_string());
         ui.horizontal(|ui| {
             let filter = &mut self.view.assembly.filter;
             ui.selectable_value(filter, FeatureFilter::All, "Both");
@@ -368,7 +364,7 @@ impl Viewer {
         {
             ui.colored_label(ui.visuals().warn_fg_color, why.to_string());
         }
-        let unit = self.view.assembly.unit;
+        let unit = self.view.unit;
         ui.horizontal(|ui| {
             let label = format!("Offset, {}", unit.symbol());
             self.number(ui, Field::Offset, &label, &unit.number(how.offset));
@@ -657,7 +653,7 @@ mod tests {
         let mut window = Window::new();
         window.write("X, mm", "33.25");
         window.click(window.button("mil"));
-        assert_eq!(window.viewer.view.assembly.unit, LengthUnit::Mil);
+        assert_eq!(window.viewer.view.unit, LengthUnit::Mil);
         window.assert_moved(at_x(33.25));
     }
 

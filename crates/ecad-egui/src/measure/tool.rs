@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::desk::{Desk, Stamp};
 use super::{
-    Annotation, MeasureError, MeasureEvent, MeasureSettings, MeasureState, Measurement, Measurer,
-    PickFilter, Quantity, Query, Subject,
+    Annotation, MeasureError, MeasureEvent, MeasurePrompt, MeasureSettings, MeasureState,
+    Measurement, Measurer, PickFilter, Quantity, Query, Subject,
 };
 use crate::assembly::{FeatureId, Features};
 use crate::background::Wake;
@@ -63,35 +63,33 @@ pub(crate) struct Tool {
     pub events: Vec<MeasureEvent>,
 }
 
-fn prompt(quantity: Quantity, filter: PickFilter, picks: usize) -> &'static str {
+fn prompt(quantity: Quantity, filter: PickFilter, picks: usize) -> MeasurePrompt {
     let is_first = picks == 0;
     match (filter, quantity) {
-        (PickFilter::Auto, Quantity::Distance) if is_first => "Pick the first point",
-        (PickFilter::Auto, Quantity::Distance) => "Pick the second point",
-        (PickFilter::Auto, Quantity::Along(_)) if is_first => "Pick where the distance begins",
-        (PickFilter::Auto, Quantity::Along(_)) => "Pick where the distance ends",
-        (PickFilter::Auto, Quantity::Clearance) if is_first => "Pick a corner, an edge or a face",
-        (PickFilter::Auto, Quantity::Clearance) => "Pick what to measure to",
-        (PickFilter::Auto, Quantity::Angle) if is_first => {
-            "Pick a straight edge, a flat face or an axis"
-        }
-        (PickFilter::Auto, Quantity::Angle) => "Pick the other side of the angle",
-        (PickFilter::Auto, Quantity::Radius) => "Pick a round edge or wall",
-        (PickFilter::Edges, Quantity::Radius) => "Pick a round edge",
-        (PickFilter::Faces, Quantity::Radius) => "Pick a round wall",
+        (PickFilter::Auto, Quantity::Distance) if is_first => MeasurePrompt::FirstPoint,
+        (PickFilter::Auto, Quantity::Distance) => MeasurePrompt::SecondPoint,
+        (PickFilter::Auto, Quantity::Along(_)) if is_first => MeasurePrompt::Begin,
+        (PickFilter::Auto, Quantity::Along(_)) => MeasurePrompt::End,
+        (PickFilter::Auto, Quantity::Clearance) if is_first => MeasurePrompt::Clearance,
+        (PickFilter::Auto, Quantity::Clearance) => MeasurePrompt::ClearanceTo,
+        (PickFilter::Auto, Quantity::Angle) if is_first => MeasurePrompt::Angle,
+        (PickFilter::Auto, Quantity::Angle) => MeasurePrompt::AngleTo,
+        (PickFilter::Auto, Quantity::Radius) => MeasurePrompt::Round,
+        (PickFilter::Edges, Quantity::Radius) => MeasurePrompt::RoundEdge,
+        (PickFilter::Faces, Quantity::Radius) => MeasurePrompt::RoundWall,
         (PickFilter::Auto | PickFilter::Faces, Quantity::Area) if !is_first => {
-            "Pick more faces, or press Enter to finish"
+            MeasurePrompt::MoreFaces
         }
-        (PickFilter::Points, _) if is_first => "Pick a point",
-        (PickFilter::Points, _) => "Now pick a point",
-        (PickFilter::Edges, _) if is_first => "Pick an edge",
-        (PickFilter::Edges, _) => "Now pick an edge",
-        (PickFilter::Auto | PickFilter::Faces, _) if is_first => "Pick a face",
-        (PickFilter::Auto | PickFilter::Faces, _) => "Now pick a face",
-        (PickFilter::Axes, _) if is_first => "Pick a straight edge, or a round edge or wall",
-        (PickFilter::Axes, _) => "Now pick a straight edge, or a round edge or wall",
-        (PickFilter::Bodies, _) if is_first => "Pick a part",
-        (PickFilter::Bodies, _) => "Now pick a part",
+        (PickFilter::Points, _) if is_first => MeasurePrompt::Point,
+        (PickFilter::Points, _) => MeasurePrompt::NextPoint,
+        (PickFilter::Edges, _) if is_first => MeasurePrompt::Edge,
+        (PickFilter::Edges, _) => MeasurePrompt::NextEdge,
+        (PickFilter::Auto | PickFilter::Faces, _) if is_first => MeasurePrompt::Face,
+        (PickFilter::Auto | PickFilter::Faces, _) => MeasurePrompt::NextFace,
+        (PickFilter::Axes, _) if is_first => MeasurePrompt::Axis,
+        (PickFilter::Axes, _) => MeasurePrompt::NextAxis,
+        (PickFilter::Bodies, _) if is_first => MeasurePrompt::Part,
+        (PickFilter::Bodies, _) => MeasurePrompt::NextPart,
     }
 }
 
@@ -773,7 +771,7 @@ mod tests {
         let quantities = [Quantity::Distance, Quantity::Clearance, Quantity::Angle];
         for quantity in quantities {
             for picks in 0..2 {
-                let ask = |filter| prompt(quantity, filter, picks);
+                let ask = |filter| prompt(quantity, filter, picks).to_string();
                 assert!(ask(PickFilter::Bodies).ends_with("ick a part"));
                 assert!(ask(PickFilter::Faces).ends_with("ick a face"));
                 assert!(ask(PickFilter::Edges).ends_with("ick an edge"));
@@ -782,9 +780,9 @@ mod tests {
             }
         }
         let radius = |filter| prompt(Quantity::Radius, filter, 0);
-        assert_eq!(radius(PickFilter::Faces), "Pick a round wall");
+        assert_eq!(radius(PickFilter::Faces), MeasurePrompt::RoundWall);
         let area = |picks| prompt(Quantity::Area, PickFilter::Auto, picks);
-        assert_eq!(area(0), "Pick a face");
-        assert!(area(1).contains("Enter"));
+        assert_eq!(area(0), MeasurePrompt::Face);
+        assert!(area(1).to_string().contains("Enter"));
     }
 }

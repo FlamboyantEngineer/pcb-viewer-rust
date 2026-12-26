@@ -103,7 +103,7 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 ## PV-MEAS-7 Measure mode
 
 - **7.1** `Scene3dView::set_measuring` turns it on. While it is off, clicks, probes and the camera do what they
-  did. `Scene3dView::measure` has the quantity, what the pointer finds and the unit.
+  did. `Scene3dView::measure` has the quantity and what the pointer finds, and `Scene3dView::unit` the unit.
 - **7.2** What is under the pointer is marked and the value shown before the last click. A dimension then
   stays on the picture. It is the answer to the same query by a call, in both projections.
   The triangles of a body or a face are put in order when a value needs them, not when the pointer passes
@@ -118,7 +118,7 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   alignment of assembly editing comes first; the handles of the selected instance are away meanwhile. Clicks
   in quick succession pick once each, but two or three at one place count as one.
 - **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
-  the distance, its parts along X, Y and Z and the one of 3.6 with its name. `MeasureState::prompt` says what
+  the distance, its parts along X, Y and Z and the one of 3.6 with its name. `MeasureState::prompt`, a `MeasurePrompt`, says what
   comes next, in the words of the filter that is set.
 - **7.9** Nothing large holds up a frame. A dimension is measured again only when an instance of its
   subjects moved or has other geometry. A value that takes more than some milliseconds is worked out on a
@@ -151,7 +151,7 @@ fn clearance_tool(view: &mut Scene3dView) {
 fn after_show(view: &Scene3dView, events: &[MeasureEvent], log: &mut Vec<String>) {
     for event in events {
         if let MeasureEvent::Measured { measurement, .. } = event {
-            log.push(measurement.text(view.measure.unit));
+            log.push(measurement.text(view.unit));
         }
     }
 }

@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
-/// The plate around the text.
-const AROUND: Vec2 = vec2(5.0, 3.0);
+/// The plate around the text, and the radius of its corners.
+const SMALL: (Vec2, f32) = (vec2(5.0, 3.0), 3.0);
+const LARGE: (Vec2, f32) = (vec2(6.0, 4.0), 4.0);
 /// Between two plates.
 const GAP: f32 = 2.0;
 
@@ -13,25 +14,51 @@ const GAP: f32 = 2.0;
 pub(crate) struct Plate {
     text: Arc<Galley>,
     ink: Color32,
+    ground: Color32,
     edge: Stroke,
+    around: (Vec2, f32),
     pub rect: Rect,
 }
 
 impl Plate {
-    /// A plate whose `anchor` is at `at`, or as near as the picture allows.
+    /// A plate whose `anchor` is at `at`, or as near as the picture allows. The colours are those of the
+    /// text and of the plate.
     pub fn new(
         painter: &Painter,
-        (text, size): (String, f32),
-        ink: Color32,
+        text: (String, f32),
+        colors: [Color32; 2],
         anchor: Align2,
         at: Pos2,
     ) -> Self {
+        Self::with_room(painter, text, colors, (anchor, at), SMALL)
+    }
+
+    /// The same with more room around the text, for one that stands alone.
+    pub fn large(
+        painter: &Painter,
+        text: (String, f32),
+        colors: [Color32; 2],
+        anchor: Align2,
+        at: Pos2,
+    ) -> Self {
+        Self::with_room(painter, text, colors, (anchor, at), LARGE)
+    }
+
+    fn with_room(
+        painter: &Painter,
+        (text, size): (String, f32),
+        [ink, ground]: [Color32; 2],
+        (anchor, at): (Align2, Pos2),
+        around: (Vec2, f32),
+    ) -> Self {
         let text = painter.layout_no_wrap(text, FontId::proportional(size), ink);
-        let rect = anchor.anchor_size(at, text.size() + 2.0 * AROUND);
+        let rect = anchor.anchor_size(at, text.size() + 2.0 * around.0);
         let mut plate = Self {
             text,
             ink,
+            ground,
             edge: Stroke::NONE,
+            around,
             rect,
         };
         plate.rect = plate.within(painter.clip_rect());
@@ -73,9 +100,15 @@ impl Plate {
     }
 
     pub fn paint(self, painter: &Painter) {
-        let ground = Color32::from_black_alpha(190);
-        painter.rect(self.rect, 3.0, ground, self.edge, StrokeKind::Inside);
-        painter.galley(self.rect.min + AROUND, self.text, self.ink);
+        let (room, corner) = self.around;
+        painter.rect(
+            self.rect,
+            corner,
+            self.ground,
+            self.edge,
+            StrokeKind::Inside,
+        );
+        painter.galley(self.rect.min + room, self.text, self.ink);
     }
 }
 
@@ -92,7 +125,8 @@ mod tests {
             let painter = Painter::new(ui.ctx().clone(), LayerId::background(), picture);
             let plate = |at: Pos2| {
                 let text = ("12.5 mm".to_owned(), 13.0);
-                Plate::new(&painter, text, Color32::WHITE, Align2::LEFT_BOTTOM, at)
+                let colors = [Color32::WHITE, Color32::BLACK];
+                Plate::new(&painter, text, colors, Align2::LEFT_BOTTOM, at)
             };
             assert_eq!(
                 plate(pos2(150.0, 100.0)).rect.left_bottom(),

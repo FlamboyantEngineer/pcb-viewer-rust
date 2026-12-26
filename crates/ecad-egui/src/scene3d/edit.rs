@@ -8,22 +8,15 @@ use std::sync::Arc;
 
 use ecad_field::Transform;
 use ecad_field::geometry::V3;
-use egui::{
-    Align2, Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2,
-};
+use egui::{Align2, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
 
 use super::clicks::PickClicks;
 use super::gizmo::{box_lines, spot};
 use super::hold::Hold;
 use super::press::{Grip, Press};
-use super::{Filter, Handle, Scene3dView};
+use super::{Filter, Handle, Scene3dLook, Scene3dView};
 use crate::assembly::{AssemblyError, AssemblyEvent, DragState, Feature, Pose, Session, trimmed};
-
-const SELECTED: Color32 = Color32::from_rgb(0x4d, 0xc3, 0xff);
-const SOURCE: Color32 = Color32::from_rgb(0x36, 0xd6, 0xe7);
-const TARGET: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
-const HOVER: Color32 = Color32::from_rgb(0xff, 0xf0, 0x8a);
-pub(super) const DARK: Color32 = Color32::from_black_alpha(190);
+use crate::plate::Plate;
 
 /// An instance in the hand.
 #[derive(Debug, Clone, Copy)]
@@ -419,7 +412,7 @@ impl Scene3dView {
         // Always from the start, so that nothing adds up over the steps of a drag.
         let (travel, pose) = match drag.handle {
             Handle::Move(axis) => {
-                let mm = snap.travel(self.assembly.unit, raw);
+                let mm = snap.travel(self.unit, raw);
                 (mm, start.1.moved(axis.direction(), mm))
             }
             Handle::Turn(axis) => {
@@ -497,7 +490,10 @@ impl Scene3dView {
         }
         if let Some(state) = self.align_state() {
             let source = state.moving().map(|m| m.source);
-            let chosen = [(source, SOURCE), (state.target(), TARGET)];
+            let chosen = [
+                (source, self.look.source),
+                (state.target(), self.look.target),
+            ];
             for (feature, color) in chosen {
                 if let Some(feature) = feature {
                     self.paint_feature(painter, &feature, color);
@@ -506,7 +502,7 @@ impl Scene3dView {
             let is_chosen =
                 |f: &Feature| chosen.iter().any(|(c, _)| c.is_some_and(|c| c.id == f.id));
             if let Some(feature) = state.hovered.filter(|f| !is_chosen(f)) {
-                self.paint_feature(painter, &feature, HOVER);
+                self.paint_feature(painter, &feature, self.look.hovered);
             }
             return;
         }
@@ -518,14 +514,14 @@ impl Scene3dView {
             Some(Grip::Instance(handle)) => Some(handle),
             Some(Grip::Plane(_)) | None => None,
         };
-        gizmo.paint(painter, hot);
+        gizmo.paint(painter, &self.look, hot);
         if let Some(drag) = drag
             && let Some(at) = gizmo.place(drag.handle).or_else(|| {
                 let pivot = self.pivot(drag.instance)?;
                 self.project(pivot.map(|v| v as f32))
             })
         {
-            write(painter, rect, at, &self.readout(&drag));
+            write(painter, &self.look, at, self.readout(&drag));
         }
     }
 
@@ -539,7 +535,10 @@ impl Scene3dView {
         let lines = box_lines(|p| place.point(p), low.map(f64::from), high.map(f64::from));
         for line in lines {
             if let [Some(a), Some(b)] = line.map(|p| self.project(p.map(|v| v as f32))) {
-                painter.line_segment([a, b], Stroke::new(1.0, SELECTED.gamma_multiply(0.8)));
+                painter.line_segment(
+                    [a, b],
+                    Stroke::new(1.0, self.look.accent.gamma_multiply(0.8)),
+                );
             }
         }
     }
@@ -548,20 +547,15 @@ impl Scene3dView {
     fn readout(&self, drag: &DragState) -> String {
         let sign = if drag.travel > 0.0 { "+" } else { "" };
         let number = match drag.handle {
-            Handle::Move(_) => self.assembly.unit.text(drag.travel),
+            Handle::Move(_) => self.unit.text(drag.travel),
             Handle::Turn(_) => format!("{}°", trimmed(drag.travel, 2)),
         };
         format!("{} {sign}{number}", drag.handle.label())
     }
 }
 
-/// Text on a dark ground beside a point, within the view.
-pub(super) fn write(painter: &Painter, rect: Rect, at: Pos2, text: &str) {
-    let text = painter.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE);
-    let room = text.size() + vec2(12.0, 8.0);
-    let place = Align2::LEFT_BOTTOM.anchor_size(at + vec2(16.0, -12.0), room);
-    let most = (rect.max - room).max(rect.min);
-    let place = Rect::from_min_size(place.min.clamp(rect.min, most), room);
-    painter.rect_filled(place, 4.0, DARK);
-    painter.galley(place.min + vec2(6.0, 4.0), text, Color32::WHITE);
+/// How far a drag has gone, beside a point and within the view.
+pub(super) fn write(painter: &Painter, look: &Scene3dLook, at: Pos2, text: String) {
+    let (text, beside) = ((text, look.text_size + 1.0), at + vec2(16.0, -12.0));
+    Plate::large(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside).paint(painter);
 }

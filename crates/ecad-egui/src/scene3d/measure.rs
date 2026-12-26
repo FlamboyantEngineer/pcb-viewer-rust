@@ -8,7 +8,7 @@ use pcb_scene3d::math::lerp;
 use super::clicks::PickClicks;
 use super::gizmo::box_lines;
 use super::instance::joined;
-use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
+use super::{Filter, MeshId, PickKey, Remembered, Scene3dLook, Scene3dView, SceneWord};
 use crate::assembly::{AssemblyError, Feature, FeatureFilter, FeatureId, Shape};
 use crate::measure::{
     Anchor, Annotation, BodyId, BodyPart, Detail, MeasureError, MeasureEvent, MeasureState,
@@ -20,14 +20,6 @@ use crate::plate::Plate;
 const SPOT_REACH: f32 = 12.0;
 /// Radius of the arc of an angle, in points.
 const ARC: f64 = 46.0;
-
-const DIMENSION: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
-const PREVIEW: Color32 = Color32::from_rgb(0xff, 0xf0, 0x8a);
-const PICKED: Color32 = Color32::from_rgb(0x36, 0xd6, 0xe7);
-const GROUND: Color32 = Color32::from_black_alpha(200);
-
-/// What stands for a value that takes longer than a frame.
-const WORKING: &str = "being worked out";
 
 type Found = Result<Option<Subject>, MeasureError>;
 
@@ -385,6 +377,7 @@ impl Scene3dView {
 
     /// Draws the dimensions, the picks and the value under way over the scene.
     pub(super) fn paint_measurements(&mut self, painter: &Painter, rect: Rect) {
+        let look = self.look;
         let mut labels = Vec::new();
         for annotation in self.annotations() {
             // Between parts of which one is hidden it would end in nothing.
@@ -394,7 +387,7 @@ impl Scene3dView {
             }
             match (&annotation.result, &annotation.earlier) {
                 (Ok(measurement), _) => {
-                    self.paint_dimension(painter, rect, measurement, DIMENSION, &mut labels);
+                    self.paint_dimension(painter, rect, measurement, look.dimension, &mut labels);
                 }
                 (Err(MeasureError::Pending), Some(earlier)) => {
                     self.paint_earlier(painter, rect, earlier, &mut labels);
@@ -411,17 +404,24 @@ impl Scene3dView {
         let (picks, hovered) = (under_way.picks.to_vec(), under_way.hovered);
         let preview = under_way.preview.map(Result::<&_, _>::cloned);
         for pick in &picks {
-            self.paint_subject(painter, pick, PICKED);
+            self.paint_subject(painter, pick, look.picked);
         }
         if let Some(hovered) = hovered {
-            self.paint_subject(painter, &hovered, PREVIEW);
+            self.paint_subject(painter, &hovered, look.hovered);
         }
         match (preview, self.measuring.pointer) {
             (Some(Ok(measurement)), _) => {
-                self.paint_dimension(painter, rect, &measurement, PREVIEW, &mut labels);
+                self.paint_dimension(painter, rect, &measurement, look.hovered, &mut labels);
             }
             (Some(Err(MeasureError::Pending)), Some(at)) => {
-                write(painter, rect, at, WORKING.to_owned(), PREVIEW, &mut labels);
+                write(
+                    painter,
+                    &look,
+                    at,
+                    look.word(SceneWord::Pending).into(),
+                    look.hovered,
+                    &mut labels,
+                );
             }
             (Some(Err(_)) | None, _) => {}
         }
@@ -436,24 +436,26 @@ impl Scene3dView {
         earlier: &Measurement,
         labels: &mut Vec<Rect>,
     ) {
-        let color = DIMENSION.gamma_multiply(0.45);
+        let look = &self.look;
+        let color = look.dimension.gamma_multiply(0.45);
         let at = self.paint_lines(painter, rect, earlier, color);
         if let Some(at) = at.and_then(|p| self.seen(p)) {
-            let text = format!("was {}\n{WORKING}", earlier.text(self.measure.unit));
-            write(painter, rect, at, text, color, labels);
+            let [was, pending] = [SceneWord::Earlier, SceneWord::Pending].map(|w| look.word(w));
+            let text = format!("{was} {}\n{pending}", earlier.text(self.unit));
+            write(painter, look, at, text, color, labels);
         }
     }
 
     fn segment(&self, painter: &Painter, a: V3, b: V3, width: f32, color: Color32) {
         if let Some([a, b]) = self.project_segment([a, b]) {
-            painter.line_segment([a, b], Stroke::new(width + 2.0, GROUND));
+            painter.line_segment([a, b], Stroke::new(width + 2.0, self.look.under(200)));
             painter.line_segment([a, b], Stroke::new(width, color));
         }
     }
 
     fn dot(&self, painter: &Painter, p: V3, color: Color32) {
         if let Some(at) = self.seen(p) {
-            painter.circle(at, 4.0, color, Stroke::new(1.5, GROUND));
+            painter.circle(at, 4.0, color, Stroke::new(1.5, self.look.under(200)));
         }
     }
 
@@ -515,23 +517,24 @@ impl Scene3dView {
         color: Color32,
         labels: &mut Vec<Rect>,
     ) {
-        let unit = self.measure.unit;
+        let (look, unit) = (&self.look, self.unit);
         let mut text = measurement.text(unit);
         if let Detail::Length { touches, round, .. } = &measurement.detail {
             // Along one direction the parts say nothing more.
             let has_parts = !matches!(measurement.query.quantity, Quantity::Along(_));
             if *touches {
-                text += "\ntouching or crossing";
+                text = format!("{text}\n{}", look.word(SceneWord::Touching));
             } else if let Some(parts) = measurement.components_text(unit).filter(|_| has_parts) {
                 text = format!("{text}\n{parts}");
             }
             if let Some(round) = round {
-                text = format!("{text}\n{}", round.text(unit));
+                let kind = look.word(SceneWord::Round(round.kind));
+                text = format!("{text}\n{kind} {}", round.value_text(unit));
             }
         }
         let at = self.paint_lines(painter, rect, measurement, color);
         if let Some(at) = at.and_then(|p| self.seen(p)) {
-            write(painter, rect, at, text, color, labels);
+            write(painter, look, at, text, color, labels);
         }
     }
 
@@ -617,15 +620,15 @@ impl Scene3dView {
 /// Text on a plate beside a point, within the view and clear of the labels before it.
 fn write(
     painter: &Painter,
-    rect: Rect,
+    look: &Scene3dLook,
     at: Pos2,
     text: String,
     color: Color32,
     labels: &mut Vec<Rect>,
 ) {
-    let (text, beside) = ((text, 13.0), at + vec2(10.0, -8.0));
-    let mut plate = Plate::new(painter, text, Color32::WHITE, Align2::LEFT_BOTTOM, beside);
-    plate.clear_of(labels, rect);
+    let (text, beside) = ((text, look.text_size), at + vec2(10.0, -8.0));
+    let mut plate = Plate::new(painter, text, look.plate(), Align2::LEFT_BOTTOM, beside);
+    plate.clear_of(labels, painter.clip_rect());
     labels.push(plate.rect);
     plate.edged(color).paint(painter);
 }

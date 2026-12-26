@@ -55,6 +55,7 @@ mod screen;
 mod store;
 mod stream;
 mod surface;
+mod tool_look;
 mod turn;
 mod vectors;
 mod view;
@@ -78,13 +79,16 @@ pub use picking::Hit;
 pub use progressive::ComponentBatches;
 pub use stream::ModelStream;
 pub use surface::Surface;
+pub use tool_look::{Scene3dLook, SceneWord};
 pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};
 
 pub use crate::assembly::{
     AlignPicks, AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState,
     FeatureFilter, Handle, MovingPick,
 };
-pub use crate::measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
+pub use crate::measure::{
+    Annotation, MeasureEvent, MeasurePrompt, MeasureSettings, MeasureState, PickFilter,
+};
 pub use pcb_scene3d::SceneLayer;
 
 pub(crate) use camera::ray_box;
@@ -92,6 +96,7 @@ pub(crate) use data::{EMPTY_BOX, grow, place_key};
 pub(crate) use draw::{BufferKey, out_of_view};
 pub(crate) use layers::Looks;
 pub(crate) use store::{Orphan, abandon, free_orphans};
+pub(crate) use tool_look::english;
 pub(crate) use view::Remembered;
 
 use data::{m32, next_generation, normal_matrix};

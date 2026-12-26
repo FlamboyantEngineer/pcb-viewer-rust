@@ -1,9 +1,12 @@
 //! Probes that stay on the picture.
 
+use std::borrow::Cow;
+
 use ecad_field::{ColorScale, Ink, Reading, Validity, number};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, vec2};
 
 use super::Probe;
+use crate::scene3d::SceneWord;
 
 /// A probe that a view keeps showing at its place.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,14 +17,20 @@ pub struct Pin {
     pub label: String,
 }
 
-/// The value of a probe with its unit, or why there is none.
-pub(crate) fn reading_text(probe: &Probe) -> String {
+/// The label of a pin and its value with the unit, or why there is none in the words of a host.
+pub(crate) fn text(pin: &Pin, word: fn(SceneWord) -> Cow<'static, str>) -> String {
+    let texts = [pin.label.as_str(), &reading_text(&pin.probe, word)];
+    let texts = texts.into_iter().filter(|t| !t.is_empty());
+    texts.collect::<Vec<_>>().join("  ")
+}
+
+fn reading_text(probe: &Probe, word: fn(SceneWord) -> Cow<'static, str>) -> String {
     match (&probe.reading, &probe.field) {
         (Reading::Value(v), Some(info)) if info.unit.is_empty() => number(*v),
         (Reading::Value(v), Some(info)) => format!("{} {}", number(*v), info.unit),
         (Reading::Value(v), None) => number(*v),
-        (Reading::None(_), None) => "no field here".into(),
-        (Reading::None(why), _) => reason(*why).into(),
+        (Reading::None(_), None) => word(SceneWord::NoField).into(),
+        (Reading::None(why), _) => word(SceneWord::NoValue(*why)).into(),
     }
 }
 
@@ -48,7 +57,7 @@ pub(crate) fn paint(
     painter: &Painter,
     clip: Rect,
     at: Pos2,
-    pin: &Pin,
+    (pin, text): (&Pin, String),
     scale: Option<&ColorScale>,
     visible: bool,
     look: Look,
@@ -78,11 +87,6 @@ pub(crate) fn paint(
     };
     ring(5.0, edge);
     ring(6.5, Stroke::new(1.0, Color32::BLACK));
-    let text = [pin.label.as_str(), &reading_text(&pin.probe)]
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join("  ");
     let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
     let pad = vec2(6.0, 3.0);
     let size = galley.size() + pad * 2.0;

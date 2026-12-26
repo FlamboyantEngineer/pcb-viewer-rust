@@ -220,13 +220,13 @@ impl Script {
             v.view.camera = camera.take().unwrap_or(v.view.camera);
             v.view.camera.projection = Projection::Perspective;
             v.set_pose(BOARD_2, Pose::at([12.7, 20.0, 0.0]));
-            v.view.assembly.unit = LengthUnit::Mil;
+            v.view.unit = LengthUnit::Mil;
             Ok(())
         });
         s.drag(Axis::X, 2.54);
         s.run(|v| {
             let x = pose(v, BOARD_2).position[0];
-            let text = v.view.assembly.unit.text(x);
+            let text = v.view.unit.text(x);
             expect(text == "600 mil", || format!("one step gives {text}"))
         });
         s.shot("dragging");
@@ -234,7 +234,7 @@ impl Script {
         s.run(|v| {
             let first = pose(v, BOARD_1).position;
             same("the other copy", first, [-20.0, 20.0, 0.0])?;
-            v.view.assembly.unit = LengthUnit::Mm;
+            v.view.unit = LengthUnit::Mm;
             v.lock(ENCLOSURE, true);
             v.set_pose(BOARD_2, Pose::at([24.0, 20.0, 0.0]));
             Ok(())

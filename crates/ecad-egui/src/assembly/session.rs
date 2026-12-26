@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use ecad_field::geometry::V3;
 
-use super::{Alignment, AssemblyError, Feature, LengthUnit, Pose, Snap};
+use super::{Alignment, AssemblyError, Feature, Pose, Snap};
 
 /// Which features the pointer finds in align mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
@@ -22,8 +22,6 @@ pub enum FeatureFilter {
 /// What a host sets for assembly editing. It takes effect at once and moves nothing.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AssemblySettings {
-    /// The unit of what is written on the screen and of the drag step.
-    pub unit: LengthUnit,
     /// The steps of a drag.
     pub snap: Snap,
     /// The instances that stay where they are. They can be selected and aligned with. A gesture that
@@ -96,6 +94,17 @@ pub enum AlignStep {
     Target,
     /// Both are there and the result is shown. It can be applied.
     Ready,
+}
+
+impl std::fmt::Display for AlignStep {
+    /// What to do next, for a person who reads English.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Source => "Pick a face or an edge of the part that moves",
+            Self::Target => "Pick the face or the edge of another part that it goes to",
+            Self::Ready => "Apply the alignment, or change it",
+        })
+    }
 }
 
 /// Align mode while it is on.

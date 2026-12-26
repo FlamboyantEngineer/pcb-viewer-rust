@@ -14,7 +14,7 @@ impl Scene3dView {
         self.camera.pan(delta, rect.height());
         let (low, high) = self.data.bounds;
         let size = (0..3).fold(0.0, |size: f32, i| size.max(high[i] - low[i]));
-        let half = self.camera.distance * (self.camera.fov.to_radians() / 2.0).tan();
+        let half = self.camera.mm_per_point(rect.height()) * rect.height() / 2.0;
         let margin = size + half * rect.aspect_ratio().max(1.0);
         for (i, at) in self.camera.target.iter_mut().enumerate() {
             let least = before[i].min(low[i] - margin);

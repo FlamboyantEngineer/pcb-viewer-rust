@@ -1,11 +1,11 @@
 //! The handles that move and turn an instance: three arrows and three arcs around its pivot.
 
 use ecad_field::geometry::{V3, add, dot, scaled};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
+use egui::{Align2, FontId, Painter, Pos2, Rect, Stroke};
 
 use super::hold::{Hold, Lens, Spot};
 use super::instance::corners;
-use super::{Axis, Handle, Projection, Scene3dView};
+use super::{Axis, Handle, Projection, Scene3dLook, Scene3dView};
 
 /// How long an arrow is on the screen when it is seen from the side, in points.
 const ARROW: f32 = 92.0;
@@ -23,21 +23,10 @@ const SHAFT_TOUCH: f32 = 7.0;
 /// Points between the corners an arc is drawn with.
 const PIECES: u32 = 24;
 
-const DARK: Color32 = Color32::from_black_alpha(170);
-const HOT: Color32 = Color32::from_rgb(0xff, 0xe0, 0x4d);
-
 impl Axis {
     /// The other two, in the order in which a turn goes from one to the other.
     fn others(self) -> [V3; 2] {
         [1, 2].map(|k| Self::ALL[(self.index() + k) % 3].direction())
-    }
-
-    fn color(self) -> Color32 {
-        match self {
-            Self::X => Color32::from_rgb(0xf2, 0x5c, 0x5c),
-            Self::Y => Color32::from_rgb(0x6c, 0xd0, 0x5e),
-            Self::Z => Color32::from_rgb(0x5b, 0x9d, 0xff),
-        }
     }
 }
 
@@ -45,6 +34,8 @@ impl Axis {
 #[derive(Debug, Clone)]
 pub(super) struct Gizmo {
     pivot: V3,
+    /// [`Scene3dLook::handle_scale`].
+    scale: f32,
     /// Millimetres that an arrow is long.
     reach: f64,
     /// The arrow that points farthest away from the eye first.
@@ -89,7 +80,7 @@ impl Gizmo {
     pub fn at(&self, p: Pos2) -> Option<Handle> {
         let nearest = |reach: f32, off: &dyn Fn(usize) -> f32| {
             let all = Axis::ALL.into_iter().map(|a| (a, off(a.index())));
-            all.filter(|(_, d)| *d <= reach)
+            all.filter(|(_, d)| *d <= reach * self.scale)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(axis, _)| axis)
         };
@@ -118,32 +109,33 @@ impl Gizmo {
         on.into_iter().find(|p| self.at(*p) == Some(handle))
     }
 
-    pub fn paint(&self, painter: &Painter, hot: Option<Handle>) {
+    pub fn paint(&self, painter: &Painter, look: &Scene3dLook, hot: Option<Handle>) {
+        let dark = look.under(170);
         let ink = |handle: Handle, axis: Axis| {
             if hot == Some(handle) {
-                (HOT, 3.5)
+                (look.hot, 3.5)
             } else {
-                (axis.color(), 2.0)
+                (look.axis(axis), 2.0)
             }
         };
         for axis in Axis::ALL {
             let (color, width) = ink(Handle::Turn(axis), axis);
             let arc = &self.arcs[axis.index()];
-            painter.line(arc.clone(), Stroke::new(width + 2.0, DARK));
+            painter.line(arc.clone(), Stroke::new(width + 2.0, dark));
             painter.line(arc.clone(), Stroke::new(width, color));
         }
         for axis in self.order {
             let (color, width) = ink(Handle::Move(axis), axis);
             let [foot, tip] = self.arrows[axis.index()];
-            painter.line_segment([foot, tip], Stroke::new(width + 2.0, DARK));
+            painter.line_segment([foot, tip], Stroke::new(width + 2.0, dark));
             painter.line_segment([foot, tip], Stroke::new(width, color));
-            painter.circle(tip, 9.0, color, Stroke::new(1.5, DARK));
+            painter.circle(tip, 9.0 * self.scale, color, Stroke::new(1.5, dark));
             painter.text(
                 tip,
                 Align2::CENTER_CENTER,
                 axis.label(),
-                FontId::proportional(11.0),
-                Color32::BLACK,
+                FontId::proportional(11.0 * self.scale),
+                look.ground,
             );
         }
     }
@@ -180,7 +172,7 @@ impl Scene3dView {
     pub(super) fn gizmo(&self, rect: Rect, pivot: V3) -> Option<Gizmo> {
         let lens = self.lens(rect);
         let (grain, sight) = (lens.grain(pivot)?, lens.sight(pivot));
-        let size = ARROW.min(rect.size().min_elem() * SHARE);
+        let size = (ARROW * self.look.handle_scale).min(rect.size().min_elem() * SHARE);
         let reach = grain * f64::from(size);
         let seen = |p: V3| lens.seen(p).map(pos);
         let mut arrows = [[Pos2::ZERO; 2]; 3];
@@ -212,6 +204,7 @@ impl Scene3dView {
         order.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
         Some(Gizmo {
             pivot,
+            scale: self.look.handle_scale,
             reach,
             order,
             arrows,

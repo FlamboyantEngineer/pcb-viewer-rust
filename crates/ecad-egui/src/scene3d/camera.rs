@@ -298,11 +298,16 @@ impl OrbitCamera {
         self.pitch = (self.pitch + y * 0.4).clamp(-89.9, 89.9);
     }
 
+    /// Millimetres that a point of the screen covers at the target, in a view `height` points high.
+    pub(super) fn mm_per_point(&self, height: f32) -> f32 {
+        self.distance * (self.fov.to_radians() / 2.0).tan() * 2.0 / height.max(1.0)
+    }
+
     /// Moves the target so that the picture follows a drag of `delta` points in a view
     /// `height` points high.
     pub fn pan(&mut self, delta: Vec2, height: f32) {
         let (_, _, right, up) = self.basis();
-        let k = self.distance * (self.fov.to_radians() / 2.0).tan() * 2.0 / height.max(1.0);
+        let k = self.mm_per_point(height);
         for i in 0..3 {
             self.target[i] += (-right[i] * delta.x + up[i] * delta.y) * k;
         }

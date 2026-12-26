@@ -11,8 +11,8 @@ use ecad_egui::assembly::{
     Feature, FeatureId, FeatureKind, LengthUnit, Pose, Shape, SuppliedFeature,
 };
 use ecad_egui::measure::{
-    Anchor, BodyId, BodyPart, Direction, MeasureError, MeasureEvent, Measurement, Method,
-    PickFilter, Quantity, Query, RoundKind, RoundLength, Spot, Subject,
+    Anchor, BodyId, BodyPart, Direction, MeasureError, MeasureEvent, MeasurePrompt, Measurement,
+    Method, PickFilter, Quantity, Query, RoundKind, RoundLength, Spot, Subject,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, SceneLayer};
 use ecad_egui::{MeshId, Projection};
@@ -1083,7 +1083,7 @@ fn picks_give_what_the_same_query_gives_by_a_call() {
         shown.view.camera.yaw = -60.0;
         shown.frame();
         let start = shown.view.measure_state().unwrap();
-        assert_eq!(start.prompt, "Pick the first point");
+        assert_eq!(start.prompt, MeasurePrompt::FirstPoint);
         let (a, b) = ([-15.0, -5.0, 5.0], [5.0, -5.0, 5.0]);
         let picked = shown.click(a);
         assert!(
@@ -1097,7 +1097,7 @@ fn picks_give_what_the_same_query_gives_by_a_call() {
         assert_eq!(picked.clicked, None);
         shown.hover(b);
         let state = shown.view.measure_state().unwrap();
-        assert_eq!(state.prompt, "Pick the second point");
+        assert_eq!(state.prompt, MeasurePrompt::SecondPoint);
         is(&state.preview.unwrap(), 20.0, 1e-4);
         assert_eq!(shown.view.annotations(), []);
         let events = shown.click(b);

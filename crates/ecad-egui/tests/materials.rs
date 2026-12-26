@@ -895,6 +895,7 @@ fn a_contact_seen_from_its_edge_stays_in_its_place() {
         shown.host.h.output(draw).shapes
     };
     let (without, mut patch) = (picture(false), picture(true));
+    let ink = shown.view.look.ink;
     let is_new = |s: &egui::epaint::ClippedShape| {
         let is_other = matches!(s.shape, egui::Shape::Callback(_) | egui::Shape::Text(_));
         !is_other && !without.contains(s)
@@ -903,7 +904,7 @@ fn a_contact_seen_from_its_edge_stays_in_its_place() {
     // The text of the link has a plate of its own and a line down to the patch.
     patch.retain(|s| match &s.shape {
         egui::Shape::Rect(_) => false,
-        egui::Shape::LineSegment { stroke, .. } => stroke.color != Color32::from_gray(240),
+        egui::Shape::LineSegment { stroke, .. } => stroke.color != ink,
         _ => true,
     });
     assert!(patch.len() > 2, "{}", patch.len());

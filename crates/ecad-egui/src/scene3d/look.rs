@@ -39,17 +39,29 @@ pub(super) struct Look {
     pub(super) fade: [f32; 4],
     /// The scene is drawn as lines.
     pub(super) wireframe: bool,
-    /// The instance that is selected in assembly editing.
-    pub(super) instance: Option<u32>,
+    /// The instance that is selected in assembly editing, with its tint and how much of that there is.
+    pub(super) instance: Option<(u32, [f32; 4])>,
 }
 
-/// Colour of a selected instance and how much of it replaces its own colours: enough to tell it from
-/// a copy beside it, and its parts can still be told apart.
-const INSTANCE_TINT: [f32; 4] = [0.30, 0.76, 1.0, 0.30];
+/// How much of the accent replaces the colours of a selected instance: enough to tell it from a copy
+/// beside it, and its parts can still be told apart.
+const INSTANCE_TINT: f32 = 0.30;
+
+fn rgb(c: Color32) -> [f32; 3] {
+    [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0)
+}
 
 impl Look {
+    /// With the selected instance of assembly editing in a colour.
+    pub(super) fn with_instance(self, instance: Option<u32>, color: Color32) -> Self {
+        let [r, g, b] = rgb(color);
+        Self {
+            instance: instance.map(|i| (i, [r, g, b, INSTANCE_TINT])),
+            ..self
+        }
+    }
+
     pub(super) fn new(net: Color32, background: Color32, dim: Option<f32>) -> Self {
-        let rgb = |c: Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
         let [r, g, b] = rgb(net);
         let [br, bg, bb] = rgb(background);
         Self {
@@ -72,11 +84,10 @@ impl Look {
     /// The tint of a mesh of the scene. One that is `painted` in the colour of its material keeps that,
     /// to be found in the legend; the box and the handles tell what is selected then.
     pub(super) fn instance_tint(&self, m: &CpuMesh, painted: bool) -> [f32; 4] {
-        if self.instance == Some(m.id.instance) && !painted {
-            INSTANCE_TINT
-        } else {
-            [0.0; 4]
-        }
+        let own = self
+            .instance
+            .filter(|(i, _)| *i == m.id.instance && !painted);
+        own.map_or([0.0; 4], |(_, tint)| tint)
     }
 
     /// The colour of the lines of a mesh, faded like the rest of the scene. `None` for a mesh
@@ -170,7 +181,7 @@ mod tests {
     #[test]
     fn a_highlighted_net_without_copper_fades_the_rest() {
         let mut view = Scene3dView::new(Arc::default());
-        let fade = |v: &Scene3dView| v.look().fade[3].to_bits();
+        let fade = |v: &Scene3dView| v.frame_look().fade[3].to_bits();
         assert_eq!(fade(&view), 0.0_f32.to_bits());
         view.set_net_overlay(Some(Arc::default()));
         assert_eq!(fade(&view), NET_FADE.to_bits());
@@ -199,13 +210,12 @@ mod tests {
     /// PV-MAT-4.1, PV-ASM-3.1
     #[test]
     fn a_selected_instance_keeps_the_colours_of_its_materials() {
-        let mut look = Look::new(NET_COLOR, Color32::BLACK, None);
-        look.instance = Some(0);
+        let accent = Color32::from_rgb(51, 102, 255);
+        let look = |i| Look::new(NET_COLOR, Color32::BLACK, None).with_instance(Some(i), accent);
         let part = mesh(Some(1), 0.0);
-        assert_eq!(look.instance_tint(&part, false), INSTANCE_TINT);
-        assert_eq!(look.instance_tint(&part, true), [0.0; 4]);
-        look.instance = Some(1);
-        assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
+        assert_eq!(look(0).instance_tint(&part, false), [0.2, 0.4, 1.0, 0.3]);
+        assert_eq!(look(0).instance_tint(&part, true), [0.0; 4]);
+        assert_eq!(look(1).instance_tint(&part, false), [0.0; 4]);
     }
 
     /// PV-V3D-4.5: the board's body and the visible models are drawn as lines, faded with the scene. What is on
@@ -214,13 +224,13 @@ mod tests {
     fn a_wireframe_is_of_the_board_and_the_models() {
         let part = mesh(Some(1), 0.0);
         let mut view = Scene3dView::new(Arc::default());
-        assert_eq!(view.look().lines(&part, part.color), None);
+        assert_eq!(view.frame_look().lines(&part, part.color), None);
         view.wireframe = true;
-        let lines = view.look().lines(&part, part.color);
+        let lines = view.frame_look().lines(&part, part.color);
         assert!(lines.is_some());
         let mut body = mesh(None, 0.0);
         body.layer = super::super::SceneLayer::Models;
-        assert!(view.look().lines(&body, body.color).is_some());
+        assert!(view.frame_look().lines(&body, body.color).is_some());
         for (surface, is_drawn) in [
             (Surface::Laminate, true),
             (Surface::FlexLaminate, true),
@@ -231,14 +241,17 @@ mod tests {
             let mut board = mesh(None, 0.0);
             board.layer = super::super::SceneLayer::Board;
             board.surface = surface;
-            assert_eq!(view.look().lines(&board, board.color).is_some(), is_drawn);
-            assert_eq!(view.look().leaves_out(&board), !is_drawn);
+            assert_eq!(
+                view.frame_look().lines(&board, board.color).is_some(),
+                is_drawn
+            );
+            assert_eq!(view.frame_look().leaves_out(&board), !is_drawn);
         }
         let mut invisible = mesh(Some(1), 0.0);
         invisible.color[3] = 0.0;
-        assert_eq!(view.look().lines(&invisible, invisible.color), None);
+        assert_eq!(view.frame_look().lines(&invisible, invisible.color), None);
         view.set_net_overlay(Some(Arc::default()));
-        assert!(view.look().lines(&part, part.color) < lines, "faded");
+        assert!(view.frame_look().lines(&part, part.color) < lines, "faded");
     }
 
     #[test]

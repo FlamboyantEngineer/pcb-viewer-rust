@@ -8,7 +8,7 @@ use ecad_model::layer::Side;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke};
 
 use super::camera::Angles;
-use super::flat::flat_polygon;
+use super::flat::{contains, flat_polygon};
 use super::{EMPTY_BOX, Hit, OrbitCamera, Scene3dView, ViewPreset, grow};
 use crate::canvas::OverlayKind;
 
@@ -79,17 +79,6 @@ pub struct SceneContext {
     pub overlay: Option<usize>,
 }
 
-/// Whether `p` is in the four-sided figure itself: the box around it has large corners outside
-/// a zone that is seen at an angle.
-fn inside(corners: &[Pos2; 4], p: Pos2) -> bool {
-    let [a, b, c, d] = *corners;
-    let turns = [(a, b), (b, c), (c, d), (d, a)].map(|(from, to)| {
-        let (edge, to_p) = (to - from, p - from);
-        edge.x * to_p.y - edge.y * to_p.x
-    });
-    turns.iter().any(|t| *t > 0.001) != turns.iter().any(|t| *t < -0.001)
-}
-
 /// A marker on the screen.
 pub(super) struct Placed {
     center: Pos2,
@@ -98,7 +87,7 @@ pub(super) struct Placed {
 
 impl Placed {
     pub fn is_hit(&self, p: Pos2) -> bool {
-        p.distance(self.center) <= REACH || self.zone.is_some_and(|z| inside(&z, p))
+        p.distance(self.center) <= REACH || self.zone.is_some_and(|z| contains(&z, p))
     }
 
     pub fn paint(&self, painter: &Painter, o: &Overlay3d, hovered: bool) {
@@ -310,24 +299,5 @@ impl Scene3dView {
         camera.distance = camera.distance.min((width + AROUND) * 2.5);
         // A turn goes on beside it when the direction stays.
         (self.camera, self.fitted) = (camera, true);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::inside;
-    use egui::{Pos2, pos2};
-
-    #[test]
-    fn a_zone_seen_at_an_angle_does_not_have_the_corners_of_its_box() {
-        let zone = [
-            pos2(5.0, 0.0),
-            pos2(10.0, 3.0),
-            pos2(5.0, 6.0),
-            pos2(0.0, 3.0),
-        ];
-        assert!(inside(&zone, pos2(7.0, 3.0)));
-        assert!(!inside(&zone, pos2(1.0, 1.0)));
-        assert!(!inside(&[Pos2::ZERO; 4], Pos2::ZERO));
     }
 }

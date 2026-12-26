@@ -9,7 +9,7 @@ use super::gizmo::{pos, spot};
 use super::hold::{Hold, Lens};
 use super::instance::corners;
 use super::press::{Grip, Press};
-use super::{Scene3dData, Scene3dView};
+use super::{Scene3dData, Scene3dLook, Scene3dView};
 use crate::assembly::{LengthStep, Snap, trimmed};
 
 /// How far from its middle a handle can be taken hold of, in points.
@@ -32,7 +32,6 @@ const ARC: f64 = 34.0;
 const OPEN: f32 = 24.0;
 /// Millimetres that a point may be beside a plane and still count as in it, for a host may round.
 const IN_PLANE: f64 = 2e-3;
-const INK: Color32 = Color32::from_rgb(0x4d, 0xc3, 0xff);
 
 /// A plane shown as a frame with handles ([`Scene3dView::plane_handle`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,7 +42,7 @@ pub struct PlaneHandle {
     /// frame, in place of the handles of a selected instance.
     pub turns: bool,
     /// The steps of a drag, along the normal and in degrees. A length in units is one of
-    /// [`AssemblySettings::unit`](super::AssemblySettings::unit).
+    /// [`Scene3dView::unit`].
     pub snap: Snap,
 }
 
@@ -214,7 +213,7 @@ impl Scene3dView {
     pub(super) fn plane_grip_at(&self, rect: Rect, at: Pos2) -> Option<PlaneGrip> {
         let knobs = self.plane_knobs(rect).into_iter();
         let near = knobs.filter_map(|k| Some((k.grip, self.knob_seen(rect, &k)?.distance(at))));
-        let near = near.filter(|(_, away)| *away <= TOUCH);
+        let near = near.filter(|(_, away)| *away <= TOUCH * self.look.handle_scale);
         near.min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(grip, _)| grip)
     }
@@ -271,7 +270,7 @@ impl Scene3dView {
         let Some(handle) = self.plane_handle.filter(|_| self.has_handles()) else {
             return knobs;
         };
-        let lens = self.lens(rect);
+        let (lens, scale) = (self.lens(rect), self.look.handle_scale);
         let Some(middle) = self.anchor(&lens, &handle, rect) else {
             return knobs;
         };
@@ -291,7 +290,7 @@ impl Scene3dView {
             .filter(|own| is_same(own, &handle.plane));
         let plane = own.unwrap_or(handle.plane);
         for grip in [PlaneGrip::TurnU, PlaneGrip::TurnV] {
-            let on = |swing: f64| on_circle(&lens, &plane, grip, middle, swing);
+            let on = |swing: f64| on_circle(&lens, &plane, grip, (middle, scale), swing);
             let seen = |swing: f64| on(swing).and_then(|p| lens.seen(p)).map(pos);
             let is_free = |swing: &f64| {
                 let Some(at) = seen(*swing) else {
@@ -299,8 +298,10 @@ impl Scene3dView {
                 };
                 let ends = seen(swing - ARC).zip(seen(swing + ARC));
                 let taken = knobs.iter().filter_map(|k| self.knob_seen(rect, k));
-                ends.is_some_and(|(a, b)| a.distance(b) >= OPEN)
-                    && taken.map(|p| p.distance(at)).all(|away| away >= APART)
+                ends.is_some_and(|(a, b)| a.distance(b) >= OPEN * scale)
+                    && taken
+                        .map(|p| p.distance(at))
+                        .all(|away| away >= APART * scale)
             };
             let held = held.filter(|g| g.grip == grip).map(|g| g.swing);
             let swing = held.or_else(|| SWINGS.into_iter().find(is_free));
@@ -353,7 +354,7 @@ impl Scene3dView {
         };
         let (travel, moved) = match circle(grab.grip, &grab.from) {
             None => {
-                let mm = snap.travel(self.assembly.unit, raw);
+                let mm = snap.travel(self.unit, raw);
                 (mm, Some(grab.from.moved(mm)))
             }
             Some((_, axis)) => {
@@ -415,11 +416,12 @@ impl Scene3dView {
         let Some(corners) = frame(plane, &self.data) else {
             return;
         };
+        let (look, scale) = (&self.look, self.look.handle_scale);
         let seen = corners.map(|c| self.seen(c));
         for k in 0..4 {
             if let (Some(a), Some(b)) = (seen[k], seen[(k + 1) % 4]) {
-                painter.line_segment([a, b], Stroke::new(2.5, Color32::from_black_alpha(90)));
-                painter.line_segment([a, b], Stroke::new(1.0, INK));
+                painter.line_segment([a, b], Stroke::new(2.5, look.under(90)));
+                painter.line_segment([a, b], Stroke::new(1.0, look.accent));
             }
         }
         let lens = self.lens(rect);
@@ -432,17 +434,17 @@ impl Scene3dView {
                 continue;
             };
             let is_hot = self.hand.hot == Some(Grip::Plane(knob.grip));
-            let ink = if is_hot { Color32::WHITE } else { INK };
+            let ink = if is_hot { look.ink } else { look.accent };
             if knob.grip == PlaneGrip::Move {
                 let [x, y] = lens.pull(knob.at, plane.normal());
-                paint_ways(painter, at, vec2(x as f32, y as f32), ink);
+                paint_ways(painter, look, at, vec2(x as f32, y as f32), ink);
             } else {
-                paint_turn(painter, &lens, &own, knob, ink);
+                paint_turn(painter, look, (&lens, &own), knob, ink);
             }
-            let rim = Stroke::new(1.5, Color32::from_black_alpha(200));
-            painter.circle(at, 7.0, ink, rim);
+            let rim = Stroke::new(1.5, look.under(200));
+            painter.circle(at, 7.0 * scale, ink, rim);
             if let Some(grab) = grab.filter(|g| g.grip == knob.grip) {
-                write(painter, rect, at, &self.plane_readout(grab));
+                write(painter, look, at, self.plane_readout(grab));
             }
         }
     }
@@ -451,18 +453,25 @@ impl Scene3dView {
     fn plane_readout(&self, grab: &Grab) -> String {
         let sign = if grab.travel > 0.0 { "+" } else { "" };
         match grab.grip {
-            PlaneGrip::Move => format!("{sign}{}", self.assembly.unit.text(grab.travel)),
+            PlaneGrip::Move => format!("{sign}{}", self.unit.text(grab.travel)),
             PlaneGrip::TurnU | PlaneGrip::TurnV => format!("{sign}{}°", trimmed(grab.travel, 2)),
         }
     }
 }
 
 /// The arc that a handle turns along, with a head at both ends.
-fn paint_turn(painter: &Painter, lens: &Lens, plane: &Plane, knob: &Knob, ink: Color32) {
+fn paint_turn(
+    painter: &Painter,
+    look: &Scene3dLook,
+    (lens, plane): (&Lens, &Plane),
+    knob: &Knob,
+    ink: Color32,
+) {
+    let around = (knob.middle, look.handle_scale);
     let points: Option<Vec<_>> = (-8..=8_i8)
         .map(|k| {
             let degrees = knob.swing + ARC * f64::from(k) / 8.0;
-            let on = on_circle(lens, plane, knob.grip, knob.middle, degrees)?;
+            let on = on_circle(lens, plane, knob.grip, around, degrees)?;
             lens.seen(on).map(pos)
         })
         .collect();
@@ -470,28 +479,34 @@ fn paint_turn(painter: &Painter, lens: &Lens, plane: &Plane, knob: &Knob, ink: C
     let [first, second, .., before, last] = points[..] else {
         return;
     };
-    for (width, color) in [(4.0, Color32::from_black_alpha(150)), (2.0, ink)] {
+    for (width, color) in [(4.0, look.under(150)), (2.0, ink)] {
         let stroke = Stroke::new(width, color);
         painter.add(egui::Shape::line(points.clone(), stroke));
         for (tip, from) in [(first, second), (last, before)] {
-            paint_head(painter, tip, (tip - from).normalized(), stroke);
+            paint_head(
+                painter,
+                tip,
+                (tip - from).normalized() * look.handle_scale,
+                stroke,
+            );
         }
     }
 }
 
 /// Arrows to both sides for the way a handle goes.
-fn paint_ways(painter: &Painter, at: Pos2, way: Vec2, ink: Color32) {
+fn paint_ways(painter: &Painter, look: &Scene3dLook, at: Pos2, way: Vec2, ink: Color32) {
+    let scale = look.handle_scale;
     for side in [way, -way] {
-        let tip = at + side * 24.0;
-        for (width, color) in [(4.0, Color32::from_black_alpha(150)), (2.0, ink)] {
+        let tip = at + side * 24.0 * scale;
+        for (width, color) in [(4.0, look.under(150)), (2.0, ink)] {
             let stroke = Stroke::new(width, color);
-            painter.line_segment([at + side * 7.0, tip], stroke);
-            paint_head(painter, tip, side, stroke);
+            painter.line_segment([at + side * 7.0 * scale, tip], stroke);
+            paint_head(painter, tip, side * scale, stroke);
         }
     }
 }
 
-/// The two short lines at the tip of an arrow.
+/// The two short lines at the tip of an arrow, as long as `heading` says.
 fn paint_head(painter: &Painter, tip: Pos2, heading: Vec2, stroke: Stroke) {
     for turn in [heading.rot90(), -heading.rot90()] {
         painter.line_segment([tip, tip + (turn - heading) * 5.0], stroke);
@@ -510,12 +525,19 @@ fn circle(grip: PlaneGrip, plane: &Plane) -> Option<(V3, V3)> {
 }
 
 /// A point of the circle of a turn, in degrees from the arm toward the normal. The circle has the same size
-/// on the screen at every zoom and depth.
-fn on_circle(lens: &Lens, plane: &Plane, grip: PlaneGrip, middle: V3, degrees: f64) -> Option<V3> {
+/// on the screen at every zoom and depth, that of the handles.
+fn on_circle(
+    lens: &Lens,
+    plane: &Plane,
+    grip: PlaneGrip,
+    (middle, scale): (V3, f32),
+    degrees: f64,
+) -> Option<V3> {
+    let radius = RADIUS * f64::from(scale);
     let (arm, _) = circle(grip, plane)?;
     let (sin, cos) = degrees.to_radians().sin_cos();
     let way = add(scaled(arm, cos), scaled(plane.normal(), sin));
-    Some(add(middle, scaled(way, RADIUS * lens.grain(middle)?)))
+    Some(add(middle, scaled(way, radius * lens.grain(middle)?)))
 }
 
 /// A plane turned about an axis through one of its points.

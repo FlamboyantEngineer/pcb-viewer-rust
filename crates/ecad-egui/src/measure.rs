@@ -33,7 +33,9 @@ pub(crate) use solid::stretch;
 pub use solve::Measurer;
 pub(crate) use tool::{Site, Tool};
 
-pub use session::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
+pub use session::{
+    Annotation, MeasureEvent, MeasurePrompt, MeasureSettings, MeasureState, PickFilter,
+};
 
 use ecad_field::geometry::{V3, add, scaled, sub};
 
@@ -369,13 +371,19 @@ impl RoundLength {
     /// `Between axes ≈ 12 mm`.
     #[must_use]
     pub fn text(&self, unit: LengthUnit) -> String {
+        format!("{} {}", self.kind.text(), self.value_text(unit))
+    }
+
+    /// The value alone: `≈ 12 mm`.
+    #[must_use]
+    pub fn value_text(&self, unit: LengthUnit) -> String {
         let number = Rounded {
             unit: Unit::Millimetre,
             value: self.value,
             tolerance: self.tolerance,
             method: self.method,
         };
-        format!("{} {}", self.kind.text(), number.text("", unit))
+        number.text("", unit)
     }
 }
 
