@@ -428,6 +428,9 @@ fn without_result(
             }
         }
     }
+    if report.is_left_out(a, b) {
+        return "This pair is left out of the check.".to_owned();
+    }
     "The picked bodies are not near each other.".to_owned()
 }
 

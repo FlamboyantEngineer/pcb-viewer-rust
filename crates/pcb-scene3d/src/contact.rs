@@ -2,6 +2,7 @@
 //!
 //! A [`Geometry`] is the triangles of one body. An [`Assembly`] holds bodies at their places and
 //! checks all pairs that come near each other; [`check_pair`] checks two bodies on their own.
+//! [`Assembly::set_group`] leaves out the pairs within one part, and [`Scope`] all but those of one.
 //!
 //! ```
 //! use std::sync::Arc;
@@ -34,7 +35,7 @@ mod overlap;
 mod pair;
 mod patch;
 
-pub use assembly::{Assembly, AssemblyError, Coverage, Progress, Report, Stale};
+pub use assembly::{Assembly, AssemblyError, Coverage, Progress, Report, Scope, Stale};
 pub use geometry::{Geometry, GeometryError, Surface, Validity};
 pub use overlap::{Overlap, OverlapVolume};
 pub use pair::check_pair;
@@ -45,6 +46,10 @@ use patch::Placed;
 
 /// Names a body within an assembly: any number of the host's own.
 pub type BodyId = u64;
+
+/// Names bodies that are not checked with each other, such as those of one board or subassembly: any
+/// number of the host's own.
+pub type GroupId = u64;
 
 /// The distances that divide the classes, millimetres.
 #[derive(Debug, Clone, Copy, PartialEq)]

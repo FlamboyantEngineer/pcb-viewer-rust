@@ -8,7 +8,8 @@ use std::sync::Arc;
 use ecad_egui::MeshId;
 use ecad_egui::assembly::LengthUnit;
 use ecad_egui::contact::{
-    ContactEvents, ContactFilter, ContactPanel, PairLook, class_name, describe, geometry_of,
+    ContactEvents, ContactFilter, ContactPanel, PairLook, bodies_of, class_name, describe,
+    geometry_of,
 };
 use ecad_egui::material::{Assignment, Material, MaterialMap};
 use ecad_egui::scene3d::{OrbitCamera, Scene3dData, Scene3dView, ViewPreset};
@@ -376,6 +377,58 @@ fn the_laminate_of_a_board_is_a_closed_body() {
     );
 }
 
+/// PV-CONTACT-1.7 and 5.8: two copies of a board with a part on it, the upper one standing on the part
+/// of the lower one.
+#[test]
+fn bodies_of_a_scene_are_checked_between_its_boards() {
+    let board = fixture::board(4, 3);
+    let built = build_scene(&board, &SceneOptions::default());
+    let whole = Scene3dData::from_scene(&built, &board, &mut NoModels);
+    let bare = whole.filtered(|m| m.id.component.is_none());
+    assert!(bare.meshes.iter().any(|m| m.layer_id() != Some("board")));
+    let [laminate] = &bodies_of(&bare)[..] else {
+        panic!("a bare board is one body");
+    };
+    assert_eq!((laminate.instance, laminate.component), (0, None));
+    let (low, high) = laminate.geometry.as_ref().unwrap().bounds();
+    let sheets = bare.filtered(|m| m.layer_id() != Some("board"));
+    let [nothing] = &bodies_of(&sheets)[..] else {
+        panic!("sheets alone are named");
+    };
+    assert_eq!(
+        nothing.geometry.as_ref().unwrap_err(),
+        &GeometryError::Empty
+    );
+
+    // A cube of 10 mm in the middle of the board, named as its component 5.
+    let mut part = bare;
+    let middle = [0, 1].map(|k| f64::midpoint(low[k], high[k]) - 5.0);
+    let place = Transform::new(translate(middle[0], middle[1], high[2])).unwrap();
+    part.append(&cube(), &place, 1, 0).unwrap();
+    for mesh in part.meshes.iter_mut().filter(|m| m.id.instance == 1) {
+        mesh.id.instance = 0;
+        mesh.id.component = Some(5);
+    }
+    let bodies = bodies_of(&part);
+    let names: Vec<_> = bodies.iter().map(|b| b.component).collect();
+    assert_eq!(names, [None, Some(5)]);
+
+    let mut assembly = Assembly::new(Settings::default()).unwrap();
+    let up = high[2] - low[2] + 10.0;
+    for (id, body) in (0..).zip(bodies) {
+        let geometry = Arc::new(body.geometry.unwrap());
+        for (copy, pose) in [(0, translate(0.0, 0.0, 0.0)), (1, translate(0.0, 0.0, up))] {
+            let own = Arc::clone(&geometry);
+            assembly.insert(10 * copy + id, 1, own, pose).unwrap();
+            assembly.set_group(10 * copy + id, Some(copy)).unwrap();
+        }
+    }
+    let report = assembly.check(&|_| true);
+    let pairs: Vec<_> = report.pairs.iter().map(|p| (p.bodies, p.class)).collect();
+    assert_eq!(pairs, [([1, 10], Class::Touching)]);
+    assert_eq!(report.left_out, 2);
+}
+
 /// PV-CONTACT-6.5: the crossing of two threads has thousands of pieces.
 #[test]
 fn a_line_in_many_pieces_is_painted_as_few_shapes() {
@@ -500,6 +553,12 @@ fn a_pair_that_was_not_checked_is_not_called_clear() {
     says(&stopped, [1, 7], "Block 7 was not checked: no model");
     says(&stopped, [1, 9], "Block 9 is not in the assembly.");
     assembly.set_pose(2, translate(0.0, 0.0, 50.0)).unwrap();
+    for id in [1, 2] {
+        assembly.set_group(id, Some(3)).unwrap();
+    }
+    let left_out = assembly.check(&|_| true);
+    says(&left_out, [1, 2], "This pair is left out of the check.");
+    assembly.set_group(2, None).unwrap();
     let apart = assembly.check(&|_| true);
     says(&apart, [1, 2], "The picked bodies are not near each other.");
     says(&apart, [1, 2], "No bodies come near each other.");
