@@ -1,7 +1,7 @@
 //! Where the instances of an assembly are, and moving them without touching their geometry.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use ecad_field::Transform;
 use ecad_model::layer::Side;
@@ -9,14 +9,87 @@ use pcb_scene3d::math::{apply, mul};
 
 use super::{CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, m32, next_generation};
 use crate::assembly::{AssemblyError, Pose};
+use crate::field::pick::padded;
 
 type Box3 = ([f32; 3], [f32; 3]);
 
+/// How many vertices of a mesh share a box in [`Part::blocks`].
+const BLOCK: usize = 64;
+
 /// A mesh as the appended scene had it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Part {
     pub transform: [f32; 16],
     pub bounds: Box3,
+    /// The boxes around each [`BLOCK`] vertices in the mesh's own frame, made when it is first moved.
+    /// They tell which vertices can be the outermost ones of the turned mesh.
+    blocks: OnceLock<Arc<[Box3]>>,
+}
+
+impl Part {
+    pub fn new(transform: [f32; 16], bounds: Box3) -> Self {
+        Self {
+            transform,
+            bounds,
+            blocks: OnceLock::new(),
+        }
+    }
+
+    /// [`exact`] for the mesh of this part, without reading every vertex each time.
+    fn exact(&self, mesh: &CpuMesh, by: &[f32; 16]) -> Box3 {
+        let vertices = mesh.vertices.as_chunks::<6>().0;
+        let own = |chunk: &[[f32; 6]], out: &mut Box3, by: Option<&[f32; 16]>| {
+            #[cfg(test)]
+            READ.set(READ.get() + chunk.len());
+            for &[x, y, z, ..] in chunk {
+                let p = [x, y, z];
+                grow(out, by.map_or(p, |by| apply(by, p)));
+            }
+        };
+        let blocks = self.blocks.get_or_init(|| {
+            let boxes = vertices.chunks(BLOCK).map(|chunk| {
+                let mut out = EMPTY_BOX;
+                own(chunk, &mut out, None);
+                out
+            });
+            boxes.collect()
+        });
+        let reach: Vec<Box3> = blocks.iter().map(|b| padded(&turned(b, by))).collect();
+        let mut out = EMPTY_BOX;
+        let read = |i: usize, out: &mut Box3| {
+            if let Some(chunk) = vertices.chunks(BLOCK).nth(i) {
+                own(chunk, out, Some(by));
+            }
+        };
+        // The blocks that reach farthest leave little to be looked for in the others.
+        for k in 0..3 {
+            let far = |sign: f32, of: fn(&Box3) -> [f32; 3]| {
+                let ends = reach.iter().map(|b| sign * of(b)[k]).enumerate();
+                ends.max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+            };
+            for i in [far(-1.0, |b| b.0), far(1.0, |b| b.1)]
+                .into_iter()
+                .flatten()
+            {
+                read(i, &mut out);
+            }
+        }
+        for (i, b) in reach.iter().enumerate() {
+            let is_within = (0..3).all(|k| out.0[k] <= b.0[k] && b.1[k] <= out.1[k]);
+            if !is_within {
+                read(i, &mut out);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many vertices [`Part::exact`] has read.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many places [`Instance::place_number`] has looked at.
+    static PLACES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A scene that was added to another one with [`Scene3dData::append`].
@@ -247,7 +320,7 @@ impl Scene3dData {
             };
             let bounds = exact(mesh, &transform);
             join(&mut changed.bounds, &bounds);
-            parts.insert(mesh.id, Part { transform, bounds });
+            parts.insert(mesh.id, Part::new(transform, bounds));
         }
         changed.parts = Arc::new(parts);
         changed.revision = next_generation();
@@ -274,8 +347,11 @@ impl Scene3dData {
         let Some(moved) = self.instances.get_mut(&instance) else {
             return Err(AssemblyError::UnknownInstance);
         };
+        let before = moved.place_number(instance);
         moved.placement = placement;
         moved.pose = Some(pose);
+        let after = moved.place_number(instance);
+        self.arrangement = (self.arrangement).wrapping_sub(before).wrapping_add(after);
         let (parts, sides) = (Arc::clone(&moved.parts), Arc::clone(&moved.sides));
         let mut components = BTreeSet::new();
         for mesh in &mut self.meshes {
@@ -287,7 +363,7 @@ impl Scene3dData {
             };
             mesh.transform = m32(&mul(placement.matrix(), &part.transform.map(f64::from)));
             mesh.bounds = if tight {
-                exact(mesh, &mesh.transform)
+                part.exact(mesh, &mesh.transform)
             } else {
                 turned(&part.bounds, &m32(placement.matrix()))
             };
@@ -305,34 +381,98 @@ impl Scene3dData {
         for (component, side) in &*sides {
             self.sides.insert(*component, seen_side(*side, &placement));
         }
-        self.arrangement = arrangement(&self.instances);
         self.bounds = self.all_bounds();
         self.generation = next_generation();
         Ok(())
     }
 }
 
-/// A number for where all instances are. The same places give the same number, so what was made for
-/// an arrangement is right again when a drag is cancelled or undone.
-pub(super) fn arrangement(instances: &BTreeMap<u32, Instance>) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::hash::DefaultHasher::new();
-    for (number, instance) in instances {
+impl Instance {
+    /// A number for where the instance is. The sum over all instances is that of the arrangement: the same
+    /// places give the same number, so what was made for an arrangement is right again when a drag is
+    /// cancelled or undone, and moving one instance does not look at the others.
+    pub fn place_number(&self, number: u32) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        #[cfg(test)]
+        PLACES.set(PLACES.get() + 1);
+        let mut hasher = std::hash::DefaultHasher::new();
         number.hash(&mut hasher);
         // A host appends with a matrix of its own, whose last bits those of the same pose need not be.
         let same = |p: Pose| p.transform().ok().and_then(|t| Pose::from_transform(&t));
         let bits = |v: &f64| (v + 0.0).to_bits();
-        match instance.pose.map(|p| same(p).unwrap_or(p)) {
+        match self.pose.map(|p| same(p).unwrap_or(p)) {
             Some(pose) => [pose.position, pose.rotation]
                 .as_flattened()
                 .iter()
                 .for_each(|v| bits(v).hash(&mut hasher)),
-            None => instance
-                .placement
-                .matrix()
-                .map(|v| bits(&v))
-                .hash(&mut hasher),
+            None => self.placement.matrix().map(|v| bits(&v)).hash(&mut hasher),
+        }
+        hasher.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pcb_scene3d::Material;
+    use pcb_scene3d::mesh::{Mesh, circle};
+
+    /// PV-ASM-1.4
+    #[test]
+    fn a_moved_part_has_its_smallest_box_without_reading_all_its_vertices() {
+        let mut body = Mesh::new("post", 0);
+        for i in 0..40 {
+            let ring = circle([0.0, 0.0], 3.0 + f64::from(i % 7), 100);
+            body.prism(&[ring], f64::from(i), f64::from(i) + 0.8);
+        }
+        let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.7, 1.0], 0.5, 0.5);
+        let part = Scene3dData::from_meshes([(body, metal)]);
+        let all = part.meshes[0].positions().len();
+        let mut scene = Scene3dData::default();
+        (scene.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
+        let mut move_to = |position, rotation| {
+            READ.set(0);
+            let pose = Pose { position, rotation };
+            scene.set_instance_pose(1, pose).unwrap();
+            let mesh = &scene.meshes[0];
+            assert_eq!(mesh.bounds, exact(mesh, &mesh.transform), "{pose:?}");
+            READ.get()
+        };
+        assert!(move_to([0.0; 3], [5.0, 0.0, 0.0]) >= all, "once");
+        for i in 0..50_i32 {
+            let f = f64::from(i);
+            let read = move_to([f, -2.0 * f, 0.3 * f], [f * 7.3, f * 11.9, f * -3.1]);
+            assert!(read < all / 2, "{read} of {all} at {i}");
         }
     }
-    hasher.finish()
+
+    /// PV-V3D-2.10
+    #[test]
+    fn putting_many_instances_together_looks_at_each_place_once() {
+        let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.7, 1.0], 0.5, 0.5);
+        let body = Mesh::block("a", [0.0; 3], [1.0, 1.0, 1.0]);
+        let part = Scene3dData::from_meshes([(body, metal)]);
+        let place = |i: u32| {
+            let at = Pose::at([f64::from(i) * 2.0, 0.0, 0.0]);
+            at.transform().unwrap()
+        };
+        PLACES.set(0);
+        let all = (1..=300).map(|i| (i, &part, place(i)));
+        let mut scene = Scene3dData::assembled(all).unwrap();
+        assert_eq!(PLACES.get(), 300);
+        // One after the other gives the same arrangement, in any order, and so does a move and back.
+        let mut other = Scene3dData::default();
+        for i in (1..=300).rev() {
+            other.append(&part, &place(i), i, 0).unwrap();
+        }
+        assert_eq!(other.arrangement(), scene.arrangement());
+        assert_eq!(other.bounds, scene.bounds);
+        let (before, start) = (scene.arrangement(), scene.instance_pose(7).unwrap());
+        PLACES.set(0);
+        (scene.set_instance_pose(7, Pose::at([0.0, 5.0, 0.0]))).unwrap();
+        assert_eq!(PLACES.get(), 2, "before and after");
+        assert_ne!(scene.arrangement(), before);
+        scene.set_instance_pose(7, start).unwrap();
+        assert_eq!(scene.arrangement(), before);
+    }
 }

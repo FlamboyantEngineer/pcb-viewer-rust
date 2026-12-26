@@ -1,6 +1,6 @@
 //! Incremental model loading shares immutable geometry across placements and updates.
 
-use super::{PreparedModel, Scene3dData, m32, next_generation};
+use super::{PreparedModel, Scene3dData, Surface, m32, next_generation};
 use ecad_model::Board;
 use ecad_model::board::Model3d;
 use pcb_scene3d::SceneLayer;
@@ -21,6 +21,20 @@ type Decoded = Result<PreparedModel, ModelError>;
 fn from_loader(loader: &mut dyn ModelLoader) -> impl FnMut(&Model3d) -> Decoded {
     |model| loader.try_load(model).map(PreparedModel::from)
 }
+
+/// Where one step of the conversion ends. It also ends before a model that has to be decoded, unless
+/// that is its first.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Limit {
+    /// After this many placements, at least one.
+    Placements(usize),
+    /// After placements that cost as much as this many vertices do. This is the same on every machine,
+    /// and needs no clock, which the web does not give a library.
+    Work(usize),
+}
+
+/// What a placement costs beside its vertices, counted in vertices.
+const PLACEMENT: usize = 200;
 
 /// A resumable scene conversion for hosts that load models between frames.
 /// The scene and board must describe the same document. No worker or GL
@@ -44,7 +58,7 @@ impl ComponentBatches {
             &self.scene,
             &self.board,
             &mut from_loader(loader),
-            batch_size,
+            Limit::Placements(batch_size),
         )
     }
 }
@@ -89,18 +103,27 @@ impl Progress {
         scene: &Scene,
         board: &Board,
         decode: &mut dyn FnMut(&Model3d) -> Decoded,
-        limit: usize,
+        limit: Limit,
     ) -> Option<Snapshot> {
         let start = self.next?;
         let mut done = start;
         let total = scene.components.len();
         let data = Arc::make_mut(&mut self.data);
         let before = data.meshes.len();
-        while done < total && done - start < limit.max(1) {
+        let mut work = 0;
+        while done < total {
+            let is_full = match limit {
+                Limit::Placements(most) => done - start >= most.max(1),
+                Limit::Work(most) => work >= most.max(1),
+            };
+            if is_full {
+                break;
+            }
             let slots = &self.slots[done];
             if done > start && slots.iter().flatten().any(|&i| self.cache[i].is_none()) {
                 break;
             }
+            let first = data.meshes.len();
             data.add_component(
                 scene,
                 board,
@@ -109,6 +132,8 @@ impl Progress {
                 slots,
                 &mut self.cache,
             );
+            let added = data.meshes.iter().skip(first);
+            work += PLACEMENT + added.map(|m| m.positions().len()).sum::<usize>();
             done += 1;
         }
         if data.meshes.len() != before {
@@ -141,8 +166,9 @@ impl Scene3dData {
         data
     }
 
-    /// A scene of bodies that are no board, such as an enclosure, each with its material. The number
-    /// a mesh has for its material does not matter.
+    /// A scene of bodies that are no board, such as an enclosure, each with its material. All of them are
+    /// models ([`super::CpuMesh::is_model`]) with a plain surface, whatever the names of the meshes and
+    /// materials are. The number a mesh has for its material does not matter.
     pub fn from_meshes(bodies: impl IntoIterator<Item = (Mesh, Material)>) -> Self {
         let mut scene = Scene::default();
         for (mut mesh, material) in bodies {
@@ -150,14 +176,23 @@ impl Scene3dData {
             scene.materials.push(material);
             scene.meshes.push(mesh);
         }
-        Self::board_only(&scene)
+        let mut data = Self::board_only(&scene);
+        for mesh in &mut data.meshes {
+            mesh.surface = Surface::Model;
+            mesh.layer = SceneLayer::Models;
+            mesh.requires = None;
+        }
+        data
     }
 
     /// Converts a built scene and loads each distinct model once.
     pub fn from_scene(scene: &Scene, board: &Board, loader: &mut dyn ModelLoader) -> Self {
         let mut progress = Progress::new(Arc::new(Self::board_only(scene)), scene, board);
         let decode = &mut from_loader(loader);
-        while progress.advance(scene, board, decode, usize::MAX).is_some() {}
+        while progress
+            .advance(scene, board, decode, Limit::Placements(usize::MAX))
+            .is_some()
+        {}
         Arc::unwrap_or_clone(progress.data)
     }
 
@@ -198,7 +233,8 @@ impl Scene3dData {
     ) {
         let mut progress = Progress::new(self, scene, board);
         let decode = &mut from_loader(loader);
-        while let Some((data, done, total)) = progress.advance(scene, board, decode, batch_size) {
+        let limit = Limit::Placements(batch_size);
+        while let Some((data, done, total)) = progress.advance(scene, board, decode, limit) {
             if !publish(data, done, total) {
                 break;
             }
@@ -383,7 +419,8 @@ impl Scene3dData {
             for mesh in meshes {
                 let mut mesh = mesh.clone();
                 mesh.color[3] *= mn.opacity;
-                self.place(mesh, world, Some(c.component));
+                let id = self.next_id(Some(c.component));
+                self.place(mesh, world, Some(c.component), id);
             }
         }
         if self.meshes.len() == before

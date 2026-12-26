@@ -48,8 +48,8 @@ pub struct CpuMesh {
     pub transform: [f32; 16],
     /// Board component it belongs to.
     pub component: Option<usize>,
-    /// The layer it is shown and hidden with. With [`Self::component`] this tells what a mesh
-    /// is; its place in [`Scene3dData::meshes`] changes while models load.
+    /// The layer it is shown and hidden with. It tells what a mesh is ([`Self::is_model`]); its
+    /// place in [`Scene3dData::meshes`] changes while models load.
     pub layer: SceneLayer,
     /// Another layer that must be shown too: the relief of the solder mask lies on copper.
     pub requires: Option<SceneLayer>,
@@ -58,6 +58,18 @@ pub struct CpuMesh {
 }
 
 impl CpuMesh {
+    /// Whether it is a body, of a component or of its own as those of [`Scene3dData::from_meshes`], and
+    /// not a layer of a board. This goes by [`Self::layer`]: names, materials and [`Self::component`]
+    /// say nothing about it.
+    pub fn is_model(&self) -> bool {
+        matches!(self.layer, SceneLayer::Models | SceneLayer::NotFitted)
+    }
+
+    /// Whether it has a pixel to be seen or to hide anything with.
+    pub(crate) fn has_pixels(&self) -> bool {
+        self.color[3] > 0.0
+    }
+
     /// How much is seen of a mesh whose surface does not take the alpha of its colour by itself.
     pub(super) fn board_alpha(&self) -> f32 {
         match self.surface {
@@ -74,14 +86,16 @@ impl CpuMesh {
         }
     }
 
-    /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component.
+    /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component or another
+    /// body.
     pub fn layer_id(&self) -> Option<&str> {
-        (self.id.component.is_none()).then(|| pcb_scene3d::mesh::layer_id(&self.name))
+        (self.id.component.is_none() && !self.is_model())
+            .then(|| pcb_scene3d::mesh::layer_id(&self.name))
     }
 
     /// The foil that must be shown too for this mesh to be shown ([`Mesh::requires_layer`]).
     pub fn requires_layer(&self) -> Option<&'static str> {
-        let own = self.id.component.is_none();
+        let own = self.id.component.is_none() && !self.is_model();
         own.then(|| pcb_scene3d::mesh::requires_layer(&self.name))?
     }
 
@@ -307,7 +321,19 @@ impl Scene3dData {
             return;
         }
         let mesh = CpuMesh::prepare(m, materials, component.is_some());
-        self.place(mesh, transform, component);
+        let id = self.next_id(component);
+        self.place(mesh, transform, component, id);
+    }
+
+    /// The name of the next mesh of a component of the scene's own board, or of that board. The meshes of
+    /// each are pushed together.
+    pub(super) fn next_id(&self, component: Option<usize>) -> MeshId {
+        let same = self.meshes.iter().rev();
+        MeshId {
+            instance: 0,
+            component,
+            index: same.take_while(|m| m.component == component).count() as u32,
+        }
     }
 
     pub(super) fn place(
@@ -315,6 +341,7 @@ impl Scene3dData {
         mut mesh: CpuMesh,
         transform: [f32; 16],
         component: Option<usize>,
+        id: MeshId,
     ) {
         let b = instance::exact(&mesh, &transform);
         grow(&mut self.bounds, b.0);
@@ -327,14 +354,8 @@ impl Scene3dData {
         mesh.transform = transform;
         mesh.component = component;
         mesh.bounds = b;
-        // The meshes of one component, and those of the board, are pushed together.
-        let same = self.meshes.iter().rev();
+        mesh.id = id;
         self.index = OnceLock::new();
-        mesh.id = MeshId {
-            instance: 0,
-            component,
-            index: same.take_while(|m| m.component == component).count() as u32,
-        };
         self.meshes.push(mesh);
     }
 
@@ -386,9 +407,30 @@ impl Scene3dData {
         instance: u32,
         first_component: usize,
     ) -> Result<(), ecad_field::FieldError> {
-        let taken = self.meshes.iter().any(|m| m.id.instance == instance)
-            || self.instances.contains_key(&instance);
-        if instance == 0 || taken {
+        // Of meshes that a host put into the list itself nothing else tells the number.
+        let is_taken = self.meshes.iter().any(|m| m.id.instance == instance);
+        self.add(other, placement, instance, first_component, is_taken)?;
+        self.added();
+        Ok(())
+    }
+
+    /// The new names of a scene to which others were added.
+    fn added(&mut self) {
+        self.bounds_changed();
+        self.generation = next_generation();
+        self.revision = next_generation();
+    }
+
+    /// [`Self::append`] without [`Self::added`].
+    fn add(
+        &mut self,
+        other: &Self,
+        placement: &ecad_field::Transform,
+        instance: u32,
+        first_component: usize,
+        is_taken: bool,
+    ) -> Result<(), ecad_field::FieldError> {
+        if instance == 0 || is_taken || self.instances.contains_key(&instance) {
             return Err(ecad_field::FieldError::Index {
                 index: instance as usize,
                 len: self.meshes.len(),
@@ -413,17 +455,10 @@ impl Scene3dData {
                 id.index = *next;
             }
             *next = (*next).max(id.index + 1);
-            let part = instance::Part {
-                transform: mesh.transform,
-                bounds: mesh.bounds,
-            };
-            parts.insert(id, part);
+            parts.insert(id, instance::Part::new(mesh.transform, mesh.bounds));
             let world = mul(placement.matrix(), &mesh.transform.map(f64::from));
             let component = mesh.component.map(|c| c + first_component);
-            self.place(mesh.clone(), m32(&world), component);
-            if let Some(placed) = self.meshes.last_mut() {
-                placed.id = id;
-            }
+            self.place(mesh.clone(), m32(&world), component, id);
         }
         let sides = (other.sides.iter()).map(|(c, side)| (c + first_component, *side));
         let sides: HashMap<usize, Side> = sides.collect();
@@ -444,11 +479,8 @@ impl Scene3dData {
             sides: Arc::new(sides),
             bounds: other.bounds,
         };
+        self.arrangement = (self.arrangement).wrapping_add(added.place_number(instance));
         self.instances.insert(instance, added);
-        self.arrangement = instance::arrangement(&self.instances);
-        self.bounds_changed();
-        self.generation = next_generation();
-        self.revision = next_generation();
         Ok(())
     }
 
@@ -464,10 +496,11 @@ impl Scene3dData {
         let mut scene = Self::default();
         let mut first = 0;
         for (instance, part, placement) in parts {
-            scene.append(part, &placement, instance, first)?;
+            scene.add(part, &placement, instance, first, false)?;
             let numbers = part.sides.keys().chain(part.components.keys());
             first += numbers.max().map_or(0, |last| last + 1);
         }
+        scene.added();
         Ok(scene)
     }
 
@@ -487,10 +520,10 @@ impl Scene3dData {
         self.meshes.iter().map(|m| m.indices.len() / 3).sum()
     }
 
-    /// Number of triangles of the component models, without the board.
+    /// Number of triangles of the component models and other bodies, without the board.
     /// [`triangles_text`] writes it for a person.
     pub fn model_triangle_count(&self) -> usize {
-        let models = self.meshes.iter().filter(|m| m.component.is_some());
+        let models = self.meshes.iter().filter(|m| m.is_model());
         models.map(|m| m.indices.len() / 3).sum()
     }
 

@@ -9,7 +9,7 @@ use super::{CpuMesh, Surface, wire};
 /// Whether a mesh is drawn as the edges of its triangles. A fully transparent model has no faces to
 /// see, and gets no lines either.
 pub(super) fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
-    wireframe && m.component.is_some() && m.color[3] > 0.0
+    wireframe && m.is_model() && m.has_pixels()
 }
 
 /// How far [`Scene3dView::dim`](super::Scene3dView::dim) fades the rest of the scene by default while nets are

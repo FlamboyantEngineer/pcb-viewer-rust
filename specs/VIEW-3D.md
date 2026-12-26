@@ -30,7 +30,8 @@ and the test modules in those files.
   finds the bytes for a decoder of the host, which can take the model from a `ModelCache`, and says why
   there is none.
 - **2.5** `CpuMesh::layer` is the layer of each mesh (PV-SCN-6), also after filtering, sorting and
-  loading. Never find a mesh by its place in the list: loading models moves them.
+  loading. Never find a mesh by its place in the list: loading models moves them. `CpuMesh::is_model` tells by
+  that layer whether a mesh is a model or a part of a board; its name and its component do not matter.
 - **2.6** `model_triangle_count` counts the triangles of the component models without the board.
   `triangles_text` writes such a number in short.
 - **2.7** `Scene3dView::set_not_fitted` takes the parts that an assembly variant leaves out. Their models
@@ -56,7 +57,9 @@ and the test modules in those files.
 - **2.13** `Scene3dView::set_highlight` shows some meshes in colours of their own and fades the rest, over fields
   and materials alike. The scene keeps its buffers and its revision. `PairLook` uses it for a pair of
   bodies (PV-CONTACT-6.4).
-- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material.
+- **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
+  whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
+  cut as closed bodies.
 
 ## PV-V3D-3 Camera and input
 
@@ -130,7 +133,8 @@ and the test modules in those files.
 
 - **5.1** `ModelStream` loads the models of a board while the view is shown. `update` in each frame brings
   what is ready into the view, and `progress` tells how many components are complete until nothing more will
-  come. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
+  come. An `update` stops after a measure of work, by the triangles it placed, so many copies of small models come
+  in one frame and large ones over several. `wake` asks for a frame. It decodes on threads, or with 0 threads and on the web one new model
   per frame. The board is not copied.
 - **5.2** At the end the scene is the one that `Scene3dData::build` gives. An unfitted part stays on
   its layer whenever its model arrives.
