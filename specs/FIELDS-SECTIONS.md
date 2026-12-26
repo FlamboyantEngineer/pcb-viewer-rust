@@ -5,7 +5,7 @@ calculations are in `ecad-field` and need no renderer. `ecad-egui` draws them in
 [the 3D view](VIEW-3D.md) and in a flat view of the section.
 
 Sources: `crates/ecad-field/src/` (`volume.rs`, `contour.rs`, `cut.rs`, `profile.rs`) and
-`crates/ecad-egui/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/handle.rs`,
+`crates/ecad-egui/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `scene3d/handle.rs`,
 `field/plane.rs`, `section/`). Tests: the test modules in those files and
 `crates/ecad-egui/tests/sections.rs`.
 
@@ -44,7 +44,8 @@ points to.
 ## PV-FIELD-22 Cuts through bodies
 
 - **22.1** `cut_lines` gives the lines in which a plane cuts a mesh. The surface of a closed body gives
-  closed lines, a sheet open ones.
+  closed lines, a sheet open ones. The inside is to the left of a line whose triangles run
+  counter-clockwise seen from outside, also when the placement mirrors the mesh.
 - **22.2** A face that lies in the plane is not cut. Its edge is a line only when the body lies behind
   the plane.
 - **22.3** `cut_faces` fills the closed lines of one body. What lies inside an even number of lines is a
@@ -74,6 +75,10 @@ points to.
   The hatch lies on the face and does not follow the screen. A body that gets another colour gives it to
   its cut face.
   A probe on it has `cut_face` and no value.
+  The meshes of one component, and the bodies that follow each other in an added scene, are cut
+  together: a part of several colours has a mesh for each colour, none of which is closed. Each piece of
+  the face has the colour of the mesh with the longest part of its outline. A bore that is a mesh of its own
+  stays open. Of added bodies `Clip::only` cuts those it names.
 - **24.5** The layers of the board are surfaces in the scene. A cut gives them their thickness from the
   scene, or a nominal one where the scene has none.
 - **24.6** A surface of the scene that lies in the plane is seen before the cut face, and the foil before
@@ -81,12 +86,20 @@ points to.
 - **24.7** Moving the plane changes no mesh of the scene and uploads none of them again. While a
   level plane moves between the same faces of an upright body, its cut face is moved too, neither made nor
   uploaded again.
-- **24.8** A frame takes on bodies until it has 300 000 triangles, those of the faces it fills included; one
-  body is cut as a whole. While
-  bodies are left, the view asks for another frame and shows the faces it has. When all are done, it
-  asks for none.
+- **24.8** A frame reads 300 000 triangles for its cuts at most, those of the faces it fills included. All
+  planes and a highlighted net share them. The triangles of a mesh are read once to be put in runs, over
+  several frames when there are many; after that a cut reads those beside its plane only. A body that was
+  begun is ended first, then come those without a face, the largest before the others, then those whose face
+  is the oldest. Until its turn a body keeps its last face, laid onto the plane of the frame, so
+  that none looks hollow while a plane moves. It has none before its first cut is made, nor where the plane has
+  turned by more than 60 degrees since. While bodies are left, the view asks for another frame. When
+  all are done, it asks for none.
 - **24.9** `Clip::removes` tells whether a point is taken away and `Clip::cuts` whether a mesh is one that
   is cut, for a host that draws its own things.
+- **24.10** Nothing of a scene that is no longer shown is kept, whether there is a clip or not.
+- **24.11** A surface up to 0.0001 mm in front of a plane counts as in it, or up to 4 parts in 10 million of its
+  largest coordinate where that is more: far from the origin single precision has coarser steps. Drawing
+  and picking have the same limit. A cut face is drawn whole up to the other plane of the clip.
 
 ## PV-FIELD-25 Planes with values
 

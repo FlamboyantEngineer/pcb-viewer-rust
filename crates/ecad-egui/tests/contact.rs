@@ -429,6 +429,24 @@ fn bodies_of_a_scene_are_checked_between_its_boards() {
     assert_eq!(report.left_out, 2);
 }
 
+/// PV-CONTACT-1.7
+#[test]
+fn a_body_that_is_no_board_can_touch_others_whatever_its_name_is() {
+    let ring = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let named = |name: &str, low: f64| {
+        let mut mesh = Mesh::new(name, 0);
+        mesh.prism(std::slice::from_ref(&ring), low, low + 1.0);
+        let metal = pcb_scene3d::Material::from_srgb_f32("metal", [0.7, 0.7, 0.7, 1.0], 0.5, 0.5);
+        (mesh, metal)
+    };
+    let part = Scene3dData::from_meshes([named("lid", 0.0), named("copper_top", 4.0)]);
+    let [body] = &bodies_of(&part)[..] else {
+        panic!("one body");
+    };
+    let bounds = body.geometry.as_ref().unwrap().bounds();
+    assert_eq!(bounds, ([0.0, 0.0, 0.0], [10.0, 10.0, 5.0]));
+}
+
 /// PV-CONTACT-6.5: the crossing of two threads has thousands of pieces.
 #[test]
 fn a_line_in_many_pieces_is_painted_as_few_shapes() {

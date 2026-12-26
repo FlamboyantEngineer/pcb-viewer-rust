@@ -223,7 +223,7 @@ impl SectionView {
         }
         let mut complete = true;
         if !cut {
-            let (bodies, all) = self.cutter.cut(section.scene, section.plane, &|_| true);
+            let (bodies, all) = self.cutter.cut(section.scene, section.plane);
             (self.bodies, complete) = (Arc::new(bodies), all);
             self.cut_for = complete.then_some((scene, *section.plane));
             self.serial += 1;

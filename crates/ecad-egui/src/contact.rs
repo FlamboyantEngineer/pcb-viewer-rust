@@ -117,7 +117,8 @@ pub fn bodies_of(scene: &Scene3dData) -> Vec<SceneBody> {
     for mesh in &scene.meshes {
         let own = meshes.entry((mesh.id.instance, mesh.id.component));
         let own = own.or_default();
-        if mesh.id.component.is_some() || mesh.layer == SceneLayer::Board {
+        let is_body = mesh.id.component.is_some() || mesh.is_model();
+        if is_body || mesh.layer == SceneLayer::Board {
             own.push(mesh);
         }
     }
