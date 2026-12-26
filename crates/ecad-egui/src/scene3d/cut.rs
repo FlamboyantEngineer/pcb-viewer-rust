@@ -12,6 +12,7 @@ use ecad_field::{CutLine, Plane, Transform, cut_faces, cut_lines, join_lines};
 
 use pcb_scene3d::math::IDENTITY;
 
+use super::layers::Looks;
 use super::{Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, m32};
 use crate::field::pick::padded;
 
@@ -150,11 +151,19 @@ pub(crate) struct Cuts {
     /// The generations of the scene and the overlay that `frame` was made for, once it has all
     /// of their bodies.
     done: Option<(u64, u64)>,
+    /// What of the scene is hidden is not cut.
+    looks: Looks,
 }
 
 impl Cuts {
     /// The scene or the overlay is another one.
     pub fn scene_changed(&mut self) {
+        self.done = None;
+    }
+
+    /// Other parts of the scene are hidden. Their cuts are kept for when they are shown again.
+    pub(super) fn set_looks(&mut self, looks: Looks) {
+        self.looks = looks;
         self.done = None;
     }
 
@@ -178,7 +187,10 @@ impl Cuts {
                 let faces = cuts.into_iter().filter(|(_, cut)| cut.cap.is_some());
                 caps.extend(faces.map(|(of, cut)| Cap { cut, of, on_net }));
             };
-            let is_cut = |_: usize, m: &CpuMesh| clip.is_some_and(|c| c.cuts(m.id));
+            let looks = &self.looks;
+            let is_cut = |_: usize, m: &CpuMesh| {
+                clip.is_some_and(|c| c.cuts(m.id)) && looks.seen(m.id) > 0.0
+            };
             add(self.scene.cut_some(scene, plane, &is_cut), false);
             if let Some(net) = net {
                 let is_cut = |i: usize, _: &CpuMesh| overlay.get(i).is_some_and(|cut| *cut);
@@ -206,7 +218,7 @@ fn overlay_cut(clip: Option<&Clip>, scene: &Scene3dData, net: Option<&Scene3dDat
     if clip.cuts_everything() {
         return vec![true; net.meshes.len()];
     }
-    let board = scene.meshes.iter().filter(|m| m.id.component.is_none());
+    let board = scene.meshes.iter().filter(|m| !m.is_model());
     let cut: HashSet<_> = (board.filter(|m| clip.cuts(m.id)))
         .map(CpuMesh::layer_id)
         .collect();
@@ -250,7 +262,7 @@ fn outer(mesh: &CpuMesh) -> (f64, f64) {
 pub(crate) fn copper_heights(scene: &Scene3dData) -> Vec<(&str, f64)> {
     let mut out: Vec<(&str, f64)> = Vec::new();
     let own = scene.meshes.iter().filter(|m| m.id.instance == 0);
-    for mesh in own.filter(|m| m.name.contains("copper_") && is_flat(m)) {
+    for mesh in own.filter(|m| !m.is_model() && m.name.contains("copper_") && is_flat(m)) {
         let Some(layer) = mesh.layer_id().filter(|l| l.contains("copper")) else {
             continue;
         };
@@ -278,6 +290,15 @@ fn bodies(scene: &Scene3dData) -> Vec<Body> {
             }) {
                 i += 1;
             }
+            out.push(Body {
+                meshes: start..i,
+                kind: Kind::Closed,
+                rank: Rank::Body,
+            });
+            continue;
+        }
+        if mesh.is_model() {
+            // Whatever its name is.
             out.push(Body {
                 meshes: start..i,
                 kind: Kind::Closed,

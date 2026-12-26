@@ -201,7 +201,7 @@ impl Shown {
     fn part(&mut self, at: egui::Pos2) -> Option<usize> {
         self.harness.hover(at.x, at.y);
         self.frame();
-        self.frame().hovered
+        self.frame().hovered?.component
     }
 }
 

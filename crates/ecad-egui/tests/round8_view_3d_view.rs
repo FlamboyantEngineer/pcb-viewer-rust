@@ -100,7 +100,7 @@ fn hover(h: &mut Harness, v: &mut Scene3dView, p: [f32; 3]) -> Option<usize> {
     frame(h, v);
     let at = v.project(p).unwrap();
     h.hover(at.x, at.y);
-    frame(h, v).hovered
+    frame(h, v).hovered?.component
 }
 
 /// Loads one triangle for every model whose name does not start with `missing`.

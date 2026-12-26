@@ -88,8 +88,8 @@ pub use scene3d::{
     Scene3dEvents, Scene3dView, Uploads, ViewPreset,
 };
 pub use scene3d::{
-    LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d, PreparedModel, SceneContext,
-    SceneLayer, SceneState, triangles_text,
+    Hit, InstanceLook, LayerRow, LayerVisibility, ModelCache, ModelStream, Overlay3d,
+    PreparedModel, SceneContext, SceneLayer, SceneState, triangles_text,
 };
 #[cfg(feature = "legend")]
 pub use scene3d::{scene_legend, scene_legend_within};

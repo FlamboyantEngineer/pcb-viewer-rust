@@ -7,13 +7,16 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ecad_field::V3;
+use ecad_field::geometry::{add, scaled};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use pcb_scene3d::math::clip_convex;
 
 use super::flat::flat_polygon;
 use super::highlight::share;
 use super::layers::Filter;
-use super::{BufferKey, CpuMesh, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView};
+use super::{
+    BufferKey, CpuMesh, Hit, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView,
+};
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
     Channel, Checked, CheckedInterface, ContactPatch, Cover, Interface, InterfaceSide, Link, Mark,
@@ -108,7 +111,7 @@ pub(super) struct Materials {
     /// Rises with each new frame.
     serial: u64,
     picker: Picker,
-    last_pick: Remembered<PickKey, Option<Hit>>,
+    last_pick: Remembered<PickKey, Option<OnRegion>>,
     patches: Remembered<PatchKey, Arc<Vec<Patch>>>,
     placed: Remembered<PlacedKey, Arc<Vec<Placed>>>,
     /// How many patches were put on the screen so far.
@@ -117,11 +120,11 @@ pub(super) struct Materials {
 }
 
 /// What is under a point of the view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Hit {
-    region: RegionId,
-    /// The component in the scene.
-    component: Option<usize>,
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OnRegion {
+    /// `None` for a cut face through several regions.
+    region: Option<RegionId>,
+    hit: Hit,
 }
 
 impl Materials {
@@ -506,7 +509,7 @@ impl Scene3dView {
         let (rect, _) = self.last;
         let shown = self.filter();
         let hit = rect.contains(at).then(|| self.region(rect, &shown, at));
-        hit?.map(|hit| hit.region)
+        hit??.region
     }
 
     /// The interface whose contact patch is at a screen position of the last frame. It is found
@@ -516,12 +519,12 @@ impl Scene3dView {
         placed.iter().rev().find(|p| p.is_hit(at)).map(|p| p.id)
     }
 
-    /// The component that is seen at a point while materials are shown.
-    pub(super) fn part_of_region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<usize> {
-        self.region(rect, shown, at)?.component
+    /// What is seen at a point while materials are shown.
+    pub(super) fn hit_of_region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
+        Some(self.region(rect, shown, at)?.hit)
     }
 
-    fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<Hit> {
+    fn region(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<OnRegion> {
         let fields = self.solid_frame();
         let frame = fields.materials.as_ref()?;
         let key = self.pick_key(rect, shown, at);
@@ -533,7 +536,7 @@ impl Scene3dView {
         // The region of each surface, if it has one, and whether it is a cut face.
         let mut surfaces: Vec<(Option<usize>, Cow<'_, CpuMesh>, bool)> = Vec::new();
         for cap in cut.caps.iter().filter(|c| !c.on_net) {
-            let is_found = |m: &CpuMesh| shown.has(m) && fields.blocks(cap.of, m);
+            let is_found = |m: &CpuMesh| shown.takes_pointer(m) && fields.blocks(cap.of, m);
             if let Some(mesh) = cap.mesh().filter(|m| is_found(m)) {
                 let of = match frame.checked.cover.get(cap.of) {
                     Some(Cover::Whole(region)) => Some(*region),
@@ -543,7 +546,7 @@ impl Scene3dView {
             }
         }
         for (mesh, cover) in self.data.meshes.iter().zip(&frame.checked.cover) {
-            if !shown.has(mesh) {
+            if !shown.takes_pointer(mesh) {
                 continue;
             }
             let solid = |r: &usize| {
@@ -579,11 +582,17 @@ impl Scene3dView {
             parts: Vec::new(),
         });
         let found = picker.nearest(candidates, origin, dir);
-        let hit = found.and_then(|(place, _)| {
-            let (region, mesh, _) = surfaces.get(place)?;
-            Some(Hit {
-                region: frame.checked.regions().get((*region)?)?.region.id,
-                component: mesh.component,
+        let hit = found.and_then(|(place, distance)| {
+            let (region, mesh, cut_face) = surfaces.get(place)?;
+            let region = region.and_then(|r| frame.checked.regions().get(r));
+            Some(OnRegion {
+                region: region.map(|r| r.region.id),
+                hit: Hit {
+                    mesh: mesh.id,
+                    component: mesh.component,
+                    world: add(origin, scaled(dir, distance)),
+                    cut_face: *cut_face,
+                },
             })
         });
         self.materials.last_pick.put(key, hit)
@@ -604,13 +613,13 @@ impl Scene3dView {
         if let Some(at) = hovered {
             ev.interface_hovered = self.interface_at(at);
             if ev.interface_hovered.is_none() {
-                ev.region_hovered = self.region(rect, shown, at).map(|h| h.region);
+                ev.region_hovered = self.region(rect, shown, at).and_then(|h| h.region);
             }
         }
         if let Some(at) = clicked {
             ev.interface_clicked = self.interface_at(at);
             if ev.interface_clicked.is_none() {
-                ev.region_clicked = Some(self.region(rect, shown, at).map(|h| h.region));
+                ev.region_clicked = Some(self.region(rect, shown, at).and_then(|h| h.region));
             }
         }
     }

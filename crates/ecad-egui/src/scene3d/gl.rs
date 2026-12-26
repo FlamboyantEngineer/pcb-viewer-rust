@@ -936,6 +936,7 @@ mod tests {
             },
             layers: LayerVisibility::default(),
             not_fitted: None,
+            looks: crate::scene3d::layers::Looks::default(),
         }
     }
 

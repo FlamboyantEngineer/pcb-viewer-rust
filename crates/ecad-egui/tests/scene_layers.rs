@@ -100,7 +100,7 @@ fn hovered(h: &mut Harness, v: &mut Scene3dView) -> [Option<usize>; 2] {
         h.hover(at.x, at.y);
         let mut part = None;
         h.frame_only(|ui| part = v.show(ui, &BTreeSet::new()).hovered);
-        part
+        part.and_then(|hit| hit.component)
     })
 }
 

@@ -290,11 +290,7 @@ fn began(events: &[AssemblyEvent]) -> usize {
 fn commits(events: &[AssemblyEvent]) -> Vec<(u32, Pose, Pose)> {
     let of = |e: &AssemblyEvent| match *e {
         AssemblyEvent::Committed { instance, from, to } => Some((instance, from, to)),
-        AssemblyEvent::Selected(_)
-        | AssemblyEvent::Began { .. }
-        | AssemblyEvent::Previewed { .. }
-        | AssemblyEvent::Cancelled { .. }
-        | AssemblyEvent::Refused(_) => None,
+        _ => None,
     };
     events.iter().filter_map(of).collect()
 }
@@ -1176,7 +1172,7 @@ fn another_scene_ends_a_drag_and_drops_a_selection_that_is_gone() {
     let events = shown.move_to(at).assembly;
     let is_over = |e: &AssemblyEvent| matches!(e, AssemblyEvent::Cancelled { instance: POST, .. });
     assert!(events.iter().any(is_over), "{events:?}");
-    assert!(events.contains(&AssemblyEvent::Selected(None)));
+    assert_eq!(events.last(), Some(&AssemblyEvent::SelectionGone(POST)));
     assert_eq!(shown.view.selected_instance(), None);
     assert_eq!(shown.release(at).assembly, []);
 }
@@ -1326,7 +1322,8 @@ fn with_editing_off_nothing_is_different() {
         // The camera follows Escape and drags as ever, and clicks are for components.
         assert_eq!(shown.key(Key::Escape).assembly, []);
         let clicked = shown.click(part);
-        assert_eq!((clicked.clicked, clicked.assembly), (Some(Some(0)), vec![]));
+        assert_eq!(clicked.clicked.flatten().unwrap().component, Some(0));
+        assert_eq!(clicked.assembly, []);
         let camera = shown.view.camera;
         shown.press(part);
         shown.move_to(part + vec2(30.0, 10.0));
@@ -1349,7 +1346,8 @@ fn components_are_still_reported_while_editing() {
     let mut shown = Shown::editing(Projection::Perspective);
     let part = shown.seen([27.0, 30.0, 0.8]);
     let events = shown.click(part);
-    assert_eq!(events.clicked, Some(Some(1)));
+    let hit = events.clicked.flatten().unwrap();
+    assert_eq!((hit.mesh.instance, hit.component), (RIGHT, Some(1)));
     assert_eq!(events.assembly, [AssemblyEvent::Selected(Some(RIGHT))]);
 }
 
@@ -1500,10 +1498,13 @@ fn a_scene_made_of_the_one_shown_does_not_make_a_preview_the_start() {
     let at = shown.handle(Handle::Move(Axis::Z));
     shown.press(at);
     shown.move_to(at + shown.way(Axis::Z) * 5.0);
-    assert_ne!(shown.pose(LEFT), start);
+    let there = shown.pose(LEFT);
+    assert_ne!(there, start);
     let same = shown.view.data().filtered(|_| true);
     shown.view.set_data(Arc::new(same));
-    let events = shown.frame().assembly;
+    assert_eq!(shown.frame().assembly, []);
+    assert_eq!(shown.pose(LEFT), there, "the drag goes on");
+    let events = shown.key(Key::Escape).assembly;
     let back = AssemblyEvent::Cancelled {
         instance: LEFT,
         pose: start,

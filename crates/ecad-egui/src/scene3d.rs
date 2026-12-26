@@ -54,13 +54,14 @@ pub use clip::Clip;
 pub use data::{CpuMesh, MeshId, Scene3dData, triangles_text};
 pub use handle::PlaneDrag;
 pub use highlight::{HighlightedMesh, MeshHighlight};
-pub use layers::{LayerRow, LayerVisibility, SceneState};
+pub use layers::{InstanceLook, LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
 pub use legend::{scene_legend, scene_legend_within};
 pub use look::NET_FADE;
 pub use marks::{Overlay3d, SceneContext};
 pub use models::MemoryModels;
 pub use net::{NetHighlighter, NetOverlay};
+pub use picking::Hit;
 pub use progressive::ComponentBatches;
 pub use stream::ModelStream;
 pub use surface::Surface;

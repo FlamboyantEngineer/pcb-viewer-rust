@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use ecad_model::layer::Side;
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
 
-use super::layers::Filter;
+use super::layers::{Filter, Looks};
 use super::look::{Look, NET_COLOR};
 use super::{
-    AssemblyEvent, AssemblySettings, Clip, CpuMesh, CubeArrow, CubePlace, LayerVisibility,
+    AssemblyEvent, AssemblySettings, Clip, CpuMesh, CubeArrow, CubePlace, Hit, LayerVisibility,
     MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneDrag,
     Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover, marks, materials, measure,
     turn, vectors,
@@ -19,13 +19,14 @@ use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
 
 /// What happened in the 3D view this frame.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Scene3dEvents {
-    /// Component clicked (`Some(None)` for a click on empty space).
-    pub clicked: Option<Option<usize>>,
-    /// Component double-clicked.
-    pub double_clicked: Option<usize>,
-    /// Component under the pointer; none while the pointer drags the view.
-    pub hovered: Option<usize>,
+    /// What was clicked: a component, a body or the board; `Some(None)` for a click on empty space.
+    pub clicked: Option<Option<Hit>>,
+    /// The same for a double click.
+    pub double_clicked: Option<Hit>,
+    /// The same under the pointer; none while the pointer drags the view.
+    pub hovered: Option<Hit>,
     /// Shift, Ctrl or Cmd held on the click.
     pub additive: bool,
     /// The visible surface under the pointer and what the fields say there
@@ -50,7 +51,7 @@ pub struct Scene3dEvents {
     pub measure: Vec<MeasureEvent>,
     /// The marker under the pointer, by its index in the list given to
     /// [`Scene3dView::show_with`]: the last one there, which is on top. A click on a marker is
-    /// reported as [`Self::clicked`] too, with the component behind it.
+    /// reported as [`Self::clicked`] too, with what is behind it.
     pub overlay: Option<usize>,
     /// The region under the pointer, while materials are shown ([`Scene3dView::material_view`]).
     pub region_hovered: Option<crate::material::RegionId>,
@@ -92,7 +93,7 @@ pub(super) struct Shown {
 
 impl Shown {
     pub(super) fn has(self, m: &CpuMesh) -> bool {
-        if m.component.is_some() {
+        if m.is_model() {
             self.components
         } else if m.surface.is_copper() {
             self.copper
@@ -169,7 +170,7 @@ pub struct Scene3dView {
     pub camera: OrbitCamera,
     /// What the mouse buttons and the wheel do.
     pub navigation: crate::NavigationScheme,
-    /// Show component models.
+    /// Show component models and other bodies that are no layer of a board ([`CpuMesh::is_model`]).
     pub show_components: bool,
     /// Show the board without its copper: laminate, mask, paste and silkscreen.
     pub show_board: bool,
@@ -178,8 +179,9 @@ pub struct Scene3dView {
     /// The layers shown and hidden, of the board and of a highlighted net alike. Changing them
     /// uploads nothing. [`Self::layer_rows`] lists the ones the scene has.
     pub layers: LayerVisibility,
-    /// Draw component models as the edges of their triangles, seen through.
+    /// Draw those models and bodies as the edges of their triangles, seen through.
     pub wireframe: bool,
+    pub(super) looks: Looks,
     /// Background colour.
     pub background: Color32,
     /// Colour of a highlighted net's copper ([`Self::set_net_overlay`]).
@@ -242,8 +244,8 @@ pub struct Scene3dView {
     pub(super) last: (Rect, [f32; 16]),
     /// The components that the last frame was asked to highlight.
     pub(super) selected: Arc<BTreeSet<usize>>,
-    /// The component under a point, so that a resting pointer is picked once.
-    last_pick: Remembered<PickKey, Option<usize>>,
+    /// What is under a point, so that a resting pointer is picked once.
+    last_pick: Remembered<PickKey, Option<Hit>>,
     #[cfg(test)]
     picks: u64,
 }
@@ -274,6 +276,7 @@ impl Scene3dView {
             show_copper: true,
             layers: LayerVisibility::default(),
             wireframe: false,
+            looks: Looks::default(),
             background: Color32::from_rgb(0x1b, 0x1e, 0x24),
             net_color: NET_COLOR,
             dim: NET_FADE,
@@ -316,9 +319,12 @@ impl Scene3dView {
     }
 
     /// Replaces the scene while retaining the current fit, camera and GL resources.
-    /// Use [`Self::layers`] for a layer change and [`Self::fit`] to reframe.
-    /// Instances are where `data` has them: a host that moved some starts from [`Self::data`]. A drag
-    /// ends as cancelled ([`AssemblyEvent::Cancelled`]).
+    /// This is for other geometry: use [`Self::layers`] and [`Self::set_instance_looks`] to show and hide
+    /// what is there, [`Self::set_instance_pose`] to move it and [`Self::fit`] to reframe.
+    /// Instances are where `data` has them: a host that moved some starts from [`Self::data`]. A drag goes
+    /// on when its instance has the same geometry in `data` and is where the drag began or where it was
+    /// shown. Otherwise it ends as cancelled ([`AssemblyEvent::Cancelled`]). A selected instance that is gone
+    /// is told as [`AssemblyEvent::SelectionGone`].
     pub fn set_data(&mut self, data: Arc<Scene3dData>) {
         let is_other = !Arc::ptr_eq(&self.data, &data);
         self.data = data;
@@ -397,7 +403,7 @@ impl Scene3dView {
         self.gpu.lock().is_ok_and(|g| g.failed)
     }
 
-    /// Frames the board on the next frame.
+    /// Frames the scene on the next frame, without the instances that are hidden.
     pub fn fit(&mut self) {
         self.fitted = false;
     }
@@ -436,7 +442,7 @@ impl Scene3dView {
     pub(super) fn frame(&mut self, aspect: f32) {
         self.fitted = !self.data.meshes.is_empty();
         if self.fitted {
-            self.camera.fit_aspect(self.data.bounds, aspect);
+            self.camera.fit_aspect(self.shown_bounds(), aspect);
         }
     }
 
@@ -473,13 +479,10 @@ impl Scene3dView {
         self.camera.view_proj(aspect, near, far)
     }
 
-    /// The visible component at a point of the view.
-    fn pick(&mut self, rect: Rect, filter: &Filter, at: Pos2) -> Option<usize> {
-        if !filter.shown.components {
-            return None;
-        }
+    /// What is visible at a point of the view.
+    fn pick(&mut self, rect: Rect, filter: &Filter, at: Pos2) -> Option<Hit> {
         if self.shows_materials() {
-            return self.part_of_region(rect, filter, at);
+            return self.hit_of_region(rect, filter, at);
         }
         let key = if self.surroundings == Surroundings::Solid {
             // The next frame of a field changes nothing then.
@@ -487,8 +490,8 @@ impl Scene3dView {
         } else {
             self.pick_key(rect, filter, at)
         };
-        if let Some(part) = self.last_pick.get(&key) {
-            return part;
+        if let Some(hit) = self.last_pick.get(&key) {
+            return hit;
         }
         #[cfg(test)]
         {
@@ -497,8 +500,8 @@ impl Scene3dView {
         let (o, d) = self.ray_at(rect, at);
         let (o, d) = (o.map(f64::from), d.map(f64::from));
         let (frame, data) = (self.field_frame(1.0), Arc::clone(&self.data));
-        let part = frame.pick_component(&data, filter, self.picker(), o, d);
-        self.last_pick.put(key, part)
+        let hit = frame.pick(&data, filter, self.picker(), o, d);
+        self.last_pick.put(key, hit)
     }
 
     /// What an answer about a point of the view depends on.
@@ -694,7 +697,7 @@ impl Scene3dView {
         {
             ev.context = Some(SceneContext {
                 point: self.board_point_at(p),
-                component: self.pick(rect, &filter, p),
+                hit: self.pick(rect, &filter, p),
                 overlay: top_at(p),
             });
         }
@@ -797,6 +800,10 @@ mod tests {
         Arc::new(data)
     }
 
+    fn part(hit: Option<Hit>) -> Option<usize> {
+        hit?.component
+    }
+
     fn frame(h: &mut Harness, view: &mut Scene3dView) -> Scene3dEvents {
         let mut events = Scene3dEvents::default();
         h.frame_only(|ui| events = view.show(ui, &BTreeSet::new()));
@@ -818,12 +825,12 @@ mod tests {
         let (mut view, [above, below]) = view(&mut h);
         h.hover(above.x, above.y);
         for _ in 0..10 {
-            assert_eq!(frame(&mut h, &mut view).hovered, Some(1));
+            assert_eq!(part(frame(&mut h, &mut view).hovered), Some(1));
         }
         assert_eq!(view.picks, 1);
         // A click where the pointer rests takes the answer there is.
         h.click(above.x, above.y);
-        assert_eq!(frame(&mut h, &mut view).clicked, Some(Some(1)));
+        assert_eq!(part(frame(&mut h, &mut view).clicked.flatten()), Some(1));
         assert_eq!(view.picks, 1);
         h.hover(below.x, below.y);
         frame(&mut h, &mut view);
@@ -839,7 +846,7 @@ mod tests {
         let (before, yaw) = (view.picks, view.camera.yaw);
         for i in 1..5_u8 {
             h.hover(above.x + 10.0 * f32::from(i), above.y);
-            assert_eq!(frame(&mut h, &mut view).hovered, None);
+            assert_eq!(part(frame(&mut h, &mut view).hovered), None);
         }
         assert!(
             (view.camera.yaw - yaw).abs() > 1.0,
@@ -853,12 +860,16 @@ mod tests {
         let mut h = Harness::new();
         let (mut view, [_, below]) = view(&mut h);
         h.hover(below.x, below.y);
-        assert_eq!(frame(&mut h, &mut view).hovered, None, "behind the board");
+        assert_eq!(
+            part(frame(&mut h, &mut view).hovered),
+            None,
+            "behind the board"
+        );
         view.show_board = false;
-        assert_eq!(frame(&mut h, &mut view).hovered, Some(2));
+        assert_eq!(part(frame(&mut h, &mut view).hovered), Some(2));
         h.click(below.x, below.y);
-        assert_eq!(frame(&mut h, &mut view).clicked, Some(Some(2)));
+        assert_eq!(part(frame(&mut h, &mut view).clicked.flatten()), Some(2));
         view.show_board = true;
-        assert_eq!(frame(&mut h, &mut view).hovered, None);
+        assert_eq!(part(frame(&mut h, &mut view).hovered), None);
     }
 }

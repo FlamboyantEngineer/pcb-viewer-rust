@@ -121,8 +121,11 @@ impl Scene3dView {
             return seen(&id.mesh);
         }
         let meshes = self.finder.features.meshes_of(&self.data, id);
-        // One that the host gave without triangles is on no part, so none can be hidden.
-        meshes.is_empty() || meshes.iter().any(seen)
+        if meshes.is_empty() {
+            // One that the host gave without triangles is hidden with its instance only.
+            return self.looks.shows(id.mesh.instance);
+        }
+        meshes.iter().any(seen)
     }
 
     /// The feature at a point of the last frame that a click there would take in align mode, with
@@ -228,7 +231,7 @@ impl Scene3dView {
             }
         };
         for instance in data.instances() {
-            if data.instance_pose(instance).is_none() {
+            if data.instance_pose(instance).is_none() || !shown.looks.is_pickable(instance) {
                 continue;
             }
             let place = data.instance_transform(instance);

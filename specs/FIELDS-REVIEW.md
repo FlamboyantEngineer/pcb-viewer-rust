@@ -94,7 +94,7 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
 ## PV-FIELD-44 Saved views
 
 - **44.1** `ReviewState::of` takes from a 3D view its camera and projection, the switches for
-  components, board, copper and wireframe, how the surroundings are shown, the layers shown and hidden, the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
+  components, board, copper and wireframe, how the surroundings are shown, the layers shown and hidden, the looks of the instances (PV-V3D-7), the cut, the fields on surfaces, planes and vectors with their scales and visibility, and the
   pins. The host adds the frame and where lines start. A view that was not shown yet has no camera to
   save. A state without one leaves the camera of a view as it is, and a new view is fitted.
 - **44.2** It names fields, meshes and frames and holds no samples.

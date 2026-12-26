@@ -1219,7 +1219,8 @@ fn the_camera_turns_while_measuring_and_other_clicks_come_back_afterwards() {
 
     shown.view.set_measuring(false);
     let events = shown.click([0.0, 0.0, 5.0]);
-    assert_eq!((events.clicked, events.measure), (Some(None), vec![]));
+    assert!(events.clicked.flatten().is_some(), "the body there");
+    assert_eq!(events.measure, []);
 }
 
 /// PV-MEAS-7.7

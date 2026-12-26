@@ -40,9 +40,13 @@ pub struct AssemblySettings {
 /// [`Scene3dView::select_instance`](crate::Scene3dView::select_instance) and
 /// [`Scene3dView::set_instance_pose`](crate::Scene3dView::set_instance_pose) is not told back to it.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum AssemblyEvent {
-    /// A click selected an instance, or none on empty space. Also when the selected one is gone.
+    /// A click selected an instance, or none on empty space.
     Selected(Option<u32>),
+    /// The selected instance is not in the scene that [`Scene3dView::set_data`](crate::Scene3dView::set_data)
+    /// brought. Nothing is selected now.
+    SelectionGone(u32),
     /// A gesture began at this pose. An alignment does with its source, which tells what moves.
     Began {
         /// The instance.

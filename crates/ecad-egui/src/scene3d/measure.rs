@@ -573,7 +573,17 @@ impl Scene3dView {
         let mut labels = Vec::new();
         let annotations = std::mem::take(&mut self.measuring.annotations);
         for annotation in &annotations {
-            if let Ok(measurement) = &annotation.result {
+            // Between parts of which one is hidden it would end in nothing.
+            let is_shown = || {
+                annotation
+                    .query
+                    .subjects
+                    .iter()
+                    .all(|s| self.shows_subject(s))
+            };
+            if let Ok(measurement) = &annotation.result
+                && is_shown()
+            {
                 self.paint_dimension(painter, rect, measurement, DIMENSION, &mut labels);
             }
         }
