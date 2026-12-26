@@ -1,20 +1,19 @@
-//! Writes a box as STEP with truck and reads it back through the scene's STEP loader.
+//! Writes a box as STEP and reads it back through the scene's STEP loader.
 #![cfg(feature = "step")]
 
-use truck_modeling::{Point3, Vector3, builder};
-use truck_stepio::out;
+#[allow(dead_code, reason = "each test file uses a part of it")]
+#[path = "support/solid.rs"]
+mod solid;
 
+/// The text of a box, with blanks around `=` and after commas as many programs write them.
 fn box_step(w: f64, d: f64, h: f64) -> String {
-    let v = builder::vertex(Point3::new(0.0, 0.0, 0.0));
-    let e = builder::tsweep(&v, Vector3::new(w, 0.0, 0.0));
-    let f = builder::tsweep(&e, Vector3::new(0.0, d, 0.0));
-    let solid = builder::tsweep(&f, Vector3::new(0.0, 0.0, h));
-    let compressed = solid.compress();
-    out::CompleteStepDisplay::new(
-        out::StepModel::from(&compressed),
-        out::StepHeaderDescriptor::default(),
-    )
-    .to_string()
+    let mut writer = solid::Solid::new();
+    solid::block(&mut writer, [0.0; 3], [w, d, h]);
+    writer.face([0.0, 0.0, 1.0], &[solid::square([0.0; 2], [w, d], h)]);
+    writer.solid("box", None);
+    let text = writer.file(&[]).replace(',', ", ");
+    let lines = text.lines().map(|l| l.replacen('=', " = ", 1));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 #[test]
@@ -268,10 +267,11 @@ type Variant = (&'static str, fn(&str) -> String);
 /// `text` with the reference direction of its last `AXIS2_PLACEMENT_3D` (a face's plane in
 /// the box) replaced by `direction`, given the axis direction's coordinates.
 fn with_last_reference_direction(text: &str, direction: impl Fn(&str) -> String) -> String {
-    let placement = text
-        .lines()
-        .rfind(|l| l.contains("AXIS2_PLACEMENT_3D"))
-        .expect("a placement");
+    let plane = text.lines().rfind(|l| l.contains(" = PLANE("));
+    let (_, placed) = plane.and_then(|l| l.rsplit_once('#')).expect("a plane");
+    let placed = format!("#{} = AXIS2_PLACEMENT_3D(", placed.trim_end_matches(");"));
+    let placement = text.lines().find(|l| l.starts_with(&placed));
+    let placement = placement.expect("a placement");
     let ids: Vec<String> = placement
         .split('#')
         .skip(2)
@@ -307,7 +307,7 @@ fn with_last_reference_direction(text: &str, direction: impl Fn(&str) -> String)
 }
 
 /// S4-2: a placement whose reference direction is zero, tiny or parallel to its axis gives
-/// the plane no frame; the box still loads (with truck's default reference direction)
+/// the plane no frame; the box still loads (with the default reference direction)
 /// instead of tessellating without end.
 #[test]
 fn a_degenerate_reference_direction_does_not_hang_the_tessellation() {
@@ -391,8 +391,7 @@ fn box_with_spline_edge(multiplicities: &str, knots: &str) -> String {
         .join("\n")
 }
 
-/// S6-3: knot data the geometry kernel would unwrap, index past or allocate without end
-/// on is refused before it gets there; a sound spline edge still reads.
+/// S6-3: knot data that would be indexed past or allocated without end is refused; a sound spline edge still reads.
 #[test]
 fn a_spline_with_bad_knots_is_refused_without_a_panic() {
     let triangles = |text: &str| {

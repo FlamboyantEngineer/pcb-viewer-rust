@@ -342,7 +342,7 @@ impl Source {
     /// Why the file cannot be read, as [`crate::loaders::read_bytes`] gives it.
     pub fn read(text: &str) -> Result<Self, ModelError> {
         let records = Records::read(text)?;
-        let index = Index::new(&records.data.entities);
+        let index = Index::new(&records.entities);
         let mut out = Self {
             text: text.to_owned(),
             bodies: BTreeMap::new(),
@@ -911,10 +911,10 @@ impl Source {
     /// Looks something up in the records of the file.
     pub(super) fn with_records<T>(&self, ask: impl FnOnce(&Index) -> T) -> Result<T, ModelError> {
         if let Some(records) = &*lock(&self.made.records) {
-            return Ok(ask(&Index::new(&records.data.entities)));
+            return Ok(ask(&Index::new(&records.entities)));
         }
         let records = Records::read(&self.text)?;
-        Ok(ask(&Index::new(&records.data.entities)))
+        Ok(ask(&Index::new(&records.entities)))
     }
 
     /// Whether a face can be drawn, be it as nothing because it has no width.

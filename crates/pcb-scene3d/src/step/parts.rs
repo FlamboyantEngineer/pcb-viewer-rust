@@ -17,7 +17,9 @@ use truck_meshalgo::prelude::PolygonMesh;
 use truck_meshalgo::prelude::*;
 
 use super::text::Draft;
-use super::{FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, args, as_ref, refs};
+use super::{
+    FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, all_refs, args, as_ref, refs,
+};
 use super::{Records, exchange, is_representation, mesh_shells};
 use crate::loaders::packed::parts as packed;
 use crate::math::{dot, length, normalize};
@@ -152,8 +154,8 @@ pub fn recolor(text: &str, colors: &[(&StepPart, [f32; 4])]) -> Option<String> {
     if colors.iter().any(unusable) {
         return None;
     }
-    let data = exchange::read(text)?;
-    let index = Index::new(&data.entities);
+    let entities = exchange::read(text)?;
+    let index = Index::new(&entities);
     let mut draft = Draft::new(text)?;
     let context = index.records.keys().find_map(|&id| {
         let r = index.records[&id].iter().find(|r| is_representation(r))?;
@@ -626,7 +628,7 @@ pub(super) fn product_of_definition(index: &Index, shape: u64) -> Option<u64> {
         }
         let mut deeper = Vec::new();
         for r in at.iter().filter_map(|id| index.records.get(id)).flatten() {
-            refs(&r.parameter, &mut deeper);
+            all_refs(r, &mut deeper);
         }
         at = deeper;
     }

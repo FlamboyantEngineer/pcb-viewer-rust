@@ -1,34 +1,54 @@
-//! From the text of a STEP file to records that are safe to hand to the geometry kernel.
+//! From the text of a STEP file to its records, and whether their splines can be built.
 //!
-//! The exchange parser and the kernel unwrap, recurse and allocate by what they read. A panic
-//! can be caught where panics unwind, which they do not do on wasm; a stack overflow or a
-//! failed allocation can be caught nowhere. So hostile text and records are refused here.
+//! The text is read in one pass (ISO 10303-21, clear text encoding). Hostile text is refused
+//! here: a stack overflow or a failed allocation can be caught nowhere, and a panic not on wasm.
+//!
+//! # Source
+//!
+//! Stands in place of the crate `ruststep` 0.4.0 (Apache-2.0, see THIRD-PARTY.md), whose grammar
+//! it follows: `src/parser/token.rs` for words, numbers and names, `src/parser/exchange/` for
+//! parameters, records and sections, and `src/ast/` for the records themselves.
 
-use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use super::{args, as_f64};
 
-use truck_stepio::r#in::ruststep::ast::{DataSection, EntityInstance, Parameter, Record};
+/// An entity of the data section.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum EntityInstance {
+    /// `#1=PLANE('',#2);`
+    Simple { id: u64, record: Record },
+    /// `#1=(A(1) B(2));`
+    Complex { id: u64, records: Vec<Record> },
+}
 
-use super::{args, as_f64, refs};
+/// A keyword and what stands in its parentheses.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Record {
+    pub name: String,
+    pub args: Vec<Parameter>,
+}
 
-/// Deepest parenthesis nesting read. Entity records nest three or four deep (a complex
-/// entity, a list of lists of points); the exchange parser recurses once per level and
-/// overflows the stack a few thousand levels down.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Parameter {
+    /// `$` and `*`, and what nothing here reads: an empty list, a binary literal (`"0FF"`), the
+    /// name of a constant (`#PI`) and of a value (`@1`).
+    NotProvided,
+    Integer(i64),
+    Real(f64),
+    /// Between its quotes, with a doubled quote as a typographic one.
+    String(String),
+    /// `.T.` without its dots.
+    Enumeration(String),
+    /// `#1`.
+    Ref(u64),
+    /// Never empty.
+    List(Vec<Parameter>),
+    /// The value of `LENGTH_MEASURE(1.)`.
+    Typed(Box<Parameter>),
+}
+
+/// Deepest parenthesis nesting read, one stack frame each. Entity records nest three or four deep
+/// (a complex entity, a list of lists of points).
 const MAX_NESTING: usize = 64;
-
-/// Most digits of an integer read: any such number fits `i64`, which the parser unwraps.
-const MAX_INTEGER_DIGITS: usize = 18;
-
-/// Most digits of an exponent read; `f64` needs three.
-const MAX_EXPONENT_DIGITS: usize = 4;
-
-/// Length of a line of the text given to the parser, before it is broken at the next place
-/// that allows it. The parser pads its error message to the column of a mistake, and a width
-/// over 65 535 panics.
-const LINE: usize = 1000;
-
-/// Longest word outside strings (a keyword, a number); longer ones could not be broken.
-const MAX_WORD: usize = 4096;
 
 #[cfg(test)]
 thread_local! {
@@ -36,207 +56,272 @@ thread_local! {
     pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Reads the first data section of an exchange file.
-pub(super) fn read(text: &str) -> Option<DataSection> {
+/// Reads the first data section of an exchange file. A byte order mark, white space and comments
+/// may stand before its first keyword; the header is stepped over unread. `None` where the text breaks the grammar, for parentheses
+/// that nest deeper than [`MAX_NESTING`], and for an integer over 64 bits.
+pub(super) fn read(text: &str) -> Option<Vec<EntityInstance>> {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
-    let text = plain_text(text)?;
-    // `plain_text` keeps out what is known to make the parser panic; this is a second defence.
-    let parse = || truck_stepio::r#in::ruststep::parser::parse(&text).ok();
-    let exchange = catch_unwind(AssertUnwindSafe(parse)).ok()??;
-    exchange.data.into_iter().next()
-}
-
-/// Rewrites an exchange file into the form the parser reads, which is stricter than
-/// ISO 10303-21, or refuses it:
-/// - what stands before the first keyword (a byte order mark, white space, comments) and after
-///   the end marker goes, and comments and runs of white space become one blank;
-/// - doubled quotes inside strings (`'it''s'`) become typographic ones;
-/// - an empty list and a binary literal (`"0FF"`), which the parser does not know, become `$`;
-/// - long lines are broken.
-///
-/// `None` for parentheses that nest too deep, numbers the parser cannot hold, overlong words,
-/// and a string or comment without an end.
-fn plain_text(text: &str) -> Option<String> {
-    let bytes = text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes();
-    let mut out = Writer {
-        text: Vec::with_capacity(bytes.len()),
-        ..Writer::default()
+    let mut reader = Reader {
+        text: text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes(),
+        at: 0,
     };
-    let mut depth = 0usize;
-    // The last two bytes that are not blanks, and where the last one stands in `out`.
-    let (mut before, mut last, mut last_at) = (0u8, 0u8, 0usize);
-    let mut i = 0;
-    while let Some(&b) = bytes.get(i) {
-        match b {
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2 + find(&bytes[i + 2..], b"*/")? + 2;
-                out.blank(b' ');
-                continue;
-            }
-            b if b.is_ascii_whitespace() => {
-                out.blank(if b == b'\n' { b'\n' } else { b' ' });
-                i += 1;
-                continue;
-            }
-            _ => {}
+    reader.file()
+}
+
+/// Where the reading of a text stands.
+struct Reader<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn file(&mut self) -> Option<Vec<EntityInstance>> {
+        self.mark("ISO-10303-21;")?;
+        self.header()?;
+        if self.peek()? == b'(' {
+            self.list(MAX_NESTING)?;
         }
-        let at = out.text.len();
-        match b {
-            b'\'' => {
-                out.text.push(b);
-                i += 1;
-                loop {
-                    let end = find(&bytes[i..], b"'")?;
-                    out.text.extend_from_slice(&bytes[i..i + end]);
-                    i += end + 1;
-                    if bytes.get(i) != Some(&b'\'') {
-                        break;
-                    }
-                    out.text.extend_from_slice("\u{2019}".as_bytes());
-                    i += 1;
-                }
-                out.text.push(b);
-                out.word_ends();
-            }
-            b'"' => {
-                i += 1 + find(&bytes[i + 1..], b"\"")? + 1;
-                out.text.push(b'$');
-                out.word_ends();
-            }
-            b')' if last == b'(' && matches!(before, b'(' | b',') => {
-                depth = depth.saturating_sub(1);
-                out.text.truncate(last_at);
-                out.text.push(b'$');
-                (before, last) = (before, b'$');
-                i += 1;
-                continue;
-            }
-            b'(' | b')' | b',' | b';' | b'=' => {
-                match b {
-                    b'(' => depth += 1,
-                    b')' => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-                if depth > MAX_NESTING {
-                    return None;
-                }
-                i += 1;
-                out.text.push(b);
-                if b == b';' && out.text.ends_with(b"END-ISO-10303-21;") {
-                    break;
-                }
-                out.word_ends();
-            }
-            _ => {
-                let end = word_end(bytes, i);
-                if end - i > MAX_WORD || !numbers_fit(&bytes[i..], end - i) {
-                    return None;
-                }
-                out.text.extend_from_slice(&bytes[i..end]);
-                i = end;
-            }
+        self.need(b';')?;
+        let mut out = Vec::new();
+        while self.eat(b'#') {
+            out.push(self.entity()?);
         }
-        (before, last, last_at) = (last, b, at);
-    }
-    String::from_utf8(out.text).ok()
-}
-
-/// The text under construction.
-#[derive(Default)]
-struct Writer {
-    text: Vec<u8>,
-    /// Where its last line starts.
-    line: usize,
-}
-
-impl Writer {
-    /// Adds a blank, unless there is one already or nothing before it.
-    fn blank(&mut self, b: u8) {
-        if self.text.last().is_some_and(|l| !l.is_ascii_whitespace()) {
-            self.text.push(b);
-            if b == b'\n' {
-                self.line = self.text.len();
-            }
-        }
-        self.word_ends();
+        self.mark("ENDSEC;")?;
+        Some(out)
     }
 
-    /// Breaks a long line here, between two words.
-    fn word_ends(&mut self) {
-        if self.text.len() - self.line.min(self.text.len()) > LINE {
-            self.text.push(b'\n');
-            self.line = self.text.len();
-        }
-    }
-}
-
-fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
-    bytes.windows(what.len()).position(|w| w == what)
-}
-
-/// Where the word at `start` ends: before a blank, a comment or a character with a meaning of
-/// its own.
-fn word_end(bytes: &[u8], start: usize) -> usize {
-    let rest = &bytes[start..];
-    let end = (1..rest.len()).find(|&k| {
-        rest[k].is_ascii_whitespace()
-            || matches!(rest[k], b'\'' | b'"' | b'(' | b')' | b',' | b';' | b'=')
-            || rest[k..].starts_with(b"/*")
-    });
-    start + end.unwrap_or(rest.len())
-}
-
-/// Whether the parser can hold the numbers of a word of `length` bytes at the start of `rest`.
-/// The digits of entity names and keywords are no numbers.
-fn numbers_fit(rest: &[u8], length: usize) -> bool {
-    let word = &rest[..length];
-    let digits = |from: &[u8]| from.iter().take_while(|b| b.is_ascii_digit()).count();
-    let significant = |from: &[u8], count: usize| {
-        count - from[..count].iter().take_while(|b| **b == b'0').count()
-    };
-    let start = word.iter().take_while(|b| matches!(b, b'+' | b'-')).count();
-    // A real without digits before its point is not one the parser reads.
-    let whole = digits(&word[start..]);
-    if whole == 0 {
-        return true;
-    }
-    let after = start + whole;
-    if word.get(after) != Some(&b'.') {
-        return significant(&word[start..], whole) <= MAX_INTEGER_DIGITS;
-    }
-    let after = after + 1 + digits(&word[after + 1..]);
-    if word.get(after) != Some(&b'E') {
-        return true;
-    }
-    // The parser takes blanks (here also comments) around the sign of an exponent.
-    let blanks = |from: usize| {
-        let mut at = from;
+    /// Skips the header, anchor and reference sections, up to and with the keyword `DATA`.
+    fn header(&mut self) -> Option<()> {
         loop {
-            match rest.get(at) {
-                Some(b) if b.is_ascii_whitespace() => at += 1,
-                Some(b'/') if rest.get(at + 1) == Some(&b'*') => {
-                    match find(&rest[at + 2..], b"*/") {
-                        Some(end) => at += end + 4,
-                        None => return at,
+            match self.peek()? {
+                b'\'' => {
+                    self.string()?;
+                }
+                b if is_word(b) => {
+                    if self.run(is_word) == b"DATA" {
+                        return Some(());
                     }
                 }
-                _ => return at,
+                _ => self.at += 1,
             }
         }
-    };
-    let mut at = blanks(after + 1);
-    if matches!(rest.get(at), Some(b'+' | b'-')) {
-        at = blanks(at + 1);
     }
-    let rest = &rest[at.min(rest.len())..];
-    significant(rest, digits(rest)) <= MAX_EXPONENT_DIGITS
+
+    /// An entity from behind its `#`.
+    fn entity(&mut self) -> Option<EntityInstance> {
+        let id = self.id()?;
+        self.need(b'=')?;
+        let entity = if self.eat(b'(') {
+            let mut records = Vec::new();
+            while !self.eat(b')') {
+                records.push(self.record()?);
+            }
+            EntityInstance::Complex { id, records }
+        } else {
+            let record = self.record()?;
+            EntityInstance::Simple { id, record }
+        };
+        self.need(b';')?;
+        Some(entity)
+    }
+
+    fn record(&mut self) -> Option<Record> {
+        Some(Record {
+            name: self.keyword()?,
+            args: self.list(MAX_NESTING)?,
+        })
+    }
+
+    fn list(&mut self, depth: usize) -> Option<Vec<Parameter>> {
+        let depth = depth.checked_sub(1)?;
+        self.need(b'(')?;
+        let mut out = Vec::new();
+        if self.eat(b')') {
+            return Some(out);
+        }
+        loop {
+            out.push(self.parameter(depth)?);
+            if !self.eat(b',') {
+                break;
+            }
+        }
+        self.need(b')')?;
+        Some(out)
+    }
+
+    fn parameter(&mut self, depth: usize) -> Option<Parameter> {
+        Some(match self.peek()? {
+            b'$' | b'*' => {
+                self.at += 1;
+                Parameter::NotProvided
+            }
+            b'#' => {
+                self.at += 1;
+                self.name()?
+            }
+            b'@' => {
+                self.at += 1;
+                self.name()?;
+                Parameter::NotProvided
+            }
+            b'\'' => Parameter::String(self.string()?),
+            b'"' => {
+                self.at += 1;
+                self.run(|b| b != b'"');
+                self.need(b'"')?;
+                Parameter::NotProvided
+            }
+            b'.' => {
+                self.at += 1;
+                let value = self.keyword()?;
+                self.need(b'.')?;
+                Parameter::Enumeration(value)
+            }
+            b'(' => match self.list(depth)? {
+                list if list.is_empty() => Parameter::NotProvided,
+                list => Parameter::List(list),
+            },
+            b'0'..=b'9' | b'+' | b'-' => self.number()?,
+            _ => {
+                self.keyword()?;
+                let depth = depth.checked_sub(1)?;
+                self.need(b'(')?;
+                let value = self.parameter(depth)?;
+                self.need(b')')?;
+                Parameter::Typed(Box::new(value))
+            }
+        })
+    }
+
+    /// What a name says from behind its `#` or `@`: a number, or nothing for a constant.
+    fn name(&mut self) -> Option<Parameter> {
+        if self.text.get(self.at)?.is_ascii_digit() {
+            return self.id().map(Parameter::Ref);
+        }
+        self.keyword()?;
+        Some(Parameter::NotProvided)
+    }
+
+    fn id(&mut self) -> Option<u64> {
+        self.digits().parse().ok()
+    }
+
+    /// A keyword, also one of a user (`!NAME`).
+    fn keyword(&mut self) -> Option<String> {
+        self.eat(b'!');
+        self.peek()?;
+        let word = self.run(is_word);
+        let starts = word.first().is_some_and(|b| !b.is_ascii_digit());
+        starts.then(|| String::from_utf8_lossy(word).into_owned())
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.need(b'\'')?;
+        let mut out = String::new();
+        loop {
+            // Quotes are ASCII, so that a cut at one leaves whole characters.
+            out.push_str(str::from_utf8(self.run(|b| b != b'\'')).ok()?);
+            self.text.get(self.at)?;
+            self.at += 1;
+            if self.text.get(self.at) != Some(&b'\'') {
+                return Some(out);
+            }
+            self.at += 1;
+            out.push('\u{2019}');
+        }
+    }
+
+    /// An integer, or a real, which has a point. Blanks around the sign of an exponent are read,
+    /// as `ruststep` does.
+    fn number(&mut self) -> Option<Parameter> {
+        let mut text = self.sign()?.to_owned();
+        let whole = self.digits();
+        if whole.is_empty() {
+            return None;
+        }
+        text.push_str(whole);
+        if self.text.get(self.at) != Some(&b'.') {
+            return text.parse().ok().map(Parameter::Integer);
+        }
+        self.at += 1;
+        text.push('.');
+        text.push_str(self.digits());
+        if self.text.get(self.at) == Some(&b'E') {
+            self.at += 1;
+            self.peek()?;
+            text.push('E');
+            text.push_str(self.sign()?);
+            let exponent = self.digits();
+            text.push_str(exponent);
+        }
+        text.parse().ok().map(Parameter::Real)
+    }
+
+    /// A sign, if there is one, and the blanks after it.
+    fn sign(&mut self) -> Option<&'static str> {
+        let sign = match self.peek()? {
+            b'-' => "-",
+            b'+' => "+",
+            _ => return Some(""),
+        };
+        self.at += 1;
+        self.peek()?;
+        Some(sign)
+    }
+
+    fn digits(&mut self) -> &'a str {
+        str::from_utf8(self.run(|b| b.is_ascii_digit())).unwrap_or_default()
+    }
+
+    /// The bytes from here on that `keep` takes, stepped over.
+    fn run(&mut self, keep: impl Fn(u8) -> bool) -> &'a [u8] {
+        let rest = self.text.get(self.at..).unwrap_or_default();
+        let end = rest.iter().position(|b| !keep(*b)).unwrap_or(rest.len());
+        self.at += end;
+        rest.get(..end).unwrap_or_default()
+    }
+
+    /// Steps over white space and comments. The next byte; `None` at the end of the text and in a
+    /// comment without an end.
+    fn peek(&mut self) -> Option<u8> {
+        loop {
+            self.run(|b| b.is_ascii_whitespace());
+            let rest = self.text.get(self.at..)?;
+            let Some(comment) = rest.strip_prefix(b"/*") else {
+                return rest.first().copied();
+            };
+            self.at += 4 + comment.windows(2).position(|w| w == b"*/")?;
+        }
+    }
+
+    fn eat(&mut self, b: u8) -> bool {
+        let is_next = self.peek() == Some(b);
+        self.at += usize::from(is_next);
+        is_next
+    }
+
+    fn need(&mut self, b: u8) -> Option<()> {
+        self.eat(b).then_some(())
+    }
+
+    /// Steps over a word that must stand here.
+    fn mark(&mut self, word: &str) -> Option<()> {
+        self.peek()?;
+        let rest = self.text.get(self.at..)?;
+        rest.starts_with(word.as_bytes()).then_some(())?;
+        self.at += word.len();
+        Some(())
+    }
 }
 
-/// Whether the kernel can convert the curves and surfaces of the file without recursing or
-/// allocating without a bound.
+fn is_word(b: u8) -> bool {
+    b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
+}
+
+/// Whether the splines of the file can be built, see [`spline_is_sound`].
 pub(super) fn geometry_is_sound(entities: &[EntityInstance]) -> bool {
-    records(entities).all(|(r, simple)| spline_is_sound(r, simple)) && references_end(entities)
+    records(entities).all(|(r, simple)| spline_is_sound(r, simple))
 }
 
 /// Every record, and whether it is an entity of its own rather than a part of a complex one.
@@ -244,19 +329,19 @@ fn records(entities: &[EntityInstance]) -> impl Iterator<Item = (&Record, bool)>
     entities.iter().flat_map(|e| {
         let (records, simple) = match e {
             EntityInstance::Simple { record, .. } => (std::slice::from_ref(record), true),
-            EntityInstance::Complex { subsuper, .. } => (&subsuper.0[..], false),
+            EntityInstance::Complex { records, .. } => (&records[..], false),
         };
         records.iter().map(move |r| (r, simple))
     })
 }
 
 /// Largest spline degree and knot multiplicity read. A multiplicity is at most the degree plus
-/// one, and real degrees are far below this; the geometry kernel makes one knot per unit of
-/// either and reads a negative one as `usize::MAX`.
+/// one, and real degrees are far below this; one knot is made per unit
+/// of either.
 const MAX_MULTIPLICITY: i64 = 64;
 
-/// Whether a record that is or belongs to a B-spline can be handed to the geometry kernel,
-/// which unwraps, indexes and allocates by what it reads:
+/// Whether the knots of a record that is or belongs to a B-spline can be made, by whose numbers the
+/// geometry library indexes and allocates:
 /// - each degree is in `1..=MAX_MULTIPLICITY` and below the number of control points;
 /// - there are as many multiplicities as knots, each in `1..=MAX_MULTIPLICITY`, the knots
 ///   finite and non-decreasing;
@@ -324,169 +409,147 @@ fn knot_list_is_sound(multiplicities: Option<&Parameter>, knots: Option<&Paramet
     counts_ok && knots_ok
 }
 
-/// Longest chain of curves and surfaces defined by others; real ones are about five long.
-const MAX_CHAIN: usize = 32;
-
-/// Most curves and surfaces one of them may stand for. The kernel copies a definition for
-/// every reference to it, so repeated references multiply.
-const MAX_DEFINITION: usize = 256;
-
-/// Records of curves and surfaces that are defined by other curves and surfaces.
-const DERIVED: [&str; 6] = [
-    "SURFACE_CURVE",
-    "SEAM_CURVE",
-    "PCURVE",
-    "DEFINITIONAL_REPRESENTATION",
-    "SURFACE_OF_LINEAR_EXTRUSION",
-    "SURFACE_OF_REVOLUTION",
-];
-
-/// Whether the definition of every curve and surface ends. The kernel resolves references by
-/// recursion: one that comes back to itself overflows the stack.
-fn references_end(entities: &[EntityInstance]) -> bool {
-    // The kernel keeps every kind of record an id names, so all of them count.
-    let mut uses: HashMap<u64, Vec<u64>> = HashMap::new();
-    for entity in entities {
-        if let EntityInstance::Simple { id, record } = entity
-            && DERIVED.contains(&record.name.as_str())
-        {
-            refs(&record.parameter, uses.entry(*id).or_default());
-        }
-    }
-    // (length of the longest chain, number of definitions) of each one, itself included.
-    let mut sizes: HashMap<u64, (usize, usize)> = HashMap::new();
-    for &start in uses.keys() {
-        // Depth first, a definition before what uses it. A chain that is too long, as a cycle
-        // is, ends the search.
-        let mut path = vec![(start, 0usize, (1usize, 1usize))];
-        while let Some((id, next, size)) = path.last_mut() {
-            if sizes.contains_key(id) {
-                path.pop();
-                continue;
-            }
-            let Some(used) = uses[id].get(*next) else {
-                sizes.insert(*id, *size);
-                path.pop();
-                continue;
-            };
-            if !uses.contains_key(used) {
-                *next += 1;
-            } else if let Some(&(chain, count)) = sizes.get(used) {
-                *next += 1;
-                *size = (size.0.max(chain + 1), size.1 + count);
-                if size.0 > MAX_CHAIN || size.1 > MAX_DEFINITION {
-                    return false;
-                }
-            } else {
-                let used = *used;
-                if path.len() >= MAX_CHAIN {
-                    return false;
-                }
-                path.push((used, 0, (1, 1)));
-            }
-        }
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn plain(text: &str) -> Option<String> {
-        plain_text(text)
+    /// The records of `#1` as the reader gives them.
+    fn one(record: &str) -> Option<EntityInstance> {
+        file(&format!("#1={record};"))?.pop()
+    }
+
+    fn args_of(record: &str) -> Option<Vec<Parameter>> {
+        match one(record)? {
+            EntityInstance::Simple { record, .. } => Some(record.args),
+            EntityInstance::Complex { .. } => None,
+        }
     }
 
     /// S6-4: parentheses count outside strings and comments only.
     #[test]
     fn nesting_is_counted_outside_strings_and_comments() {
-        let nested = |n: usize| format!("#1=A({}1{});", "(".repeat(n), ")".repeat(n));
-        assert!(plain(&nested(MAX_NESTING - 1)).is_some());
-        assert!(plain(&nested(MAX_NESTING)).is_none());
+        let nested = |open: &str, n: usize| format!("A({}1{})", open.repeat(n), ")".repeat(n));
+        for open in ["(", "B("] {
+            assert!(one(&nested(open, MAX_NESTING - 1)).is_some());
+            assert!(one(&nested(open, MAX_NESTING)).is_none());
+            assert!(one(&nested(open, 1_000_000)).is_none());
+        }
         let deep = "(".repeat(100);
-        assert!(plain(&format!("#1 = A('{deep}it''s', /* {deep} */ 1);")).is_some());
-        assert!(plain(&format!("#1 = A('it''s', {deep}1);")).is_none());
+        assert!(one(&format!("A('{deep}it''s', /* {deep} */ 1)")).is_some());
+        assert!(one(&format!("A('it''s', {deep}1)")).is_none());
         // Nothing hides behind a string or comment without an end.
-        assert!(plain("#1 = A('(((").is_none());
-        assert!(plain("#1 = A(/* (((").is_none());
+        assert!(one("A('(((").is_none());
+        assert!(one("A(/* (((").is_none());
+    }
+
+    /// PV-MOD-3.6: what the grammar allows, and how it reads.
+    #[test]
+    fn every_kind_of_parameter_reads() {
+        use Parameter::{Enumeration, Integer, List, NotProvided, Real, Ref, String, Typed};
+        let text = |s: &str| String(s.to_owned());
+        let word = |s: &str| Enumeration(s.to_owned());
+        for (record, want) in [
+            ("A()", vec![]),
+            ("A( $ , * )", vec![NotProvided, NotProvided]),
+            ("A((), ( /* none */ ))", vec![NotProvided, NotProvided]),
+            ("A(\"0FF\",#PI,@7)", vec![NotProvided; 3]),
+            (
+                "A((1,(#2)))",
+                vec![List(vec![Integer(1), List(vec![Ref(2)])])],
+            ),
+            (
+                "A( /* the maker's */ '', 'it''s', '''')",
+                vec![text(""), text("it\u{2019}s"), text("\u{2019}")],
+            ),
+            ("A('END-ISO-10303-21;')", vec![text("END-ISO-10303-21;")]),
+            ("A('\u{b5}m')", vec![text("\u{b5}m")]),
+            ("A(.T., .MILLI.)", vec![word("T"), word("MILLI")]),
+            ("A(LENGTH_MEASURE(2.5))", vec![Typed(Box::new(Real(2.5)))]),
+            (
+                "A(-3,+4,-0.5,1.E3,1.5E-3)",
+                vec![
+                    Integer(-3),
+                    Integer(4),
+                    Real(-0.5),
+                    Real(1000.0),
+                    Real(0.0015),
+                ],
+            ),
+            ("!A(1. , 2.E - 1)", vec![Real(1.0), Real(0.2)]),
+        ] {
+            assert_eq!(args_of(record), Some(want), "{record}");
+        }
+        let parts = match one("( A(1) B() )") {
+            Some(EntityInstance::Complex { id: 1, records }) => records,
+            other => panic!("{other:?}"),
+        };
+        let names: Vec<_> = parts.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["A", "B"]);
     }
 
     #[test]
-    fn the_text_is_put_into_the_form_the_parser_reads() {
-        for (text, want) in [
-            ("\u{feff} \r\n/* it's */ ISO", "ISO"),
-            (
-                "A( /* the maker's */ '', 'it''s' );",
-                "A( '', 'it\u{2019}s' );",
-            ),
-            ("A('''');", "A('\u{2019}');"),
-            ("A(());", "A($);"),
-            ("A( 1 , ( /* none */ ) , 2);", "A( 1 , $ , 2);"),
-            ("A(\"0FF\",B(),(()));", "A($,B(),($));"),
-            ("(A() B());", "(A() B());"),
-            ("A();", "A();"),
-            ("END-ISO-10303-21; 'left over", "END-ISO-10303-21;"),
-            ("A('END-ISO-10303-21;');B", "A('END-ISO-10303-21;');B"),
-        ] {
-            assert_eq!(plain(text).as_deref(), Some(want), "{text}");
+    fn text_that_breaks_the_grammar_is_refused() {
+        let bad = "A(1|A(1))|A(1,)|A(,1)|A 1|a(1)|1A(1)|A(.T)|A(.5)|A(1 2)|A(--1)|A(1.E)|A(#)|\
+                   A(\"0FF)|(A(1)|A(1);B(2)|";
+        for bad in bad.split('|') {
+            assert_eq!(one(bad), None, "{bad}");
         }
     }
 
-    /// SM8-13: numbers the parser unwraps into `i64`.
+    /// SM8-13: numbers that do not fit their type.
     #[test]
-    fn numbers_the_parser_cannot_hold_are_refused() {
+    fn numbers_that_cannot_be_held_are_refused() {
         for good in [
-            "999999999999999999",
+            "9223372036854775807",
             "-000000000000000000000001",
             "99999999999999999999.",
             "0.12345678901234567890123",
             "1.E+0308",
-            "1.E - 9999",
             "#18446744073709551615",
-            "A12345678901234567890123",
             ".T12345678901234567890123.",
             "'99999999999999999999'",
         ] {
-            assert!(plain(&format!("A({good});")).is_some(), "{good}");
+            assert!(one(&format!("A({good})")).is_some(), "{good}");
         }
         for bad in [
             "99999999999999999999",
             "-9223372036854775809",
-            "1.E99999999999999999999",
-            "1.5E - 99999999999999999999",
-            "1.E /* x */ + /* y */ 99999999999999999999",
+            "#18446744073709551616",
         ] {
-            assert!(plain(&format!("A({bad});")).is_none(), "{bad}");
+            assert!(one(&format!("A({bad})")).is_none(), "{bad}");
         }
     }
 
+    /// PV-MOD-3.6: what may stand before the first keyword, in the other sections and at the end.
     #[test]
-    fn no_line_of_the_text_stays_long() {
-        let long = format!(
-            "A({}'x');{}",
-            "1.5,".repeat(50_000),
-            "B('');".repeat(50_000)
-        );
-        let text = plain(&long).unwrap();
-        let longest = text.lines().map(str::len).max();
-        assert!(longest.is_some_and(|l| l < LINE + 10), "{longest:?}");
-        assert_eq!(text.replace('\n', ""), long);
-        assert!(plain(&"A".repeat(MAX_WORD + 1)).is_none());
+    fn sections_are_found_past_comments_and_strings() {
+        for text in [
+            "\u{feff} \r\n/* it's */ ISO-10303-21;HEADER;A(' DATA; ');ENDSEC;DATA;#1=B();ENDSEC;",
+            "ISO-10303-21;HEADER;A();ENDSEC;ANCHOR;<a>=#1;ENDSEC;DATA('x',(''));#1=B();ENDSEC;x'",
+            "ISO-10303-21;HEADER;MY_DATA();ENDSEC;DATA;#1=B();ENDSEC;DATA;#1=C();ENDSEC;",
+        ] {
+            let record = Record {
+                name: "B".to_owned(),
+                args: Vec::new(),
+            };
+            let want = vec![EntityInstance::Simple { id: 1, record }];
+            assert_eq!(read(text), Some(want), "{text}");
+        }
     }
 
-    fn entities(data: &str) -> Vec<EntityInstance> {
+    fn file(data: &str) -> Option<Vec<EntityInstance>> {
         let text = format!(
             "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');\
              FILE_NAME('a','',(''),(''),'','','');FILE_SCHEMA(('A'));ENDSEC;\
              DATA;{data}ENDSEC;END-ISO-10303-21;"
         );
-        read(&text).unwrap_or_else(|| panic!("{data}")).entities
+        read(&text)
     }
 
-    /// SM8-12: the kernel makes a knot per unit of the degree before it looks at the points.
+    /// SM8-12: a knot is made per unit of the degree.
     #[test]
     fn spline_degrees_and_weights_are_checked() {
-        let sound = |data: &str| geometry_is_sound(&entities(data));
+        let sound = |data: &str| geometry_is_sound(&file(data).unwrap());
         for kind in ["BEZIER_CURVE", "UNIFORM_CURVE", "QUASI_UNIFORM_CURVE"] {
             let curve = |d: &str| format!("#1={kind}('',{d},(#8,#8),.UNSPECIFIED.,.F.,.F.);");
             assert!(sound(&curve("1")));
@@ -513,31 +576,5 @@ mod tests {
         assert!(!sound(&rational("3000000000", "(1.,1.)")));
         assert!(!sound(&rational("1", "")));
         assert!(!sound(&rational("1", "()")));
-    }
-
-    /// SM8-11: definitions that never end, or multiply.
-    #[test]
-    fn definitions_that_do_not_end_are_refused() {
-        let sound = |data: &str| geometry_is_sound(&entities(data));
-        assert!(sound(
-            "#1=SURFACE_CURVE('',#2,(#3,#3),.CURVE_3D.);#2=LINE('',#8,#9);#3=PCURVE('',#4,#5);#4=PLANE('',#7);#5=DEFINITIONAL_REPRESENTATION('',(#2),#6);"
-        ));
-        assert!(!sound("#1=SURFACE_CURVE('',#1,(#3),.CURVE_3D.);"));
-        // Through a swept surface; and under an id that a later record names again.
-        let cycle = "#1=SURFACE_OF_REVOLUTION('',#2,#9);#2=SURFACE_CURVE('',$,(#3),.PCURVE_S1.);#3=PCURVE('',#1,#5);";
-        assert!(!sound(cycle));
-        assert!(!sound(&format!("{cycle}#1=PLANE('',#9);")));
-        let chain = |links: usize, each: &str| {
-            let link = |i: usize| {
-                let used = vec![format!("#{}", i + 1); each.len()].join(",");
-                format!("#{i}=SURFACE_CURVE('',$,({used}),.PCURVE_S1.);")
-            };
-            (1..=links).map(link).collect::<String>()
-        };
-        assert!(sound(&chain(MAX_CHAIN, "1")));
-        assert!(!sound(&chain(MAX_CHAIN + 1, "1")));
-        assert!(!sound(&chain(100_000, "1")));
-        assert!(sound(&chain(7, "11")));
-        assert!(!sound(&chain(30, "11")));
     }
 }
