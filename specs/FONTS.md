@@ -3,7 +3,7 @@
 How `ecad-draw` lays out and draws text. Anchors, angles and mirroring are in PV-CONV-5.
 
 Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
-`crates/ecad-draw/src/lettering.rs`, `crates/ecad-egui/src/fonts.rs`. Tests:
+`crates/ecad-draw/src/lettering.rs`, `crates/ecad-model/src/lettering.rs`, `crates/ecad-egui/src/fonts.rs`. Tests:
 `crates/ecad-draw/tests/board_text.rs`.
 
 ## PV-FONT-1 Stroke font
@@ -25,6 +25,9 @@ Sources: `crates/ecad-draw/src/font.rs`, `crates/ecad-draw/src/font/`,
   which lies to the right of the text so far. The characters after it count on from that column.
 - **1.7** The glyphs are made from the font's own sources by `crates/ecad-draw/tools/newstroke.py`;
   the [notice](../crates/ecad-draw/src/font/NOTICE.md) says which.
+- **1.8** `ecad_model::lettering` gives readers the advance of each character of U+0020 to U+007E and
+  U+00A0 to U+00FF, equal to that of its glyph, and one glyph width for any other. Its `TextBox`
+  leaves out the part of a line that lies behind a text, such as the bar of a dimension.
 
 ## PV-FONT-2 Outline fonts
 
