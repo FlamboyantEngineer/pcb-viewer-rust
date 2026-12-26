@@ -8,7 +8,7 @@ use ecad_model::geometry::{Coord, HAlign, Point, Text, VAlign};
 use ecad_model::schematic::{Pin, PinStack, StackDisplay};
 
 use super::{ALTIUM_SECONDARY, B, kicad_label_text_size, kicad_text_pen};
-use crate::{Owner, Prim, Pt, Rgba, len, pt};
+use crate::{Owner, Prim, Pt, Rgba, len, line_width, pt};
 
 /// Shortest room for a list on one line, whatever the length of the pin (50 mil), nm.
 const MIN_LINE_ROOM: Coord = 1_270_000;
@@ -16,6 +16,11 @@ const MIN_LINE_ROOM: Coord = 1_270_000;
 const MAX_ICON: Coord = 1_500_000;
 /// Distance between the lines of a list, in text heights.
 const LINE_PITCH: f32 = 1.3;
+/// Room between the pads of an Altium pin and its own number, in heights of the pads.
+const ALTIUM_OWN_GAP: f32 = 0.28;
+/// How far Altium lifts a pin's own number for its line to end level with the top of the pads' line,
+/// in heights of the pads.
+const ALTIUM_OWN_RAISE: f32 = 0.67;
 
 /// Axes of a pin's texts: `along` the reading direction and `up` from the line, millimetres.
 struct Frame {
@@ -52,6 +57,14 @@ fn width(t: &Text, text: &str) -> f32 {
     };
     let pen = len(t.style.height) / 8.0;
     (kicad_label_text_size(&line, pen).0 / 1e6) as f32
+}
+
+/// Width of a list of pads as drawn. Commas and spaces are half as wide as a figure in the faces of
+/// Altium sheets, which the average advance of a face that is not bundled leaves out.
+fn list_width(prim: &Prim, list: &str) -> Option<f32> {
+    let (gaps, figures): (String, String) = list.chars().partition(|c| matches!(c, ',' | ' '));
+    let gap = line_width(prim, "0")? / 2.0;
+    Some(line_width(prim, &figures)? + gaps.len() as f32 * gap)
 }
 
 /// Number height, else name height, else KiCad's default.
@@ -257,25 +270,41 @@ impl B<'_> {
         }
     }
 
-    /// The number of an Altium pin. A pin that a map sends to other pads shows the pads there, and its
-    /// own number in grey on the other side of the line.
+    /// The number of an Altium pin. A pin that a map sends to other pads shows the pads there and,
+    /// past them toward its free end, its own number in small grey figures in parentheses.
     pub(super) fn altium_pin_number(&mut self, p: &Pin, number: Text, owner: Owner) {
         let color = self.theme.pin_number;
         if p.pad_numbers() == std::slice::from_ref(&p.number) {
             self.drawn_text(&number, color, Some(owner), false);
             return;
         }
-        let mut pads = number.clone();
-        pads.text = p.pad_numbers.join(",");
+        let mut pads = number;
+        pads.text = p.pad_numbers.join(", ");
         self.drawn_text(&pads, color, Some(owner), false);
-        let mut own = number;
-        own.style.v_align = VAlign::Top;
-        let frame = Frame {
-            origin: pt(own.position),
-            vertical: own.rotation != 0.0,
+        let prim = self.sheet_text(&pads, false, true);
+        let Some(long) = prim.and_then(|prim| list_width(&prim, &pads.text)) else {
+            return;
         };
-        let [x, y] = frame.at(0.0, -len(p.number_size) / 5.0);
+        if p.number.is_empty() {
+            return;
+        }
+        let height = len(p.number_size);
+        let past = long + height * ALTIUM_OWN_GAP;
+        // The pads are aligned at the body, so the free end is the other way.
+        let along = if pads.style.h_align == HAlign::Right {
+            -past
+        } else {
+            past
+        };
+        let frame = Frame {
+            origin: pt(pads.position),
+            vertical: pads.rotation != 0.0,
+        };
+        let [x, y] = frame.at(along, height * ALTIUM_OWN_RAISE);
+        let mut own = pads;
+        own.text = format!("({})", p.number);
         own.position = Point::from_mm(x.into(), y.into());
+        own.style.height = p.number_size * 3 / 5;
         self.drawn_text(&own, ALTIUM_SECONDARY, Some(owner), false);
     }
 }

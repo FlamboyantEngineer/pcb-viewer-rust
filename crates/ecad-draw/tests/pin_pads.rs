@@ -1,7 +1,7 @@
 //! Numbers of pins that stand for several pads (PV-DRAW-3.11, PV-DRAW-3.12).
 
 use ecad_draw::sheet::{SheetTheme, sheet_drawing};
-use ecad_draw::{Bounds, Item, Prim};
+use ecad_draw::{Bounds, Item, Prim, line_width};
 use ecad_model::geometry::{Coord, mm};
 use ecad_model::schematic::{Pin, PinStack, SchSymbol, Sheet, StackDisplay};
 
@@ -206,20 +206,18 @@ fn a_mapped_altium_pin_shows_its_pads_and_its_number_in_grey() {
     let mut p = pin(mm(5.08), 0.0);
     p.pad_numbers = vec!["5".into(), "7".into()];
     let items = draw(vec![p.clone()], &SheetTheme::altium());
-    assert_eq!(texts(&items), ["GND", "5,7", "1"]);
-    assert!(text_box(&items, "5,7").center()[1] > 0.0);
-    assert!(text_box(&items, "1").center()[1] < 0.0);
+    assert_eq!(texts(&items), ["GND", "5, 7", "(1)"]);
     let color = |wanted: &str| {
         let is = |i: &&Item| matches!(&i.prim, Prim::Text { text, .. } if text == wanted);
         items.iter().find(is).and_then(|i| i.color)
     };
-    assert_ne!(color("1"), color("5,7"));
+    assert_ne!(color("(1)"), color("5, 7"));
 
     // One other pad shows the same way. The pin's own number as its pad is no mapping.
     p.pad_numbers = vec!["9".into()];
     assert_eq!(
         texts(&draw(vec![p.clone()], &SheetTheme::altium())),
-        ["GND", "9", "1"]
+        ["GND", "9", "(1)"]
     );
     p.pad_numbers = vec!["1".into()];
     assert_eq!(
@@ -229,4 +227,42 @@ fn a_mapped_altium_pin_shows_its_pads_and_its_number_in_grey() {
     // KiCad keeps the pin's number on a mapped pin.
     p.pad_numbers = vec!["5".into(), "7".into()];
     assert_eq!(texts(&draw(vec![p], &SheetTheme::kicad())), ["GND", "1"]);
+}
+
+#[test]
+fn the_own_number_of_a_mapped_altium_pin_is_past_its_pads_at_the_free_end() {
+    for direction in [0.0, 90.0, 180.0, 270.0] {
+        let mut p = pin(mm(5.08), direction);
+        p.pad_numbers = ["1", "2", "5", "6", "8"].map(String::from).to_vec();
+        let items = draw(vec![p], &SheetTheme::altium());
+        let (pads, own) = (text_box(&items, "1, 2, 5, 6, 8"), text_box(&items, "(1)"));
+        let (sin, cos) = (direction as f32).to_radians().sin_cos();
+        let half = |b: &Bounds, axis: usize| (b.max[axis] - b.min[axis]) / 2.0;
+        let axis = usize::from(sin.abs() > 0.5);
+        let anchor = |wanted: &str| {
+            items.iter().find_map(|i| match &i.prim {
+                Prim::Text { text, position, .. } if text == wanted => {
+                    Some((*position, line_width(&i.prim, "0")?))
+                }
+                _ => None,
+            })
+        };
+        let (from, figure) = anchor("1, 2, 5, 6, 8").expect("the pads");
+        let (to, _) = anchor("(1)").expect("the pin's own number");
+        // Both start at the body, which is in the direction of the pin. The pads are five figures,
+        // and eight commas and spaces of half a figure.
+        let outward = -((to[0] - from[0]) * cos + (to[1] - from[1]) * sin);
+        let gap = outward - 9.0 * figure;
+        assert!((gap - 1.27 * 0.28).abs() < 0.01, "{direction}: {gap}");
+        // Both are on the same side: above the pin, left of a vertical one.
+        let side = |b: &Bounds| {
+            if axis == 1 {
+                -b.center()[0]
+            } else {
+                b.center()[1]
+            }
+        };
+        assert!(side(&pads) > 0.0 && side(&own) > 0.0, "{direction}");
+        assert!(half(&own, 1 - axis) < half(&pads, 1 - axis), "{direction}");
+    }
 }

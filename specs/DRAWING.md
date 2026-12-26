@@ -130,9 +130,10 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   - or, as the symbol asks, the lowest number alone, with an icon of three bars, with the icon and the
     count in smaller figures, or the icon alone. A line longer than the pin moves toward its free end;
   - the icon is also drawn beside the pin name when the symbol asks for it.
-- **3.12** In the Altium style a pin with `pad_numbers` shows those pads, separated by commas, in place of its
-  number, and its own number in grey on the other side of the line. Altium's documentation gives the grey
-  number but not its place.
+- **3.12** In the Altium style a pin with `pad_numbers` shows those pads, separated by a comma and a space, in
+  place of its number. Past them, toward the free end of the pin, comes its own number in grey, in
+  parentheses and 0.6 times as high, with the tops of both lines level. Measured on a picture of Altium's
+  symbol editor.
 
 ## PV-DRAW-4 Picking
 
