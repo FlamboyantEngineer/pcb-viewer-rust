@@ -4,6 +4,7 @@
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
 
+use super::clicks::PickClicks;
 use super::gizmo::box_lines;
 use super::instance::joined;
 use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
@@ -37,9 +38,6 @@ struct Session {
 
 type Found = Result<Option<Subject>, MeasureError>;
 
-/// How near two clicks are to be a double click, in points.
-const SAME_PLACE: f32 = 6.0;
-
 /// The state of measuring. The dimensions stay when Measure mode is turned off.
 #[derive(Default)]
 pub(super) struct Measuring {
@@ -50,8 +48,7 @@ pub(super) struct Measuring {
     /// The generation of the scene that the annotations were worked out for.
     known_for: Option<u64>,
     last: Remembered<(PickKey, PickFilter, bool), Found>,
-    /// Where the last click was.
-    clicked: Option<Pos2>,
+    clicks: PickClicks,
     pub events: Vec<MeasureEvent>,
 }
 
@@ -484,18 +481,7 @@ impl Scene3dView {
                 self.tell(done.map(Some));
             }
         }
-        let mut clicked = response
-            .interact_pointer_pos()
-            .filter(|_| response.clicked());
-        if let Some(at) = clicked {
-            // The second click of two at one place is none of its own. Two in quick succession at
-            // different places pick two things.
-            let before = self.measuring.clicked.replace(at);
-            let is_same = before.is_some_and(|before| before.distance(at) < SAME_PLACE);
-            if response.double_clicked() && is_same {
-                clicked = None;
-            }
-        }
+        let clicked = self.measuring.clicks.take(response);
         let at = response.hover_pos().filter(|_| !response.dragged());
         let found = at
             .or(clicked)

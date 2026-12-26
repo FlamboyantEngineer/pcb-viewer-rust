@@ -8,6 +8,7 @@ use super::{Alignment, AssemblyError, Feature, LengthUnit, Pose, Snap};
 
 /// Which features the pointer finds in align mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
 pub enum FeatureFilter {
     /// Faces, and edges near the pointer.
     #[default]
@@ -40,6 +41,7 @@ pub struct AssemblySettings {
 /// [`Scene3dView::select_instance`](crate::Scene3dView::select_instance) and
 /// [`Scene3dView::set_instance_pose`](crate::Scene3dView::set_instance_pose) is not told back to it.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum AssemblyEvent {
     /// A click selected an instance, or none on empty space. Also when the selected one is gone.
     Selected(Option<u32>),
@@ -75,44 +77,102 @@ pub enum AssemblyEvent {
     },
     /// A face or an edge was clicked that cannot be taken. Those chosen before stay.
     Refused(AssemblyError),
+    /// Align mode was turned off, by Escape or by the host. It follows the `Cancelled` of an alignment
+    /// that was under way.
+    AlignEnded,
 }
 
 /// What an alignment waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum AlignStep {
     /// A face or an edge of the instance that is to move.
     Source,
-    /// A face or an edge of another instance.
+    /// A face or an edge of another instance, also in place of one that gives no result.
     Target,
     /// Both are there and the result is shown. It can be applied.
     Ready,
 }
 
-/// An alignment under way.
+/// Align mode while it is on.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct AlignState {
-    /// The instance that moves: the one that the source is on.
-    pub instance: Option<u32>,
-    /// What it waits for.
-    pub step: AlignStep,
-    /// The feature of the moving instance, where it is shown now.
-    pub source: Option<Feature>,
-    /// The feature it is aligned with.
-    pub target: Option<Feature>,
+    /// Relation, offset and direction.
+    pub how: Alignment,
     /// The feature under the pointer.
     pub hovered: Option<Feature>,
-    /// Offset and direction.
-    pub how: Alignment,
-    /// Where the instance was.
-    pub from: Option<Pose>,
-    /// Where it goes. It is shown there.
-    pub proposal: Option<Pose>,
-    /// Why the last pick or option was refused.
+    /// Why the last pick was refused, or the picks were dropped. Why two that were taken give no result
+    /// is in [`AlignPicks::Both`].
     pub problem: Option<AssemblyError>,
+    /// What was picked.
+    pub picks: AlignPicks,
+}
+
+/// What was picked in align mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum AlignPicks {
+    /// Nothing, so nothing moves.
+    None,
+    /// What moves.
+    Source(MovingPick),
+    /// What moves and what it goes to.
+    Both {
+        /// What moves.
+        moving: MovingPick,
+        /// The feature it is aligned with.
+        target: Feature,
+        /// Where the instance goes and is shown, or why it cannot. Then it is where it was.
+        result: Result<Pose, AssemblyError>,
+    },
+}
+
+/// The source of an alignment and the instance that moves with it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct MovingPick {
+    /// The instance: the one that the source is on.
+    pub instance: u32,
+    /// Where it was.
+    pub from: Pose,
+    /// The feature that is aligned, where it is shown now.
+    pub source: Feature,
+}
+
+impl AlignState {
+    /// What the alignment waits for.
+    #[must_use]
+    pub fn step(&self) -> AlignStep {
+        match self.picks {
+            AlignPicks::None => AlignStep::Source,
+            AlignPicks::Source(_) | AlignPicks::Both { result: Err(_), .. } => AlignStep::Target,
+            AlignPicks::Both { result: Ok(_), .. } => AlignStep::Ready,
+        }
+    }
+
+    /// What moves, once a source was picked.
+    #[must_use]
+    pub fn moving(&self) -> Option<MovingPick> {
+        match self.picks {
+            AlignPicks::None => None,
+            AlignPicks::Source(moving) | AlignPicks::Both { moving, .. } => Some(moving),
+        }
+    }
+
+    /// The feature that the source is aligned with.
+    #[must_use]
+    pub fn target(&self) -> Option<Feature> {
+        match self.picks {
+            AlignPicks::None | AlignPicks::Source(_) => None,
+            AlignPicks::Both { target, .. } => Some(target),
+        }
+    }
 }
 
 /// A drag of a handle under way.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct DragState {
     /// The instance that moves.
     pub instance: u32,

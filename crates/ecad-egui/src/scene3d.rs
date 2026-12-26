@@ -6,6 +6,7 @@
 mod align;
 mod cache;
 mod camera;
+mod clicks;
 mod clip;
 mod coats;
 mod cube;
@@ -68,7 +69,8 @@ pub use surface::Surface;
 pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};
 
 pub use crate::assembly::{
-    AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState, FeatureFilter, Handle,
+    AlignPicks, AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState,
+    FeatureFilter, Handle, MovingPick,
 };
 pub use crate::measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 pub use pcb_scene3d::SceneLayer;

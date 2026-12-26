@@ -44,11 +44,11 @@ for event in view.show(ui, &BTreeSet::new()).assembly {
 view.set_instance_pose(2, Pose { position: [12.7, 0.0, 0.0], rotation: [0.0, 0.0, 90.0] })?;
 
 // An alignment without a pointer:
-view.select_instance(Some(1))?;
-view.begin_align()?;
-view.align_pick(bottom_of_the_board)?;
+view.set_aligning(true)?;
+view.align_pick(bottom_of_the_board)?; // what is picked first moves
 view.align_pick(top_of_the_standoff)?;
-let pose = view.apply_align()?;
+let pose = view.apply_align()?; // the mode stays on for the next one
+view.set_aligning(false)?;
 ```
 
 The features come from `view.features(instance)`. `standoff_features` in `src/parts.rs` shows how a host

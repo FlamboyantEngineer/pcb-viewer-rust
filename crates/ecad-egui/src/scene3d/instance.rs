@@ -31,6 +31,9 @@ pub(super) struct Instance {
     pub placement: Transform,
     /// The same as a pose. `None` when it is scaled or mirrored.
     pub pose: Option<Pose>,
+    /// Where it was before a gesture that has not ended, while it is shown elsewhere. A scene that is
+    /// made from this one has it too, and so tells a preview from a place.
+    pub settled: Option<(Transform, Pose)>,
     /// Which geometry it has. Moving it keeps this.
     pub revision: u64,
     pub parts: Arc<HashMap<MeshId, Part>>,
@@ -126,6 +129,18 @@ impl Scene3dData {
             Some(i) => i.pose,
             None => self.instance_revision(instance).map(|_| Pose::default()),
         }
+    }
+
+    /// Where an instance rests: its pose, or the one it had before the gesture that shows it elsewhere
+    /// now. A host that saves the scene of a view in the middle of a gesture saves these.
+    pub fn settled_pose(&self, instance: u32) -> Option<Pose> {
+        let before = self.before_gesture(instance).map(|(_, pose)| pose);
+        before.or_else(|| self.instance_pose(instance))
+    }
+
+    /// The place before the gesture that shows an instance elsewhere.
+    pub(crate) fn before_gesture(&self, instance: u32) -> Option<(Transform, Pose)> {
+        self.instances.get(&instance)?.settled
     }
 
     /// Which geometry an instance has: the revision of the scene that was added. Moving any instance
@@ -261,25 +276,32 @@ impl Scene3dData {
     }
 
     /// Whether an instance can be moved.
-    pub(super) fn movable(&self, instance: u32) -> Result<Pose, AssemblyError> {
+    pub(crate) fn movable(&self, instance: u32) -> Result<Pose, AssemblyError> {
         self.instance_revision(instance)
             .ok_or(AssemblyError::UnknownInstance)?;
         let instance = self.instances.get(&instance).ok_or(AssemblyError::Fixed)?;
         instance.pose.ok_or(AssemblyError::NotRigid)
     }
 
-    /// [`Self::set_instance_pose`] with the matrix of the pose. Without `tight` the boxes of the meshes
-    /// need not be the smallest ones: those depend on every vertex, too much for each step of a drag.
+    /// [`Self::set_instance_pose`] with the matrix of the pose. Without `is_settled` it is a step of a
+    /// gesture: the scene keeps where the instance was, and the boxes of the meshes need not be the
+    /// smallest ones, which depend on every vertex.
     pub(super) fn place_instance(
         &mut self,
         instance: u32,
         placement: Transform,
         pose: Pose,
-        tight: bool,
+        is_settled: bool,
     ) -> Result<(), AssemblyError> {
         self.movable(instance)?;
         let Some(moved) = self.instances.get_mut(&instance) else {
             return Err(AssemblyError::UnknownInstance);
+        };
+        let before = moved.pose.map(|pose| (moved.placement, pose));
+        moved.settled = if is_settled {
+            None
+        } else {
+            moved.settled.or(before)
         };
         moved.placement = placement;
         moved.pose = Some(pose);
@@ -293,7 +315,7 @@ impl Scene3dData {
                 continue;
             };
             mesh.transform = m32(&mul(placement.matrix(), &part.transform.map(f64::from)));
-            mesh.bounds = if tight {
+            mesh.bounds = if is_settled {
                 exact(mesh, &mesh.transform)
             } else {
                 turned(&part.bounds, &m32(placement.matrix()))

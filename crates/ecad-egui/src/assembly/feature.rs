@@ -6,14 +6,15 @@ use std::sync::Arc;
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, dot, length, sub, unit};
 
-use super::AssemblyError;
-use super::align::fits;
+use super::align::{relations, usable};
 use super::infer::{ALIKE, Boxes, Model, NONE, Topology};
+use super::{AssemblyError, Relation};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What a feature is, in millimetres. Which frame it is in depends on where it comes from: a
 /// [`Feature`] has it in the scene, a [`SuppliedFeature`] in the frame of its instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Shape {
     /// A flat face.
     Plane {
@@ -97,15 +98,15 @@ impl Shape {
     /// [`AssemblyError::Unsupported`], [`AssemblyError::Ambiguous`], or [`AssemblyError::Range`] for
     /// one without a direction.
     pub fn usable(&self) -> Result<(), AssemblyError> {
-        fits(self, self)
+        usable(self)
     }
 
-    /// Whether two shapes can be aligned with each other.
-    ///
-    /// # Errors
-    /// [`AssemblyError::Incompatible`], or what [`Self::usable`] says of one of them.
-    pub fn fits(&self, other: &Self) -> Result<(), AssemblyError> {
-        fits(self, other)
+    /// The relations that this shape can have with another one, for a list to choose from. Whichever of
+    /// the two moves, they are the same. Empty when they do not go together or one cannot be used;
+    /// [`Relation::between`] tells why, and what [`Relation::Auto`] stands for.
+    #[must_use]
+    pub fn relations(&self, other: &Self) -> &'static [Relation] {
+        relations(self, other)
     }
 
     /// With directions of length 1, or an error for numbers that mean nothing.
@@ -156,6 +157,7 @@ impl Shape {
 
 /// Whether a feature is a surface or a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FeatureKind {
     /// A surface.
     Face,
@@ -165,6 +167,7 @@ pub enum FeatureKind {
 
 /// Which feature of a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum FeaturePart {
     /// A face found in the mesh, by its number.
     Face(u32),
@@ -200,6 +203,7 @@ pub enum Certainty {
 
 /// A face or an edge of an instance where it is in the scene now.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Feature {
     /// Its name.
     pub id: FeatureId,

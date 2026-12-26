@@ -89,8 +89,7 @@ impl Scene3dView {
         if let Some(editing) = self.editing.as_deref_mut() {
             editing.hovered = None;
         }
-        self.drop_gone();
-        self.solve_again();
+        self.align_again_after_change();
         Ok(())
     }
 

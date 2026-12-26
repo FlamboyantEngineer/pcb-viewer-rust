@@ -435,6 +435,7 @@ impl Scene3dData {
         let added = instance::Instance {
             placement: *placement,
             pose: crate::assembly::Pose::from_transform(placement),
+            settled: None,
             // One made by hand has none yet.
             revision: if other.revision == 0 {
                 next_generation()
