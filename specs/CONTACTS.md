@@ -131,6 +131,7 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
   of other instances, where they are now. It gives the report and the names of the bodies as for measuring;
   `Clearances::body` turns a number of the report into such a name. Bodies
   without usable geometry are in the report with the reason. Bodies of one instance are not checked with each other.
+  Copies of a part share their geometry within a call. A host that asks after each move keeps an `Assembly`.
 
 ## PV-CONTACT-7 Size
 

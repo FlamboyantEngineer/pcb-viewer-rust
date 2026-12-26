@@ -2,18 +2,18 @@
 //!
 //! Specification: [contacts](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/CONTACTS.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use pcb_scene3d::SceneLayer;
 use pcb_scene3d::contact::{
     Assembly, AssemblyError, Geometry, GeometryError, Progress, Report, Settings,
 };
-use pcb_scene3d::math::IDENTITY;
+use pcb_scene3d::math::{IDENTITY, Mat4};
 
 use crate::MeshId;
 use crate::measure::{BodyId, BodyPart};
-use crate::scene3d::{CpuMesh, Scene3dData};
+use crate::scene3d::{BufferKey, CpuMesh, Scene3dData};
 
 /// The geometry of the body that some meshes of a scene are together, in the frame of the scene.
 ///
@@ -33,10 +33,19 @@ pub fn geometry_of(
 }
 
 fn join<'a>(meshes: impl Iterator<Item = &'a CpuMesh>) -> Result<Geometry, GeometryError> {
-    Geometry::from_parts(meshes.map(|mesh| {
-        let placed = mesh.transform.map(f64::from);
-        (mesh.positions(), &mesh.indices[..], placed)
-    }))
+    made(meshes.map(|mesh| (mesh, mesh.transform.map(f64::from))))
+}
+
+fn made<'a>(meshes: impl Iterator<Item = (&'a CpuMesh, Mat4)>) -> Result<Geometry, GeometryError> {
+    #[cfg(test)]
+    MADE.set(MADE.get() + 1);
+    Geometry::from_parts(meshes.map(|(mesh, place)| (mesh.positions(), &mesh.indices[..], place)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many geometries were made.
+    static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A body of a scene that can touch others.
@@ -91,6 +100,17 @@ pub struct SceneBody {
 /// # Ok::<(), AssemblyError>(())
 /// ```
 pub fn bodies_of(scene: &Scene3dData) -> Vec<SceneBody> {
+    let bodies = meshes_of(scene).into_iter();
+    let bodies = bodies.map(|((instance, component), own)| SceneBody {
+        instance,
+        component,
+        geometry: join(own.into_iter()),
+    });
+    bodies.collect()
+}
+
+/// The meshes of each body, by its instance and its component.
+fn meshes_of(scene: &Scene3dData) -> BTreeMap<(u32, Option<usize>), Vec<&CpuMesh>> {
     let mut meshes: BTreeMap<(u32, Option<usize>), Vec<&CpuMesh>> = BTreeMap::new();
     for mesh in &scene.meshes {
         let own = meshes.entry((mesh.id.instance, mesh.id.component));
@@ -100,13 +120,30 @@ pub fn bodies_of(scene: &Scene3dData) -> Vec<SceneBody> {
             own.push(mesh);
         }
     }
-    let bodies = meshes.into_iter();
-    let bodies = bodies.map(|((instance, component), own)| SceneBody {
-        instance,
-        component,
-        geometry: join(own.into_iter()),
-    });
-    bodies.collect()
+    meshes
+}
+
+/// The meshes of a body by their buffers and the bits of their places in its instance.
+type BodyKey = Vec<(BufferKey, [u64; 16])>;
+
+/// Geometry in the frame of its instance, which copies of a part share.
+#[derive(Default)]
+struct Shared(HashMap<BodyKey, Result<Arc<Geometry>, GeometryError>>);
+
+impl Shared {
+    fn of(
+        &mut self,
+        scene: &Scene3dData,
+        meshes: &[&CpuMesh],
+    ) -> Result<Arc<Geometry>, GeometryError> {
+        let placed = |mesh: &CpuMesh| *scene.place_in_instance(mesh).matrix();
+        let key = meshes
+            .iter()
+            .map(|m| (BufferKey::of(m), placed(m).map(f64::to_bits)));
+        let geometry = self.0.entry(key.collect());
+        let new = || made(meshes.iter().map(|m| (*m, placed(m)))).map(Arc::new);
+        geometry.or_insert_with(new).clone()
+    }
 }
 
 /// What [`clearances`] found.
@@ -131,8 +168,11 @@ impl Clearances {
 ///
 /// `settings` has the gap up to which a pair is told. `go_on` is asked between pairs and ends the check with
 /// `false`; the report says then what was not looked at. To check some instances only, give the scene
-/// [`filtered`](Scene3dData::filtered). A host that checks again after each move keeps an
-/// [`Assembly`] of [`bodies_of`], which looks only at what moved.
+/// [`filtered`](Scene3dData::filtered).
+///
+/// Copies of a part share their geometry within a call, and each call makes it again. A host that checks again
+/// after each move keeps an [`Assembly`] as in the example of [`bodies_of`] and calls
+/// [`Assembly::set_pose`], which looks only at what moved.
 ///
 /// # Errors
 /// [`AssemblyError`] when the settings mean nothing.
@@ -143,19 +183,85 @@ pub fn clearances(
 ) -> Result<Clearances, AssemblyError> {
     let mut assembly = Assembly::new(settings)?;
     let mut bodies = Vec::new();
-    for body in bodies_of(scene) {
-        let part = body.component.map_or(BodyPart::Board, BodyPart::Component);
-        let Some(name) = BodyId::part(scene, body.instance, part) else {
+    let mut shared = Shared::default();
+    for ((instance, component), meshes) in meshes_of(scene) {
+        let part = component.map_or(BodyPart::Board, BodyPart::Component);
+        let Some(name) = BodyId::part(scene, instance, part) else {
             continue;
         };
-        let number = bodies.len() as u64;
-        match body.geometry {
-            Ok(own) => assembly.insert(number, name.revision, Arc::new(own), IDENTITY)?,
-            Err(why) => assembly.insert_unavailable(number, name.revision, why.to_string())?,
+        let (number, revision) = (bodies.len() as u64, name.revision);
+        let place = *scene.instance_transform(instance).matrix();
+        let added = match shared.of(scene, &meshes) {
+            Ok(own) => assembly.insert(number, revision, own, place),
+            Err(why) => assembly.insert_unavailable(number, revision, why.to_string()),
+        };
+        if added == Err(AssemblyError::Pose) {
+            // A scaled or mirrored body has a geometry of its own.
+            match join(meshes.into_iter()) {
+                Ok(own) => assembly.insert(number, revision, Arc::new(own), IDENTITY)?,
+                Err(why) => assembly.insert_unavailable(number, revision, why.to_string())?,
+            }
+        } else {
+            added?;
         }
-        assembly.set_group(number, Some(u64::from(body.instance)))?;
+        assembly.set_group(number, Some(u64::from(instance)))?;
         bodies.push(name);
     }
     let report = assembly.check(go_on);
     Ok(Clearances { bodies, report })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly::Pose;
+    use ecad_field::Transform;
+    use pcb_scene3d::Material;
+    use pcb_scene3d::contact::PairResult;
+    use pcb_scene3d::math::{mul, rotate_z, scale, translate};
+    use pcb_scene3d::mesh::Mesh;
+
+    fn block(half: f64) -> Scene3dData {
+        let mut mesh = Mesh::new("block", 0);
+        let ring = [[-half, -half], [half, -half], [half, half], [-half, half]];
+        mesh.prism(&[ring.to_vec()], -half, half);
+        let metal = Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3);
+        Scene3dData::from_meshes([(mesh, metal)])
+    }
+
+    /// PV-CONTACT-6.8
+    #[test]
+    fn copies_share_their_geometry_and_are_checked_as_before() {
+        let mut scene = Scene3dData::default();
+        let (large, small) = (block(5.0), block(2.0));
+        let at = |x: f64| Pose::at([x, 0.0, 0.0]).transform().unwrap();
+        let turned = Transform::new(mul(&translate(20.05, 0.0, 0.0), &rotate_z(90.0))).unwrap();
+        let wide = Transform::new(mul(&translate(-15.05, 0.0, 0.0), &scale(2.0, 1.0, 1.0)));
+        for (instance, part, place) in [
+            (1, &large, at(0.0)),
+            (2, &large, at(10.05)),
+            (3, &large, turned),
+            (4, &small, at(27.1)),
+            (5, &large, wide.unwrap()),
+        ] {
+            scene.append(part, &place, instance, 0).unwrap();
+        }
+        MADE.set(0);
+        let found = clearances(&scene, Settings::default(), &|_| true).unwrap();
+        // One of each size, and that of the scaled copy.
+        assert_eq!(MADE.get(), 3);
+
+        let mut apart = Assembly::new(Settings::default()).unwrap();
+        for (number, body) in (0..).zip(bodies_of(&scene)) {
+            let own = Arc::new(body.geometry.unwrap());
+            apart.insert(number, 0, own, IDENTITY).unwrap();
+        }
+        let pairs = |report: &Report| {
+            let pair = |p: &Arc<PairResult>| (p.bodies, p.class, (p.separation * 1e4).round());
+            report.pairs.iter().map(pair).collect::<Vec<_>>()
+        };
+        let there = pairs(&apart.check(&|_| true));
+        assert_eq!(there.len(), 4);
+        assert_eq!(pairs(&found.report), there);
+    }
 }
