@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use ecad_model::layer::Side;
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
 
+use super::draw::{Eye, Frame};
 use super::layers::{Filter, Looks};
 use super::look::{Look, NET_COLOR};
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, CubeArrow, CubePlace, Hit, LayerVisibility,
     MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneDrag,
-    Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover, marks, materials, measure,
-    turn, vectors,
+    Projection, Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover, marks, materials,
+    measure, turn, vectors,
 };
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
@@ -367,7 +368,8 @@ impl Scene3dView {
         &self.data
     }
 
-    /// Bytes that the view holds on the GPU. All of it is let go when the view is dropped, by the next
+    /// Bytes that the view uses on the GPU. Views of one scene in one window share its meshes, and each
+    /// counts them. All of it is let go when the view is dropped, by the next
     /// view painted in the same context.
     pub fn gpu_memory(&self) -> GpuMemory {
         self.gpu.lock().map_or_else(
@@ -396,11 +398,11 @@ impl Scene3dView {
         self.data.meshes.iter().filter(move |m| filter.has(m))
     }
 
-    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.30 or ES 3.00
-    /// (desktop GL 3, WebGL 2). Known after the first frame was painted; the view then stays
+    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.40 or ES 3.00
+    /// (desktop GL 3.1, WebGL 2). Known after the first frame was painted; the view then stays
     /// empty, so show a message instead.
     pub fn unavailable(&self) -> bool {
-        self.gpu.lock().is_ok_and(|g| g.failed)
+        self.gpu.lock().is_ok_and(|g| g.is_refused())
     }
 
     /// Frames the scene on the next frame, without the instances that are hidden.
@@ -476,7 +478,29 @@ impl Scene3dView {
         let (low, high) = self.data.bounds;
         let size = (0..3).fold(1.0, |size: f32, i| size.max(high[i] - low[i]));
         let (near, far) = self.camera.depths(size);
-        self.camera.view_proj(aspect, near, far)
+        self.camera
+            .view_proj(aspect, self.nearest(near).min(far / 2.0), far)
+    }
+
+    /// The near depth of a picture whose camera asks for `near`. Seen from outside, half of the way to
+    /// the scene is left out: depths are finest close behind the near plane, and a large board needs them
+    /// to tell its print from its mask.
+    fn nearest(&self, near: f32) -> f32 {
+        let is_parallel = self.camera.projection == Projection::Parallel;
+        // Planes with values, arrows and lines may reach far beyond the scene.
+        if is_parallel || self.vectors.any() || self.fields.reach_beyond() {
+            return near;
+        }
+        let (eye, forward, _, _) = self.camera.basis();
+        let (low, high) = self.data.bounds;
+        let along = |k: usize| forward[k] * (if forward[k] > 0.0 { low } else { high }[k] - eye[k]);
+        let ahead = along(0) + along(1) + along(2);
+        // An empty scene has no box.
+        if ahead.is_finite() {
+            near.max(ahead / 2.0)
+        } else {
+            near
+        }
     }
 
     /// What is visible at a point of the view.
@@ -635,30 +659,32 @@ impl Scene3dView {
         let look = self.look();
         let gpu = self.gpu.clone();
         let selected = Arc::clone(&self.selected);
-        let (_, fwd, _, _) = self.camera.basis();
-        let eye = self.camera.viewpoint();
+        let eye = Eye {
+            vp,
+            at: self.camera.viewpoint(),
+            forward: self.camera.basis().1,
+        };
         let ctx = ui.ctx().clone();
         let drawn = filter.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
-                let failed = g.failed;
+                let failed = g.is_refused();
                 let before = (g.fields.is_unavailable(), g.vectors.is_unavailable());
-                g.paint(
-                    painter.gl(),
-                    &data,
-                    net.as_deref(),
+                let frame = Frame {
+                    data: &data,
+                    net: net.as_deref(),
                     look,
-                    &vp,
-                    &selected,
-                    &drawn,
-                    &fields,
-                    &vectors,
                     eye,
-                    fwd,
-                );
+                    selected: &selected,
+                    filter: &drawn,
+                    fields: &fields,
+                    vectors: &vectors,
+                };
+                g.paint(painter.gl(), &frame);
                 let after = (g.fields.is_unavailable(), g.vectors.is_unavailable());
-                if g.failed != failed || after != before {
-                    // Let the host see [`Self::unavailable`] on an idle screen too.
+                if g.is_refused() != failed || after != before || g.is_waiting() {
+                    // Let the host see [`Self::unavailable`] on an idle screen too, and the rest of a
+                    // large scene come.
                     ctx.request_repaint();
                 }
             }
@@ -736,12 +762,46 @@ mod tests {
         assert!((view.camera.distance - 5.0).abs() < f32::EPSILON);
     }
 
+    /// PV-V3D-4.14
+    #[test]
+    fn print_is_seen_over_the_mask_on_a_board_of_any_size() {
+        // The place of a point in a depth buffer of 24 bits.
+        let depth = |m: &[f32; 16], p: [f32; 3]| {
+            let row = |r: usize| m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+            let z = f64::from(row(2) / row(3));
+            ((z * 0.5 + 0.5) * f64::from((1_u32 << 24) - 1)).round() as i64
+        };
+        for size in [100.0_f32, 600.0, 1000.0, 2000.0] {
+            let half = size / 2.0;
+            let mut view = Scene3dView::new(Arc::new(Scene3dData {
+                meshes: vec![mesh(None, 0.0)],
+                bounds: ([-half, -half, -0.85], [half, half, 0.85]),
+                ..Scene3dData::default()
+            }));
+            view.frame(1.0);
+            let m = view.view_proj(1.0);
+            let places = (0..2500).map(|i| {
+                let at = |v: i32| (v as f32 / 50.0 - 0.5) * size + 0.0137;
+                [at(i % 50), at(i / 50)]
+            });
+            let hidden =
+                places.filter(|[x, y]| depth(&m, [*x, *y, 0.841]) > depth(&m, [*x, *y, 0.835]));
+            assert_eq!(hidden.count(), 0, "{size} mm");
+            // Close to a part, or inside a housing, nothing is cut away.
+            let (near, _) = view.camera.depths(size);
+            view.camera.distance = 1.0;
+            view.camera.target = [0.0; 3];
+            let (closer, _) = view.camera.depths(size);
+            assert!(closer < near && view.nearest(closer) <= 1.0, "{size} mm");
+        }
+    }
+
     #[test]
     fn a_view_whose_shaders_do_not_build_is_unavailable() {
         let view = Scene3dView::new(Arc::default());
         assert!(!view.unavailable());
         // What the paint callback leaves behind.
-        view.gpu.lock().unwrap().failed = true;
+        view.gpu.lock().unwrap().refuse();
         assert!(view.unavailable());
     }
 

@@ -2,7 +2,11 @@ in vec3 v_normal;
 in vec3 v_position;
 in vec3 v_own;
 in vec3 v_own_normal;
-uniform vec4 u_color;
+// The colour with how much of the mesh is seen, and how metallic and how rough it is with the size of a
+// pattern on its surface: in the unit of the mesh or, on cut faces and interfaces, in millimetres of the
+// scene.
+flat in vec4 v_color;
+flat in vec3 v_finish;
 uniform vec3 u_emissive;
 // A highlighted net's colour and strength; the background and how far to fade toward it.
 uniform vec4 u_tint;
@@ -10,16 +14,12 @@ uniform vec4 u_fade;
 uniform vec3 u_view;
 uniform vec3 u_eye;
 uniform int u_surface;
-uniform vec2 u_finish;
-// How much of a surface around a field is seen, and the width in pixels of the gaps that let a
-// field show through a highlight; 0 without gaps.
-uniform float u_ghost;
+// The width in pixels of the gaps that let a field show through a highlight; 0 without gaps.
 uniform float u_gaps;
 // What is known of the material (Sign in material/look.rs); 0 for a plain colour.
 uniform int u_pattern;
-// The size of a pattern on its surface, in the unit of the mesh or, on cut faces and interfaces, in
-// millimetres of the scene.
-uniform float u_period;
+// The way across the lines of the hatch of a cut face, one unit long.
+uniform vec2 u_lean;
 out vec4 out_color;
 
 const int MODEL = 0;
@@ -45,9 +45,9 @@ vec3 modelColor(vec3 n) {
     float d = 0.35 + 0.55 * max(dot(n, l1), 0.0) + 0.2 * max(dot(n, l2), 0.0);
     vec3 h = normalize(l1 - u_view);
     float s = pow(max(dot(n, h), 0.0), 32.0) * 0.25;
-    vec3 c = u_color.rgb * d + vec3(s);
+    vec3 c = v_color.rgb * d + vec3(s);
     if (u_emissive.r > 0.0) {
-        vec3 diffuse = pow(u_color.rgb, vec3(2.2)) * d;
+        vec3 diffuse = pow(v_color.rgb, vec3(2.2)) * d;
         vec3 emission = pow(u_emissive, vec3(2.2));
         c = pow(diffuse + emission + vec3(s * 0.02), vec3(1.0 / 2.2));
     }
@@ -122,9 +122,9 @@ vec3 boardColor(vec3 n, float pixelsize) {
               vec2(abs(n.x) > abs(n.y) ? v_position.y : v_position.x, v_position.z);
     vec3 tangent = normalize(cross(face > 0.5 ? vec3(0,1,0) : vec3(0,0,1), n));
     vec3 bitangent = cross(n, tangent);
-    vec3 base = linearRGB(u_color.rgb);
-    float roughness = clamp(u_finish.y, 0.16, 0.92);
-    float metal = clamp(u_finish.x, 0.0, 1.0);
+    vec3 base = linearRGB(v_color.rgb);
+    float roughness = clamp(v_finish.y, 0.16, 0.92);
+    float metal = clamp(v_finish.x, 0.0, 1.0);
     vec2 slope = vec2(0.0);
     float sheen = 1.0;
 
@@ -213,7 +213,7 @@ vec3 boardColor(vec3 n, float pixelsize) {
 vec2 onSurface(vec3 p, vec3 n) {
     vec3 facing = abs(n) * vec3(1.0, 1.001, 1.002);
     vec2 at = facing.z >= max(facing.x, facing.y) ? p.xy : facing.y >= facing.x ? p.xz : p.yz;
-    return at / max(u_period, 1e-6);
+    return at / max(v_finish.z, 1e-6);
 }
 
 // How much of a pixel lies in a band around the middle of each unit. Bands finer than the pixels
@@ -230,14 +230,14 @@ float dots(vec2 at, float radius) {
     return mix(cover, 0.5 * TAU * radius * radius, smoothstep(0.3, 0.7, pixel));
 }
 
-// A cut face is flat, without light, and hatched as in a section drawing: one part toward the right, the
-// other toward the left. The lines are dark on a light face and light on a dark one.
-vec3 cutColor(vec3 n) {
-    vec2 at = onSurface(v_position, n);
-    float along = u_pattern > 0 ? at.x - at.y : at.x + at.y;
-    float light = dot(u_color.rgb, vec3(0.2126, 0.7152, 0.0722));
-    vec3 ink = light > 0.42 ? 0.22 * u_color.rgb : mix(u_color.rgb, vec3(1.0), 0.62);
-    return mix(u_color.rgb, ink, band(along, 0.2));
+// A cut face is flat, without light, and hatched as in a section drawing, each part its own way. The
+// lines are dark on a light face and light on a dark one. They count in the coordinates of the plane,
+// which those of the mesh are: at every angle of the plane they lie equally far apart.
+vec3 cutColor() {
+    float along = dot(v_own.xy, u_lean) / max(v_finish.z, 1e-6);
+    float light = dot(v_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 ink = light > 0.42 ? 0.22 * v_color.rgb : mix(v_color.rgb, vec3(1.0), 0.62);
+    return mix(v_color.rgb, ink, band(along, 0.2));
 }
 
 const int ESTIMATED = 1;
@@ -250,7 +250,7 @@ const int SECOND_SIDE = 6;
 // Signs that lie on the surface as a print does, lit as it is.
 vec3 signed(vec3 color, vec3 n) {
     vec2 at = onSurface(v_own, v_own_normal);
-    float light = dot(u_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float light = dot(v_color.rgb, vec3(0.2126, 0.7152, 0.0722));
     float shade = 0.6 + 0.4 * abs(dot(n, u_view));
     vec3 ink = vec3(light > 0.45 ? 0.08 : 0.92);
     float cover = 0.0;
@@ -285,7 +285,7 @@ void main() {
     vec3 n = normalize(v_normal);
     float pixelsize = max(length(dFdx(v_position)), length(dFdy(v_position)));
     if (clipped(v_position)) discard;
-    vec3 color = u_surface == MODEL ? modelColor(n) : u_surface == CUT ? cutColor(n) : boardColor(n, pixelsize);
+    vec3 color = u_surface == MODEL ? modelColor(n) : u_surface == CUT ? cutColor() : boardColor(n, pixelsize);
     if (u_pattern > 0 && u_surface == MODEL) color = signed(color, n);
     if (u_tint.a > 0.0) {
         // Keep the surface's light and shade under the net's colour.
@@ -294,8 +294,5 @@ void main() {
     }
     color = mix(color, u_fade.rgb, u_fade.a);
     // egui's blend function expects premultiplied display colours.
-    // Models keep their material alpha (VRML transparency, STEP transparency, model opacity).
-    float opacity = (u_surface == FLEX_LAMINATE || u_surface == MODEL) ? u_color.a : 1.0;
-    opacity *= u_ghost;
-    out_color = vec4(color * opacity, opacity);
+    out_color = vec4(color * v_color.a, v_color.a);
 }

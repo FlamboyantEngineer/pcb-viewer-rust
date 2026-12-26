@@ -60,6 +60,12 @@ impl Fields {
         self.changed();
     }
 
+    /// Whether there are surfaces that are not those of the scene.
+    pub fn reach_beyond(&self) -> bool {
+        let own = |l: &Arc<FieldLayer>| l.own_surfaces().next().is_some();
+        !self.planes.is_empty() || self.layers.iter().any(own)
+    }
+
     fn changed(&mut self) {
         self.serial += 1;
         self.bound = None;

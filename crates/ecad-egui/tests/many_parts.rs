@@ -1,106 +1,22 @@
 //! What a frame of the 3D view and a change in it cost with many parts, counted and not timed.
-#![expect(
-    unsafe_code,
-    reason = "the calls of OpenGL are counted by functions that stand in for a driver"
-)]
 
+#[path = "fixture/driver.rs"]
+mod driver;
 mod fixture;
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 
+use driver::{CALLS, DRAWS, driver};
 use ecad_egui::assembly::Pose;
 use ecad_egui::{InstanceLook, ModelStream, PreparedModel, Scene3dData, Scene3dView};
 use ecad_model::Board;
 use ecad_model::board::{Component, Model3d};
 use ecad_model::geometry::Contour;
-use egui_glow::glow;
 use fixture::{Harness, p};
 use pcb_scene3d::loaders::{LoadedModel, ModelError};
 use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{Material, SceneOptions, build_scene};
-
-thread_local! {
-    static CALLS: Cell<usize> = const { Cell::new(0) };
-    static DRAWS: Cell<usize> = const { Cell::new(0) };
-    static NAMES: Cell<u32> = const { Cell::new(1) };
-}
-
-fn next_name() -> u32 {
-    NAMES.set(NAMES.get() + 1);
-    NAMES.get()
-}
-
-extern "C" fn any() -> usize {
-    CALLS.set(CALLS.get() + 1);
-    1
-}
-
-extern "C" fn no_error() -> u32 {
-    glow::NO_ERROR
-}
-
-extern "C" fn draw() {
-    any();
-    DRAWS.set(DRAWS.get() + 1);
-}
-
-extern "C" fn create() -> u32 {
-    next_name()
-}
-
-extern "C" fn generate(count: i32, out: *mut u32) {
-    for i in 0..count as usize {
-        // SAFETY: the caller gives room for `count` names, as OpenGL asks for.
-        unsafe { *out.add(i) = next_name() };
-    }
-}
-
-extern "C" fn text(name: u32) -> *const c_char {
-    let text: &CStr = if name == glow::SHADING_LANGUAGE_VERSION {
-        c"3.30"
-    } else {
-        c"3.3 counting"
-    };
-    text.as_ptr()
-}
-
-extern "C" fn integer(name: u32, out: *mut i32) {
-    let value = if name == glow::MAX_TEXTURE_SIZE {
-        8192
-    } else {
-        0
-    };
-    // SAFETY: the caller gives room for the number, as OpenGL asks for.
-    unsafe { *out = value };
-}
-
-extern "C" fn status(_: u32, name: u32, out: *mut i32) {
-    // SAFETY: the caller gives room for the number, as OpenGL asks for.
-    unsafe { *out = i32::from(name != glow::INFO_LOG_LENGTH) };
-}
-
-fn driver() -> Arc<glow::Context> {
-    let load = |name: &str| -> *const c_void {
-        match name {
-            "glGetString" | "glGetStringi" => text as *const c_void,
-            "glGetIntegerv" => integer as *const c_void,
-            "glGetShaderiv" | "glGetProgramiv" => status as *const c_void,
-            "glCreateShader" | "glCreateProgram" => create as *const c_void,
-            "glGetError" => no_error as *const c_void,
-            _ if name.starts_with("glGen") && !name.contains("Mipmap") => generate as *const c_void,
-            _ if name.starts_with("glDraw") && !name.starts_with("glDrawBuffer") => {
-                draw as *const c_void
-            }
-            _ => any as *const c_void,
-        }
-    };
-    // SAFETY: the functions above have the shape of those that glow asks for by these names. The others
-    // are called with whatever arguments, which `any` does not look at.
-    Arc::new(unsafe { glow::Context::from_loader_function(load) })
-}
 
 /// A view that is painted by the driver that counts.
 struct Painted {
@@ -149,9 +65,9 @@ fn copies(count: u32) -> Arc<Scene3dData> {
     Arc::new(Scene3dData::assembled(all).unwrap())
 }
 
-/// PV-V3D-4.10
+/// PV-V3D-4.13
 #[test]
-fn a_still_frame_costs_as_much_more_as_there_are_more_parts() {
+fn a_still_frame_costs_no_more_with_more_copies() {
     let cost = |count: u32| {
         let mut shown = Painted::new(copies(count));
         shown.frame();
@@ -159,13 +75,14 @@ fn a_still_frame_costs_as_much_more_as_there_are_more_parts() {
         let (calls, draws) = shown.frame();
         assert_eq!(shown.frame(), (calls, draws), "every frame alike");
         assert_eq!(shown.view.uploads(), uploaded);
-        assert!(draws >= 2 * count as usize);
+        assert!(draws >= 2, "both meshes of the part are drawn");
         (calls, draws, uploaded.geometry)
     };
     let (few, many) = (cost(100), cost(400));
-    assert_eq!(few.2, many.2, "copies share their buffers");
-    let more = |a: usize, b: usize| b.saturating_sub(4 * a);
-    assert_eq!((more(few.0, many.0), more(few.1, many.1)), (0, 0));
+    assert_eq!(
+        few, many,
+        "copies share their buffers and are drawn at once"
+    );
 }
 
 /// PV-V3D-7.1
@@ -181,10 +98,13 @@ fn a_look_costs_no_upload_and_a_hidden_part_no_draw() {
     };
     shown.view.set_instance_look(7, look.clone());
     let (_, faded) = shown.frame();
-    // The far and the near side of each of its two meshes.
-    assert_eq!(faded, all + 2);
+    // The far and the near side of each of its two meshes, beside the others that are drawn at once.
+    assert_eq!(faded, all + 4);
     look.visible = false;
-    shown.view.set_instance_look(7, look);
+    shown.view.set_instance_look(7, look.clone());
+    assert_eq!(shown.frame().1, all);
+    let hidden = (1..=50).map(|i| (i, look.clone())).collect();
+    shown.view.set_instance_looks(hidden);
     assert_eq!(shown.frame().1, all - 2);
     assert_eq!(shown.view.uploads(), uploaded);
 }

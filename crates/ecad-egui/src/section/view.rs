@@ -351,7 +351,7 @@ impl SectionView {
     /// Makes the shapes of the bodies and the lines of equal value, when they are not those of the
     /// last frame.
     fn draw(&mut self, ui: &Ui, rect: Rect, section: &Section<'_>) {
-        let flat_faces = self.faces.lock().is_ok_and(|g| g.failed);
+        let flat_faces = self.faces.lock().is_ok_and(|g| g.is_refused());
         let no_buffers = self.field.is_some() && self.field_unavailable();
         let flat = [flat_faces, no_buffers];
         let now = (*section.plane, self.camera, rect, self.serial, flat);
@@ -496,9 +496,9 @@ impl SectionView {
                 return;
             };
             crate::scene3d::free_orphans(painter.gl());
-            let failed = gpu.failed;
+            let was_refused = gpu.is_refused();
             gpu.paint(painter.gl(), faces(&bodies), &vp);
-            if gpu.failed != failed {
+            if gpu.is_refused() != was_refused {
                 ctx.request_repaint();
             }
         });

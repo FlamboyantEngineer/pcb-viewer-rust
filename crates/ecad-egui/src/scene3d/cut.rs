@@ -20,7 +20,7 @@ use cutter::work;
 
 use super::clip::Equations;
 use super::layers::Looks;
-use super::{Clip, CpuMesh, MeshId, Scene3dData};
+use super::{Clip, CpuMesh, Scene3dData};
 
 /// Which of the faces in one plane is seen: the lowest. Where the mask covers copper both have
 /// one, and the copper and the plating lie in the laminate.
@@ -236,20 +236,6 @@ fn overlay_cut(clip: Option<&Clip>, scene: &Scene3dData, net: Option<&Scene3dDat
 
 /// `CUT` in `scene.frag`, beside the numbers of [`super::Surface`].
 pub(crate) const SHADING: i32 = 11;
-
-/// The distance between the lines of the hatch in a scene of this size, in millimetres. It is the same
-/// on all faces of a cut.
-pub(crate) fn hatch((low, high): ([f32; 3], [f32; 3])) -> f32 {
-    let sides = low.iter().zip(&high).map(|(a, b)| (b - a).max(0.0));
-    sides.map(|side| side * side).sum::<f32>().sqrt() / 100.0
-}
-
-/// Which way the hatch of a body leans, 0 or 1. The bodies of one part lean alike, and parts that follow
-/// each other do not.
-pub(crate) fn lean(id: MeshId) -> i32 {
-    let odd = |n: usize| n % 2 == 1;
-    i32::from(odd(id.instance as usize) != id.component.is_some_and(|c| !odd(c)))
-}
 
 /// The colour of a cut face: that of its body, half way to grey, so that it is not taken for the
 /// surface of the body or for a value of a field.

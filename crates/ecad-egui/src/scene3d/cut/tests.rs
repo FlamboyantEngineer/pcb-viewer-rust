@@ -7,22 +7,6 @@ use pcb_scene3d::Material;
 use pcb_scene3d::math::IDENTITY;
 use pcb_scene3d::mesh::Mesh;
 
-#[test]
-fn the_hatch_of_the_next_part_leans_the_other_way() {
-    let of = |instance, component, index| {
-        lean(MeshId {
-            instance,
-            component,
-            index,
-        })
-    };
-    assert_eq!(of(1, None, 0), of(1, None, 1));
-    assert_ne!(of(1, None, 0), of(2, None, 0));
-    // The first component on a board, and the next one.
-    assert_ne!(of(1, None, 0), of(1, Some(0), 0));
-    assert_ne!(of(1, Some(0), 0), of(1, Some(1), 0));
-}
-
 /// Upright bodies on each other: 10 mm wide with a hole up to z = 1, then 6 mm wide.
 fn tower() -> Scene3dData {
     let ring = |r: f64| vec![[-r, -r], [r, -r], [r, r], [-r, r]];

@@ -841,7 +841,7 @@ impl FieldGpu {
 }
 
 /// Whether a transform, column-major, turns a body into its mirror image.
-fn is_mirrored(m: &[f32; 16]) -> bool {
+pub(crate) fn is_mirrored(m: &[f32; 16]) -> bool {
     let column = |k: usize| [m[k], m[k + 1], m[k + 2]].map(f64::from);
     dot(cross(column(0), column(4)), column(8)) < 0.0
 }

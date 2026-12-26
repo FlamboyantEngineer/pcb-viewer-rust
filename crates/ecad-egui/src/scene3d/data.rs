@@ -70,22 +70,6 @@ impl CpuMesh {
         self.color[3] > 0.0
     }
 
-    /// How much is seen of a mesh whose surface does not take the alpha of its colour by itself.
-    pub(super) fn board_alpha(&self) -> f32 {
-        match self.surface {
-            Surface::Model | Surface::FlexLaminate => 1.0,
-            Surface::Laminate
-            | Surface::Copper
-            | Surface::Mask
-            | Surface::CoveredCopper
-            | Surface::Gold
-            | Surface::Tin
-            | Surface::Silkscreen
-            | Surface::SolderPaste
-            | Surface::ViaFill => self.color[3],
-        }
-    }
-
     /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component or another
     /// body.
     pub fn layer_id(&self) -> Option<&str> {

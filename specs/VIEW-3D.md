@@ -13,11 +13,15 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   `depth_buffer: 24`.
 - **1.2** `unavailable()` is true when the shaders could not be built. The view then stays empty and the
   host can say so.
-- **1.3** Shaders need GLSL 1.30 or ES 3.00.
+- **1.3** Shaders need GLSL 1.40 or ES 3.00 (desktop GL 3.1, WebGL 2). Both give the same picture.
 - **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
   then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
   view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
-- **1.5** A view that nobody touches asks for no more frames, whatever is switched on in it.
+- **1.5** Views of one GL context share the buffers of the meshes that both show: a second view of a scene
+  uploads nothing. A buffer is freed when the last view lets go of it.
+- **1.6** One frame uploads at most 64 MB of meshes, or one mesh that is larger, the largest first. While
+  some are missing the view draws what is there and asks for another frame.
+- **1.7** A view that nobody touches asks for no more frames, whatever is switched on in it.
 
 ## PV-V3D-2 Data
 
@@ -118,7 +122,7 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   colour that shows on the background. The board stays solid and hides what is behind it. Parts are
   still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
-  bands of the order of its triangles.
+  bands of the order of its triangles. This holds for a mesh that a transform mirrors too.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
   drawn nor picked, and switching it uploads nothing. All are shown by default. A choice also holds for a
   layer whose meshes come later. `shown_meshes` lists the meshes that are left.
@@ -132,6 +136,15 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **4.10** A mesh that is hidden, by a layer, a switch or the look of its instance, or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.
+- **4.12** What is see-through is blended from far to near, whatever the order of the scene is. The layers
+  of a board are ordered by their height, from the side the eye is on. What is before, between and behind see-through
+  boards is ordered by their planes. Other meshes are ordered by a plane between them, or by the distance of their
+  middle where there is none or where more than 200 lie together. Meshes that pass through each other have no right
+  order.
+- **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call.
+- **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
+  from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
+  first hundredth of the way to the target is left out.
 
 ## PV-V3D-5 Models in the background
 
@@ -173,7 +186,7 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **7.2** An instance that is hidden keeps its selection and has neither handles nor a box until it is shown again.
 - **7.3** `opacity` from 0 to 1 multiplies that of the meshes, of the faces of their cuts and of the surroundings of
   a field. At 0 nothing is drawn or picked. Values on a surface and the meshes that a highlight names keep
-  theirs. An instance that is not `pickable` is drawn and lets the pointer through to what is behind it. An
+  theirs. The copper of a highlighted net goes with its board, instance 0. An instance that is not `pickable` is drawn and lets the pointer through to what is behind it. An
   instance is isolated by giving all others a low opacity and `pickable: false`.
 - **7.4** A part that a look hides is not cut, and a dimension to it is not drawn. The dimension keeps its value.
 - **7.5** Looks are kept by `state` and stay through `set_data`, also for an instance that comes later.

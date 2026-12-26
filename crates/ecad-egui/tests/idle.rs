@@ -57,7 +57,7 @@ fn come_to_rest(h: &mut Harness, view: &mut Scene3dView, what: &str) {
     }
 }
 
-/// PV-V3D-1.5
+/// PV-V3D-1.7
 #[test]
 fn a_3d_view_with_everything_on_comes_to_rest() {
     let board = fixture::board(6, 4);
