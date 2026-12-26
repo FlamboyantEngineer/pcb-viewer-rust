@@ -439,7 +439,8 @@ impl Scene3dData {
                 id.index = *next;
             }
             *next = (*next).max(id.index + 1);
-            parts.insert(id, instance::Part::new(mesh.transform, mesh.bounds));
+            let coats = other.coats(mesh);
+            parts.insert(id, instance::Part::new(mesh.transform, mesh.bounds, coats));
             let world = mul(placement.matrix(), &mesh.transform.map(f64::from));
             let component = mesh.component.map(|c| c + first_component);
             self.place(mesh.clone(), m32(&world), component, id);
@@ -454,6 +455,7 @@ impl Scene3dData {
             placement: *placement,
             pose: crate::assembly::Pose::from_transform(placement),
             pivot: [0.0; 3],
+            settled: None,
             // One made by hand has none yet.
             revision: if other.revision == 0 {
                 next_generation()

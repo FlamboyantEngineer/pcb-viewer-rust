@@ -109,7 +109,7 @@ fn a_3d_view_with_everything_on_comes_to_rest() {
     assert_ne!(view.camera, before);
 
     h.hover(400.0, 300.0);
-    view.begin_align().unwrap();
+    view.set_aligning(true).unwrap();
     come_to_rest(&mut h, &mut view, "aligning");
     view.cancel_gesture();
     view.set_measuring(true);

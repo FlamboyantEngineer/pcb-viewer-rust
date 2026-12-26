@@ -122,7 +122,7 @@ impl InstanceLook {
 
 /// The looks of the instances that have one of their own.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub(super) struct Looks(Arc<BTreeMap<u32, InstanceLook>>);
+pub(crate) struct Looks(Arc<BTreeMap<u32, InstanceLook>>);
 
 impl Looks {
     /// How much is seen of a mesh, 0 when it is hidden.

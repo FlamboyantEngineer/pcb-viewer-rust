@@ -8,6 +8,7 @@ use ecad_field::geometry::V3;
 use ecad_model::layer::Side;
 use pcb_scene3d::math::{apply, mul};
 
+use super::coats::Coats;
 use super::{CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, m32, next_generation};
 use crate::assembly::{AssemblyError, Pose};
 use crate::field::pick::padded;
@@ -22,16 +23,18 @@ const BLOCK: usize = 64;
 pub(super) struct Part {
     pub transform: [f32; 16],
     pub bounds: Box3,
+    pub coats: Coats,
     /// The boxes around each [`BLOCK`] vertices in the mesh's own frame, made when it is first moved.
     /// They tell which vertices can be the outermost ones of the turned mesh.
     blocks: OnceLock<Arc<[Box3]>>,
 }
 
 impl Part {
-    pub fn new(transform: [f32; 16], bounds: Box3) -> Self {
+    pub fn new(transform: [f32; 16], bounds: Box3, coats: Coats) -> Self {
         Self {
             transform,
             bounds,
+            coats,
             blocks: OnceLock::new(),
         }
     }
@@ -105,6 +108,9 @@ pub(super) struct Instance {
     pub pose: Option<Pose>,
     /// Where its handles are, in its own frame.
     pub pivot: V3,
+    /// Where it was before a gesture that has not ended, while it is shown elsewhere. A scene that is
+    /// made from this one has it too, and so tells a preview from a place.
+    pub settled: Option<(Transform, Pose)>,
     /// Which geometry it has. Moving it keeps this.
     pub revision: u64,
     pub parts: Arc<HashMap<MeshId, Part>>,
@@ -122,6 +128,8 @@ pub(super) struct Whole {
     pub bounds: Box3,
     /// The box of instance 0, which stays where it is.
     pub own: Box3,
+    /// What lies on the laminates of instance 0.
+    pub coats: Arc<HashMap<MeshId, Coats>>,
 }
 
 /// The eight corners of a box. The bits of the place of a corner tell the axes on which it is high.
@@ -200,6 +208,18 @@ impl Scene3dData {
         }
     }
 
+    /// Where an instance rests: its pose, or the one it had before the gesture that shows it elsewhere
+    /// now. A host that saves the scene of a view in the middle of a gesture saves these.
+    pub fn settled_pose(&self, instance: u32) -> Option<Pose> {
+        let before = self.before_gesture(instance).map(|(_, pose)| pose);
+        before.or_else(|| self.instance_pose(instance))
+    }
+
+    /// The place before the gesture that shows an instance elsewhere.
+    pub(crate) fn before_gesture(&self, instance: u32) -> Option<(Transform, Pose)> {
+        self.instances.get(&instance)?.settled
+    }
+
     /// Which geometry an instance has: the revision of the scene that was added. Moving any instance
     /// keeps it. `None` for one that is not there.
     pub fn instance_revision(&self, instance: u32) -> Option<u64> {
@@ -233,13 +253,6 @@ impl Scene3dData {
             .unwrap_or_default()
     }
 
-    /// The box of a mesh in the frame of its instance.
-    pub(crate) fn box_in_instance(&self, mesh: &CpuMesh) -> Box3 {
-        let instance = self.instances.get(&mesh.id.instance);
-        let part = instance.and_then(|i| i.parts.get(&mesh.id));
-        part.map_or(mesh.bounds, |p| p.bounds)
-    }
-
     /// The box of an instance in its own frame.
     pub(super) fn instance_box(&self, instance: u32) -> Box3 {
         if let Some(i) = self.instances.get(&instance) {
@@ -255,6 +268,7 @@ impl Scene3dData {
             arrangement: self.arrangement,
             bounds: self.bounds,
             own: self.instance_box(0),
+            coats: Arc::new(self.own_coats()),
         })
     }
 
@@ -339,6 +353,8 @@ impl Scene3dData {
         let places: HashMap<_, _> = (before.iter().filter(own))
             .filter_map(|m| Some((bits(m), changed.parts.get(&m.id)?.transform)))
             .collect();
+        let known = Arc::clone(&changed.parts);
+        let coats_before = |id: &MeshId| known.get(id).map_or([0.0; 2], |p| p.coats);
         // Those that were left out of the scene stay.
         let shown: HashSet<MeshId> = before.iter().map(|m| m.id).collect();
         let mut parts = HashMap::clone(&changed.parts);
@@ -350,38 +366,47 @@ impl Scene3dData {
             };
             let bounds = exact(mesh, &transform);
             join(&mut changed.bounds, &bounds);
-            parts.insert(mesh.id, Part::new(transform, bounds));
+            // Only the models of components are replaced, which have none.
+            let coats = coats_before(&mesh.id);
+            parts.insert(mesh.id, Part::new(transform, bounds, coats));
         }
         changed.parts = Arc::new(parts);
         changed.revision = next_generation();
     }
 
     /// Whether an instance can be moved.
-    pub(super) fn movable(&self, instance: u32) -> Result<Pose, AssemblyError> {
+    pub(crate) fn movable(&self, instance: u32) -> Result<Pose, AssemblyError> {
         self.instance_revision(instance)
             .ok_or(AssemblyError::UnknownInstance)?;
         let instance = self.instances.get(&instance).ok_or(AssemblyError::Fixed)?;
         instance.pose.ok_or(AssemblyError::NotRigid)
     }
 
-    /// [`Self::set_instance_pose`] with the matrix of the pose. Without `tight` the boxes of the meshes
-    /// need not be the smallest ones: those depend on every vertex, too much for each step of a drag.
+    /// [`Self::set_instance_pose`] with the matrix of the pose. Without `is_settled` it is a step of a
+    /// gesture: the scene keeps where the instance was, and the boxes of the meshes need not be the
+    /// smallest ones, which depend on every vertex.
     pub(super) fn place_instance(
         &mut self,
         instance: u32,
         placement: Transform,
         pose: Pose,
-        tight: bool,
+        is_settled: bool,
     ) -> Result<(), AssemblyError> {
         self.movable(instance)?;
         let Some(moved) = self.instances.get_mut(&instance) else {
             return Err(AssemblyError::UnknownInstance);
         };
-        let before = moved.place_number(instance);
+        let number = moved.place_number(instance);
+        let before = moved.pose.map(|pose| (moved.placement, pose));
+        moved.settled = if is_settled {
+            None
+        } else {
+            moved.settled.or(before)
+        };
         moved.placement = placement;
         moved.pose = Some(pose);
         let after = moved.place_number(instance);
-        self.arrangement = (self.arrangement).wrapping_sub(before).wrapping_add(after);
+        self.arrangement = (self.arrangement).wrapping_sub(number).wrapping_add(after);
         let (parts, sides) = (Arc::clone(&moved.parts), Arc::clone(&moved.sides));
         let mut components = BTreeSet::new();
         for mesh in &mut self.meshes {
@@ -392,7 +417,7 @@ impl Scene3dData {
                 continue;
             };
             mesh.transform = m32(&mul(placement.matrix(), &part.transform.map(f64::from)));
-            mesh.bounds = if tight {
+            mesh.bounds = if is_settled {
                 part.exact(mesh, &mesh.transform)
             } else {
                 turned(&part.bounds, &m32(placement.matrix()))

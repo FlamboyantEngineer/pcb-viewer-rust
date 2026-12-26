@@ -6,14 +6,15 @@ use std::sync::Arc;
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, dot, length, sub, unit};
 
-use super::AssemblyError;
-use super::align::fits;
-use super::infer::{ALIKE, NONE, Topology};
+use super::align::{relations, usable};
+use super::infer::{ALIKE, Boxes, Model, NONE, Topology};
+use super::{AssemblyError, Relation};
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What a feature is, in millimetres. Which frame it is in depends on where it comes from: a
 /// [`Feature`] has it in the scene, a [`SuppliedFeature`] in the frame of its instance.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Shape {
     /// A flat face.
     Plane {
@@ -97,15 +98,15 @@ impl Shape {
     /// [`AssemblyError::Unsupported`], [`AssemblyError::Ambiguous`], or [`AssemblyError::Range`] for
     /// one without a direction.
     pub fn usable(&self) -> Result<(), AssemblyError> {
-        fits(self, self)
+        usable(self)
     }
 
-    /// Whether two shapes can be aligned with each other.
-    ///
-    /// # Errors
-    /// [`AssemblyError::Incompatible`], or what [`Self::usable`] says of one of them.
-    pub fn fits(&self, other: &Self) -> Result<(), AssemblyError> {
-        fits(self, other)
+    /// The relations that this shape can have with another one, for a list to choose from. Whichever of
+    /// the two moves, they are the same. Empty when they do not go together or one cannot be used;
+    /// [`Relation::between`] tells why, and what [`Relation::Auto`] stands for.
+    #[must_use]
+    pub fn relations(&self, other: &Self) -> &'static [Relation] {
+        relations(self, other)
     }
 
     /// With directions of length 1, or an error for numbers that mean nothing.
@@ -156,6 +157,7 @@ impl Shape {
 
 /// Whether a feature is a surface or a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FeatureKind {
     /// A surface.
     Face,
@@ -165,6 +167,7 @@ pub enum FeatureKind {
 
 /// Which feature of a mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum FeaturePart {
     /// A face found in the mesh, by its number.
     Face(u32),
@@ -200,6 +203,7 @@ pub enum Certainty {
 
 /// A face or an edge of an instance where it is in the scene now.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Feature {
     /// Its name.
     pub id: FeatureId,
@@ -244,9 +248,7 @@ impl Drawn {
     }
 }
 
-/// Copper and mask on one side of a laminate are together thinner than this, in millimetres.
-const COAT: f64 = 0.4;
-
+/// The buffers of a mesh, the frame it is looked at in and its coats.
 type Key = (BufferKey, [u32; 16], [u64; 2]);
 
 struct Known {
@@ -255,8 +257,34 @@ struct Known {
     topology: Arc<Topology>,
 }
 
+/// The faces and edges of a mesh, shared by all its copies, and where they are.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    pub topology: Arc<Topology>,
+    /// From the frame of the topology into that of the instance.
+    pub place: Transform,
+    /// From the frame of the mesh into that of the topology.
+    frame: Transform,
+}
+
+impl Found {
+    /// The shape of a face or an edge in the frame of the instance.
+    pub fn shape(&self, part: FeaturePart) -> Option<Shape> {
+        match part {
+            FeaturePart::Face(i) => self.topology.face(i, &self.place),
+            FeaturePart::Edge(i) => self.topology.edge(i, &self.place),
+            FeaturePart::Supplied(_) => None,
+        }
+    }
+}
+
 struct Supplied {
     revision: u64,
+    /// Around each outline, in the order of `lines`.
+    boxes: Boxes,
+    /// The feature and the number of each outline of an edge.
+    lines: Vec<(usize, usize)>,
+    /// In the order of their numbers.
     /// Shared, so that what is worked out from them can name them by their address.
     features: Arc<[SuppliedFeature]>,
     /// The place in `features` of the face that a triangle of a mesh is seen as.
@@ -292,37 +320,16 @@ pub(crate) fn is_body(mesh: &CpuMesh) -> bool {
     }
 }
 
-fn key(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Key {
-    let place = place.matrix().map(|v| (v as f32).to_bits());
-    (BufferKey::of(mesh), place, coats.map(f64::to_bits))
+fn key(model: &Model) -> Key {
+    let frame = model.frame.matrix().map(|v| (v as f32).to_bits());
+    let coats = model.coats.map(f64::to_bits);
+    (BufferKey::of(&model.mesh), frame, coats)
 }
 
-/// How thick copper and solder mask lie on the bottom and the top of a laminate. A board touches
-/// others with them and not with the laminate, which alone is thinner than the board.
-fn coats(scene: &Scene3dData, laminate: &CpuMesh) -> [f64; 2] {
-    let is_laminate = |m: &CpuMesh| matches!(m.surface, Surface::Laminate | Surface::FlexLaminate);
-    let mut out = [0.0_f64; 2];
-    if laminate.id.component.is_some() || !is_laminate(laminate) {
-        return out;
-    }
-    let (low, high) = scene.box_in_instance(laminate);
-    let coats = scene.meshes.iter().filter(|m| {
-        let is_coat = matches!(m.surface, Surface::Mask | Surface::CoveredCopper);
-        m.id.instance == laminate.id.instance
-            && m.id.component.is_none()
-            && (is_coat || m.surface.is_copper())
-    });
-    for coat in coats {
-        let (bottom, top) = scene.box_in_instance(coat);
-        let over = [low[2] - bottom[2], top[2] - high[2]].map(f64::from);
-        for (thickness, over) in out.iter_mut().zip(over) {
-            // Farther away it is on another region of a board that is part rigid and part flexible.
-            if over < COAT {
-                *thickness = thickness.max(over);
-            }
-        }
-    }
-    out
+/// One of the features that a host gave, which are in the order of their numbers.
+fn numbered(given: &[SuppliedFeature], number: u32) -> Option<&SuppliedFeature> {
+    let i = given.binary_search_by_key(&number, |f| f.number).ok()?;
+    given.get(i)
 }
 
 impl Features {
@@ -361,8 +368,15 @@ impl Features {
                 }
             }
         }
+        let edges = features.iter().enumerate();
+        let edges = edges.filter(|(_, f)| f.kind == FeatureKind::Edge);
+        let lines: Vec<_> = edges
+            .flat_map(|(i, f)| (0..f.outline.len()).map(move |k| (i, k)))
+            .collect();
         let supplied = Supplied {
             revision,
+            boxes: Boxes::new((lines.iter()).map(|(i, k)| features[*i].outline[*k].as_slice())),
+            lines,
             features: features.into(),
             faces,
         };
@@ -397,17 +411,32 @@ impl Features {
     }
 
     /// The faces and edges of a mesh, found when they are first asked for.
-    pub(crate) fn topology(&mut self, scene: &Scene3dData, mesh: &CpuMesh) -> Arc<Topology> {
+    pub(crate) fn topology(&mut self, scene: &Scene3dData, mesh: &CpuMesh) -> Found {
         let place = scene.place_in_instance(mesh);
-        let coats = coats(scene, mesh);
-        let known = self
-            .known
-            .entry(key(mesh, &place, coats))
-            .or_insert_with(|| Known {
-                _source: (Arc::clone(&mesh.vertices), Arc::clone(&mesh.indices)),
-                topology: Arc::new(Topology::of(mesh, &place, coats)),
-            });
-        Arc::clone(&known.topology)
+        let (model, place) = Model::new(mesh, &place, scene.coats(mesh));
+        let topology = match self.known.get(&key(&model)) {
+            Some(known) => Arc::clone(&known.topology),
+            None => self.keep(&model, model.topology()),
+        };
+        Found {
+            topology,
+            place,
+            frame: model.frame,
+        }
+    }
+
+    /// Takes the faces and edges of a model, which can have been worked out elsewhere.
+    pub(crate) fn keep(&mut self, model: &Model, topology: Topology) -> Arc<Topology> {
+        let topology = Arc::new(topology);
+        let known = Known {
+            _source: (
+                Arc::clone(&model.mesh.vertices),
+                Arc::clone(&model.mesh.indices),
+            ),
+            topology: Arc::clone(&topology),
+        };
+        self.known.insert(key(model), known);
+        topology
     }
 
     /// The meshes of an instance that have features, or an error when it cannot have any.
@@ -440,21 +469,23 @@ impl Features {
             .map(|f| Self::supplied_feature(f, instance, revision, &place))
             .collect();
         for mesh in meshes {
-            let topology = self.topology(scene, mesh);
-            let feature = |part, kind, shape: &Shape| Feature {
-                id: FeatureId {
-                    mesh: mesh.id,
-                    revision,
-                    part,
-                },
-                kind,
-                shape: shape.placed(&place),
-                certainty: Certainty::Inferred,
+            let found = self.topology(scene, mesh);
+            let feature = |part, kind| {
+                Some(Feature {
+                    id: FeatureId {
+                        mesh: mesh.id,
+                        revision,
+                        part,
+                    },
+                    kind,
+                    shape: found.shape(part)?.placed(&place),
+                    certainty: Certainty::Inferred,
+                })
             };
-            let faces = (0..).map(FeaturePart::Face).zip(&topology.faces);
-            out.extend(faces.map(|(part, f)| feature(part, FeatureKind::Face, &f.shape)));
-            let edges = (0..).map(FeaturePart::Edge).zip(&topology.edges);
-            out.extend(edges.map(|(part, e)| feature(part, FeatureKind::Edge, &e.shape)));
+            let faces = (0..found.topology.faces.len() as u32).map(FeaturePart::Face);
+            out.extend(faces.filter_map(|part| feature(part, FeatureKind::Face)));
+            let edges = (0..found.topology.edges.len() as u32).map(FeaturePart::Edge);
+            out.extend(edges.filter_map(|part| feature(part, FeatureKind::Edge)));
         }
         Ok(out)
     }
@@ -487,6 +518,16 @@ impl Features {
     /// [`AssemblyError::UnknownInstance`], [`AssemblyError::UnknownFeature`] and
     /// [`AssemblyError::NotRigid`].
     pub fn get(&mut self, scene: &Scene3dData, id: FeatureId) -> Result<Feature, AssemblyError> {
+        self.get_at(scene, id, &scene.instance_transform(id.mesh.instance))
+    }
+
+    /// A feature by its name as it would be with its instance at `place`.
+    pub(super) fn get_at(
+        &mut self,
+        scene: &Scene3dData,
+        id: FeatureId,
+        place: &Transform,
+    ) -> Result<Feature, AssemblyError> {
         let instance = id.mesh.instance;
         let revision = scene
             .instance_revision(instance)
@@ -497,31 +538,22 @@ impl Features {
         scene
             .instance_pose(instance)
             .ok_or(AssemblyError::NotRigid)?;
-        let place = scene.instance_transform(instance);
-        if let FeaturePart::Supplied(number) = id.part {
-            let given = self.given(scene, instance);
-            let found = given.iter().find(|f| f.number == number);
-            return found
-                .map(|f| Self::supplied_feature(f, instance, revision, &place))
-                .ok_or(AssemblyError::UnknownFeature);
-        }
-        let mesh = scene.mesh(id.mesh).filter(|m| is_body(m));
-        let topology = self.topology(scene, mesh.ok_or(AssemblyError::UnknownFeature)?);
-        let (kind, shape) = match id.part {
-            FeaturePart::Face(i) => (
-                FeatureKind::Face,
-                topology.faces.get(i as usize).map(|f| f.shape),
-            ),
-            FeaturePart::Edge(i) => (
-                FeatureKind::Edge,
-                topology.edges.get(i as usize).map(|e| e.shape),
-            ),
-            FeaturePart::Supplied(_) => (FeatureKind::Face, None),
+        let kind = match id.part {
+            FeaturePart::Supplied(number) => {
+                return numbered(self.given(scene, instance), number)
+                    .map(|f| Self::supplied_feature(f, instance, revision, place))
+                    .ok_or(AssemblyError::UnknownFeature);
+            }
+            FeaturePart::Face(_) => FeatureKind::Face,
+            FeaturePart::Edge(_) => FeatureKind::Edge,
         };
+        let mesh = scene.mesh(id.mesh).filter(|m| is_body(m));
+        let found = self.topology(scene, mesh.ok_or(AssemblyError::UnknownFeature)?);
+        let shape = found.shape(id.part).ok_or(AssemblyError::UnknownFeature)?;
         Ok(Feature {
             id,
             kind,
-            shape: shape.ok_or(AssemblyError::UnknownFeature)?.placed(&place),
+            shape: shape.placed(place),
             certainty: Certainty::Inferred,
         })
     }
@@ -556,7 +588,7 @@ impl Features {
             part: FeaturePart::Face(NONE),
         };
         if is_body(hit) {
-            let topology = self.topology(scene, hit);
+            let topology = self.topology(scene, hit).topology;
             let face = topology.face_of.get(triangle as usize).copied();
             id.part = FeaturePart::Face(face.unwrap_or(NONE));
             return self.get(scene, id);
@@ -574,8 +606,14 @@ impl Features {
             if !matches!(body.surface, Surface::Laminate | Surface::FlexLaminate) {
                 continue;
             }
-            let topology = self.topology(scene, body);
-            let covering = topology.under(body, &scene.place_in_instance(body), at, facing);
+            let Found {
+                topology,
+                place,
+                frame,
+            } = self.topology(scene, body);
+            let back = place.inverse();
+            let (at, facing) = (back.point(at), back.direction(facing));
+            let covering = topology.under(body, &frame, at, facing);
             for (i, face) in (0..).zip(&topology.faces) {
                 let Shape::Plane { point, normal } = face.shape else {
                     continue;
@@ -597,42 +635,54 @@ impl Features {
         self.get(scene, id)
     }
 
-    /// The edges that the host gave of an instance, with the lines they are found by.
+    /// The lines by which the edges are found that the host gave of an instance, those whose boxes
+    /// `is_near` accepts, in the frame of the instance.
     pub(crate) fn given_edges(
         &self,
         scene: &Scene3dData,
         instance: u32,
-    ) -> impl Iterator<Item = (FeaturePart, &[Vec<V3>])> {
-        (self.given(scene, instance).iter())
-            .filter(|f| f.kind == FeatureKind::Edge)
-            .map(|f| (FeaturePart::Supplied(f.number), f.outline.as_slice()))
+        is_near: impl FnMut(V3, V3) -> bool,
+    ) -> impl Iterator<Item = (FeaturePart, &[V3])> {
+        let supplied = self.supplied(scene, instance);
+        let near = supplied.map(|s| (s, s.boxes.near(is_near)));
+        near.into_iter().flat_map(|(s, near)| {
+            near.into_iter().filter_map(|n| {
+                let (i, k) = *s.lines.get(n)?;
+                let feature = s.features.get(i)?;
+                let line = feature.outline.get(k)?.as_slice();
+                Some((FeaturePart::Supplied(feature.number), line))
+            })
+        })
     }
 
-    /// The meshes that a feature is seen on.
-    pub(crate) fn meshes_of(&self, scene: &Scene3dData, id: FeatureId) -> Vec<MeshId> {
+    /// Whether a feature is on a mesh that is seen.
+    pub(crate) fn is_on(
+        &self,
+        scene: &Scene3dData,
+        id: FeatureId,
+        seen: impl Fn(&MeshId) -> bool,
+    ) -> bool {
         let FeaturePart::Supplied(number) = id.part else {
-            return vec![id.mesh];
+            return seen(&id.mesh);
         };
-        let given = self.given(scene, id.mesh.instance).iter();
-        let feature = given.into_iter().find(|f| f.number == number);
-        let mut meshes: Vec<MeshId> = (feature.into_iter())
-            .flat_map(|f| &f.triangles)
-            .map(|(mesh, _)| MeshId {
-                instance: id.mesh.instance,
-                ..*mesh
-            })
-            .collect();
-        meshes.sort_unstable();
-        meshes.dedup();
-        meshes
+        let instance = id.mesh.instance;
+        let feature = numbered(self.given(scene, instance), number);
+        let mut meshes = feature.into_iter().flat_map(|f| &f.triangles);
+        // Those of one mesh mostly follow each other.
+        let mut last = None;
+        let mut is_seen = |(mesh, _): &(MeshId, u32)| {
+            let is_new = last.replace(*mesh) != Some(*mesh);
+            is_new && seen(&MeshId { instance, ..*mesh })
+        };
+        // One that the host gave without triangles is on no part, so none can be hidden.
+        feature.is_none_or(|f| f.triangles.is_empty()) || meshes.any(&mut is_seen)
     }
 
     /// What to paint of a feature.
     pub(crate) fn drawn(&mut self, scene: &Scene3dData, id: FeatureId) -> Drawn {
         let instance = id.mesh.instance;
         if let FeaturePart::Supplied(number) = id.part {
-            let given = self.given(scene, instance).iter();
-            let Some(feature) = given.into_iter().find(|f| f.number == number) else {
+            let Some(feature) = numbered(self.given(scene, instance), number) else {
                 return Drawn::default();
             };
             let corners = |(mesh, triangle): &(MeshId, u32)| {
@@ -657,7 +707,10 @@ impl Features {
         let Some(mesh) = scene.mesh(id.mesh) else {
             return Drawn::default();
         };
-        let topology = self.topology(scene, mesh);
+        let Found {
+            topology, place, ..
+        } = self.topology(scene, mesh);
+        let placed = |points: &[V3]| points.iter().map(|p| place.point(*p)).collect();
         match id.part {
             FeaturePart::Face(i) => {
                 let around = topology.edges.iter().filter(|e| e.faces.contains(&i));
@@ -667,21 +720,21 @@ impl Features {
                 let mut known = HashMap::new();
                 let mut own = |i: u32| {
                     *known.entry(i).or_insert_with(|| {
-                        corners.push(topology.corners[i as usize]);
+                        corners.push(place.point(topology.corners[i as usize]));
                         corners.len() as u32 - 1
                     })
                 };
                 let fill = triangles.into_iter().flatten();
                 let fill = fill.map(|t| t.map(&mut own)).collect();
                 Drawn {
-                    lines: around.map(|e| e.points.clone()).collect(),
+                    lines: around.map(|e| placed(&e.points)).collect(),
                     corners,
                     fill,
                 }
             }
             FeaturePart::Edge(i) => Drawn {
                 lines: (topology.edges.get(i as usize).into_iter())
-                    .map(|e| e.points.clone())
+                    .map(|e| placed(&e.points))
                     .collect(),
                 ..Drawn::default()
             },

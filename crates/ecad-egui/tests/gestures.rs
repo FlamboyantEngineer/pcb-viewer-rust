@@ -846,14 +846,15 @@ fn a_plane_has_no_handles_while_faces_are_chosen() {
     shown.view.plane_handle = Some(PlaneHandle::turning(plane));
     shown.frame();
     let at = shown.grip(PlaneGrip::Move);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     shown.frame();
     assert_eq!(shown.view.plane_handle_position(PlaneGrip::Move), None);
     shown.press(at);
     shown.release(at);
-    assert_eq!(shown.view.align_state().unwrap().instance, Some(1));
+    let moving = shown.view.align_state().unwrap().moving().unwrap();
+    assert_eq!(moving.instance, 1);
     assert_eq!(shown.told, []);
-    shown.view.cancel_gesture();
+    shown.view.set_aligning(false).unwrap();
     shown.view.set_measuring(true);
     shown.frame();
     assert_eq!(shown.view.plane_handle_position(PlaneGrip::Move), None);

@@ -18,13 +18,15 @@
 //! Specification: [assemblies](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/ASSEMBLY.md).
 
 mod align;
+mod aligning;
 mod feature;
 mod infer;
 mod outline;
 mod pose;
 mod session;
 
-pub use align::{Alignment, align};
+pub use align::{Alignment, Relation, align};
+pub(crate) use aligning::{Session, Stage};
 pub use feature::{
     Certainty, Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, SuppliedFeature,
 };
@@ -34,11 +36,13 @@ pub use pose::{LengthStep, LengthUnit, Pose, Snap};
 pub(crate) use pose::{rotation, trimmed};
 
 pub use session::{
-    AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState, FeatureFilter, Handle,
+    AlignPicks, AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState,
+    FeatureFilter, Handle, MovingPick,
 };
 
 /// Why an assembly was not changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AssemblyError {
     /// Assembly editing is off.
     Off,

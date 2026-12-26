@@ -89,8 +89,7 @@ impl Scene3dView {
         if let Some(editing) = self.editing.as_deref_mut() {
             editing.hovered = None;
         }
-        self.drop_gone();
-        self.solve_again();
+        self.align_again_after_change();
         Ok(())
     }
 
@@ -112,20 +111,9 @@ impl Scene3dView {
 
     /// Whether a feature is on a part of the scene that is shown.
     pub(super) fn is_shown(&self, id: FeatureId, shown: &Filter) -> bool {
-        self.is_on(id, |id| self.data.mesh(*id).is_some_and(|m| shown.has(m)))
-    }
-
-    /// Whether a feature is on a mesh that is seen.
-    pub(super) fn is_on(&self, id: FeatureId, seen: impl Fn(&MeshId) -> bool) -> bool {
-        if !matches!(id.part, FeaturePart::Supplied(_)) {
-            return seen(&id.mesh);
-        }
-        let meshes = self.finder.features.meshes_of(&self.data, id);
-        if meshes.is_empty() {
-            // One that the host gave without triangles is hidden with its instance only.
-            return self.looks.shows(id.mesh.instance);
-        }
-        meshes.iter().any(seen)
+        let seen = |id: &MeshId| self.data.mesh(*id).is_some_and(|m| shown.has(m));
+        // One that the host gave without triangles is hidden with its instance only.
+        self.looks.shows(id.mesh.instance) && self.finder.features.is_on(&self.data, id, seen)
     }
 
     /// The feature at a point of the last frame that a click there would take in align mode, with
@@ -236,7 +224,8 @@ impl Scene3dView {
             }
             let place = data.instance_transform(instance);
             let revision = data.instance_revision(instance).unwrap_or_default();
-            for (part, lines) in features.given_edges(&data, instance) {
+            let near = |low, high| self.is_near(low, high, &place, at, reach);
+            for (part, line) in features.given_edges(&data, instance, near) {
                 let mesh = MeshId {
                     instance,
                     ..MeshId::default()
@@ -246,9 +235,7 @@ impl Scene3dView {
                     revision,
                     part,
                 };
-                for line in lines {
-                    look(id, line, &place, self);
-                }
+                look(id, line, &place, self);
             }
             let meshes = data.meshes.iter().filter(|m| m.id.instance == instance);
             for mesh in meshes.filter(|m| is_body(m) && shown.has(m)) {
@@ -257,7 +244,8 @@ impl Scene3dView {
                 if !self.is_near(low, high, &Transform::IDENTITY, at, reach) {
                     continue;
                 }
-                let topology = features.topology(&data, mesh);
+                let found = features.topology(&data, mesh);
+                let (topology, place) = (found.topology, place.after(&found.place));
                 let near = |low, high| self.is_near(low, high, &place, at, reach);
                 for i in topology.edges_near(near) {
                     let edge = &topology.edges[i];
@@ -436,6 +424,7 @@ mod tests {
         }
         let data = Arc::clone(&view.data);
         let topology = view.finder.features.topology(&data, &data.meshes[0]);
+        let topology = topology.topology;
         let all: usize = topology.edges.iter().map(|e| e.points.len()).sum();
         assert!(all > 2 * 400 * 24);
         let rect = view.last.0;
@@ -457,5 +446,65 @@ mod tests {
             let is_edge = found.unwrap().unwrap().kind == FeatureKind::Edge;
             assert_eq!(is_edge, least <= EDGE_REACH[0], "{least} at {x}, {y}");
         }
+    }
+
+    /// PV-ASM-5.2, PV-ASM-7.2
+    #[test]
+    fn a_pointer_beside_many_supplied_edges_looks_at_none_of_them() {
+        let mut body = Body::new("plate", 0);
+        let ring = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
+        body.prism(&[ring], -0.8, 0.8);
+        let scene = Scene {
+            materials: vec![Material::from_srgb_f32("metal", [0.7; 4], 0.9, 0.3)],
+            meshes: vec![body],
+            ..Scene::default()
+        };
+        let part = Scene3dData::from_scene(&scene, &Board::default(), &mut NoModels);
+        let mut data = Scene3dData::default();
+        (data.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
+        let mut view = Scene3dView::new(Arc::new(data));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            ..egui::RawInput::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        out.textures_delta.clear();
+        // Rows of short lines on the left half, in an order that is not that of their numbers.
+        let place = |i: u32| {
+            let [x, y] = [i % 40, i / 40].map(f64::from);
+            [x - 45.0, 2.0 * y - 45.0, 0.8]
+        };
+        let given = (0..1600_u32).map(|i| i * 7 % 1600).map(|number| {
+            let at = place(number);
+            let line: Vec<V3> = (0..=10)
+                .map(|k| add(at, [0.0, f64::from(k) * 0.1, 0.0]))
+                .collect();
+            SuppliedFeature {
+                number,
+                kind: FeatureKind::Edge,
+                shape: crate::assembly::Shape::Line {
+                    from: line[0],
+                    to: line[10],
+                },
+                triangles: Vec::new(),
+                outline: vec![line],
+            }
+        });
+        view.supply_features(1, given.collect()).unwrap();
+        let rect = view.last.0;
+        let found = |view: &mut Scene3dView, at: V3| {
+            let at = view.seen(at).unwrap();
+            SEEN.set(0);
+            let found = view.feature_under(rect, &view.filter(), at, FeatureFilter::Edges);
+            (found.unwrap().map(|f| f.id.part), SEEN.get())
+        };
+        // The two ends of the twelve edges of the plate.
+        assert_eq!(found(&mut view, [30.0, 0.0, 0.8]), (None, 24));
+        let (part, seen) = found(&mut view, add(place(817), [0.0, 0.5, 0.0]));
+        assert_eq!(part, Some(FeaturePart::Supplied(817)));
+        assert!(seen < 1600, "{seen} of 17600 points");
     }
 }

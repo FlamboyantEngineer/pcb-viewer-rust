@@ -6,7 +6,9 @@
 mod align;
 mod cache;
 mod camera;
+mod clicks;
 mod clip;
+mod coats;
 mod cube;
 pub(crate) mod cut;
 mod data;
@@ -79,7 +81,8 @@ pub use surface::Surface;
 pub use view::{GpuMemory, Scene3dEvents, Scene3dView, Uploads};
 
 pub use crate::assembly::{
-    AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState, FeatureFilter, Handle,
+    AlignPicks, AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState,
+    FeatureFilter, Handle, MovingPick,
 };
 pub use crate::measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 pub use pcb_scene3d::SceneLayer;
@@ -87,6 +90,7 @@ pub use pcb_scene3d::SceneLayer;
 pub(crate) use camera::ray_box;
 pub(crate) use data::{EMPTY_BOX, grow, place_key};
 pub(crate) use draw::{BufferKey, out_of_view};
+pub(crate) use layers::Looks;
 pub(crate) use store::{Orphan, abandon, free_orphans};
 pub(crate) use view::Remembered;
 

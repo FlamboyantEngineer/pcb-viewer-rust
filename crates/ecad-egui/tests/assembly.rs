@@ -3,12 +3,18 @@
 
 mod fixture;
 
+#[path = "assembly/aligning.rs"]
+mod aligning;
+#[path = "assembly/finding.rs"]
+mod finding;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::assembly::{
-    AlignStep, Alignment, AssemblyError, AssemblyEvent, Axis, Certainty, Feature, FeatureFilter,
-    FeatureId, FeatureKind, Handle, LengthStep, LengthUnit, Pose, Shape, Snap, SuppliedFeature,
+    AlignPicks, AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent, Axis, Certainty,
+    Feature, FeatureFilter, FeatureId, FeatureKind, Handle, LengthStep, LengthUnit, Pose, Relation,
+    Shape, Snap, SuppliedFeature,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, Surface, ViewPreset};
 use ecad_egui::{MeshId, Projection};
@@ -274,12 +280,25 @@ fn center(feature: &Feature) -> V3 {
         Shape::Circle { center, .. } => center,
         Shape::Plane { point, .. } | Shape::Cylinder { point, .. } => point,
         Shape::Line { from, .. } => from,
-        Shape::Freeform | Shape::Ambiguous => panic!("{feature:?} has no place"),
+        Shape::Freeform | Shape::Ambiguous | _ => panic!("{feature:?} has no place"),
     }
 }
 
 fn close(a: V3, b: V3, within: f64) {
     assert!(length(sub(a, b)) <= within, "{a:?} is not {b:?}");
+}
+
+/// What was picked, by name.
+fn picked(state: &AlignState) -> [Option<FeatureId>; 2] {
+    [state.moving().map(|m| m.source), state.target()].map(|f| f.map(|f| f.id))
+}
+
+/// Where the moving instance goes, once that is known.
+fn goes(state: &AlignState) -> Option<Pose> {
+    match state.picks {
+        AlignPicks::Both { result, .. } => result.ok(),
+        AlignPicks::None | AlignPicks::Source(_) | _ => None,
+    }
 }
 
 fn began(events: &[AssemblyEvent]) -> usize {
@@ -625,12 +644,12 @@ fn a_locked_instance_is_selected_and_aimed_at_but_not_moved() {
     assert_eq!(shown.pose(TRAY), Pose::at([0.0, -30.0, 0.0]));
 
     // It cannot be the one that moves, but another one is seated on it.
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let bottom = shown.level(LEFT, -0.8, -1.0);
     let floor = shown.level(TRAY, 0.0, 1.0);
     let refused = shown.view.align_pick(floor.id);
     assert_eq!(refused, Err(AssemblyError::Locked));
-    assert_eq!(shown.view.align_state().unwrap().step, AlignStep::Source);
+    assert_eq!(shown.view.align_state().unwrap().step(), AlignStep::Source);
     assert_eq!(shown.view.align_pick(bottom.id), Ok(AlignStep::Target));
     assert_eq!(shown.view.align_pick(floor.id), Ok(AlignStep::Ready));
 
@@ -642,7 +661,9 @@ fn a_locked_instance_is_selected_and_aimed_at_but_not_moved() {
         pose: Pose::at([-30.0, 30.0, 0.0]),
     };
     assert_eq!(events.last(), Some(&back));
-    assert_eq!(shown.view.align_state(), None);
+    let state = shown.view.align_state().unwrap();
+    assert_eq!(state.picks, AlignPicks::None);
+    assert_eq!(state.problem, Some(AssemblyError::Locked));
 }
 
 /// PV-ASM-3.8
@@ -754,7 +775,7 @@ fn a_board_is_seated_and_its_hole_put_over_the_post() {
     assert_eq!(bottom.certainty, Certainty::Inferred);
     let top_of_post = shown.level(POST, 8.0, 1.0);
 
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     assert_eq!(shown.view.handle_position(Handle::Move(Axis::X)), None);
     shown.view.align_pick(bottom.id).unwrap();
     shown.view.align_pick(top_of_post.id).unwrap();
@@ -772,7 +793,6 @@ fn a_board_is_seated_and_its_hole_put_over_the_post() {
     });
     let hole = hole.unwrap();
     let bore = shown.rim(POST, [50.0, -30.0, 8.0], 1.6);
-    shown.view.begin_align().unwrap();
     shown.view.align_pick(hole.id).unwrap();
     shown.view.align_pick(bore.id).unwrap();
     shown.view.apply_align().unwrap();
@@ -798,32 +818,32 @@ fn the_pointer_and_the_calls_give_the_same_pose() {
             rotation: [0.0, 0.0, 20.0],
         };
         let source = |shown: &mut Shown| shown.level(LEFT, 25.8, 1.0);
-        let how = Alignment {
-            offset: 0.5,
-            reversed: true,
-        };
+        let how = Alignment::default().with_offset(0.5).with_reversed(true);
         let mut by_hand = Shown::editing(projection);
         by_hand.view.set_instance_pose(LEFT, start).unwrap();
         by_hand.select(LEFT);
-        by_hand.view.begin_align().unwrap();
+        by_hand.view.set_aligning(true).unwrap();
         by_hand.view.assembly.filter = FeatureFilter::Faces;
         let (at, to) = (by_hand.seen([-33.0, 24.0, 25.8]), [8.0, -34.0, 0.0]);
         by_hand.move_to(at);
         let hovered = by_hand.view.align_state().unwrap().hovered.unwrap();
         assert_eq!(hovered.id, source(&mut by_hand).id);
         by_hand.click(at);
-        assert_eq!(by_hand.view.align_state().unwrap().step, AlignStep::Target);
+        assert_eq!(
+            by_hand.view.align_state().unwrap().step(),
+            AlignStep::Target
+        );
         by_hand.view.set_alignment(how).unwrap();
         by_hand.click(by_hand.seen(to));
         let state = by_hand.view.align_state().unwrap();
-        assert_eq!(state.step, AlignStep::Ready, "{:?}", state.problem);
-        assert_eq!(state.from, Some(start));
+        assert_eq!(state.step(), AlignStep::Ready, "{:?}", state.problem);
+        assert_eq!(state.moving().unwrap().from, start);
         let hand = by_hand.view.apply_align().unwrap();
 
         let mut by_call = Shown::editing(projection);
         by_call.view.set_instance_pose(LEFT, start).unwrap();
         by_call.select(LEFT);
-        by_call.view.begin_align().unwrap();
+        by_call.view.set_aligning(true).unwrap();
         let (source, target) = (source(&mut by_call), by_call.level(TRAY, 0.0, 1.0));
         by_call.view.set_alignment(how).unwrap();
         by_call.view.align_pick(source.id).unwrap();
@@ -851,8 +871,7 @@ fn a_pick_that_does_not_fit_keeps_the_ones_before() {
         shown.view.eligible_features(),
         Err(AssemblyError::Incomplete)
     );
-    shown.view.begin_align().unwrap();
-    assert_eq!(shown.view.begin_align(), Err(AssemblyError::Busy));
+    shown.view.set_aligning(true).unwrap();
     let start = shown.pose(LEFT);
     let bottom = shown.level(LEFT, -0.8, -1.0);
     let floor = shown.level(TRAY, 0.0, 1.0);
@@ -873,7 +892,7 @@ fn a_pick_that_does_not_fit_keeps_the_ones_before() {
     assert_eq!(refused, Err(AssemblyError::Incompatible));
     let state = shown.view.align_state().unwrap();
     assert_eq!(state.problem, Some(AssemblyError::Incompatible));
-    assert_eq!(state.source.map(|f| f.id), Some(bottom.id));
+    assert_eq!(picked(&state), [Some(bottom.id), None]);
     assert_eq!(shown.view.apply_align(), Err(AssemblyError::Incomplete));
 
     // The same by the pointer.
@@ -885,18 +904,19 @@ fn a_pick_that_does_not_fit_keeps_the_ones_before() {
 
     // With a target, a wrong one after it changes nothing either.
     shown.view.align_pick(floor.id).unwrap();
-    let there = shown.view.align_state().unwrap().proposal;
+    let there = goes(&shown.view.align_state().unwrap());
     assert_eq!(there, Some(shown.pose(LEFT)));
     shown.view.align_pick(side.id).unwrap_err();
     let state = shown.view.align_state().unwrap();
-    assert_eq!((state.step, state.proposal), (AlignStep::Ready, there));
+    assert_eq!((state.step(), goes(&state)), (AlignStep::Ready, there));
 
     // Choosing again starts from where it was.
     shown.view.align_again(AlignStep::Target).unwrap();
     assert_eq!(shown.pose(LEFT), start);
-    assert_eq!(shown.view.align_state().unwrap().step, AlignStep::Target);
+    assert_eq!(shown.view.align_state().unwrap().step(), AlignStep::Target);
     shown.view.align_again(AlignStep::Source).unwrap();
-    assert_eq!(shown.view.align_state().unwrap().source, None);
+    let state = shown.view.align_state().unwrap();
+    assert_eq!(state.picks, AlignPicks::None);
 }
 
 /// PV-ASM-7.1, PV-ASM-7.3
@@ -906,9 +926,9 @@ fn what_is_clicked_first_moves_whatever_was_selected() {
         let mut shown = Shown::editing(Projection::Perspective);
         shown.view.select_instance(before).unwrap();
         shown.view.assembly.filter = FeatureFilter::Faces;
-        shown.view.begin_align().unwrap();
+        shown.view.set_aligning(true).unwrap();
         let state = shown.view.align_state().unwrap();
-        assert_eq!((state.instance, state.from), (None, None));
+        assert_eq!(state.picks, AlignPicks::None);
         // Nothing moves yet, so the selection is still free.
         shown.view.select_instance(before).unwrap();
 
@@ -923,10 +943,11 @@ fn what_is_clicked_first_moves_whatever_was_selected() {
         ];
         assert_eq!(events, first);
         assert_eq!(shown.view.selected_instance(), Some(RIGHT));
-        assert_eq!(shown.view.align_state().unwrap().instance, Some(RIGHT));
+        let state = shown.view.align_state().unwrap();
+        assert_eq!(state.moving().unwrap().instance, RIGHT);
         shown.click(shown.seen([8.0, -34.0, 0.0]));
         assert_eq!(
-            shown.view.align_state().unwrap().step,
+            shown.view.align_state().unwrap().step(),
             AlignStep::Ready,
             "{before:?}"
         );
@@ -964,10 +985,10 @@ fn an_edge_and_a_rim_go_to_a_face_without_a_turn() {
     let end = shown.level(POST, 20.0, -1.0);
     let mut poses = Vec::new();
     for source in [rim, end] {
-        shown.view.begin_align().unwrap();
+        shown.view.set_aligning(true).unwrap();
         shown.view.align_pick(source.id).unwrap();
         shown.view.align_pick(floor.id).unwrap();
-        poses.push(shown.view.align_state().unwrap().proposal.unwrap());
+        poses.push(goes(&shown.view.align_state().unwrap()).unwrap());
         shown.view.cancel_gesture();
     }
     close(poses[0].position, [50.0, -30.0, 0.0], NEAR);
@@ -989,7 +1010,7 @@ fn an_edge_and_a_rim_go_to_a_face_without_a_turn() {
         all[0]
     };
     let edge = lowest(&mut shown);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     shown.view.align_pick(edge.id).unwrap();
     shown.view.align_pick(floor.id).unwrap();
     let placed = shown.view.apply_align().unwrap();
@@ -1000,12 +1021,12 @@ fn an_edge_and_a_rim_go_to_a_face_without_a_turn() {
 
 /// PV-ASM-7.4
 #[test]
-fn escape_leaves_align_mode_at_every_step() {
+fn escape_drops_the_picks_and_then_leaves_align_mode() {
     for picks in 0..=2 {
         let mut shown = Shown::editing(Projection::Parallel);
         shown.select(LEFT);
         let start = shown.pose(LEFT);
-        shown.view.begin_align().unwrap();
+        shown.view.set_aligning(true).unwrap();
         let ids = [
             shown.level(LEFT, -0.8, -1.0).id,
             shown.level(TRAY, 0.0, 1.0).id,
@@ -1020,8 +1041,15 @@ fn escape_leaves_align_mode_at_every_step() {
             pose: start,
         };
         // Before the first pick nothing moves, so no gesture ends.
-        assert_eq!(events.last(), (picks > 0).then_some(&back));
+        assert_eq!(events.contains(&back), picks > 0);
+        assert_eq!(events.contains(&AssemblyEvent::AlignEnded), picks == 0);
         assert_eq!(shown.pose(LEFT), start);
+        assert_eq!(shown.view.is_aligning(), picks > 0);
+        if picks > 0 {
+            assert_eq!(shown.view.align_state().unwrap().picks, AlignPicks::None);
+            let events = shown.key(Key::Escape).assembly;
+            assert_eq!(events, [AssemblyEvent::AlignEnded]);
+        }
         assert_eq!(shown.view.align_state(), None);
         assert_eq!(shown.view.selected_instance(), Some(LEFT));
         shown.frame();
@@ -1037,7 +1065,7 @@ fn escape_leaves_align_mode_at_every_step() {
 fn escape_in_a_text_field_belongs_to_the_field() {
     let mut shown = Shown::editing(Projection::Perspective);
     shown.select(LEFT);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let mut text = String::from("12");
     let mut frame = |shown: &mut Shown, focus: bool| {
         let view = &mut shown.view;
@@ -1069,7 +1097,7 @@ fn escape_in_a_text_field_belongs_to_the_field() {
 fn the_camera_moves_while_faces_are_chosen() {
     let mut shown = Shown::editing(Projection::Perspective);
     shown.select(LEFT);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let bottom = shown.level(LEFT, -0.8, -1.0);
     shown.view.align_pick(bottom.id).unwrap();
     let camera = shown.view.camera;
@@ -1080,8 +1108,8 @@ fn the_camera_moves_while_faces_are_chosen() {
     assert_eq!(events, []);
     assert_ne!(shown.view.camera, camera);
     let state = shown.view.align_state().unwrap();
-    assert_eq!(state.source.map(|f| f.id), Some(bottom.id));
-    assert_eq!(state.step, AlignStep::Target);
+    assert_eq!(picked(&state), [Some(bottom.id), None]);
+    assert_eq!(state.step(), AlignStep::Target);
 }
 
 /// PV-ASM-7.7
@@ -1089,7 +1117,7 @@ fn the_camera_moves_while_faces_are_chosen() {
 fn a_hidden_part_and_a_part_behind_another_are_not_chosen() {
     let mut shown = Shown::editing(Projection::Perspective);
     shown.select(TRAY);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let floor = shown.level(TRAY, 0.0, 1.0);
     shown.view.align_pick(floor.id).unwrap();
     let under = shown.level(LEFT, -0.8, -1.0);
@@ -1125,7 +1153,7 @@ fn a_hidden_part_and_a_part_behind_another_are_not_chosen() {
 fn a_feature_of_replaced_geometry_is_refused() {
     let mut shown = Shown::editing(Projection::Perspective);
     shown.select(LEFT);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let bottom = shown.level(LEFT, -0.8, -1.0);
     let floor = shown.level(TRAY, 0.0, 1.0);
     shown.view.align_pick(bottom.id).unwrap();
@@ -1143,7 +1171,7 @@ fn a_feature_of_replaced_geometry_is_refused() {
     assert_eq!(shown.view.feature(floor.id), Err(AssemblyError::Stale));
     let state = shown.view.align_state().unwrap();
     assert_eq!(state.problem, Some(AssemblyError::Stale));
-    assert_eq!((state.source, state.target), (None, None));
+    assert_eq!(state.picks, AlignPicks::None);
     assert_eq!(shown.view.align_pick(bottom.id), Err(AssemblyError::Stale));
     assert_eq!(shown.pose(LEFT), Pose::at([-30.0, 30.0, 0.0]));
 
@@ -1194,7 +1222,7 @@ fn the_host_names_what_the_triangles_leave_open() {
     let open = shown.view.features(nut).unwrap().into_iter();
     let mut open = open.filter(|f| f.shape == Shape::Ambiguous && f.kind == FeatureKind::Edge);
     let rim = open.next().unwrap();
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let refused = shown.view.align_pick(rim.id);
     assert_eq!(refused, Err(AssemblyError::Ambiguous));
 
@@ -1264,7 +1292,7 @@ fn straight_edges_are_put_on_one_line() {
     };
     shown.view.set_instance_pose(LEFT, turned).unwrap();
     shown.select(LEFT);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let long = |shown: &mut Shown, instance: u32, z: f64, size: f64| {
         let all = shown.view.features(instance).unwrap();
         let mut fits = all.into_iter().filter(|f| {
@@ -1299,14 +1327,14 @@ fn with_editing_off_nothing_is_different() {
     let mut after = Shown::new(assembly());
     after.view.set_assembly_editing(true);
     after.select(LEFT);
-    after.view.begin_align().unwrap();
+    after.view.set_aligning(true).unwrap();
     let bottom = after.level(LEFT, -0.8, -1.0);
     after.view.align_pick(bottom.id).unwrap();
     after.view.set_assembly_editing(false);
     assert_eq!(
         after.frame().assembly.len(),
-        2,
-        "it began and was cancelled"
+        3,
+        "it began and was cancelled, and the mode ended"
     );
     assert_eq!(after.view.selected_instance(), None);
     let digest = |shown: &mut Shown| {
@@ -1335,6 +1363,7 @@ fn with_editing_off_nothing_is_different() {
             shown.view.select_instance(Some(LEFT)),
             Err(AssemblyError::Off)
         );
+        assert_eq!(shown.view.set_aligning(true), Err(AssemblyError::Off));
     }
     assert_eq!(plain.view.camera, after.view.camera);
     assert_eq!(digest(&mut plain), digest(&mut after));
@@ -1369,7 +1398,7 @@ fn the_board_of_the_scene_itself_stays_and_can_be_aimed_at() {
     assert_eq!(big, Err(AssemblyError::NotRigid));
     assert_eq!(shown.view.features(5), Err(AssemblyError::NotRigid));
     shown.select(POST);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let foot = shown.level(POST, 20.0, -1.0);
     let top = shown.level(0, 0.8, 1.0);
     shown.view.align_pick(foot.id).unwrap();
@@ -1385,7 +1414,7 @@ fn a_field_with_triangles_of_its_own_changes_no_pick() {
     use ecad_field::{ColorScale, FieldInfo, Samples};
     let mut shown = Shown::editing(Projection::Perspective);
     shown.select(TRAY);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     shown.view.assembly.filter = FeatureFilter::Faces;
     let places = [[5.0, -30.0, 0.0], [29.0, -28.0, 10.0], [10.0, -55.0, 4.0]];
     let picked = |shown: &mut Shown| {
@@ -1451,7 +1480,7 @@ fn a_face_with_many_holes_is_painted_once_while_nothing_moves() {
     let mut shown = Shown::new(scene);
     shown.view.set_assembly_editing(true);
     shown.select(1);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let top = shown.level(1, 0.8, 1.0);
     let before = painted(&mut shown).len();
     shown.view.align_pick(top.id).unwrap();
@@ -1480,7 +1509,7 @@ fn a_scene_made_of_the_one_shown_does_not_make_a_preview_the_start() {
     let mut shown = Shown::editing(Projection::Perspective);
     shown.select(LEFT);
     let start = shown.pose(LEFT);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let bottom = shown.level(LEFT, -0.8, -1.0);
     let floor = shown.level(TRAY, 0.0, 1.0);
     shown.view.align_pick(bottom.id).unwrap();
@@ -1490,8 +1519,10 @@ fn a_scene_made_of_the_one_shown_does_not_make_a_preview_the_start() {
     let same = shown.view.data().filtered(|_| true);
     shown.view.set_data(Arc::new(same));
     assert_eq!(shown.pose(LEFT), there);
-    assert_eq!(shown.view.align_state().unwrap().from, Some(start));
+    let state = shown.view.align_state().unwrap();
+    assert_eq!(state.moving().unwrap().from, start);
     shown.key(Key::Escape);
+    shown.view.set_aligning(false).unwrap();
     assert_eq!(shown.pose(LEFT), start);
 
     // The same while an arrow is dragged.
@@ -1576,7 +1607,7 @@ fn an_alignment_follows_shapes_that_the_host_gives_later() {
         outline: Vec::new(),
     };
     shown.view.supply_features(POST, vec![rim(0.0)]).unwrap();
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let own = shown.feature(POST, |f| f.certainty == Certainty::Exact);
     // The laminate and the plating around it have the same rim.
     let rims = shown.view.features(RIGHT).unwrap().into_iter();
@@ -1601,13 +1632,16 @@ fn an_alignment_follows_shapes_that_the_host_gives_later() {
     };
     shown.view.supply_features(POST, vec![straight]).unwrap();
     let state = shown.view.align_state().unwrap();
-    assert_eq!(state.problem, Some(AssemblyError::Incompatible));
-    assert_eq!((state.proposal, shown.pose(POST)), (None, start));
-    let refused = shown.view.apply_align();
-    assert_eq!(refused, Err(AssemblyError::Incomplete));
+    let AlignPicks::Both { result, .. } = state.picks else {
+        panic!("both stay: {state:?}");
+    };
+    assert_eq!(result, Err(AssemblyError::Incompatible));
+    assert_eq!(state.step(), AlignStep::Target, "it cannot be applied");
+    assert_eq!(shown.pose(POST), start);
+    assert_eq!(shown.view.apply_align(), result);
     shown.view.supply_features(POST, Vec::new()).unwrap();
     let state = shown.view.align_state().unwrap();
-    assert_eq!((state.step, state.proposal), (AlignStep::Source, None));
+    assert_eq!(state.picks, AlignPicks::None);
     assert_eq!(state.problem, Some(AssemblyError::Stale));
     assert_eq!(shown.pose(POST), start);
 }
@@ -1661,7 +1695,7 @@ fn the_eligible_features_are_those_on_what_is_shown() {
     let supplied = vec![given(1, vec![(on, 0)]), given(2, Vec::new())];
     (shown.view.supply_features(on.instance, supplied)).unwrap();
     shown.select(TRAY);
-    shown.view.begin_align().unwrap();
+    shown.view.set_aligning(true).unwrap();
     let floor = shown.level(TRAY, 0.0, 1.0);
     shown.view.align_pick(floor.id).unwrap();
     for show_board in [true, false] {
@@ -1676,7 +1710,8 @@ fn the_eligible_features_are_those_on_what_is_shown() {
                 // The post is no component either and is hidden with the boards.
                 _ => f.id.mesh.component.is_none(),
             };
-            f.shape.fits(&floor.shape).is_ok() && (show_board || !is_board)
+            let relation = Relation::Auto.between(&floor.shape, &f.shape);
+            relation.is_ok() && (show_board || !is_board)
         });
         assert_eq!(shown.view.eligible_features().unwrap(), expected);
         let numbers = expected.iter().filter(|f| f.certainty == Certainty::Exact);

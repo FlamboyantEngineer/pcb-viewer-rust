@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::assembly::{
-    AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent, Certainty, Feature,
+    AlignPicks, AlignState, AlignStep, Alignment, AssemblyError, AssemblyEvent, Certainty, Feature,
     FeatureFilter, FeatureKind, LengthStep, LengthUnit, Pose, Shape,
 };
 use ecad_egui::scene3d::{Projection, Scene3dView};
@@ -56,7 +56,8 @@ fn describe(feature: &Feature) -> String {
         (Shape::Cylinder { radius, .. }, _) => format!("round wall, radius {radius:.3} mm"),
         (Shape::Circle { radius, .. }, _) => format!("rim, radius {radius:.3} mm"),
         (Shape::Freeform | Shape::Ambiguous, FeatureKind::Face) => "face".to_owned(),
-        (Shape::Freeform | Shape::Ambiguous, FeatureKind::Edge) => "edge".to_owned(),
+        (Shape::Freeform | Shape::Ambiguous, _) => "edge".to_owned(),
+        (_, _) => "shape".to_owned(),
     };
     let how = match feature.certainty {
         Certainty::Exact => "exact",
@@ -138,7 +139,8 @@ impl Viewer {
                 AssemblyEvent::Refused(why) => self.tell(Err(why)),
                 AssemblyEvent::Selected(_)
                 | AssemblyEvent::Began { .. }
-                | AssemblyEvent::Cancelled { .. } => self.message = None,
+                | AssemblyEvent::Cancelled { .. }
+                | AssemblyEvent::AlignEnded => self.message = None,
                 // What is shown on the way needs no word, nor does an event of a later version.
                 _ => {}
             }
@@ -314,10 +316,10 @@ impl Viewer {
 
     fn align(&mut self, ui: &mut Ui, state: &AlignState) {
         ui.strong("Align");
-        ui.label(match state.step {
+        ui.label(match state.step() {
             AlignStep::Source => "Click a face or an edge. Its part moves.",
-            AlignStep::Target => "Click the face or the edge of another part that it goes to.",
             AlignStep::Ready => "Apply, or change the options below.",
+            _ => "Click the face or the edge of another part that it goes to.",
         });
         ui.horizontal(|ui| {
             let filter = &mut self.view.assembly.filter;
@@ -325,9 +327,10 @@ impl Viewer {
             ui.selectable_value(filter, FeatureFilter::Faces, "Faces");
             ui.selectable_value(filter, FeatureFilter::Edges, "Edges");
         });
+        let source = state.moving().map(|moving| moving.source);
         for (label, feature, step) in [
-            ("Source", state.source, AlignStep::Source),
-            ("Target", state.target, AlignStep::Target),
+            ("Source", source, AlignStep::Source),
+            ("Target", state.target(), AlignStep::Target),
         ] {
             if let Some(feature) = feature {
                 ui.horizontal_wrapped(|ui| {
@@ -340,8 +343,30 @@ impl Viewer {
             }
         }
         let mut how = state.how;
-        if ui.checkbox(&mut how.reversed, "Reversed").changed() {
+        let mut relation = how.relation;
+        if let Some((source, target)) = source.zip(state.target()) {
+            relation = relation
+                .between(&source.shape, &target.shape)
+                .unwrap_or(relation);
+            ui.horizontal_wrapped(|ui| {
+                for other in source.shape.relations(&target.shape) {
+                    let button = egui::Button::selectable(*other == relation, format!("{other:?}"));
+                    if ui.add(button).clicked() {
+                        how.relation = *other;
+                    }
+                }
+            });
+        }
+        let turns = relation.uses_direction();
+        ui.add_enabled(turns, egui::Checkbox::new(&mut how.reversed, "Reversed"));
+        if how != state.how {
             self.set_alignment(how);
+        }
+        if let AlignPicks::Both {
+            result: Err(why), ..
+        } = state.picks
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, why.to_string());
         }
         let unit = self.view.assembly.unit;
         ui.horizontal(|ui| {
@@ -350,12 +375,18 @@ impl Viewer {
         });
         ui.horizontal(|ui| {
             let apply = egui::Button::new("Apply");
-            if ui.add_enabled(state.proposal.is_some(), apply).clicked() {
+            let is_ready = state.step() == AlignStep::Ready;
+            if ui.add_enabled(is_ready, apply).clicked() {
                 let done = self.view.apply_align().map(|_| ());
                 self.tell(done);
             }
-            if ui.button("Cancel").clicked() {
+            let cancel = egui::Button::new("Cancel");
+            if ui.add_enabled(source.is_some(), cancel).clicked() {
                 self.view.cancel_gesture();
+            }
+            if ui.button("Done").clicked() {
+                let done = self.view.set_aligning(false);
+                self.tell(done);
             }
         });
     }
@@ -392,7 +423,7 @@ impl Viewer {
         if let Some(state) = self.view.align_state() {
             self.align(ui, &state);
         } else if ui.button("Align…").clicked() {
-            let done = self.view.begin_align();
+            let done = self.view.set_aligning(true);
             self.tell(done);
         }
         if let Some(message) = &self.message {

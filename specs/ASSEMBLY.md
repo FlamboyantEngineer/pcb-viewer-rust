@@ -80,9 +80,12 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   during its gesture goes back to where it began.
   An instance has no handles either while a plane shows its own ones to move and turn it, or while
   it is hidden (PV-V3D-7.2).
-- **3.9** A drag goes on through `set_data` when the new scene has its instance with the same revision, where the drag
-  began or where the drag showed it. Otherwise it ends as `Cancelled`, and the instances are shown where the new
-  scene has them. A selected instance that the scene lacks is no longer selected, which
+- **3.9** A drag goes on through `set_data` when the new scene has its instance with the same revision, where the
+  drag began or where the drag showed it. Otherwise it ends as `Cancelled`, and the instances are shown where the
+  new scene has them. A scene that was made from the one shown at any time during a gesture still knows that the
+  pose of the moving instance is a preview. It does not decide where that instance is: after the gesture has ended
+  it goes back to where the gesture began. `Scene3dData::settled_pose` gives the pose without the preview, for a
+  host that saves the scene in between. A selected instance that the scene lacks is no longer selected, which
   `AssemblyEvent::SelectionGone` tells. `Selected(None)` comes only from a click.
 - **3.10** With editing off, which is the default, the view takes no input and draws nothing for it.
   While it is on, components are still hovered and clicked as before, except in align mode.
@@ -90,11 +93,13 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 ## PV-ASM-4 Faces and edges found in triangles
 
 - **4.1** `Features` finds planes, cylinders, straight edges and circles or arcs in the meshes of an
-  instance, once for all copies. They are `Certainty::Inferred`. Lines between triangles of one plane
+  instance, once for all copies of a model, whether they are instances or parts on one board. A copy that is
+  placed with a scale or mirrored is looked at by itself. They are `Certainty::Inferred`. Lines between triangles of one plane
   are no edges.
 - **4.2** Component models, the laminate, plated holes and bodies that are no board have features. Copper,
   mask, print and paste have none of their own: the face under them is the face of the board. The faces and
-  edges of a board lie at the height of the copper and mask on it, which is where the board touches others.
+  edges of a board lie at the height of the copper and mask on it, which is where the board touches others,
+  also in a scene from which those were left out (`filtered`).
 - **4.3** A plane faces out of its body. The rim of a flat face faces the way that face does.
 - **4.4** Chords that turn by more than 30 and up to 46 degrees, as those of a prism with eight sides, fit a
   circle and a polygon. Such a shape is `Ambiguous`, unless the mesh is shaded as round. Fewer sides are
@@ -127,7 +132,19 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 
 ## PV-ASM-6 Alignment
 
-`assembly::align` works out the pose from two shapes and needs no scene and no window.
+`assembly::align` works out the pose from two shapes and needs no scene and no window. What the two have in
+common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the first one of the table.
+
+| Shapes, whichever moves | Relations |
+| --- | --- |
+| Two planes | `Mate` (6.1) |
+| Two straight edges | `Collinear` (6.2), `Centers` (6.8) |
+| Two circles | `Concentric` (6.7), `Coaxial` (6.3), `Centers` |
+| A cylinder and a cylinder or a circle | `Coaxial` |
+| A straight edge and a plane | `Touch` (6.6) |
+| A circle and a plane | `Touch`, `Mate` (6.8) |
+| A cylinder and a plane | `Tangent` (6.8), not by `Auto` |
+| A straight edge and a circle | `Centers`, not by `Auto` |
 
 - **6.1** Two planes touch face to face. The offset is the gap along the normal of the target and can be
   negative. Reversed, both face the same way.
@@ -135,12 +152,14 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 - **6.3** Two cylinders, or a cylinder and a circle, get one axis, whatever their radii. Two circles as in 6.7. For edges and
   axes the offset moves the part on along the target. They run in the nearer direction, or in the other one when
   reversed.
-- **6.4** Other pairs are `Incompatible`. Shapes that are not known well enough say `Unsupported` or
-  `Ambiguous`.
+- **6.4** Other pairs, and `Auto` where the table says so, are `Incompatible`. Shapes that are not known well
+  enough say `Unsupported` or `Ambiguous`. `Range` refuses a move farther than single precision can show.
 - **6.5** Two shapes of one kind: the part turns by the smallest angle about its pivot and moves the
   shortest way. What the pair
   leaves free stays: the place along a face, along an edge or along an axis, and as far as the turn
-  allows the angle about it.
+  allows the angle about it. A half turn goes about the axis of the scene that is most nearly square to the
+  direction, X before Y before Z. What is aligned already keeps its pose to the last digit, so it is no step
+  of an undo history.
 - **6.6** A straight edge or a circle and a plane, either one of them on the moving part: the part moves
   along the normal of the plane until the two touch, and never turns. So the rim of a cylinder that stands
   on the plane goes where its end face would. An edge that is not parallel to the plane touches it with its
@@ -148,27 +167,41 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   plane. Reversed changes nothing.
 - **6.7** Two circles get one axis and one middle, whatever their radii: the rim of a hole lies on the end
   of the post. The offset takes them apart along the axis.
+- **6.8** `Tangent` lays a cylinder along a plane: the part turns until the axis runs along it, and the wall
+  touches it from outside. `Mate` takes a circle for the flat face that it is the rim of, so a rim lies flat on
+  a plane. `Centers` puts the middle of one edge on that of the other without a turn; the offset goes along the
+  target.
+- **6.9** `Shape::relations` lists what two shapes can have. `Relation::between` tells which one is meant, also by
+  `Auto`, or why there is none, and `Relation::uses_direction` whether `reversed` does anything then. An
+  `Alignment` that was saved without a relation is read as `Auto`.
 
 ## PV-ASM-7 Align mode
 
-- **7.1** `begin_align` needs no selection. What is picked first goes to what is picked second: the first
+- **7.1** `set_aligning(true)` turns the mode on. It ends a drag and needs no selection. What is picked first goes to what is picked second: the first
   pick is the source, its instance is the one that moves, and it becomes the selected one. The handles go
-  away until the mode ends.
+  away until the mode ends, which is told as `AlignEnded`, once, whoever ended it. Each time the mode begins
+  with the default options.
 - **7.2** Hovering shows the face or edge that a click takes. An edge within 6 points comes before the face
   beside it. `AssemblySettings::filter` leaves faces or edges out. Source, target and what is hovered
-  have their own colours. `align_pick` takes a feature by its name and does the same as a click.
+  have their own colours. `align_pick` takes a feature by its name and does the same as a click. The second
+  click of a double click at one place does nothing: the part that the first one moved can lie there.
 - **7.3** A source on an instance that is locked or cannot be moved is refused (3.8, 1.5). With a source
   chosen, a pick on another instance is the target, and one on the moving instance another source. `align_state` tells the step,
-  the picks and the pose that is shown; `eligible_features` lists what fits the step. A pick that cannot be
+  the picks and with both of them the pose that is shown, or why there is none; `eligible_features` lists what
+  fits the step and the relation. A pick that cannot be
   used is told as `Refused` with the reason, and those before stay. Either can be chosen again at any
-  time (`align_again`), the source on any instance, and the camera moves as always.
+  time (`align_again`), the source on any instance, and the camera moves as always. When the moving instance
+  leaves the scene or is locked, its alignment ends as `Cancelled`; when the target leaves, it waits for
+  another one. The mode stays on.
 - **7.4** With both chosen the instance is shown where it goes, worked out from where it was at the start.
-  The gesture has its `Began` with the first source. `apply_align` ends the mode with one `Committed`. Escape and `cancel_gesture` put the instance back at
-  every step, also after `set_data` with a scene that was made from the one shown (3.9). Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
+  The gesture has its `Began` with the first source. `apply_align` ends it with one `Committed`; the mode stays on, with the same options and
+  nothing picked. Escape and `cancel_gesture` put the instance back at every step and drop what was picked, and
+  with nothing picked they end the mode. They put it back also after `set_data` with a scene that was made from the one shown (3.9). Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
   the target moves later, the aligned instance stays.
-- **7.5** Offset and direction (`set_alignment`) can change at every step.
-- **7.6** While the mode is on, `begin_align` is refused as `Busy`, and so are another selection and moves of
-  the moving instance by the host once there is a source. Another instance can be moved, and the shown pose follows it.
+- **7.5** Relation, offset and direction (`set_alignment`) can change at every step. Two features that cannot
+  have the relation stay picked, without a result.
+- **7.6** Once there is a source, another selection and moves of the moving instance by the host are refused as
+  `Busy`. Another instance can be moved, and the shown pose follows it.
 - **7.7** Hidden parts cannot be chosen, nor edges that something covers. The face that a cut leaves is no
   feature.
 
@@ -177,7 +210,7 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 - Exact shapes come from the host only. The STEP loader of PV-MOD gives triangles.
 - Shapes from triangles are as good as single precision at their distance from the origin, about 0.00001 mm
   at 100 mm, and the radius of a circle is that of its corners.
-- No tangent, angle or midpoint alignment, no several pairs at once, no lasting constraints and no check for
+- No angle between two faces, no corners as features, no two cylinders side by side, no several pairs at once, no lasting constraints and no check for
   collisions.
 - One instance is selected and moved at a time. The handles follow the axes of the scene, not those of the part.
 - Drawn with Mesa's software renderer on Linux only. A graphics card, Windows and macOS were not tried.

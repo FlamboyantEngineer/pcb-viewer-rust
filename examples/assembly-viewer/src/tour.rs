@@ -265,7 +265,7 @@ impl Script {
                 },
             );
             v.view.assembly.filter = FeatureFilter::Faces;
-            v.view.begin_align().map_err(|e| e.to_string())
+            v.view.set_aligning(true).map_err(|e| e.to_string())
         });
         s.click(BOARD_1, [-8.0, -5.0, -0.8]);
         s.run(|v| step(v, AlignStep::Target));
@@ -289,7 +289,7 @@ impl Script {
             same("the way the bottom faces", normal, [0.0, 0.0, -1.0])?;
             let z = bottom.point([0.0, 0.0, -0.8])[2];
             same("the height of the bottom", [0.0, 0.0, z], [0.0, 0.0, 5.0])?;
-            v.view.begin_align().map_err(|e| e.to_string())
+            v.view.set_aligning(true).map_err(|e| e.to_string())
         });
         // The wall of the hole, so that the board keeps its height: two rims would meet.
         s.click(BOARD_1, [HOLE[0], HOLE[1] + 1.1, 0.5]);
@@ -301,7 +301,7 @@ impl Script {
         s.run(|v| {
             step(v, AlignStep::Ready)?;
             let state = v.view.align_state();
-            let target = state.and_then(|s| s.target).map(|t| t.shape);
+            let target = state.and_then(|s| s.target()).map(|t| t.shape);
             expect(matches!(target, Some(Shape::Circle { .. })), || {
                 format!("the target is {target:?}")
             })
@@ -312,7 +312,8 @@ impl Script {
             let place = pose(v, BOARD_1).transform().map_err(|e| e.to_string())?;
             let hole = place.point([HOLE[0], HOLE[1], -0.8]);
             let post = pose(v, STANDOFF).position;
-            same("the hole", hole, [post[0], post[1], 5.0])
+            same("the hole", hole, [post[0], post[1], 5.0])?;
+            v.view.set_aligning(false).map_err(|e| e.to_string())
         });
         s.shot("seated");
         s.run(move |v| {
@@ -327,7 +328,7 @@ impl Script {
 
 fn step(viewer: &mut Viewer, wanted: AlignStep) -> Check {
     let state = viewer.view.align_state();
-    expect(state.is_some_and(|s| s.step == wanted), || {
+    expect(state.is_some_and(|s| s.step() == wanted), || {
         format!("{wanted:?} was expected in {state:?}")
     })
 }

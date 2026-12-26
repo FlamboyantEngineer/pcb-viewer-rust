@@ -13,11 +13,11 @@ use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::math::normal_transform;
 use pcb_scene3d::nearest::Soup;
 
-use super::Shape;
 use super::outline::{
     CHORDS, CLEAR, Edge, FLAT, PIECES, ROUND, STRAIGHT, across, angle, canonical, edges,
     fit_circle, off_round, tidy,
 };
+use super::{Pose, Shape};
 use crate::scene3d::CpuMesh;
 use crate::scene3d::grid::Grid;
 use crate::scene3d::picking::face;
@@ -44,7 +44,79 @@ pub(crate) struct Face {
     pub triangles: Vec<[u32; 3]>,
 }
 
-/// The faces and edges of a mesh, in the frame of its instance.
+/// Boxes around lines, to find those near a place among many.
+#[derive(Debug, Default)]
+pub(super) struct Boxes(Soup);
+
+impl Boxes {
+    /// Each box is around one group of points.
+    pub fn new<'a>(groups: impl IntoIterator<Item = &'a [V3]>) -> Self {
+        // As a triangle from corner to corner of it.
+        let boxes = groups.into_iter().map(|points| {
+            let (low, high) = around(points);
+            [low, high, high]
+        });
+        Self(Soup::new(boxes))
+    }
+
+    /// The numbers of the groups whose boxes, and all boxes around them, `is_near` accepts, in order.
+    pub fn near(&self, mut is_near: impl FnMut(V3, V3) -> bool) -> Vec<usize> {
+        let mut found = Vec::new();
+        let _: ControlFlow<()> = self.0.search(
+            |(low, high)| is_near(*low, *high),
+            |_, i| {
+                found.push(i);
+                ControlFlow::Continue(())
+            },
+        );
+        found.sort_unstable();
+        found
+    }
+}
+
+/// All that the faces and edges of a mesh depend on. It needs neither a scene nor a view, so they can be
+/// worked out on any thread.
+#[derive(Debug, Clone)]
+pub(crate) struct Model {
+    /// With the buffers of the original.
+    pub mesh: CpuMesh,
+    /// Leaves the mesh in its own frame, but for one that is placed with a scale or mirrored: that has
+    /// other radii and angles than its copies.
+    pub frame: Transform,
+    /// How thick the coats under and over it are.
+    pub coats: [f64; 2],
+}
+
+impl Model {
+    /// The model of a mesh that `place` puts into the frame of its instance, and where the frame of the
+    /// model is there.
+    pub fn new(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> (Self, Transform) {
+        let is_rigid = Pose::from_transform(place).is_some();
+        let (frame, rest) = if is_rigid {
+            (Transform::IDENTITY, *place)
+        } else {
+            let (mut turn, mut shift) = (*place.matrix(), *Transform::IDENTITY.matrix());
+            turn[12..15].copy_from_slice(&[0.0; 3]);
+            shift[12..15].copy_from_slice(&place.matrix()[12..15]);
+            // Of two parts of a usable matrix neither flattens anything.
+            let of = |m| Transform::new(m).unwrap_or_default();
+            (of(turn), of(shift))
+        };
+        let model = Self {
+            mesh: mesh.clone(),
+            frame,
+            coats,
+        };
+        (model, rest)
+    }
+
+    /// The faces and edges. The same model always gives the same ones in the same order.
+    pub fn topology(&self) -> Topology {
+        Topology::of(&self.mesh, &self.frame, self.coats)
+    }
+}
+
+/// The faces and edges of a mesh, in the frame of its [`Model`].
 #[derive(Debug, Default)]
 pub(crate) struct Topology {
     pub corners: Vec<V3>,
@@ -52,8 +124,8 @@ pub(crate) struct Topology {
     pub edges: Vec<Edge>,
     /// The face of each triangle of the mesh, [`NONE`] for one without an area.
     pub face_of: Vec<u32>,
-    /// The box of each edge, as a triangle from corner to corner of it.
-    boxes: Soup,
+    /// Around each edge.
+    boxes: Boxes,
     /// Where the triangles of the mesh are, once a coating on them was asked for.
     grid: OnceLock<Grid>,
 }
@@ -65,6 +137,47 @@ fn around(points: &[V3]) -> (V3, V3) {
         let each = |of: fn(f64, f64) -> f64, b: V3| [0, 1, 2].map(|k| of(b[k], p[k]));
         (each(f64::min, low), each(f64::max, high))
     })
+}
+
+/// A shape after a move. The sign of an axis that is `free` is that of its largest coordinate.
+fn placed(shape: &Shape, by: &Transform, free: bool) -> Shape {
+    let signed = |v: V3| {
+        let v = tidy(v).unwrap_or(v);
+        if free { canonical(v) } else { v }
+    };
+    match shape.placed(by) {
+        Shape::Plane { point, normal } => Shape::Plane {
+            point,
+            normal: tidy(normal).unwrap_or(normal),
+        },
+        Shape::Cylinder {
+            point,
+            axis,
+            radius,
+        } => Shape::Cylinder {
+            point,
+            axis: signed(axis),
+            radius,
+        },
+        Shape::Circle {
+            center,
+            axis,
+            radius,
+        } => Shape::Circle {
+            center,
+            axis: signed(axis),
+            radius,
+        },
+        Shape::Line { from, to } => {
+            let along = sub(to, from);
+            if dot(canonical(along), along) < 0.0 {
+                Shape::Line { from: to, to: from }
+            } else {
+                Shape::Line { from, to }
+            }
+        }
+        other @ (Shape::Freeform | Shape::Ambiguous) => other,
+    }
 }
 
 /// Whether a point lies in a triangle, seen along `normal`.
@@ -100,7 +213,7 @@ struct Work {
 
 impl Work {
     fn new(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
-        let heights = || mesh.positions().map(|p| place.point(p.map(f64::from))[2]);
+        let heights = || mesh.positions().map(|p| f64::from(p[2]));
         let (low, high) = if coats.iter().all(|c| *c == 0.0) {
             (0.0, 0.0)
         } else {
@@ -114,12 +227,14 @@ impl Work {
         let mut normal_of = Vec::with_capacity(mesh.vertices.len() / 6);
         for v in mesh.vertices.as_chunks::<6>().0 {
             let [x, y, z, a, b, c] = v.map(f64::from);
-            let mut p = place.point([x, y, z]);
-            if (p[2] - high).abs() < WELD {
-                p[2] += coats[1];
-            } else if (p[2] - low).abs() < WELD {
-                p[2] -= coats[0];
-            }
+            let coat = if (z - high).abs() < WELD {
+                coats[1]
+            } else if (z - low).abs() < WELD {
+                -coats[0]
+            } else {
+                0.0
+            };
+            let p = place.point([x, y, z + coat]);
             let key = p.map(|v| (v / WELD).round() as i64);
             index.push(*known.entry(key).or_insert_with(|| {
                 corners.push(p);
@@ -551,10 +666,9 @@ fn neighbours(work: &Work, flats: &[Flat], of: &[u32]) -> Vec<Vec<usize>> {
 }
 
 impl Topology {
-    /// The faces and edges of a mesh that `place` puts into the frame of its instance. Its lowest and
-    /// highest corners are moved out by the thickness of the `coats` that lie on it. The same mesh
-    /// always gives the same ones in the same order.
-    pub fn of(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
+    /// The faces and edges of a mesh after `place`. Its lowest and highest corners are moved out by the
+    /// thickness of the `coats` that lie on it.
+    fn of(mesh: &CpuMesh, place: &Transform, coats: [f64; 2]) -> Self {
         let work = Work::new(mesh, place, coats);
         let (flats, of) = work.flats();
         let beside = neighbours(&work, &flats, &of);
@@ -635,12 +749,8 @@ impl Topology {
                 *axis = scaled(*axis, -1.0);
             }
         }
-        let boxes = edges.iter().map(|e| {
-            let (low, high) = around(&e.points);
-            [low, high, high]
-        });
         Self {
-            boxes: Soup::new(boxes),
+            boxes: Boxes::new(edges.iter().map(|e| e.points.as_slice())),
             corners: work.corners,
             faces,
             edges,
@@ -650,21 +760,30 @@ impl Topology {
     }
 
     /// The numbers of the edges whose boxes, and all boxes around them, `is_near` accepts, in order.
-    pub fn edges_near(&self, mut is_near: impl FnMut(V3, V3) -> bool) -> Vec<usize> {
-        let mut found = Vec::new();
-        let _: ControlFlow<()> = self.boxes.search(
-            |(low, high)| is_near(*low, *high),
-            |_, i| {
-                found.push(i);
-                ControlFlow::Continue(())
-            },
-        );
-        found.sort_unstable();
-        found
+    pub fn edges_near(&self, is_near: impl FnMut(V3, V3) -> bool) -> Vec<usize> {
+        self.boxes.near(is_near)
     }
 
-    /// The flat faces of `mesh`, which this was made of and `place` puts into the frame of its instance,
-    /// that lie over or under a point of that frame, seen along the direction they face.
+    /// The shape of a face where `place` puts it. Rounding leaves no trace beside the axes there, and
+    /// the axis of a round wall has the same sign whichever way the mesh is turned.
+    pub fn face(&self, i: u32, place: &Transform) -> Option<Shape> {
+        Some(placed(&self.faces.get(i as usize)?.shape, place, true))
+    }
+
+    /// The same for an edge.
+    pub fn edge(&self, i: u32, place: &Transform) -> Option<Shape> {
+        let edge = self.edges.get(i as usize)?;
+        // The rim of a flat face looks the way that face does.
+        let is_flat = |f: &u32| {
+            let shape = self.faces.get(*f as usize).map(|f| f.shape);
+            matches!(shape, Some(Shape::Plane { .. }))
+        };
+        let is_free = !edge.faces.iter().any(is_flat);
+        Some(placed(&edge.shape, place, is_free))
+    }
+
+    /// The flat faces of `mesh`, which this was made of and `place` puts into the frame of this, that lie
+    /// over or under a point of that frame, seen along the direction they face.
     pub fn under(&self, mesh: &CpuMesh, place: &Transform, at: V3, facing: V3) -> BTreeSet<u32> {
         let back = place.inverse();
         let single = |v: V3| v.map(|c| c as f32);
