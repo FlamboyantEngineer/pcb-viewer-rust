@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use ecad_model::layer::Side;
 use egui::{Color32, Pos2, Rect, Sense, Ui, pos2};
 
+use super::draw::{Eye, Frame};
 use super::layers::Filter;
 use super::look::{Look, NET_COLOR};
 use super::{
@@ -361,7 +362,8 @@ impl Scene3dView {
         &self.data
     }
 
-    /// Bytes that the view holds on the GPU. All of it is let go when the view is dropped, by the next
+    /// Bytes that the view uses on the GPU. Views of one scene in one window share its meshes, and each
+    /// counts them. All of it is let go when the view is dropped, by the next
     /// view painted in the same context.
     pub fn gpu_memory(&self) -> GpuMemory {
         self.gpu.lock().map_or_else(
@@ -390,11 +392,11 @@ impl Scene3dView {
         self.data.meshes.iter().filter(move |m| filter.has(m))
     }
 
-    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.30 or ES 3.00
-    /// (desktop GL 3, WebGL 2). Known after the first frame was painted; the view then stays
+    /// Whether 3D cannot be drawn on this machine: the shaders need GLSL 1.40 or ES 3.00
+    /// (desktop GL 3.1, WebGL 2). Known after the first frame was painted; the view then stays
     /// empty, so show a message instead.
     pub fn unavailable(&self) -> bool {
-        self.gpu.lock().is_ok_and(|g| g.failed)
+        self.gpu.lock().is_ok_and(|g| g.is_refused())
     }
 
     /// Frames the board on the next frame.
@@ -654,30 +656,32 @@ impl Scene3dView {
         let look = self.look();
         let gpu = self.gpu.clone();
         let selected = Arc::clone(&self.selected);
-        let (_, fwd, _, _) = self.camera.basis();
-        let eye = self.camera.viewpoint();
+        let eye = Eye {
+            vp,
+            at: self.camera.viewpoint(),
+            forward: self.camera.basis().1,
+        };
         let ctx = ui.ctx().clone();
         let drawn = filter.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             if let Ok(mut g) = gpu.lock() {
-                let failed = g.failed;
+                let failed = g.is_refused();
                 let before = (g.fields.is_unavailable(), g.vectors.is_unavailable());
-                g.paint(
-                    painter.gl(),
-                    &data,
-                    net.as_deref(),
+                let frame = Frame {
+                    data: &data,
+                    net: net.as_deref(),
                     look,
-                    &vp,
-                    &selected,
-                    &drawn,
-                    &fields,
-                    &vectors,
                     eye,
-                    fwd,
-                );
+                    selected: &selected,
+                    filter: &drawn,
+                    fields: &fields,
+                    vectors: &vectors,
+                };
+                g.paint(painter.gl(), &frame);
                 let after = (g.fields.is_unavailable(), g.vectors.is_unavailable());
-                if g.failed != failed || after != before {
-                    // Let the host see [`Self::unavailable`] on an idle screen too.
+                if g.is_refused() != failed || after != before || g.is_waiting() {
+                    // Let the host see [`Self::unavailable`] on an idle screen too, and the rest of a
+                    // large scene come.
                     ctx.request_repaint();
                 }
             }
@@ -794,7 +798,7 @@ mod tests {
         let view = Scene3dView::new(Arc::default());
         assert!(!view.unavailable());
         // What the paint callback leaves behind.
-        view.gpu.lock().unwrap().failed = true;
+        view.gpu.lock().unwrap().refuse();
         assert!(view.unavailable());
     }
 

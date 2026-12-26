@@ -13,10 +13,14 @@ and the test modules in those files.
   `depth_buffer: 24`.
 - **1.2** `unavailable()` is true when the shaders could not be built. The view then stays empty and the
   host can say so.
-- **1.3** Shaders need GLSL 1.30 or ES 3.00.
+- **1.3** Shaders need GLSL 1.40 or ES 3.00 (desktop GL 3.1, WebGL 2). Both give the same picture.
 - **1.4** A view that is dropped leaves its buffers to the next 2D or 3D view that is drawn, because only
   then the context is current. `ecad_egui::free_dropped_on_paint(ctx)`, called once after closing a
   view, frees them when no other view is shown, and `free_dropped(gl)` does so at once.
+- **1.5** Views of one GL context share the buffers of the meshes that both show: a second view of a scene
+  uploads nothing. A buffer is freed when the last view lets go of it.
+- **1.6** One frame uploads at most 64 MB of meshes, or one mesh that is larger, the largest first. While
+  some are missing the view draws what is there and asks for another frame.
 
 ## PV-V3D-2 Data
 
@@ -111,7 +115,7 @@ and the test modules in those files.
   colour that shows on the background. The board stays solid and hides what is behind it. Parts are
   still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
-  bands of the order of its triangles.
+  bands of the order of its triangles. This holds for a mesh that a transform mirrors too.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
   drawn nor picked, and switching it uploads nothing. All are shown by default. A choice also holds for a
   layer whose meshes come later. `shown_meshes` lists the meshes that are left.
@@ -125,6 +129,12 @@ and the test modules in those files.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.
+- **4.12** What is see-through is blended from far to near, whatever the order of the scene is. The layers
+  of a board are ordered by their height, from the side the eye is on. What is before, between and behind see-through
+  boards is ordered by their planes. Other meshes are ordered by a plane between them, or by the distance of their
+  middle where there is none or where more than 200 lie together. Meshes that pass through each other have no right
+  order.
+- **4.13** Opaque copies of one mesh that differ only in place, colour and finish are drawn by one draw call.
 - **4.14** Seen from outside, half of the way to the scene is not drawn, so that the depths tell print
   from mask on a board of a metre too. Fields with planes or surfaces of their own, arrows and lines may lie there; with them only the
   first hundredth of the way to the target is left out.

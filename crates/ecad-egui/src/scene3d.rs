@@ -10,6 +10,7 @@ mod clip;
 mod cube;
 pub(crate) mod cut;
 mod data;
+mod draw;
 mod edit;
 mod fields;
 mod flat;
@@ -35,12 +36,19 @@ mod measure;
 mod models;
 mod motion;
 mod net;
+mod order;
 pub(crate) mod picking;
 mod profile;
 mod progressive;
 mod replace;
 mod samples;
 mod screen;
+#[expect(
+    unsafe_code,
+    clippy::undocumented_unsafe_blocks,
+    reason = "each block only makes glow calls, with the context egui made current and handles of that context"
+)]
+mod store;
 mod stream;
 mod surface;
 mod turn;
@@ -74,10 +82,13 @@ pub use pcb_scene3d::SceneLayer;
 
 pub(crate) use camera::ray_box;
 pub(crate) use data::{EMPTY_BOX, grow, place_key};
-pub(crate) use gl::{BufferKey, Orphan, abandon, free_orphans, out_of_view};
+pub(crate) use draw::{BufferKey, out_of_view};
+pub(crate) use store::{Orphan, abandon, free_orphans};
 pub(crate) use view::Remembered;
 
 use data::{m32, next_generation, normal_matrix};
 use layers::Filter;
-use look::{is_drawn_as_lines, material};
+use look::is_drawn_as_lines;
+#[cfg(test)]
+use look::material;
 use view::{PickKey, Shown};

@@ -70,8 +70,11 @@ points to.
   question. A ray passes through what is taken away and meets the first thing that is left, in both
   projections, from below and on a board that is turned.
 - **24.4** A cut through a body has a face in a muted colour of the body, with a hatch that no value has:
-  dark lines on a light face and light ones on a dark face, leaning the other way in the next part.
-  The hatch lies on the face and does not follow the screen. A body that gets another colour gives it to
+  dark lines on a light face and light ones on a dark face. The hatch lies on the face and does not follow
+  the screen. Its lines are as far apart as the size of the part asks for, in steps of two, so that a
+  chip has some too and moving another part changes nothing. Its way follows from the numbers of the
+  part: no component is hatched as its board is, and up to four components and six bodies that follow each other
+  differ. Two parts whose numbers lie farther apart may have the same. A body that gets another colour gives it to
   its cut face.
   A probe on it has `cut_face` and no value.
 - **24.5** The layers of the board are surfaces in the scene. A cut gives them their thickness from the
