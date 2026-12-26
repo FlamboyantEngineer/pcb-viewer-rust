@@ -232,15 +232,13 @@ impl Solid {
         let found = (scene.mesh(feature.id.mesh))
             .filter(|_| !matches!(feature.id.part, FeaturePart::Supplied(_)))
             .map(|mesh| features.topology(scene, mesh));
-        let shape = match (feature.id.part, &found) {
-            (FeaturePart::Face(i), Some(t)) => t.faces.get(i as usize).map(|f| f.shape),
-            (FeaturePart::Edge(i), Some(t)) => t.edges.get(i as usize).map(|e| e.shape),
+        let shape = if let Some(found) = &found {
+            found.shape(feature.id.part)
+        } else {
             // Back from the scene, for a feature is asked for where it is. The digits this costs
             // depend on the place, so what copies share is not made this way.
-            _ => {
-                let place = scene.instance_transform(feature.id.mesh.instance);
-                Some(feature.shape.placed(&place.inverse()))
-            }
+            let place = scene.instance_transform(feature.id.mesh.instance);
+            Some(feature.shape.placed(&place.inverse()))
         };
         let shape = shape.ok_or(MeasureError::UnknownFeature)?;
         let triangles: Vec<[V3; 3]> = own.triangles().collect();
@@ -302,8 +300,9 @@ impl Solid {
             for line in &own.lines {
                 rim(&Shape::Freeform, line);
             }
-        } else if let (FeaturePart::Face(i), Some(topology)) = (feature.id.part, &found) {
-            for edge in topology.edges.iter().filter(|e| e.faces.contains(&i)) {
+        } else if let (FeaturePart::Face(i), Some(found)) = (feature.id.part, &found) {
+            // How far a line is from its curve is the same in every frame.
+            for edge in found.topology.edges.iter().filter(|e| e.faces.contains(&i)) {
                 rim(&edge.shape, &edge.points);
             }
         }
@@ -384,7 +383,7 @@ fn mesh_chord(scene: &Scene3dData, features: &mut Features, mesh: &CpuMesh) -> f
     if !is_body {
         return outline;
     }
-    let topology = features.topology(scene, mesh);
+    let topology = features.topology(scene, mesh).topology;
     let round = topology
         .faces
         .iter()
@@ -408,8 +407,9 @@ type MeshKey = (BufferKey, [u32; 16]);
 /// What a [`Solid`] was made of.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
-    /// A part of the faces and edges that were found, by the address of those.
-    Feature(usize, FeaturePart),
+    /// A part of the faces and edges that were found, by the address of those and where they are in
+    /// their instance.
+    Feature(usize, FeaturePart, [u64; 16]),
     /// One of those that the host gave of an instance, by their address, its revision and its number.
     Supplied(usize, u32, u64, u32),
     Body(Vec<MeshKey>),
@@ -566,9 +566,10 @@ impl Solids {
             let key = Key::Supplied(Arc::as_ptr(&all).addr(), instance, id.revision, number);
             return Some((key, Source::Supplied(all)));
         }
-        let topology = features.topology(scene, scene.mesh(id.mesh)?);
-        let key = Key::Feature(Arc::as_ptr(&topology).addr(), id.part);
-        Some((key, Source::Feature(topology)))
+        let found = features.topology(scene, scene.mesh(id.mesh)?);
+        let place = found.place.matrix().map(f64::to_bits);
+        let key = Key::Feature(Arc::as_ptr(&found.topology).addr(), id.part, place);
+        Some((key, Source::Feature(found.topology)))
     }
 
     fn body_key(scene: &Scene3dData, meshes: &[&CpuMesh]) -> Key {

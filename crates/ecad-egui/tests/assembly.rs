@@ -3,6 +3,9 @@
 
 mod fixture;
 
+#[path = "assembly/finding.rs"]
+mod finding;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

@@ -7,6 +7,7 @@ use ecad_field::Transform;
 use ecad_model::layer::Side;
 use pcb_scene3d::math::{apply, mul};
 
+use super::coats::Coats;
 use super::{CpuMesh, EMPTY_BOX, MeshId, Scene3dData, grow, m32, next_generation};
 use crate::assembly::{AssemblyError, Pose};
 
@@ -17,6 +18,7 @@ type Box3 = ([f32; 3], [f32; 3]);
 pub(super) struct Part {
     pub transform: [f32; 16],
     pub bounds: Box3,
+    pub coats: Coats,
 }
 
 /// A scene that was added to another one with [`Scene3dData::append`].
@@ -46,6 +48,8 @@ pub(super) struct Whole {
     pub bounds: Box3,
     /// The box of instance 0, which stays where it is.
     pub own: Box3,
+    /// What lies on the laminates of instance 0.
+    pub coats: Arc<HashMap<MeshId, Coats>>,
 }
 
 /// The eight corners of a box. The bits of the place of a corner tell the axes on which it is high.
@@ -157,13 +161,6 @@ impl Scene3dData {
             .unwrap_or_default()
     }
 
-    /// The box of a mesh in the frame of its instance.
-    pub(crate) fn box_in_instance(&self, mesh: &CpuMesh) -> Box3 {
-        let instance = self.instances.get(&mesh.id.instance);
-        let part = instance.and_then(|i| i.parts.get(&mesh.id));
-        part.map_or(mesh.bounds, |p| p.bounds)
-    }
-
     /// The box of an instance in its own frame.
     pub(super) fn instance_box(&self, instance: u32) -> Box3 {
         if let Some(i) = self.instances.get(&instance) {
@@ -179,6 +176,7 @@ impl Scene3dData {
             arrangement: self.arrangement,
             bounds: self.bounds,
             own: self.instance_box(0),
+            coats: Arc::new(self.own_coats()),
         })
     }
 
@@ -236,6 +234,8 @@ impl Scene3dData {
         let places: HashMap<_, _> = (before.iter().filter(own))
             .filter_map(|m| Some((bits(m), changed.parts.get(&m.id)?.transform)))
             .collect();
+        let known = Arc::clone(&changed.parts);
+        let coats_before = |id: &MeshId| known.get(id).map_or([0.0; 2], |p| p.coats);
         // Those that were left out of the scene stay.
         let shown: HashSet<MeshId> = before.iter().map(|m| m.id).collect();
         let mut parts = HashMap::clone(&changed.parts);
@@ -247,7 +247,14 @@ impl Scene3dData {
             };
             let bounds = exact(mesh, &transform);
             join(&mut changed.bounds, &bounds);
-            parts.insert(mesh.id, Part { transform, bounds });
+            // Only the models of components are replaced, which have none.
+            let coats = coats_before(&mesh.id);
+            let part = Part {
+                transform,
+                bounds,
+                coats,
+            };
+            parts.insert(mesh.id, part);
         }
         changed.parts = Arc::new(parts);
         changed.revision = next_generation();

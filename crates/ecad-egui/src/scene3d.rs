@@ -7,6 +7,7 @@ mod align;
 mod cache;
 mod camera;
 mod clip;
+mod coats;
 mod cube;
 pub(crate) mod cut;
 mod data;

@@ -416,6 +416,7 @@ impl Scene3dData {
             let part = instance::Part {
                 transform: mesh.transform,
                 bounds: mesh.bounds,
+                coats: other.coats(mesh),
             };
             parts.insert(id, part);
             let world = mul(placement.matrix(), &mesh.transform.map(f64::from));

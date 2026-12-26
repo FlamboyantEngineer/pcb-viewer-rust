@@ -136,7 +136,13 @@ impl Scene3dView {
         // There can be a thousand features to each of a thousand meshes.
         let meshes = self.data.meshes.iter().filter(|m| shown.has(m));
         let seen: HashSet<MeshId> = meshes.map(|m| m.id).collect();
-        out.retain(|f| f.shape.usable().is_ok() && self.is_on(f.id, |id| seen.contains(id)));
+        out.retain(|f| {
+            f.shape.usable().is_ok()
+                && self
+                    .finder
+                    .features
+                    .is_on(&self.data, f.id, |id| seen.contains(id))
+        });
         Ok(out)
     }
 

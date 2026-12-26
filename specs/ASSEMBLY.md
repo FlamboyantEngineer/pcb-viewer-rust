@@ -80,11 +80,13 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 ## PV-ASM-4 Faces and edges found in triangles
 
 - **4.1** `Features` finds planes, cylinders, straight edges and circles or arcs in the meshes of an
-  instance, once for all copies. They are `Certainty::Inferred`. Lines between triangles of one plane
+  instance, once for all copies of a model, whether they are instances or parts on one board. A copy that is
+  placed with a scale or mirrored is looked at by itself. They are `Certainty::Inferred`. Lines between triangles of one plane
   are no edges.
 - **4.2** Component models, the laminate, plated holes and bodies that are no board have features. Copper,
   mask, print and paste have none of their own: the face under them is the face of the board. The faces and
-  edges of a board lie at the height of the copper and mask on it, which is where the board touches others.
+  edges of a board lie at the height of the copper and mask on it, which is where the board touches others,
+  also in a scene from which those were left out (`filtered`).
 - **4.3** A plane faces out of its body. The rim of a flat face faces the way that face does.
 - **4.4** Chords that turn by more than 30 and up to 46 degrees, as those of a prism with eight sides, fit a
   circle and a polygon. Such a shape is `Ambiguous`, unless the mesh is shaded as round. Fewer sides are
