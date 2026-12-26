@@ -78,7 +78,6 @@ impl Scene3dView {
         if is_busy {
             return Err(AssemblyError::Busy);
         }
-        editing.hot = None;
         editing.align = Some(Session::default());
         Ok(())
     }

@@ -230,6 +230,11 @@ impl Scene3dView {
         }
     }
 
+    /// Whether the pointer is on the cube or on one of its arrows, as [`Self::click_cube`] found it.
+    pub(super) fn cube_has_pointer(&self) -> bool {
+        self.cube_hot.is_some() || self.cube_arrow_hot.is_some()
+    }
+
     /// Draws the cube over the scene.
     pub(super) fn paint_cube(&self, ui: &Ui, rect: Rect) {
         if !self.view_cube {

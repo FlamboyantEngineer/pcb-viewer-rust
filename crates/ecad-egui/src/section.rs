@@ -8,18 +8,18 @@
 //! # use std::sync::Arc;
 //! # use ecad_egui::{Scene3dData, Scene3dEvents, Scene3dView};
 //! use ecad_egui::section::{Facing, SectionPlane, layer_heights};
-//! use ecad_egui::Clip;
+//! use ecad_egui::{Clip, PlaneHandle};
 //!
 //! # let scene = Arc::new(Scene3dData::default());
 //! # let mut view = Scene3dView::new(Arc::clone(&scene));
 //! let mut section = SectionPlane { facing: Facing::Xz, offset: 2.0, ..SectionPlane::default() };
 //! let plane = section.plane()?;
 //! view.clip = Some(Clip::new(plane));
-//! view.plane_handle = Some(plane);
+//! view.plane_handle = Some(PlaneHandle::turning(plane));
 //! # let events = Scene3dEvents::default();
 //! // After `view.show`:
-//! if let Some(drag) = &events.plane_dragged {
-//!     section.follow(drag, &layer_heights(&scene));
+//! for event in &events.plane {
+//!     section.follow(event, &layer_heights(&scene));
 //! }
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```
