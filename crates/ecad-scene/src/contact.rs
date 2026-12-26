@@ -119,6 +119,13 @@ pub struct Clearances {
     pub report: Report,
 }
 
+impl Clearances {
+    /// The body that a number of [`Self::report`] stands for.
+    pub fn body(&self, number: pcb_scene3d::contact::BodyId) -> Option<BodyId> {
+        self.bodies.get(usize::try_from(number).ok()?).copied()
+    }
+}
+
 /// Checks all bodies of a scene with those of other instances, where they are now. Bodies of one instance are
 /// not checked with each other, as components stand on their own board.
 ///

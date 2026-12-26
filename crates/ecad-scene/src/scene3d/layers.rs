@@ -105,6 +105,12 @@ impl Default for InstanceLook {
 }
 
 impl InstanceLook {
+    /// Whether it leaves anything to be seen of a component of its own board, or with `None` of what
+    /// belongs to no component.
+    pub fn shows(&self, component: Option<usize>) -> bool {
+        self.seen(component) > 0.0
+    }
+
     /// How much is seen of one of its meshes, 0 when it is hidden.
     fn seen(&self, component: Option<usize>) -> f32 {
         let is_part_shown =

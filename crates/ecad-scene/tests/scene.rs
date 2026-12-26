@@ -5,7 +5,7 @@ use ecad_model::Board;
 use ecad_scene::assembly::{Features, Pose};
 use ecad_scene::contact::clearances;
 use ecad_scene::measure::{BodyId, BodyPart};
-use ecad_scene::{MemoryModels, OrbitCamera, Projection, Scene3dData, ray_box};
+use ecad_scene::{InstanceLook, MemoryModels, OrbitCamera, Projection, Scene3dData, ray_box};
 use pcb_scene3d::contact::{Class, Settings};
 use pcb_scene3d::math::translate;
 use pcb_scene3d::mesh::Mesh;
@@ -142,6 +142,35 @@ fn the_names_of_meshes_and_features_are_text_and_come_back() -> Result<(), Failu
     Ok(())
 }
 
+/// PV-V3D-7.1
+#[test]
+fn a_look_tells_what_it_leaves_to_be_seen() {
+    let seen = |look: InstanceLook| [None, Some(0), Some(1)].map(|c| look.shows(c));
+    let all = InstanceLook::default;
+    assert_eq!(seen(all()), [true; 3]);
+    let hidden_components = [1].into();
+    let without = InstanceLook {
+        hidden_components,
+        ..all()
+    };
+    assert_eq!(seen(without), [true, true, false]);
+    let bare = InstanceLook {
+        board_visible: false,
+        ..all()
+    };
+    assert_eq!(seen(bare), [false, true, true]);
+    let hidden = InstanceLook {
+        visible: false,
+        ..all()
+    };
+    assert_eq!(seen(hidden), [false; 3]);
+    let clear = InstanceLook {
+        opacity: 0.0,
+        ..all()
+    };
+    assert_eq!(seen(clear), [false; 3]);
+}
+
 /// PV-CONTACT-6.8
 #[test]
 fn clearances_name_the_near_pairs_of_different_instances() -> Result<(), Failure> {
@@ -156,6 +185,8 @@ fn clearances_name_the_near_pairs_of_different_instances() -> Result<(), Failure
         return Err("one pair is near".into());
     };
     assert_eq!(pair.bodies, [0, 1]);
+    assert_eq!(pair.bodies.map(|b| found.body(b)), [whole(1), whole(2)]);
+    assert_eq!(found.body(3), None);
     assert_eq!(pair.class, Class::WithinTolerance);
     assert_eq!(found.report.separated_by_box, 2);
 
@@ -208,9 +239,10 @@ fn clearances_leave_out_the_pairs_within_an_instance() -> Result<(), Failure> {
 #[cfg(feature = "serde")]
 mod saved {
     use super::{Failure, row};
-    use ecad_scene::assembly::{Features, Shape};
+    use ecad_scene::assembly::{Feature, Features, Shape};
     use ecad_scene::measure::{
-        Anchor, BodyId, BodyPart, Direction, Measurer, Quantity, Query, Spot, Subject,
+        Anchor, Annotations, BodyId, BodyPart, Direction, MeasureError, Measurer, Quantity, Query,
+        Spot, Subject,
     };
     use ecad_scene::section::{Facing, SectionPlane};
 
@@ -254,6 +286,45 @@ mod saved {
             assert!((before.value - after.value).abs() < 1e-9, "{query:?}");
             assert_eq!(query.rebound(&again, |_| None), None);
         }
+        Ok(())
+    }
+
+    /// PV-MEAS-7.13: a dimension comes back with its value, or with the reason why it has none.
+    #[test]
+    fn a_dimension_is_saved_with_its_value() -> Result<(), Failure> {
+        let scene = row(&[(1, 0.0), (2, 25.0)])?;
+        let mut features = Features::default();
+        let found = features.all(&scene, 1)?;
+        let is_edge = |f: &&Feature| matches!(f.shape, Shape::Line { .. });
+        let edge = found.iter().find(is_edge).ok_or("no edge")?.id;
+        let planes =
+            || (found.iter()).filter(|f| f.shape.normal().is_some_and(|n| n[2].abs() < 0.5));
+        let faces = planes().map(|f| Subject::Feature(f.id)).collect::<Vec<_>>();
+        let body = |i| BodyId::instance(&scene, i).map(Subject::Body);
+        let queries = [
+            Query::new(Quantity::Area, [faces[0]]),
+            Query::new(Quantity::Angle, faces[..2].iter().copied()),
+            Query::new(
+                Quantity::Distance,
+                [Spot::Start, Spot::End].map(|spot| Subject::Spot(edge, spot)),
+            ),
+            Query::new(
+                Quantity::Clearance,
+                [body(1), body(2)].into_iter().flatten(),
+            ),
+        ];
+        let mut dimensions = Annotations::default();
+        for query in &queries {
+            let measured = Measurer::default().measure(&scene, &mut features, query)?;
+            dimensions.add(&scene, measured);
+        }
+        assert_eq!(back(&dimensions.all().to_vec())?, dimensions.all());
+
+        let alone = std::sync::Arc::new(scene.filtered(|mesh| mesh.id.instance == 1));
+        dimensions.settle(&alone, &mut features);
+        let gone = dimensions.all().last().ok_or("no dimension")?;
+        assert_eq!(gone.result, Err(MeasureError::UnknownFeature));
+        assert_eq!(back(gone)?, *gone);
         Ok(())
     }
 
