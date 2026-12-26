@@ -106,7 +106,8 @@ impl Scene3dView {
         Ok(pose)
     }
 
-    /// Moves an instance to a pose, exactly as given and in no step. The geometry and the handles follow
+    /// Moves an instance to a pose that a person typed or chose, exactly as given and in no step. A lock
+    /// holds against it; [`Self::restore_instance_pose`] is for poses of the document. The geometry and the handles follow
     /// in the next frame. A pose that it has already is nothing new, so a host may write back what
     /// [`AssemblyEvent::Previewed`] told it. This works with assembly editing on and off.
     ///
@@ -118,6 +119,24 @@ impl Scene3dView {
             return Ok(());
         }
         self.free(instance)?;
+        self.restore_instance_pose(instance, pose)
+    }
+
+    /// Moves an instance to where the document of the host has it, as undo, a loaded file or a program
+    /// does. A lock keeps the hands of the user off and does not count here. In all else this is
+    /// [`Self::set_instance_pose`].
+    ///
+    /// # Errors
+    /// [`AssemblyError::Busy`] for the instance that a gesture moves, and those of
+    /// [`Scene3dData::set_instance_pose`](super::Scene3dData::set_instance_pose).
+    pub fn restore_instance_pose(
+        &mut self,
+        instance: u32,
+        pose: Pose,
+    ) -> Result<(), AssemblyError> {
+        if self.data.movable(instance)? == pose {
+            return Ok(());
+        }
         if self.moving() == Some(instance) {
             return Err(AssemblyError::Busy);
         }

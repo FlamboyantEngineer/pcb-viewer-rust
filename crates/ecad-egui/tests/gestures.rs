@@ -980,3 +980,24 @@ fn a_pivot_belongs_to_its_part_and_goes_with_it() {
         Err(AssemblyError::Fixed)
     );
 }
+
+/// PV-ASM-3.8
+#[test]
+fn the_document_moves_what_is_locked_and_the_user_does_not() {
+    let mut shown = Shown::editing();
+    let to = Pose::at([-10.0, 5.0, 0.0]);
+    shown.view.assembly.locked.insert(1);
+    let typed = shown.view.set_instance_pose(1, to);
+    assert_eq!(typed, Err(AssemblyError::Locked));
+    shown.view.restore_instance_pose(1, to).unwrap();
+    assert_eq!(shown.view.data().instance_pose(1), Some(to));
+    // Not out of the hand.
+    shown.view.assembly.locked.clear();
+    shown.frame();
+    let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
+    shown.press(at);
+    let busy = shown.view.restore_instance_pose(1, Pose::default());
+    assert_eq!(busy, Err(AssemblyError::Busy));
+    let other = shown.view.restore_instance_pose(2, Pose::default());
+    assert_eq!(other, Ok(()));
+}

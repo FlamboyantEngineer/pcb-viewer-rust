@@ -75,7 +75,9 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 - **3.7** The view writes how far a drag has gone beside its handle, in the unit chosen. `drag_state` tells
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have
-  no handles, and refuse a pose. One that is locked during its gesture goes back to where it began.
+  no handles, and refuse a pose of the user (`set_instance_pose`). The lock keeps hands off, not the document:
+  `restore_instance_pose` moves a locked instance too, for undo, a loaded file or a program. One that is locked
+  during its gesture goes back to where it began.
   An instance has no handles either while a plane shows its own ones to move and turn it.
 - **3.9** `set_data` with another scene ends a drag as cancelled and shows the instances where that scene has
   them. One that was made from the scene shown, and has the dragged instance where the drag showed it, does
