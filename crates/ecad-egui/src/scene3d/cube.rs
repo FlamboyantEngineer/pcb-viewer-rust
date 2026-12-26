@@ -12,6 +12,8 @@ use super::{OrbitCamera, Scene3dView, ViewPreset, cross, dot};
 
 /// The side of the square that the cube turns in, in points.
 const ROOM: f32 = 140.0;
+/// The least width and height of a view with a cube, in points.
+const SMALLEST: f32 = 200.0;
 /// Half a side of the cube in points: its corners, the axes and the arrows stay within the room.
 const HALF: f32 = 27.0;
 /// Where the lines of the axes run beside the cube, with half a side as 1.
@@ -234,6 +236,11 @@ impl Scene3dView {
         Rect::from_min_size(rect.right_top() + vec2(-ROOM - 6.0, 6.0), side)
     }
 
+    /// Whether the cube is shown in a view of this size. In a smaller one it would cover what it turns.
+    fn has_cube(&self, rect: Rect) -> bool {
+        self.view_cube && rect.size().min_elem() >= SMALLEST
+    }
+
     /// The sides of the cube that are seen, as their axes.
     fn seen_sides(&self) -> impl Iterator<Item = (&'static str, [CubePlace; 3])> {
         let (_, forward, _, _) = self.camera.basis();
@@ -284,7 +291,7 @@ impl Scene3dView {
     pub(super) fn click_cube(&mut self, ui: &Ui, rect: Rect) {
         self.cube_hot = None;
         self.cube_arrow_hot = None;
-        if !self.view_cube {
+        if !self.has_cube(rect) {
             return;
         }
         let room = Self::view_cube_room(rect);
@@ -330,7 +337,7 @@ impl Scene3dView {
 
     /// Draws the cube over the scene.
     pub(super) fn paint_cube(&self, ui: &Ui, rect: Rect) {
-        if !self.view_cube {
+        if !self.has_cube(rect) {
             return;
         }
         let painter = ui.painter_at(rect);
@@ -478,6 +485,17 @@ fn letters(name: &str) -> Vec<Vec<[f32; 2]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PV-V3D-3.8
+    #[test]
+    fn a_small_view_has_no_cube() {
+        let mut view = Scene3dView::new(std::sync::Arc::default());
+        let of = |w: f32, h: f32| Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+        assert!(!view.has_cube(of(400.0, 400.0)), "off at first");
+        view.view_cube = true;
+        assert!(view.has_cube(of(200.0, 400.0)));
+        assert!(!view.has_cube(of(190.0, 400.0)) && !view.has_cube(of(400.0, 190.0)));
+    }
 
     /// PV-V3D-3.8
     #[test]

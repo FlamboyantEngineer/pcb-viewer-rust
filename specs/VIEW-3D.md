@@ -84,7 +84,7 @@ and the test modules in those files.
 - **3.8** `Scene3dView::view_cube` shows a cube in the upper right corner that turns with the view. A click
   on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
   along the diagonal, as `OrbitCamera::look_from` does. The front is −Y. The view keeps its target and its
-  distance and gets nothing of the click. Off by default.
+  distance and gets nothing of the click. A view under 200 points wide or high has no cube. Off by default.
 - **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), each on the way to its name. They always
   leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
   view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
@@ -107,7 +107,7 @@ and the test modules in those files.
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted and keep their transparency. `shown_selection` tells which are
   seen so: a part without a model or on a hidden layer is not.
-- **4.5** `wireframe` draws component models as the edges of their triangles, without faces, in a
+- **4.5** `wireframe` draws component models, and bodies that are no part of a board, as the edges of their triangles, without faces, in a
   colour that shows on the background. The board stays solid and hides what is behind it. Parts are
   still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
@@ -125,6 +125,8 @@ and the test modules in those files.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
 - **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
   of a cut stay solid.
+- **4.12** `scene_controls` (feature `legend`) draws the buttons that all 3D views share: `Fit to view`,
+  `Orthographic` and `Wireframe`. A switch acts on the view, and the call says when one changed.
 
 ## PV-V3D-5 Models in the background
 

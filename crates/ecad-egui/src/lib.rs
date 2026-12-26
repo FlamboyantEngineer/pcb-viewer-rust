@@ -92,7 +92,7 @@ pub use scene3d::{
     SceneLayer, SceneState, triangles_text,
 };
 #[cfg(feature = "legend")]
-pub use scene3d::{scene_legend, scene_legend_within};
+pub use scene3d::{scene_controls, scene_legend, scene_legend_within};
 pub use section::{Section, SectionEvents, SectionPlane, SectionView, section_controls};
 
 /// Whether a view takes the keys pressed: the one under the pointer and the one that has the

@@ -44,7 +44,7 @@ pub use handle::PlaneDrag;
 pub use highlight::{HighlightedMesh, MeshHighlight};
 pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
-pub use legend::{scene_legend, scene_legend_within};
+pub use legend::{scene_controls, scene_legend, scene_legend_within};
 pub use marks::{Overlay3d, SceneContext};
 pub use measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 pub use net::{NetHighlighter, NetOverlay};
@@ -918,10 +918,12 @@ pub struct Uploads {
     pub values: u64,
 }
 
-/// Whether a mesh is drawn as the edges of its triangles. A fully transparent model has no faces to
+/// Whether a mesh is drawn as the edges of its triangles: that of a component or of a body beside the
+/// board, but not the board. A fully transparent model has no faces to
 /// see, and gets no lines either.
 fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
-    wireframe && m.component.is_some() && m.color[3] > 0.0
+    let is_model = m.component.is_some() || m.surface == Surface::Model;
+    wireframe && is_model && m.color[3] > 0.0
 }
 
 /// A point of the view with all that decides what is seen there ([`Scene3dView::pick_key`]).
@@ -990,7 +992,7 @@ pub struct Scene3dView {
     /// The layers shown and hidden, of the board and of a highlighted net alike. Changing them
     /// uploads nothing. [`Self::layer_rows`] lists the ones the scene has.
     pub layers: LayerVisibility,
-    /// Draw component models as the edges of their triangles, seen through.
+    /// Draw component models and other bodies as the edges of their triangles, seen through.
     pub wireframe: bool,
     /// Background colour.
     pub background: Color32,
@@ -1014,7 +1016,7 @@ pub struct Scene3dView {
     handle_hot: Option<handle::Grip>,
     /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
     /// corner turns the camera there within half a second. The axes X, Y and Z are beside it, or arrows when the view is straight at a
-    /// side. Off at first.
+    /// side. A view that is too small for it has none. Off at first.
     pub view_cube: bool,
     cube_hot: Option<CubePlace>,
     cube_arrow_hot: Option<CubeArrow>,
@@ -1696,17 +1698,22 @@ mod selection_tests {
         assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
     }
 
-    /// PV-V3D-4.5: only visible component models are drawn as lines, faded with the scene.
+    /// PV-V3D-4.5: only visible models are drawn as lines, faded with the scene. The board is not.
     #[test]
-    fn a_wireframe_is_of_the_components_only() {
+    fn a_wireframe_is_of_the_models_only() {
         let part = mesh(Some(1), 0.0);
         let mut view = Scene3dView::new(Arc::default());
         assert_eq!(view.look().lines(&part, part.color), None);
         view.wireframe = true;
         let lines = view.look().lines(&part, part.color);
         assert!(lines.is_some());
-        let board = mesh(None, 0.0);
-        assert_eq!(view.look().lines(&board, board.color), None);
+        let body = mesh(None, 0.0);
+        assert!(view.look().lines(&body, body.color).is_some());
+        for surface in [Surface::Laminate, Surface::Mask, Surface::Copper] {
+            let mut board = mesh(None, 0.0);
+            board.surface = surface;
+            assert_eq!(view.look().lines(&board, board.color), None);
+        }
         let mut invisible = mesh(Some(1), 0.0);
         invisible.color[3] = 0.0;
         assert_eq!(view.look().lines(&invisible, invisible.color), None);
