@@ -14,7 +14,7 @@ use super::raster;
 use crate::assembly::LengthUnit;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
-use crate::field::pick::{Bound, Candidate, Picker, bind_planes};
+use crate::field::pick::{Bound, Candidate, Picker, bind_planes, probe};
 use crate::field::{FieldPlane, Pin, Probe, pins};
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData, english};
@@ -259,7 +259,7 @@ impl SectionView {
                 parts: vec![b],
             })
         });
-        let hit = (self.picker).probe(faces.chain(field), from, scaled(n, -1.0));
+        let hit = probe(&mut self.picker, faces.chain(field), from, scaled(n, -1.0));
         hit.map(|(_, probe)| probe.within(section.scene))
     }
 

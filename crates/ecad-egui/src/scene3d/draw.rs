@@ -12,7 +12,9 @@ use super::fields::FieldFrame;
 use super::layers::Filter;
 use super::look::{Look, is_drawn_as_lines, material};
 use super::vectors::VectorFrame;
-use super::{Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, Surface, cut, grow, normal_matrix};
+use super::{
+    BufferKey, Clip, CpuMesh, EMPTY_BOX, MeshId, Scene3dData, Surface, cut, grow, normal_matrix,
+};
 use crate::field::gpu::is_mirrored;
 
 /// Where a frame is seen from.
@@ -38,20 +40,6 @@ pub(super) struct Frame<'a> {
     pub filter: &'a Filter,
     pub fields: &'a FieldFrame,
     pub vectors: &'a VectorFrame,
-}
-
-/// Identity of a mesh's shared vertex and index buffers: placements of one model have
-/// the same key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct BufferKey(usize, usize);
-
-impl BufferKey {
-    pub(crate) fn of(m: &CpuMesh) -> Self {
-        Self(
-            Arc::as_ptr(&m.vertices).cast::<f32>().addr(),
-            Arc::as_ptr(&m.indices).cast::<u32>().addr(),
-        )
-    }
 }
 
 /// Whether a box lies wholly beyond one side of what a view-projection matrix shows. A box that
@@ -741,7 +729,7 @@ impl Batches {
 
 #[cfg(test)]
 mod tests {
-    use super::super::data::tests::{cube, mesh};
+    use super::super::fixture::{self, cube, mesh};
     use super::super::{HighlightedMesh, MeshHighlight, OrbitCamera, Projection, SceneLayer};
     use super::super::{Scene3dView, Shown};
     use super::*;
@@ -790,11 +778,7 @@ mod tests {
             grow(&mut bounds, m.bounds.0);
             grow(&mut bounds, m.bounds.1);
         }
-        Scene3dData {
-            meshes,
-            bounds,
-            ..Scene3dData::default()
-        }
+        fixture::scene(meshes, bounds)
     }
 
     /// The surface of a model is of a body, and any other of a board.
@@ -1116,7 +1100,7 @@ mod tests {
             },
             layers: LayerVisibility::default(),
             not_fitted: None,
-            looks: super::super::layers::Looks::default(),
+            looks: super::super::Looks::default(),
         }
     }
 

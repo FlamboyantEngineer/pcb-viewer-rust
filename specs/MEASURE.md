@@ -3,8 +3,9 @@
 Distances, clearances, angles, radii and areas in a 3D scene, by a call or with the pointer in the
 [3D view](VIEW-3D.md). Measuring changes nothing in the scene, and keeping dimensions is up to the host.
 
-Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`, `measure/` beside it and
-`scene3d/measure.rs`. Tests: in the first file, `crates/ecad-egui/tests/measure.rs` and
+Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `crates/ecad-scene/src/`, and
+`crates/ecad-egui/src/scene3d/measure.rs`. Tests: in the first file, `crates/ecad-scene/tests/scene.rs`,
+`crates/ecad-egui/tests/measure.rs` and
 `measure-viewer --check`.
 
 ## PV-MEAS-1 The least distance
@@ -140,10 +141,12 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 - **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Dimensions` keeps the
   values, for a scene, its features and settings (`MeasureSite`). `Dimensions::settle` waits for values that are
   pending. The view hands its clicks to the same types.
+- **7.13** With the feature `serde` a `Query` and an `Annotation` are saved. In a scene that was built again
+  `Query::rebound` gives the same query with the instances and revisions of there, or nothing when an instance is
+  gone. For how long the names in it are valid is in PV-ASM-4.8.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
-dimensions saves `Annotation::query` in a form of its own and gives it back to `annotate`; revisions
-hold for one session only, so it has to name the instances again.
+dimensions saves `Annotation::query`, and after loading gives it to `annotate` as `Query::rebound` returns it (7.13).
 
 ```rust
 use ecad_egui::Scene3dView;

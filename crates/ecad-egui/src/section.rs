@@ -24,12 +24,13 @@
 //! # Ok::<(), ecad_field::FieldError>(())
 //! ```
 
-mod control;
+mod controls;
 mod faces;
 mod raster;
 mod view;
 
 pub(crate) use view::paint_bar;
 
-pub use control::{Facing, LayerHeight, SectionPlane, layer_heights, section_controls};
+pub use controls::section_controls;
+pub use ecad_scene::section::*;
 pub use view::{Section, SectionEvents, SectionView};

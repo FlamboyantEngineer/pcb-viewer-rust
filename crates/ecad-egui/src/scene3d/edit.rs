@@ -203,11 +203,7 @@ impl Scene3dView {
     /// The drag of an instance under way.
     pub fn drag_state(&self) -> Option<DragState> {
         let drag = self.dragged()?;
-        Some(DragState {
-            instance: drag.instance,
-            handle: drag.handle,
-            travel: drag.travel,
-        })
+        Some(DragState::new(drag.instance, drag.handle, drag.travel))
     }
 
     /// A point of the screen where a handle of the selected instance can be taken hold of, as in the last
@@ -518,10 +514,9 @@ impl Scene3dView {
 
     /// The box around an instance.
     fn paint_box(&self, painter: &Painter, instance: u32) {
-        let (low, high) = self.data.instance_box(instance);
-        if low[0] > high[0] {
+        let Some((low, high)) = self.data.instance_own_bounds(instance) else {
             return;
-        }
+        };
         let place = self.data.instance_transform(instance);
         let lines = box_lines(|p| place.point(p), low.map(f64::from), high.map(f64::from));
         for line in lines {

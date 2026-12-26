@@ -4,10 +4,10 @@ Cutting a scene open, values on planes through it, lines of equal value and valu
 calculations are in `ecad-field` and need no renderer. `ecad-egui` draws them in
 [the 3D view](VIEW-3D.md) and in a flat view of the section.
 
-Sources: `crates/ecad-field/src/` (`volume.rs`, `contour.rs`, `cut.rs`, `profile.rs`) and
-`crates/ecad-egui/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `scene3d/handle.rs`,
-`field/plane.rs`, `section/`). Tests: the test modules in those files and
-`crates/ecad-egui/tests/sections.rs`.
+Sources: `crates/ecad-field/src/` (`volume.rs`, `contour.rs`, `cut.rs`, `profile.rs`),
+`crates/ecad-scene/src/` (`scene3d/clip.rs`, `scene3d/cut.rs`, `scene3d/cut/`, `section.rs`) and
+`crates/ecad-egui/src/` (`scene3d/handle.rs`, `field/plane.rs`, `section/`). Tests: the test modules in
+those files, `crates/ecad-scene/tests/scene.rs` and `crates/ecad-egui/tests/sections.rs`.
 
 Places are in the scene, in millimetres with Z up. A plane has a normal; "in front" is the side it
 points to.
@@ -155,6 +155,7 @@ points to.
 - **26.7** The handles take the primary button only, as those of an instance do (PV-ASM-3.4), and a drag ends in the
   same ways (PV-ASM-3.6). The wheel and the other buttons over a handle are the camera's. While faces are chosen,
   in align and Measure mode, the frame stays and has no handles.
+- **26.8** With the feature `serde` a `SectionPlane` is saved. What a file lacks has its default.
 
 ## PV-FIELD-27 The section view
 

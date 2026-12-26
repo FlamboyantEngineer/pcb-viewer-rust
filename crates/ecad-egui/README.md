@@ -6,6 +6,9 @@ Features, all off by default: `liberation-fonts` (bundled fonts, 0.8 MB), `step`
 the `truck` crates), `images` (PNG, JPEG and BMP pictures on sheets), `legend` (layer lists for
 both views and the view of library parts, needs the `rusty-components` checkout), `serde` (saves the camera and the layers).
 
+The 3D scenes, alignment and measuring come from [`ecad-scene`](../ecad-scene/README.md), for programs that have
+no window. Its types are here under paths of this crate too.
+
 - Specification: [VIEW-2D](../../specs/VIEW-2D.md), [VIEW-3D](../../specs/VIEW-3D.md),
   [FIELDS](../../specs/FIELDS.md),
   [FIELDS-SECTIONS](../../specs/FIELDS-SECTIONS.md),

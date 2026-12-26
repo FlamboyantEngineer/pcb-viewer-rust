@@ -9,7 +9,7 @@ use super::gizmo::{pos, spot};
 use super::hold::{Hold, Lens};
 use super::instance::corners;
 use super::press::{Grip, Press};
-use super::{HandlesOf, Scene3dData, Scene3dLook, Scene3dView};
+use super::{HandlesOf, PlaneEvent, Scene3dData, Scene3dLook, Scene3dView};
 use crate::assembly::{LengthStep, Snap, trimmed};
 
 /// How far from its middle a handle can be taken hold of, in points.
@@ -68,39 +68,6 @@ impl PlaneHandle {
             ..Self::new(plane)
         }
     }
-}
-
-/// What the handles of a plane did.
-///
-/// `Began`, any number of `Previewed`, then one of `Committed` and `Cancelled` make a drag. A commit is one
-/// step for an undo history. The view moves nothing itself: it goes on from the plane that the host puts in
-/// [`Scene3dView::plane_handle`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub enum PlaneEvent {
-    /// A handle was taken hold of.
-    Began,
-    /// The plane is dragged to another place or direction.
-    Previewed {
-        /// Where the hand has it: moved along its normal from where the drag began, or turned about the
-        /// place of its handles.
-        plane: Plane,
-        /// The millimetres that a hand's inaccuracy covers at this zoom: how near a plane has to come to
-        /// something to snap to it.
-        reach: f64,
-    },
-    /// The handle was let go.
-    Committed {
-        /// Where the plane was before.
-        from: Plane,
-        /// Where the hand left it, as the last preview. A host that snaps knows better where it is.
-        to: Plane,
-    },
-    /// The drag ended without a change, by Escape, by the host, or because nothing was moved.
-    Cancelled {
-        /// The plane as it was before.
-        plane: Plane,
-    },
 }
 
 /// Which handle of a plane.

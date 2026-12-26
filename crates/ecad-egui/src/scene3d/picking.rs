@@ -9,16 +9,6 @@ use super::{CpuMesh, MeshId, Scene3dData, Surface};
 use crate::field::Surroundings;
 use crate::field::pick::{Candidate, Picker, slack};
 
-/// The corners of one of a mesh's triangles, in the mesh's own frame.
-pub(crate) fn face(mesh: &CpuMesh, indices: [u32; 3]) -> Option<[[f32; 3]; 3]> {
-    let vertex = |index: u32| {
-        let i = index as usize * 6;
-        mesh.vertices.get(i..i + 3)?.first_chunk().copied()
-    };
-    let [a, b, c] = indices;
-    Some([vertex(a)?, vertex(b)?, vertex(c)?])
-}
-
 /// The visible surface at a point of a view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -124,8 +114,7 @@ impl FieldFrame {
 mod tests {
     use super::*;
     use crate::scene3d::cut::CutFrame;
-    use crate::scene3d::layers::LayerVisibility;
-    use crate::scene3d::{Shown, m32};
+    use crate::scene3d::{LayerVisibility, Looks, Shown, m32};
     use pcb_scene3d::{math::IDENTITY, mesh::Mesh};
 
     const ALL: Shown = Shown {
@@ -134,7 +123,17 @@ mod tests {
         copper: true,
     };
 
-    impl Scene3dData {
+    trait PickComponent {
+        fn pick_component(
+            &self,
+            origin: [f32; 3],
+            dir: [f32; 3],
+            shown: &Filter,
+            cut: &CutFrame,
+        ) -> Option<usize>;
+    }
+
+    impl PickComponent for Scene3dData {
         fn pick_component(
             &self,
             origin: [f32; 3],
@@ -155,7 +154,7 @@ mod tests {
             shown,
             layers: LayerVisibility::default(),
             not_fitted: None,
-            looks: super::super::layers::Looks::default(),
+            looks: Looks::default(),
         }
     }
 

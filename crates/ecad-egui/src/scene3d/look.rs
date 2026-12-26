@@ -154,8 +154,49 @@ pub(super) fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4],
 mod tests {
     use super::*;
     use crate::scene3d::Scene3dView;
-    use crate::scene3d::data::tests::mesh;
+    use crate::scene3d::Surface;
+    use crate::scene3d::fixture::mesh;
     use std::sync::Arc;
+
+    #[test]
+    fn the_shader_numbers_the_finishes_as_the_scene_does() {
+        let source = include_str!("scene.frag");
+        for (name, surface) in [
+            ("MODEL", Surface::Model),
+            ("LAMINATE", Surface::Laminate),
+            ("FLEX_LAMINATE", Surface::FlexLaminate),
+            ("COPPER", Surface::Copper),
+            ("MASK", Surface::Mask),
+            ("COVERED_COPPER", Surface::CoveredCopper),
+            ("GOLD", Surface::Gold),
+            ("TIN", Surface::Tin),
+            ("SILKSCREEN", Surface::Silkscreen),
+            ("SOLDER_PASTE", Surface::SolderPaste),
+            ("VIA_FILL", Surface::ViaFill),
+        ] {
+            let declaration = format!("const int {name} = {};", surface as i32);
+            assert!(source.contains(&declaration), "{declaration}");
+        }
+    }
+
+    #[test]
+    fn a_selected_component_is_tinted_and_the_board_keeps_its_colour() {
+        let coloured = |component| {
+            let mut mesh = mesh(component, 0.0);
+            mesh.color = [17, 31, 184, 210].map(|v: u8| f32::from(v) / 255.0);
+            mesh
+        };
+        let bytes = |mesh, selected: &[usize]| {
+            let selected = selected.iter().copied().collect();
+            material(mesh, &selected)
+                .0
+                .map(|v| (v * 255.0).round() as u8)
+        };
+        let (board, part) = (coloured(None), coloured(Some(0)));
+        assert_eq!(bytes(&board, &[0]), [17, 31, 184, 210]);
+        assert_eq!(bytes(&part, &[]), [17, 31, 184, 210]);
+        assert_eq!(bytes(&part, &[0])[..3], [166, 77, 255]);
+    }
 
     #[test]
     fn a_net_highlight_tints_its_copper_and_fades_the_rest() {

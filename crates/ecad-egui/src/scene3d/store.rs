@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use egui_glow::glow::{self, HasContext as _};
 
-use super::CpuMesh;
-use super::draw::BufferKey;
+use super::{BufferKey, CpuMesh};
 use crate::glsl::{ContextId, filled};
 
 /// A GL object of a dropped view, freed by the next paint on its context.
@@ -228,7 +227,7 @@ pub(super) mod tests {
     fn a_mesh_is_freed_when_the_last_view_lets_go_of_it() {
         let (here, other) = (Arc::new(1_u8), Arc::new(2_u8));
         let (context, other) = (ContextId::of(&here), ContextId::of(&other));
-        let mesh = super::super::data::tests::mesh(None, 0.0);
+        let mesh = super::super::fixture::mesh(None, 0.0);
         let key = BufferKey::of(&mesh);
         let first = pretend(&context, &mesh, 1);
         assert!(Resident::find(&other, key).is_none(), "another context");

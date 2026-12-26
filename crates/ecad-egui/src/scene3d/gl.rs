@@ -7,12 +7,10 @@ use std::sync::{Arc, Weak};
 
 use egui_glow::glow::{self, HasContext as _};
 
-use super::CpuMesh;
-use super::draw::{
-    self, Batch, Batches, Boxes, BufferKey, Draw, Frame, Pass, Row, Setting, Shading, Sides,
-};
+use super::draw::{self, Batch, Batches, Boxes, Draw, Frame, Pass, Row, Setting, Shading, Sides};
 use super::order::see_through;
 use super::store::{Orphan, Resident, abandon, bytes_of, free_orphans};
+use super::{BufferKey, CpuMesh};
 use crate::field::Surroundings;
 use crate::field::gpu::FieldGpu;
 use crate::field::vectors::gpu::VectorGpu;
@@ -394,7 +392,10 @@ impl Gpu {
 
     /// Brings the buffers up to what a frame shows, as far as [`BUDGET`] allows.
     fn upload(&mut self, gl: &Arc<glow::Context>, context: &ContextId, frame: &Frame<'_>) {
-        let generation = (frame.data.generation, frame.net.map_or(0, |n| n.generation));
+        let generation = (
+            frame.data.generation(),
+            frame.net.map_or(0, super::Scene3dData::generation),
+        );
         // Meshes can be edited in place, so the generations alone do not tell.
         let is_known = self.generation == generation
             && !self.is_waiting()
@@ -629,7 +630,7 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene3d::data::tests::mesh;
+    use crate::scene3d::fixture::mesh;
 
     #[test]
     fn placements_of_one_model_share_one_gpu_buffer() {
@@ -697,7 +698,7 @@ mod tests {
 /// hands every object it made to the sweep of its context, and only of its context.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod orphan_tests {
-    use super::super::data::tests::mesh;
+    use super::super::fixture::mesh;
     use super::super::store::take_orphans;
     use super::super::store::tests::{id, pretend};
     use super::{

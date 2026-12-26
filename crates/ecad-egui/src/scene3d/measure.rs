@@ -62,6 +62,7 @@ fn suited(filter: PickFilter, quantity: Quantity) -> (PickFilter, FeatureFilter)
         (PickFilter::Points | PickFilter::Edges, _) => (filter, FeatureFilter::Edges),
         (PickFilter::Faces, _) => (filter, FeatureFilter::Faces),
         (PickFilter::Axes | PickFilter::Bodies, _) => (filter, FeatureFilter::All),
+        _ => edges_and_faces,
     }
 }
 
@@ -216,18 +217,17 @@ impl Scene3dView {
                     f.filter(has_axis).map(|f| Subject::Axis(f.id))
                 })
                 .map_err(MeasureError::from),
-            PickFilter::Auto | PickFilter::Edges | PickFilter::Faces => (self
-                .feature_under(rect, shown, at, features))
-            .map(|f| {
-                let feature = f?;
-                let corner = (has_corners)
-                    .then(|| self.corner_near(rect, shown, &feature, at))
-                    .flatten();
-                Some(corner.map_or(Subject::Feature(feature.id), |spot| {
-                    Subject::Spot(feature.id, spot)
-                }))
-            })
-            .map_err(MeasureError::from),
+            _ => (self.feature_under(rect, shown, at, features))
+                .map(|f| {
+                    let feature = f?;
+                    let corner = (has_corners)
+                        .then(|| self.corner_near(rect, shown, &feature, at))
+                        .flatten();
+                    Some(corner.map_or(Subject::Feature(feature.id), |spot| {
+                        Subject::Spot(feature.id, spot)
+                    }))
+                })
+                .map_err(MeasureError::from),
         };
         if found == Err(MeasureError::Pending) {
             return found;
@@ -475,26 +475,15 @@ impl Scene3dView {
                     return;
                 };
                 self.paint_feature(painter, &feature, color);
-                let spot = match (subject, feature.shape) {
-                    (Subject::Spot(_, spot), shape) => spot.of(&shape),
-                    (
-                        Subject::Axis(_),
-                        Shape::Circle {
-                            center: point,
-                            axis,
-                            radius,
-                        }
-                        | Shape::Cylinder {
-                            point,
-                            axis,
-                            radius,
-                        },
-                    ) => {
-                        let reach = scaled(axis, radius * 3.0);
-                        let ends = (sub(point, reach), add(point, reach));
-                        self.segment(painter, ends.0, ends.1, 1.5, color);
-                        return;
-                    }
+                let round = feature.shape.axis().zip(feature.shape.radius());
+                if let (Subject::Axis(_), Some(((point, axis), radius))) = (subject, round) {
+                    let reach = scaled(axis, radius * 3.0);
+                    let ends = (sub(point, reach), add(point, reach));
+                    self.segment(painter, ends.0, ends.1, 1.5, color);
+                    return;
+                }
+                let spot = match subject {
+                    Subject::Spot(_, spot) => spot.of(&feature.shape),
                     _ => None,
                 };
                 if let Some(spot) = spot {
@@ -511,6 +500,7 @@ impl Scene3dView {
                     self.segment(painter, a, b, 1.0, color);
                 }
             }
+            _ => {}
         }
     }
 
@@ -573,19 +563,22 @@ impl Scene3dView {
                 from,
                 corner: Some(corner),
                 to,
+                ..
             } => self.paint_arc(painter, rect, [*from, *corner, *to], color),
             Detail::Angle {
                 from,
                 corner: None,
                 to,
+                ..
             } => line(*from, *to, 1.8),
-            Detail::Radius { center, rim } => line(*center, *rim, 1.8),
-            Detail::Area { places } => {
+            Detail::Radius { center, rim, .. } => line(*center, *rim, 1.8),
+            Detail::Area { places, .. } => {
                 for p in places {
                     self.dot(painter, *p, color);
                 }
                 places.first().copied()
             }
+            _ => None,
         }
     }
 

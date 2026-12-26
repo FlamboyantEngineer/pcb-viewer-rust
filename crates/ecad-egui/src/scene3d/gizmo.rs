@@ -23,11 +23,9 @@ const SHAFT_TOUCH: f32 = 7.0;
 /// Points between the corners an arc is drawn with.
 const PIECES: u32 = 24;
 
-impl Axis {
-    /// The other two, in the order in which a turn goes from one to the other.
-    fn others(self) -> [V3; 2] {
-        [1, 2].map(|k| Self::ALL[(self.index() + k) % 3].direction())
-    }
+/// The other two, in the order in which a turn goes from one to the other.
+fn others(axis: Axis) -> [V3; 2] {
+    [1, 2].map(|k| Axis::ALL[(axis.index() + k) % 3].direction())
 }
 
 /// The handles as they are in a frame.
@@ -182,7 +180,7 @@ impl Scene3dView {
             // One that points at the eye is only its tip, over the pivot.
             let on = |part: f64| seen(add(pivot, scaled(way, reach * part)));
             arrows[axis.index()] = [on(FOOT)?, on(1.0)?];
-            let [u, v] = axis.others();
+            let [u, v] = others(axis);
             // In the quarter nearest to the eye. There the three arcs lie side by side, and elsewhere over
             // each other.
             let first = match (dot(u, sight) <= 0.0, dot(v, sight) <= 0.0) {
@@ -222,7 +220,7 @@ impl Scene3dView {
                 let sight = lens.sight(pivot);
                 let near =
                     |v: V3| scaled(v, -dot(v, sight).signum() * std::f64::consts::FRAC_1_SQRT_2);
-                let [u, v] = axis.others().map(near);
+                let [u, v] = others(axis).map(near);
                 let on = add(pivot, scaled(add(u, v), gizmo.reach * ARC));
                 Hold::around(lens, pivot, axis.direction(), on, at)
             }

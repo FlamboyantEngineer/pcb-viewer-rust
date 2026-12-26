@@ -232,7 +232,7 @@ impl Scene3dView {
             if let Some((low, high)) = self.data.components.get(&part) {
                 grow(&mut around, *low);
                 grow(&mut around, *high);
-                match self.data.sides.get(&part) {
+                match self.data.mounted_side(part) {
                     Some(Side::Top) => sides[0] = true,
                     Some(Side::Bottom) => sides[1] = true,
                     None => {}
