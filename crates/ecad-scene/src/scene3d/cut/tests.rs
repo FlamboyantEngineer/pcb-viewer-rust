@@ -117,14 +117,20 @@ fn a_highlighted_net_is_cut_with_the_layers_that_are() {
         named(&["copper_top", "copper_bottom"]),
         named(&["copper_bottom", "copper_top"]),
     );
+    let mut all = board.clone();
+    all.append(&board, &Transform::IDENTITY, 1, 0).unwrap();
     let cut = |clip: &Clip| {
         let mut cuts = Cuts::default();
-        cuts.update(Some(clip), &board, Some(&net));
+        cuts.update(Some(clip), &all, Some(&net));
         [0, 1, 2].map(|i| cuts.frame.of_overlay(i).is_some())
     };
     assert_eq!(cut(&level(0.5)), [true, true, false]);
     let top = level(0.5).only([board.meshes[0].id]);
     assert_eq!(cut(&top), [false, true, false]);
+    // Another board beside that of the net has layers with the same names.
+    let mut other = all.meshes.iter().map(|m| m.id);
+    let other = other.find(|id| id.instance == 1).unwrap();
+    assert_eq!(cut(&level(0.5).only([other])), [false; 3]);
 }
 
 fn square(r: f64) -> Vec<[f64; 2]> {
