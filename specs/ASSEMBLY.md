@@ -213,8 +213,8 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
   another one. The mode stays on.
 - **7.4** With both chosen the instance is shown where it goes, worked out from where it was at the start.
   The gesture has its `Began` with the first source. `apply_align` ends it with one `Committed`; the mode stays on, with the same options and
-  nothing picked. Escape and `cancel_gesture` put the instance back at every step and drop what was picked, and
-  with nothing picked they end the mode. They put it back also after `set_data` with a scene that was made from the one shown (3.9). Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
+  nothing picked. Escape and `cancel_gesture` put the instance back at every step and drop what was picked.
+  With nothing picked Escape ends the mode, and `cancel_gesture` does nothing. They put it back also after `set_data` with a scene that was made from the one shown (3.9). Escape in a text field is left to that field. Nothing ties the parts together afterwards: when
   the target moves later, the aligned instance stays.
 - **7.5** Relation, offset and direction (`set_alignment`) can change at every step. Two features that cannot
   have the relation stay picked, without a result.

@@ -128,7 +128,8 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/
 - **6.7** `ContactPanel::unit` and `PairLook::unit` choose what is written in: millimetres, inches or mils.
   Lengths and areas have the digits that count, as in [MEASURE.md](MEASURE.md).
 - **6.8** `ecad_scene::contact::clearances` checks a whole scene in one call, without a window: each body with those
-  of other instances, where they are now. It gives the report and the names of the bodies as for measuring. Bodies
+  of other instances, where they are now. It gives the report and the names of the bodies as for measuring;
+  `Clearances::body` turns a number of the report into such a name. Bodies
   without usable geometry are in the report with the reason. Bodies of one instance are not checked with each other.
 
 ## PV-CONTACT-7 Size

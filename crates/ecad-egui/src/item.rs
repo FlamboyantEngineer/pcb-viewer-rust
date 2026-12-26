@@ -67,9 +67,9 @@ pub struct ItemEvents {
 /// Draws the controls of a host in the pane of a footprint, see [`ItemPanes::footprint`].
 pub type FootprintControls<'a> = dyn FnMut(&mut Ui, &mut DrawingView) + 'a;
 
-/// What a host adds to the panes of an [`ItemView`] in one frame, for [`ItemView::show_with`].
+/// What a host adds to the panes of an [`ItemView`] in one frame, for [`ItemView::show_with`]. End a literal
+/// with `..ItemPanes::default()`, for more can be added.
 #[derive(Default)]
-#[non_exhaustive]
 pub struct ItemPanes<'a> {
     /// The pads that the selected pins connect to, as indices into the pads of the footprint's board. They are
     /// highlighted in the footprint, and come into view with a new selection.

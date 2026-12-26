@@ -217,7 +217,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
 
 - **7.1** `Scene3dView::set_instance_look` and `set_instance_looks` take an `InstanceLook` for each instance by
   its number: `visible`, `opacity`, `pickable`, `board_visible` and `hidden_components`. An instance without one is
-  shown whole. A look uploads nothing and makes no other scene: the revision, the selection and a drag stay.
+  shown whole. `InstanceLook::shows` answers without a view whether a component, or what belongs to none, is seen.
+  A look uploads nothing and makes no other scene: the revision, the selection and a drag stay.
   `Scene3dView::fit` frames what no look hides. Give `set_data` a scene only when the geometry is another one.
 - **7.2** An instance that is hidden keeps its selection and has neither handles nor a box until it is shown again.
 - **7.3** `opacity` from 0 to 1 multiplies that of the meshes, of the faces of their cuts and of the surroundings of

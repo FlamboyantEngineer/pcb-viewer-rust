@@ -22,7 +22,7 @@ These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, 
 - **Saved with a view**: `SceneState`, `ViewState`, `ReviewState`, `SavedClip`, `SavedLayer`, `SavedPlane`,
   `SavedVectors`, `SavedPin`.
 - **Settings**, made with `default()` and changed by assignment: `OrbitCamera`, `AssemblySettings`,
-  `MeasureSettings`, `ItemPanes`. `Alignment` has `new`, `with_offset` and `with_reversed` too.
+  `MeasureSettings`. `Alignment` has `new`, `with_offset` and `with_reversed` too.
 - **Enums**: `AssemblyEvent`, `AlignStep`, `FeatureFilter`, `FeatureKind`, `FeaturePart`, `Certainty`, `Shape`,
   `Handle`, `MeasureEvent`, `MeasureError`, `PickFilter`, `Quantity`, `Spot`, `Subject`, `BodyPart`, `Unit`, `Method`,
   `ViewPreset`, `Surface`, `NetOverlay`, `MaterialEvent`, `Coloring`, `Others`, `RegionState`, `Problem`, `Link`,
@@ -47,6 +47,9 @@ camera.projection = Projection::Parallel;
 | `SceneContext::component: Option<usize>` | `SceneContext::hit: Option<Hit>` |
 | `clicked == Some(None)` for a click on a body that is no component | `Some(Some(hit))` with `hit.component == None`; `Some(None)` is empty space only |
 | `Scene3dEvents::response` has clicks on the view cube | It has no hover and no click where the cube has the pointer, and no hover while the camera turns |
+
+`hovered` and `double_clicked` are `Some` for the board and for the body of a part too, where they were `None`
+before. A program that only asks `is_some()` or uses `and` compiles as it did: let it ask for `hit.component`.
 
 A `Hit` has the mesh with its instance, the component, the place in the scene and whether it is a cut face.
 
@@ -102,7 +105,8 @@ fn section_of(ui: &mut egui::Ui, view: &mut Scene3dView, section: &mut SectionPl
 | `OrbitCamera::{orbit, pan}` take an `egui::Vec2` | They take what goes into `[f32; 2]`, which an `egui::Vec2` does. `x.into()` as the argument needs a type |
 
 New: `Scene3dView::look` has the colours, sizes and words of the cube, the handles, the picks and the dimensions,
-and `Scene3dView::set_instance_look` hides or fades an instance without another scene.
+and `Scene3dView::set_instance_look` hides or fades an instance without another scene. `InstanceLook::shows` tells
+without a view what is left to be seen.
 
 ```rust
 use ecad_egui::assembly::LengthUnit;
@@ -126,7 +130,7 @@ fn set_up(view: &mut Scene3dView) {
 | --- | --- |
 | `Scene3dView::begin_align()` | `set_aligning(true)`. It ends a drag instead of answering `Busy` |
 | `apply_align()` ends the mode | The mode stays on; `set_aligning(false)` ends it, told as `AssemblyEvent::AlignEnded` |
-| `cancel_gesture()` ends the mode | It drops the picks, and ends the mode when there are none |
+| `cancel_gesture()` ends the mode | It drops the picks and the mode stays on; `set_aligning(false)` ends it, and so does Escape with nothing picked |
 | `align_state(&mut self)` | `align_state(&self)` |
 | `AlignState::{instance, from, source}` | `state.moving()`, which gives `Option<MovingPick { instance, from, source }>` |
 | `AlignState::{target, step}` | `state.target()`, `state.step()` |
@@ -221,7 +225,7 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 
 - **Without a window** (`ecad-scene`): `assembly::{AlignSession, AlignStage}` and
   `measure::{MeasureSession, MeasureStage, Annotations}` are the steps of the two tools; `contact::clearances` and
-  `contact::bodies_of` check a scene; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
+  `contact::bodies_of` check a scene, and `Clearances::body` names the bodies of a pair; `OrbitCamera::{eye, direction, basis, fit_aspect, fit_points}`, `ray_box` and
   `Scene3dData::{instance_bounds, instance_own_bounds, instance_transform, instance_pivot, settled_pose}` give its
   geometry.
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
