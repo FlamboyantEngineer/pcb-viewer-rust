@@ -62,8 +62,9 @@ Sources: `crates/ecad-draw/src/`. Tests: `crates/ecad-draw/tests/`, mainly `draw
   layer.
 - **2.12** `Board::outlines` and `cutouts` give the filled board area, `Drawing::substrate`. The outline
   layer shows the graphics on `Layer::BoardOutline`; without such graphics there is no outline line.
-- **2.13** A hole is dark when open, grey-beige when filled, copper-coloured when filled and capped, and
-  dark grey-brown when only plugged (`board::hole_color`). Mask over a hole does not change it.
+- **2.13** An open hole is dark when plated and cyan, KiCad's colour, when not: without copper around it a dark
+  hole would not show on a dark board. A closed hole is grey-beige when filled, copper-coloured when filled and
+  capped, and dark grey-brown when only plugged (`board::hole_color`). Mask over a hole does not change it.
 - **2.14** `Drawing::seen_from(board, &options)` turns a drawing into what `board_drawing` gives with
   these options, such as the other side. The layers change order, opacity and default visibility;
   their items are neither made again nor copied.

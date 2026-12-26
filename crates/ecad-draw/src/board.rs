@@ -58,8 +58,10 @@ pub fn layer_color(layer: Layer) -> Rgba {
     })
 }
 
-/// Colour of an open hole.
+/// Colour of an open plated hole, which its copper surrounds.
 const HOLE: u32 = 0x1a_1a1a;
+/// Colour of an open hole without plating, KiCad's: no copper has to set it off from the board.
+const NON_PLATED: u32 = 0x1a_c4d2;
 /// Colour of a hole filled with resin.
 const FILLED: u32 = 0xb9_b4a6;
 /// Colour of a filled hole with copper plated over it.
@@ -67,8 +69,9 @@ const CAPPED: u32 = 0xd8_a657;
 /// Colour of a hole that only a plug closes.
 const PLUGGED: u32 = 0x6f_6b63;
 
-/// Display colour of a hole by what closes it, `None` for an open one. Solder mask over a
-/// hole does not change it: the mask layers show that.
+/// Display colour of a hole by what closes it, `None` for an open one: a drawing then has the
+/// colour of the layer, or a brighter one where the hole is not plated. Solder mask over a hole
+/// does not change it: the mask layers show that.
 pub fn hole_color(protection: &ViaProtection) -> Option<Rgba> {
     if protection.capped {
         Some(CAPPED)
@@ -80,6 +83,11 @@ pub fn hole_color(protection: &ViaProtection) -> Option<Rgba> {
         None
     }
     .map(Rgba::hex)
+}
+
+/// The colour of a hole that differs from the one of its layer.
+fn own_hole_color(protection: ViaProtection, plated: bool) -> Option<Rgba> {
+    hole_color(&protection).or_else(|| (!plated).then(|| Rgba::hex(NON_PLATED)))
 }
 
 /// A readable default name for a layer.
@@ -343,6 +351,10 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
                         &finite_drill(d).contour(p.position, finite(p.rotation)),
                     )],
                 })
+                .color(own_hole_color(
+                    ViaProtection::default(),
+                    p.has_plated_hole(),
+                ))
                 .owner(Some(Owner::Pad(i))),
             );
         }
@@ -365,7 +377,7 @@ fn draw_board(board: &Board, options: &BoardOptions, mut drill: impl FnMut(Layer
             Item::new(Prim::Fill {
                 rings: vec![contour_pts(&finite_drill(h.drill).contour(h.position, 0.0))],
             })
-            .color(hole_color(&h.protection)),
+            .color(own_hole_color(h.protection, h.drill.plated)),
         );
     }
     if !holes.items.is_empty() {
