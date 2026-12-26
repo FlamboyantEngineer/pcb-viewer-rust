@@ -21,6 +21,7 @@ pub enum FeatureFilter {
 
 /// What a host sets for assembly editing. It takes effect at once and moves nothing.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct AssemblySettings {
     /// The steps of a drag.
     pub snap: Snap,
@@ -249,6 +250,7 @@ impl Axis {
 
 /// One of the six handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Handle {
     /// The arrow that moves along an axis.
     Move(Axis),

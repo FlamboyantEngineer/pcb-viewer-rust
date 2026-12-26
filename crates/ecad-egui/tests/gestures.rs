@@ -228,12 +228,10 @@ impl Dice {
 
     /// A camera anywhere around the origin, often straight at a side of the cube, rolled in every third.
     fn camera(&mut self, k: u32) -> OrbitCamera {
-        let mut camera = OrbitCamera {
-            distance: self.between(60.0, 600.0) as f32,
-            yaw: self.between(-180.0, 180.0) as f32,
-            pitch: self.between(-89.0, 89.0) as f32,
-            ..OrbitCamera::default()
-        };
+        let mut camera = OrbitCamera::default();
+        camera.distance = self.between(60.0, 600.0) as f32;
+        camera.yaw = self.between(-180.0, 180.0) as f32;
+        camera.pitch = self.between(-89.0, 89.0) as f32;
         if k.is_multiple_of(4) {
             let side = self.between(0.0, 6.0) as usize % 6;
             let sides = [
@@ -402,6 +400,7 @@ fn a_handle_of_an_instance_stays_under_the_pointer_from_every_side() {
                     let to = turned(sub(place, pivot), axis.direction(), 25.0);
                     shown.seen(add(pivot, to))
                 }
+                _ => panic!("no way is known for {handle:?}"),
             };
             shown.press(at);
             shown.to(at + (to - at) * 0.5);
@@ -414,7 +413,7 @@ fn a_handle_of_an_instance_stays_under_the_pointer_from_every_side() {
                     let off = now.map_or(0.0, |now| now.distance(to));
                     assert!(off < 8.0, "{k} {handle:?}: {off} points off");
                 }
-                Handle::Turn(_) => {
+                _ => {
                     assert!((travel - 25.0).abs() < 0.2, "{k} {handle:?}: {travel}");
                 }
             }
@@ -488,13 +487,12 @@ fn the_handles_of_a_plane_have_one_size_at_every_depth() {
         PlaneHandle::turning(across([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])),
     );
     // Close to the near end of a long scene, with the plane far behind it.
-    shown.view.restore_camera(OrbitCamera {
-        target: [180.0, 0.0, 2.0],
-        yaw: 10.0,
-        pitch: 12.0,
-        distance: 25.0,
-        ..OrbitCamera::default()
-    });
+    let mut camera = OrbitCamera::default();
+    camera.target = [180.0, 0.0, 2.0];
+    camera.yaw = 10.0;
+    camera.pitch = 12.0;
+    camera.distance = 25.0;
+    shown.view.restore_camera(camera);
     shown.frame();
     let middle = shown.grip(PlaneGrip::Move);
     for grip in TURNS {

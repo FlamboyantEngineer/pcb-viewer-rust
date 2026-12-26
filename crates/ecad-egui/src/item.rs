@@ -52,6 +52,7 @@ struct Unit {
 
 /// What happened in the panes of an [`ItemView`] in one frame.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ItemEvents {
     /// A click in the symbol: on the pin with this number, or on no pin.
     pub pin: Option<Option<String>>,
@@ -68,6 +69,7 @@ pub type FootprintControls<'a> = dyn FnMut(&mut Ui, &mut DrawingView) + 'a;
 
 /// What a host adds to the panes of an [`ItemView`] in one frame, for [`ItemView::show_with`].
 #[derive(Default)]
+#[non_exhaustive]
 pub struct ItemPanes<'a> {
     /// The pads that the selected pins connect to, as indices into the pads of the footprint's board. They are
     /// highlighted in the footprint, and come into view with a new selection.

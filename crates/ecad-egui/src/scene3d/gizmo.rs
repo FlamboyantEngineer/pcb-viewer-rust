@@ -103,6 +103,7 @@ impl Gizmo {
                 on.sort_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle)));
                 on
             }
+            _ => Vec::new(),
         };
         on.into_iter().find(|p| self.at(*p) == Some(handle))
     }
@@ -224,6 +225,7 @@ impl Scene3dView {
                 let on = add(pivot, scaled(add(u, v), gizmo.reach * ARC));
                 Hold::around(lens, pivot, axis.direction(), on, at)
             }
+            _ => None,
         }
     }
 }

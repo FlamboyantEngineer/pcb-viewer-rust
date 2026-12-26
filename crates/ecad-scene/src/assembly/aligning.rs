@@ -175,10 +175,10 @@ impl AlignSession {
         }
     }
 
-    /// Forgets the source and the target. The options stay.
-    pub fn drop_picks(&mut self) {
-        self.picks = Picks::None;
+    /// Forgets the source and the target, and tells whether there were any. The options stay.
+    pub fn cancel(&mut self) -> bool {
         self.problem = None;
+        !matches!(std::mem::take(&mut self.picks), Picks::None)
     }
 
     /// The options, what was picked and where the instance goes, with the features where they are in

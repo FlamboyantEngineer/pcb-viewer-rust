@@ -138,8 +138,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
   an edge with an end behind the eye is found, marked and measured. A dimension has its text at the middle
   of the part that is in the picture, and none when nothing of it is.
 - **7.11** Texts make room for each other within the picture, first upward and then downward.
-- **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Dimensions` keeps the
-  values, for a scene, its features and settings (`MeasureSite`). `Dimensions::settle` waits for values that are
+- **7.12** The steps need no view: `MeasureSession` takes the picks and has the state, and `Annotations` keeps the
+  values, for a scene, its features and settings (`MeasureStage`). `Annotations::settle` waits for values that are
   pending. The view hands its clicks to the same types.
 - **7.13** With the feature `serde` a `Query` and an `Annotation` are saved. In a scene that was built again
   `Query::rebound` gives the same query with the instances and revisions of there, or nothing when an instance is

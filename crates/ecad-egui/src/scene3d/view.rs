@@ -77,6 +77,7 @@ pub struct Scene3dEvents {
 
 /// Bytes of buffers and textures, as they were given to the driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct GpuMemory {
     /// The meshes of the scene, of a highlighted net and of cut faces.
     pub scene: usize,
@@ -109,6 +110,7 @@ impl Shown {
 /// Bytes that a [`Scene3dView`] has uploaded since it was opened, to see that a change costs what it
 /// should. Arrows and lines are not counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Uploads {
     /// Positions and triangles: of the scene, of cut faces and of the surfaces of fields.
     pub geometry: u64,

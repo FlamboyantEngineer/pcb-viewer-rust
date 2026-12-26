@@ -89,10 +89,8 @@ fn points_fill_a_view_of_any_shape() {
     });
     for projection in [Projection::Perspective, Projection::Parallel] {
         for aspect in [0.4, 1.0, 2.5] {
-            let mut camera = OrbitCamera {
-                projection,
-                ..OrbitCamera::default()
-            };
+            let mut camera = OrbitCamera::default();
+            camera.projection = projection;
             camera.fit_points(corners, aspect);
             let matrix = camera.view_proj(aspect, 1.0, 10_000.0);
             let farthest = corners.iter().fold(0.0_f32, |most, p| {

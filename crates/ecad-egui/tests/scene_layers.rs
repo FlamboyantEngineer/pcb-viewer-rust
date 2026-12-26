@@ -304,9 +304,10 @@ fn the_saved_state_is_readable_and_has_defaults() {
     use ecad_egui::{OrbitCamera, Projection};
     let mut state = SceneState::default();
     state.layers.set(SceneLayer::InnerCopper(2), false);
-    state.camera = Some(OrbitCamera {
-        projection: Projection::Parallel,
-        ..OrbitCamera::default()
+    state.camera = Some({
+        let mut own = OrbitCamera::default();
+        own.projection = Projection::Parallel;
+        own
     });
     let text = serde_json::to_string(&state).unwrap();
     assert!(text.contains(r#""inner_copper_2":false"#), "{text}");

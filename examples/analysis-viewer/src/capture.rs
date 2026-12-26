@@ -112,14 +112,13 @@ impl Capture {
             return;
         };
         let middle = [0, 1, 2].map(|i| f32::midpoint(lo[i], hi[i]));
-        self.window.view.restore_camera(OrbitCamera {
-            target: middle,
-            // From the outside for what is at the right edge, over the board for the rest.
-            yaw: -35.0,
-            pitch: 30.0,
-            distance: 6.0,
-            ..OrbitCamera::default()
-        });
+        let mut camera = OrbitCamera::default();
+        camera.target = middle;
+        // From the outside for what is at the right edge, over the board for the rest.
+        camera.yaw = -35.0;
+        camera.pitch = 30.0;
+        camera.distance = 6.0;
+        self.window.view.restore_camera(camera);
     }
 }
 

@@ -101,11 +101,7 @@ impl Scene3dView {
 
     /// Ends the alignment under way as cancelled and stays in align mode. Tells whether there was one.
     pub(super) fn cancel_alignment(&mut self) -> bool {
-        let dropped = self.align_step(|session, _| {
-            let had = session.moving().is_some();
-            session.drop_picks();
-            had
-        });
+        let dropped = self.align_step(|session, _| session.cancel());
         dropped.unwrap_or(false)
     }
 
@@ -201,7 +197,7 @@ impl Scene3dView {
             return Err(problem);
         }
         let session = self.session()?;
-        session.drop_picks();
+        session.cancel();
         session.hovered = None;
         self.commit(moving.instance, moving.start);
         Ok(pose)

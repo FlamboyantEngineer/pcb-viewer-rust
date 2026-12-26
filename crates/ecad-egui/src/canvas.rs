@@ -129,6 +129,7 @@ pub struct Highlight {
 
 /// What happened in the view this frame.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ViewEvents {
     /// Owners under the pointer at a click, most specific first. Empty when the click hit
     /// nothing.

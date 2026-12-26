@@ -14,6 +14,7 @@ use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// Why two layers have no difference. Its text can be shown.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum DifferenceError {
     /// The fields failed a check of [`Compatible`].
     Fields(CompareError),
@@ -61,6 +62,7 @@ impl From<CompareError> for DifferenceError {
 
 /// Both fields and their difference at one place.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Compared {
     /// The first field.
     pub a: Reading,

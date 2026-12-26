@@ -11,6 +11,7 @@ use ecad_scene::internal::{Fingerprints, own_name, own_regions};
 
 /// What is known of the material of a region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum RegionState {
     /// It has one.
     Assigned,
@@ -39,6 +40,7 @@ pub enum Group {
 
 /// A region of the scene with what is known of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CheckedRegion {
     /// The region. Its parts are as given; a face over it takes its triangles from the picture.
     pub region: Region,
@@ -53,6 +55,7 @@ pub struct CheckedRegion {
 
 /// An interface with what of it holds in the scene.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CheckedInterface {
     /// Whether each side is in the scene with the geometry it was made for.
     pub sides: [bool; 2],
@@ -69,6 +72,7 @@ impl CheckedInterface {
 
 /// Something in a [`MaterialMap`] that does not fit the scene. Its text is for a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Problem {
     /// A region of the map has a part that is not in the scene.
     RegionNotFound(RegionId),

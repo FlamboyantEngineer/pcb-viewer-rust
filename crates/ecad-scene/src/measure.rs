@@ -29,7 +29,7 @@ mod solve;
 pub(crate) mod tool;
 
 pub use solve::Measurer;
-pub use tool::{Dimensions, MeasureSession, MeasureSite};
+pub use tool::{Annotations, MeasureSession, MeasureStage};
 
 pub use session::{
     Annotation, MeasureEvent, MeasurePrompt, MeasureSettings, MeasureState, PickFilter,
@@ -180,6 +180,7 @@ impl Anchor {
     derive(serde::Serialize, serde::Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[non_exhaustive]
 pub enum BodyPart {
     /// All of them.
     Whole,

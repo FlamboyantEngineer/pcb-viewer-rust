@@ -384,13 +384,12 @@ fn a_state_restores_the_view_after_a_reload() {
     assert!(!less.is_visible(&bottom) && !less.visible.contains_key(&top));
 
     let mut fitted = board_view(&b);
-    fitted.restore(&ViewState {
-        camera: Some(Camera2d {
-            scale: 0.0,
-            ..Camera2d::default()
-        }),
-        ..state
+    let mut state = state;
+    state.camera = Some(Camera2d {
+        scale: 0.0,
+        ..Camera2d::default()
     });
+    fitted.restore(&state);
     show(&mut h, &mut fitted, &[]);
     assert!((fitted.zoom_factor() - 1.0).abs() < 1e-3, "it fits instead");
 }

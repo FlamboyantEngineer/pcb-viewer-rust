@@ -405,6 +405,7 @@ impl Scene3dView {
                 let turned = start.1.turned(axis.direction(), degrees, drag.pivot);
                 (degrees, turned)
             }
+            _ => return,
         };
         drag.travel = travel;
         drag.shown = if travel == 0.0 { start.1 } else { pose };
@@ -533,8 +534,8 @@ impl Scene3dView {
     fn readout(&self, drag: &DragState) -> String {
         let sign = if drag.travel > 0.0 { "+" } else { "" };
         let number = match drag.handle {
-            Handle::Move(_) => self.unit.text(drag.travel),
             Handle::Turn(_) => format!("{}°", trimmed(drag.travel, 2)),
+            _ => self.unit.text(drag.travel),
         };
         format!("{} {sign}{number}", drag.handle.label())
     }

@@ -30,6 +30,7 @@ pub const PARALLEL_BACK: f32 = 2_000.0;
     derive(serde::Serialize, serde::Deserialize),
     serde(default, rename_all = "camelCase")
 )]
+#[non_exhaustive]
 pub struct OrbitCamera {
     /// Point looked at.
     pub target: [f32; 3],
@@ -63,6 +64,7 @@ impl Default for OrbitCamera {
 
 /// Named camera directions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ViewPreset {
     /// Looking down at the top.
     Top,

@@ -11,7 +11,7 @@ use ecad_egui::assembly::{
     Feature, FeatureId, Features, Handle, Pose, Shape,
 };
 use ecad_egui::measure::{
-    BodyId, Dimensions, MeasureError, MeasureEvent, MeasureSession, MeasureSettings, MeasureSite,
+    Annotations, BodyId, MeasureError, MeasureEvent, MeasureSession, MeasureSettings, MeasureStage,
     Quantity, Query, Subject,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView};
@@ -322,23 +322,21 @@ fn a_program_aligns_in_steps_without_a_view() {
 #[test]
 fn a_program_measures_in_steps_without_a_view() {
     let mut scene = Arc::new(pair());
-    let (mut features, mut dimensions) = (Features::default(), Dimensions::default());
-    let mut settings = MeasureSettings {
-        quantity: Quantity::Clearance,
-        ..MeasureSettings::default()
-    };
+    let (mut features, mut dimensions) = (Features::default(), Annotations::default());
+    let mut settings = MeasureSettings::default();
+    settings.quantity = Quantity::Clearance;
     let bodies = [LEFT, RIGHT].map(|i| Subject::Body(BodyId::instance(&scene, i).unwrap()));
     let faces = [LEFT, RIGHT].map(|i| level(&features.all(&scene, i).unwrap(), 1.0));
 
     let mut session = MeasureSession::default();
-    let mut site = MeasureSite::new(&scene, &mut features, &settings, &mut dimensions);
-    assert_eq!(session.pick(&mut site, bodies[0]), Ok(None));
+    let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+    assert_eq!(session.pick(&mut stage, bodies[0]), Ok(None));
     assert_eq!(session.state(&settings).picks, [bodies[0]]);
-    let gap = session.pick(&mut site, bodies[1]).unwrap().unwrap();
+    let gap = session.pick(&mut stage, bodies[1]).unwrap().unwrap();
     assert_eq!(session.state(&settings).picks, []);
     dimensions.settle(&scene, &mut features);
     // 10 mm beside and 2 mm above.
-    let value = |dimensions: &Dimensions, id| {
+    let value = |dimensions: &Annotations, id| {
         let found = dimensions.all().iter().find(|a| a.id == id).unwrap();
         found.result.as_ref().unwrap().value
     };
@@ -346,13 +344,13 @@ fn a_program_measures_in_steps_without_a_view() {
 
     // Other settings, and faces until the choice ends.
     settings.quantity = Quantity::Area;
-    let mut site = MeasureSite::new(&scene, &mut features, &settings, &mut dimensions);
-    assert_eq!(session.finish(&mut site), Err(MeasureError::Count));
+    let mut stage = MeasureStage::new(&scene, &mut features, &settings, &mut dimensions);
+    assert_eq!(session.finish(&mut stage), Err(MeasureError::Count));
     for face in faces {
-        let picked = session.pick(&mut site, Subject::Feature(face));
+        let picked = session.pick(&mut stage, Subject::Feature(face));
         assert_eq!(picked, Ok(None));
     }
-    let area = session.finish(&mut site).unwrap();
+    let area = session.finish(&mut stage).unwrap();
     dimensions.settle(&scene, &mut features);
     assert!((value(&dimensions, area) - 800.0).abs() < 1e-3);
 

@@ -10,6 +10,7 @@ use crate::scene3d::{Clip, MeshId, Scene3dView, SceneState};
 
 /// What cuts the scene open.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SavedClip {
     /// One plane or two. [`SectionPlane::of`](crate::SectionPlane::of) gives the controls of one.
     pub planes: Vec<Plane>,
@@ -19,6 +20,7 @@ pub struct SavedClip {
 
 /// A field on surfaces.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SavedLayer {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -30,6 +32,7 @@ pub struct SavedLayer {
 
 /// A plane with values.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SavedPlane {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -41,6 +44,7 @@ pub struct SavedPlane {
 
 /// Arrows or lines.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SavedVectors {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -54,6 +58,7 @@ pub struct SavedVectors {
 
 /// The place of a pin. Its value is read again from the field.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct SavedPin {
     /// Text before the value.
     pub label: String,
@@ -159,6 +164,7 @@ pub enum Seeds {
 /// is not as usual of the look of an instance: `visible`, `pickable`, `board`, `opacity`, and `without` its hidden
 /// components. Seeds are `points`, `line`, `plane` or `grid`.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub struct ReviewState {
     /// [`Scene3dData::revision`](crate::Scene3dData::revision). Pins and a clip of chosen meshes hold
     /// for that geometry only. Give scenes a revision of your own, as the ones they get by themselves
@@ -186,6 +192,7 @@ pub struct ReviewState {
 
 /// Something of a [`ReviewState`] that a view does not have.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NotRestored {
     /// The view shows other geometry.
     Scene {
@@ -341,10 +348,9 @@ impl ReviewState {
         if let Some(saved) = self.scene.filter(|_| !same_scene) {
             lost.push(NotRestored::Scene { saved, shown });
         }
-        view.restore(SceneState {
-            camera: self.view.camera.or(view.state().camera),
-            ..self.view.clone()
-        });
+        let mut state = self.view.clone();
+        state.camera = state.camera.or(view.state().camera);
+        view.restore(state);
         view.surroundings = self.around;
         let clip = self.clip.as_ref();
         if clip.is_some_and(|c| c.only.is_some()) && !same_scene {

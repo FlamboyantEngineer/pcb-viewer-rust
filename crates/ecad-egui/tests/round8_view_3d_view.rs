@@ -123,12 +123,10 @@ impl ModelLoader for OneTriangle {
 #[test]
 fn a_camera_at_a_pole_shows_what_one_next_to_it_shows() {
     let seen = |yaw: f32, pitch: f32| {
-        let c = OrbitCamera {
-            yaw,
-            pitch,
-            distance: 50.0,
-            ..Default::default()
-        };
+        let mut c = OrbitCamera::default();
+        c.yaw = yaw;
+        c.pitch = pitch;
+        c.distance = 50.0;
         let m = c.view_proj(1.0, 0.5, 500.0);
         let at = |r: usize| m[r] * 10.0 + m[4 + r] * 5.0 + m[12 + r];
         [at(0) / at(3), at(1) / at(3)]
@@ -186,10 +184,8 @@ fn a_scene_that_follows_an_empty_one_is_framed() {
         assert_eq!(v.camera, framed(next), "{name}");
     }
     // A camera the host restored before the first scene stays.
-    let camera = OrbitCamera {
-        distance: 33.0,
-        ..Default::default()
-    };
+    let mut camera = OrbitCamera::default();
+    camera.distance = 33.0;
     let mut h = Harness::default();
     let mut v = Scene3dView::new(start);
     v.restore_camera(camera);
@@ -298,10 +294,9 @@ fn a_focused_tall_part_is_in_view() {
             let data = build(&board(50.0, vec![part(Side::Top, body(w, d, tall))]));
             let bounds = data.components[&0];
             let mut v = Scene3dView::new(data);
-            v.restore_camera(OrbitCamera {
-                distance: start,
-                ..Default::default()
-            });
+            let mut camera = OrbitCamera::default();
+            camera.distance = start;
+            v.restore_camera(camera);
             v.camera.preset(ViewPreset::Front);
             v.focus_component(0);
             frame(&mut Harness::default(), &mut v);

@@ -11,6 +11,7 @@ use crate::scene3d::{MeshId, Scene3dData};
 
 /// How heat or current passes an interface, as the host decided it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Link {
     /// As through one piece.
     Bonded,
@@ -40,6 +41,7 @@ impl fmt::Display for Link {
 
 /// One of the two regions of an interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InterfaceSide {
     /// The region.
     pub region: RegionId,

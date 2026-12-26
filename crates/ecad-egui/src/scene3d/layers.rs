@@ -53,6 +53,7 @@ impl Filter {
 
 /// A layer of the scene in a view, for a legend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LayerRow {
     /// The layer. [`SceneLayer::label`] is its name.
     pub layer: SceneLayer,
@@ -91,15 +92,15 @@ impl Scene3dView {
     /// The camera and the switches, to keep a view over a reload of its board. During a turn the camera is
     /// the one that it ends with ([`Self::settled_camera`]).
     pub fn state(&self) -> SceneState {
-        SceneState {
-            camera: self.picture.fitted.then(|| self.settled_camera()),
-            layers: self.layers.clone(),
-            show_components: self.show_components,
-            show_board: self.show_board,
-            show_copper: self.show_copper,
-            wireframe: self.wireframe,
-            instances: self.instance_looks().clone(),
-        }
+        let mut state = SceneState::default();
+        state.camera = self.picture.fitted.then(|| self.settled_camera());
+        state.layers = self.layers.clone();
+        state.show_components = self.show_components;
+        state.show_board = self.show_board;
+        state.show_copper = self.show_copper;
+        state.wireframe = self.wireframe;
+        state.instances = self.instance_looks().clone();
+        state
     }
 
     /// Takes over a [`Self::state`]. Without a camera in it the next scene is framed.
@@ -112,6 +113,7 @@ impl Scene3dView {
             show_copper,
             wireframe,
             instances,
+            ..
         } = state;
         match camera {
             Some(camera) => self.restore_camera(camera),

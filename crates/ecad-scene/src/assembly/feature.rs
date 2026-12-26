@@ -301,6 +301,7 @@ crate::name::as_text!(FeatureId);
 
 /// Where the numbers of a feature come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Certainty {
     /// The host gave them.
     Exact,

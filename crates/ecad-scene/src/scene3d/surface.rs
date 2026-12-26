@@ -3,6 +3,7 @@
 /// Optical treatment for a board surface. Values are shared with the fragment shader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum Surface {
     /// A component or a mesh with no board material.
     Model = 0,

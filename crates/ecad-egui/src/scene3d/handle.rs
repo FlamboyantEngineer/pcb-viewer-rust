@@ -72,6 +72,7 @@ impl PlaneHandle {
 
 /// Which handle of a plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PlaneGrip {
     /// Moves the plane along its normal.
     Move,

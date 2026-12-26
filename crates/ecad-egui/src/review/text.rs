@@ -396,19 +396,19 @@ impl<'a> Words<'a> {
 
 fn camera(words: &mut Words<'_>) -> Option<OrbitCamera> {
     let positive = |v: &str| number::<f32>(v).filter(|v| *v > 0.0);
-    Some(OrbitCamera {
-        target: words.take("target", numbers)?,
-        yaw: words.take("yaw", number)?,
-        pitch: words.take("pitch", number)?,
-        roll: words.take("roll", number).unwrap_or_default(),
-        distance: words.take("distance", positive)?,
-        fov: words.take("fov", |v| positive(v).filter(|v| *v < 180.0))?,
-        projection: words.take("projection", |v| match v {
-            "perspective" => Some(Projection::Perspective),
-            "parallel" => Some(Projection::Parallel),
-            _ => None,
-        })?,
-    })
+    let mut camera = OrbitCamera::default();
+    camera.target = words.take("target", numbers)?;
+    camera.yaw = words.take("yaw", number)?;
+    camera.pitch = words.take("pitch", number)?;
+    camera.roll = words.take("roll", number).unwrap_or_default();
+    camera.distance = words.take("distance", positive)?;
+    camera.fov = words.take("fov", |v| positive(v).filter(|v| *v < 180.0))?;
+    camera.projection = words.take("projection", |v| match v {
+        "perspective" => Some(Projection::Perspective),
+        "parallel" => Some(Projection::Parallel),
+        _ => None,
+    })?;
+    Some(camera)
 }
 
 fn clip(words: &mut Words<'_>) -> Option<SavedClip> {
@@ -530,11 +530,9 @@ impl ReviewState {
                 };
             }
             "show" => {
-                let mut view = SceneState {
-                    camera: self.view.camera,
-                    instances: std::mem::take(&mut self.view.instances),
-                    ..SceneState::default()
-                };
+                let mut view = SceneState::default();
+                view.camera = self.view.camera;
+                view.instances = std::mem::take(&mut self.view.instances);
                 let layers = &mut view.layers;
                 layers.set_all(words.take("others", on_off).unwrap_or(true));
                 words.words.retain(|word| {

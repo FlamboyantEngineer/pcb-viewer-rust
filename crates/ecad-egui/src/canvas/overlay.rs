@@ -21,6 +21,7 @@ pub struct Overlay {
 
 /// The shape of an [`Overlay`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum OverlayKind {
     /// A pin at a world point.
     Point(Pt),
@@ -30,6 +31,7 @@ pub enum OverlayKind {
 
 /// How a view draws its [`Overlay`]s ([`DrawingView::overlay_look`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum OverlayLook {
     /// A pin stands on its point and a zone has a tag over its left corner.
     #[default]

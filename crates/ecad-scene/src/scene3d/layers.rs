@@ -160,6 +160,7 @@ impl Looks {
     derive(serde::Serialize, serde::Deserialize),
     serde(default, rename_all = "camelCase")
 )]
+#[non_exhaustive]
 pub struct SceneState {
     /// The camera. `None` while the view has not framed a scene yet.
     pub camera: Option<OrbitCamera>,

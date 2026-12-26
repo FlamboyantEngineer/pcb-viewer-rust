@@ -61,7 +61,7 @@ fn describe(feature: &Feature) -> String {
     };
     let how = match feature.certainty {
         Certainty::Exact => "exact",
-        Certainty::Inferred => "from triangles",
+        _ => "from triangles",
     };
     format!("{what} ({how})")
 }

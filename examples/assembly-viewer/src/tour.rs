@@ -153,7 +153,7 @@ impl Script {
                 self.take(handle);
                 self.by(move |v| match handle {
                     Handle::Move(axis) => way(v, axis, 3.0),
-                    Handle::Turn(_) => around(v, handle),
+                    _ => around(v, handle),
                 });
                 self.run(move |v| {
                     let drag = v.view.drag_state();

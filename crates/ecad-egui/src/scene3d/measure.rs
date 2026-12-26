@@ -13,8 +13,8 @@ use super::view::Pass;
 use super::{Filter, MeshId, PickKey, Remembered, Scene3dLook, Scene3dView, SceneWord};
 use crate::assembly::{AssemblyError, Feature, FeatureFilter, FeatureId, Shape};
 use crate::measure::{
-    Anchor, Annotation, BodyId, BodyPart, Detail, Dimensions, MeasureError, MeasureSession,
-    MeasureSite, MeasureState, Measurement, PickFilter, Quantity, Query, Spot, Subject, stretch,
+    Anchor, Annotation, Annotations, BodyId, BodyPart, Detail, MeasureError, MeasureSession,
+    MeasureStage, MeasureState, Measurement, PickFilter, Quantity, Query, Spot, Subject, stretch,
 };
 use crate::plate::Plate;
 
@@ -28,7 +28,7 @@ type Found = Result<Option<Subject>, MeasureError>;
 /// Measuring in a view: the dimensions, and what only a pointer and a screen need.
 #[derive(Default)]
 pub(super) struct Measuring {
-    pub dimensions: Dimensions,
+    pub dimensions: Annotations,
     last: Remembered<(PickKey, PickFilter, bool), Found>,
     clicks: PickClicks,
     /// Where the pointer is.
@@ -87,15 +87,15 @@ impl Scene3dView {
     }
 
     /// What measuring works on, and the session while Measure mode is on.
-    fn measure_site(&mut self) -> (Option<&mut MeasureSession>, MeasureSite<'_>) {
+    fn measure_stage(&mut self) -> (Option<&mut MeasureSession>, MeasureStage<'_>) {
         let tools = &mut self.tools;
         let (features, dimensions) = (&mut tools.finder.features, &mut tools.measuring.dimensions);
-        let site = MeasureSite::new(&self.data, features, &self.measure, dimensions);
+        let stage = MeasureStage::new(&self.data, features, &self.measure, dimensions);
         let session = match &mut tools.on {
             Tool::Measure(session) => Some(session),
             Tool::Select | Tool::Align(_) => None,
         };
-        (session, site)
+        (session, stage)
     }
 
     /// Measures without a click, whether Measure mode is on and whether the subjects are shown or
@@ -155,9 +155,9 @@ impl Scene3dView {
     /// [`MeasureError::Off`] and those of [`Measurer::measure`](crate::measure::Measurer::measure).
     /// What was picked before stays.
     pub fn measure_pick(&mut self, subject: Subject) -> Result<Option<u64>, MeasureError> {
-        let (session, mut site) = self.measure_site();
+        let (session, mut stage) = self.measure_stage();
         let session = session.ok_or(MeasureError::Off)?;
-        session.pick(&mut site, subject)
+        session.pick(&mut stage, subject)
     }
 
     /// Ends the choice of faces and puts their area on the picture.
@@ -166,14 +166,14 @@ impl Scene3dView {
     /// [`MeasureError::Off`], [`MeasureError::Count`] when too little was picked, and those of
     /// [`Measurer::measure`](crate::measure::Measurer::measure).
     pub fn finish_measuring(&mut self) -> Result<u64, MeasureError> {
-        let (session, mut site) = self.measure_site();
+        let (session, mut stage) = self.measure_stage();
         let session = session.ok_or(MeasureError::Off)?;
-        session.finish(&mut site)
+        session.finish(&mut stage)
     }
 
     /// Drops the picks, as Escape does. The dimensions stay. Tells whether there were any picks.
     pub fn cancel_measuring(&mut self) -> bool {
-        let (session, _) = self.measure_site();
+        let (session, _) = self.measure_stage();
         session.is_some_and(MeasureSession::cancel)
     }
 
@@ -194,8 +194,8 @@ impl Scene3dView {
 
     /// Brings picks and dimensions up to date with the scene and the settings.
     pub(super) fn sort_out(&mut self) {
-        let (session, mut site) = self.measure_site();
-        site.refresh(session);
+        let (session, mut stage) = self.measure_stage();
+        stage.refresh(session);
     }
 
     fn subject_under(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Found {
@@ -318,11 +318,11 @@ impl Scene3dView {
     /// A point of the scene fixed to the instance of a mesh. It is on a feature, or else on the surface of
     /// the mesh or on a cut through it.
     fn anchored(&mut self, mesh: MeshId, at: V3, on: Option<FeatureId>, is_surface: bool) -> Found {
-        let (_, mut site) = self.measure_site();
-        if on.is_some_and(|id| !site.knows_slack(id)) {
+        let (_, mut stage) = self.measure_stage();
+        if on.is_some_and(|id| !stage.knows_slack(id)) {
             return Err(MeasureError::Pending);
         }
-        let (measurer, data, features) = (site.dimensions.measurer(), site.scene, site.features);
+        let (measurer, data, features) = (stage.dimensions.measurer(), stage.scene, stage.features);
         let slack = on.and_then(|id| measurer.slack(data, features, id));
         let slack = slack.or_else(|| {
             let mesh = data.mesh(mesh).filter(|_| is_surface)?;
@@ -372,14 +372,14 @@ impl Scene3dView {
         let found = at
             .or(clicked)
             .map_or(Ok(None), |p| self.subject_under(pass.rect, &pass.filter, p));
-        let (Some(session), mut site) = self.measure_site() else {
+        let (Some(session), mut stage) = self.measure_stage() else {
             return;
         };
         // One beside everything means nothing.
         if let Some(found) = found.transpose().filter(|_| clicked.is_some()) {
-            session.click(&mut site, found);
+            session.click(&mut stage, found);
         }
-        session.hover(&mut site, found);
+        session.hover(&mut stage, found);
     }
 
     /// Draws the dimensions, the picks and the value under way over the scene.

@@ -25,6 +25,7 @@ pub enum PickFilter {
 /// What Measure mode measures. A host may change it at any time; picks that do not suit another
 /// quantity are dropped.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct MeasureSettings {
     /// What is measured next.
     pub quantity: Quantity,

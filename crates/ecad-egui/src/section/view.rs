@@ -41,6 +41,7 @@ pub struct Section<'a> {
 
 /// What happened in the section view this frame.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct SectionEvents {
     /// The point of the scene under the pointer.
     pub pointer: Option<V3>,

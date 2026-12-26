@@ -41,6 +41,7 @@ pub(super) struct Tools {
 
 /// What the handles of a [`Scene3dView`] move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum HandlesOf {
     /// The selected instance, in assembly editing.
     Instance,

@@ -11,8 +11,8 @@ use ecad_draw::Bounds;
 use ecad_egui::assembly::{Axis, Handle};
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::{
-    CubeArrow, CubePlace, OrbitCamera, Overlay3d, OverlayKind, PlaneEvent, PlaneGrip, PlaneHandle,
-    Projection, ViewCube,
+    CubeArrow, CubePlace, Overlay3d, OverlayKind, PlaneEvent, PlaneGrip, PlaneHandle, Projection,
+    ViewCube,
 };
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
@@ -673,12 +673,10 @@ fn without_animations_the_camera_is_there_at_once() {
 fn a_host_turns_and_moves_the_camera_gently() {
     let mut s = Shown::new();
     let start = s.view.camera;
-    let mut goal = OrbitCamera {
-        target: [10.0, -4.0, 1.0],
-        distance: start.distance / 4.0,
-        projection: Projection::Parallel,
-        ..start
-    };
+    let mut goal = start;
+    goal.target = [10.0, -4.0, 1.0];
+    goal.distance = start.distance / 4.0;
+    goal.projection = Projection::Parallel;
     goal.preset(ViewPreset::Top);
     s.view.glide_to(goal);
     assert_eq!(s.view.settled_camera(), goal);

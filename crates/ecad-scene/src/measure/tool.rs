@@ -13,7 +13,7 @@ use crate::background::Wake;
 use crate::scene3d::Scene3dData;
 
 /// What a [`MeasureSession`] works on: the scene, the settings and where the values go.
-pub struct MeasureSite<'a> {
+pub struct MeasureStage<'a> {
     #[doc(hidden)]
     pub scene: &'a Arc<Scene3dData>,
     #[doc(hidden)]
@@ -21,17 +21,17 @@ pub struct MeasureSite<'a> {
     #[doc(hidden)]
     pub settings: &'a MeasureSettings,
     #[doc(hidden)]
-    pub dimensions: &'a mut Dimensions,
+    pub dimensions: &'a mut Annotations,
 }
 
-impl<'a> MeasureSite<'a> {
+impl<'a> MeasureStage<'a> {
     /// `features` and `dimensions` keep what was found and measured, so give the same ones each time. The
     /// settings can be others each time.
     pub fn new(
         scene: &'a Arc<Scene3dData>,
         features: &'a mut Features,
         settings: &'a MeasureSettings,
-        dimensions: &'a mut Dimensions,
+        dimensions: &'a mut Annotations,
     ) -> Self {
         Self {
             scene,
@@ -64,10 +64,8 @@ impl<'a> MeasureSite<'a> {
         if let Some(session) = session.as_deref_mut().filter(|_| failed.is_some()) {
             session.refuse(failed);
         }
-        let Dimensions {
-            desk, annotations, ..
-        } = &mut *self.dimensions;
-        let held = annotations.iter().flat_map(|a| &a.query.subjects);
+        let Annotations { desk, all, .. } = &mut *self.dimensions;
+        let held = all.iter().flat_map(|a| &a.query.subjects);
         let picks = session.iter().flat_map(|s| &s.picks);
         (desk.measurer).trim(self.scene, self.features, held.chain(picks));
         if let Some(session) = session {
@@ -106,10 +104,10 @@ struct Made {
 /// The dimensions of a scene and their values. They follow what they measure and stay when a
 /// [`MeasureSession`] ends.
 #[derive(Default)]
-pub struct Dimensions {
+pub struct Annotations {
     desk: Desk,
-    annotations: Vec<Annotation>,
-    /// One for each of `annotations`.
+    all: Vec<Annotation>,
+    /// One for each of `all`.
     made: Vec<Made>,
     last_id: u64,
     /// The generation of the scene that the dimensions were compared with.
@@ -118,17 +116,17 @@ pub struct Dimensions {
     pub events: Vec<MeasureEvent>,
 }
 
-impl std::fmt::Debug for Dimensions {
+impl std::fmt::Debug for Annotations {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_list().entries(&self.annotations).finish()
+        f.debug_list().entries(&self.all).finish()
     }
 }
 
-impl Dimensions {
+impl Annotations {
     /// All of them. The value of one is [`MeasureError::Pending`] while it takes longer than a frame may,
     /// until [`Self::settle`] or a later frame of a view.
     pub fn all(&self) -> &[Annotation] {
-        &self.annotations
+        &self.all
     }
 
     /// Adds one, and gives its number.
@@ -148,7 +146,7 @@ impl Dimensions {
             stamp: Some(stamp),
             is_awaited: false,
         });
-        self.annotations.push(Annotation {
+        self.all.push(Annotation {
             id: self.last_id,
             query,
             result,
@@ -159,24 +157,24 @@ impl Dimensions {
 
     /// Removes one. Tells whether it was there.
     pub fn remove(&mut self, id: u64) -> bool {
-        let Some(place) = self.annotations.iter().position(|a| a.id == id) else {
+        let Some(place) = self.all.iter().position(|a| a.id == id) else {
             return false;
         };
-        self.annotations.remove(place);
+        self.all.remove(place);
         self.made.remove(place);
         true
     }
 
     /// Removes all.
     pub fn clear(&mut self) {
-        self.annotations.clear();
+        self.all.clear();
         self.made.clear();
     }
 
     /// Brings all of them up to date with a scene, and waits for the values that are pending.
     pub fn settle(&mut self, scene: &Arc<Scene3dData>, features: &mut Features) {
         self.measure_again((scene, features), true);
-        for annotation in &mut self.annotations {
+        for annotation in &mut self.all {
             if annotation.result == Err(MeasureError::Pending) {
                 let query = &annotation.query;
                 annotation.result = (self.desk.measurer).measure(scene, features, query);
@@ -236,7 +234,7 @@ impl Dimensions {
         is_new_scene: bool,
     ) -> Option<MeasureError> {
         let mut failed = Vec::new();
-        for (annotation, made) in self.annotations.iter_mut().zip(&mut self.made) {
+        for (annotation, made) in self.all.iter_mut().zip(&mut self.made) {
             let is_pending = annotation.result == Err(MeasureError::Pending);
             if !is_new_scene && !is_pending {
                 continue;
@@ -283,7 +281,7 @@ impl Dimensions {
         match picked {
             Ok(None) => {}
             Ok(Some(id)) => {
-                let mut all = self.annotations.iter().zip(&mut self.made);
+                let mut all = self.all.iter().zip(&mut self.made);
                 let Some((annotation, made)) = all.find(|(a, _)| a.id == id) else {
                     return;
                 };
@@ -308,13 +306,13 @@ impl Dimensions {
 /// # use ecad_scene::Scene3dData;
 /// # use ecad_scene::assembly::Features;
 /// use ecad_scene::measure::{
-///     Dimensions, MeasureError, MeasureSession, MeasureSettings, MeasureSite, Quantity, Subject,
+///     Annotations, MeasureError, MeasureSession, MeasureSettings, MeasureStage, Quantity, Subject,
 /// };
 ///
 /// /// The least distance of two subjects, kept as a dimension.
 /// fn clearance(
 ///     scene: &Arc<Scene3dData>,
-///     dimensions: &mut Dimensions,
+///     dimensions: &mut Annotations,
 ///     subjects: [Subject; 2],
 /// ) -> Result<f64, MeasureError> {
 ///     let settings = MeasureSettings {
@@ -322,10 +320,10 @@ impl Dimensions {
 ///         ..MeasureSettings::default()
 ///     };
 ///     let mut features = Features::default();
-///     let mut site = MeasureSite::new(scene, &mut features, &settings, dimensions);
+///     let mut stage = MeasureStage::new(scene, &mut features, &settings, dimensions);
 ///     let mut session = MeasureSession::default();
 ///     for subject in subjects {
-///         session.pick(&mut site, subject)?;
+///         session.pick(&mut stage, subject)?;
 ///     }
 ///     // Between large bodies the value takes a while.
 ///     dimensions.settle(scene, &mut features);
@@ -377,11 +375,11 @@ impl MeasureSession {
     /// Those of [`Measurer::measure`]. What was picked before stays.
     pub fn pick(
         &mut self,
-        site: &mut MeasureSite<'_>,
+        stage: &mut MeasureStage<'_>,
         subject: Subject,
     ) -> Result<Option<u64>, MeasureError> {
-        self.refresh(site);
-        let picked = self.try_pick(site, subject);
+        self.refresh(stage);
+        let picked = self.try_pick(stage, subject);
         self.refuse(picked.as_ref().err().copied());
         picked
     }
@@ -394,37 +392,41 @@ impl MeasureSession {
 
     fn try_pick(
         &mut self,
-        site: &mut MeasureSite<'_>,
+        stage: &mut MeasureStage<'_>,
         subject: Subject,
     ) -> Result<Option<u64>, MeasureError> {
-        let quantity = site.settings.quantity;
+        let quantity = stage.settings.quantity;
         if quantity == Quantity::Area {
             let before = self.picks.len();
             self.picks.retain(|p| *p != subject);
             if self.picks.len() == before {
-                site.accepts(&subject)?;
+                stage.accepts(&subject)?;
                 self.picks.push(subject);
             }
             return Ok(None);
         }
-        site.accepts(&subject)?;
+        stage.accepts(&subject)?;
         if self.picks.len() + 1 < quantity.subjects().0 {
             self.picks.push(subject);
             return Ok(None);
         }
         let subjects = self.picks.iter().copied().chain([subject]);
-        self.complete(site, Query::new(quantity, subjects))
+        self.complete(stage, Query::new(quantity, subjects))
             .map(Some)
     }
 
     /// Makes a dimension of the picks.
-    fn complete(&mut self, site: &mut MeasureSite<'_>, query: Query) -> Result<u64, MeasureError> {
-        let stamp = Stamp::of(site.scene, &query);
+    fn complete(
+        &mut self,
+        stage: &mut MeasureStage<'_>,
+        query: Query,
+    ) -> Result<u64, MeasureError> {
+        let stamp = Stamp::of(stage.scene, &query);
         // The preview has most often the value already.
         let preview = self.preview.as_ref();
         let known = preview.filter(|p| p.query == query && p.stamp == stamp);
         let result = match known.map(|p| p.result.clone()) {
-            None | Some(Err(MeasureError::Pending)) => site.ask(&query, &stamp),
+            None | Some(Err(MeasureError::Pending)) => stage.ask(&query, &stamp),
             Some(result) => result,
         };
         if let Err(problem) = &result
@@ -432,7 +434,7 @@ impl MeasureSession {
         {
             return Err(*problem);
         }
-        let id = site.dimensions.push(query, result, stamp);
+        let id = stage.dimensions.push(query, result, stamp);
         self.drop_picks();
         Ok(id)
     }
@@ -447,14 +449,14 @@ impl MeasureSession {
     ///
     /// # Errors
     /// [`MeasureError::Count`] when too little was picked, and those of [`Measurer::measure`].
-    pub fn finish(&mut self, site: &mut MeasureSite<'_>) -> Result<u64, MeasureError> {
-        self.refresh(site);
-        let quantity = site.settings.quantity;
+    pub fn finish(&mut self, stage: &mut MeasureStage<'_>) -> Result<u64, MeasureError> {
+        self.refresh(stage);
+        let quantity = stage.settings.quantity;
         let (least, most) = quantity.subjects();
         if !(least..=most).contains(&self.picks.len()) {
             return Err(MeasureError::Count);
         }
-        self.complete(site, Query::new(quantity, self.picks.iter().copied()))
+        self.complete(stage, Query::new(quantity, self.picks.iter().copied()))
     }
 
     /// Drops the picks. Tells whether there were any.
@@ -466,12 +468,12 @@ impl MeasureSession {
 
     /// Brings the picks and the dimensions up to date with the scene and the settings. Every step begins
     /// with it. Picks that no longer hold, or that do not suit the quantity, are dropped.
-    pub fn refresh(&mut self, site: &mut MeasureSite<'_>) {
-        site.refresh(Some(self));
+    pub fn refresh(&mut self, stage: &mut MeasureStage<'_>) {
+        stage.refresh(Some(self));
     }
 
-    fn check_picks(&mut self, site: &mut MeasureSite<'_>, is_new_scene: bool) {
-        let quantity = site.settings.quantity;
+    fn check_picks(&mut self, stage: &mut MeasureStage<'_>, is_new_scene: bool) {
+        let quantity = stage.settings.quantity;
         let is_other = self.quantity != Some(quantity);
         self.quantity = Some(quantity);
         if !is_other && !is_new_scene || self.picks.is_empty() {
@@ -480,14 +482,14 @@ impl MeasureSession {
         let picks = std::mem::take(&mut self.picks);
         let mut problem = None;
         for pick in picks.into_iter().take(quantity.subjects().1) {
-            match site.accepts(&pick) {
+            match stage.accepts(&pick) {
                 Ok(()) => self.picks.push(pick),
                 Err(e) => problem = Some(e),
             }
         }
         if let Some(problem) = problem {
             self.refuse(Some(problem));
-            site.dimensions.events.push(MeasureEvent::Refused(problem));
+            stage.dimensions.events.push(MeasureEvent::Refused(problem));
         }
         if quantity != Quantity::Area && self.picks.len() >= quantity.subjects().0 {
             // A choice of faces does not become a radius on its own.
@@ -497,54 +499,54 @@ impl MeasureSession {
 
     /// What a click does with the subject that it found, and what the host is told of it.
     #[doc(hidden)]
-    pub fn click(&mut self, site: &mut MeasureSite<'_>, found: Result<Subject, MeasureError>) {
-        self.refresh(site);
+    pub fn click(&mut self, stage: &mut MeasureStage<'_>, found: Result<Subject, MeasureError>) {
+        self.refresh(stage);
         let subject = match found {
             Ok(subject) => subject,
             Err(problem) => {
                 self.refuse(Some(problem));
-                site.dimensions.events.push(MeasureEvent::Refused(problem));
+                stage.dimensions.events.push(MeasureEvent::Refused(problem));
                 return;
             }
         };
-        let was_picked = site.settings.quantity == Quantity::Area && self.picks.contains(&subject);
-        let picked = self.pick(site, subject);
+        let was_picked = stage.settings.quantity == Quantity::Area && self.picks.contains(&subject);
+        let picked = self.pick(stage, subject);
         if picked.is_ok() {
-            site.dimensions.events.push(if was_picked {
+            stage.dimensions.events.push(if was_picked {
                 MeasureEvent::Dropped(subject)
             } else {
                 MeasureEvent::Picked(subject)
             });
         }
-        site.dimensions.tell(picked);
+        stage.dimensions.tell(picked);
     }
 
     /// Takes what is under the pointer, and works out the value with it.
     #[doc(hidden)]
     pub fn hover(
         &mut self,
-        site: &mut MeasureSite<'_>,
+        stage: &mut MeasureStage<'_>,
         found: Result<Option<Subject>, MeasureError>,
     ) {
         let usable = match found {
-            Ok(Some(subject)) => site.accepts(&subject).map(|()| Some(subject)),
+            Ok(Some(subject)) => stage.accepts(&subject).map(|()| Some(subject)),
             other => other,
         };
         self.hovered = usable.ok().flatten();
         self.problem = usable.err();
         let mut subjects = self.picks.clone();
         subjects.extend(self.hovered.filter(|h| !subjects.contains(h)));
-        let query = Query::new(site.settings.quantity, subjects);
+        let query = Query::new(stage.settings.quantity, subjects);
         if query.subjects.len() < query.quantity.subjects().0 {
             self.preview = None;
             return;
         }
-        let generation = site.scene.generation();
+        let generation = stage.scene.generation();
         let known = (self.preview.as_mut())
             .filter(|p| p.query == query && p.result != Err(MeasureError::Pending));
         let is_known = known.is_some_and(|preview| {
             if preview.generation != generation
-                && preview.stamp == Stamp::of(site.scene, &preview.query)
+                && preview.stamp == Stamp::of(stage.scene, &preview.query)
             {
                 preview.generation = generation;
             }
@@ -553,8 +555,8 @@ impl MeasureSession {
         if is_known {
             return;
         }
-        let stamp = Stamp::of(site.scene, &query);
-        let result = site.ask(&query, &stamp);
+        let stamp = Stamp::of(stage.scene, &query);
+        let result = stage.ask(&query, &stamp);
         self.preview = Some(Preview {
             query,
             generation,
@@ -646,7 +648,7 @@ mod tests {
         scene: Arc<Scene3dData>,
         features: Features,
         settings: MeasureSettings,
-        dimensions: Dimensions,
+        dimensions: Annotations,
         session: MeasureSession,
         wake: Wake,
         woken: Receiver<()>,
@@ -668,7 +670,7 @@ mod tests {
                     quantity: Quantity::Clearance,
                     ..MeasureSettings::default()
                 },
-                dimensions: Dimensions::default(),
+                dimensions: Annotations::default(),
                 session: MeasureSession::default(),
                 // The bench may be gone when a thread that was told to stop ends.
                 wake: Arc::new(move || {
@@ -678,10 +680,10 @@ mod tests {
             }
         }
 
-        fn parts(&mut self) -> (&mut MeasureSession, MeasureSite<'_>) {
+        fn parts(&mut self) -> (&mut MeasureSession, MeasureStage<'_>) {
             let (scene, features) = (&self.scene, &mut self.features);
-            let site = MeasureSite::new(scene, features, &self.settings, &mut self.dimensions);
-            (&mut self.session, site)
+            let stage = MeasureStage::new(scene, features, &self.settings, &mut self.dimensions);
+            (&mut self.session, stage)
         }
 
         /// The value now, however long it takes.
@@ -710,8 +712,8 @@ mod tests {
         fn frame(&mut self) {
             let wake = Arc::clone(&self.wake);
             (self.dimensions).turn(&self.scene, &mut self.features, &wake);
-            let (session, mut site) = self.parts();
-            session.refresh(&mut site);
+            let (session, mut stage) = self.parts();
+            session.refresh(&mut stage);
         }
 
         /// Frames as they are asked for, until nothing is pending. Gives how many it took.
@@ -806,13 +808,13 @@ mod tests {
                 bench.dimensions.desk.without_threads();
             }
             let bodies = [bench.body(1), bench.body(2)];
-            let (session, mut site) = bench.parts();
-            session.click(&mut site, Ok(bodies[0]));
+            let (session, mut stage) = bench.parts();
+            session.click(&mut stage, Ok(bodies[0]));
             // What the pointer passes over holds nothing up either.
-            session.hover(&mut site, Ok(Some(bodies[1])));
-            let state = session.state(site.settings);
+            session.hover(&mut stage, Ok(Some(bodies[1])));
+            let state = session.state(stage.settings);
             assert!(state.is_pending && state.preview.is_none() && state.problem.is_none());
-            session.click(&mut site, Ok(bodies[1]));
+            session.click(&mut stage, Ok(bodies[1]));
             let picked = bodies.map(MeasureEvent::Picked);
             assert_eq!(bench.dimensions.take_events(), picked);
             assert_eq!(bench.result(), Err(MeasureError::Pending));
@@ -829,9 +831,9 @@ mod tests {
     fn a_click_whose_value_cannot_be_found_is_refused_when_that_is_known() {
         let mut bench = Bench::new(40);
         let bodies = [bench.body(1), bench.body(2)];
-        let (session, mut site) = bench.parts();
+        let (session, mut stage) = bench.parts();
         for body in bodies {
-            session.click(&mut site, Ok(body));
+            session.click(&mut stage, Ok(body));
         }
         bench.dimensions.events.clear();
         bench.scene = Arc::new(bench.scene.filtered(|m| m.id.instance != 2));

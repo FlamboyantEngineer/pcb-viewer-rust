@@ -16,6 +16,7 @@ use egui::{Event, EventFilter, InputState, Key, Modifiers, PointerButton, Respon
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(from = "String", into = "String"))]
+#[non_exhaustive]
 pub enum NavigationScheme {
     /// Wheel zooms. In 2D any drag pans and a Shift-drag selects a box; in 3D a left drag turns
     /// and the other buttons pan.
@@ -42,6 +43,7 @@ pub enum ViewKind {
 
 /// What a gesture does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Motion {
     /// Moves the picture with the pointer.
     Pan,

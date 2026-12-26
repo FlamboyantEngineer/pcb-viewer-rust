@@ -207,6 +207,7 @@ fn rounded(value: f64, digits: f64) -> f64 {
 
 /// A height that a level section snaps to.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct LayerHeight {
     /// The name of the layer.
     pub label: String,

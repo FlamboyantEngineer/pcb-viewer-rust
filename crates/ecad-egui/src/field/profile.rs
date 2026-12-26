@@ -262,6 +262,7 @@ impl FieldPlane {
 
 /// What happened in a [`profile_plot`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ProfilePlotEvents {
     /// The place under the pointer, by its index in [`Profile::points`]. Give it to
     /// [`ProfileMark::at`] to see where it is.

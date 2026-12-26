@@ -106,7 +106,8 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   target and its distance and gets nothing of the click. A double click goes where the first of the two asked.
   A view that is too small for it (`ViewCube::least_view`, 200 points at first) has no cube. Off by default.
 - **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), in the colours that the handles of an instance have too, each on the way to its name. They always
-  leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
+  leave from the same corner, front left and below. One behind the cube goes on until its name comes out. Where
+  that would be too far from the cube the axis is left out: from the front and near it there is no Y. While the
   view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
   or right by a quarter turn, and two turn the picture by a quarter, as `OrbitCamera::turn_quarter` does.
   `OrbitCamera::roll` holds that turn. A drag then turns the scene the way of the pointer, and a click on the

@@ -477,12 +477,11 @@ fn a_line_in_many_pieces_is_painted_as_few_shapes() {
 fn a_contact_that_fills_the_picture_is_painted() {
     let (scene, report) = five();
     let mut view = Scene3dView::new(Arc::new(scene));
-    view.restore_camera(OrbitCamera {
-        target: [5.0, 5.0, 10.0],
-        distance: 3.0,
-        pitch: 20.0,
-        ..OrbitCamera::default()
-    });
+    let mut camera = OrbitCamera::default();
+    camera.target = [5.0, 5.0, 10.0];
+    camera.distance = 3.0;
+    camera.pitch = 20.0;
+    view.restore_camera(camera);
     let mut h = Harness::new();
     let shapes = marks(&mut h, &mut view, report.pair(1, 2).unwrap());
     let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
