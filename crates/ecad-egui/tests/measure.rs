@@ -530,6 +530,81 @@ fn the_axes_of_two_holes_are_as_far_apart_as_their_middles() {
     is(&off.unwrap(), 8.0, 0.1);
 }
 
+/// PV-MEAS-3.6
+#[test]
+fn a_clearance_of_round_things_has_the_distance_of_their_middles_too() {
+    let mut scene = bench();
+    (scene.append(&plate(), &at([30.0, 40.0, 7.0]), 9, 0)).unwrap();
+    let mut shown = Shown::new(scene);
+    let (wall, rim) = (shown.wall(), shown.rim());
+    let other = shown.feature(9, |f| matches!(f.shape, Shape::Cylinder { .. }));
+    let upper = shown.feature(
+        9,
+        |f| matches!(f.shape, Shape::Circle { center, .. } if center[2] > 8.0),
+    );
+    let mm = LengthUnit::Mm;
+    let mut both = |a, b| {
+        let pair = [Subject::Feature(a), Subject::Feature(b)];
+        shown.measure(Quantity::Clearance, pair).unwrap()
+    };
+    // The rims are 7 mm apart in height, the walls as high as they are.
+    for (a, b, middles) in [
+        (wall, other, 40.0),
+        (rim, upper, (40.0_f64 * 40.0 + 7.0 * 7.0).sqrt()),
+    ] {
+        let found = both(a, b);
+        assert!(found.value < middles - HOLE, "{found:?}");
+        is(found.centers.as_deref().unwrap(), middles, 1e-3);
+        let text = found.centers_text(mm).unwrap();
+        assert!(text.starts_with("Centre to centre"), "{text}");
+    }
+    // From a flat face only the hole has a middle.
+    let side = shown.face(RIGHT, [1.0, 0.0, 0.0]);
+    let pair = [Subject::Feature(wall), Subject::Feature(side)];
+    let found = shown.measure(Quantity::Clearance, pair).unwrap();
+    let middle = found.centers.as_deref().unwrap();
+    assert!(
+        (middle.value - found.value - HOLE).abs() < 0.05,
+        "{found:?}"
+    );
+    let parts = middle.components.unwrap();
+    assert!(parts[0] < 0.0 && parts[1].abs() < 1e-3, "{parts:?}");
+    assert!(found.centers_text(mm).unwrap().starts_with("To centre"));
+    // Flat things have none.
+    let left = shown.face(LEFT, [1.0, 0.0, 0.0]);
+    let pair = [Subject::Feature(left), Subject::Feature(side)];
+    let found = shown.measure(Quantity::Clearance, pair).unwrap();
+    assert_eq!(
+        (found.centers.as_ref(), found.centers_text(mm)),
+        (None, None)
+    );
+}
+
+/// PV-MEAS-7.8
+#[test]
+fn a_clearance_is_picked_from_corners_edges_and_faces() {
+    let mut shown = Shown::measuring(Quantity::Clearance);
+    let corner = shown.click([5.0, -5.0, 5.0]).measure;
+    assert!(
+        matches!(corner[..], [MeasureEvent::Picked(Subject::Spot(..))]),
+        "{corner:?}"
+    );
+    // The top of the block to the left, whose nearest edge is 20 mm away.
+    let events = shown.click([-17.0, -3.0, 5.0]);
+    let found = measured(&events).unwrap();
+    assert!(matches!(found.query.subjects[1], Subject::Feature(_)));
+    is(found, 20.0, 1e-4);
+    assert_eq!(
+        found.components_text(LengthUnit::Mm).unwrap(),
+        "X -20  Y 0  Z 0"
+    );
+    let edge = shown.click([0.0, -5.0, 5.0]).measure;
+    let [MeasureEvent::Picked(Subject::Feature(id))] = edge[..] else {
+        panic!("{edge:?}");
+    };
+    assert_eq!(shown.view.feature(id).unwrap().kind, FeatureKind::Edge);
+}
+
 /// PV-MEAS-2.2
 #[test]
 fn what_was_replaced_or_is_not_there_has_no_value() {
@@ -746,6 +821,27 @@ fn the_camera_turns_while_measuring_and_other_clicks_come_back_afterwards() {
     assert_eq!((events.clicked, events.measure), (Some(None), vec![]));
 }
 
+/// PV-MEAS-7.7
+#[test]
+fn quick_clicks_and_the_place_of_a_handle_pick_what_is_there() {
+    let mut shown = Shown::measuring(Quantity::Clearance);
+    shown.view.set_assembly_editing(true);
+    shown.view.select_instance(Some(RIGHT)).unwrap();
+    shown.view.set_pivot(RIGHT, [0.0, -5.0, 0.0]).unwrap();
+    let fronts = [[-20.0, -5.0, 0.0], [0.0, -5.0, 0.0]];
+    for (n, at) in fronts.into_iter().enumerate() {
+        let at = shown.seen(at);
+        shown.harness.hover(at.x, at.y);
+        shown.frame();
+        for pressed in [true, false] {
+            shown.harness.primary(at.x, at.y, pressed);
+            shown.frame();
+        }
+        let done = shown.view.annotations().len();
+        assert_eq!(done, n, "after {} picks", n + 1);
+    }
+}
+
 /// PV-MEAS-2.4
 #[test]
 fn units_change_the_text_and_not_the_value() {
@@ -841,6 +937,7 @@ fn a_dimension_follows_a_part_while_it_is_dragged() {
 
 fn plain(quantity: Quantity, value: f64, tolerance: f64) -> Measurement {
     Measurement {
+        centers: None,
         unit: quantity.unit(),
         query: Query::new(quantity, []),
         value,

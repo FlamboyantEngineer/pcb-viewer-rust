@@ -230,10 +230,14 @@ float dots(vec2 at, float radius) {
     return mix(cover, 0.5 * TAU * radius * radius, smoothstep(0.3, 0.7, pixel));
 }
 
-// A cut face is flat, without light, and hatched as in a section drawing.
+// A cut face is flat, without light, and hatched as in a section drawing: one part toward the right, the
+// other toward the left. The lines are dark on a light face and light on a dark one.
 vec3 cutColor(vec3 n) {
     vec2 at = onSurface(v_position, n);
-    return u_color.rgb * (1.0 - 0.28 * band(at.x + at.y, 0.14));
+    float along = u_pattern > 0 ? at.x - at.y : at.x + at.y;
+    float light = dot(u_color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    vec3 ink = light > 0.42 ? 0.22 * u_color.rgb : mix(u_color.rgb, vec3(1.0), 0.62);
+    return mix(u_color.rgb, ink, band(along, 0.2));
 }
 
 const int ESTIMATED = 1;

@@ -210,6 +210,9 @@ impl Display for ReviewState {
             };
             write!(f, "\ncamera target={}", Numbers(&camera.target))?;
             write!(f, " yaw={:?} pitch={:?}", camera.yaw, camera.pitch)?;
+            if camera.roll != 0.0 {
+                write!(f, " roll={:?}", camera.roll)?;
+            }
             write!(f, " distance={:?} fov={:?}", camera.distance, camera.fov)?;
             write!(f, " projection={projection}")?;
         }
@@ -359,6 +362,7 @@ fn camera(words: &mut Words<'_>) -> Option<OrbitCamera> {
         target: words.take("target", numbers)?,
         yaw: words.take("yaw", number)?,
         pitch: words.take("pitch", number)?,
+        roll: words.take("roll", number).unwrap_or_default(),
         distance: words.take("distance", positive)?,
         fov: words.take("fov", |v| positive(v).filter(|v| *v < 180.0))?,
         projection: words.take("projection", |v| match v {

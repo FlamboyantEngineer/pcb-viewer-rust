@@ -333,6 +333,9 @@ pub struct Measurement {
     /// Whether what a clearance was measured between comes together, as near as single precision tells.
     /// How far a curve reaches past its triangles does not count here, only in [`Self::tolerance`].
     pub touches: bool,
+    /// With a clearance of a round edge or wall: the same from its middle or axis, and between two
+    /// round ones from the one middle to the other.
+    pub centers: Option<Box<Measurement>>,
 }
 
 impl Measurement {
@@ -390,6 +393,22 @@ impl Measurement {
         Some(format!("X {x}  Y {y}  Z {z}"))
     }
 
+    /// [`Self::centers`] for a person: `Centre to centre ≈ 12 mm`, or `To centre ≈ 12 mm` when only one
+    /// of the two is round.
+    #[must_use]
+    pub fn centers_text(&self, unit: LengthUnit) -> Option<String> {
+        let centers = self.centers.as_deref()?;
+        let both = (self.query.subjects.iter())
+            .zip(&centers.query.subjects)
+            .all(|(own, middle)| own != middle);
+        let what = if both {
+            "Centre to centre"
+        } else {
+            "To centre"
+        };
+        Some(format!("{what} {}", centers.text(unit)))
+    }
+
     /// The tolerance for a person, to one digit and rounded up: `± 0.02 mm`. With a diameter in
     /// [`Self::text`] it is that of the diameter.
     #[must_use]
@@ -445,7 +464,6 @@ impl From<AssemblyError> for MeasureError {
             AssemblyError::Unsupported
             | AssemblyError::Incompatible
             | AssemblyError::Incomplete
-            | AssemblyError::WrongInstance
             | AssemblyError::Locked
             | AssemblyError::Fixed
             | AssemblyError::Busy => Self::Unsupported,

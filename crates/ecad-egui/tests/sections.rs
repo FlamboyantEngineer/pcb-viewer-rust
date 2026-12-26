@@ -190,6 +190,13 @@ impl Shown {
         events
     }
 
+    /// Lets a turn of the camera come to its end.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.frame();
+        }
+    }
+
     /// The component under a screen position.
     fn part(&mut self, at: egui::Pos2) -> Option<usize> {
         self.harness.hover(at.x, at.y);
@@ -960,6 +967,136 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
     }
 }
 
+/// PV-FIELD-26.5
+#[test]
+fn two_more_handles_turn_the_plane_about_its_middle() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    let start = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    let mut turned = Vec::new();
+    for is_turning in [false, true] {
+        shown.view.plane_turns = is_turning;
+        shown.view.plane_handle = Some(start);
+        shown.frame();
+        let camera = shown.view.camera;
+        let mut places: Vec<egui::Pos2> = Vec::new();
+        for y in 0..60_u8 {
+            for x in 0..80_u8 {
+                let at = egui::pos2(f32::from(x) * 10.0, f32::from(y) * 10.0);
+                shown.harness.hover(at.x, at.y);
+                shown.frame();
+                let is_new = places.iter().all(|p| p.distance(at) > 45.0);
+                if shown.cursor == egui::CursorIcon::Grab && is_new {
+                    places.push(at);
+                }
+            }
+        }
+        assert_eq!(places.len(), if is_turning { 3 } else { 1 }, "{places:?}");
+        for at in places.clone() {
+            shown.harness.hover(at.x, at.y);
+            shown.frame();
+            shown.harness.primary(at.x, at.y, true);
+            shown.frame();
+            shown.harness.hover(at.x, at.y - 20.0);
+            shown.frame();
+            shown.harness.hover(at.x, at.y - 60.0);
+            let to = shown.frame().plane_dragged.unwrap().plane;
+            // The host does what it is told, and the drag goes on from where it began.
+            shown.view.plane_handle = Some(to);
+            assert_eq!(shown.frame().plane_dragged.map(|d| d.plane), Some(to));
+            shown.harness.primary(at.x, at.y - 60.0, false);
+            assert_eq!(shown.frame().plane_dragged, None);
+            shown.view.plane_handle = Some(start);
+            shown.frame();
+            let angle = to.normal()[2].acos().to_degrees();
+            if angle > 0.1 {
+                assert!(
+                    (angle / 5.0 - (angle / 5.0).round()).abs() < 1e-6,
+                    "{angle}"
+                );
+                assert!(to.distance([0.0, 0.0, 0.0]).abs() < 0.5, "{to:?}");
+                turned.push(to.normal());
+            }
+        }
+        if is_turning {
+            // Together around the middle of the frame.
+            let center = shown.view.project([0.0; 3]).unwrap();
+            assert!(places.iter().all(|p| p.distance(center) < 85.0));
+        }
+        assert_eq!(shown.view.camera, camera);
+    }
+    let [a, b] = turned[..] else {
+        panic!("{turned:?}");
+    };
+    assert!(a[0].abs() < 1e-9 && b[0].abs() > 0.05 || b[0].abs() < 1e-9 && a[0].abs() > 0.05);
+}
+
+/// PV-V3D-3.8
+#[test]
+fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    shown.view.view_cube = true;
+    shown.frame();
+    for (place, [yaw, pitch]) in [
+        ([1, -1, 1], [-45.0, 35.264_39]),
+        ([0, -1, 1], [-90.0, 45.0]),
+        ([0, 0, 1], [-90.0, 89.9]),
+        ([0, -1, 1], [-90.0, 45.0]),
+        ([0, -1, 0], [-90.0, 0.0]),
+    ] {
+        let at = shown.view.view_cube_position(place).unwrap();
+        let before = shown.view.camera;
+        shown.harness.click(at.x, at.y);
+        let events = shown.frame();
+        assert_eq!(events.clicked, None, "{place:?}");
+        shown.settle();
+        let now = shown.view.camera;
+        assert!((now.yaw - yaw).abs() < 1e-3, "{place:?} {now:?}");
+        assert!((now.pitch - pitch).abs() < 1e-3, "{place:?} {now:?}");
+        assert_eq!((now.target, now.distance), (before.target, before.distance));
+        shown.frame();
+    }
+    // Its back is not there to click.
+    assert_eq!(shown.view.view_cube_position([0, 1, 0]), None);
+}
+
+/// PV-V3D-3.9
+#[test]
+fn the_arrows_beside_the_cube_turn_by_a_quarter_and_are_there_only_square_on() {
+    use ecad_egui::scene3d::CubeArrow;
+    let mut shown = Shown::new(Arc::new(scene()));
+    shown.view.view_cube = true;
+    shown.frame();
+    assert_eq!(shown.view.view_cube_arrow_position(CubeArrow::Up), None);
+    shown.view.camera.look_from([0, -1, 0]);
+    let start = shown.view.camera;
+    shown.frame();
+    for (arrow, [yaw, pitch, roll]) in [
+        (CubeArrow::Right, [0.0, 0.0, 0.0]),
+        (CubeArrow::Left, [-90.0, 0.0, 0.0]),
+        (CubeArrow::Up, [-90.0, 89.9, 0.0]),
+        (CubeArrow::Down, [-90.0, 0.0, 0.0]),
+        (CubeArrow::Clockwise, [-90.0, 0.0, 90.0]),
+        (CubeArrow::CounterClockwise, [-90.0, 0.0, 0.0]),
+    ] {
+        let at = shown.view.view_cube_arrow_position(arrow).unwrap();
+        shown.harness.click(at.x, at.y);
+        let events = shown.frame();
+        assert_eq!(events.clicked, None, "{arrow:?}");
+        // The arrows stay where they are while the view turns.
+        assert_eq!(shown.view.view_cube_arrow_position(arrow), Some(at));
+        shown.settle();
+        let now = shown.view.camera;
+        let got = [now.yaw, now.pitch, now.roll];
+        let is_there = got
+            .iter()
+            .zip([yaw, pitch, roll])
+            .all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(is_there, "{arrow:?} {got:?}");
+        assert_eq!((now.target, now.distance), (start.target, start.distance));
+        shown.frame();
+    }
+}
+
 #[test]
 fn a_cut_changes_no_scene_and_is_idle_when_it_is_done() {
     let data = Arc::new(scene());
@@ -1351,4 +1488,42 @@ fn a_probe_on_a_cut_face_is_read_again_only_while_the_face_is_there() {
         shown.frame();
         assert_eq!(shown.view.read_again(&probe), None);
     }
+}
+
+/// PV-V3D-3.11
+#[test]
+fn a_click_on_the_cube_turns_the_view_gently() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    shown.view.view_cube = true;
+    shown.frame();
+    let start = shown.view.camera;
+    let click = |shown: &mut Shown| {
+        let at = shown.view.view_cube_position([0, -1, 0]).unwrap();
+        shown.harness.click(at.x, at.y);
+        shown.frame();
+    };
+    click(&mut shown);
+    let mut pitches = vec![shown.view.camera.pitch];
+    for _ in 0..40 {
+        shown.frame();
+        pitches.push(shown.view.camera.pitch);
+    }
+    assert_eq!((pitches[0], pitches[40]), (start.pitch, 0.0));
+    let steps: Vec<_> = pitches.windows(2).map(|p| p[0] - p[1]).collect();
+    let most = steps.iter().fold(0.0, |a: f32, b| a.max(*b));
+    assert!(steps.iter().all(|s| *s >= 0.0), "{steps:?}");
+    // Slow, fast in the middle, and slow again.
+    assert!(steps[0] < most / 3.0 && most < 4.0, "{steps:?}");
+    let last = steps.iter().rfind(|s| **s > 0.0).unwrap();
+    assert!(*last < most / 3.0, "{steps:?}");
+
+    // What the program does with the camera meanwhile counts.
+    shown.view.camera = start;
+    shown.frame();
+    click(&mut shown);
+    shown.frame();
+    shown.view.camera.yaw = 12.0;
+    let own = shown.view.camera;
+    shown.settle();
+    assert_eq!(shown.view.camera, own);
 }

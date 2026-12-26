@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use ecad_draw::Pt;
 use ecad_model::Board;
 use ecad_model::layer::Side;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Shape, Stroke};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke};
 
+use super::flat::flat_polygon;
 use super::{EMPTY_BOX, Scene3dView, ViewPreset, grow};
 use crate::canvas::OverlayKind;
 
@@ -91,7 +92,7 @@ impl Placed {
         let fill = o.fill.unwrap_or(o.color);
         if let Some(corners) = self.zone {
             let (opacity, width) = if o.active { (0.3, 3.0) } else { (0.15, 1.5) };
-            painter.add(Shape::convex_polygon(
+            painter.add(flat_polygon(
                 corners.into(),
                 fill.gamma_multiply(opacity),
                 Stroke::new(width, o.color),

@@ -10,6 +10,7 @@ use ecad_field::V3;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use pcb_scene3d::math::clip_convex;
 
+use super::flat::flat_polygon;
 use super::highlight::share;
 use super::layers::Filter;
 use super::{BufferKey, CpuMesh, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView};
@@ -718,9 +719,8 @@ impl Scene3dView {
             let mark = Mark::from(self.link(interface));
             let color = mark.color();
             if !is_looked_at {
-                let fill = |points: &Vec<Pos2>, color| {
-                    Shape::convex_polygon(points.clone(), color, Stroke::NONE)
-                };
+                let fill =
+                    |points: &Vec<Pos2>, color| flat_polygon(points.clone(), color, Stroke::NONE);
                 let faint = color.gamma_multiply(mark.strength());
                 painter.extend(patch.pieces.iter().map(|p| fill(p, faint)));
                 painter.extend(patch.stripes.iter().map(|p| fill(p, color)));

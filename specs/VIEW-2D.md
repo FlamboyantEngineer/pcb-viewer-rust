@@ -12,6 +12,8 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   space of the `ui` and fits the drawing on its first frame; a drawing without a frame waits for one that has it.
 - **1.2** `set_drawing` replaces the drawing and keeps the camera. `fit`, `focus` and `set_zoom_factor` move the
   camera, in the next frame when the view has not been shown yet; the last call wins.
+  With `FitArea::Visible` a fit frames what the visible layers draw, with a tenth of its longer side around it, in place of the
+  frame of the drawing. A view that shows nothing keeps that frame. The footprint of an `ItemView` is fitted so.
 - **1.3** `visible` holds the visible layers; `active_layer` is drawn on top.
 - **1.4** An idle view asks for no repaint.
 - **1.5** `ViewEvents` reports what was clicked, double-clicked, boxed, hovered or right-clicked, the
@@ -131,7 +133,7 @@ The same schemes in the 3D view (PV-V3D-3.2):
   them comes on screen, unless the one shown does, and its pin comes into view. The view stays where a person
   moved it while the selection is the same.
 - **5.5** `show_with` takes what a host adds: the pads of the selected pins, which are highlighted and come into
-  view with them, controls in the pane of the footprint, and a pane for a 3D model that the host keeps itself.
+  view with them, controls in the panes of the symbol and the footprint, and a pane for a 3D model that the host keeps itself.
   That pane still has the title and the count of triangles of the whole model.
 
 ## Desktop checks

@@ -81,6 +81,22 @@ and the test modules in those files.
   (PV-ASM-3.4). It is off by default, and then no input goes there.
 - **3.7** A pan ends where the target is about the size of the scene and half the view beside it. A camera
   that the host puts farther out stays there.
+- **3.8** `Scene3dView::view_cube` shows a cube in the upper right corner that turns with the view. A click
+  on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
+  along the diagonal, as `OrbitCamera::look_from` does. The front is −Y. The view keeps its target and its
+  distance and gets nothing of the click. A view under 200 points wide or high has no cube. Off by default.
+- **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), each on the way to its name. They always
+  leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
+  view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
+  or right by a quarter turn, and two turn the picture by a quarter, as `OrbitCamera::turn_quarter` does.
+  `OrbitCamera::roll` holds that turn. A drag then turns the scene the way of the pointer, and a click on the
+  cube or a `ViewPreset` sets the view upright again.
+- **3.10** The cube, the zones of markers and the contact patches stay in their place on the screen when they are seen
+  nearly from their edge: no corner of theirs is drawn out to a long line.
+- **3.11** A click on the cube or on an arrow turns the camera within half a second, slowly at first and at the end. It
+  goes the shortest way, with the horizon level between two upright views. Another click counts from where the
+  turn leads. A drag, or a program that turns the camera, ends it; panning and zooming go on beside it. With an
+  `animation_time` of 0 in the style the camera is there at once.
 
 ## PV-V3D-4 Look
 
@@ -91,9 +107,10 @@ and the test modules in those files.
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted and keep their transparency. `shown_selection` tells which are
   seen so: a part without a model or on a hidden layer is not.
-- **4.5** `wireframe` draws component models as the edges of their triangles, without faces, in a
-  colour that shows on the background. The board stays solid and hides what is behind it. Parts are
-  still picked by their faces. Off by default.
+- **4.5** `wireframe` draws the models and other bodies as the edges of their triangles, without faces, in a colour that
+  shows on the background, so that everything is seen through. A board is a box: the edges of its outline and its
+  thickness, without its copper, mask, print, holes and cut-outs. A highlighted net keeps its faces, to
+  stand out. Parts are still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
   bands of the order of its triangles.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
@@ -107,6 +124,10 @@ and the test modules in those files.
   no `Copper` or `Defaults`. `scene_legend_within` scrolls
   the rows past a height.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
+- **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
+  of a cut stay solid.
+- **4.12** `scene_controls` (feature `legend`) draws the buttons that all 3D views share: `Fit to view`,
+  `Orthographic` and `Wireframe`. A switch acts on the view, and the call says when one changed.
 
 ## PV-V3D-5 Models in the background
 

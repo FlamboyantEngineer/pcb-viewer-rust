@@ -5,9 +5,11 @@
 
 mod cache;
 mod clip;
+mod cube;
 pub(crate) mod cut;
 mod edit;
 mod fields;
+mod flat;
 mod gizmo;
 pub(crate) mod grid;
 mod handle;
@@ -29,18 +31,20 @@ mod samples;
 mod screen;
 mod stream;
 mod surface;
+mod turn;
 mod vectors;
 pub(crate) mod wire;
 
 pub use cache::{ModelCache, PreparedModel};
 pub use clip::Clip;
+pub use cube::{CubeArrow, CubePlace};
 pub use edit::{AlignState, AlignStep, AssemblyEvent, AssemblySettings, DragState, FeatureFilter};
 pub use gizmo::{Axis, Handle};
 pub use handle::PlaneDrag;
 pub use highlight::{HighlightedMesh, MeshHighlight};
 pub use layers::{LayerRow, LayerVisibility, SceneState};
 #[cfg(feature = "legend")]
-pub use legend::{scene_legend, scene_legend_within};
+pub use legend::{scene_controls, scene_legend, scene_legend_within};
 pub use marks::{Overlay3d, SceneContext};
 pub use measure::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 pub use net::{NetHighlighter, NetOverlay};
@@ -91,7 +95,7 @@ pub struct CpuMesh {
     pub vertices: Arc<[f32]>,
     /// Triangles.
     pub indices: Arc<[u32]>,
-    /// sRGB colour, 0–1.
+    /// sRGB colour, 0–1. With an alpha below 1 what is behind the mesh is seen through it.
     pub color: [f32; 4],
     /// Surface treatment of this board mesh. Components keep their original appearance.
     pub surface: Surface,
@@ -113,6 +117,22 @@ pub struct CpuMesh {
 }
 
 impl CpuMesh {
+    /// How much is seen of a mesh whose surface does not take the alpha of its colour by itself.
+    fn board_alpha(&self) -> f32 {
+        match self.surface {
+            Surface::Model | Surface::FlexLaminate => 1.0,
+            Surface::Laminate
+            | Surface::Copper
+            | Surface::Mask
+            | Surface::CoveredCopper
+            | Surface::Gold
+            | Surface::Tin
+            | Surface::Silkscreen
+            | Surface::SolderPaste
+            | Surface::ViaFill => self.color[3],
+        }
+    }
+
     /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component.
     pub fn layer_id(&self) -> Option<&str> {
         (self.id.component.is_none()).then(|| pcb_scene3d::mesh::layer_id(&self.name))
@@ -585,6 +605,8 @@ pub struct OrbitCamera {
     pub yaw: f32,
     /// Elevation above the board plane, degrees (negative looks from below).
     pub pitch: f32,
+    /// Turn of the camera about its line of sight, degrees: the picture turns clockwise.
+    pub roll: f32,
     /// Distance from the target.
     pub distance: f32,
     /// Vertical field of view, degrees.
@@ -599,6 +621,7 @@ impl Default for OrbitCamera {
             target: [0.0; 3],
             yaw: -60.0,
             pitch: 45.0,
+            roll: 0.0,
             distance: 100.0,
             fov: 35.0,
             projection: Projection::Perspective,
@@ -639,7 +662,12 @@ impl OrbitCamera {
         };
         let right = normalize(cross(fwd, world_up));
         let up = cross(right, fwd);
-        (eye, fwd, right, up)
+        if self.roll == 0.0 {
+            return (eye, fwd, right, up);
+        }
+        let (sin, cos) = self.roll.to_radians().sin_cos();
+        let turned = [0, 1, 2].map(|i| right[i] * cos + up[i] * sin);
+        (eye, fwd, turned, cross(turned, fwd))
     }
 
     /// Near and far depths that hold a scene of `size` around the target. A parallel view has
@@ -765,8 +793,9 @@ impl OrbitCamera {
         self.distance = (r / half_angle.sin()).max(1.0) * 1.05;
     }
 
-    /// Applies a preset direction.
+    /// Applies a preset direction, upright.
     pub fn preset(&mut self, p: ViewPreset) {
+        self.roll = 0.0;
         (self.yaw, self.pitch) = match p {
             ViewPreset::Top => (-90.0, 89.9),
             ViewPreset::Bottom => (-90.0, -89.9),
@@ -889,10 +918,21 @@ pub struct Uploads {
     pub values: u64,
 }
 
-/// Whether a mesh is drawn as the edges of its triangles. A fully transparent model has no faces to
-/// see, and gets no lines either.
+/// Whether a mesh is drawn as the edges of its triangles. A fully transparent one has no faces to see, and
+/// gets no lines either. Of a board only the laminate is drawn, as a box: see [`is_left_out`].
 fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
-    wireframe && m.component.is_some() && m.color[3] > 0.0
+    wireframe && m.color[3] > 0.0 && !is_left_out(wireframe, m)
+}
+
+/// Whether a wireframe leaves a mesh out: what lies on or in a board. The triangles of its copper, mask,
+/// print and holes would hide the shapes that a wireframe is for.
+fn is_left_out(wireframe: bool, m: &CpuMesh) -> bool {
+    wireframe && m.component.is_none() && m.surface != Surface::Model && !is_laminate(m)
+}
+
+/// Whether a mesh is the body of a board, or of a rigid or flexible region of one.
+fn is_laminate(m: &CpuMesh) -> bool {
+    m.component.is_none() && matches!(m.surface, Surface::Laminate | Surface::FlexLaminate)
 }
 
 /// A point of the view with all that decides what is seen there ([`Scene3dView::pick_key`]).
@@ -961,7 +1001,8 @@ pub struct Scene3dView {
     /// The layers shown and hidden, of the board and of a highlighted net alike. Changing them
     /// uploads nothing. [`Self::layer_rows`] lists the ones the scene has.
     pub layers: LayerVisibility,
-    /// Draw component models as the edges of their triangles, seen through.
+    /// Draw the models and other bodies as the edges of their triangles, seen through, and a board as
+    /// the edges of its outline. A highlighted net keeps its faces.
     pub wireframe: bool,
     /// Background colour.
     pub background: Color32,
@@ -978,8 +1019,18 @@ pub struct Scene3dView {
     /// A plane shown as a frame with a handle. Dragging it gives [`Scene3dEvents::plane_dragged`];
     /// it is the host that moves the plane, and what else goes with it.
     pub plane_handle: Option<ecad_field::Plane>,
+    /// Whether [`Self::plane_handle`] has two more handles, which turn the plane in steps of 5 degrees. All
+    /// three are then together in the middle of the frame. Off at first.
+    pub plane_turns: bool,
     grab: Option<handle::Grab>,
-    handle_hot: bool,
+    handle_hot: Option<handle::Grip>,
+    /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
+    /// corner turns the camera there within half a second. The axes X, Y and Z are beside it, or arrows when the view is straight at a
+    /// side. A view that is too small for it has none. Off at first.
+    pub view_cube: bool,
+    cube_hot: Option<CubePlace>,
+    cube_arrow_hot: Option<CubeArrow>,
+    turn: Option<turn::Turn>,
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     editing: Option<Box<edit::Editing>>,
@@ -1054,8 +1105,13 @@ impl Scene3dView {
             clip: None,
             cuts: cut::Cuts::default(),
             plane_handle: None,
+            plane_turns: false,
             grab: None,
-            handle_hot: false,
+            handle_hot: None,
+            view_cube: false,
+            cube_hot: None,
+            cube_arrow_hot: None,
+            turn: None,
             assembly: AssemblySettings::default(),
             editing: None,
             measure: MeasureSettings::default(),
@@ -1322,6 +1378,8 @@ impl Scene3dView {
             return ev;
         }
         ev.plane_dragged = self.drag_handle(ui, rect);
+        self.follow_turn(ui);
+        self.click_cube(ui, rect);
         let aspect = rect.width() / rect.height();
         if !self.fitted {
             self.frame(aspect);
@@ -1439,6 +1497,7 @@ impl Scene3dView {
         ev.assembly = std::mem::take(&mut self.assembly_events);
         self.paint_measurements(&ui.painter_at(rect), rect);
         ev.measure = std::mem::take(&mut self.measuring.events);
+        self.paint_cube(ui, rect);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {
             let hit = |o: &Option<marks::Placed>| o.as_ref().is_some_and(|o| o.is_hit(p));
@@ -1487,7 +1546,7 @@ struct Look {
     tint: [f32; 4],
     /// The background and how far the rest of the scene fades toward it.
     fade: [f32; 4],
-    /// Component models are drawn as lines.
+    /// The scene is drawn as lines.
     wireframe: bool,
     /// The instance that is selected in assembly editing.
     instance: Option<u32>,
@@ -1529,7 +1588,7 @@ impl Look {
         }
     }
 
-    /// The colour of a component's lines, faded like the rest of the scene. `None` for a mesh
+    /// The colour of the lines of a mesh, faded like the rest of the scene. `None` for a mesh
     /// drawn as faces.
     fn lines(&self, m: &CpuMesh, color: [f32; 4]) -> Option<[f32; 3]> {
         if !is_drawn_as_lines(self.wireframe, m) {
@@ -1541,6 +1600,11 @@ impl Look {
             *c += (back - *c) * amount;
         }
         Some(ink)
+    }
+
+    /// Whether a mesh of the scene is not drawn at all.
+    fn leaves_out(&self, m: &CpuMesh) -> bool {
+        is_left_out(self.wireframe, m)
     }
 
     /// How a mesh is shaded: its own surface, except that a highlighted net's copper under
@@ -1649,17 +1713,29 @@ mod selection_tests {
         assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
     }
 
-    /// PV-V3D-4.5: only visible component models are drawn as lines, faded with the scene.
+    /// PV-V3D-4.5: the board's body and the visible models are drawn as lines, faded with the scene. What is on
+    /// and in the board is left out.
     #[test]
-    fn a_wireframe_is_of_the_components_only() {
+    fn a_wireframe_is_of_the_board_and_the_models() {
         let part = mesh(Some(1), 0.0);
         let mut view = Scene3dView::new(Arc::default());
         assert_eq!(view.look().lines(&part, part.color), None);
         view.wireframe = true;
         let lines = view.look().lines(&part, part.color);
         assert!(lines.is_some());
-        let board = mesh(None, 0.0);
-        assert_eq!(view.look().lines(&board, board.color), None);
+        for (surface, is_drawn) in [
+            (Surface::Model, true),
+            (Surface::Laminate, true),
+            (Surface::FlexLaminate, true),
+            (Surface::Mask, false),
+            (Surface::Copper, false),
+            (Surface::Silkscreen, false),
+        ] {
+            let mut board = mesh(None, 0.0);
+            board.surface = surface;
+            assert_eq!(view.look().lines(&board, board.color).is_some(), is_drawn);
+            assert_eq!(view.look().leaves_out(&board), !is_drawn);
+        }
         let mut invisible = mesh(Some(1), 0.0);
         invisible.color[3] = 0.0;
         assert_eq!(view.look().lines(&invisible, invisible.color), None);
@@ -2063,7 +2139,11 @@ mod gl {
                 if self.lines.is_none()
                     && let Ok(buffer) = gl.create_buffer()
                 {
-                    let edges = super::wire::edges(&m.indices);
+                    let edges = if super::is_laminate(m) {
+                        super::wire::outline(&m.vertices, &m.indices)
+                    } else {
+                        super::wire::edges(&m.indices)
+                    };
                     gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffer));
                     gl.buffer_data_u8_slice(
                         glow::ELEMENT_ARRAY_BUFFER,
@@ -2559,15 +2639,22 @@ mod gl {
                             Some(_) if materials.is_some() => None,
                             Some(_) | None => look.lines(m, color),
                         };
-                        if cap.is_some() && lines.is_some() {
-                            // A model drawn as lines has no inside to see.
+                        let on_net = cap.map_or(i >= board, |c| c.on_net);
+                        if !on_net && materials.is_none() && look.leaves_out(m) {
                             continue;
                         }
-                        let on_net = cap.map_or(i >= board, |c| c.on_net);
+                        if cap.is_some() && lines.is_some() {
+                            // A body drawn as lines has no inside to see.
+                            continue;
+                        }
                         let ghost = match painted {
                             Some(look) => look.presence,
                             None if on_net => 1.0,
-                            None => fields.presence(cap.map_or(i, |c| c.of), m.id),
+                            None => {
+                                // A cut face is solid, as that of a clear model is.
+                                let own = if cap.is_none() { m.board_alpha() } else { 1.0 };
+                                own * fields.presence(cap.map_or(i, |c| c.of), m.id)
+                            }
                         };
                         // Lines are opaque, whatever the faces are.
                         let is_flat = lines.is_some() || cap.is_some() || painted.is_some();
@@ -2627,7 +2714,10 @@ mod gl {
                         let Some(up) = self.buffers.get_mut(&key) else {
                             continue;
                         };
-                        let pattern = painted.map_or(0, |look| look.pattern);
+                        let pattern = match cap {
+                            Some(_) => super::cut::lean(m.id),
+                            None => painted.map_or(0, |look| look.pattern),
+                        };
                         gl.uniform_1_i32(u.pattern.as_ref(), pattern);
                         let period = match cap {
                             Some(_) => super::cut::hatch(data.bounds),
@@ -2762,6 +2852,40 @@ mod gl {
                 let (color, _) = material(&mesh, &selected);
                 assert_eq!(color[3].to_bits(), alpha.to_bits());
                 assert_eq!(Pass::of(&mesh, 1.0, false), pass, "alpha {alpha}");
+            }
+        }
+
+        /// PV-V3D-4.11
+        #[test]
+        fn a_bare_board_is_as_clear_as_the_alpha_of_its_colour() {
+            for (surface, seen) in [
+                (Surface::Laminate, 0.4),
+                (Surface::Mask, 0.4),
+                (Surface::Copper, 0.4),
+                // The shader takes the alpha of these.
+                (Surface::Model, 1.0),
+                (Surface::FlexLaminate, 1.0),
+            ] {
+                let mesh = CpuMesh {
+                    id: super::super::MeshId::default(),
+                    name: "".into(),
+                    vertices: Arc::default(),
+                    indices: Arc::default(),
+                    color: [0.2, 0.8, 0.1, 0.4],
+                    surface,
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    transform: [0.0; 16],
+                    component: None,
+                    layer: super::super::SceneLayer::Models,
+                    requires: None,
+                    bounds: ([0.0; 3], [1.0; 3]),
+                };
+                assert!((mesh.board_alpha() - seen).abs() < 1e-6, "{surface:?}");
+                let pass = Pass::of(&mesh, mesh.board_alpha(), false);
+                if surface != Surface::FlexLaminate {
+                    assert_eq!(pass, Pass::Translucent, "{surface:?}");
+                }
             }
         }
 

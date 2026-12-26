@@ -11,7 +11,7 @@ use ecad_model::{Board, SourceFormat};
 use egui::{Align, Label, Layout, Rect, RichText, Stroke, Ui, UiBuilder, vec2};
 use rusty_components::{Button, Size, Theme};
 
-use crate::canvas::{DrawingView, Highlight, SelectionLook, ViewEvents, ViewPadLabels};
+use crate::canvas::{DrawingView, FitArea, Highlight, SelectionLook, ViewEvents, ViewPadLabels};
 use crate::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset, triangles_text};
 
 /// Shows the symbol, the footprint and the 3D model of a library part in panes beside each
@@ -74,6 +74,8 @@ pub struct ItemPanes<'a> {
     pub pads: BTreeSet<usize>,
     /// Called in the pane of the footprint before the footprint is drawn, for controls such as a list of its layers.
     pub footprint: Option<&'a mut FootprintControls<'a>>,
+    /// The same for the pane of the symbol, with the view of the unit that is on screen.
+    pub symbol: Option<&'a mut FootprintControls<'a>>,
     /// A 3D model that the host keeps and draws itself, in place of that of [`ItemView::with_model`].
     pub model: Option<ItemModel<'a>>,
 }
@@ -140,6 +142,8 @@ impl ItemView {
     pub fn with_footprint(mut self, board: &Board) -> Self {
         let mut view = DrawingView::new(Arc::new(board_drawing(board, &BoardOptions::default())));
         view.pad_labels = Some(Arc::new(ViewPadLabels::of(board)));
+        // The value on the hidden fabrication layer is often much wider than the footprint.
+        view.fit_area = FitArea::Visible;
         let part = board.components.first();
         view.origin = part.map(|c| pt(c.position));
         let name = part.map(|c| c.footprint.trim()).filter(|n| !n.is_empty());
@@ -223,7 +227,7 @@ impl ItemView {
         let both = self.footprint.is_some() && has_model;
         let (first, second) = halves(ui, right, both, !has_symbol);
         let chosen = *selected != self.selected;
-        self.show_symbol(ui, left, selected, &mut events);
+        self.show_symbol(ui, left, selected, panes.symbol, &mut events);
         if let Some((name, view)) = &mut self.footprint {
             let highlight = Highlight {
                 selected: panes.pads.iter().copied().map(Owner::Pad).collect(),
@@ -256,6 +260,7 @@ impl ItemView {
         ui: &mut Ui,
         area: Rect,
         selected: &BTreeSet<String>,
+        add: Option<&mut FootprintControls<'_>>,
         events: &mut ItemEvents,
     ) {
         let chosen = *selected != self.selected;
@@ -284,6 +289,9 @@ impl ItemView {
             "Symbol".to_owned()
         };
         pane(ui, area, "symbol", &title, |ui| {
+            if let Some(add) = add {
+                add(ui, view);
+            }
             events.symbol = view.show(ui, &highlight, &[]);
         });
         if let Some(owners) = &events.symbol.clicked {

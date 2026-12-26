@@ -314,8 +314,8 @@ impl Viewer {
     fn align(&mut self, ui: &mut Ui, state: &AlignState) {
         ui.strong("Align");
         ui.label(match state.step {
-            AlignStep::Source => "Click a face or an edge of the part that moves.",
-            AlignStep::Target => "Click a face or an edge of another part.",
+            AlignStep::Source => "Click a face or an edge. Its part moves.",
+            AlignStep::Target => "Click the face or the edge of another part that it goes to.",
             AlignStep::Ready => "Apply, or change the options below.",
         });
         ui.horizontal(|ui| {
@@ -390,10 +390,7 @@ impl Viewer {
         ui.separator();
         if let Some(state) = self.view.align_state() {
             self.align(ui, &state);
-        } else if ui
-            .add_enabled(selected.is_some(), egui::Button::new("Align…"))
-            .clicked()
-        {
+        } else if ui.button("Align…").clicked() {
             let done = self.view.begin_align();
             self.tell(done);
         }

@@ -763,6 +763,13 @@ pub(crate) fn hatch((low, high): ([f32; 3], [f32; 3])) -> f32 {
     sides.map(|side| side * side).sum::<f32>().sqrt() / 100.0
 }
 
+/// Which way the hatch of a body leans, 0 or 1. The bodies of one part lean alike, and parts that follow
+/// each other do not.
+pub(crate) fn lean(id: MeshId) -> i32 {
+    let odd = |n: usize| n % 2 == 1;
+    i32::from(odd(id.instance as usize) != id.component.is_some_and(|c| !odd(c)))
+}
+
 /// The colour of a cut face: that of its body, half way to grey, so that it is not taken for the
 /// surface of the body or for a value of a field.
 pub(crate) fn muted([r, g, b, a]: [f32; 4]) -> [f32; 4] {
@@ -776,6 +783,22 @@ pub(crate) fn muted([r, g, b, a]: [f32; 4]) -> [f32; 4] {
 mod tests {
     use super::*;
     use pcb_scene3d::mesh::Mesh;
+
+    #[test]
+    fn the_hatch_of_the_next_part_leans_the_other_way() {
+        let of = |instance, component, index| {
+            lean(MeshId {
+                instance,
+                component,
+                index,
+            })
+        };
+        assert_eq!(of(1, None, 0), of(1, None, 1));
+        assert_ne!(of(1, None, 0), of(2, None, 0));
+        // The first component on a board, and the next one.
+        assert_ne!(of(1, None, 0), of(1, Some(0), 0));
+        assert_ne!(of(1, Some(0), 0), of(1, Some(1), 0));
+    }
 
     /// Upright bodies on each other: 10 mm wide with a hole up to z = 1, then 6 mm wide.
     fn tower() -> Scene3dData {
