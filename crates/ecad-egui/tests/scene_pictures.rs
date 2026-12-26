@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
-use ecad_egui::{Clip, Projection};
+use ecad_egui::{Clip, InstanceLook, Projection};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
 use ecad_model::board::Track;
@@ -310,6 +310,37 @@ fn a_cut_face_is_solid_and_its_hatch_stands_out_from_it() {
         faces[0] == faces[1] && faces[2] == faces[3],
         "the face is as solid in a clear body"
     );
+}
+
+/// PV-V3D-4.12
+#[test]
+fn a_faded_part_covers_its_cut_face_when_that_is_behind_it() {
+    let Some(mut screen) = Screen::new(Api::Desktop) else {
+        return;
+    };
+    let body = block("block", [-10.0; 3], [10.0; 3], [0.8, 0.8, 0.8, 1.0]);
+    let mut board = two_sided();
+    for mesh in &mut board.meshes {
+        mesh.color = [0.8, 0.8, 0.8, 1.0];
+    }
+    for (part, distance, far) in [(body, 60.0, 60), (board, 8.0, 60)] {
+        let mut view = cut_view(assembled(&[(&part, [0.0; 3])]), [0.0; 3], distance);
+        let look = InstanceLook {
+            opacity: 0.7,
+            ..InstanceLook::default()
+        };
+        view.set_instance_look(1, look);
+        // How much the hatch stands out, from the side that is open and from the other one.
+        let [open, closed] = [-90.0, 90.0].map(|yaw| {
+            view.camera.yaw = yaw;
+            let picture = screen.picture(&mut view, &BTreeSet::new());
+            let middle = view.project([0.0; 3]).unwrap();
+            let mut face: Vec<u8> = (picture.around(middle, far).iter()).map(|p| p[1]).collect();
+            face.sort_unstable();
+            face[face.len() * 19 / 20] - face[face.len() / 20]
+        });
+        assert!(open > 40 && closed < open / 2, "{open} {closed}");
+    }
 }
 
 /// PV-FIELD-24.4
