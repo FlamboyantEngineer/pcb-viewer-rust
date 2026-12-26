@@ -70,8 +70,8 @@ pub mod section;
 
 pub use camera::Camera2d;
 pub use canvas::{
-    DrawingView, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook, SelectionLook,
-    ViewEvents, ViewPadLabels, ViewState,
+    DrawingView, FitArea, Highlight, LayerStyle, NET_DIM, Overlay, OverlayKind, OverlayLook,
+    SelectionLook, ViewEvents, ViewPadLabels, ViewState,
 };
 /// What [`DrawingView::pickable`] is made of.
 pub use ecad_draw::{OwnerKind, OwnerKinds};

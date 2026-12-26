@@ -34,6 +34,7 @@ mod selection;
 mod side;
 mod state;
 mod vectors;
+pub use framing::FitArea;
 pub use labels::ViewPadLabels;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
 pub use selection::SelectionLook;
@@ -379,6 +380,8 @@ pub struct DrawingView {
     gpu_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Camera.
     pub camera: Camera2d,
+    /// What a fit shows.
+    pub fit_area: FitArea,
     fields: Option<field::CanvasFields>,
     vectors: Option<vectors::CanvasVectors>,
     /// Layer visibility by key.
@@ -525,6 +528,7 @@ impl DrawingView {
             fields: None,
             vectors: None,
             camera: Camera2d::default(),
+            fit_area: FitArea::default(),
             visible,
             switched: BTreeMap::new(),
             active_layer: None,
@@ -700,7 +704,8 @@ impl DrawingView {
         self.visible.get(key).copied().unwrap_or(true)
     }
 
-    /// Fits the whole drawing on the next frame.
+    /// Fits the whole drawing on the next frame, or its visible layers with
+    /// [`FitArea::Visible`].
     pub fn fit(&mut self) {
         self.pending = Pending::Fit;
     }
@@ -720,7 +725,7 @@ impl DrawingView {
             return;
         }
         if !self.drawing.frame.is_empty() {
-            self.camera.fit(rect, &self.drawing.frame);
+            self.camera.fit(rect, &self.fit_frame());
             self.pending = Pending::Nothing;
         }
         match request {
@@ -740,7 +745,7 @@ impl DrawingView {
             return 1.0;
         }
         let mut fit = Camera2d::default();
-        fit.fit(self.last_rect, &self.drawing.frame);
+        fit.fit(self.last_rect, &self.fit_frame());
         self.camera.scale / fit.scale.max(1e-6)
     }
 
@@ -761,7 +766,7 @@ impl DrawingView {
 
     fn scale_to(&mut self, rect: Rect, z: f32) {
         let mut fit = Camera2d::default();
-        fit.fit(rect, &self.drawing.frame);
+        fit.fit(rect, &self.fit_frame());
         self.camera.scale = (fit.scale * z).clamp(Camera2d::MIN_SCALE, Camera2d::MAX_SCALE);
     }
 
@@ -936,7 +941,7 @@ impl DrawingView {
         }
         if let Some(keys) = navigation::keys(response) {
             if keys.fit {
-                self.camera.fit(rect, &self.drawing.frame);
+                self.camera.fit(rect, &self.fit_frame());
             }
             self.camera.pan(keys.pan);
             self.zoom_by(rect, rect.center(), keys.zoom);

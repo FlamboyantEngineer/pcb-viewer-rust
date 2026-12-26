@@ -12,6 +12,8 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
   space of the `ui` and fits the drawing on its first frame; a drawing without a frame waits for one that has it.
 - **1.2** `set_drawing` replaces the drawing and keeps the camera. `fit`, `focus` and `set_zoom_factor` move the
   camera, in the next frame when the view has not been shown yet; the last call wins.
+  With `FitArea::Visible` a fit frames what the visible layers draw, with a tenth of its longer side around it, in place of the
+  frame of the drawing. A view that shows nothing keeps that frame. The footprint of an `ItemView` is fitted so.
 - **1.3** `visible` holds the visible layers; `active_layer` is drawn on top.
 - **1.4** An idle view asks for no repaint.
 - **1.5** `ViewEvents` reports what was clicked, double-clicked, boxed, hovered or right-clicked, the

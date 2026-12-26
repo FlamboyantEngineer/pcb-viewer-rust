@@ -918,12 +918,21 @@ pub struct Uploads {
     pub values: u64,
 }
 
-/// Whether a mesh is drawn as the edges of its triangles: that of a component or of a body beside the
-/// board, but not the board. A fully transparent model has no faces to
-/// see, and gets no lines either.
+/// Whether a mesh is drawn as the edges of its triangles. A fully transparent one has no faces to see, and
+/// gets no lines either. Of a board only the laminate is drawn, as a box: see [`is_left_out`].
 fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
-    let is_model = m.component.is_some() || m.surface == Surface::Model;
-    wireframe && is_model && m.color[3] > 0.0
+    wireframe && m.color[3] > 0.0 && !is_left_out(wireframe, m)
+}
+
+/// Whether a wireframe leaves a mesh out: what lies on or in a board. The triangles of its copper, mask,
+/// print and holes would hide the shapes that a wireframe is for.
+fn is_left_out(wireframe: bool, m: &CpuMesh) -> bool {
+    wireframe && m.component.is_none() && m.surface != Surface::Model && !is_laminate(m)
+}
+
+/// Whether a mesh is the body of a board, or of a rigid or flexible region of one.
+fn is_laminate(m: &CpuMesh) -> bool {
+    m.component.is_none() && matches!(m.surface, Surface::Laminate | Surface::FlexLaminate)
 }
 
 /// A point of the view with all that decides what is seen there ([`Scene3dView::pick_key`]).
@@ -992,7 +1001,8 @@ pub struct Scene3dView {
     /// The layers shown and hidden, of the board and of a highlighted net alike. Changing them
     /// uploads nothing. [`Self::layer_rows`] lists the ones the scene has.
     pub layers: LayerVisibility,
-    /// Draw component models and other bodies as the edges of their triangles, seen through.
+    /// Draw the models and other bodies as the edges of their triangles, seen through, and a board as
+    /// the edges of its outline. A highlighted net keeps its faces.
     pub wireframe: bool,
     /// Background colour.
     pub background: Color32,
@@ -1536,7 +1546,7 @@ struct Look {
     tint: [f32; 4],
     /// The background and how far the rest of the scene fades toward it.
     fade: [f32; 4],
-    /// Component models are drawn as lines.
+    /// The scene is drawn as lines.
     wireframe: bool,
     /// The instance that is selected in assembly editing.
     instance: Option<u32>,
@@ -1578,7 +1588,7 @@ impl Look {
         }
     }
 
-    /// The colour of a component's lines, faded like the rest of the scene. `None` for a mesh
+    /// The colour of the lines of a mesh, faded like the rest of the scene. `None` for a mesh
     /// drawn as faces.
     fn lines(&self, m: &CpuMesh, color: [f32; 4]) -> Option<[f32; 3]> {
         if !is_drawn_as_lines(self.wireframe, m) {
@@ -1590,6 +1600,11 @@ impl Look {
             *c += (back - *c) * amount;
         }
         Some(ink)
+    }
+
+    /// Whether a mesh of the scene is not drawn at all.
+    fn leaves_out(&self, m: &CpuMesh) -> bool {
+        is_left_out(self.wireframe, m)
     }
 
     /// How a mesh is shaded: its own surface, except that a highlighted net's copper under
@@ -1698,21 +1713,28 @@ mod selection_tests {
         assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
     }
 
-    /// PV-V3D-4.5: only visible models are drawn as lines, faded with the scene. The board is not.
+    /// PV-V3D-4.5: the board's body and the visible models are drawn as lines, faded with the scene. What is on
+    /// and in the board is left out.
     #[test]
-    fn a_wireframe_is_of_the_models_only() {
+    fn a_wireframe_is_of_the_board_and_the_models() {
         let part = mesh(Some(1), 0.0);
         let mut view = Scene3dView::new(Arc::default());
         assert_eq!(view.look().lines(&part, part.color), None);
         view.wireframe = true;
         let lines = view.look().lines(&part, part.color);
         assert!(lines.is_some());
-        let body = mesh(None, 0.0);
-        assert!(view.look().lines(&body, body.color).is_some());
-        for surface in [Surface::Laminate, Surface::Mask, Surface::Copper] {
+        for (surface, is_drawn) in [
+            (Surface::Model, true),
+            (Surface::Laminate, true),
+            (Surface::FlexLaminate, true),
+            (Surface::Mask, false),
+            (Surface::Copper, false),
+            (Surface::Silkscreen, false),
+        ] {
             let mut board = mesh(None, 0.0);
             board.surface = surface;
-            assert_eq!(view.look().lines(&board, board.color), None);
+            assert_eq!(view.look().lines(&board, board.color).is_some(), is_drawn);
+            assert_eq!(view.look().leaves_out(&board), !is_drawn);
         }
         let mut invisible = mesh(Some(1), 0.0);
         invisible.color[3] = 0.0;
@@ -2117,7 +2139,11 @@ mod gl {
                 if self.lines.is_none()
                     && let Ok(buffer) = gl.create_buffer()
                 {
-                    let edges = super::wire::edges(&m.indices);
+                    let edges = if super::is_laminate(m) {
+                        super::wire::outline(&m.vertices, &m.indices)
+                    } else {
+                        super::wire::edges(&m.indices)
+                    };
                     gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(buffer));
                     gl.buffer_data_u8_slice(
                         glow::ELEMENT_ARRAY_BUFFER,
@@ -2613,11 +2639,14 @@ mod gl {
                             Some(_) if materials.is_some() => None,
                             Some(_) | None => look.lines(m, color),
                         };
-                        if cap.is_some() && lines.is_some() {
-                            // A model drawn as lines has no inside to see.
+                        let on_net = cap.map_or(i >= board, |c| c.on_net);
+                        if !on_net && materials.is_none() && look.leaves_out(m) {
                             continue;
                         }
-                        let on_net = cap.map_or(i >= board, |c| c.on_net);
+                        if cap.is_some() && lines.is_some() {
+                            // A body drawn as lines has no inside to see.
+                            continue;
+                        }
                         let ghost = match painted {
                             Some(look) => look.presence,
                             None if on_net => 1.0,

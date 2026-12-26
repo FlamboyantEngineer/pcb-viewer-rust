@@ -107,9 +107,10 @@ and the test modules in those files.
   `update` every frame while it answers `Building`.
 - **4.4** Selected components are tinted and keep their transparency. `shown_selection` tells which are
   seen so: a part without a model or on a hidden layer is not.
-- **4.5** `wireframe` draws component models, and bodies that are no part of a board, as the edges of their triangles, without faces, in a
-  colour that shows on the background. The board stays solid and hides what is behind it. Parts are
-  still picked by their faces. Off by default.
+- **4.5** `wireframe` draws the models and other bodies as the edges of their triangles, without faces, in a colour that
+  shows on the background, so that everything is seen through. A board is a box: the edges of its outline and its
+  thickness, without its copper, mask, print, holes and cut-outs. A highlighted net keeps its faces, to
+  stand out. Parts are still picked by their faces. Off by default.
 - **4.6** Of a see-through mesh the far side is drawn before the near one, so that a clear lens has no
   bands of the order of its triangles.
 - **4.7** `Scene3dView::layers` shows, hides and isolates layers of the scene. A hidden layer is neither
