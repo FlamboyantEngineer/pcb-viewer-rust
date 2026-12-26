@@ -126,7 +126,7 @@ fn set_up(view: &mut Scene3dView) {
 | --- | --- |
 | `Scene3dView::begin_align()` | `set_aligning(true)`. It ends a drag instead of answering `Busy` |
 | `apply_align()` ends the mode | The mode stays on; `set_aligning(false)` ends it, told as `AssemblyEvent::AlignEnded` |
-| `cancel_gesture()` ends the mode | It drops the picks, and ends the mode when there are none |
+| `cancel_gesture()` ends the mode | It drops the picks and the mode stays on; `set_aligning(false)` ends it, and so does Escape with nothing picked |
 | `align_state(&mut self)` | `align_state(&self)` |
 | `AlignState::{instance, from, source}` | `state.moving()`, which gives `Option<MovingPick { instance, from, source }>` |
 | `AlignState::{target, step}` | `state.target()`, `state.step()` |

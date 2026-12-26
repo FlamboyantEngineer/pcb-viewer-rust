@@ -276,15 +276,12 @@ impl Scene3dView {
         });
     }
 
-    /// Ends a drag of an instance or of a plane, or else an alignment, and puts back what it moved, as
-    /// Escape does. In align mode this drops what was picked and stays in the mode; with nothing picked
-    /// it ends the mode. Without any of these it does nothing.
+    /// Ends a drag of an instance or of a plane, or else drops what was picked in align mode, and puts back
+    /// what was moved. The mode stays on ([`Self::set_aligning`] ends it), and with nothing to cancel this
+    /// does nothing, so a host can call it before it changes the scene.
     pub fn cancel_gesture(&mut self) {
-        if self.end_press(false) {
-            return;
-        }
-        if self.is_aligning() && !self.cancel_alignment() {
-            self.switch_to(Tool::Select);
+        if !self.end_press(false) {
+            self.cancel_alignment();
         }
     }
 

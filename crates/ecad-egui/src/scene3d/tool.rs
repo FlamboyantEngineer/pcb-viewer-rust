@@ -178,7 +178,9 @@ impl Scene3dView {
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             if self.is_aligning() {
-                self.cancel_gesture();
+                if !self.cancel_alignment() {
+                    self.switch_to(Tool::Select);
+                }
             } else if self.cancel_measuring() {
                 let events = &mut self.tools.measuring.dimensions.events;
                 events.push(MeasureEvent::Cancelled);

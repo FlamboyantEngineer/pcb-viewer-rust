@@ -38,6 +38,10 @@ fn align_mode_goes_on_after_apply_and_cancel_and_its_end_is_told_once() {
     assert_eq!(events.last(), Some(&cancelled(LEFT, start)));
     let state = shown.view.align_state().unwrap();
     assert_eq!((state.picks, state.how), (AlignPicks::None, how));
+    // As a host does before an undo, whether there is something to cancel or not.
+    shown.view.cancel_gesture();
+    assert_eq!(shown.frame().assembly, []);
+    assert!(shown.view.is_aligning());
 
     for id in ids {
         shown.view.align_pick(id).unwrap();
