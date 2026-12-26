@@ -93,6 +93,10 @@ and the test modules in those files.
   cube or a `ViewPreset` sets the view upright again.
 - **3.10** The cube, the zones of markers and the contact patches stay in their place on the screen when they are seen
   nearly from their edge: no corner of theirs is drawn out to a long line.
+- **3.11** A click on the cube or on an arrow turns the camera within half a second, slowly at first and at the end. It
+  goes the shortest way, with the horizon level between two upright views. Another click counts from where the
+  turn leads. A drag, or a program that turns the camera, ends it; panning and zooming go on beside it. With an
+  `animation_time` of 0 in the style the camera is there at once.
 
 ## PV-V3D-4 Look
 
@@ -119,6 +123,8 @@ and the test modules in those files.
   no `Copper` or `Defaults`. `scene_legend_within` scrolls
   the rows past a height.
 - **4.10** A mesh that is hidden or wholly outside the view costs no draw call.
+- **4.11** The alpha of a mesh's colour makes a bare board see-through as it does a component model. The faces
+  of a cut stay solid.
 
 ## PV-V3D-5 Models in the background
 

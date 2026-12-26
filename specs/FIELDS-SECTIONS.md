@@ -121,8 +121,9 @@ points to.
   section can be put on one of them, and snaps to them when it is dragged.
 - **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle. Dragging it reports the
   moved plane in `Scene3dEvents::plane_dragged`. The camera stays.
-- **26.5** `Scene3dView::plane_turns` adds two handles that turn the plane about the middle of its frame, in
-  steps of 5 degrees.
+- **26.5** `Scene3dView::plane_turns` adds two handles that turn the plane in steps of 5 degrees, each on
+  an arc. All three are together in the middle of the frame, where the plane turns, and have the same size on the
+  screen at every zoom. With the middle out of view they are at a side of the frame.
 
 ## PV-FIELD-27 The section view
 

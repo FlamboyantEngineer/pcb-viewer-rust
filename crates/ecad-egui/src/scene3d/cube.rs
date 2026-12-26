@@ -249,9 +249,10 @@ impl Scene3dView {
         room.center() + vec2(dot(p, right), -dot(p, up)) * HALF
     }
 
-    /// Whether the view is straight at a side of the cube: the arrows take the place of the axes.
+    /// Whether the view is straight at a side of the cube, or turns there: the arrows take the place of the
+    /// axes, and stay while they are clicked one after the other.
     fn is_square_on(&self) -> bool {
-        let (_, forward, _, _) = self.camera.basis();
+        let (_, forward, _, _) = self.settled_camera().basis();
         forward.iter().any(|v| v.abs() > 0.9999)
     }
 
@@ -298,7 +299,9 @@ impl Scene3dView {
                     ui.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if response.clicked() {
-                    self.camera.turn_quarter(arrow);
+                    let mut goal = self.settled_camera();
+                    goal.turn_quarter(arrow);
+                    self.glide_to(ui, &goal);
                     return;
                 }
             }
@@ -315,10 +318,13 @@ impl Scene3dView {
         if !response.hovered() {
             return;
         }
-        self.cube_hot = hot;
+        // What passes under the pointer during a turn is not meant.
+        self.cube_hot = hot.filter(|_| self.turn.is_none());
         ui.set_cursor_icon(CursorIcon::PointingHand);
         if let Some(place) = hot.filter(|_| response.clicked()) {
-            self.camera.look_from(place);
+            let mut goal = self.camera;
+            goal.look_from(place);
+            self.glide_to(ui, &goal);
         }
     }
 

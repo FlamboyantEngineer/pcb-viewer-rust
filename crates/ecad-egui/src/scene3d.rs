@@ -31,6 +31,7 @@ mod samples;
 mod screen;
 mod stream;
 mod surface;
+mod turn;
 mod vectors;
 pub(crate) mod wire;
 
@@ -94,7 +95,7 @@ pub struct CpuMesh {
     pub vertices: Arc<[f32]>,
     /// Triangles.
     pub indices: Arc<[u32]>,
-    /// sRGB colour, 0–1.
+    /// sRGB colour, 0–1. With an alpha below 1 what is behind the mesh is seen through it.
     pub color: [f32; 4],
     /// Surface treatment of this board mesh. Components keep their original appearance.
     pub surface: Surface,
@@ -116,6 +117,22 @@ pub struct CpuMesh {
 }
 
 impl CpuMesh {
+    /// How much is seen of a mesh whose surface does not take the alpha of its colour by itself.
+    fn board_alpha(&self) -> f32 {
+        match self.surface {
+            Surface::Model | Surface::FlexLaminate => 1.0,
+            Surface::Laminate
+            | Surface::Copper
+            | Surface::Mask
+            | Surface::CoveredCopper
+            | Surface::Gold
+            | Surface::Tin
+            | Surface::Silkscreen
+            | Surface::SolderPaste
+            | Surface::ViaFill => self.color[3],
+        }
+    }
+
     /// The layer of a board mesh, as [`Mesh::layer_id`] gives it; `None` for a component.
     pub fn layer_id(&self) -> Option<&str> {
         (self.id.component.is_none()).then(|| pcb_scene3d::mesh::layer_id(&self.name))
@@ -990,17 +1007,18 @@ pub struct Scene3dView {
     /// A plane shown as a frame with a handle. Dragging it gives [`Scene3dEvents::plane_dragged`];
     /// it is the host that moves the plane, and what else goes with it.
     pub plane_handle: Option<ecad_field::Plane>,
-    /// Whether the frame of [`Self::plane_handle`] has two more handles, which turn the plane about its
-    /// middle in steps of 5 degrees. Off at first.
+    /// Whether [`Self::plane_handle`] has two more handles, which turn the plane in steps of 5 degrees. All
+    /// three are then together in the middle of the frame. Off at first.
     pub plane_turns: bool,
     grab: Option<handle::Grab>,
     handle_hot: Option<handle::Grip>,
     /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
-    /// corner looks from there. The axes X, Y and Z are beside it, or arrows when the view is straight at a
+    /// corner turns the camera there within half a second. The axes X, Y and Z are beside it, or arrows when the view is straight at a
     /// side. Off at first.
     pub view_cube: bool,
     cube_hot: Option<CubePlace>,
     cube_arrow_hot: Option<CubeArrow>,
+    turn: Option<turn::Turn>,
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     editing: Option<Box<edit::Editing>>,
@@ -1081,6 +1099,7 @@ impl Scene3dView {
             view_cube: false,
             cube_hot: None,
             cube_arrow_hot: None,
+            turn: None,
             assembly: AssemblySettings::default(),
             editing: None,
             measure: MeasureSettings::default(),
@@ -1347,6 +1366,7 @@ impl Scene3dView {
             return ev;
         }
         ev.plane_dragged = self.drag_handle(ui, rect);
+        self.follow_turn(ui);
         self.click_cube(ui, rect);
         let aspect = rect.width() / rect.height();
         if !self.fitted {
@@ -2594,7 +2614,11 @@ mod gl {
                         let ghost = match painted {
                             Some(look) => look.presence,
                             None if on_net => 1.0,
-                            None => fields.presence(cap.map_or(i, |c| c.of), m.id),
+                            None => {
+                                // A cut face is solid, as that of a clear model is.
+                                let own = if cap.is_none() { m.board_alpha() } else { 1.0 };
+                                own * fields.presence(cap.map_or(i, |c| c.of), m.id)
+                            }
                         };
                         // Lines are opaque, whatever the faces are.
                         let is_flat = lines.is_some() || cap.is_some() || painted.is_some();
@@ -2792,6 +2816,40 @@ mod gl {
                 let (color, _) = material(&mesh, &selected);
                 assert_eq!(color[3].to_bits(), alpha.to_bits());
                 assert_eq!(Pass::of(&mesh, 1.0, false), pass, "alpha {alpha}");
+            }
+        }
+
+        /// PV-V3D-4.11
+        #[test]
+        fn a_bare_board_is_as_clear_as_the_alpha_of_its_colour() {
+            for (surface, seen) in [
+                (Surface::Laminate, 0.4),
+                (Surface::Mask, 0.4),
+                (Surface::Copper, 0.4),
+                // The shader takes the alpha of these.
+                (Surface::Model, 1.0),
+                (Surface::FlexLaminate, 1.0),
+            ] {
+                let mesh = CpuMesh {
+                    id: super::super::MeshId::default(),
+                    name: "".into(),
+                    vertices: Arc::default(),
+                    indices: Arc::default(),
+                    color: [0.2, 0.8, 0.1, 0.4],
+                    surface,
+                    metallic: 0.0,
+                    roughness: 0.5,
+                    transform: [0.0; 16],
+                    component: None,
+                    layer: super::super::SceneLayer::Models,
+                    requires: None,
+                    bounds: ([0.0; 3], [1.0; 3]),
+                };
+                assert!((mesh.board_alpha() - seen).abs() < 1e-6, "{surface:?}");
+                let pass = Pass::of(&mesh, mesh.board_alpha(), false);
+                if surface != Surface::FlexLaminate {
+                    assert_eq!(pass, Pass::Translucent, "{surface:?}");
+                }
             }
         }
 

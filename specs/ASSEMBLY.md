@@ -70,6 +70,7 @@ modules in those files, and `assembly-viewer --tour` for the picture and the upl
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have
   no handles, and refuse a pose. One that is locked during its gesture goes back to where it began.
+  An instance has no handles either while a plane shows its own ones to move and turn it.
 - **3.9** `set_data` with another scene ends a drag as cancelled and shows the instances where that scene has
   them. One that was made from the scene shown, and has the dragged instance where the drag showed it, does
   not decide where that instance is: it goes back to where the drag began. A selected instance that it lacks is no longer selected.

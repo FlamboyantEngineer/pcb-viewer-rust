@@ -393,9 +393,9 @@ impl Scene3dView {
     }
 
     /// The handles, while there are any: none in align and Measure mode, where they would take the clicks
-    /// that pick, and for what cannot be moved.
+    /// that pick, beside the handles in the middle of a plane, and for what cannot be moved.
     fn handles(&self, rect: Rect) -> Option<super::gizmo::Gizmo> {
-        if self.is_measuring() {
+        if self.is_measuring() || self.plane_turns && self.plane_handle.is_some() {
             return None;
         }
         let editing = self.editing.as_ref().filter(|e| e.align.is_none())?;

@@ -190,6 +190,13 @@ impl Shown {
         events
     }
 
+    /// Lets a turn of the camera come to its end.
+    fn settle(&mut self) {
+        for _ in 0..40 {
+            self.frame();
+        }
+    }
+
     /// The component under a screen position.
     fn part(&mut self, at: egui::Pos2) -> Option<usize> {
         self.harness.hover(at.x, at.y);
@@ -984,7 +991,7 @@ fn two_more_handles_turn_the_plane_about_its_middle() {
             }
         }
         assert_eq!(places.len(), if is_turning { 3 } else { 1 }, "{places:?}");
-        for at in places {
+        for at in places.clone() {
             shown.harness.hover(at.x, at.y);
             shown.frame();
             shown.harness.primary(at.x, at.y, true);
@@ -1009,6 +1016,11 @@ fn two_more_handles_turn_the_plane_about_its_middle() {
                 assert!(to.distance([0.0, 0.0, 0.0]).abs() < 0.5, "{to:?}");
                 turned.push(to.normal());
             }
+        }
+        if is_turning {
+            // Together around the middle of the frame.
+            let center = shown.view.project([0.0; 3]).unwrap();
+            assert!(places.iter().all(|p| p.distance(center) < 85.0));
         }
         assert_eq!(shown.view.camera, camera);
     }
@@ -1036,6 +1048,7 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
         shown.harness.click(at.x, at.y);
         let events = shown.frame();
         assert_eq!(events.clicked, None, "{place:?}");
+        shown.settle();
         let now = shown.view.camera;
         assert!((now.yaw - yaw).abs() < 1e-3, "{place:?} {now:?}");
         assert!((now.pitch - pitch).abs() < 1e-3, "{place:?} {now:?}");
@@ -1069,6 +1082,9 @@ fn the_arrows_beside_the_cube_turn_by_a_quarter_and_are_there_only_square_on() {
         shown.harness.click(at.x, at.y);
         let events = shown.frame();
         assert_eq!(events.clicked, None, "{arrow:?}");
+        // The arrows stay where they are while the view turns.
+        assert_eq!(shown.view.view_cube_arrow_position(arrow), Some(at));
+        shown.settle();
         let now = shown.view.camera;
         let got = [now.yaw, now.pitch, now.roll];
         let is_there = got
@@ -1472,4 +1488,42 @@ fn a_probe_on_a_cut_face_is_read_again_only_while_the_face_is_there() {
         shown.frame();
         assert_eq!(shown.view.read_again(&probe), None);
     }
+}
+
+/// PV-V3D-3.11
+#[test]
+fn a_click_on_the_cube_turns_the_view_gently() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    shown.view.view_cube = true;
+    shown.frame();
+    let start = shown.view.camera;
+    let click = |shown: &mut Shown| {
+        let at = shown.view.view_cube_position([0, -1, 0]).unwrap();
+        shown.harness.click(at.x, at.y);
+        shown.frame();
+    };
+    click(&mut shown);
+    let mut pitches = vec![shown.view.camera.pitch];
+    for _ in 0..40 {
+        shown.frame();
+        pitches.push(shown.view.camera.pitch);
+    }
+    assert_eq!((pitches[0], pitches[40]), (start.pitch, 0.0));
+    let steps: Vec<_> = pitches.windows(2).map(|p| p[0] - p[1]).collect();
+    let most = steps.iter().fold(0.0, |a: f32, b| a.max(*b));
+    assert!(steps.iter().all(|s| *s >= 0.0), "{steps:?}");
+    // Slow, fast in the middle, and slow again.
+    assert!(steps[0] < most / 3.0 && most < 4.0, "{steps:?}");
+    let last = steps.iter().rfind(|s| **s > 0.0).unwrap();
+    assert!(*last < most / 3.0, "{steps:?}");
+
+    // What the program does with the camera meanwhile counts.
+    shown.view.camera = start;
+    shown.frame();
+    click(&mut shown);
+    shown.frame();
+    shown.view.camera.yaw = 12.0;
+    let own = shown.view.camera;
+    shown.settle();
+    assert_eq!(shown.view.camera, own);
 }

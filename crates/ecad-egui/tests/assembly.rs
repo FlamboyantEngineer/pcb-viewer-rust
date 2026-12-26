@@ -649,6 +649,21 @@ fn a_locked_instance_is_selected_and_aimed_at_but_not_moved() {
     assert_eq!(shown.view.align_state(), None);
 }
 
+/// PV-ASM-3.8
+#[test]
+fn the_handles_of_a_plane_take_the_place_of_those_of_an_instance() {
+    let mut shown = Shown::editing(Projection::Perspective);
+    shown.click(shown.seen([5.0, -30.0, 0.0]));
+    let arrow = Handle::Move(Axis::Z);
+    assert!(shown.view.handle_position(arrow).is_some());
+    shown.view.plane_turns = true;
+    assert!(shown.view.handle_position(arrow).is_some());
+    let plane = ecad_field::Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    shown.view.plane_handle = Some(plane);
+    assert_eq!(shown.view.handle_position(arrow), None);
+    assert_eq!(shown.view.selected_instance(), Some(TRAY));
+}
+
 /// PV-ASM-1.4, PV-ASM-3.7
 #[test]
 fn a_move_keeps_the_buffers_and_takes_boxes_and_picking_along() {
