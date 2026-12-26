@@ -125,16 +125,10 @@ impl Scene3dView {
     }
 
     /// Align mode while it is on: the options, what was picked and where the instance goes.
-    pub fn align_state(&mut self) -> Option<AlignState> {
+    pub fn align_state(&self) -> Option<AlignState> {
         let editing = self.editing.as_deref()?;
         let session = editing.align.as_ref()?;
-        let mut stage = Stage {
-            scene: &self.data,
-            features: &mut self.finder.features,
-            locked: &self.assembly.locked,
-            looks: &self.looks,
-        };
-        Some(session.state(&mut stage, editing.hovered))
+        Some(session.state(&self.data, &self.finder.features, editing.hovered))
     }
 
     /// The features that can be picked next: those of every instance that can be moved, or those that

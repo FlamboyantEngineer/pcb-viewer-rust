@@ -114,9 +114,16 @@ impl Session {
         self.problem = None;
     }
 
-    pub fn state(&self, stage: &mut Stage<'_>, hovered: Option<Feature>) -> AlignState {
-        let mut get = |id: FeatureId| stage.features.get(stage.scene, id).ok();
-        let mut pick = |moving: Moving| {
+    /// What was picked, with the features where they are in `scene`. Each step has looked at them, so
+    /// `features` knows them.
+    pub fn state(
+        &self,
+        scene: &Scene3dData,
+        features: &Features,
+        hovered: Option<Feature>,
+    ) -> AlignState {
+        let get = |id: FeatureId| features.known(scene, id).ok();
+        let pick = |moving: Moving| {
             Some(MovingPick {
                 instance: moving.instance,
                 from: moving.start.1,
@@ -141,7 +148,7 @@ impl Session {
         };
         AlignState {
             how: self.how,
-            hovered: hovered.and_then(|f| stage.features.get(stage.scene, f.id).ok()),
+            hovered: hovered.and_then(|f| get(f.id)),
             problem: self.problem,
             picks: picks.unwrap_or(AlignPicks::None),
         }
