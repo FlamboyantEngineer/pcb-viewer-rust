@@ -15,7 +15,8 @@ use super::flat::flat_polygon;
 use super::highlight::share;
 use super::layers::Filter;
 use super::{
-    BufferKey, CpuMesh, Hit, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dView,
+    BufferKey, CpuMesh, Hit, PickKey, Remembered, Scene3dData, Scene3dEvents, Scene3dLook,
+    Scene3dView, SceneWord,
 };
 use crate::field::pick::{Candidate, Picker};
 use crate::material::{
@@ -744,14 +745,18 @@ impl Scene3dView {
         }
         // Texts lie over all patches. More than a few would hide them, and the scene.
         let few = placed.len() <= LABELS;
-        let mut taken = Vec::new();
+        let (look, mut taken) = (self.look, Vec::new());
         for patch in placed.iter().filter(|p| few || looked_at == Some(p.id)) {
             if let Some(interface) = interface(patch) {
                 let text = format!(
-                    "{}\nElectrical: {}\nThermal: {}",
-                    interface.name, interface.electrical, interface.thermal
+                    "{}\n{}: {}\n{}: {}",
+                    interface.name,
+                    look.word(SceneWord::Electrical),
+                    look.link(&interface.electrical),
+                    look.word(SceneWord::Thermal),
+                    look.link(&interface.thermal),
                 );
-                label(painter, patch, text, &mut taken);
+                label(painter, &look, patch, text, &mut taken);
             }
         }
     }
@@ -799,12 +804,18 @@ impl Patch {
 /// Patches up to which each one has its text beside it.
 const LABELS: usize = 6;
 
-/// A text on a dark plate above a patch, with a line down to it, clear of the plates that are there
+/// A text on a plate above a patch, with a line down to it, clear of the plates that are there
 /// already.
-fn label(painter: &Painter, patch: &Placed, text: String, taken: &mut Vec<Rect>) {
-    let ink = Color32::from_gray(240);
+fn label(
+    painter: &Painter,
+    look: &Scene3dLook,
+    patch: &Placed,
+    text: String,
+    taken: &mut Vec<Rect>,
+) {
+    let (ink, text) = (look.ink, (text, look.text_size - 2.0));
     let foot = pos2(patch.middle.x, patch.top - 11.0);
-    let mut plate = Plate::new(painter, (text, 11.0), ink, Align2::CENTER_BOTTOM, foot);
+    let mut plate = Plate::new(painter, text, look.plate(), Align2::CENTER_BOTTOM, foot);
     plate.clear_of(taken, painter.clip_rect());
     let end = plate.rect.center_bottom();
     painter.line_segment([end, patch.middle], Stroke::new(1.0, ink));

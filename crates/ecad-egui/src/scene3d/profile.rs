@@ -15,14 +15,13 @@ impl Scene3dView {
     /// before the first frame.
     pub fn points_per_mm(&self) -> Option<f32> {
         let (rect, _) = self.picture.last;
-        let tall = 2.0 * (self.camera.fov.to_radians() / 2.0).tan() * self.camera.distance;
         let parallel = self.camera.projection == Projection::Parallel && rect.is_positive();
-        parallel.then(|| rect.height() / tall)
+        parallel.then(|| self.camera.mm_per_point(rect.height()).recip())
     }
 
     pub(super) fn paint_scale_bar(&self, painter: &Painter, rect: Rect) {
         if let Some(scale) = self.points_per_mm().filter(|_| self.scale_bar) {
-            paint_bar(painter, rect, scale);
+            paint_bar(painter, rect, scale, self.unit);
         }
     }
 

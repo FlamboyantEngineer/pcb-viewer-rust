@@ -277,6 +277,20 @@ impl Found {
             FeaturePart::Supplied(_) => None,
         }
     }
+
+    /// A face or an edge with its instance at `place`.
+    fn feature(&self, id: FeatureId, place: &Transform) -> Result<Feature, AssemblyError> {
+        let shape = self.shape(id.part).ok_or(AssemblyError::UnknownFeature)?;
+        Ok(Feature {
+            id,
+            kind: match id.part {
+                FeaturePart::Edge(_) => FeatureKind::Edge,
+                FeaturePart::Face(_) | FeaturePart::Supplied(_) => FeatureKind::Face,
+            },
+            shape: shape.placed(place),
+            certainty: Certainty::Inferred,
+        })
+    }
 }
 
 struct Supplied {
@@ -478,17 +492,28 @@ impl Features {
 
     /// The faces and edges of a mesh, found when they are first asked for.
     pub(crate) fn topology(&mut self, scene: &Scene3dData, mesh: &CpuMesh) -> Found {
+        if let Some(found) = self.found(scene, mesh) {
+            return found;
+        }
         let place = scene.place_in_instance(mesh);
         let (model, place) = Model::new(mesh, &place, scene.coats(mesh));
-        let topology = match self.known.get(&key(&model)) {
-            Some(known) => Arc::clone(&known.topology),
-            None => self.keep(&model, model.topology()),
-        };
         Found {
-            topology,
+            topology: self.keep(&model, model.topology()),
             place,
             frame: model.frame,
         }
+    }
+
+    /// The same if they were found before.
+    fn found(&self, scene: &Scene3dData, mesh: &CpuMesh) -> Option<Found> {
+        let place = scene.place_in_instance(mesh);
+        let (model, place) = Model::new(mesh, &place, scene.coats(mesh));
+        let known = self.known.get(&key(&model))?;
+        Some(Found {
+            topology: Arc::clone(&known.topology),
+            place,
+            frame: model.frame,
+        })
     }
 
     /// Takes the faces and edges of a model, which can have been worked out elsewhere.
@@ -594,6 +619,31 @@ impl Features {
         id: FeatureId,
         place: &Transform,
     ) -> Result<Feature, AssemblyError> {
+        let Some(mesh) = Self::mesh_of(scene, id)? else {
+            return self.given_at(scene, id, place);
+        };
+        self.topology(scene, mesh).feature(id, place)
+    }
+
+    /// The same as [`Self::get`] for one whose mesh was looked at before.
+    ///
+    /// # Errors
+    /// Those of [`Self::get`], and [`AssemblyError::Pending`] when it was not.
+    pub(super) fn known(
+        &self,
+        scene: &Scene3dData,
+        id: FeatureId,
+    ) -> Result<Feature, AssemblyError> {
+        let place = scene.instance_transform(id.mesh.instance);
+        let Some(mesh) = Self::mesh_of(scene, id)? else {
+            return self.given_at(scene, id, &place);
+        };
+        let found = self.found(scene, mesh).ok_or(AssemblyError::Pending)?;
+        found.feature(id, &place)
+    }
+
+    /// The mesh that a feature was found on, or `None` for one that the host gave.
+    fn mesh_of(scene: &Scene3dData, id: FeatureId) -> Result<Option<&CpuMesh>, AssemblyError> {
         let instance = id.mesh.instance;
         let revision = scene
             .instance_revision(instance)
@@ -604,24 +654,26 @@ impl Features {
         scene
             .instance_pose(instance)
             .ok_or(AssemblyError::NotRigid)?;
-        let kind = match id.part {
-            FeaturePart::Supplied(number) => {
-                return numbered(self.given(scene, instance), number)
-                    .map(|f| Self::supplied_feature(f, instance, revision, place))
-                    .ok_or(AssemblyError::UnknownFeature);
-            }
-            FeaturePart::Face(_) => FeatureKind::Face,
-            FeaturePart::Edge(_) => FeatureKind::Edge,
-        };
+        if matches!(id.part, FeaturePart::Supplied(_)) {
+            return Ok(None);
+        }
         let mesh = scene.mesh(id.mesh).filter(|m| is_body(m));
-        let found = self.topology(scene, mesh.ok_or(AssemblyError::UnknownFeature)?);
-        let shape = found.shape(id.part).ok_or(AssemblyError::UnknownFeature)?;
-        Ok(Feature {
-            id,
-            kind,
-            shape: shape.placed(place),
-            certainty: Certainty::Inferred,
-        })
+        mesh.map(Some).ok_or(AssemblyError::UnknownFeature)
+    }
+
+    fn given_at(
+        &self,
+        scene: &Scene3dData,
+        id: FeatureId,
+        place: &Transform,
+    ) -> Result<Feature, AssemblyError> {
+        let given = match id.part {
+            FeaturePart::Supplied(number) => numbered(self.given(scene, id.mesh.instance), number),
+            FeaturePart::Face(_) | FeaturePart::Edge(_) => None,
+        };
+        given
+            .map(|f| Self::supplied_feature(f, id.mesh.instance, id.revision, place))
+            .ok_or(AssemblyError::UnknownFeature)
     }
 
     /// The face that a triangle of the scene belongs to. On a coating of a board it is the face of the

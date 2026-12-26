@@ -299,7 +299,7 @@ fn a_program_aligns_in_steps_without_a_view() {
     shown.view.align_pick(above).unwrap();
     shown.view.set_alignment(how).unwrap();
     let of_view = shown.view.align_state().unwrap();
-    assert_eq!(of_view.step(), session.state(&mut stage).step());
+    assert_eq!(of_view.step(), session.state(&scene, &features).step());
     let AlignPicks::Both { result, .. } = of_view.picks else {
         panic!("both are picked: {of_view:?}");
     };
@@ -313,7 +313,7 @@ fn a_program_aligns_in_steps_without_a_view() {
     let mut stage = AlignStage::new(&scene, &mut features).with_shown(&is_shown);
     assert_eq!(session.pick(&mut stage, above), Err(AssemblyError::Hidden));
     assert_eq!(
-        session.state(&mut stage).problem,
+        session.state(&scene, &features).problem,
         Some(AssemblyError::Hidden)
     );
 }

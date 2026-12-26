@@ -86,7 +86,8 @@ pub use navigation::{NavigationScheme, ViewKind};
 pub use scene3d::{
     Clip, ComponentBatches, GpuMemory, HighlightedMesh, MemoryModels, MeshHighlight, MeshId,
     NET_FADE, NetHighlighter, NetOverlay, OrbitCamera, PlaneEvent, PlaneGrip, PlaneHandle,
-    Projection, Scene3dData, Scene3dEvents, Scene3dView, Uploads, ViewPreset,
+    Projection, Scene3dData, Scene3dEvents, Scene3dLook, Scene3dView, SceneWord, Uploads,
+    ViewPreset,
 };
 pub use scene3d::{CubeArrow, CubeNames, CubePlace, ViewCube};
 pub use scene3d::{

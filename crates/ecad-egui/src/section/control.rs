@@ -4,6 +4,7 @@ use ecad_field::geometry::{V3, dot, scaled};
 use ecad_field::{FieldError, Plane};
 use egui::{ComboBox, DragValue, Ui};
 
+use crate::assembly::LengthUnit;
 use crate::scene3d::{OrbitCamera, PlaneEvent, Scene3dData, cut};
 
 /// Which way a section lies.
@@ -194,8 +195,14 @@ pub fn layer_heights(scene: &Scene3dData) -> Vec<LayerHeight> {
 }
 
 /// Controls for a section of `scene`: which way it lies, its place, the layers it can snap to, the
-/// side it is seen from and the way back. Returns whether something changed.
-pub fn section_controls(ui: &mut Ui, section: &mut SectionPlane, scene: &Scene3dData) -> bool {
+/// side it is seen from and the way back. Lengths are written and read in `unit`, which for a section of a
+/// 3D view is its [`unit`](crate::Scene3dView::unit). Returns whether something changed.
+pub fn section_controls(
+    ui: &mut Ui,
+    section: &mut SectionPlane,
+    scene: &Scene3dData,
+    unit: LengthUnit,
+) -> bool {
     let before = *section;
     ui.horizontal_wrapped(|ui| {
         let name = |facing: Facing| match facing {
@@ -235,18 +242,31 @@ pub fn section_controls(ui: &mut Ui, section: &mut SectionPlane, scene: &Scene3d
             Facing::Yz => ("X ", 0.02),
             Facing::Tilted { .. } => ("", 0.02),
         };
-        let drag = DragValue::new(&mut section.offset)
-            .range(low..=high)
+        // A micrometre, or less than two.
+        let decimals = match unit {
+            LengthUnit::Mm => 3,
+            LengthUnit::Inch => 4,
+            LengthUnit::Mil => 1,
+        };
+        let mut offset = unit.from_mm(section.offset);
+        let drag = DragValue::new(&mut offset)
+            .range(unit.from_mm(low)..=unit.from_mm(high))
             .clamp_existing_to_range(false)
-            .speed(speed)
-            .max_decimals(3)
+            .speed(unit.from_mm(speed))
+            .max_decimals(decimals)
             .prefix(axis)
-            .suffix(" mm");
-        ui.add(drag).on_hover_text("Drag, or click to type a place");
+            .suffix(format!(" {}", unit.symbol()));
+        let drag = ui.add(drag);
+        // Else it stays exactly where it is, whatever the unit rounds.
+        if drag.changed() {
+            section.offset = unit.to_mm(offset);
+        }
+        drag.on_hover_text("Drag, or click to type a place");
         if section.facing == Facing::Xy {
             ui.menu_button("Layer", |ui| {
                 for height in layer_heights(scene) {
-                    let text = format!("{}  {:.3} mm", height.label, height.z);
+                    let z = unit.from_mm(height.z);
+                    let text = format!("{}  {z:.decimals$} {}", height.label, unit.symbol());
                     if ui.button(text).clicked() {
                         section.offset = height.z;
                     }

@@ -104,7 +104,7 @@ impl Viewer {
                 MeasureEvent::Picked(_) => "Picked".to_owned(),
                 MeasureEvent::Refused(why) => format!("Refused: {why}"),
                 MeasureEvent::Measured { measurement, .. } => {
-                    format!("Measured {}", measurement.text(self.scene.measure.unit))
+                    format!("Measured {}", measurement.text(self.scene.unit))
                 }
                 MeasureEvent::Cancelled => "Cancelled".to_owned(),
                 _ => continue,
@@ -144,7 +144,7 @@ impl Viewer {
         ui.horizontal(|ui| {
             ui.label("Unit");
             for unit in LengthUnit::ALL {
-                ui.selectable_value(&mut settings.unit, unit, unit.symbol());
+                ui.selectable_value(&mut self.scene.unit, unit, unit.symbol());
             }
         });
         ui.horizontal(|ui| {
@@ -165,8 +165,8 @@ impl Viewer {
             ui.label("Clicks select as without Measure mode.");
             return;
         };
-        ui.strong(state.prompt);
-        let unit = self.scene.measure.unit;
+        ui.strong(state.prompt.to_string());
+        let unit = self.scene.unit;
         let value = (state.preview).map_or_else(|| "-".to_owned(), |m| m.text(unit));
         ui.label(format!("{} picked, value {value}", state.picks.len()));
         let problem = state.problem.map(|p| p.to_string()).unwrap_or_default();
@@ -193,7 +193,7 @@ impl Viewer {
 
     fn dimensions(&mut self, ui: &mut Ui) {
         ui.strong("Dimensions, and the same by a call");
-        let unit = self.scene.measure.unit;
+        let unit = self.scene.unit;
         let mut gone = None;
         for annotation in self.scene.annotations() {
             // As a program without a window would ask.

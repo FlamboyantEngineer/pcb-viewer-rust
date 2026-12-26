@@ -1244,7 +1244,7 @@ impl Viewer {
             ui.push_id("cut", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Cut");
-                    section_controls(ui, cut, scene);
+                    section_controls(ui, cut, scene, self.scene.unit);
                 });
             });
         }
@@ -1252,7 +1252,7 @@ impl Viewer {
             ui.push_id("plane", |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Values");
-                    section_controls(ui, own, scene);
+                    section_controls(ui, own, scene, self.scene.unit);
                 });
             });
         }

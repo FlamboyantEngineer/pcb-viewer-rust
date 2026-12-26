@@ -450,7 +450,7 @@ fn units_show_the_same_place_and_a_step_counts_from_the_start() {
         let typed = Pose::at([12.7, 31.234_567, 0.0]);
         shown.view.set_instance_pose(LEFT, typed).unwrap();
         shown.select(LEFT);
-        shown.view.assembly.unit = unit;
+        shown.view.unit = unit;
         assert_eq!(shown.frame().assembly, []);
         assert_eq!(shown.pose(LEFT), typed, "a unit moves nothing");
         assert_eq!(unit.text(shown.pose(LEFT).position[0]), shown_as);

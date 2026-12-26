@@ -129,8 +129,11 @@ impl Scene3dView {
     }
 
     /// Align mode while it is on: the options, what was picked and where the instance goes.
-    pub fn align_state(&mut self) -> Option<AlignState> {
-        self.ask_session(|session, stage| session.state(stage)).ok()
+    pub fn align_state(&self) -> Option<AlignState> {
+        let Tool::Align(session) = &self.tools.on else {
+            return None;
+        };
+        Some(session.state(&self.data, &self.tools.finder.features))
     }
 
     /// The features that can be picked next: those of every instance that can be moved, or those that

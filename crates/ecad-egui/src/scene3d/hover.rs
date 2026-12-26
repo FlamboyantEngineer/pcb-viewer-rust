@@ -9,7 +9,6 @@ use ecad_field::geometry::V3;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Context, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
-use super::edit::DARK;
 use super::instance::corners;
 use super::tool::Tool;
 use super::{CpuMesh, Filter, MeshId, PickKey, Remembered, Scene3dData, Scene3dView};
@@ -40,8 +39,8 @@ type LastFound = Remembered<(PickKey, FeatureFilter), Found>;
 pub(super) type Found = Result<Option<Feature>, AssemblyError>;
 
 /// What a picture of a feature on the screen depends on beside the feature: the view, where the
-/// instances are and the colour.
-type PaintKey = ((Rect, [f32; 16]), u64, Color32);
+/// instances are and the colours.
+type PaintKey = ((Rect, [f32; 16]), u64, [Color32; 2]);
 
 struct Picture {
     id: FeatureId,
@@ -510,7 +509,11 @@ impl Scene3dView {
 
     /// Draws a feature over the scene.
     pub(super) fn paint_feature(&mut self, painter: &Painter, feature: &Feature, color: Color32) {
-        let key = (self.picture.last, self.data.arrangement(), color);
+        let key = (
+            self.picture.last,
+            self.data.arrangement(),
+            [color, self.look.ground],
+        );
         let picture = self.picture(feature.id);
         let shapes = if let Some(shapes) = picture.painted.get(&key) {
             shapes
@@ -550,6 +553,7 @@ impl Scene3dView {
                 fill.add_triangle(first, first + i - 1, first + i);
             }
         }
+        let dark = self.look.under(190);
         let mut shapes = vec![Shape::mesh(fill)];
         let width = match feature.kind {
             FeatureKind::Face => 1.5,
@@ -560,7 +564,7 @@ impl Scene3dView {
                 return;
             }
             if feature.kind == FeatureKind::Edge {
-                shapes.push(Shape::line(line.clone(), Stroke::new(width + 2.0, DARK)));
+                shapes.push(Shape::line(line.clone(), Stroke::new(width + 2.0, dark)));
             }
             shapes.push(Shape::line(line, Stroke::new(width, color)));
         };

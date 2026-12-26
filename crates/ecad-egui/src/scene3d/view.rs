@@ -13,9 +13,10 @@ use super::tool::Tools;
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, MeasureEvent,
     MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent, PlaneHandle,
-    Projection, Scene3dData, SceneContext, ViewCube, cut, fields, gl, marks, materials, turn,
-    vectors,
+    Projection, Scene3dData, Scene3dLook, SceneContext, ViewCube, cut, fields, gl, marks,
+    materials, turn, vectors,
 };
+use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
 
@@ -275,9 +276,14 @@ pub struct Scene3dView {
     /// How long a turn of the camera takes, in seconds: by [`Self::view_cube`] and [`Self::glide_to`]. With 0,
     /// or an `animation_time` of 0 in the style, the camera is there at once.
     pub turn_seconds: f32,
-    /// Units, steps and locks of assembly editing.
+    /// The unit of the lengths that are written over the scene, and of the step of a drag
+    /// ([`LengthStep::Unit`](crate::assembly::LengthStep::Unit)). Poses, values and events are in millimetres whatever it is.
+    pub unit: LengthUnit,
+    /// Colours, sizes and words of the cube, the handles, the picks and the dimensions.
+    pub look: Scene3dLook,
+    /// Steps and locks of assembly editing.
     pub assembly: AssemblySettings,
-    /// What Measure mode measures, and the unit of all measurements on the screen.
+    /// What Measure mode measures.
     pub measure: MeasureSettings,
     /// How meshes without a field are shown while a field is.
     pub surroundings: Surroundings,
@@ -333,6 +339,8 @@ impl Scene3dView {
             plane_handle: None,
             view_cube: None,
             turn_seconds: turn::SECONDS,
+            unit: LengthUnit::default(),
+            look: Scene3dLook::default(),
             assembly: AssemblySettings::default(),
             measure: MeasureSettings::default(),
             surroundings: Surroundings::default(),
@@ -479,13 +487,13 @@ impl Scene3dView {
     }
 
     /// Colours of this frame. A highlighted net without copper to draw fades the rest too.
-    pub(super) fn look(&self) -> Look {
+    pub(super) fn frame_look(&self) -> Look {
         let dim = self.given.net.is_some().then_some(self.dim);
-        Look {
+        let look = Look {
             wireframe: self.wireframe,
-            instance: self.tinted_instance(),
             ..Look::new(self.net_color, self.background, dim)
-        }
+        };
+        look.with_instance(self.tinted_instance(), self.look.accent)
     }
 
     /// Screen position of a scene point in the last frame, when in front of the camera.
@@ -737,7 +745,7 @@ impl Scene3dView {
         let vectors = self.vector_frame(rect, &filter);
         let data = self.data.clone();
         let net = self.given.net.clone().filter(|n| !n.meshes.is_empty());
-        let look = self.look();
+        let look = self.frame_look();
         let gpu = self.gpu.clone();
         let selected = Arc::clone(&self.picture.selected);
         let eye = Eye {

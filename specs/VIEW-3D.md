@@ -100,7 +100,7 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   along the diagonal, as `OrbitCamera::look_from` does with a `CubePlace`. The front is −Y. The view keeps its
   target and its distance and gets nothing of the click. A double click goes where the first of the two asked.
   A view that is too small for it (`ViewCube::least_view`, 200 points at first) has no cube. Off by default.
-- **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), each on the way to its name. They always
+- **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), in the colours that the handles of an instance have too, each on the way to its name. They always
   leave from the same corner, front left and below. One behind the cube goes on until its name comes out. While the
   view is straight at a side, six arrows take their place. Four bring the side that lies above, below, left
   or right by a quarter turn, and two turn the picture by a quarter, as `OrbitCamera::turn_quarter` does.
@@ -162,6 +162,14 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   first hundredth of the way to the target is left out.
 - **4.15** `scene_controls` (feature `legend`) draws the buttons that all 3D views share: `Fit to view`,
   `Orthographic` and `Wireframe`. A switch acts on the view, and the call says when one changed.
+- **4.16** `Scene3dView::look` has the colours and sizes of what tools draw over the scene: the axes of the cube and of the
+  handles, the accent of what is selected and of a plane, source, target, hovered, picked and dimension, text and its
+  ground, and how large handles are. The default is for a dark background and `Scene3dLook::light` for a light one:
+  each colour has a contrast of 3 or more to that, and text one of 7 to its ground. The cube itself has the colours of the
+  style of egui. Markers, pins, profiles and the look of a contact pair have their own.
+- **4.17** Words that the view writes are English, and a host puts its own in their place: `Scene3dLook::translate` for
+  each `SceneWord`, `ViewCube::names` for the sides of the cube. What a tool waits for (`MeasurePrompt`, `AlignStep`) and why
+  it refused something is an enum with a `Display` in English.
 
 ## PV-V3D-5 Models in the background
 

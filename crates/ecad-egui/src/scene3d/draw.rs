@@ -762,7 +762,7 @@ mod tests {
         ask(&Frame {
             data: &data,
             net: net.as_deref(),
-            look: view.look(),
+            look: view.frame_look(),
             eye: Eye {
                 vp: view.view_proj(1.0),
                 at: view.camera.viewpoint(),

@@ -176,10 +176,11 @@ impl AlignSession {
         self.problem = None;
     }
 
-    /// The options, what was picked and where the instance goes.
-    pub fn state(&self, stage: &mut AlignStage<'_>) -> AlignState {
-        let mut get = |id: FeatureId| stage.features.get(stage.scene, id).ok();
-        let mut pick = |moving: Moving| {
+    /// The options, what was picked and where the instance goes, with the features where they are in
+    /// `scene`. Each step has looked at them, so the `features` of its stage know them.
+    pub fn state(&self, scene: &Scene3dData, features: &Features) -> AlignState {
+        let get = |id: FeatureId| features.known(scene, id).ok();
+        let pick = |moving: Moving| {
             Some(MovingPick {
                 instance: moving.instance,
                 from: moving.start.1,
@@ -204,9 +205,7 @@ impl AlignSession {
         };
         AlignState {
             how: self.how,
-            hovered: self
-                .hovered
-                .and_then(|f| stage.features.get(stage.scene, f.id).ok()),
+            hovered: self.hovered.and_then(|f| get(f.id)),
             problem: self.problem,
             picks: picks.unwrap_or(AlignPicks::None),
         }

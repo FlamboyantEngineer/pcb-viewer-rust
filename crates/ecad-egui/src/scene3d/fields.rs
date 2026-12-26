@@ -574,6 +574,7 @@ impl Scene3dView {
             let planes = self.values.fields.planes.iter().map(|p| p.layer());
             let mut layers = self.values.fields.layers.iter().chain(planes);
             let layer = layers.find(|l| Some(l.info()) == field);
+            let pin = (pin, pins::text(pin, self.look.translate));
             pins::paint(painter, rect, at, pin, layer.map(|l| l.scale()), seen, look);
         }
     }
