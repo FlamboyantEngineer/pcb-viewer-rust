@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::{self, Read, Write};
 use std::ops::Range;
 
 use truck_meshalgo::prelude::PolygonMesh;
@@ -18,11 +19,12 @@ use truck_meshalgo::prelude::*;
 use super::text::Draft;
 use super::{FaceMesh, Index, Parameter, Record, TOLERANCE_MM, add_polygon, args, as_ref, refs};
 use super::{Records, exchange, is_representation, mesh_shells};
+use crate::loaders::packed::parts as packed;
 use crate::math::{dot, length, normalize};
 use crate::mesh::Mesh;
 
 /// A part of a STEP model: a solid, or a feature standing on one of its faces.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StepPart {
     /// `1`, `2`, … for the solids, in file order (a void belongs to its solid), and `1.1`, `1.2`, …
     /// for the features that stand on solid 1. The same file always gives the same ids.
@@ -34,11 +36,41 @@ pub struct StepPart {
     /// Its surface in millimetres, every instance of it.
     pub mesh: Mesh,
     /// Its `ADVANCED_FACE`s.
-    pub(super) faces: Vec<u64>,
+    pub(crate) faces: Vec<u64>,
 }
 
-/// Lists the parts of a STEP file, or `None` when it does not read.
+impl StepPart {
+    /// Writes the parts of a file in a binary form that [`Self::read_all`] reads, for a process that reads
+    /// STEP files for another one ([`set_reader`](super::set_reader)).
+    ///
+    /// # Errors
+    ///
+    /// When `w` fails, or a list has more than `u32::MAX` entries.
+    pub fn write_all(parts: &[Self], w: &mut impl Write) -> io::Result<()> {
+        packed::write(parts, w)
+    }
+
+    /// Reads what [`Self::write_all`] wrote, from at most `limit` bytes, with the checks of
+    /// [`LoadedModel::read_from`](crate::loaders::LoadedModel::read_from).
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn read_all(r: impl Read, limit: u64) -> io::Result<Vec<Self>> {
+        packed::read(r, limit)
+    }
+}
+
+/// Lists the parts of a STEP file, or `None` when it does not read. The reader of
+/// [`set_reader`](super::set_reader) does it when there is one.
 pub fn parts(text: &str) -> Option<Vec<StepPart>> {
+    match super::READER.get() {
+        Some(reader) => (reader.parts)(text),
+        None => list(text),
+    }
+}
+
+fn list(text: &str) -> Option<Vec<StepPart>> {
     let mut out: Vec<StepPart> = Vec::new();
     let mut solids = 0;
     // The place of each solid's body in `out`, and the walls of the voids in it.
