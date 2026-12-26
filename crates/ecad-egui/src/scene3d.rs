@@ -35,7 +35,7 @@ pub(crate) mod wire;
 
 pub use cache::{ModelCache, PreparedModel};
 pub use clip::Clip;
-pub use cube::CubePlace;
+pub use cube::{CubeArrow, CubePlace};
 pub use edit::{AlignState, AlignStep, AssemblyEvent, AssemblySettings, DragState, FeatureFilter};
 pub use gizmo::{Axis, Handle};
 pub use handle::PlaneDrag;
@@ -587,6 +587,8 @@ pub struct OrbitCamera {
     pub yaw: f32,
     /// Elevation above the board plane, degrees (negative looks from below).
     pub pitch: f32,
+    /// Turn of the camera about its line of sight, degrees: the picture turns clockwise.
+    pub roll: f32,
     /// Distance from the target.
     pub distance: f32,
     /// Vertical field of view, degrees.
@@ -601,6 +603,7 @@ impl Default for OrbitCamera {
             target: [0.0; 3],
             yaw: -60.0,
             pitch: 45.0,
+            roll: 0.0,
             distance: 100.0,
             fov: 35.0,
             projection: Projection::Perspective,
@@ -641,7 +644,12 @@ impl OrbitCamera {
         };
         let right = normalize(cross(fwd, world_up));
         let up = cross(right, fwd);
-        (eye, fwd, right, up)
+        if self.roll == 0.0 {
+            return (eye, fwd, right, up);
+        }
+        let (sin, cos) = self.roll.to_radians().sin_cos();
+        let turned = [0, 1, 2].map(|i| right[i] * cos + up[i] * sin);
+        (eye, fwd, turned, cross(turned, fwd))
     }
 
     /// Near and far depths that hold a scene of `size` around the target. A parallel view has
@@ -767,8 +775,9 @@ impl OrbitCamera {
         self.distance = (r / half_angle.sin()).max(1.0) * 1.05;
     }
 
-    /// Applies a preset direction.
+    /// Applies a preset direction, upright.
     pub fn preset(&mut self, p: ViewPreset) {
+        self.roll = 0.0;
         (self.yaw, self.pitch) = match p {
             ViewPreset::Top => (-90.0, 89.9),
             ViewPreset::Bottom => (-90.0, -89.9),
@@ -986,9 +995,11 @@ pub struct Scene3dView {
     grab: Option<handle::Grab>,
     handle_hot: Option<handle::Grip>,
     /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
-    /// corner looks from there. Off at first.
+    /// corner looks from there. The axes X, Y and Z are beside it, or arrows when the view is straight at a
+    /// side. Off at first.
     pub view_cube: bool,
     cube_hot: Option<CubePlace>,
+    cube_arrow_hot: Option<CubeArrow>,
     /// Units, steps and locks of assembly editing.
     pub assembly: AssemblySettings,
     editing: Option<Box<edit::Editing>>,
@@ -1068,6 +1079,7 @@ impl Scene3dView {
             handle_hot: None,
             view_cube: false,
             cube_hot: None,
+            cube_arrow_hot: None,
             assembly: AssemblySettings::default(),
             editing: None,
             measure: MeasureSettings::default(),

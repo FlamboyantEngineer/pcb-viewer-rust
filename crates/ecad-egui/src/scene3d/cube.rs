@@ -3,14 +3,27 @@
 use ecad_draw::Anchor;
 use ecad_draw::font::{Metrics, StrokeStyle, layout};
 use ecad_model::geometry::{HAlign, VAlign};
-use egui::{Color32, CursorIcon, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2};
+use egui::{
+    Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2,
+};
 
 use super::{OrbitCamera, Scene3dView, ViewPreset, cross, dot};
 
 /// The side of the square that the cube turns in, in points.
-const ROOM: f32 = 104.0;
-/// Half a side of the cube in points: its corners stay within the room.
-const HALF: f32 = 29.0;
+const ROOM: f32 = 140.0;
+/// Half a side of the cube in points: its corners, the axes and the arrows stay within the room.
+const HALF: f32 = 27.0;
+/// Where the lines of the axes run beside the cube, with half a side as 1.
+const BESIDE: f32 = 1.12;
+/// Where the line of an axis ends and where its name is, from the middle of the cube.
+const AXIS_END: f32 = 1.5;
+const AXIS_NAME: f32 = 1.77;
+/// The axes: the name, the way and the colour.
+const AXES: [(&str, usize, Color32); 3] = [
+    ("X", 0, Color32::from_rgb(0xe5, 0x48, 0x4d)),
+    ("Y", 1, Color32::from_rgb(0x30, 0xa4, 0x6c)),
+    ("Z", 2, Color32::from_rgb(0x3e, 0x7b, 0xfa)),
+];
 /// Where the middle of a side ends and its edges begin, with half a side as 1.
 const INNER: f32 = 0.56;
 /// Height of the capitals on the sides, with half a side as 1.
@@ -20,6 +33,93 @@ const CAPITALS: f32 = 0.34;
 /// for an edge and three for a corner. `[0, -1, 0]` is the front, `[1, -1, 1]` the corner above its
 /// right end.
 pub type CubePlace = [i8; 3];
+
+/// An arrow beside the view cube while the view is straight at a side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CubeArrow {
+    /// Shows the side that lies above the one in view, a quarter turn away.
+    Up,
+    /// The one below.
+    Down,
+    /// The one to the left.
+    Left,
+    /// The one to the right.
+    Right,
+    /// Turns the picture a quarter counter-clockwise.
+    CounterClockwise,
+    /// Turns the picture a quarter clockwise.
+    Clockwise,
+}
+
+impl CubeArrow {
+    /// All of them.
+    pub const ALL: [Self; 6] = [
+        Self::Up,
+        Self::Down,
+        Self::Left,
+        Self::Right,
+        Self::CounterClockwise,
+        Self::Clockwise,
+    ];
+
+    /// The place of the middle from the middle of the cube, in points, and the side of the square that
+    /// takes a click.
+    fn place(self) -> (Vec2, f32) {
+        let (way, side) = match self {
+            Self::Up => (vec2(0.0, -1.45), 20.0),
+            Self::Down => (vec2(0.0, 1.45), 20.0),
+            Self::Left => (vec2(-1.45, 0.0), 20.0),
+            Self::Right => (vec2(1.45, 0.0), 20.0),
+            Self::CounterClockwise => (arc(66.0), 24.0),
+            Self::Clockwise => (arc(24.0), 24.0),
+        };
+        (way * HALF, side)
+    }
+
+    /// The head, and the line to it of an arrow that is bent.
+    fn drawing(self) -> ([Vec2; 3], Vec<Vec2>) {
+        let straight = |way: Vec2| {
+            let base = way * 1.6;
+            let across = way.rot90() * 0.28;
+            [way * 1.3, base + across, base - across]
+        };
+        let bent = |from: f32, to: f32| {
+            let steps = (0..=8u8).map(|i| arc(from + (to - from) * f32::from(i) / 8.0));
+            let along = arc(to).rot90().normalized() * if to > from { 1.0 } else { -1.0 };
+            let out = arc(to).normalized() * 0.2;
+            let head = [arc(to) + along * 0.32, arc(to) + out, arc(to) - out];
+            (head, steps.collect())
+        };
+        match self {
+            Self::Up => (straight(vec2(0.0, -1.0)), Vec::new()),
+            Self::Down => (straight(vec2(0.0, 1.0)), Vec::new()),
+            Self::Left => (straight(vec2(-1.0, 0.0)), Vec::new()),
+            Self::Right => (straight(vec2(1.0, 0.0)), Vec::new()),
+            Self::CounterClockwise => bent(52.0, 76.0),
+            Self::Clockwise => bent(38.0, 14.0),
+        }
+    }
+}
+
+/// A point of the circle on which the bent arrows lie, counter-clockwise from the right on the screen,
+/// with half a side of the cube as 1.
+fn arc(degrees: f32) -> Vec2 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    vec2(cos, -sin) * 1.95
+}
+
+/// The way along an axis that is nearest to a direction.
+fn nearest(way: [f32; 3]) -> CubePlace {
+    let most = way.iter().fold(0.0, |most: f32, v| most.max(v.abs()));
+    let mut found = false;
+    way.map(|v| {
+        if found || v.abs() < most {
+            return 0;
+        }
+        found = true;
+        if v < 0.0 { -1 } else { 1 }
+    })
+}
 
 /// The sides: the name, the way out, and the ways to the right and up of who looks at it.
 const SIDES: [(&str, CubePlace, CubePlace, CubePlace); 6] = [
@@ -61,18 +161,55 @@ fn is_within(polygon: &[Pos2; 4], p: Pos2) -> bool {
 
 impl OrbitCamera {
     /// Looks at the target from a place of the cube: straight at a side, at 45 degrees over an edge and
-    /// along the diagonal at a corner. The target and the distance stay. `[0; 3]` changes nothing.
+    /// along the diagonal at a corner, upright. The target and the distance stay. `[0; 3]` changes nothing.
     pub fn look_from(&mut self, place: CubePlace) {
         let [x, y, z] = place.map(|v| f32::from(v.signum()));
         let level = x.hypot(y);
         if level > 0.0 {
             self.yaw = y.atan2(x).to_degrees();
             self.pitch = z.atan2(level).to_degrees();
+            self.roll = 0.0;
         } else if z > 0.0 {
             self.preset(ViewPreset::Top);
         } else if z < 0.0 {
             self.preset(ViewPreset::Bottom);
         }
+    }
+
+    /// Looks straight at the side `out` of the cube with the way `up` to the top.
+    fn look_at_side(&mut self, out: CubePlace, up: CubePlace) {
+        self.look_from(out);
+        let up = up.map(f32::from);
+        if out[2] == 0 {
+            let (_, _, to_right, to_top) = self.basis();
+            let roll = (-dot(up, to_right)).atan2(dot(up, to_top)).to_degrees();
+            // A quarter turn is a whole number, and upright is 0.
+            self.roll = roll.round() + 0.0;
+        } else {
+            // From above and below, the angle about Z turns the picture.
+            let way = -f32::from(out[2]);
+            self.yaw = (up[1] * way).atan2(up[0] * way).to_degrees();
+        }
+    }
+
+    /// Turns by a quarter from the side of the view cube that is nearest, as its arrows do. The target
+    /// and the distance stay.
+    pub fn turn_quarter(&mut self, arrow: CubeArrow) {
+        let (_, forward, _, up) = self.basis();
+        let out = nearest(forward.map(|v| -v));
+        // The way up lies in the side also when the view is a little off.
+        let up = nearest([0, 1, 2].map(|k| if out[k] == 0 { up[k] } else { 0.0 }));
+        let right = nearest(cross(up.map(f32::from), out.map(f32::from)));
+        let back = |way: CubePlace| way.map(|v| -v);
+        let (out, up) = match arrow {
+            CubeArrow::Up => (up, back(out)),
+            CubeArrow::Down => (back(up), out),
+            CubeArrow::Left => (back(right), up),
+            CubeArrow::Right => (right, up),
+            CubeArrow::CounterClockwise => (out, right),
+            CubeArrow::Clockwise => (out, back(right)),
+        };
+        self.look_at_side(out, up);
     }
 }
 
@@ -99,6 +236,19 @@ impl Scene3dView {
         room.center() + vec2(dot(p, right), -dot(p, up)) * HALF
     }
 
+    /// Whether the view is straight at a side of the cube: the arrows take the place of the axes.
+    fn is_square_on(&self) -> bool {
+        let (_, forward, _, _) = self.camera.basis();
+        forward.iter().any(|v| v.abs() > 0.9999)
+    }
+
+    /// The middle of an arrow beside the view cube, as in the last frame. `None` while there are none,
+    /// for the view is not straight at a side.
+    pub fn view_cube_arrow_position(&self, arrow: CubeArrow) -> Option<Pos2> {
+        let room = Self::view_cube_room(self.last.0);
+        self.is_square_on().then(|| room.center() + arrow.place().0)
+    }
+
     fn cube_place_at(&self, room: Rect, at: Pos2) -> Option<CubePlace> {
         let mut all = self.seen_sides().flat_map(|(_, axes)| cells(axes));
         all.find(|(_, corners)| is_within(&corners.map(|p| self.cube_point(room, p)), at))
@@ -119,10 +269,27 @@ impl Scene3dView {
     /// Turns the camera when the cube is clicked. It lies over the view, which gets nothing of that.
     pub(super) fn click_cube(&mut self, ui: &Ui, rect: Rect) {
         self.cube_hot = None;
+        self.cube_arrow_hot = None;
         if !self.view_cube {
             return;
         }
         let room = Self::view_cube_room(rect);
+        if self.is_square_on() {
+            for arrow in CubeArrow::ALL {
+                let (middle, side) = arrow.place();
+                let area = Rect::from_center_size(room.center() + middle, Vec2::splat(side));
+                let id = ui.scope_id().with(("view cube", arrow as u8));
+                let response = ui.interact(area.intersect(rect), id, Sense::click());
+                if response.hovered() {
+                    self.cube_arrow_hot = Some(arrow);
+                    ui.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if response.clicked() {
+                    self.camera.turn_quarter(arrow);
+                    return;
+                }
+            }
+        }
         let at = ui.input(|i| i.pointer.interact_pos());
         let hot = at.and_then(|p| self.cube_place_at(room, p));
         let id = ui.scope_id().with("view cube");
@@ -153,6 +320,12 @@ impl Scene3dView {
         let ink = visuals.strong_text_color();
         let edge = Stroke::new(1.0, visuals.weak_text_color());
         let (_, forward, _, _) = self.camera.basis();
+        let is_square_on = self.is_square_on();
+        if is_square_on {
+            self.paint_arrows(&painter, room, visuals);
+        } else {
+            self.paint_axes(&painter, room, false);
+        }
         for (name, axes) in self.seen_sides() {
             let [out, ..] = axes;
             let facing = -dot(out.map(f32::from), forward);
@@ -173,6 +346,66 @@ impl Scene3dView {
                 (name, axes),
                 ink.gamma_multiply(facing.sqrt()),
             );
+        }
+        if !is_square_on {
+            self.paint_axes(&painter, room, true);
+        }
+    }
+
+    /// Where an axis is drawn: the point where its line begins, beside an edge of the cube, and whether
+    /// the line is before the cube. They leave from the upright edge at the front left.
+    fn axis_line(&self, axis: usize) -> ([f32; 3], bool) {
+        let (_, forward, _, _) = self.camera.basis();
+        let is_above = forward[2] <= 0.0;
+        // X and Y run along the edge below when they come towards a viewer above, and along the upper one
+        // when they go away. So the name is beside the cube, and not behind it.
+        let is_coming = forward[axis] < 0.0;
+        let is_low = axis == 2 || is_coming == is_above;
+        let mut corner = [-BESIDE, -BESIDE, if is_low { -BESIDE } else { BESIDE }];
+        if axis == 2 && !is_above && forward[0] < 0.0 && forward[1] < 0.0 {
+            // From below and behind, the cube would hide that edge and the name.
+            corner = [BESIDE, BESIDE, -BESIDE];
+        }
+        // A line beside the cube is before it when it lies beyond a side that is seen.
+        let is_before = [0, 1, 2]
+            .into_iter()
+            .any(|k| k != axis && corner[k] * forward[k] < -0.02);
+        (corner, is_before)
+    }
+
+    /// Draws the axes that are before the cube, or those behind it.
+    fn paint_axes(&self, painter: &Painter, room: Rect, before: bool) {
+        for (name, axis, color) in AXES {
+            let (corner, is_before) = self.axis_line(axis);
+            if is_before != before {
+                continue;
+            }
+            let at = |along: f32| {
+                let mut p = corner;
+                p[axis] = along;
+                self.cube_point(room, p)
+            };
+            painter.line_segment([at(-BESIDE), at(AXIS_END)], Stroke::new(1.8, color));
+            let font = FontId::proportional(12.0);
+            painter.text(at(AXIS_NAME), Align2::CENTER_CENTER, name, font, color);
+        }
+    }
+
+    fn paint_arrows(&self, painter: &Painter, room: Rect, visuals: &egui::Visuals) {
+        for arrow in CubeArrow::ALL {
+            let color = if self.cube_arrow_hot == Some(arrow) {
+                visuals.hyperlink_color
+            } else {
+                visuals.text_color().gamma_multiply(0.8)
+            };
+            let place = |p: Vec2| room.center() + p * HALF;
+            let (head, line) = arrow.drawing();
+            let head = head.map(place).to_vec();
+            painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
+            if !line.is_empty() {
+                let line = line.into_iter().map(place).collect();
+                painter.add(Shape::line(line, Stroke::new(3.0, color)));
+            }
         }
     }
 
@@ -260,5 +493,101 @@ mod tests {
             .expect("a bar");
         let lowest = points().map(|p| p[1]).fold(f32::INFINITY, f32::min);
         assert!(wide[0][1] > lowest + CAPITALS * 0.5, "{strokes:?}");
+    }
+
+    /// PV-V3D-3.9
+    #[test]
+    fn an_arrow_brings_the_side_it_stands_at() {
+        let sides = SIDES.map(|(_, out, ..)| out);
+        for from in sides {
+            for arrow in CubeArrow::ALL {
+                let mut camera = OrbitCamera::default();
+                camera.look_from(from);
+                let (_, forward, right, up) = camera.basis();
+                camera.turn_quarter(arrow);
+                let (_, new_forward, new_right, new_up) = camera.basis();
+                let is = |a: [f32; 3], b: [f32; 3]| dot(a, b) > 0.9999;
+                let back = |v: [f32; 3]| v.map(|v| -v);
+                // What is ahead, to the right and up afterwards, in the ways of before.
+                let expected = match arrow {
+                    CubeArrow::Up => [back(up), right, forward],
+                    CubeArrow::Down => [up, right, back(forward)],
+                    CubeArrow::Left => [right, back(forward), up],
+                    CubeArrow::Right => [back(right), forward, up],
+                    CubeArrow::CounterClockwise => [forward, back(up), right],
+                    CubeArrow::Clockwise => [forward, up, back(right)],
+                };
+                let got = [new_forward, new_right, new_up];
+                for (got, expected) in got.into_iter().zip(expected) {
+                    assert!(
+                        is(got, expected),
+                        "{from:?} {arrow:?}: {got:?} {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// PV-V3D-3.9
+    #[test]
+    fn four_arrows_the_same_way_come_back_and_a_side_is_upright_again() {
+        for arrow in CubeArrow::ALL {
+            let mut camera = OrbitCamera::default();
+            camera.look_from([0, -1, 0]);
+            let before = camera.basis();
+            for _ in 0..4 {
+                camera.turn_quarter(arrow);
+            }
+            assert!(dot(camera.basis().3, before.3) > 0.9999, "{arrow:?}");
+            assert!(dot(camera.basis().1, before.1) > 0.9999, "{arrow:?}");
+            camera.turn_quarter(CubeArrow::Clockwise);
+            assert_eq!(camera.roll.abs(), 90.0);
+            camera.look_from([0, -1, 0]);
+            assert_eq!(camera.roll, 0.0);
+        }
+    }
+
+    /// PV-V3D-3.9
+    #[test]
+    fn a_drag_takes_what_is_in_front_along_also_when_the_picture_is_turned() {
+        for roll in [0.0, 90.0, 180.0, -90.0] {
+            for drag in [vec2(10.0, 0.0), vec2(0.0, 10.0)] {
+                let mut camera = OrbitCamera::default();
+                camera.look_from([1, 0, 0]);
+                camera.roll = roll;
+                let front = camera.basis().1.map(|v| -v);
+                camera.orbit(drag);
+                let (_, _, right, up) = camera.basis();
+                let moved = vec2(dot(front, right), -dot(front, up));
+                assert!(
+                    moved.normalized().dot(drag.normalized()) > 0.999,
+                    "{roll} {moved:?}"
+                );
+            }
+        }
+    }
+
+    /// PV-V3D-3.9
+    #[test]
+    fn the_cube_hides_no_name_of_an_axis() {
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::splat(ROOM));
+        let mut view = Scene3dView::new(super::super::Scene3dData::default().into());
+        for yaw in (0..360u16).step_by(15) {
+            for pitch in [-60, -35, -10, 0, 10, 35, 60i8] {
+                view.camera.yaw = f32::from(yaw) + 1.0;
+                view.camera.pitch = f32::from(pitch);
+                for (name, axis, _) in AXES {
+                    let (mut p, is_before) = view.axis_line(axis);
+                    p[axis] = AXIS_NAME;
+                    let at = view.cube_point(room, p);
+                    let is_hidden = !is_before && view.cube_place_at(room, at).is_some();
+                    assert!(!is_hidden, "{name} at {yaw} {pitch}");
+                    assert!(
+                        room.shrink(4.0).contains(at),
+                        "{name} at {yaw} {pitch}: {at:?}"
+                    );
+                }
+            }
+        }
     }
 }

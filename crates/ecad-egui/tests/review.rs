@@ -721,6 +721,7 @@ fn full(scene: &Arc<Scene3dData>, scaled: bool) -> Scene3dView {
         arrows = arrows.with_paint(VectorPaint::Magnitude(symmetric));
         arrows.on_top = true;
         view.camera.yaw = 12.345_679;
+        view.camera.roll = -90.0;
         view.camera.distance = 33.3;
         view.camera.target = [1.0, -2.5, 0.1];
         view.camera.projection = Projection::Parallel;

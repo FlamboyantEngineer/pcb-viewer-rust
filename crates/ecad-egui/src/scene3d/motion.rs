@@ -8,8 +8,11 @@ use crate::navigation::{self, Motion, ViewKind};
 impl OrbitCamera {
     /// Turns about the target by a drag of `delta` points. The pitch stays within ±89.9°.
     pub fn orbit(&mut self, delta: Vec2) {
-        self.yaw -= delta.x * 0.4;
-        self.pitch = (self.pitch + delta.y * 0.4).clamp(-89.9, 89.9);
+        let (sin, cos) = self.roll.to_radians().sin_cos();
+        // The drag as an upright camera would see it.
+        let (x, y) = (delta.x * cos + delta.y * sin, delta.y * cos - delta.x * sin);
+        self.yaw -= x * 0.4;
+        self.pitch = (self.pitch + y * 0.4).clamp(-89.9, 89.9);
     }
 
     /// Moves the target so that the picture follows a drag of `delta` points in a view

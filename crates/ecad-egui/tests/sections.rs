@@ -1046,6 +1046,41 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
     assert_eq!(shown.view.view_cube_position([0, 1, 0]), None);
 }
 
+/// PV-V3D-3.9
+#[test]
+fn the_arrows_beside_the_cube_turn_by_a_quarter_and_are_there_only_square_on() {
+    use ecad_egui::scene3d::CubeArrow;
+    let mut shown = Shown::new(Arc::new(scene()));
+    shown.view.view_cube = true;
+    shown.frame();
+    assert_eq!(shown.view.view_cube_arrow_position(CubeArrow::Up), None);
+    shown.view.camera.look_from([0, -1, 0]);
+    let start = shown.view.camera;
+    shown.frame();
+    for (arrow, [yaw, pitch, roll]) in [
+        (CubeArrow::Right, [0.0, 0.0, 0.0]),
+        (CubeArrow::Left, [-90.0, 0.0, 0.0]),
+        (CubeArrow::Up, [-90.0, 89.9, 0.0]),
+        (CubeArrow::Down, [-90.0, 0.0, 0.0]),
+        (CubeArrow::Clockwise, [-90.0, 0.0, 90.0]),
+        (CubeArrow::CounterClockwise, [-90.0, 0.0, 0.0]),
+    ] {
+        let at = shown.view.view_cube_arrow_position(arrow).unwrap();
+        shown.harness.click(at.x, at.y);
+        let events = shown.frame();
+        assert_eq!(events.clicked, None, "{arrow:?}");
+        let now = shown.view.camera;
+        let got = [now.yaw, now.pitch, now.roll];
+        let is_there = got
+            .iter()
+            .zip([yaw, pitch, roll])
+            .all(|(a, b)| (a - b).abs() < 1e-3);
+        assert!(is_there, "{arrow:?} {got:?}");
+        assert_eq!((now.target, now.distance), (start.target, start.distance));
+        shown.frame();
+    }
+}
+
 #[test]
 fn a_cut_changes_no_scene_and_is_idle_when_it_is_done() {
     let data = Arc::new(scene());
