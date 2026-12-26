@@ -16,7 +16,7 @@ use ecad_egui::{
 use ecad_field::geometry::{V3, add, cross, dot, scaled, sub};
 use ecad_field::{Plane, Transform};
 use ecad_model::Board;
-use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui::{CursorIcon, Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use fixture::Harness;
 use pcb_scene3d::loaders::NoModels;
 use pcb_scene3d::mesh::Mesh;
@@ -512,9 +512,40 @@ fn the_handles_of_a_plane_have_one_size_at_every_depth() {
     let way = shown.seen([10.0, 0.0, 1.0]) - shown.seen([0.0, 0.0, 1.0]);
     shown.press(middle);
     shown.to(middle + way.normalized() * 20.0);
+    // It may snap within 7 points of where it is, far behind what the camera looks at.
+    let (told, grain) = (shown.told.last().copied(), shown.grain([0.0, 0.0, 1.0]));
+    let Some(PlaneEvent::Previewed { reach, .. }) = told else {
+        panic!("{told:?}");
+    };
+    assert!((reach / grain - 7.0).abs() < 0.1, "{}", reach / grain);
     let moved = shown.plane();
     assert!(moved.origin()[0].abs() > 1.0);
     assert!(between(&moved, &across([0.0; 3], [1.0, 0.0, 0.0])) < 1e-9);
+}
+
+/// PV-FIELD-26.5
+#[test]
+fn a_plane_with_its_middle_out_of_view_has_its_handles_at_a_side() {
+    let mut shown = Shown::with_plane(
+        block(200.0, 40.0, -1.0, 3.0),
+        PlaneHandle::turning(across([0.0, 0.0, 1.0], [0.0, 0.0, 1.0])),
+    );
+    let mut camera = OrbitCamera::default();
+    camera.target = [200.0, 0.0, 1.0];
+    camera.yaw = 0.0;
+    camera.pitch = 60.0;
+    camera.distance = 60.0;
+    shown.view.restore_camera(camera);
+    shown.frame();
+    let view = Rect::from_min_max(Pos2::ZERO, pos2(800.0, 600.0));
+    let middle = shown.view.project([0.0, 0.0, 1.0]);
+    assert!(!middle.is_some_and(|at| view.contains(at)));
+    let at = shown.grip(PlaneGrip::Move);
+    assert!(view.shrink(20.0).contains(at), "{at}");
+    // It moves the plane from there too.
+    shown.press(at);
+    shown.to(at - vec2(0.0, 30.0));
+    assert!(shown.plane().origin()[2] > 1.5);
 }
 
 /// PV-FIELD-26.6
@@ -783,6 +814,12 @@ fn a_drag_ends_where_the_button_was_let_go() {
         shown.to(then + vec2(0.0, 50.0));
         assert_eq!(shown.view.data().instance_pose(1), Some(there));
 
+        // The whole way in the frame of its end counts too.
+        let mut quick = Shown::editing();
+        quick.press(at);
+        let events = hurry(&mut quick, to, then, presses).assembly;
+        assert!(events.contains(&committed), "{events:?}");
+
         let start = across([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
         let mut shown = Shown::with_plane(block(50.0, 40.0, -1.0, 3.0), PlaneHandle::new(start));
         let at = shown.grip(PlaneGrip::Move);
@@ -811,6 +848,24 @@ fn a_part_in_the_hand_goes_back_when_a_plane_takes_the_place_of_its_handles() {
     assert_eq!(shown.frame().assembly, []);
     assert!(shown.view.drag_state().is_some());
     shown.view.plane_handle = Some(PlaneHandle::turning(plane));
+    let events = shown.to(at + vec2(60.0, 0.0)).assembly;
+    assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
+    assert_eq!(shown.view.data().instance_pose(1), Some(pose));
+    assert_eq!(shown.release(at).assembly, []);
+}
+
+/// PV-ASM-3.8
+#[test]
+fn a_part_that_is_locked_in_the_hand_goes_back() {
+    let mut shown = Shown::editing();
+    let pose = shown.view.data().instance_pose(1).unwrap();
+    let at = shown.view.handle_position(Handle::Move(Axis::X)).unwrap();
+    shown.press(at);
+    shown.to(at + vec2(40.0, 0.0));
+    // Another one that is locked is no matter.
+    shown.view.assembly.locked.insert(2);
+    assert_eq!(shown.frame().assembly, []);
+    shown.view.assembly.locked.insert(1);
     let events = shown.to(at + vec2(60.0, 0.0)).assembly;
     assert_eq!(events, [AssemblyEvent::Cancelled { instance: 1, pose }]);
     assert_eq!(shown.view.data().instance_pose(1), Some(pose));
@@ -889,7 +944,7 @@ fn what_lies_over_a_handle_has_the_press() {
         let view = &mut shown.view;
         shown.harness.frame_only(|ui| {
             told.extend(view.show(ui, &BTreeSet::new()).plane);
-            let area = egui::Rect::from_center_size(at, vec2(40.0, 40.0));
+            let area = Rect::from_center_size(at, vec2(40.0, 40.0));
             if ui.put(area, egui::Button::new("Host")).clicked() {
                 clicks += 1;
             }

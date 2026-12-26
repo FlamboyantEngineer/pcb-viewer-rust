@@ -826,6 +826,23 @@ mod tests {
 
     /// PV-MEAS-7.9
     #[test]
+    fn a_click_measures_where_a_part_is_now_and_not_where_the_preview_had_it() {
+        let mut bench = Bench::new(4);
+        let bodies = [bench.body(1), bench.body(2)];
+        let (session, mut stage) = bench.parts();
+        session.click(&mut stage, Ok(bodies[0]));
+        session.hover(&mut stage, Ok(Some(bodies[1])));
+        let shown = session.state(stage.settings).preview.unwrap();
+        bench.move_to(2, 9.0);
+        let (session, mut stage) = bench.parts();
+        session.click(&mut stage, Ok(bodies[1]));
+        let made = bench.result().unwrap();
+        assert!((made.value - shown.value).abs() > 1.0);
+        assert_eq!(bench.measure(&made.query), Ok(made));
+    }
+
+    /// PV-MEAS-7.9
+    #[test]
     fn a_click_whose_value_cannot_be_found_is_refused_when_that_is_known() {
         let mut bench = Bench::new(40);
         let bodies = [bench.body(1), bench.body(2)];

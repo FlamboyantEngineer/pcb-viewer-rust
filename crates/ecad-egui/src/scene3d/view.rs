@@ -247,6 +247,9 @@ impl Pass<'_> {
 }
 
 /// An interactive 3D view of a board. Keep it between frames.
+///
+/// One view is shown at one place. Two windows or panes with the same scene have a view each, which is cheap as
+/// they share the scene: a drag in a view that is shown twice is cancelled.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent switches a host binds to checkboxes"

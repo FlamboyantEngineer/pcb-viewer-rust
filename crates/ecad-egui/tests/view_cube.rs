@@ -619,6 +619,10 @@ fn quick_clicks_on_an_arrow_add_up() {
     let mut s = Shown::front();
     let at = s.arrow(CubeArrow::Right);
     s.click(at);
+    // In the middle of the turn the arrows are still there.
+    s.frames(10);
+    assert!(s.angles()[0] > -80.0, "{:?}", s.angles());
+    assert_eq!(s.view.view_cube_arrow_position(CubeArrow::Right), Some(at));
     s.click(at);
     s.frames(40);
     assert!(is_near(s.angles(), [90.0, 0.0, 0.0]), "{:?}", s.angles());
@@ -953,6 +957,37 @@ fn a_zone_seen_from_its_edge_stays_in_its_place() {
     let is_there = |p: &Pos2| place.contains(*p) || p.distance(place.center()) < 16.0;
     assert!(ink.len() > 8);
     assert!(ink.iter().all(is_there), "{place}");
+}
+
+/// PV-V3D-3.10
+#[test]
+fn a_side_of_the_cube_seen_from_its_edge_stays_in_its_place() {
+    let mut s = Shown::new();
+    if let Some(cube) = &mut s.view.view_cube {
+        cube.axes = false;
+    }
+    s.view.camera.look_from(CubePlace::FRONT);
+    s.view.camera.yaw -= 32.0;
+    let corner = |k: i8| CubePlace::new(k / 4 * 2 - 1, k / 2 % 2 * 2 - 1, k % 2 * 2 - 1);
+    for pitch in [0.05, 1.2, 1.5, 2.5] {
+        s.view.camera.pitch = pitch;
+        s.frame();
+        let corners = (0..8).filter_map(|k| s.view.view_cube_position(corner(k)?));
+        let corners: Vec<_> = corners.collect();
+        // What takes a click is the middle of a corner's field.
+        let place = Rect::from_points(&corners).expand(8.0);
+        let (_, mut out) = s.output();
+        let is_here = |shape: &Shape| place.contains(shape.visual_bounding_rect().center());
+        out.shapes.retain(|drawn| is_here(&drawn.shape));
+        assert!(out.shapes.len() >= 2, "{pitch}");
+        for drawn in s.h.ctx.tessellate(out.shapes, 1.0) {
+            let egui::epaint::Primitive::Mesh(mesh) = drawn.primitive else {
+                continue;
+            };
+            let area = mesh.calc_bounds();
+            assert!(place.contains_rect(area), "{pitch}: {area} {place}");
+        }
+    }
 }
 
 /// PV-V3D-3.2

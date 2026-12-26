@@ -388,6 +388,9 @@ fn a_quick_click_after_one_that_came_too_early_picks() {
             (vec![MeasureEvent::Refused(MeasureError::Pending)], vec![])
         };
         assert_eq!(pending(&mut shown, at), refused);
+        // That is over in a moment and no problem to read about.
+        let problem = shown.view.align_state().and_then(|s| s.problem);
+        assert_eq!(problem, None);
         let mut features = Features::default();
         features.all(shown.view.data(), 1).unwrap();
         shown.view.adopt_features(features);

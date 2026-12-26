@@ -329,6 +329,19 @@ mod tests {
             ..level
         };
         assert_eq!(dragged(upright, 0.25, 0.1), 0.75);
+        // A drag that is cancelled ends where it began, also close to a layer, and a turn keeps its place.
+        let near = SectionPlane {
+            offset: 0.75,
+            ..level
+        };
+        let plane = near.plane().unwrap();
+        let mut section = level;
+        section.follow(&PlaneEvent::Cancelled { plane }, &heights);
+        assert_eq!(section.offset, 0.75);
+        section.facing = Facing::Yz;
+        let reach = 0.1;
+        section.follow(&PlaneEvent::Previewed { plane, reach }, &heights);
+        assert_eq!((section.facing, section.offset), (Facing::Xy, 0.75));
         let mut back = turned;
         back.reset();
         assert_eq!(back, SectionPlane::default());
