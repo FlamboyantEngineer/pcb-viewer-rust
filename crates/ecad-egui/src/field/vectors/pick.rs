@@ -31,6 +31,7 @@ pub enum VectorItem {
 
 /// The arrow or line seen at a point of a view.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct VectorProbe {
     /// The place of its layer in the list given to the view.
     pub layer: usize,

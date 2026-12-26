@@ -29,6 +29,9 @@ pub struct CutLine {
     pub points: Vec<[f64; 2]>,
     /// Whether the last point joins the first, which is not repeated. The surface of a solid
     /// body gives closed lines, a sheet open ones.
+    ///
+    /// Where the triangles run counter-clockwise seen from outside, the inside of the body is to the
+    /// left of the line: it runs counter-clockwise around a body and clockwise around a hole.
     pub closed: bool,
 }
 
@@ -70,6 +73,8 @@ pub fn cut_lines<const N: usize>(
     let across: V3 =
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| dot(n, placement.direction(e)));
     let height = dot(n, sub(moved, plane.origin()));
+    // A mirror turns the triangles round.
+    let is_mirrored = placement.determinant() < 0.0;
     let distance = |p: [f32; 3]| dot(across, p.map(f64::from)) + height;
 
     let mut keys: Vec<(Corner, Corner)> = Vec::new();
@@ -101,6 +106,11 @@ pub fn cut_lines<const N: usize>(
                 let l = (k + 1) % 3;
                 *end = crossing((corners[k], far[k]), (corners[l], far[l]), placement, plane);
             }
+            // The inside is to the left of a piece that starts where the triangle goes behind the plane,
+            // which it does first when its first corner is in front.
+            if front[0] == is_mirrored {
+                piece.swap(0, 1);
+            }
             // Both ends on one edge: a triangle without an area.
             if piece[0].0 != piece[1].0 {
                 keys.extend(piece.map(|(key, _)| key));
@@ -112,6 +122,10 @@ pub fn cut_lines<const N: usize>(
     join_near(&ends, JOIN, &mut mates);
     let lines = walk(&mates).into_iter().filter_map(|(line, closed)| {
         let mut points: Vec<[f64; 2]> = line.iter().map(|e| ends[*e]).collect();
+        // An open line may have been followed from its far end.
+        if line.first().is_some_and(|e| e % 2 == 1) {
+            points.reverse();
+        }
         points.dedup();
         if closed && points.len() > 1 && points.first() == points.last() {
             points.pop();
@@ -617,6 +631,51 @@ mod tests {
         let faces = faces(&lines);
         assert!(covers(&faces, level.project([11.0, 4.0, 2.0])));
         assert!(!covers(&faces, level.project([11.0, 6.0, 2.0])));
+    }
+
+    /// PV-FIELD-22.1
+    #[test]
+    fn the_inside_is_to_the_left_of_a_line() {
+        // A tube with every triangle counter-clockwise seen from outside.
+        let ring = |r: f32| [[-r, -r], [r, -r], [r, r], [-r, r]];
+        let inner = ring(1.0).map(|[x, y]| [y, x]);
+        let mut tube = Mesh::default();
+        tube.walls(&ring(2.0), 0.0, 1.0);
+        tube.walls(&inner, 0.0, 1.0);
+        let area = |line: &CutLine| {
+            let next = line.points.iter().cycle().skip(1);
+            let pairs = line.points.iter().zip(next);
+            pairs.map(|(p, q)| p[0] * q[1] - p[1] * q[0]).sum::<f64>() / 2.0
+        };
+        let mirror = Transform::new([
+            -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        for place in [Transform::IDENTITY, mirror.unwrap()] {
+            for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [0.05, 0.1, 1.0]] {
+                let level = plane([0.0, 0.0, 0.5], normal);
+                let mut areas: Vec<f64> = tube.cut(&place, &level).iter().map(area).collect();
+                areas.sort_by(f64::total_cmp);
+                let up = level.normal()[2].abs();
+                assert!((areas[0] * up + 4.0).abs() < 1e-5, "{normal:?}: {areas:?}");
+                assert!((areas[1] * up - 16.0).abs() < 1e-5, "{normal:?}: {areas:?}");
+            }
+        }
+        // The front of an upright wall faces -Y: what it encloses is behind it.
+        let mut wall = Mesh::default();
+        for x in [1.0, 0.0, 2.0] {
+            wall.quad([
+                [x, 0.0, 0.0],
+                [x + 1.0, 0.0, 0.0],
+                [x + 1.0, 0.0, 1.0],
+                [x, 0.0, 1.0],
+            ]);
+        }
+        let level = plane([0.0, 0.0, 0.3], [0.0, 0.0, 1.0]);
+        let lines = wall.cut(&Transform::IDENTITY, &level);
+        assert_eq!(lines.len(), 1);
+        let (first, last) = (lines[0].points.first(), lines[0].points.last());
+        assert_eq!(first.map(|p| p[0].round()), Some(0.0));
+        assert_eq!(last.map(|p| p[0].round()), Some(3.0));
     }
 
     #[test]

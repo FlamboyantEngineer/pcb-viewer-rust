@@ -1,9 +1,10 @@
-//! The layers of a 3D view with switches.
+//! The controls of a 3D view: its layers with switches, and how it is looked at.
 
 use ecad_model::Board;
 use egui::Ui;
+use rusty_components::{Button, Glyph, Size};
 
-use super::Scene3dView;
+use super::{Projection, Scene3dView};
 use crate::legend::{LayerAction, LayerList, ListedLayer};
 
 /// Lists the layers that the scene of `view` has, as [`LayerList`] does: the eye and the name
@@ -49,4 +50,55 @@ pub fn scene_legend_within(
         LayerAction::Only(i) => layers.isolate(rows[i].layer),
     }
     true
+}
+
+/// A cube without perspective.
+const CUBE: Glyph = Glyph::outline(
+    "cube",
+    "m21 7.5-9-5.25L3 7.5m18 0-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9",
+);
+
+/// The buttons of every 3D view, as icons with their names in tooltips: `Fit to view`, `Orthographic`
+/// for [`OrbitCamera::projection`](super::OrbitCamera::projection) and `Wireframe` for
+/// [`Scene3dView::wireframe`]. The host lays them out in the row it wants and can add its own. Returns
+/// whether a switch changed, for a host that keeps them.
+pub fn scene_controls(ui: &mut Ui, view: &mut Scene3dView) -> bool {
+    let fit = Button::icon(Glyph::ZoomFit, "Fit to view").size(Size::Sm);
+    if ui.add(fit).clicked() {
+        view.fit();
+    }
+    let is_parallel = view.camera.projection == Projection::Parallel;
+    let glyph = if is_parallel {
+        CUBE
+    } else {
+        Glyph::CubePerspective
+    };
+    let about = "parallel edges stay parallel and sizes do not depend on the distance";
+    let turn = switch(ui, glyph, "Orthographic", about, is_parallel);
+    if turn {
+        view.camera.projection = if is_parallel {
+            Projection::Perspective
+        } else {
+            Projection::Parallel
+        };
+    }
+    let glyph = if view.wireframe {
+        Glyph::SphereWireframe
+    } else {
+        Glyph::SphereFaceted
+    };
+    let about = "show the models as the edges of their triangles";
+    let lines = switch(ui, glyph, "Wireframe", about, view.wireframe);
+    if lines {
+        view.wireframe = !view.wireframe;
+    }
+    turn || lines
+}
+
+fn switch(ui: &mut Ui, glyph: Glyph, name: &str, about: &str, is_on: bool) -> bool {
+    let button = Button::icon(glyph, name)
+        .size(Size::Sm)
+        .selected(is_on)
+        .tooltip(format!("{name}: {about}"));
+    ui.add(button).clicked()
 }

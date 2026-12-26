@@ -7,7 +7,7 @@ use pcb_scene3d::contact::{Class, ContactShape, PairResult, V3};
 use crate::MeshId;
 use crate::assembly::LengthUnit;
 use crate::plate::Plate;
-use crate::scene3d::{HighlightedMesh, MeshHighlight, Scene3dData, Scene3dView};
+use crate::scene3d::{HighlightedMesh, MeshHighlight, Scene3dData, Scene3dView, SceneWord};
 
 /// The colours a pair is shown in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,7 +142,11 @@ impl PairLook {
             lines.extend(view, &overlap.crossing, 2.0);
             let at = view.project(small(overlap.at));
             points.extend(at);
-            length = at.map(|at| (at, format!("{} thick", self.unit.text(overlap.thickness))));
+            let thickness = |mm| {
+                let word = view.look.word(SceneWord::Thick);
+                format!("{} {word}", self.unit.text(mm))
+            };
+            length = at.map(|at| (at, thickness(overlap.thickness)));
         }
         let is_apart = match pair.class {
             Class::Separated | Class::WithinTolerance => true,
@@ -159,7 +163,8 @@ impl PairLook {
         points.into_iter().for_each(dot);
         if let Some((at, text)) = length {
             let at = at + egui::vec2(10.0, -10.0);
-            Plate::new(painter, (text, 13.0), self.mark, Align2::LEFT_BOTTOM, at).paint(painter);
+            let colors = [self.mark, Color32::from_black_alpha(190)];
+            Plate::new(painter, (text, 13.0), colors, Align2::LEFT_BOTTOM, at).paint(painter);
         }
     }
 }

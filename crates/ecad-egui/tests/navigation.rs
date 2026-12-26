@@ -292,11 +292,9 @@ fn the_keys_move_the_3d_camera() {
 /// PV-V3D-3.2: the target follows the pointer, and a zoom factor that is no number is ignored.
 #[test]
 fn the_orbit_camera_can_be_moved_by_a_host() {
-    let mut camera = OrbitCamera {
-        yaw: -90.0,
-        pitch: 89.9,
-        ..OrbitCamera::default()
-    };
+    let mut camera = OrbitCamera::default();
+    camera.yaw = -90.0;
+    camera.pitch = 89.9;
     camera.pan(vec2(100.0, 0.0), 600.0);
     assert!(camera.target[0] < -1.0 && camera.target[1].abs() < 1e-3);
     let distance = camera.distance;

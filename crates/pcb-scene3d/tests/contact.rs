@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pcb_scene3d::contact::{
     Assembly, AssemblyError, Class, ContactShape, Geometry, GeometryError, PairResult, Reason,
-    Settings, Stale, Surface, V3, Validity, check_pair,
+    Scope, Settings, Stale, Surface, V3, Validity, check_pair,
 };
 use pcb_scene3d::math::{
     IDENTITY, Mat4, apply, mul, rigid_inverse, rotate_x, rotate_y, rotate_z, scale, translate,
@@ -638,6 +638,78 @@ fn a_check_in_shares_ends_with_the_same_result() {
     }
     assert!(report.is_finished() && calls > 1, "{calls}");
     assert_eq!(report.pairs, whole.pairs);
+}
+
+/// PV-CONTACT-5.8: every body touches the next, and 1 to 3 and 4 to 5 are one part each.
+#[test]
+fn bodies_of_one_group_are_not_checked_with_each_other() {
+    let mut assembly = Assembly::new(Settings::default()).unwrap();
+    let part = Arc::new(cube());
+    for id in 1..=6_u32 {
+        let at = translate(10.0 * f64::from(id), 0.0, 0.0);
+        let own = Arc::clone(&part);
+        assembly.insert(id.into(), 1, own, at).unwrap();
+    }
+    for (id, group) in [(1, 7), (2, 7), (3, 7), (4, 8), (5, 8)] {
+        assembly.set_group(id, Some(group)).unwrap();
+    }
+    // One without geometry makes no pair, whether asked for or not.
+    assembly.insert_unavailable(20, 1, "no model").unwrap();
+    assembly.set_group(20, Some(7)).unwrap();
+    assert_eq!(
+        assembly.set_group(30, Some(7)),
+        Err(AssemblyError::Unknown(30))
+    );
+    assert_eq!((assembly.group(5), assembly.group(6)), (Some(8), None));
+
+    let report = go(&mut assembly);
+    let bodies = |report: &pcb_scene3d::contact::Report| -> Vec<_> {
+        report.pairs.iter().map(|p| p.bodies).collect()
+    };
+    assert_eq!(bodies(&report), [[3, 4], [5, 6]]);
+    // Three pairs within the first group and one within the second, of 15.
+    assert_eq!((report.left_out, report.count(Class::Separated)), (4, 9));
+    assert!(report.is_left_out(2, 1) && report.is_left_out(4, 5));
+    assert!(!report.is_left_out(3, 4) && !report.is_left_out(1, 6));
+    assert!(!report.is_left_out(6, 6) && !report.is_left_out(1, 30));
+    assert_eq!(report.bodies[0].group, Some(7));
+
+    // One group against the rest, of which nothing has to be computed again.
+    assembly.set_scope(Scope::Group(7));
+    let one = go(&mut assembly);
+    assert_eq!((bodies(&one), one.computed), (vec![[3, 4]], 0));
+    assert_eq!((one.left_out, one.count(Class::Separated)), (6, 8));
+    assert!(one.is_left_out(5, 6) && one.is_left_out(1, 2));
+    assembly.set_scope(Scope::Group(99));
+    let none = go(&mut assembly);
+    assert_eq!((none.pairs.len(), none.left_out), (0, 15));
+    assert!(none.is_finished());
+}
+
+/// PV-CONTACT-5.9
+#[test]
+fn another_group_or_scope_computes_only_what_was_not_known() {
+    let mut assembly = row(Settings::default());
+    assembly.set_group(9, Some(1)).unwrap();
+    assembly.set_group(1, Some(1)).unwrap();
+    assembly.set_scope(Scope::Group(1));
+    let first = go(&mut assembly);
+    assert_eq!((first.pairs.len(), first.computed), (1, 1));
+    assembly.set_group(9, None).unwrap();
+    assembly.set_scope(Scope::All);
+    let all = go(&mut assembly);
+    assert_eq!((all.pairs.len(), all.computed), (2, 1));
+    assert_eq!(all.pairs, go(&mut row(Settings::default())).pairs);
+    assert!(all.left_out == 0 && all.pair(1, 9).is_some());
+
+    // What moved while it was left out is computed anew.
+    assembly.set_group(9, Some(1)).unwrap();
+    assembly.set_pose(1, translate(0.0, 5.0, 0.0)).unwrap();
+    assert_eq!(go(&mut assembly).computed, 0);
+    assembly.set_group(9, None).unwrap();
+    let moved = go(&mut assembly);
+    assert_eq!(moved.computed, 1);
+    near(moved.pair(1, 9).unwrap().area(), 50.0, 1e-3);
 }
 
 #[test]

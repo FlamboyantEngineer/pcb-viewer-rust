@@ -504,6 +504,7 @@ impl Bench {
             scene,
             fields,
             vectors,
+            ..
         } = self.rig.view.gpu_memory();
         // A change of the first frame only counts by itself.
         let change = self.changes.iter().copied().fold(0.0, f64::max);

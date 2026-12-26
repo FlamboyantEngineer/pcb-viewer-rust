@@ -1,8 +1,8 @@
 //! Contacts, gaps and overlaps of the bodies in a 3D scene: a list to go through, and the pair picked
 //! in it shown in the scene.
 //!
-//! The checks are in [`pcb_scene3d::contact`] and need no view. Here [`geometry_of`] takes the
-//! geometry of a body from a scene, [`ContactPanel`] lists a [`Report`](pcb_scene3d::contact::Report),
+//! The checks are in [`pcb_scene3d::contact`] and need no view. Here [`bodies_of`] and
+//! [`geometry_of`] take the geometry of bodies from a scene, [`ContactPanel`] lists a [`Report`](pcb_scene3d::contact::Report),
 //! and [`PairLook`] colours the two bodies of a pair and draws what lies between them.
 //!
 //! ```
@@ -26,31 +26,6 @@
 mod look;
 mod panel;
 
+pub use ecad_scene::contact::*;
 pub use look::PairLook;
 pub use panel::{ContactEvents, ContactFilter, ContactPanel, class_name, describe};
-
-use pcb_scene3d::contact::{Geometry, GeometryError};
-
-use crate::MeshId;
-use crate::scene3d::Scene3dData;
-
-/// The geometry of the body that some meshes of a scene are together, in the frame of the scene.
-///
-/// For a body that will be moved, take it from the scene that is added to the assembly, before
-/// [`Scene3dData::append`], and give the placement to
-/// [`Assembly::insert`](pcb_scene3d::contact::Assembly::insert). Layers that the view hides are part
-/// of it as long as their meshes are named. The laminate of a board is a closed body; its copper and
-/// solder mask are sheets, which are not.
-///
-/// # Errors
-/// [`GeometryError::Empty`] also when the scene has none of the meshes.
-pub fn geometry_of(
-    scene: &Scene3dData,
-    mut is_part: impl FnMut(MeshId) -> bool,
-) -> Result<Geometry, GeometryError> {
-    let meshes = scene.meshes.iter().filter(|m| is_part(m.id));
-    Geometry::from_parts(meshes.map(|mesh| {
-        let placed = mesh.transform.map(f64::from);
-        (mesh.positions(), &mesh.indices[..], placed)
-    }))
-}

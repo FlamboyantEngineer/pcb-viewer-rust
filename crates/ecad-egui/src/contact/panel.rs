@@ -183,6 +183,7 @@ impl Rank {
 
 /// What was done in the panel this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContactEvents {
     /// Another pair was picked, or none; [`ContactPanel::selected`] has it.
     pub changed: bool,
@@ -427,6 +428,9 @@ fn without_result(
                 }
             }
         }
+    }
+    if report.is_left_out(a, b) {
+        return "This pair is left out of the check.".to_owned();
     }
     "The picked bodies are not near each other.".to_owned()
 }

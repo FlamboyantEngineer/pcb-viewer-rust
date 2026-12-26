@@ -4,7 +4,8 @@ Which material each solid of a scene has and what was decided where two of them 
 it, shown in the [3D view](VIEW-3D.md). The view colours, isolates, selects and reports. It assigns
 nothing, joins nothing and reads no material from a colour.
 
-Sources: `crates/ecad-egui/src/material.rs`, `material/` and `scene3d/materials.rs`. Tests:
+Sources: `material/region.rs` in `crates/ecad-scene/src/`, and `material.rs`, `material/` and
+`scene3d/materials.rs` in `crates/ecad-egui/src/`. Tests:
 `crates/ecad-egui/tests/materials.rs`, the test module in `material/look.rs`, and
 `material-viewer --verify` for pixels and uploads.
 

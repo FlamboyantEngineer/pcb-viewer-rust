@@ -172,7 +172,8 @@ fn a_tap_with_a_finger_finds_the_marker() {
     h.primary(at.x, at.y, false);
     h.event(egui::Event::PointerGone);
     let events = frame(&mut h, &mut v, &mark);
-    assert_eq!(events.clicked, Some(None));
+    let clicked = events.clicked.expect("a click").expect("the board");
+    assert_eq!(clicked.component, None);
     assert_eq!(events.overlay, Some(0));
     let ([x, y], _) = events.pointer.expect("the board point under the finger");
     assert!((x - 103.0).abs() < 1e-3 && (y - 38.0).abs() < 1e-3);
@@ -211,7 +212,7 @@ fn a_secondary_click_tells_what_a_menu_is_for() {
     });
     out.textures_delta.clear();
     let context = events.context.expect("a menu");
-    assert_eq!(context.component, Some(0));
+    assert_eq!(context.hit.unwrap().component, Some(0));
     assert_eq!(context.overlay, Some(0));
     assert_eq!(context.point.unwrap().1, Side::Top);
     assert_eq!(events.clicked, None);
@@ -229,7 +230,8 @@ fn a_focused_part_is_looked_at_from_its_side() {
     frame(&mut h, &mut v, &[]);
     let pos = v.project(v.camera.target).unwrap();
     h.hover(pos.x, pos.y);
-    assert_eq!(frame(&mut h, &mut v, &[]).hovered, Some(1), "it is seen");
+    let hovered = frame(&mut h, &mut v, &[]).hovered;
+    assert_eq!(hovered.unwrap().component, Some(1), "it is seen");
     v.focus_component(2);
     assert!(v.camera.pitch < 0.0, "already there");
     v.focus_component(0);

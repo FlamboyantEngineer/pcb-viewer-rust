@@ -15,8 +15,8 @@ python3 scripts/clean-build.py run --locked -p assembly-viewer
 - Click a part, or its name, to select it. Drag an arrow to move it and an arc to turn it. Escape puts it back.
 - The panel on the right shows the pose of the selected part. A number that is typed is taken when Enter is
   pressed or the field is left, exactly as typed. Escape keeps the old one. "Own" and "Off" change the steps of a drag.
-- "Align…" asks for a face or an edge of the selected part, then for one of another part. Both can be
-  changed until "Apply".
+- "Align…" asks for a face or an edge of the part that is to move, then for one of the part it goes to.
+  Both can be changed until "Apply". An edge goes to a face without turning the part.
 
 ![The mounting hole of a board over the bore of the standoff](../../docs/images/assembly-align.png)
 
@@ -44,11 +44,11 @@ for event in view.show(ui, &BTreeSet::new()).assembly {
 view.set_instance_pose(2, Pose { position: [12.7, 0.0, 0.0], rotation: [0.0, 0.0, 90.0] })?;
 
 // An alignment without a pointer:
-view.select_instance(Some(1))?;
-view.begin_align()?;
-view.align_pick(bottom_of_the_board)?;
+view.set_aligning(true)?;
+view.align_pick(bottom_of_the_board)?; // what is picked first moves
 view.align_pick(top_of_the_standoff)?;
-let pose = view.apply_align()?;
+let pose = view.apply_align()?; // the mode stays on for the next one
+view.set_aligning(false)?;
 ```
 
 The features come from `view.features(instance)`. `standoff_features` in `src/parts.rs` shows how a host

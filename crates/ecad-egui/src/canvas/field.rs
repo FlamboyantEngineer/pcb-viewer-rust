@@ -9,7 +9,7 @@ use egui::Rect;
 use super::DrawingView;
 use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
-use crate::field::pick::{Bound, Candidate, Picker, bind};
+use crate::field::pick::{Bound, Candidate, Picker, bind, probe};
 use crate::field::{FieldLayer, Probe, same_layers};
 use crate::scene3d::{CpuMesh, Scene3dData};
 
@@ -137,7 +137,7 @@ impl DrawingView {
                 cut_face: false,
                 parts: vec![b],
             };
-            if let Some((_, probe)) = f.picker.probe([candidate], origin, dir) {
+            if let Some((_, probe)) = probe(&mut f.picker, [candidate], origin, dir) {
                 let probe = probe.within(&f.scene);
                 let silent =
                     probe.reading == ecad_field::Reading::None(ecad_field::Validity::Missing);
@@ -209,7 +209,7 @@ mod tests {
             view.set_fields(&scene, vec![frame(&scene, value)]);
             let probe = view.probe_at([1.0, 1.0]).unwrap();
             assert_eq!(probe.reading.value(), Some(value));
-            assert_eq!(view.fields.as_mut().unwrap().picker().len(), 1);
+            assert_eq!(view.fields.as_mut().unwrap().picker().indexed(), 1);
         }
         let gpu = Arc::clone(&view.fields.as_ref().unwrap().gpu);
         view.set_fields(&scene, Vec::new());

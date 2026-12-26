@@ -12,8 +12,8 @@ use ecad_draw::{
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
-    Align2, Color32, FontId, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
-    Ui, pos2, vec2,
+    Align2, Color32, FontId, InputState, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::camera::Camera2d;
@@ -34,6 +34,7 @@ mod selection;
 mod side;
 mod state;
 mod vectors;
+pub use framing::FitArea;
 pub use labels::ViewPadLabels;
 pub use overlay::{Overlay, OverlayKind, OverlayLook};
 pub use selection::SelectionLook;
@@ -128,6 +129,7 @@ pub struct Highlight {
 
 /// What happened in the view this frame.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ViewEvents {
     /// Owners under the pointer at a click, most specific first. Empty when the click hit
     /// nothing.
@@ -379,6 +381,8 @@ pub struct DrawingView {
     gpu_failed: Arc<std::sync::atomic::AtomicBool>,
     /// Camera.
     pub camera: Camera2d,
+    /// What a fit shows.
+    pub fit_area: FitArea,
     fields: Option<field::CanvasFields>,
     vectors: Option<vectors::CanvasVectors>,
     /// Layer visibility by key.
@@ -525,6 +529,7 @@ impl DrawingView {
             fields: None,
             vectors: None,
             camera: Camera2d::default(),
+            fit_area: FitArea::default(),
             visible,
             switched: BTreeMap::new(),
             active_layer: None,
@@ -700,7 +705,8 @@ impl DrawingView {
         self.visible.get(key).copied().unwrap_or(true)
     }
 
-    /// Fits the whole drawing on the next frame.
+    /// Fits the whole drawing on the next frame, or its visible layers with
+    /// [`FitArea::Visible`].
     pub fn fit(&mut self) {
         self.pending = Pending::Fit;
     }
@@ -720,7 +726,7 @@ impl DrawingView {
             return;
         }
         if !self.drawing.frame.is_empty() {
-            self.camera.fit(rect, &self.drawing.frame);
+            self.camera.fit(rect, &self.fit_frame());
             self.pending = Pending::Nothing;
         }
         match request {
@@ -740,7 +746,7 @@ impl DrawingView {
             return 1.0;
         }
         let mut fit = Camera2d::default();
-        fit.fit(self.last_rect, &self.drawing.frame);
+        fit.fit(self.last_rect, &self.fit_frame());
         self.camera.scale / fit.scale.max(1e-6)
     }
 
@@ -761,7 +767,7 @@ impl DrawingView {
 
     fn scale_to(&mut self, rect: Rect, z: f32) {
         let mut fit = Camera2d::default();
-        fit.fit(rect, &self.drawing.frame);
+        fit.fit(rect, &self.fit_frame());
         self.camera.scale = (fit.scale * z).clamp(Camera2d::MIN_SCALE, Camera2d::MAX_SCALE);
     }
 
@@ -844,7 +850,7 @@ impl DrawingView {
         let additive = modifiers.command || modifiers.ctrl || modifiers.shift;
         if response.clicked() {
             response.request_focus();
-            if let Some(p) = response.interact_pointer_pos() {
+            if let Some(p) = navigation::let_go_at(&response, PointerButton::Primary) {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
                 ev.probe_clicked = self.probe_at(self.camera.to_world(rect, p));
                 ev.vector_clicked = self.vector_at(p);
@@ -853,12 +859,12 @@ impl DrawingView {
             }
         }
         if response.double_clicked()
-            && let Some(p) = response.interact_pointer_pos()
+            && let Some(p) = navigation::let_go_at(&response, PointerButton::Primary)
         {
             ev.double_clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
         }
         if response.secondary_clicked()
-            && let Some(p) = response.interact_pointer_pos()
+            && let Some(p) = navigation::let_go_at(&response, PointerButton::Secondary)
         {
             let w = self.camera.to_world(rect, p);
             ev.context = Some((w, self.hit_at(w, tol)));
@@ -866,7 +872,8 @@ impl DrawingView {
         }
         let mut box_rect = None;
         if let Some(start) = self.drag_box {
-            if let Some(cur) = ui.input(|i| i.pointer.latest_pos()) {
+            let let_go = |i: &InputState| navigation::releases(i, PointerButton::Primary).next();
+            if let Some(cur) = ui.input(|i| let_go(i).or(i.pointer.latest_pos())) {
                 box_rect = Some(Rect::from_two_pos(start, cur));
             }
             if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
@@ -936,7 +943,7 @@ impl DrawingView {
         }
         if let Some(keys) = navigation::keys(response) {
             if keys.fit {
-                self.camera.fit(rect, &self.drawing.frame);
+                self.camera.fit(rect, &self.fit_frame());
             }
             self.camera.pan(keys.pan);
             self.zoom_by(rect, rect.center(), keys.zoom);

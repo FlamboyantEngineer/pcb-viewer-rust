@@ -9,8 +9,8 @@ use std::sync::Arc;
 use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Bounds, Owner};
 use ecad_egui::{
-    Camera2d, DrawingView, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind, OwnerKinds,
-    ViewEvents, ViewPadLabels, ViewState,
+    Camera2d, DrawingView, FitArea, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind,
+    OwnerKinds, ViewEvents, ViewPadLabels,
 };
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
@@ -98,6 +98,53 @@ fn a_selection_box_leaves_out_what_may_not_be_picked() {
         boxed.iter().all(|o| matches!(o, Owner::Component(_))),
         "{boxed:?}"
     );
+}
+
+/// PV-V2D-1.5: in a slow frame the hand is on its way to the next thing before the frame is over.
+#[test]
+fn a_click_counts_where_it_was_made_and_a_box_ends_where_the_button_was_let_go() {
+    let mut h = Harness::new();
+    let mut v = board_view(&board(4, 3));
+    v.navigation = ecad_egui::NavigationScheme::KiCad;
+    show(&mut h, &mut v, &[]);
+    v.camera = Camera2d {
+        center: [11.0, 3.0],
+        scale: 60.0,
+        mirrored: false,
+    };
+    show(&mut h, &mut v, &[]);
+    let at = WINDOW.center();
+    let world = |v: &DrawingView, at: Pos2| v.camera.to_world(WINDOW, at);
+    let away = pos2(5.0, 590.0);
+    let mut click = |v: &mut DrawingView, button: PointerButton, then: Pos2| {
+        press(&mut h, at, button);
+        h.hover(then.x, then.y);
+        show(&mut h, v, &[])
+    };
+    let there = click(&mut v, PointerButton::Primary, at).clicked;
+    assert!(there.as_ref().is_some_and(|found| !found.is_empty()));
+    let hurried = click(&mut v, PointerButton::Primary, away);
+    assert_eq!(hurried.clicked, there);
+    assert_eq!(hurried.double_clicked, there);
+    let (place, found) = click(&mut v, PointerButton::Secondary, away)
+        .context
+        .unwrap();
+    assert_eq!((place, Some(found)), (world(&v, at), there));
+
+    let mut boxed = |then: Pos2| {
+        let (from, to) = (pos2(340.0, 240.0), pos2(460.0, 360.0));
+        h.hover(from.x, from.y);
+        h.primary(from.x, from.y, true);
+        show(&mut h, &mut v, &[]);
+        h.hover(to.x, to.y);
+        show(&mut h, &mut v, &[]);
+        h.primary(to.x, to.y, false);
+        h.hover(then.x, then.y);
+        show(&mut h, &mut v, &[]).boxed.unwrap()
+    };
+    let there = boxed(pos2(460.0, 360.0));
+    assert_ne!(there, []);
+    assert_eq!(boxed(pos2(790.0, 590.0)), there);
 }
 
 /// PV-V2D-1.8: the response is that of the canvas, with its clicks.
@@ -384,13 +431,12 @@ fn a_state_restores_the_view_after_a_reload() {
     assert!(!less.is_visible(&bottom) && !less.visible.contains_key(&top));
 
     let mut fitted = board_view(&b);
-    fitted.restore(&ViewState {
-        camera: Some(Camera2d {
-            scale: 0.0,
-            ..Camera2d::default()
-        }),
-        ..state
+    let mut state = state;
+    state.camera = Some(Camera2d {
+        scale: 0.0,
+        ..Camera2d::default()
     });
+    fitted.restore(&state);
     show(&mut h, &mut fitted, &[]);
     assert!((fitted.zoom_factor() - 1.0).abs() < 1e-3, "it fits instead");
 }
@@ -399,7 +445,7 @@ fn a_state_restores_the_view_after_a_reload() {
 #[cfg(feature = "serde")]
 #[test]
 fn saved_styles_and_states_are_read() {
-    use ecad_egui::LayerStyle;
+    use ecad_egui::{LayerStyle, ViewState};
     let stored =
         r#"{"copperOpacity":0.25,"othersBrightness":0.5,"othersOpacity":0.75,"netsOnTop":false}"#;
     let style: LayerStyle = serde_json::from_str(stored).unwrap();
@@ -422,4 +468,46 @@ fn saved_styles_and_states_are_read() {
     assert_eq!(serde_json::from_str::<ViewState>(&text).unwrap(), v.state());
     let empty: ViewState = serde_json::from_str("{}").unwrap();
     assert_eq!(empty, ViewState::default());
+}
+
+/// PV-V2D-1.2: with `FitArea::Visible` a hidden layer that reaches further than the rest does not count.
+#[test]
+fn a_fit_can_leave_out_what_the_hidden_layers_draw() {
+    use ecad_draw::{Item, Prim};
+    let mut drawing = board_drawing(&board(4, 3), &BoardOptions::default());
+    let copper = drawing.layer("top_copper").unwrap().bounds();
+    drawing.layers.retain(|l| l.key == "top_copper");
+    let mut wide = drawing.layers[0].clone();
+    wide.key = "wide".into();
+    wide.visible = false;
+    wide.items = vec![Item::new(Prim::Circle {
+        center: copper.center(),
+        radius: 500.0,
+        width: 0.0,
+    })];
+    drawing.layers.push(wide);
+    drawing.frame = drawing.layers[1].bounds();
+    let mut h = Harness::new();
+    let mut v = DrawingView::new(arc(drawing));
+    let share = |v: &DrawingView| {
+        let [width, height] = copper.size();
+        (width * v.camera.scale / WINDOW.width()).max(height * v.camera.scale / WINDOW.height())
+    };
+    show(&mut h, &mut v, &[]);
+    assert!(share(&v) < 0.1, "{}", share(&v));
+
+    v.fit_area = FitArea::Visible;
+    v.fit();
+    show(&mut h, &mut v, &[]);
+    assert!((0.7..0.9).contains(&share(&v)), "{}", share(&v));
+    assert!((v.zoom_factor() - 1.0).abs() < 1e-3);
+
+    // The layer counts once it is shown, and a view that shows nothing has the frame.
+    for shown in [true, false] {
+        v.visible.insert("wide".into(), shown);
+        v.visible.insert("top_copper".into(), shown);
+        v.fit();
+        show(&mut h, &mut v, &[]);
+        assert!(share(&v) < 0.1, "{shown}: {}", share(&v));
+    }
 }

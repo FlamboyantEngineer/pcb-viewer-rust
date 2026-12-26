@@ -64,6 +64,7 @@ pub enum Quantity {
 
 /// What a layer shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum VectorKind {
     /// Arrows at points.
     Arrows(Quantity),
@@ -92,6 +93,7 @@ impl VectorKind {
 
 /// The colour of arrows and lines.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum VectorPaint {
     /// One sRGB colour for all.
     Flat([u8; 3]),

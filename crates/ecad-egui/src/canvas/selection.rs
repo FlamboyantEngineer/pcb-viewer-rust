@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 
 /// How selected objects are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
 pub enum SelectionLook {
     /// Gold boxes around components and symbols, orange overlays on their parts.
     #[default]

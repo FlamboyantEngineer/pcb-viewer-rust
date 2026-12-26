@@ -88,7 +88,7 @@ impl Transform {
         [self.0[4 * i], self.0[4 * i + 1], self.0[4 * i + 2]]
     }
 
-    fn determinant(&self) -> f64 {
+    pub(crate) fn determinant(&self) -> f64 {
         dot(self.column(0), cross(self.column(1), self.column(2)))
     }
 

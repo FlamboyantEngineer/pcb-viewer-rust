@@ -1,0 +1,32 @@
+//! The scene, the camera and what cuts, shows and picks it.
+
+mod cache;
+pub(crate) mod camera;
+pub(crate) mod clip;
+mod coats;
+pub(crate) mod cut;
+pub(crate) mod data;
+pub(crate) mod grid;
+pub(crate) mod instance;
+pub(crate) mod layers;
+mod models;
+mod net;
+pub(crate) mod picking;
+pub(crate) mod progressive;
+mod replace;
+mod surface;
+pub(crate) mod wire;
+
+pub use cache::{ModelCache, PreparedModel};
+pub use camera::{CubeArrow, CubePlace, OrbitCamera, Projection, ViewPreset, ray_box};
+pub use clip::Clip;
+pub use data::{CpuMesh, MeshId, Scene3dData, triangles_text};
+pub use layers::{InstanceLook, LayerVisibility, SceneState};
+pub use models::MemoryModels;
+pub use net::{NetHighlighter, NetOverlay};
+pub use pcb_scene3d::SceneLayer;
+pub use progressive::ComponentBatches;
+pub use surface::Surface;
+
+pub(crate) use data::{EMPTY_BOX, grow, m32, next_generation};
+pub(crate) use picking::BufferKey;
