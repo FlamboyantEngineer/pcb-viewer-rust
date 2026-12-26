@@ -22,13 +22,14 @@
 //!
 //! Specification: [measurement](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/MEASURE.md).
 
+mod session;
 mod solid;
 mod solve;
 
 pub(crate) use solid::stretch;
 pub use solve::Measurer;
 
-pub use crate::scene3d::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
+pub use session::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 
 use ecad_field::geometry::{V3, add, scaled};
 

@@ -1,0 +1,193 @@
+//! What a host sets for assembly editing and what it is told: settings, state and events.
+
+use std::collections::BTreeSet;
+
+use ecad_field::geometry::V3;
+
+use super::{Alignment, AssemblyError, Feature, LengthUnit, Pose, Snap};
+
+/// Which features the pointer finds in align mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum FeatureFilter {
+    /// Faces, and edges near the pointer.
+    #[default]
+    All,
+    /// Faces only.
+    Faces,
+    /// Edges only.
+    Edges,
+}
+
+/// What a host sets for assembly editing. It takes effect at once and moves nothing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AssemblySettings {
+    /// The unit of what is written on the screen and of the drag step.
+    pub unit: LengthUnit,
+    /// The steps of a drag.
+    pub snap: Snap,
+    /// The instances that stay where they are. They can be selected and aligned with. A gesture that
+    /// moves one ends as cancelled when it is locked.
+    pub locked: BTreeSet<u32>,
+    /// What the pointer finds in align mode.
+    /// [`Scene3dView::align_pick`](crate::Scene3dView::align_pick) takes any feature.
+    pub filter: FeatureFilter,
+}
+
+/// What happened in assembly editing.
+///
+/// `Began`, any number of `Previewed`, then one of `Committed` and `Cancelled` make a gesture, a drag
+/// of a handle or an alignment. A commit is one step for an undo history. What a host does itself with
+/// [`Scene3dView::select_instance`](crate::Scene3dView::select_instance) and
+/// [`Scene3dView::set_instance_pose`](crate::Scene3dView::set_instance_pose) is not told back to it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AssemblyEvent {
+    /// A click selected an instance, or none on empty space. Also when the selected one is gone.
+    Selected(Option<u32>),
+    /// A gesture began at this pose. An alignment does with its source, which tells what moves.
+    Began {
+        /// The instance.
+        instance: u32,
+        /// Where it is.
+        pose: Pose,
+    },
+    /// The instance is shown at another pose.
+    Previewed {
+        /// The instance.
+        instance: u32,
+        /// Where it is shown.
+        pose: Pose,
+    },
+    /// The gesture ended and the instance stays where it is.
+    Committed {
+        /// The instance.
+        instance: u32,
+        /// Where it was before.
+        from: Pose,
+        /// Where it is now.
+        to: Pose,
+    },
+    /// The gesture ended without a change, by Escape, by the host, or because nothing was moved.
+    Cancelled {
+        /// The instance.
+        instance: u32,
+        /// Where it is again.
+        pose: Pose,
+    },
+    /// A face or an edge was clicked that cannot be taken. Those chosen before stay.
+    Refused(AssemblyError),
+}
+
+/// What an alignment waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AlignStep {
+    /// A face or an edge of the instance that is to move.
+    Source,
+    /// A face or an edge of another instance.
+    Target,
+    /// Both are there and the result is shown. It can be applied.
+    Ready,
+}
+
+/// An alignment under way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AlignState {
+    /// The instance that moves: the one that the source is on.
+    pub instance: Option<u32>,
+    /// What it waits for.
+    pub step: AlignStep,
+    /// The feature of the moving instance, where it is shown now.
+    pub source: Option<Feature>,
+    /// The feature it is aligned with.
+    pub target: Option<Feature>,
+    /// The feature under the pointer.
+    pub hovered: Option<Feature>,
+    /// Offset and direction.
+    pub how: Alignment,
+    /// Where the instance was.
+    pub from: Option<Pose>,
+    /// Where it goes. It is shown there.
+    pub proposal: Option<Pose>,
+    /// Why the last pick or option was refused.
+    pub problem: Option<AssemblyError>,
+}
+
+/// A drag of a handle under way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DragState {
+    /// The instance that moves.
+    pub instance: u32,
+    /// The handle.
+    pub handle: Handle,
+    /// How far it has gone, in millimetres for an arrow and in degrees for an arc.
+    pub travel: f64,
+}
+
+/// An axis of the scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Axis {
+    /// To the right on a board seen from the top.
+    X,
+    /// Up on a board seen from the top.
+    Y,
+    /// Out of the top of a board.
+    Z,
+}
+
+impl Axis {
+    /// All three.
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    /// Its place in a list of three numbers.
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
+
+    /// Its name.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        ["X", "Y", "Z"][self.index()]
+    }
+
+    /// Its direction in the scene.
+    #[must_use]
+    pub fn direction(self) -> V3 {
+        let mut v = [0.0; 3];
+        v[self.index()] = 1.0;
+        v
+    }
+}
+
+/// One of the six handles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Handle {
+    /// The arrow that moves along an axis.
+    Move(Axis),
+    /// The arc that turns about an axis.
+    Turn(Axis),
+}
+
+impl Handle {
+    /// All six.
+    pub const ALL: [Self; 6] = [
+        Self::Move(Axis::X),
+        Self::Move(Axis::Y),
+        Self::Move(Axis::Z),
+        Self::Turn(Axis::X),
+        Self::Turn(Axis::Y),
+        Self::Turn(Axis::Z),
+    ];
+
+    /// What it changes: `X` to `Z`, or `Rx` to `Rz`.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Move(axis) => axis.label(),
+            Self::Turn(axis) => ["Rx", "Ry", "Rz"][axis.index()],
+        }
+    }
+}

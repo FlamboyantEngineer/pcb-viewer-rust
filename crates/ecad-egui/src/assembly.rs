@@ -22,6 +22,7 @@ mod feature;
 mod infer;
 mod outline;
 mod pose;
+mod session;
 
 pub use align::{Alignment, align};
 pub use feature::{
@@ -32,7 +33,7 @@ pub(crate) use infer::Topology;
 pub use pose::{LengthStep, LengthUnit, Pose, Snap};
 pub(crate) use pose::{rotation, trimmed};
 
-pub use crate::scene3d::{
+pub use session::{
     AlignState, AlignStep, AssemblyEvent, AssemblySettings, Axis, DragState, FeatureFilter, Handle,
 };
 

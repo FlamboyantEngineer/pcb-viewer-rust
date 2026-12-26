@@ -6,9 +6,9 @@ another one with `Scene3dData::append`: a copy of a board, an enclosure, a stand
 The view owns drawing, picking, handles, snapping, previews and the alignment. The host owns the assembly
 document, the property panel, settings, saving and undo.
 
-Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, and `edit.rs`, `gizmo.rs`
-and `instance.rs` in `crates/ecad-egui/src/scene3d/`. Tests: `crates/ecad-egui/tests/assembly.rs`, the test
-modules in those files, and `assembly-viewer --tour` for the picture and the uploads.
+Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, and `edit.rs`, `align.rs`,
+`hover.rs`, `gizmo.rs` and `instance.rs` in `crates/ecad-egui/src/scene3d/`. Tests:
+`crates/ecad-egui/tests/assembly.rs`, the test modules in those files, and `assembly-viewer --tour` for the picture and the uploads.
 
 ## PV-ASM-1 Instances and poses
 

@@ -4,14 +4,13 @@
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use egui::{Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2};
 
-use super::edit::FeatureFilter;
 use super::gizmo::box_lines;
 use super::instance::joined;
 use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
-use crate::assembly::{Feature, FeatureId, LengthUnit, Shape};
+use crate::assembly::{Feature, FeatureFilter, FeatureId, Shape};
 use crate::measure::{
-    Anchor, BodyId, BodyPart, MeasureError, Measurement, Measurer, Quantity, Query, Spot, Subject,
-    stretch,
+    Anchor, Annotation, BodyId, BodyPart, MeasureError, MeasureEvent, MeasureState, Measurement,
+    Measurer, PickFilter, Quantity, Query, Spot, Subject, stretch,
 };
 
 /// How near to the end or the middle of an edge a pick takes that place, in points.
@@ -23,91 +22,6 @@ const DIMENSION: Color32 = Color32::from_rgb(0xff, 0xd1, 0x66);
 const PREVIEW: Color32 = Color32::from_rgb(0xff, 0xf0, 0x8a);
 const PICKED: Color32 = Color32::from_rgb(0x36, 0xd6, 0xe7);
 const GROUND: Color32 = Color32::from_black_alpha(200);
-
-/// What the pointer finds in Measure mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub enum PickFilter {
-    /// What suits the quantity: points for distances, faces for areas, corners, edges and faces for
-    /// clearances, edges and faces else.
-    #[default]
-    Auto,
-    /// Ends and middles of straight edges, middles of round ones, and places on a surface.
-    Points,
-    /// Edges.
-    Edges,
-    /// Faces.
-    Faces,
-    /// The endless line along a straight edge, or through the middle of a round edge or wall.
-    Axes,
-    /// Whole bodies: a component, a board or a part.
-    Bodies,
-}
-
-/// What Measure mode measures. A host may change it at any time; picks that do not suit another
-/// quantity are dropped.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MeasureSettings {
-    /// What is measured next.
-    pub quantity: Quantity,
-    /// What the pointer finds.
-    pub filter: PickFilter,
-    /// The unit of what is written on the screen. Values are always in millimetres and degrees.
-    pub unit: LengthUnit,
-}
-
-impl Default for MeasureSettings {
-    fn default() -> Self {
-        Self {
-            quantity: Quantity::Distance,
-            filter: PickFilter::Auto,
-            unit: LengthUnit::Mm,
-        }
-    }
-}
-
-/// What happened in Measure mode.
-#[derive(Debug, Clone, PartialEq)]
-pub enum MeasureEvent {
-    /// A click picked this. Picks a host makes itself are not told back to it.
-    Picked(Subject),
-    /// A click or a scene that changed left something out. Earlier picks that still hold stay.
-    Refused(MeasureError),
-    /// Enough was picked. The dimension stays on the picture and the next picks begin another one.
-    Measured {
-        /// [`Annotation::id`].
-        id: u64,
-        /// The value.
-        measurement: Measurement,
-    },
-    /// Escape dropped the picks.
-    Cancelled,
-}
-
-/// A dimension on the picture. It follows the instances it measures.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Annotation {
-    /// Names it in this view.
-    pub id: u64,
-    /// What it measures. A host that keeps dimensions saves this.
-    pub query: Query,
-    /// The value in the scene as it is now, or why there is none any more.
-    pub result: Result<Measurement, MeasureError>,
-}
-
-/// The measurement under way.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MeasureState {
-    /// What was picked, in order.
-    pub picks: Vec<Subject>,
-    /// What a click at the pointer would pick.
-    pub hovered: Option<Subject>,
-    /// The value with what is under the pointer, or of the faces picked so far.
-    pub preview: Option<Measurement>,
-    /// Why the last pick was refused, or why what is under the pointer cannot be picked.
-    pub problem: Option<MeasureError>,
-    /// What to do next, for a person.
-    pub prompt: &'static str,
-}
 
 #[derive(Debug, Default)]
 struct Session {

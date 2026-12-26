@@ -1,0 +1,232 @@
+//! The colours a frame is drawn with: a highlighted net, a selection and lines in place of faces.
+
+use std::collections::BTreeSet;
+
+use egui::Color32;
+
+use super::{CpuMesh, Surface, wire};
+
+/// Whether a mesh is drawn as the edges of its triangles. A fully transparent model has no faces to
+/// see, and gets no lines either.
+pub(super) fn is_drawn_as_lines(wireframe: bool, m: &CpuMesh) -> bool {
+    wireframe && m.component.is_some() && m.color[3] > 0.0
+}
+
+/// How far [`Scene3dView::dim`](super::Scene3dView::dim) fades the rest of the scene by default while nets are
+/// highlighted (half way to the background).
+pub const NET_FADE: f32 = 0.5;
+
+/// The 2D view's net highlight colour.
+pub(super) const NET_COLOR: Color32 = Color32::from_rgb(0xff, 0x8b, 0x24);
+
+/// How the scene is drawn, with colours in sRGB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Look {
+    /// The net's colour and how much of it replaces the copper's own.
+    pub(super) tint: [f32; 4],
+    /// The background and how far the rest of the scene fades toward it.
+    pub(super) fade: [f32; 4],
+    /// Component models are drawn as lines.
+    pub(super) wireframe: bool,
+    /// The instance that is selected in assembly editing.
+    pub(super) instance: Option<u32>,
+}
+
+/// Colour of a selected instance and how much of it replaces its own colours: enough to tell it from
+/// a copy beside it, and its parts can still be told apart.
+const INSTANCE_TINT: [f32; 4] = [0.30, 0.76, 1.0, 0.30];
+
+impl Look {
+    pub(super) fn new(net: Color32, background: Color32, dim: Option<f32>) -> Self {
+        let rgb = |c: Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+        let [r, g, b] = rgb(net);
+        let [br, bg, bb] = rgb(background);
+        Self {
+            tint: [r, g, b, 0.8],
+            fade: [br, bg, bb, dim.map_or(0.0, |d| d.clamp(0.0, 1.0))],
+            wireframe: false,
+            instance: None,
+        }
+    }
+
+    /// `(tint, fade)` for a mesh of the board (`net` false) or of the net.
+    pub(super) fn of(&self, net: bool) -> ([f32; 4], [f32; 4]) {
+        if net {
+            (self.tint, [0.0; 4])
+        } else {
+            ([0.0; 4], self.fade)
+        }
+    }
+
+    /// The tint of a mesh of the scene. One that is `painted` in the colour of its material keeps that,
+    /// to be found in the legend; the box and the handles tell what is selected then.
+    pub(super) fn instance_tint(&self, m: &CpuMesh, painted: bool) -> [f32; 4] {
+        if self.instance == Some(m.id.instance) && !painted {
+            INSTANCE_TINT
+        } else {
+            [0.0; 4]
+        }
+    }
+
+    /// The colour of a component's lines, faded like the rest of the scene. `None` for a mesh
+    /// drawn as faces.
+    pub(super) fn lines(&self, m: &CpuMesh, color: [f32; 4]) -> Option<[f32; 3]> {
+        if !is_drawn_as_lines(self.wireframe, m) {
+            return None;
+        }
+        let [r, g, b, amount] = self.fade;
+        let mut ink = wire::ink(color, [r, g, b]);
+        for (c, back) in ink.iter_mut().zip([r, g, b]) {
+            *c += (back - *c) * amount;
+        }
+        Some(ink)
+    }
+
+    /// How a mesh is shaded: its own surface, except that a highlighted net's copper under
+    /// solder mask and its plated finish are drawn as bare copper, so the whole net shows
+    /// in one clear colour.
+    pub(super) fn surface(m: &CpuMesh, net: bool) -> (Surface, [f32; 2], [f32; 4]) {
+        if net
+            && matches!(
+                m.surface,
+                Surface::CoveredCopper | Surface::Gold | Surface::Tin
+            )
+        {
+            (Surface::Copper, COPPER_FINISH, COPPER_COLOR)
+        } else {
+            (m.surface, [m.metallic, m.roughness], m.color)
+        }
+    }
+}
+
+/// Bare copper as pcb-scene3d's `copper` material: sRGB colour, metallic and roughness.
+const COPPER_COLOR: [f32; 4] = [
+    0xc5 as f32 / 255.0,
+    0x76 as f32 / 255.0,
+    0x40 as f32 / 255.0,
+    1.0,
+];
+
+const COPPER_FINISH: [f32; 2] = [0.84, 0.36];
+
+// Each selected placement gets its own diffuse and emissive colours in sRGB.
+// The source material can be shared by many placements. The alpha stays the material's own,
+// which also decides the pass it is drawn in: a lens stays a lens, an invisible model invisible.
+pub(super) fn material(mesh: &CpuMesh, selected: &BTreeSet<usize>) -> ([f32; 4], [f32; 3]) {
+    if mesh.component.is_some_and(|i| selected.contains(&i)) {
+        (
+            [166.0 / 255.0, 77.0 / 255.0, 1.0, mesh.color[3]],
+            [48.0 / 255.0, 9.0 / 255.0, 76.0 / 255.0],
+        )
+    } else {
+        (mesh.color, [0.0; 3])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene3d::Scene3dView;
+    use crate::scene3d::data::tests::mesh;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_net_highlight_tints_its_copper_and_fades_the_rest() {
+        let look = Look::new(NET_COLOR, Color32::from_rgb(0, 0, 255), Some(0.5));
+        let (tint, fade) = look.of(false);
+        let bits = |v: f32| v.to_bits();
+        assert_eq!(bits(tint[3]), bits(0.0));
+        assert_eq!(fade.map(bits), [0.0, 0.0, 1.0, 0.5].map(bits));
+        let (tint, fade) = look.of(true);
+        assert_eq!(bits(fade[3]), bits(0.0));
+        assert!((tint[0] - 1.0).abs() < 1e-6 && tint[3] > 0.0);
+        // No net, no fade; the amount is clamped.
+        assert_eq!(
+            bits(Look::new(NET_COLOR, Color32::BLACK, None).fade[3]),
+            bits(0.0)
+        );
+        assert_eq!(
+            bits(Look::new(NET_COLOR, Color32::BLACK, Some(3.0)).fade[3]),
+            bits(1.0)
+        );
+    }
+
+    #[test]
+    fn a_highlighted_net_without_copper_fades_the_rest() {
+        let mut view = Scene3dView::new(Arc::default());
+        let fade = |v: &Scene3dView| v.look().fade[3].to_bits();
+        assert_eq!(fade(&view), 0.0_f32.to_bits());
+        view.set_net_overlay(Some(Arc::default()));
+        assert_eq!(fade(&view), NET_FADE.to_bits());
+        view.set_net_overlay(None);
+        assert_eq!(fade(&view), 0.0_f32.to_bits());
+    }
+
+    #[test]
+    fn a_nets_copper_under_mask_and_finish_is_shaded_like_bare_copper() {
+        let mut covered = mesh(None, 0.0);
+        covered.surface = Surface::CoveredCopper;
+        covered.color = [0.1, 0.5, 0.2, 1.0];
+        let mut exposed = mesh(None, 0.0);
+        exposed.surface = Surface::Copper;
+        exposed.color = COPPER_COLOR;
+        exposed.metallic = COPPER_FINISH[0];
+        exposed.roughness = COPPER_FINISH[1];
+        assert_eq!(Look::surface(&covered, true), Look::surface(&exposed, true));
+        let mut gold = mesh(None, 0.0);
+        gold.surface = Surface::Gold;
+        assert_eq!(Look::surface(&gold, true), Look::surface(&exposed, true));
+        // The board's own coating keeps its look.
+        assert_eq!(Look::surface(&covered, false).0, Surface::CoveredCopper);
+    }
+
+    /// PV-MAT-4.1, PV-ASM-3.1
+    #[test]
+    fn a_selected_instance_keeps_the_colours_of_its_materials() {
+        let mut look = Look::new(NET_COLOR, Color32::BLACK, None);
+        look.instance = Some(0);
+        let part = mesh(Some(1), 0.0);
+        assert_eq!(look.instance_tint(&part, false), INSTANCE_TINT);
+        assert_eq!(look.instance_tint(&part, true), [0.0; 4]);
+        look.instance = Some(1);
+        assert_eq!(look.instance_tint(&part, false), [0.0; 4]);
+    }
+
+    /// PV-V3D-4.5: only visible component models are drawn as lines, faded with the scene.
+    #[test]
+    fn a_wireframe_is_of_the_components_only() {
+        let part = mesh(Some(1), 0.0);
+        let mut view = Scene3dView::new(Arc::default());
+        assert_eq!(view.look().lines(&part, part.color), None);
+        view.wireframe = true;
+        let lines = view.look().lines(&part, part.color);
+        assert!(lines.is_some());
+        let board = mesh(None, 0.0);
+        assert_eq!(view.look().lines(&board, board.color), None);
+        let mut invisible = mesh(Some(1), 0.0);
+        invisible.color[3] = 0.0;
+        assert_eq!(view.look().lines(&invisible, invisible.color), None);
+        view.set_net_overlay(Some(Arc::default()));
+        assert!(view.look().lines(&part, part.color) < lines, "faded");
+    }
+
+    #[test]
+    fn selection_replaces_only_the_chosen_placement_and_restores_on_clear() {
+        let one = mesh(Some(1), 1.0);
+        let two = mesh(Some(2), 2.0);
+        let selected = BTreeSet::from([1]);
+        let (purple, emission) = material(&one, &selected);
+        assert_eq!(
+            purple.map(|c| (c * 255.0).round() as u8),
+            [0xa6, 0x4d, 0xff, 0xff]
+        );
+        assert_eq!(
+            emission.map(|c| (c * 255.0).round() as u8),
+            [0x30, 0x09, 0x4c]
+        );
+        assert_eq!(material(&two, &selected), (two.color, [0.0; 3]));
+        assert_eq!(material(&one, &BTreeSet::new()), (one.color, [0.0; 3]));
+        let board = mesh(None, 0.0);
+        assert_eq!(material(&board, &selected), (board.color, [0.0; 3]));
+    }
+}

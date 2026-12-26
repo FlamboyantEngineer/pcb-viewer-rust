@@ -5,7 +5,7 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::handle::{END_ON, nearest};
 use super::instance::corners;
-use super::{Projection, Scene3dView};
+use super::{Axis, Handle, Projection, Scene3dView};
 
 /// How long an arrow is on the screen when it is seen from the side, in points.
 const ARROW: f32 = 92.0;
@@ -28,45 +28,7 @@ const PIECES: u32 = 24;
 const DARK: Color32 = Color32::from_black_alpha(170);
 const HOT: Color32 = Color32::from_rgb(0xff, 0xe0, 0x4d);
 
-/// An axis of the scene.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Axis {
-    /// To the right on a board seen from the top.
-    X,
-    /// Up on a board seen from the top.
-    Y,
-    /// Out of the top of a board.
-    Z,
-}
-
 impl Axis {
-    /// All three.
-    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
-
-    /// Its place in a list of three numbers.
-    #[must_use]
-    pub fn index(self) -> usize {
-        match self {
-            Self::X => 0,
-            Self::Y => 1,
-            Self::Z => 2,
-        }
-    }
-
-    /// Its name.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        ["X", "Y", "Z"][self.index()]
-    }
-
-    /// Its direction in the scene.
-    #[must_use]
-    pub fn direction(self) -> V3 {
-        let mut v = [0.0; 3];
-        v[self.index()] = 1.0;
-        v
-    }
-
     /// The other two, in the order in which a turn goes from one to the other.
     fn others(self) -> [V3; 2] {
         [1, 2].map(|k| Self::ALL[(self.index() + k) % 3].direction())
@@ -77,36 +39,6 @@ impl Axis {
             Self::X => Color32::from_rgb(0xf2, 0x5c, 0x5c),
             Self::Y => Color32::from_rgb(0x6c, 0xd0, 0x5e),
             Self::Z => Color32::from_rgb(0x5b, 0x9d, 0xff),
-        }
-    }
-}
-
-/// One of the six handles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Handle {
-    /// The arrow that moves along an axis.
-    Move(Axis),
-    /// The arc that turns about an axis.
-    Turn(Axis),
-}
-
-impl Handle {
-    /// All six.
-    pub const ALL: [Self; 6] = [
-        Self::Move(Axis::X),
-        Self::Move(Axis::Y),
-        Self::Move(Axis::Z),
-        Self::Turn(Axis::X),
-        Self::Turn(Axis::Y),
-        Self::Turn(Axis::Z),
-    ];
-
-    /// What it changes: `X` to `Z`, or `Rx` to `Rz`.
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Move(axis) => axis.label(),
-            Self::Turn(axis) => ["Rx", "Ry", "Rz"][axis.index()],
         }
     }
 }

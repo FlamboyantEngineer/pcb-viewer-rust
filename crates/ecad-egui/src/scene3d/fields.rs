@@ -6,12 +6,11 @@ use std::sync::Arc;
 use ecad_field::V3;
 use egui::{Painter, Pos2, Rect};
 
+use super::camera::PARALLEL_BACK;
 use super::clip::Clip;
 use super::cut::CutFrame;
 use super::materials::MaterialFrame;
-use super::{
-    Filter, MeshHighlight, PARALLEL_BACK, PickKey, Projection, Remembered, Scene3dData, Scene3dView,
-};
+use super::{Filter, MeshHighlight, PickKey, Projection, Remembered, Scene3dData, Scene3dView};
 use crate::field::gpu::FieldDraw;
 use crate::field::pick::{Bound, Candidate, Picker, bind, bind_planes, locate, read};
 use crate::field::pins;

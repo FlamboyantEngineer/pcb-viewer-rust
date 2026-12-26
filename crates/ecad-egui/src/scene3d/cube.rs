@@ -6,9 +6,10 @@ use ecad_model::geometry::{HAlign, VAlign};
 use egui::{
     Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, vec2,
 };
+use pcb_scene3d::math::{cross, dot};
 
 use super::flat::flat_polygon;
-use super::{OrbitCamera, Scene3dView, ViewPreset, cross, dot};
+use super::{CubeArrow, CubePlace, Scene3dView};
 
 /// The side of the square that the cube turns in, in points.
 const ROOM: f32 = 140.0;
@@ -35,39 +36,7 @@ const INNER: f32 = 0.56;
 /// Height of the capitals on the sides, with half a side as 1.
 const CAPITALS: f32 = 0.34;
 
-/// One of the 26 places of the cube and the view from there: one number that is not 0 for a side, two
-/// for an edge and three for a corner. `[0, -1, 0]` is the front, `[1, -1, 1]` the corner above its
-/// right end.
-pub type CubePlace = [i8; 3];
-
-/// An arrow beside the view cube while the view is straight at a side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CubeArrow {
-    /// Shows the side that lies above the one in view, a quarter turn away.
-    Up,
-    /// The one below.
-    Down,
-    /// The one to the left.
-    Left,
-    /// The one to the right.
-    Right,
-    /// Turns the picture a quarter counter-clockwise.
-    CounterClockwise,
-    /// Turns the picture a quarter clockwise.
-    Clockwise,
-}
-
 impl CubeArrow {
-    /// All of them.
-    pub const ALL: [Self; 6] = [
-        Self::Up,
-        Self::Down,
-        Self::Left,
-        Self::Right,
-        Self::CounterClockwise,
-        Self::Clockwise,
-    ];
-
     /// The place of the middle from the middle of the cube, in points, and the side of the square that
     /// takes a click.
     fn place(self) -> (Vec2, f32) {
@@ -114,19 +83,6 @@ fn arc(degrees: f32) -> Vec2 {
     vec2(cos, -sin) * 1.95
 }
 
-/// The way along an axis that is nearest to a direction.
-fn nearest(way: [f32; 3]) -> CubePlace {
-    let most = way.iter().fold(0.0, |most: f32, v| most.max(v.abs()));
-    let mut found = false;
-    way.map(|v| {
-        if found || v.abs() < most {
-            return 0;
-        }
-        found = true;
-        if v < 0.0 { -1 } else { 1 }
-    })
-}
-
 /// A point of the line of an axis: all of them pass the same corner, front left and below.
 fn axis_point(axis: usize, along: f32) -> [f32; 3] {
     let mut p = [-BESIDE; 3];
@@ -170,60 +126,6 @@ fn is_within(polygon: &[Pos2; 4], p: Pos2) -> bool {
         along.x * to_p.y - along.y * to_p.x
     });
     sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
-}
-
-impl OrbitCamera {
-    /// Looks at the target from a place of the cube: straight at a side, at 45 degrees over an edge and
-    /// along the diagonal at a corner, upright. The target and the distance stay. `[0; 3]` changes nothing.
-    pub fn look_from(&mut self, place: CubePlace) {
-        let [x, y, z] = place.map(|v| f32::from(v.signum()));
-        let level = x.hypot(y);
-        if level > 0.0 {
-            self.yaw = y.atan2(x).to_degrees();
-            self.pitch = z.atan2(level).to_degrees();
-            self.roll = 0.0;
-        } else if z > 0.0 {
-            self.preset(ViewPreset::Top);
-        } else if z < 0.0 {
-            self.preset(ViewPreset::Bottom);
-        }
-    }
-
-    /// Looks straight at the side `out` of the cube with the way `up` to the top.
-    fn look_at_side(&mut self, out: CubePlace, up: CubePlace) {
-        self.look_from(out);
-        let up = up.map(f32::from);
-        if out[2] == 0 {
-            let (_, _, to_right, to_top) = self.basis();
-            let roll = (-dot(up, to_right)).atan2(dot(up, to_top)).to_degrees();
-            // A quarter turn is a whole number, and upright is 0.
-            self.roll = roll.round() + 0.0;
-        } else {
-            // From above and below, the angle about Z turns the picture.
-            let way = -f32::from(out[2]);
-            self.yaw = (up[1] * way).atan2(up[0] * way).to_degrees();
-        }
-    }
-
-    /// Turns by a quarter from the side of the view cube that is nearest, as its arrows do. The target
-    /// and the distance stay.
-    pub fn turn_quarter(&mut self, arrow: CubeArrow) {
-        let (_, forward, _, up) = self.basis();
-        let out = nearest(forward.map(|v| -v));
-        // The way up lies in the side also when the view is a little off.
-        let up = nearest([0, 1, 2].map(|k| if out[k] == 0 { up[k] } else { 0.0 }));
-        let right = nearest(cross(up.map(f32::from), out.map(f32::from)));
-        let back = |way: CubePlace| way.map(|v| -v);
-        let (out, up) = match arrow {
-            CubeArrow::Up => (up, back(out)),
-            CubeArrow::Down => (back(up), out),
-            CubeArrow::Left => (back(right), up),
-            CubeArrow::Right => (right, up),
-            CubeArrow::CounterClockwise => (out, right),
-            CubeArrow::Clockwise => (out, back(right)),
-        };
-        self.look_at_side(out, up);
-    }
 }
 
 impl Scene3dView {
@@ -478,6 +380,7 @@ fn letters(name: &str) -> Vec<Vec<[f32; 2]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene3d::OrbitCamera;
 
     /// PV-V3D-3.8
     #[test]
@@ -552,45 +455,6 @@ mod tests {
                         "{from:?} {arrow:?}: {got:?} {expected:?}"
                     );
                 }
-            }
-        }
-    }
-
-    /// PV-V3D-3.9
-    #[test]
-    fn four_arrows_the_same_way_come_back_and_a_side_is_upright_again() {
-        for arrow in CubeArrow::ALL {
-            let mut camera = OrbitCamera::default();
-            camera.look_from([0, -1, 0]);
-            let before = camera.basis();
-            for _ in 0..4 {
-                camera.turn_quarter(arrow);
-            }
-            assert!(dot(camera.basis().3, before.3) > 0.9999, "{arrow:?}");
-            assert!(dot(camera.basis().1, before.1) > 0.9999, "{arrow:?}");
-            camera.turn_quarter(CubeArrow::Clockwise);
-            assert_eq!(camera.roll.abs(), 90.0);
-            camera.look_from([0, -1, 0]);
-            assert_eq!(camera.roll, 0.0);
-        }
-    }
-
-    /// PV-V3D-3.9
-    #[test]
-    fn a_drag_takes_what_is_in_front_along_also_when_the_picture_is_turned() {
-        for roll in [0.0, 90.0, 180.0, -90.0] {
-            for drag in [vec2(10.0, 0.0), vec2(0.0, 10.0)] {
-                let mut camera = OrbitCamera::default();
-                camera.look_from([1, 0, 0]);
-                camera.roll = roll;
-                let front = camera.basis().1.map(|v| -v);
-                camera.orbit(drag);
-                let (_, _, right, up) = camera.basis();
-                let moved = vec2(dot(front, right), -dot(front, up));
-                assert!(
-                    moved.normalized().dot(drag.normalized()) > 0.999,
-                    "{roll} {moved:?}"
-                );
             }
         }
     }
