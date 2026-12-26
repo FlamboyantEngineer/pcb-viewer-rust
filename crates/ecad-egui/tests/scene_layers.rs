@@ -248,8 +248,10 @@ fn a_part_is_seen_as_selected_while_its_model_is_shown() {
 #[test]
 fn the_copper_of_a_net_has_the_layers_of_the_board() {
     let mut nets = NetHighlighter::new(options());
-    let NetOverlay::Ready(net) = nets.update(&board(), &BTreeSet::from([0])) else {
-        panic!("a small net is ready at once");
+    let net = match nets.update(&board(), &BTreeSet::from([0])) {
+        NetOverlay::Ready(net) => net,
+        NetOverlay::Building { done, total } => panic!("{done} of {total} for a small net"),
+        NetOverlay::None => panic!("a net was asked for"),
     };
     let on = |layer| net.meshes.iter().filter(move |m| m.layer == layer);
     let mut top = on(SceneLayer::TopMask);

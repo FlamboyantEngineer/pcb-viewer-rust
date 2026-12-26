@@ -19,7 +19,6 @@ const TRIANGLES_PER_CALL: usize = 20_000;
 
 /// What [`NetHighlighter::update`] has for the nets asked for.
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub enum NetOverlay {
     /// No net is highlighted.
     None,

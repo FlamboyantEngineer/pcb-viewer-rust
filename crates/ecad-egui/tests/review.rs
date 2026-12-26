@@ -12,7 +12,8 @@ use ecad_egui::field::vectors::{VectorLayer, VectorPaint};
 use ecad_egui::field::{FieldLayer, Pin, ResultSurface, SurfaceSamples};
 use ecad_egui::review::{
     CameraLink, Difference, DifferenceError, FrameRequest, FrameSequence, FrameState, NotRestored,
-    Prefetch, ReviewState, Seeds, frame_controls, same_place,
+    Prefetch, ReviewState, SavedClip, SavedLayer, SavedPin, SavedPlane, SavedVectors, Seeds,
+    frame_controls, same_place,
 };
 use ecad_egui::scene3d::{Scene3dData, Scene3dView, SceneLayer, ViewPreset};
 use ecad_egui::{Clip, FieldPlane, InstanceLook, Projection, SectionPlane, Surroundings};
@@ -1389,6 +1390,60 @@ fn loading_is_said_after_a_wait_of_its_own() {
     frames.select(&phase(1)).unwrap();
     assert_eq!(said(0.0, &mut frames).0, None, "it has only begun");
     assert_eq!(said(0.5, &mut frames).0.as_deref(), Some("Loading"));
+}
+
+/// PV-FIELD-44.10
+#[test]
+fn a_host_makes_a_saved_view_from_a_form_of_its_own() {
+    let scene = scene();
+    let of = ReviewState::of(&full(&scene, true));
+    // As a host does that writes the parts one by one and reads them again. A new part of an entry shows here.
+    let mut made = ReviewState::default();
+    (made.scene, made.view, made.around) = (of.scene, of.view.clone(), of.around);
+    let SavedClip { planes, only } = of.clip.clone().unwrap();
+    made.clip = Some(SavedClip { planes, only });
+    for SavedLayer { id, visible, scale } in of.layers.clone() {
+        made.layers.push(SavedLayer { id, visible, scale });
+    }
+    for SavedPlane { id, plane, scale } in of.planes.clone() {
+        made.planes.push(SavedPlane { id, plane, scale });
+    }
+    for saved in of.vectors.clone() {
+        let SavedVectors {
+            id,
+            visible,
+            on_top,
+            scale,
+        } = saved;
+        made.vectors.push(SavedVectors {
+            id,
+            visible,
+            on_top,
+            scale,
+        });
+    }
+    for saved in of.pins.clone() {
+        let SavedPin {
+            label,
+            mesh,
+            name,
+            primitive,
+            weights,
+            world,
+        } = saved;
+        made.pins.push(SavedPin {
+            label,
+            mesh,
+            name,
+            primitive,
+            weights,
+            world,
+        });
+    }
+    assert_eq!(made, of);
+    let mut view = full(&scene, false);
+    assert_eq!(made.apply(&mut view), []);
+    assert_eq!(ReviewState::of(&view).clip, of.clip);
 }
 
 /// PV-FIELD-44.1: before its first picture a view has no camera to keep.

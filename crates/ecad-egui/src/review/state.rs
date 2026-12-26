@@ -10,7 +10,6 @@ use crate::scene3d::{Clip, MeshId, Scene3dView, SceneState};
 
 /// What cuts the scene open.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SavedClip {
     /// One plane or two. [`SectionPlane::of`](crate::SectionPlane::of) gives the controls of one.
     pub planes: Vec<Plane>,
@@ -20,7 +19,6 @@ pub struct SavedClip {
 
 /// A field on surfaces.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SavedLayer {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -32,7 +30,6 @@ pub struct SavedLayer {
 
 /// A plane with values.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SavedPlane {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -44,7 +41,6 @@ pub struct SavedPlane {
 
 /// Arrows or lines.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SavedVectors {
     /// [`FieldInfo::id`](ecad_field::FieldInfo::id).
     pub id: String,
@@ -58,7 +54,6 @@ pub struct SavedVectors {
 
 /// The place of a pin. Its value is read again from the field.
 #[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
 pub struct SavedPin {
     /// Text before the value.
     pub label: String,
@@ -111,7 +106,8 @@ pub enum Seeds {
 /// What a 3D view shows of its fields, and how, without a sample: names, places and scales. It is
 /// plain data for a host to keep, and has a text form that a person can read.
 ///
-/// A host takes it with [`Self::of`], and adds the frame and the seeds, which a view does not know. To
+/// A host takes it with [`Self::of`], and adds the frame and the seeds, which a view does not know. One that
+/// keeps it in a form of its own fills the lists of a default state. To
 /// come back it makes the layers that are named for that frame, gives them to the view and calls
 /// [`Self::apply`].
 ///

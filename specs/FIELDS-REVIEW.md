@@ -109,6 +109,7 @@ modules under `scene3d/`, and `field-viewer --verify` for the pixels.
   restored in another.
 - **44.8** Applied twice it changes nothing more, and makes no layer again.
 - **44.9** A view that is closed hands its GPU objects over to be freed, however often one is opened.
+- **44.10** A host that keeps a state in a form of its own makes it again from its parts.
 
 ## Known gaps
 

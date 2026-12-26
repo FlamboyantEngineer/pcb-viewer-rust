@@ -19,13 +19,13 @@ These types are `#[non_exhaustive]`. A `match` on such an enum needs a `_` arm, 
   `Feature`, `LayerRow`, `LayerHeight`, `GpuMemory`, `Uploads`, `MarkProbe`, `VectorProbe`, `LayerGap`, `LayerGaps`,
   `CheckedRegion`, `CheckedInterface`, `Compared`, `FrameRequest`, `contact::Report` and `contact::Coverage`.
 - **Made by `InterfaceSide::whole` and `InterfaceSide::faces` only**: `InterfaceSide`.
-- **Saved with a view**: `SceneState`, `ViewState`, `ReviewState`, `SavedClip`, `SavedLayer`, `SavedPlane`,
-  `SavedVectors`, `SavedPin`.
+- **Saved with a view**: `SceneState`, `ViewState`, `ReviewState`. The entries in the lists of a `ReviewState`
+  (`SavedClip`, `SavedLayer`, `SavedPlane`, `SavedVectors`, `SavedPin`) are made with a literal.
 - **Settings**, made with `default()` and changed by assignment: `OrbitCamera`, `AssemblySettings`,
   `MeasureSettings`. `Alignment` has `new`, `with_offset` and `with_reversed` too.
 - **Enums**: `AssemblyEvent`, `AlignStep`, `FeatureFilter`, `FeatureKind`, `FeaturePart`, `Certainty`, `Shape`,
   `Handle`, `MeasureEvent`, `MeasureError`, `PickFilter`, `Quantity`, `Spot`, `Subject`, `BodyPart`, `Unit`, `Method`,
-  `ViewPreset`, `Surface`, `NetOverlay`, `MaterialEvent`, `Coloring`, `Others`, `RegionState`, `Problem`, `Link`,
+  `ViewPreset`, `Surface`, `MaterialEvent`, `Coloring`, `Others`, `RegionState`, `Problem`, `Link`,
   `DifferenceError`, `NotRestored`, `NavigationScheme`, `Motion`, `OverlayKind`, `OverlayLook`, `SelectionLook`,
   `LayerAction`, `VectorKind`, `VectorPaint`.
 
