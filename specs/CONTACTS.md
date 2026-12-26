@@ -27,6 +27,10 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
   for faces that are named afterwards.
 - **1.6** `from_meshes` and `from_parts` join meshes, each moved by a matrix that may scale and mirror.
   `ecad_egui::contact::geometry_of` takes the geometry of a body from meshes of a scene.
+- **1.7** `ecad_egui::contact::bodies_of` gives the bodies of a scene: each component, and for each instance
+  what belongs to no component. Of a board that is the laminate; copper, mask, silkscreen, paste and what is in
+  the holes lie on it as sheets and are left out, known by the layer of their meshes. A body of which nothing
+  is left is given with the reason.
 
 ## PV-CONTACT-2 Classes
 
@@ -83,7 +87,7 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **5.1** An `Assembly` holds bodies under numbers of the host, each with a revision of its geometry and a
   placement that turns and moves. A matrix that scales or mirrors is refused: it belongs in the geometry.
   A part in a nested assembly has the product of the placements around it.
-- **5.2** `check` computes the pairs whose boxes come within `gap` and counts the others in
+- **5.2** `check` computes the pairs asked for whose boxes come within `gap` and counts the others asked for in
   `separated_by_box`. The report is in the order of the numbers and the same for any number of threads.
 - **5.3** `check` calls back with its progress. When the answer is no, it stops, names the pairs not done in
   `pending`, and the next check goes on with them.
@@ -93,7 +97,12 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
   gone or has another revision, with the reason in `Stale`.
 - **5.6** `insert_unavailable` adds a body without geometry. The report names it with the reason, and lists the
   revision and the validity of all the others.
-- **5.7** `check_pair` gives the same for two bodies as an assembly.
+- **5.7** `check_pair` gives the same for two bodies as an assembly, whatever their groups and the scope.
+- **5.8** `set_group` puts bodies in a group, such as those of one board or one subassembly. Pairs within a group
+  are not looked at; a body in no group is checked with all others. `Scope::Group` asks only for the pairs of one
+  group with what is outside it. `Report::left_out` counts the pairs not asked for, and `is_left_out` tells
+  whether one is among them: nothing is said about it, also not that it is separated.
+- **5.9** Another group or scope drops no results: what was known is not computed again when it is asked for.
 
 ## PV-CONTACT-6 In the 3D view
 
@@ -105,7 +114,7 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **6.3** A click on a row picks the pair; a second one, or **Focus**, asks the host to bring it into view.
   Below the list are the numbers of the pair, the pairs not checked yet, and how many bodies are
   open or without geometry, with their names in a list that opens. A picked pair without a result is not
-  checked yet, not in the assembly, without geometry or not near, and the panel says which.
+  checked yet, not in the assembly, without geometry, left out of the check or not near, and the panel says which.
 - **6.4** `PairLook::highlight` gives the two bodies their own colours and fades the others, for
   `Scene3dView::set_highlight`. It holds for every surface, a board with its copper and mask too, and for
   cut faces. Clicks and probes find the two bodies, also through what is faded. The scene stays as it is: its
