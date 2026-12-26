@@ -5,6 +5,7 @@
 //! share it.
 
 use std::ops::ControlFlow;
+use std::task::Poll;
 
 use crate::math::{Mat4, apply, cross, dot, length, lerp, sub};
 
@@ -337,34 +338,134 @@ pub fn pairs_within<B>(
     })
 }
 
+/// A search for what [`nearest`] finds that can be left and taken up again, so that a long one can be
+/// spread over the frames of a view. It holds for the two sets and the places it began with.
+#[derive(Debug, Clone, Default)]
+pub struct Search {
+    /// `None` before the first step.
+    open: Option<Vec<Pair>>,
+    best: Option<Nearest>,
+}
+
+impl Search {
+    /// Goes on for about `steps` pairs of boxes or triangles, at least one, and takes what it used
+    /// from them. Give the same sets and places each time. Once it is ready it says the same again.
+    pub fn go_on(
+        &mut self,
+        (a, at_a): (&Soup, &Mat4),
+        (b, at_b): (&Soup, &Mat4),
+        steps: &mut u64,
+    ) -> Poll<Option<Nearest>> {
+        let mut open = (self.open.take()).unwrap_or_else(|| Pair::first((a, at_a), (b, at_b)));
+        let past =
+            |best: &Option<Nearest>| best.map_or(f64::INFINITY, |b| (b.distance - SLACK).max(0.0));
+        let mut limit = past(&self.best);
+        let mut of_leaf = Vec::with_capacity(LEAF);
+        while let Some(pair) = open.pop() {
+            let mut used = 1;
+            let best = &mut self.best;
+            let end = pair.look(
+                (a, at_a),
+                (b, at_b),
+                &mut open,
+                &mut of_leaf,
+                &mut limit,
+                &mut |found, limit| {
+                    used += 1;
+                    if found.distance <= *limit && best.is_none_or(|b| found.distance < b.distance)
+                    {
+                        *best = Some(found);
+                        *limit = past(best);
+                        // Nothing is nearer than touching.
+                        if found.distance <= 0.0 {
+                            return ControlFlow::Break(());
+                        }
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
+            if end.is_break() {
+                open.clear();
+            }
+            *steps = steps.saturating_sub(used);
+            if *steps == 0 && !open.is_empty() {
+                self.open = Some(open);
+                return Poll::Pending;
+            }
+        }
+        self.open = Some(open);
+        Poll::Ready(self.best)
+    }
+}
+
 /// Goes through the pairs whose boxes are within `limit`, nearer boxes first. `visit` may lower
 /// it.
 pub(crate) fn walk<B>(
-    (a, at_a): (&Soup, &Mat4),
-    (b, at_b): (&Soup, &Mat4),
+    a: (&Soup, &Mat4),
+    b: (&Soup, &Mat4),
     limit: &mut f64,
     visit: &mut impl FnMut(Nearest, &mut f64) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    if a.is_empty() || b.is_empty() {
-        return ControlFlow::Continue(());
+    let mut open = Pair::first(a, b);
+    let mut of_leaf = Vec::with_capacity(LEAF);
+    while let Some(pair) = open.pop() {
+        pair.look(a, b, &mut open, &mut of_leaf, limit, visit)?;
     }
-    // Moved when they are come to: two large sets that meet in one place open few of their boxes.
-    let of_a = |i: usize| moved(&a.nodes[i].around, at_a);
-    let of_b = |k: usize| moved(&b.nodes[k].around, at_b);
-    let size = |(low, high): &Box3| {
-        let d = sub(*high, *low);
-        dot(d, d)
-    };
-    let (first_a, first_b) = (of_a(0), of_b(0));
-    let mut open = vec![(apart(&first_a, &first_b), (0, first_a), (0, first_b))];
-    let mut of_leaf: Vec<([V3; 3], Box3, usize)> = Vec::with_capacity(LEAF);
-    while let Some((gap, (i, box_a), (k, box_b))) = open.pop() {
-        if gap > *limit * *limit {
-            continue;
+    ControlFlow::Continue(())
+}
+
+/// The triangles of a leaf where they are placed, each with its box and its number.
+type Leaf = Vec<([V3; 3], Box3, usize)>;
+
+/// A box of one set and a box of the other, by their places, where they are and how far they are apart.
+#[derive(Debug, Clone, Copy)]
+struct Pair {
+    /// The square of the distance.
+    gap: f64,
+    a: (usize, Box3),
+    b: (usize, Box3),
+}
+
+impl Pair {
+    fn new(a: (usize, Box3), b: (usize, Box3)) -> Self {
+        Self {
+            gap: apart(&a.1, &b.1),
+            a,
+            b,
         }
-        let (near, other) = (a.nodes[i].inside, b.nodes[k].inside);
+    }
+
+    /// The boxes around everything.
+    fn first((a, at_a): (&Soup, &Mat4), (b, at_b): (&Soup, &Mat4)) -> Vec<Self> {
+        let (Some(first_a), Some(first_b)) = (a.nodes.first(), b.nodes.first()) else {
+            return Vec::new();
+        };
+        let (first_a, first_b) = (moved(&first_a.around, at_a), moved(&first_b.around, at_b));
+        vec![Self::new((0, first_a), (0, first_b))]
+    }
+
+    /// Puts the smaller boxes within these two on the stack, or visits their triangles.
+    fn look<B>(
+        self,
+        (a, at_a): (&Soup, &Mat4),
+        (b, at_b): (&Soup, &Mat4),
+        open: &mut Vec<Self>,
+        of_leaf: &mut Leaf,
+        limit: &mut f64,
+        visit: &mut impl FnMut(Nearest, &mut f64) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        if self.gap > *limit * *limit {
+            return ControlFlow::Continue(());
+        }
+        // Moved when they are come to: two large sets that meet in one place open few of their boxes.
+        let of_a = |i: usize| (i, moved(&a.nodes[i].around, at_a));
+        let of_b = |k: usize| (k, moved(&b.nodes[k].around, at_b));
+        let size = |(_, (low, high)): &(usize, Box3)| {
+            let d = sub(*high, *low);
+            dot(d, d)
+        };
         // Opens the larger of the two boxes.
-        let halves = match (near, other) {
+        let halves = match (a.nodes[self.a.0].inside, b.nodes[self.b.0].inside) {
             (Inside::Triangles(a0, a1), Inside::Triangles(b0, b1)) => {
                 of_leaf.clear();
                 of_leaf.extend(b.triangles[b0..b1].iter().map(|(t, place)| {
@@ -374,15 +475,14 @@ pub(crate) fn walk<B>(
                 for (ta, place_a) in &a.triangles[a0..a1] {
                     let ta = ta.map(|p| apply(at_a, p));
                     let box_a = around(ta);
-                    for (tb, box_b, place_b) in &of_leaf {
+                    for (tb, box_b, place_b) in &*of_leaf {
                         let reach = *limit + ROUNDING;
                         if apart(&box_a, box_b) > reach * reach || are_apart(&ta, tb, reach) {
                             continue;
                         }
                         let (p, q) = between(&ta, tb);
-                        let d = sub(p, q);
                         let found = Nearest {
-                            distance: length(d),
+                            distance: length(sub(p, q)),
                             a: p,
                             b: q,
                             triangle_a: *place_a,
@@ -391,22 +491,21 @@ pub(crate) fn walk<B>(
                         visit(found, limit)?;
                     }
                 }
-                continue;
+                return ControlFlow::Continue(());
             }
-            (Inside::Boxes(l, h), Inside::Boxes(..)) if size(&box_a) > size(&box_b) => {
-                [l, h].map(|i| ((i, of_a(i)), (k, box_b)))
+            (Inside::Boxes(l, h), Inside::Boxes(..)) if size(&self.a) > size(&self.b) => {
+                [l, h].map(|i| Self::new(of_a(i), self.b))
             }
-            (_, Inside::Boxes(l, h)) => [l, h].map(|k| ((i, box_a), (k, of_b(k)))),
+            (_, Inside::Boxes(l, h)) => [l, h].map(|k| Self::new(self.a, of_b(k))),
             (Inside::Boxes(l, h), Inside::Triangles(..)) => {
-                [l, h].map(|i| ((i, of_a(i)), (k, box_b)))
+                [l, h].map(|i| Self::new(of_a(i), self.b))
             }
         };
-        let mut halves = halves.map(|(x, y)| (apart(&x.1, &y.1), x, y));
-        // The last one put on the stack is the next one looked at.
-        halves.sort_by(|x, y| y.0.total_cmp(&x.0));
-        open.extend(halves);
+        let [x, y] = halves;
+        // The last one put on the stack is the next one looked at. Of two as near it is the second.
+        open.extend(if y.gap > x.gap { [y, x] } else { [x, y] });
+        ControlFlow::Continue(())
     }
-    ControlFlow::Continue(())
 }
 
 /// Whether two triangles are farther apart than `limit` along one of the directions that divide
@@ -636,6 +735,44 @@ mod tests {
         let small = block([2.0; 3]);
         let found = nearest(&small, &IDENTITY, &cube, &translate(1.0, 0.0, 0.0)).unwrap();
         assert!((found.distance - 3.0).abs() < 1e-9, "{found:?}");
+    }
+
+    /// PV-MEAS-1.5
+    #[test]
+    fn a_search_in_short_steps_ends_with_the_same_pair() {
+        let mut numbers = Numbers(3);
+        let mut some = |n: usize, high: f64| {
+            let one = |_| {
+                let at = numbers.point(20.0);
+                [0; 3].map(|_| {
+                    let p = numbers.point(3.0);
+                    [at[0] + p[0], at[1] + p[1], high + p[2]]
+                })
+            };
+            Soup::new((0..n).map(one).collect::<Vec<_>>())
+        };
+        let (a, b) = (some(200, 0.0), some(150, 0.0));
+        let empty = Soup::default();
+        for (b, high) in [(&b, 9.0), (&b, 2.0), (&b, 0.0), (&empty, 0.0)] {
+            let place = mul(&translate(0.0, 0.0, high), &rotate_z(20.0));
+            let whole = nearest(&a, &IDENTITY, b, &place);
+            for size in [1, 40, u64::MAX] {
+                let (mut search, mut turns) = (Search::default(), 0);
+                let found = loop {
+                    turns += 1;
+                    let mut steps = size;
+                    let next = search.go_on((&a, &IDENTITY), (b, &place), &mut steps);
+                    if let Poll::Ready(found) = next {
+                        break found;
+                    }
+                    assert_eq!(steps, 0);
+                };
+                assert_eq!(found, whole);
+                assert_eq!(turns > 1, size < 41 && whole.is_some());
+                let again = search.go_on((&a, &IDENTITY), (b, &place), &mut 1);
+                assert_eq!(again, Poll::Ready(whole));
+            }
+        }
     }
 
     #[test]
