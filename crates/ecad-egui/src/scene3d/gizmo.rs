@@ -1,9 +1,9 @@
 //! The handles that move and turn an instance: three arrows and three arcs around its pivot.
 
-use ecad_field::geometry::{V3, add, dot, length, scaled, sub};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, vec2};
+use ecad_field::geometry::{V3, add, dot, scaled};
+use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke};
 
-use super::handle::{END_ON, nearest};
+use super::hold::{Hold, Lens, Spot};
 use super::instance::corners;
 use super::{Axis, Handle, Projection, Scene3dView};
 
@@ -20,8 +20,6 @@ const TRIM: f64 = 12.0;
 const TIP_TOUCH: f32 = 12.0;
 const ARC_TOUCH: f32 = 8.0;
 const SHAFT_TOUCH: f32 = 7.0;
-/// Below this cosine between the axis and the line of sight an arc is seen from its edge.
-const EDGE_ON: f64 = 0.17;
 /// Points between the corners an arc is drawn with.
 const PIECES: u32 = 24;
 
@@ -56,16 +54,13 @@ pub(super) struct Gizmo {
     arcs: [Vec<Pos2>; 3],
 }
 
-/// How the pointer moves what it holds. It is chosen when the drag begins and stays, so that nothing
-/// jumps when the pointer leaves the place where one way works well.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Hold {
-    /// Along the axis, by the place where the pointer is over it.
-    Axis { start: f64 },
-    /// By the angle of the pointer around the axis: at the start, now, and whole turns between.
-    Around { start: f64, last: f64, turns: f64 },
-    /// By the way of the pointer on the screen, where the axis or the arc has none.
-    Screen { from: Pos2, way: Vec2, scale: f64 },
+/// A point of the screen as numbers.
+pub(super) fn spot(at: Pos2) -> Spot {
+    [f64::from(at.x), f64::from(at.y)]
+}
+
+pub(super) fn pos([x, y]: Spot) -> Pos2 {
+    Pos2::new(x as f32, y as f32)
 }
 
 fn off_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
@@ -155,26 +150,39 @@ impl Gizmo {
 }
 
 impl Scene3dView {
+    /// The camera as the handles need it, for a view that lies in `rect`.
+    pub(super) fn lens(&self, rect: Rect) -> Lens {
+        let (eye, ahead, right, up) = self.camera.basis();
+        let [eye, ahead, right, up] = [eye, ahead, right, up].map(|v| v.map(f64::from));
+        let half = (f64::from(self.camera.fov).to_radians() / 2.0).tan();
+        Lens {
+            eye,
+            ahead,
+            right,
+            up,
+            middle: spot(rect.center()),
+            focus: f64::from(rect.height()) / 2.0 / half,
+            depth: match self.camera.projection {
+                Projection::Parallel => Some(f64::from(self.camera.distance)),
+                Projection::Perspective => None,
+            },
+        }
+    }
+
     /// Millimetres that a point of the screen covers at a place, and the direction in which it is
     /// seen. `None` behind the eye.
     pub(super) fn grain_at(&self, rect: Rect, p: V3) -> Option<(f64, V3)> {
-        let (eye, forward, _, _) = self.camera.basis();
-        let forward = forward.map(f64::from);
-        let to = sub(p, eye.map(f64::from));
-        let (depth, sight) = match self.camera.projection {
-            Projection::Parallel => (f64::from(self.camera.distance), forward),
-            Projection::Perspective => (dot(to, forward), scaled(to, 1.0 / length(to).max(1e-9))),
-        };
-        let half = (f64::from(self.camera.fov).to_radians() / 2.0).tan();
-        (depth > 1e-6).then(|| (depth * half * 2.0 / f64::from(rect.height()), sight))
+        let lens = self.lens(rect);
+        Some((lens.grain(p)?, lens.sight(p)))
     }
 
     /// The handles around a point of the scene, always of the same size on the screen.
     pub(super) fn gizmo(&self, rect: Rect, pivot: V3) -> Option<Gizmo> {
-        let (grain, sight) = self.grain_at(rect, pivot)?;
+        let lens = self.lens(rect);
+        let (grain, sight) = (lens.grain(pivot)?, lens.sight(pivot));
         let size = ARROW.min(rect.size().min_elem() * SHARE);
         let reach = grain * f64::from(size);
-        let seen = |p: V3| self.project(p.map(|v| v as f32));
+        let seen = |p: V3| lens.seen(p).map(pos);
         let mut arrows = [[Pos2::ZERO; 2]; 3];
         let mut arcs: [Vec<Pos2>; 3] = Default::default();
         for axis in Axis::ALL {
@@ -211,108 +219,21 @@ impl Scene3dView {
         })
     }
 
-    fn double_ray(&self, rect: Rect, at: Pos2) -> (V3, V3) {
-        let (o, d) = self.ray_at(rect, at);
-        (o.map(f64::from), d.map(f64::from))
-    }
-
-    /// The angle in radians of the point around an axis that a ray goes through.
-    fn angle_around(pivot: V3, axis: Axis, (o, d): (V3, V3)) -> Option<f64> {
-        let n = axis.direction();
-        let distance = dot(sub(pivot, o), n) / dot(d, n);
-        let out = sub(add(o, scaled(d, distance)), pivot);
-        let [u, v] = axis.others();
-        (distance.is_finite() && distance > 0.0).then(|| dot(out, v).atan2(dot(out, u)))
-    }
-
     /// Takes hold of a handle at a point of the screen.
-    pub(super) fn hold(&self, rect: Rect, gizmo: &Gizmo, handle: Handle, at: Pos2) -> Hold {
-        let ray = self.double_ray(rect, at);
-        let sight = self.grain_at(rect, gizmo.pivot);
-        let (grain, sight) = sight.unwrap_or((1.0, ray.1));
+    pub(super) fn hold(lens: &Lens, gizmo: &Gizmo, handle: Handle, at: Pos2) -> Option<Hold> {
+        let (pivot, at) = (gizmo.pivot, spot(at));
         match handle {
-            Handle::Move(axis) => {
-                let way = axis.direction();
-                match nearest(gizmo.pivot, way, ray.0, ray.1) {
-                    Some((start, _)) if 1.0 - dot(way, sight).powi(2) >= END_ON => {
-                        Hold::Axis { start }
-                    }
-                    // Up on the screen is toward the eye.
-                    _ => Hold::Screen {
-                        from: at,
-                        way: vec2(0.0, -1.0),
-                        scale: -grain * dot(way, sight).signum(),
-                    },
-                }
-            }
+            Handle::Move(axis) => Hold::along(lens, pivot, axis.direction(), at),
             Handle::Turn(axis) => {
-                let start = Self::angle_around(gizmo.pivot, axis, ray);
-                if let Some(start) = start
-                    && dot(axis.direction(), sight).abs() > EDGE_ON
-                {
-                    return Hold::Around {
-                        start,
-                        last: start,
-                        turns: 0.0,
-                    };
-                }
-                // Along the arc at the place that was taken hold of.
-                let arc = &gizmo.arcs[axis.index()];
-                let near = arc.windows(2).min_by(|a, b| {
-                    let off = |s: &[Pos2]| off_segment(at, s[0], s[1]);
-                    off(a).total_cmp(&off(b))
-                });
-                let way = near.map_or(Vec2::ZERO, |s| s[1] - s[0]);
-                let way = if way.length() > 1e-3 {
-                    way.normalized()
-                } else {
-                    vec2(1.0, 0.0)
-                };
-                Hold::Screen {
-                    from: at,
-                    way,
-                    scale: (grain / (gizmo.reach * ARC)).to_degrees(),
-                }
+                // The middle of the arc, which is in the quarter nearest to the eye.
+                let sight = lens.sight(pivot);
+                let near =
+                    |v: V3| scaled(v, -dot(v, sight).signum() * std::f64::consts::FRAC_1_SQRT_2);
+                let [u, v] = axis.others().map(near);
+                let on = add(pivot, scaled(add(u, v), gizmo.reach * ARC));
+                Hold::around(lens, pivot, axis.direction(), on, at)
             }
         }
-    }
-
-    /// How far the pointer has moved or turned what it holds since it took hold of it, in millimetres
-    /// or degrees. `None` where the pointer says nothing, such as past the horizon.
-    pub(super) fn held(
-        &self,
-        rect: Rect,
-        pivot: V3,
-        handle: Handle,
-        hold: &mut Hold,
-        at: Pos2,
-    ) -> Option<f64> {
-        let ray = self.double_ray(rect, at);
-        let travel = match (handle, hold) {
-            (_, Hold::Screen { from, way, scale }) => f64::from((at - *from).dot(*way)) * *scale,
-            (Handle::Move(axis), Hold::Axis { start }) => {
-                let (along, away) = nearest(pivot, axis.direction(), ray.0, ray.1)?;
-                if away <= 0.0 {
-                    return None;
-                }
-                along - *start
-            }
-            (Handle::Turn(axis), Hold::Around { start, last, turns }) => {
-                use std::f64::consts::{PI, TAU};
-                let now = Self::angle_around(pivot, axis, ray)?;
-                if now - *last > PI {
-                    *turns -= 1.0;
-                } else if now - *last < -PI {
-                    *turns += 1.0;
-                }
-                *last = now;
-                (now - *start + *turns * TAU).to_degrees()
-            }
-            (Handle::Move(_), Hold::Around { .. }) | (Handle::Turn(_), Hold::Axis { .. }) => {
-                return None;
-            }
-        };
-        travel.is_finite().then_some(travel)
     }
 }
 

@@ -11,7 +11,8 @@ use ecad_egui::assembly::Pose;
 use ecad_egui::field::{Pin, Probe, ResultSurface, SampleId, SurfaceSamples};
 use ecad_egui::scene3d::{Scene3dData, Scene3dEvents, Scene3dView, ViewPreset};
 use ecad_egui::section::{Facing, Section, SectionPlane, SectionView, layer_heights};
-use ecad_egui::{Clip, FieldPlane, MeshId, Projection, Surroundings};
+use ecad_egui::{Clip, FieldPlane, MeshId, PlaneEvent, PlaneGrip, PlaneHandle};
+use ecad_egui::{Projection, Surroundings};
 use ecad_field::geometry::{length, sub};
 use ecad_field::{
     ColorScale, FieldError, FieldInfo, Grid2, Grid3, Interpolation, Plane, PlaneStack, Reading,
@@ -912,24 +913,11 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
             reversed: false,
         };
         shown.view.camera.projection = projection;
-        shown.view.plane_handle = Some(section.plane().unwrap());
+        shown.view.plane_handle = Some(PlaneHandle::new(section.plane().unwrap()));
         shown.frame();
         shown.frame();
         let camera = shown.view.camera;
-        // Find the handle by where a drag is taken.
-        let mut taken = None;
-        'search: for y in 0..40_u8 {
-            for x in 0..54_u8 {
-                let at = egui::pos2(f32::from(x) * 15.0, f32::from(y) * 15.0);
-                shown.harness.hover(at.x, at.y);
-                shown.frame();
-                if shown.cursor == egui::CursorIcon::Grab {
-                    taken = Some(at);
-                    break 'search;
-                }
-            }
-        }
-        let at = taken.expect("a handle in view");
+        let at = shown.view.plane_handle_position(PlaneGrip::Move).unwrap();
         shown.harness.hover(at.x, at.y);
         shown.frame();
         shown.harness.primary(at.x, at.y, true);
@@ -942,18 +930,23 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
         for step in 1..=6_u8 {
             let to = at + way * (f32::from(step) / 6.0);
             shown.harness.hover(to.x, to.y);
-            if let Some(drag) = shown.frame().plane_dragged {
-                section.follow(&drag, &[]);
-                shown.view.plane_handle = Some(section.plane().unwrap());
-                last = Some(drag);
+            for event in shown.frame().plane {
+                section.follow(&event, &[]);
+                shown.view.plane_handle = Some(PlaneHandle::new(section.plane().unwrap()));
+                if let PlaneEvent::Previewed { reach, .. } = event {
+                    last = Some(reach);
+                }
             }
         }
         let moved = section.offset - 2.0;
         assert!((2.0..4.5).contains(&moved), "{facing:?}: {moved}");
-        assert!(last.unwrap().reach > 0.0);
+        assert!(last.unwrap() > 0.0);
         assert_eq!(shown.view.camera, camera);
         shown.harness.primary(at.x + way.x, at.y + way.y, false);
-        assert_eq!(shown.frame().plane_dragged, None);
+        assert!(matches!(
+            shown.frame().plane[..],
+            [PlaneEvent::Committed { .. }]
+        ));
         // Beside the handle a drag still turns the view.
         shown.view.plane_handle = None;
         shown.harness.primary(20.0, 580.0, true);
@@ -965,69 +958,6 @@ fn the_handle_moves_the_plane_and_not_the_camera() {
         shown.frame();
         shown.view.camera = camera;
     }
-}
-
-/// PV-FIELD-26.5
-#[test]
-fn two_more_handles_turn_the_plane_about_its_middle() {
-    let mut shown = Shown::new(Arc::new(scene()));
-    let start = Plane::across([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
-    let mut turned = Vec::new();
-    for is_turning in [false, true] {
-        shown.view.plane_turns = is_turning;
-        shown.view.plane_handle = Some(start);
-        shown.frame();
-        let camera = shown.view.camera;
-        let mut places: Vec<egui::Pos2> = Vec::new();
-        for y in 0..60_u8 {
-            for x in 0..80_u8 {
-                let at = egui::pos2(f32::from(x) * 10.0, f32::from(y) * 10.0);
-                shown.harness.hover(at.x, at.y);
-                shown.frame();
-                let is_new = places.iter().all(|p| p.distance(at) > 45.0);
-                if shown.cursor == egui::CursorIcon::Grab && is_new {
-                    places.push(at);
-                }
-            }
-        }
-        assert_eq!(places.len(), if is_turning { 3 } else { 1 }, "{places:?}");
-        for at in places.clone() {
-            shown.harness.hover(at.x, at.y);
-            shown.frame();
-            shown.harness.primary(at.x, at.y, true);
-            shown.frame();
-            shown.harness.hover(at.x, at.y - 20.0);
-            shown.frame();
-            shown.harness.hover(at.x, at.y - 60.0);
-            let to = shown.frame().plane_dragged.unwrap().plane;
-            // The host does what it is told, and the drag goes on from where it began.
-            shown.view.plane_handle = Some(to);
-            assert_eq!(shown.frame().plane_dragged.map(|d| d.plane), Some(to));
-            shown.harness.primary(at.x, at.y - 60.0, false);
-            assert_eq!(shown.frame().plane_dragged, None);
-            shown.view.plane_handle = Some(start);
-            shown.frame();
-            let angle = to.normal()[2].acos().to_degrees();
-            if angle > 0.1 {
-                assert!(
-                    (angle / 5.0 - (angle / 5.0).round()).abs() < 1e-6,
-                    "{angle}"
-                );
-                assert!(to.distance([0.0, 0.0, 0.0]).abs() < 0.5, "{to:?}");
-                turned.push(to.normal());
-            }
-        }
-        if is_turning {
-            // Together around the middle of the frame.
-            let center = shown.view.project([0.0; 3]).unwrap();
-            assert!(places.iter().all(|p| p.distance(center) < 85.0));
-        }
-        assert_eq!(shown.view.camera, camera);
-    }
-    let [a, b] = turned[..] else {
-        panic!("{turned:?}");
-    };
-    assert!(a[0].abs() < 1e-9 && b[0].abs() > 0.05 || b[0].abs() < 1e-9 && a[0].abs() > 0.05);
 }
 
 /// PV-V3D-3.8

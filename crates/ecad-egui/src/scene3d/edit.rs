@@ -4,18 +4,18 @@
 //! cancelled. The scene of the view always has the pose that is shown, so all that draws or picks it
 //! agrees.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ecad_field::Transform;
 use ecad_field::geometry::V3;
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui,
-    vec2,
+    Align2, Color32, FontId, Key, Modifiers, Painter, Pos2, Rect, Response, Stroke, Ui, vec2,
 };
 
 use super::align::Session;
-use super::gizmo::{Hold, box_lines};
+use super::gizmo::{box_lines, spot};
+use super::hold::Hold;
+use super::press::{Grip, Press};
 use super::{Filter, Handle, Scene3dView};
 use crate::assembly::{AssemblyError, AssemblyEvent, DragState, Feature, Pose, trimmed};
 
@@ -25,10 +25,12 @@ const TARGET: Color32 = Color32::from_rgb(0xff, 0x9f, 0x43);
 const HOVER: Color32 = Color32::from_rgb(0xff, 0xf0, 0x8a);
 pub(super) const DARK: Color32 = Color32::from_black_alpha(190);
 
-struct Drag {
-    instance: u32,
-    handle: Handle,
-    start: (Transform, Pose),
+/// An instance in the hand.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Drag {
+    pub(super) instance: u32,
+    pub(super) handle: Handle,
+    pub(super) start: (Transform, Pose),
     pivot: V3,
     hold: Hold,
     travel: f64,
@@ -36,18 +38,12 @@ struct Drag {
     shown: Pose,
     /// Which geometry it has.
     revision: Option<u64>,
-    /// It has ended while the button is still down. The rest of the way belongs to nobody.
-    over: bool,
 }
 
 /// The state of assembly editing while it is on.
 #[derive(Default)]
 pub(super) struct Editing {
     pub(super) selected: Option<u32>,
-    /// In the frames of the instances.
-    pivots: BTreeMap<u32, V3>,
-    pub(super) hot: Option<Handle>,
-    drag: Option<Drag>,
     pub(super) align: Option<Session>,
     pub(super) hovered: Option<Feature>,
     /// Whether a text field had the focus in the frame before. Escape takes it away before the view is
@@ -58,10 +54,12 @@ pub(super) struct Editing {
 impl Scene3dView {
     /// Turns assembly editing on or off. It is off at first, and the view then behaves as if there were
     /// none. While it is on, a click selects the instance it hits, and the selected one has handles.
-    /// Turning it off cancels a gesture and forgets the selection and the pivots.
+    /// Turning it off cancels its gesture and forgets the selection.
     pub fn set_assembly_editing(&mut self, on: bool) {
         if !on {
-            self.cancel_gesture();
+            if self.is_busy() || self.is_aligning() {
+                self.cancel_gesture();
+            }
             self.editing = None;
         } else if self.editing.is_none() {
             self.editing = Some(Box::default());
@@ -110,7 +108,8 @@ impl Scene3dView {
         Ok(pose)
     }
 
-    /// Moves an instance to a pose, exactly as given and in no step. The geometry and the handles follow
+    /// Moves an instance to a pose that a person typed or chose, exactly as given and in no step. A lock
+    /// holds against it; [`Self::restore_instance_pose`] is for poses of the document. The geometry and the handles follow
     /// in the next frame. A pose that it has already is nothing new, so a host may write back what
     /// [`AssemblyEvent::Previewed`] told it. This works with assembly editing on and off.
     ///
@@ -122,6 +121,24 @@ impl Scene3dView {
             return Ok(());
         }
         self.free(instance)?;
+        self.restore_instance_pose(instance, pose)
+    }
+
+    /// Moves an instance to where the document of the host has it, as undo, a loaded file or a program
+    /// does. A lock keeps the hands of the user off and does not count here. In all else this is
+    /// [`Self::set_instance_pose`].
+    ///
+    /// # Errors
+    /// [`AssemblyError::Busy`] for the instance that a gesture moves, and those of
+    /// [`Scene3dData::set_instance_pose`](super::Scene3dData::set_instance_pose).
+    pub fn restore_instance_pose(
+        &mut self,
+        instance: u32,
+        pose: Pose,
+    ) -> Result<(), AssemblyError> {
+        if self.data.movable(instance)? == pose {
+            return Ok(());
+        }
         if self.moving() == Some(instance) {
             return Err(AssemblyError::Busy);
         }
@@ -133,47 +150,46 @@ impl Scene3dView {
     }
 
     /// Where the handles of an instance are and what an arc turns it about, in the frame of the instance.
-    /// It is the origin at first, in the middle of a board. The pose stays that of the origin.
+    /// It is part of the scene shown, as [`Scene3dData::set_instance_pivot`](super::Scene3dData::set_instance_pivot)
+    /// is, and works with assembly editing on and off.
     ///
     /// # Errors
-    /// [`AssemblyError::Off`], [`AssemblyError::UnknownInstance`], [`AssemblyError::Range`], and
-    /// [`AssemblyError::Busy`] for the instance that a gesture moves.
+    /// [`AssemblyError::Busy`] for the instance that a gesture moves, and those of
+    /// [`Scene3dData::set_instance_pivot`](super::Scene3dData::set_instance_pivot).
     pub fn set_pivot(&mut self, instance: u32, pivot: V3) -> Result<(), AssemblyError> {
-        let is_there = self.data.instance_revision(instance).is_some();
-        let is_moving = self.moving() == Some(instance);
-        let editing = self.edit()?;
-        if !is_there {
-            return Err(AssemblyError::UnknownInstance);
-        }
-        if !pivot.iter().all(|v| v.is_finite()) {
-            return Err(AssemblyError::Range);
-        }
-        if is_moving {
+        if self.moving() == Some(instance) {
             return Err(AssemblyError::Busy);
         }
-        editing.pivots.insert(instance, pivot);
-        Ok(())
+        if self.data.instance_pivot(instance) == Some(pivot) {
+            return Ok(());
+        }
+        Arc::make_mut(&mut self.data).set_instance_pivot(instance, pivot)
     }
 
     /// The pivot of an instance in the scene.
     pub fn pivot(&self, instance: u32) -> Option<V3> {
-        self.data.instance_revision(instance)?;
-        let own = self.own_pivot(instance);
+        let own = self.data.instance_pivot(instance)?;
         Some(self.data.instance_transform(instance).point(own))
     }
 
     pub(super) fn own_pivot(&self, instance: u32) -> V3 {
-        let pivots = self.editing.as_ref().map(|e| &e.pivots);
-        let own = pivots.and_then(|p| p.get(&instance));
-        own.copied().unwrap_or_default()
+        self.data.instance_pivot(instance).unwrap_or_default()
+    }
+
+    fn dragged(&self) -> Option<&Drag> {
+        match &self.hand.press {
+            Press::Instance(drag) => Some(drag),
+            Press::Free | Press::Plane(_) | Press::Over => None,
+        }
     }
 
     /// The instance that a gesture moves.
     fn moving(&self) -> Option<u32> {
-        let editing = self.editing.as_ref()?;
-        let drag = editing.drag.as_ref().filter(|d| !d.over);
-        let align = editing.align.as_ref().and_then(|a| a.moving);
-        drag.map(|d| d.instance).or(align.map(|m| m.instance))
+        if let Some(drag) = self.dragged() {
+            return Some(drag.instance);
+        }
+        let align = self.editing.as_ref()?.align.as_ref()?;
+        Some(align.moving?.instance)
     }
 
     pub(super) fn is_busy(&self) -> bool {
@@ -186,9 +202,9 @@ impl Scene3dView {
         editing.and_then(|e| e.selected)
     }
 
-    /// The drag under way.
+    /// The drag of an instance under way.
     pub fn drag_state(&self) -> Option<DragState> {
-        let drag = self.editing.as_ref()?.drag.as_ref().filter(|d| !d.over)?;
+        let drag = self.dragged()?;
         Some(DragState {
             instance: drag.instance,
             handle: drag.handle,
@@ -199,18 +215,17 @@ impl Scene3dView {
     /// A point of the screen where a handle of the selected instance can be taken hold of, as in the last
     /// frame. `None` when there are no handles or others lie over this one.
     pub fn handle_position(&self, handle: Handle) -> Option<Pos2> {
-        let place = self.handles(self.last.0)?.place(handle)?;
+        let place = self.gizmo_of_selected(self.last.0)?.place(handle)?;
         self.last.0.contains(place).then_some(place)
     }
 
-    /// The handles, while there are any: none in align and Measure mode, where they would take the clicks
-    /// that pick, beside the handles in the middle of a plane, and for what cannot be moved.
-    fn handles(&self, rect: Rect) -> Option<super::gizmo::Gizmo> {
-        if self.is_measuring() || self.plane_turns && self.plane_handle.is_some() {
+    /// The handles of the selected instance, while there are any: none for what cannot be moved, and none
+    /// beside those that turn a plane, which look alike and lie in the middle of the picture too.
+    pub(super) fn gizmo_of_selected(&self, rect: Rect) -> Option<super::gizmo::Gizmo> {
+        if !self.has_handles() || self.plane_handle.is_some_and(|h| h.turns) {
             return None;
         }
-        let editing = self.editing.as_ref().filter(|e| e.align.is_none())?;
-        let instance = editing.selected?;
+        let instance = self.selected_instance()?;
         self.free(instance).ok()?;
         if !self.shows_instance(instance) {
             return None;
@@ -273,16 +288,16 @@ impl Scene3dView {
         });
     }
 
-    /// Ends a drag or an alignment and puts the instance back. Does nothing without one.
+    /// Ends a drag of an instance or of a plane, or else an alignment, and puts back what it moved. Does
+    /// nothing without one.
     pub fn cancel_gesture(&mut self) {
+        if self.end_press(false) {
+            return;
+        }
         let Some(editing) = self.editing.as_deref_mut() else {
             return;
         };
-        if let Some(drag) = editing.drag.as_mut().filter(|d| !d.over) {
-            drag.over = true;
-            let (instance, start) = (drag.instance, drag.start);
-            self.revert(instance, start);
-        } else if let Some(session) = editing.align.take() {
+        if let Some(session) = editing.align.take() {
             editing.hovered = None;
             if let Some(moving) = session.moving {
                 self.revert(moving.instance, moving.start);
@@ -298,7 +313,7 @@ impl Scene3dView {
             return;
         };
         editing.hovered = None;
-        if let Some(drag) = editing.drag.as_mut().filter(|d| !d.over) {
+        if let Press::Instance(drag) = self.hand.press {
             let (instance, start, shown) = (drag.instance, drag.start, drag.shown);
             let now = self.data.instance_pose(instance);
             // A scene that was made from the one shown carries the preview along.
@@ -310,7 +325,7 @@ impl Scene3dView {
                     self.preview(instance, shown);
                 }
             } else {
-                drag.over = true;
+                self.hand.press = Press::Over;
                 match now.filter(|_| !is_carried) {
                     Some(pose) => {
                         let event = AssemblyEvent::Cancelled { instance, pose };
@@ -349,135 +364,77 @@ impl Scene3dView {
         self.solve_again();
     }
 
-    /// Takes what belongs to a drag of the handles before the camera gets it. Tells whether it did.
-    pub(super) fn edit_input(&mut self, ui: &Ui, rect: Rect, response: &Response) -> bool {
-        if self.editing.is_none() {
-            return false;
-        }
-        if let Some(instance) = self.moving()
-            && self.assembly.locked.contains(&instance)
-        {
-            self.cancel_gesture();
-        }
-        let is_dragging = self.editing.as_ref().is_some_and(|e| e.drag.is_some());
+    /// Ends an alignment by its key, and when its instance was locked.
+    pub(super) fn align_input(&mut self, ui: &Ui) {
         let is_typing = ui.ctx().text_edit_focused();
-        let was_typing = (self.editing.as_mut())
-            .is_some_and(|e| std::mem::replace(&mut e.was_typing, is_typing));
-        if (is_dragging || self.is_aligning() && !is_typing && !was_typing)
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-        {
+        let Some(editing) = self.editing.as_deref_mut() else {
+            return;
+        };
+        let was_typing = std::mem::replace(&mut editing.was_typing, is_typing);
+        let Some(session) = &editing.align else {
+            return;
+        };
+        let locked = &self.assembly.locked;
+        let is_held = session.moving.is_some_and(|m| locked.contains(&m.instance));
+        let is_ended = is_held
+            || !is_typing
+                && !was_typing
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        if is_ended {
             self.cancel_gesture();
         }
-        let (is_pressed, is_down, at, origin) = ui.input(|i| {
-            let p = &i.pointer;
-            (
-                p.primary_pressed(),
-                p.primary_down(),
-                p.interact_pos(),
-                p.press_origin(),
-            )
+    }
+
+    pub(super) fn take_instance(&mut self, rect: Rect, handle: Handle, at: Pos2) {
+        let (Some(instance), Some(gizmo)) =
+            (self.selected_instance(), self.gizmo_of_selected(rect))
+        else {
+            return;
+        };
+        let hold = Self::hold(&self.lens(rect), &gizmo, handle, at);
+        let (Ok(pose), Some(pivot), Some(hold)) = (self.free(instance), self.pivot(instance), hold)
+        else {
+            return;
+        };
+        self.hand.press = Press::Instance(Drag {
+            instance,
+            handle,
+            start: (self.data.instance_transform(instance), pose),
+            pivot,
+            hold,
+            travel: 0.0,
+            shown: pose,
+            revision: self.data.instance_revision(instance),
         });
-        let mut is_captured = is_dragging;
-        if !is_dragging {
-            let gizmo = self.handles(rect);
-            let over = |p: Option<Pos2>| gizmo.as_ref().and_then(|g| g.at(p?));
-            let is_ours = response.is_pointer_button_down_on() || response.clicked();
-            let taken = over(origin.or(at)).filter(|_| is_pressed && is_ours);
-            let is_free = response.hovered() && !response.dragged();
-            let hot = taken.or_else(|| over(at).filter(|_| is_free));
-            if let Some(editing) = self.editing.as_deref_mut() {
-                editing.hot = hot;
-            }
-            if let (Some(handle), Some(gizmo), Some(from)) = (taken, &gizmo, origin.or(at)) {
-                let hold = self.hold(rect, gizmo, handle, from);
-                self.take_hold(handle, hold);
-                response.request_focus();
-                is_captured = true;
-            }
-        }
-        if is_captured {
-            self.drag_to(rect, at);
-            if !is_down {
-                self.let_go();
-            }
-        }
-        if self.editing.as_ref().is_some_and(|e| e.hot.is_some()) {
-            ui.set_cursor_icon(if is_captured {
-                CursorIcon::Grabbing
-            } else {
-                CursorIcon::Grab
-            });
-        }
-        is_captured
+        self.assembly_events
+            .push(AssemblyEvent::Began { instance, pose });
     }
 
-    fn take_hold(&mut self, handle: Handle, hold: Hold) {
-        let Some(instance) = self.selected_instance() else {
+    pub(super) fn drag_instance(&mut self, rect: Rect, mut drag: Drag, at: Pos2) {
+        let Some(raw) = drag.hold.travel(&self.lens(rect), spot(at)) else {
             return;
         };
-        let (Ok(pose), Some(pivot)) = (self.free(instance), self.pivot(instance)) else {
-            return;
-        };
-        let start = (self.data.instance_transform(instance), pose);
-        if let Some(editing) = self.editing.as_deref_mut() {
-            editing.drag = Some(Drag {
-                instance,
-                handle,
-                start,
-                pivot,
-                hold,
-                travel: 0.0,
-                shown: pose,
-                revision: self.data.instance_revision(instance),
-                over: false,
-            });
-            self.assembly_events
-                .push(AssemblyEvent::Began { instance, pose });
-        }
-    }
-
-    fn drag_to(&mut self, rect: Rect, at: Option<Pos2>) {
-        let Some(drag) = self.editing.as_ref().and_then(|e| e.drag.as_ref()) else {
-            return;
-        };
-        let (instance, handle, pivot, start) = (drag.instance, drag.handle, drag.pivot, drag.start);
-        let (mut hold, is_over) = (drag.hold, drag.over);
-        let Some(at) = at.filter(|_| !is_over) else {
-            return;
-        };
-        let Some(raw) = self.held(rect, pivot, handle, &mut hold, at) else {
-            return;
-        };
-        let snap = self.assembly.snap;
+        let (instance, start, snap) = (drag.instance, drag.start, self.assembly.snap);
         // Always from the start, so that nothing adds up over the steps of a drag.
-        let (travel, pose) = match handle {
+        let (travel, pose) = match drag.handle {
             Handle::Move(axis) => {
                 let mm = snap.travel(self.assembly.unit, raw);
                 (mm, start.1.moved(axis.direction(), mm))
             }
             Handle::Turn(axis) => {
                 let degrees = snap.turn(raw);
-                let turned = start.1.turned(axis.direction(), degrees, pivot);
+                let turned = start.1.turned(axis.direction(), degrees, drag.pivot);
                 (degrees, turned)
             }
         };
-        if let Some(drag) = self.editing.as_mut().and_then(|e| e.drag.as_mut()) {
-            drag.hold = hold;
-            drag.travel = travel;
-            drag.shown = if travel == 0.0 { start.1 } else { pose };
-        }
+        drag.travel = travel;
+        drag.shown = if travel == 0.0 { start.1 } else { pose };
+        self.hand.press = Press::Instance(drag);
         if travel == 0.0 {
             // Exactly where it was, whatever the angles are that say so.
             self.show_at(instance, start, false);
         } else {
             self.preview(instance, pose);
-        }
-    }
-
-    fn let_go(&mut self) {
-        let drag = self.editing.as_deref_mut().and_then(|e| e.drag.take());
-        if let Some(drag) = drag.filter(|d| !d.over) {
-            self.commit(drag.instance, drag.start);
         }
     }
 
@@ -549,12 +506,15 @@ impl Scene3dView {
             }
             return;
         }
-        let Some(gizmo) = self.handles(rect) else {
+        let Some(gizmo) = self.gizmo_of_selected(rect) else {
             return;
         };
         let drag = self.drag_state();
-        let hot = self.editing.as_ref().and_then(|e| e.hot);
-        gizmo.paint(painter, drag.map(|d| d.handle).or(hot));
+        let hot = match self.hand.hot {
+            Some(Grip::Instance(handle)) => Some(handle),
+            Some(Grip::Plane(_)) | None => None,
+        };
+        gizmo.paint(painter, hot);
         if let Some(drag) = drag
             && let Some(at) = gizmo.place(drag.handle).or_else(|| {
                 let pivot = self.pivot(drag.instance)?;
@@ -592,7 +552,7 @@ impl Scene3dView {
 }
 
 /// Text on a dark ground beside a point, within the view.
-fn write(painter: &Painter, rect: Rect, at: Pos2, text: &str) {
+pub(super) fn write(painter: &Painter, rect: Rect, at: Pos2, text: &str) {
     let text = painter.layout_no_wrap(text.to_owned(), FontId::proportional(14.0), Color32::WHITE);
     let room = text.size() + vec2(12.0, 8.0);
     let place = Align2::LEFT_BOTTOM.anchor_size(at + vec2(16.0, -12.0), room);

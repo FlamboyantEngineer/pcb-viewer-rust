@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use ecad_field::Transform;
+use ecad_field::geometry::V3;
 use ecad_model::layer::Side;
 use pcb_scene3d::math::{apply, mul};
 
@@ -102,6 +103,8 @@ pub(super) struct Instance {
     pub placement: Transform,
     /// The same as a pose. `None` when it is scaled or mirrored.
     pub pose: Option<Pose>,
+    /// Where its handles are, in its own frame.
+    pub pivot: V3,
     /// Which geometry it has. Moving it keeps this.
     pub revision: u64,
     pub parts: Arc<HashMap<MeshId, Part>>,
@@ -292,6 +295,33 @@ impl Scene3dData {
     pub fn set_instance_pose(&mut self, instance: u32, pose: Pose) -> Result<(), AssemblyError> {
         let placement = pose.transform().map_err(|_| AssemblyError::Range)?;
         self.place_instance(instance, placement, pose, true)
+    }
+
+    /// Sets what an instance is turned about by hand and where its handles are, in its own frame. It is the
+    /// origin at first, in the middle of a board. The pose stays that of the origin. It belongs to the
+    /// instance: it goes along with moves, other models and `filtered`, and another scene has its own.
+    ///
+    /// # Errors
+    /// [`AssemblyError::UnknownInstance`], [`AssemblyError::Fixed`] for instance 0, and
+    /// [`AssemblyError::Range`] when a number is not finite.
+    pub fn set_instance_pivot(&mut self, instance: u32, pivot: V3) -> Result<(), AssemblyError> {
+        self.instance_revision(instance)
+            .ok_or(AssemblyError::UnknownInstance)?;
+        let found = self.instances.get_mut(&instance);
+        let found = found.ok_or(AssemblyError::Fixed)?;
+        if !pivot.iter().all(|v| v.is_finite()) {
+            return Err(AssemblyError::Range);
+        }
+        found.pivot = pivot;
+        Ok(())
+    }
+
+    /// The pivot of an instance in its own frame ([`Self::set_instance_pivot`]). `None` for one that is
+    /// not there.
+    pub fn instance_pivot(&self, instance: u32) -> Option<V3> {
+        self.instance_revision(instance)?;
+        let found = self.instances.get(&instance);
+        Some(found.map_or([0.0; 3], |i| i.pivot))
     }
 
     /// Brings the table up to date after other meshes were put in place of some of an instance. `before`

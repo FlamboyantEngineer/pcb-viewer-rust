@@ -13,7 +13,7 @@ use ecad_egui::scene3d::{Scene3dData, Scene3dView, ViewPreset};
 use ecad_egui::section::{
     Facing, Section, SectionPlane, SectionView, layer_heights, section_controls,
 };
-use ecad_egui::{FieldPlane, PlaneDrag};
+use ecad_egui::{FieldPlane, PlaneEvent, PlaneHandle};
 use ecad_field::{FieldInfo, FrameId, Grid2, Reading, Stats, Volume};
 use ecad_model::layer::Side;
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -807,14 +807,14 @@ impl Viewer {
     }
 
     /// Takes the plane in the hand to where it is dragged.
-    fn drag(&mut self, drag: &PlaneDrag) {
+    fn drag(&mut self, event: &PlaneEvent) {
         let heights = layer_heights(&self.board.data);
         let moved = match &mut self.state.plane {
             Sampled::Own(own) => Some(own),
             Sampled::Linked | Sampled::Off => self.state.cut.as_mut(),
         };
         if let Some(section) = moved {
-            section.follow(drag, &heights);
+            section.follow(event, &heights);
         }
     }
 
@@ -875,10 +875,11 @@ impl Viewer {
         }
         self.scene.pins = self.pins();
         self.scene.plane_handle = (self.state.section().filter(|_| self.state.handle))
-            .and_then(|section| section.plane().ok());
+            .and_then(|section| section.plane().ok())
+            .map(PlaneHandle::turning);
         let events = self.scene.show(ui, &BTreeSet::new());
-        if let Some(drag) = events.plane_dragged {
-            self.drag(&drag);
+        for event in &events.plane {
+            self.drag(event);
             ui.ctx().request_repaint();
         }
         if events.probe.is_some() {

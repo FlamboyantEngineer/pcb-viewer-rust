@@ -133,14 +133,27 @@ points to.
 
 - **26.1** `SectionPlane` is level, upright along X or along Y, or tilted by two angles. Its offset is a
   scene coordinate in millimetres. `reversed` turns it to be seen from the other side.
+  `SectionPlane::through_middle` cuts a scene in two and takes the half away that is nearer to the camera.
 - **26.2** `section_controls` sets all of them and has a way back to the start.
 - **26.3** `layer_heights` lists the outer faces of the copper layers and the middle of the board. A level
   section can be put on one of them, and snaps to them when it is dragged.
-- **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle. Dragging it reports the
-  moved plane in `Scene3dEvents::plane_dragged`. The camera stays.
-- **26.5** `Scene3dView::plane_turns` adds two handles that turn the plane in steps of 5 degrees, each on
-  an arc. All three are together in the middle of the frame, where the plane turns, and have the same size on the
-  screen at every zoom. With the middle out of view they are at a side of the frame.
+- **26.4** `Scene3dView::plane_handle` shows the frame of a plane with a handle, a `PlaneHandle`. It moves the
+  plane along its normal and stays under the pointer. Where the normal points at the eye, a drag up brings the
+  plane nearer, as the arrows show. The way of measuring is chosen when the handle is taken and stays, so the
+  plane never jumps. The camera stays.
+- **26.5** With `PlaneHandle::turns` there are two more handles, each on an arc, which turn the plane in the steps
+  of `PlaneHandle::snap`, 5 degrees at first. They stay under the pointer too, and an arc seen from its edge is
+  followed along the line that it is seen as. All three are together in the middle of the frame, where the plane
+  turns, and have the same size on the screen at every zoom and depth. With the middle out of view they are at
+  a side of the frame. A handle that would lie over another one is left out.
+- **26.6** `Scene3dEvents::plane` tells `Began`, any number of `Previewed`, and one `Committed` with the planes
+  before and after, or `Cancelled` with the plane before. The host moves the plane, by
+  `SectionPlane::follow` if it has one, which takes turns too. A drag that moved nothing ends as `Cancelled`,
+  and at no travel the plane is exactly the one before. The handles stay at the place of the last turn while
+  it is in the plane and in the frame, so that a turn back ends exactly where the first one began.
+- **26.7** The handles take the primary button only, as those of an instance do (PV-ASM-3.4), and a drag ends in the
+  same ways (PV-ASM-3.6). The wheel and the other buttons over a handle are the camera's. While faces are chosen,
+  in align and Measure mode, the frame stays and has no handles.
 
 ## PV-FIELD-27 The section view
 

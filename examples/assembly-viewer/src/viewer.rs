@@ -101,7 +101,7 @@ impl Viewer {
 
     pub(crate) fn undo(&mut self) {
         if let Some(step) = self.document.last() {
-            let done = self.view.set_instance_pose(step.instance, step.from);
+            let done = self.view.restore_instance_pose(step.instance, step.from);
             if done.is_ok() {
                 self.document.undo();
             }
@@ -111,7 +111,7 @@ impl Viewer {
 
     pub(crate) fn redo(&mut self) {
         if let Some(step) = self.document.next() {
-            let done = self.view.set_instance_pose(step.instance, step.to);
+            let done = self.view.restore_instance_pose(step.instance, step.to);
             if done.is_ok() {
                 self.document.redo();
             }

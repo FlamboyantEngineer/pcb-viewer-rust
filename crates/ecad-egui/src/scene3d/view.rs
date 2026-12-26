@@ -11,9 +11,9 @@ use super::layers::{Filter, Looks};
 use super::look::{Look, NET_COLOR};
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, CubeArrow, CubePlace, Hit, LayerVisibility,
-    MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneDrag,
-    Projection, Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover, marks, materials,
-    measure, turn, vectors,
+    MeasureEvent, MeasureSettings, MeshHighlight, NET_FADE, OrbitCamera, Overlay3d, PlaneEvent,
+    PlaneHandle, Projection, Scene3dData, SceneContext, cut, edit, fields, gl, handle, hover,
+    marks, materials, measure, press, turn, vectors,
 };
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
@@ -43,8 +43,8 @@ pub struct Scene3dEvents {
     pub vector_clicked: Option<VectorProbe>,
     /// The mark of a sample under the pointer ([`Scene3dView::set_sample_marks`]).
     pub mark: Option<MarkProbe>,
-    /// Where the handle of [`Scene3dView::plane_handle`] is dragged to.
-    pub plane_dragged: Option<PlaneDrag>,
+    /// What the handles of [`Scene3dView::plane_handle`] did with the plane, in order.
+    pub plane: Vec<PlaneEvent>,
     /// What was selected and moved in assembly editing, in order
     /// ([`Scene3dView::set_assembly_editing`]).
     pub assembly: Vec<AssemblyEvent>,
@@ -195,14 +195,11 @@ pub struct Scene3dView {
     /// and picks and probes go through the opening. The camera and the buffers of the scene stay.
     pub clip: Option<Clip>,
     pub(super) cuts: cut::Cuts,
-    /// A plane shown as a frame with a handle. Dragging it gives [`Scene3dEvents::plane_dragged`];
-    /// it is the host that moves the plane, and what else goes with it.
-    pub plane_handle: Option<ecad_field::Plane>,
-    /// Whether [`Self::plane_handle`] has two more handles, which turn the plane in steps of 5 degrees. All
-    /// three are then together in the middle of the frame. Off at first.
-    pub plane_turns: bool,
-    pub(super) grab: Option<handle::Grab>,
-    pub(super) handle_hot: Option<handle::Grip>,
+    /// A plane shown as a frame with handles. Dragging them gives [`Scene3dEvents::plane`]; it is the host
+    /// that moves the plane, and what else goes with it.
+    pub plane_handle: Option<PlaneHandle>,
+    pub(super) plane_state: handle::PlaneState,
+    pub(super) hand: press::Hand,
     /// Shows a cube in the upper right corner that turns with the view. A click on a side, an edge or a
     /// corner turns the camera there within half a second. The axes X, Y and Z are beside it, or arrows when the view is straight at a
     /// side. Off at first.
@@ -285,9 +282,8 @@ impl Scene3dView {
             clip: None,
             cuts: cut::Cuts::default(),
             plane_handle: None,
-            plane_turns: false,
-            grab: None,
-            handle_hot: None,
+            plane_state: handle::PlaneState::default(),
+            hand: press::Hand::default(),
             view_cube: false,
             cube_hot: None,
             cube_arrow_hot: None,
@@ -580,7 +576,6 @@ impl Scene3dView {
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return ev;
         }
-        ev.plane_dragged = self.drag_handle(ui, rect);
         self.follow_turn(ui);
         self.click_cube(ui, rect);
         let aspect = rect.width() / rect.height();
@@ -590,7 +585,9 @@ impl Scene3dView {
         if response.clicked() {
             response.request_focus();
         }
-        let is_captured = self.edit_input(ui, rect, &response);
+        let is_captured = self.hand_input(ui, rect, &response);
+        self.align_input(ui);
+        ev.plane = std::mem::take(&mut self.plane_state.events);
         if !is_captured {
             self.navigate(rect, &response);
         }

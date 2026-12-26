@@ -4,7 +4,7 @@ use ecad_field::geometry::{V3, dot, scaled};
 use ecad_field::{FieldError, Plane};
 use egui::{ComboBox, DragValue, Ui};
 
-use crate::scene3d::{PlaneDrag, Scene3dData, cut};
+use crate::scene3d::{OrbitCamera, PlaneEvent, Scene3dData, cut};
 
 /// Which way a section lies.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -94,17 +94,59 @@ impl SectionPlane {
         Plane::across(scaled(axis, self.offset), scaled(axis, side))
     }
 
-    /// Goes where the handle is dragged, or to one of `heights` when that is near. Those are of
-    /// level layers, so other sections do not snap to them.
-    pub fn follow(&mut self, drag: &PlaneDrag, heights: &[LayerHeight]) {
-        let at = dot(drag.plane.origin(), self.axis());
+    /// The section through the middle of a scene that opens it for a camera: what a clip takes away is on
+    /// the side of the eye.
+    pub fn through_middle(facing: Facing, scene: &Scene3dData, camera: &OrbitCamera) -> Self {
+        let mut section = Self {
+            facing,
+            ..Self::default()
+        };
+        let axis = section.axis();
+        let (low, high) = scene.bounds;
+        if low[0] <= high[0] {
+            let middle = [0, 1, 2].map(|k| f64::midpoint(f64::from(low[k]), f64::from(high[k])));
+            section.offset = dot(middle, axis);
+        }
+        let (_, ahead) = camera.ray([0.0, 0.0], 1.0);
+        let ahead = ahead.map(f64::from);
+        section.reversed = (section.plane()).is_ok_and(|p| dot(p.normal(), ahead) > 0.0);
+        section
+    }
+
+    /// Goes along with the handles of [`Self::plane`]: where they move and turn it, and back when the drag is
+    /// cancelled. A level section goes to one of `heights` when that is near. Those are of level layers, so
+    /// other sections do not snap to them.
+    ///
+    /// A commit changes nothing: the section is then where the last preview took it, or snapped.
+    pub fn follow(&mut self, event: &PlaneEvent, heights: &[LayerHeight]) {
+        let (plane, reach) = match event {
+            PlaneEvent::Previewed { plane, reach } => (plane, Some(*reach)),
+            PlaneEvent::Cancelled { plane } => (plane, None),
+            PlaneEvent::Began | PlaneEvent::Committed { .. } => return,
+        };
+        let is_moved =
+            (self.plane()).is_ok_and(|own| dot(own.normal(), plane.normal()) > 1.0 - 1e-12);
+        let found = Self::of(plane);
+        if !is_moved {
+            *self = found;
+            if let Facing::Tilted { tilt, turn } = &mut self.facing {
+                (*tilt, *turn) = (rounded(*tilt, 1e9), rounded(*turn, 1e9));
+            }
+        }
+        let at = dot(plane.origin(), self.axis());
         let near = (heights.iter())
-            .filter(|_| self.facing == Facing::Xy)
+            .filter(|_| is_moved && self.facing == Facing::Xy)
             .map(|h| h.z)
-            .filter(|z| (z - at).abs() <= drag.reach)
+            .filter(|z| reach.is_some_and(|reach| (z - at).abs() <= reach))
             .min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()));
-        // A micrometre is less than anyone can see, and reads better.
-        self.offset = near.unwrap_or((at * 1e3).round() / 1e3);
+        // A micrometre is less than anyone can see, and reads better. A turn keeps its place exactly, so
+        // that a turn back ends where it began.
+        let digits = if is_moved && reach.is_some() {
+            1e3
+        } else {
+            1e9
+        };
+        self.offset = near.unwrap_or(rounded(at, digits));
     }
 
     /// Back through the origin and seen from its usual side.
@@ -115,6 +157,10 @@ impl SectionPlane {
             (*tilt, *turn) = (45.0, 0.0);
         }
     }
+}
+
+fn rounded(value: f64, digits: f64) -> f64 {
+    (value * digits).round() / digits
 }
 
 /// A height that a level section snaps to.
@@ -315,7 +361,7 @@ mod tests {
             // The normal may point the other way.
             let by = by * dot(plane.normal(), section.axis());
             let plane = plane.moved(by);
-            section.follow(&PlaneDrag { plane, reach }, &heights);
+            section.follow(&PlaneEvent::Previewed { plane, reach }, &heights);
             section.offset
         };
         let level = SectionPlane {

@@ -56,20 +56,28 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   about the axes of the scene. They keep their size on the screen, in perspective and in parallel
   projection. The one under the pointer and the one that is dragged are bright. An arrow stays on its axis
   from every side: one that points at the eye is seen as its tip over the pivot, and is dragged up and
-  down. Each arc lies in the quarter nearest to the eye. `set_pivot` moves the pivot, which is the origin
-  of the instance at first. It changes no pose.
-- **3.4** A handle comes before what is behind it. During its drag the camera, hovering and the selection
+  down. Each arc lies in the quarter nearest to the eye, and one seen from its edge is followed along the line
+  that it is seen as. What is held stays under the pointer. `set_pivot` moves the pivot, which is the origin
+  of the instance at first. It changes no pose. The pivot belongs to the instance in its scene
+  (`Scene3dData::set_instance_pivot`): moves, `filtered` and other models keep it, and a part of another scene
+  with the same number has its own.
+- **3.4** A handle comes before what is behind it, and what lies over the view before a handle: the view cube
+  and the widgets of the host. A handle takes the primary button only. During its drag the camera, hovering and the selection
   stay as they are, and the component behind is not reported.
 - **3.5** `Scene3dEvents::assembly` tells `Began`, any number of `Previewed`, and one `Committed` with the
   poses before and after, which is one step for an undo history. A drag that moved nothing ends as
   `Cancelled`.
 - **3.6** Escape and `cancel_gesture` put the instance back exactly, and the bounds of the scene with it, also
-  in a scene without some of its meshes (`filtered`). What the pointer does until the
-  button is let go then means nothing.
+  in a scene without some of its meshes (`filtered`). So does a window that loses the focus, and a view that
+  was not shown for a frame, which tells it when it is shown again. What the pointer does until the
+  button is let go then means nothing, also when editing is turned off. A pointer that leaves the window with
+  the button down and comes back goes on.
 - **3.7** The view writes how far a drag has gone beside its handle, in the unit chosen. `drag_state` tells
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have
-  no handles, and refuse a pose. One that is locked during its gesture goes back to where it began.
+  no handles, and refuse a pose of the user (`set_instance_pose`). The lock keeps hands off, not the document:
+  `restore_instance_pose` moves a locked instance too, for undo, a loaded file or a program. One that is locked
+  during its gesture goes back to where it began.
   An instance has no handles either while a plane shows its own ones to move and turn it, or while
   it is hidden (PV-V3D-7.2).
 - **3.9** A drag goes on through `set_data` when the new scene has its instance with the same revision, where the drag

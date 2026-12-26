@@ -26,7 +26,8 @@ pub struct AssemblySettings {
     /// The steps of a drag.
     pub snap: Snap,
     /// The instances that stay where they are. They can be selected and aligned with. A gesture that
-    /// moves one ends as cancelled when it is locked.
+    /// moves one ends as cancelled when it is locked. A lock keeps hands off, not the document
+    /// ([`Scene3dView::restore_instance_pose`](crate::Scene3dView::restore_instance_pose)).
     pub locked: BTreeSet<u32>,
     /// What the pointer finds in align mode.
     /// [`Scene3dView::align_pick`](crate::Scene3dView::align_pick) takes any feature.

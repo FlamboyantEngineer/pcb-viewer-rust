@@ -10,8 +10,8 @@ use std::time::Duration;
 use ecad_egui::assembly::Pose;
 use ecad_egui::measure::{BodyId, Quantity, Query, Subject};
 use ecad_egui::{
-    Clip, DrawingView, Highlight, InstanceLook, NetHighlighter, NetOverlay, Scene3dData,
-    Scene3dView,
+    Clip, DrawingView, Highlight, InstanceLook, NetHighlighter, NetOverlay, PlaneHandle,
+    Scene3dData, Scene3dView,
 };
 use ecad_field::Plane;
 use fixture::{Harness, arc};
@@ -95,7 +95,7 @@ fn a_3d_view_with_everything_on_comes_to_rest() {
     let query = Query::new(Quantity::Clearance, ids.map(Subject::Body));
     view.annotate(&query).unwrap();
     let across = Plane::across([0.0; 3], [1.0, 0.2, 0.0]).unwrap();
-    view.plane_handle = Some(across);
+    view.plane_handle = Some(PlaneHandle::turning(across));
     view.clip = Some(Clip::new(across));
     h.hover(400.0, 300.0);
     come_to_rest(&mut h, &mut view, "handles, cut and net");
