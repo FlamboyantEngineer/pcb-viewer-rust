@@ -51,6 +51,7 @@ pub(crate) mod wire;
 pub use cache::{ModelCache, PreparedModel};
 pub use camera::{CubeArrow, CubePlace, OrbitCamera, Projection, ViewPreset};
 pub use clip::Clip;
+pub use cube::{CubeNames, ViewCube};
 pub use data::{CpuMesh, MeshId, Scene3dData, triangles_text};
 pub use handle::PlaneDrag;
 pub use highlight::{HighlightedMesh, MeshHighlight};

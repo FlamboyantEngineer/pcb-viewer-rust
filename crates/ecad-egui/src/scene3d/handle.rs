@@ -2,7 +2,7 @@
 
 use ecad_field::geometry::{V3, add, dot, scaled, sub};
 use ecad_field::{Plane, plane_box};
-use egui::{Color32, CursorIcon, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
+use egui::{Color32, CursorIcon, Painter, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2, vec2};
 
 use super::instance::corners;
 use super::{Scene3dData, Scene3dView};
@@ -215,20 +215,31 @@ impl Scene3dView {
 
     /// Lets the handles be dragged, by where they were in the last frame. The view below them gets
     /// nothing of the drag, so the camera stays.
-    pub(super) fn drag_handle(&mut self, ui: &Ui, rect: Rect) -> Option<PlaneDrag> {
+    pub(super) fn drag_handle(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        response: &Response,
+    ) -> Option<PlaneDrag> {
         self.handle_hot = None;
         let Some(plane) = self.plane_handle else {
             self.grab = None;
             return None;
         };
         let held = self.grab.map(|g| g.grip);
+        // The view cube lies over the handles.
+        let is_covered = |at| self.cube_has_pointer(rect, at);
+        let is_away = held.is_none() && response.hover_pos().is_some_and(is_covered);
         let mut dragged = None;
         for knob in self.grips(&plane, rect) {
             let grip = knob.grip;
             let Some(at) = self.seen(knob.at) else {
                 continue;
             };
-            let id = ui.scope_id().with(("plane handle", grip as u8));
+            if is_away || held.is_none() && self.cube_has_pointer(rect, at) {
+                continue;
+            }
+            let id = response.id.with(("plane handle", grip as u8));
             let area = Rect::from_center_size(at, Vec2::splat(2.0 * TOUCH)).intersect(rect);
             let response = ui.interact(area, id, Sense::click_and_drag());
             if held.is_none_or(|h| h == grip) && (response.hovered() || response.dragged()) {

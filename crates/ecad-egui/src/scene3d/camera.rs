@@ -238,9 +238,9 @@ impl OrbitCamera {
     }
 
     /// Looks at the target from a place of the cube: straight at a side, at 45 degrees over an edge and
-    /// along the diagonal at a corner, upright. The target and the distance stay. `[0; 3]` changes nothing.
+    /// along the diagonal at a corner, upright. The target and the distance stay.
     pub fn look_from(&mut self, place: CubePlace) {
-        let [x, y, z] = place.map(|v| f32::from(v.signum()));
+        let [x, y, z] = place.0.map(f32::from);
         let level = x.hypot(y);
         if level > 0.0 {
             self.yaw = y.atan2(x).to_degrees();
@@ -248,14 +248,14 @@ impl OrbitCamera {
             self.roll = 0.0;
         } else if z > 0.0 {
             self.preset(ViewPreset::Top);
-        } else if z < 0.0 {
+        } else {
             self.preset(ViewPreset::Bottom);
         }
     }
 
     /// Looks straight at the side `out` of the cube with the way `up` to the top.
-    fn look_at_side(&mut self, out: CubePlace, up: CubePlace) {
-        self.look_from(out);
+    fn look_at_side(&mut self, out: Direction, up: Direction) {
+        self.look_from(CubePlace(out));
         let up = up.map(f32::from);
         if out[2] == 0 {
             let (_, _, to_right, to_top) = self.basis();
@@ -277,7 +277,7 @@ impl OrbitCamera {
         // The way up lies in the side also when the view is a little off.
         let up = nearest([0, 1, 2].map(|k| if out[k] == 0 { up[k] } else { 0.0 }));
         let right = nearest(cross(up.map(f32::from), out.map(f32::from)));
-        let back = |way: CubePlace| way.map(|v| -v);
+        let back = |way: Direction| way.map(|v| -v);
         let (out, up) = match arrow {
             CubeArrow::Up => (up, back(out)),
             CubeArrow::Down => (back(up), out),
@@ -335,10 +335,40 @@ pub(crate) fn ray_box(o: [f32; 3], d: [f32; 3], b: &([f32; 3], [f32; 3])) -> Opt
     Some((t0, t1))
 }
 
-/// One of the 26 places of the cube and the view from there: one number that is not 0 for a side, two
-/// for an edge and three for a corner. `[0, -1, 0]` is the front, `[1, -1, 1]` the corner above its
-/// right end.
-pub type CubePlace = [i8; 3];
+/// A way along the axes of the scene, each -1, 0 or 1.
+pub(super) type Direction = [i8; 3];
+
+/// One of the 26 places of the cube and the view from there: a side, an edge or a corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CubePlace(pub(super) Direction);
+
+impl CubePlace {
+    /// The side that looks along Z.
+    pub const TOP: Self = Self([0, 0, 1]);
+    /// The side that looks against Z.
+    pub const BOTTOM: Self = Self([0, 0, -1]);
+    /// The side that looks against Y.
+    pub const FRONT: Self = Self([0, -1, 0]);
+    /// The side that looks along Y.
+    pub const BACK: Self = Self([0, 1, 0]);
+    /// The side that looks along X.
+    pub const RIGHT: Self = Self([1, 0, 0]);
+    /// The side that looks against X.
+    pub const LEFT: Self = Self([-1, 0, 0]);
+
+    /// The place that lies on this way from the middle of the cube, each part -1, 0 or 1: one that is not 0
+    /// is a side, two are an edge and three a corner. `(1, -1, 1)` is the corner above the right end of the
+    /// front. `None` for the middle and for other numbers.
+    #[must_use]
+    pub const fn new(x: i8, y: i8, z: i8) -> Option<Self> {
+        let is_way = x.unsigned_abs() <= 1 && y.unsigned_abs() <= 1 && z.unsigned_abs() <= 1;
+        if is_way && (x != 0 || y != 0 || z != 0) {
+            Some(Self([x, y, z]))
+        } else {
+            None
+        }
+    }
+}
 
 /// An arrow beside the view cube while the view is straight at a side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,7 +400,7 @@ impl CubeArrow {
 }
 
 /// The way along an axis that is nearest to a direction.
-fn nearest(way: [f32; 3]) -> CubePlace {
+fn nearest(way: [f32; 3]) -> Direction {
     let most = way.iter().fold(0.0, |most: f32, v| most.max(v.abs()));
     let mut found = false;
     way.map(|v| {
@@ -385,9 +415,9 @@ fn nearest(way: [f32; 3]) -> CubePlace {
 /// How a camera is turned, without where it looks and from how far.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Angles {
-    yaw: f32,
-    pitch: f32,
-    roll: f32,
+    pub(super) yaw: f32,
+    pub(super) pitch: f32,
+    pub(super) roll: f32,
 }
 
 impl Angles {
@@ -605,7 +635,7 @@ mod tests {
     fn four_arrows_the_same_way_come_back_and_a_side_is_upright_again() {
         for arrow in CubeArrow::ALL {
             let mut camera = OrbitCamera::default();
-            camera.look_from([0, -1, 0]);
+            camera.look_from(CubePlace::FRONT);
             let before = camera.basis();
             for _ in 0..4 {
                 camera.turn_quarter(arrow);
@@ -614,7 +644,7 @@ mod tests {
             assert!(dot(camera.basis().1, before.1) > 0.9999, "{arrow:?}");
             camera.turn_quarter(CubeArrow::Clockwise);
             assert_eq!(camera.roll.abs(), 90.0);
-            camera.look_from([0, -1, 0]);
+            camera.look_from(CubePlace::FRONT);
             assert_eq!(camera.roll, 0.0);
         }
     }
@@ -625,7 +655,7 @@ mod tests {
         for roll in [0.0, 90.0, 180.0, -90.0] {
             for drag in [vec2(10.0, 0.0), vec2(0.0, 10.0)] {
                 let mut camera = OrbitCamera::default();
-                camera.look_from([1, 0, 0]);
+                camera.look_from(CubePlace::RIGHT);
                 camera.roll = roll;
                 let front = camera.basis().1.map(|v| -v);
                 camera.orbit(drag);
@@ -650,7 +680,7 @@ mod tests {
             [1, -1, 1],
         ] {
             let mut camera = OrbitCamera::default();
-            camera.look_from(place);
+            camera.look_from(CubePlace(place));
             views.push(camera);
             for arrow in CubeArrow::ALL {
                 let mut turned = camera;
@@ -709,7 +739,7 @@ mod tests {
     #[test]
     fn the_horizon_stays_level_between_upright_views() {
         let mut to = OrbitCamera::default();
-        to.look_from([-1, 1, 1]);
+        to.look_from(CubePlace([-1, 1, 1]));
         let from = Angles::of(&OrbitCamera::default());
         let half = from.toward(Angles::of(&to), 0.5);
         assert_eq!(half.roll, 0.0);

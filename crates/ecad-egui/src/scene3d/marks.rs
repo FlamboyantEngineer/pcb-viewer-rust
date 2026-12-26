@@ -7,8 +7,9 @@ use ecad_model::Board;
 use ecad_model::layer::Side;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke};
 
+use super::camera::Angles;
 use super::flat::flat_polygon;
-use super::{EMPTY_BOX, Scene3dView, ViewPreset, grow};
+use super::{EMPTY_BOX, OrbitCamera, Scene3dView, ViewPreset, grow};
 use crate::canvas::OverlayKind;
 
 /// Radius of a marker's head, in screen points.
@@ -19,6 +20,17 @@ const REACH: f32 = 11.0;
 const RING: f32 = 13.0;
 /// Room left around a framed area, in millimetres.
 const AROUND: f32 = 6.0;
+/// The angle to the board, in degrees, below which its sides are not seen.
+const EDGE_ON: f32 = 10.0;
+
+/// The side of the board that a camera looks at.
+fn side_of(camera: &OrbitCamera) -> Side {
+    if camera.pitch < 0.0 {
+        Side::Bottom
+    } else {
+        Side::Top
+    }
+}
 
 /// A marker on a face of the board, such as a review finding.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,11 +131,7 @@ impl Placed {
 impl Scene3dView {
     /// The side of the board the camera looks at.
     pub fn viewed_side(&self) -> Side {
-        if self.camera.pitch < 0.0 {
-            Side::Bottom
-        } else {
-            Side::Top
-        }
+        side_of(&self.camera)
     }
 
     /// Height of a face of the board above its middle.
@@ -206,11 +214,22 @@ impl Scene3dView {
     }
 
     /// Turns the camera to a side of the board, keeping its angle to the board, unless it looks
-    /// at that side already.
+    /// at that side already or is on its way there ([`Self::glide_to`]). One that looks along the board, from
+    /// less than 10 degrees, would see nothing of the side so: it looks upright from 45 degrees then.
     pub fn turn_to(&mut self, side: Side) {
-        if self.viewed_side() != side {
-            self.camera.pitch = -self.camera.pitch;
+        let mut camera = self.settled_camera();
+        if side_of(&camera) == side {
+            return;
         }
+        camera.pitch = -camera.pitch;
+        if camera.pitch.abs() < EDGE_ON {
+            camera.roll = 0.0;
+            camera.pitch = match side {
+                Side::Top => 45.0,
+                Side::Bottom => -45.0,
+            };
+        }
+        Angles::of(&camera).put(&mut self.camera);
     }
 
     /// Centres on components. When all are mounted on the side that is not seen, the camera
@@ -288,7 +307,8 @@ impl Scene3dView {
         camera.target = self.data.from_board([x, y, z]);
         let width = (area.max[0] - area.min[0]).max(area.max[1] - area.min[1]);
         camera.distance = camera.distance.min((width + AROUND) * 2.5);
-        self.restore_camera(camera);
+        // A turn goes on beside it when the direction stays.
+        (self.camera, self.fitted) = (camera, true);
     }
 }
 

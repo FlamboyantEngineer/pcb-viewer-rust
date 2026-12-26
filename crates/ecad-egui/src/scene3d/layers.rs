@@ -166,10 +166,11 @@ impl Scene3dView {
         self.not_fitted = parts.map(Arc::new);
     }
 
-    /// The camera and the switches, to keep a view over a reload of its board.
+    /// The camera and the switches, to keep a view over a reload of its board. During a turn the camera is
+    /// the one that it ends with ([`Self::settled_camera`]).
     pub fn state(&self) -> SceneState {
         SceneState {
-            camera: self.fitted.then_some(self.camera),
+            camera: self.fitted.then(|| self.settled_camera()),
             layers: self.layers.clone(),
             show_components: self.show_components,
             show_board: self.show_board,
