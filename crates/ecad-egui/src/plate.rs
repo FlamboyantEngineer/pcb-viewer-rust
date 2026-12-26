@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Vec2, vec2};
+use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 /// The plate around the text.
 const AROUND: Vec2 = vec2(5.0, 3.0);
@@ -13,6 +13,7 @@ const GAP: f32 = 2.0;
 pub(crate) struct Plate {
     text: Arc<Galley>,
     ink: Color32,
+    edge: Stroke,
     pub rect: Rect,
 }
 
@@ -27,9 +28,22 @@ impl Plate {
     ) -> Self {
         let text = painter.layout_no_wrap(text, FontId::proportional(size), ink);
         let rect = anchor.anchor_size(at, text.size() + 2.0 * AROUND);
-        let mut plate = Self { text, ink, rect };
+        let mut plate = Self {
+            text,
+            ink,
+            edge: Stroke::NONE,
+            rect,
+        };
         plate.rect = plate.within(painter.clip_rect());
         plate
+    }
+
+    /// With a line around it.
+    pub fn edged(self, color: Color32) -> Self {
+        Self {
+            edge: Stroke::new(1.0, color),
+            ..self
+        }
     }
 
     fn within(&self, picture: Rect) -> Rect {
@@ -59,7 +73,8 @@ impl Plate {
     }
 
     pub fn paint(self, painter: &Painter) {
-        painter.rect_filled(self.rect, 3.0, Color32::from_black_alpha(190));
+        let ground = Color32::from_black_alpha(190);
+        painter.rect(self.rect, 3.0, ground, self.edge, StrokeKind::Inside);
         painter.galley(self.rect.min + AROUND, self.text, self.ink);
     }
 }

@@ -22,12 +22,16 @@
 //!
 //! Specification: [measurement](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/MEASURE.md).
 
+mod desk;
 mod session;
 mod solid;
 mod solve;
+mod tool;
 
+pub(crate) use desk::REST;
 pub(crate) use solid::stretch;
 pub use solve::Measurer;
+pub(crate) use tool::{Site, Tool};
 
 pub use session::{Annotation, MeasureEvent, MeasureSettings, MeasureState, PickFilter};
 
@@ -588,6 +592,8 @@ pub enum MeasureError {
     NotRigid,
     /// A number is not finite, or a direction is 0.
     Range,
+    /// It takes longer than a frame of the view and is being worked out. A later frame has it.
+    Pending,
 }
 
 impl From<AssemblyError> for MeasureError {
@@ -598,6 +604,7 @@ impl From<AssemblyError> for MeasureError {
             AssemblyError::Ambiguous => Self::Ambiguous,
             AssemblyError::NotRigid => Self::NotRigid,
             AssemblyError::Range => Self::Range,
+            AssemblyError::Pending => Self::Pending,
             AssemblyError::UnknownFeature | AssemblyError::Hidden => Self::UnknownFeature,
             AssemblyError::Off => Self::Off,
             AssemblyError::Unsupported
@@ -624,6 +631,7 @@ impl std::fmt::Display for MeasureError {
             Self::NoGeometry => "nothing says how far this reaches",
             Self::NotRigid => "the instance is scaled or mirrored",
             Self::Range => "a number is not usable",
+            Self::Pending => "it is being worked out",
         })
     }
 }

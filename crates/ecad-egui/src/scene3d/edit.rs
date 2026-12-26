@@ -468,7 +468,10 @@ impl Scene3dView {
         let picked = match found {
             Some(Ok(Some(feature))) => self.align_pick(feature.id).map(|_| ()),
             Some(Err(problem)) => {
-                if let Ok(session) = self.session() {
+                // What is pending is so for some frames only.
+                if problem != AssemblyError::Pending
+                    && let Ok(session) = self.session()
+                {
                     session.problem = Some(problem);
                 }
                 Err(problem)

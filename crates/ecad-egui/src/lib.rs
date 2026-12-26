@@ -50,6 +50,7 @@
 )]
 
 pub mod assembly;
+mod background;
 pub mod camera;
 pub mod canvas;
 pub mod contact;

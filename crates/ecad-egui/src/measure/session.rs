@@ -51,9 +51,13 @@ impl Default for MeasureSettings {
 pub enum MeasureEvent {
     /// A click picked this. Picks a host makes itself are not told back to it.
     Picked(Subject),
+    /// A click on a face that was picked for an area took it out again.
+    Dropped(Subject),
     /// A click or a scene that changed left something out. Earlier picks that still hold stay.
     Refused(MeasureError),
-    /// Enough was picked. The dimension stays on the picture and the next picks begin another one.
+    /// Enough was picked and the value is known. The dimension stays on the picture and the next picks
+    /// begin another one. A value that takes long comes some frames after the last pick; until then
+    /// the dimension is [`MeasureError::Pending`].
     Measured {
         /// [`Annotation::id`].
         id: u64,
@@ -72,8 +76,11 @@ pub struct Annotation {
     pub id: u64,
     /// What it measures. A host that keeps dimensions saves this.
     pub query: Query,
-    /// The value in the scene as it is now, or why there is none any more.
+    /// The value in the scene as it is now, or why there is none any more. It is
+    /// [`MeasureError::Pending`] while something large that moved is measured again.
     pub result: Result<Measurement, MeasureError>,
+    /// The last value while the one of now is pending. It is not that of the scene as it is.
+    pub earlier: Option<Measurement>,
 }
 
 /// The measurement under way.
@@ -86,6 +93,8 @@ pub struct MeasureState {
     pub hovered: Option<Subject>,
     /// The value with what is under the pointer, or of the faces picked so far.
     pub preview: Option<Measurement>,
+    /// Whether that value takes longer than a frame and is still being worked out.
+    pub is_pending: bool,
     /// Why the last pick was refused, or why what is under the pointer cannot be picked.
     pub problem: Option<MeasureError>,
     /// What to do next, for a person.

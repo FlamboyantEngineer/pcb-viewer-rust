@@ -109,6 +109,8 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   through moves, layer changes and `filtered`. When the scene of the instance is built anew it is
   refused as `Stale`, unless the host gave the new scene the old revision (`with_revision`). A model
   that is replaced in one component (PV-REPAIR-6.1) makes the names of its instance stale.
+- **4.6** `Features` can find the faces and edges of an instance on the thread that loads it.
+  `adopt_features` gives them to the view, which then does not look for them itself.
 
 ## PV-ASM-5 Features that the host supplies
 
@@ -204,6 +206,9 @@ common afterwards is the `Relation` of the `Alignment`; `Auto` stands for the fi
   `Busy`. Another instance can be moved, and the shown pose follows it.
 - **7.7** Hidden parts cannot be chosen, nor edges that something covers. The face that a cut leaves is no
   feature.
+- **7.8** The faces and edges of a mesh of many triangles are looked for on a thread, the part under the pointer
+  first. Until they are there the pointer finds `Pending` on it, and other parts as always. On the web they are
+  looked for in one frame, once the pointer was on the part for more than ten.
 
 ## Known gaps
 
