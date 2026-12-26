@@ -144,9 +144,14 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `measure.rs` and `measure/` in `cr
 - **7.13** With the feature `serde` a `Query` and an `Annotation` are saved. In a scene that was built again
   `Query::rebound` gives the same query with the instances and revisions of there, or nothing when an instance is
   gone. For how long the names in it are valid is in PV-ASM-4.8.
+- **7.14** `restore_annotation` puts back a saved query without waiting, also when a part of it is not in the scene.
+  It is not drawn then, has the reason in its `result`, can be saved again as it is, and gets its value once the
+  part is there. A part with another revision makes it `Stale` until the host says with `rebind_annotations` that
+  its geometry is the saved one. `Annotations::restore` and `rebind` do the same without a view.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
-dimensions saves `Annotation::query`, and after loading gives it to `annotate` as `Query::rebound` returns it (7.13).
+dimensions saves `Annotation::query`, and after loading gives it to `restore_annotation` (7.14). Where instances got other
+numbers, `Query::rebound` changes them before (7.13).
 
 ```rust
 use ecad_egui::Scene3dView;

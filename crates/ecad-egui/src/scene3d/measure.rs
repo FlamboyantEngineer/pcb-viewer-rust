@@ -127,6 +127,25 @@ impl Scene3dView {
         Ok(dimensions.add(&self.data, measurement))
     }
 
+    /// Puts back a dimension that was saved, by its [`Annotation::query`], and gives its number. It does not wait:
+    /// the value comes with the next frame or a later one. While a part of it is not in the scene it has none and is not drawn,
+    /// and it gets its value once the part is there.
+    ///
+    /// The numbers of the instances are those of this scene. Where revisions are not the host's own
+    /// ([`Scene3dData::with_revision`](super::Scene3dData::with_revision)) a part has another one after loading:
+    /// call [`Self::rebind_annotations`] then for each part whose geometry is the one that was saved.
+    pub fn restore_annotation(&mut self, query: Query) -> u64 {
+        self.tools.measuring.dimensions.restore(query)
+    }
+
+    /// Says that an instance has the geometry that the dimensions were made for, though its revision is
+    /// another, as after loading it again: those that are [`MeasureError::Stale`] for it have their values
+    /// again. Tells whether there was one to change.
+    pub fn rebind_annotations(&mut self, instance: u32) -> bool {
+        let dimensions = &mut self.tools.measuring.dimensions;
+        dimensions.rebind(&self.data, instance)
+    }
+
     /// Takes a dimension from the picture. Tells whether there was one.
     pub fn remove_annotation(&mut self, id: u64) -> bool {
         self.tools.measuring.dimensions.remove(id)

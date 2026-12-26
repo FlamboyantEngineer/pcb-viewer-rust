@@ -231,6 +231,9 @@ fn lines(events: &Scene3dEvents, unit: LengthUnit) -> Vec<String> {
 - **Names that can be saved**: `MeshId` and `FeatureId` are written as text and read back, and `serde` covers
   `Query`, `Annotation` and `SectionPlane`. `Query::rebound` and `FeatureId::rebound` find the same in a scene that was
   built again, as long as `Features::VERSION` is the same.
+- **Dimensions that come back**: `Scene3dView::restore_annotation` puts back a saved `Annotation::query`, also while a
+  part of it is missing, and `rebind_annotations` says that a part that was loaded again has the saved geometry.
+  Without a view these are `Annotations::restore` and `Annotations::rebind`.
 - **3D view**: `glide_to`, `settled_camera`, `is_turning` and `turn_seconds` for turns of the camera;
   `why_no_handles`; `plane_handle_position`; `ray`; `adopt_features`; `scene_controls`; `SectionPlane::through_middle`.
 - **Shapes**: `Shape::{middle, axis, normal, radius}`.

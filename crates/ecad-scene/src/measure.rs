@@ -328,15 +328,29 @@ impl Query {
         scene: &Scene3dData,
         instance: impl Fn(u32) -> Option<u32>,
     ) -> Option<Self> {
-        let feature = |id: FeatureId| id.rebound(scene, instance(id.mesh.instance)?);
-        let current = |of: u32| {
+        self.renamed(|of, _| {
             let number = instance(of)?;
             Some((number, scene.instance_revision(number)?))
+        })
+    }
+
+    /// The same query with the number and the revision that `name` gives for those of each instance.
+    fn renamed(&self, name: impl Fn(u32, u64) -> Option<(u32, u64)>) -> Option<Self> {
+        let feature = |id: FeatureId| {
+            let (instance, revision) = name(id.mesh.instance, id.revision)?;
+            Some(FeatureId {
+                mesh: MeshId {
+                    instance,
+                    ..id.mesh
+                },
+                revision,
+                ..id
+            })
         };
         let subject = |subject: &Subject| {
             Some(match *subject {
                 Subject::Point(anchor) => {
-                    let (instance, revision) = current(anchor.instance)?;
+                    let (instance, revision) = name(anchor.instance, anchor.revision)?;
                     Subject::Point(Anchor {
                         instance,
                         revision,
@@ -347,7 +361,7 @@ impl Query {
                 Subject::Feature(id) => Subject::Feature(feature(id)?),
                 Subject::Axis(id) => Subject::Axis(feature(id)?),
                 Subject::Body(body) => {
-                    let (instance, revision) = current(body.instance)?;
+                    let (instance, revision) = name(body.instance, body.revision)?;
                     Subject::Body(BodyId {
                         instance,
                         revision,

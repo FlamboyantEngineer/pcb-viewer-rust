@@ -156,6 +156,11 @@ impl Looks {
 }
 
 /// What a view keeps when its board is loaded again, see `Scene3dView::state`.
+///
+/// What belongs to the parts and not to the view is saved beside it: a section as its
+/// [`SectionPlane`](crate::section::SectionPlane) or with the `ReviewState` of `ecad-egui`, which has this state and the cut,
+/// and the dimensions as their queries ([`Annotation::query`](crate::measure::Annotation::query)), which
+/// [`Annotations::restore`](crate::measure::Annotations::restore) puts back.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the independent switches of the view"

@@ -132,18 +132,55 @@ impl Annotations {
     /// Adds one, and gives its number.
     pub fn add(&mut self, scene: &Scene3dData, measurement: Measurement) -> u64 {
         let stamp = Stamp::of(scene, &measurement.query);
-        self.push(measurement.query.clone(), Ok(measurement), stamp)
+        self.push(measurement.query.clone(), Ok(measurement), Some(stamp))
+    }
+
+    /// Puts back one that was saved, by its [`Annotation::query`], and gives its number. Its value is
+    /// [`MeasureError::Pending`] until [`Self::settle`] or the next frame of a view. Without all of its parts it
+    /// has none, and gets it once they are in the scene.
+    ///
+    /// The instances are those of the scene by their numbers. A part with another revision than the saved one
+    /// makes it [`MeasureError::Stale`] until [`Self::rebind`].
+    pub fn restore(&mut self, query: Query) -> u64 {
+        let id = self.push(query, Err(MeasureError::Pending), None);
+        self.known_for = None;
+        id
+    }
+
+    /// Says that an instance has the geometry that the dimensions were made for, though its revision is
+    /// another: all that name it take the one it has now. Call it for the parts of a loaded scene, and for one that
+    /// comes later when it is there. Tells whether there was one to change.
+    ///
+    /// Only the caller knows whether it is so ([`Query::rebound`]).
+    pub fn rebind(&mut self, scene: &Scene3dData, instance: u32) -> bool {
+        let Some(now) = scene.instance_revision(instance) else {
+            return false;
+        };
+        let mut is_changed = false;
+        for (annotation, made) in self.all.iter_mut().zip(&mut self.made) {
+            let query = &annotation.query;
+            let bound = query.renamed(|of, was| Some((of, if of == instance { now } else { was })));
+            if let Some(bound) = bound.filter(|bound| bound != query) {
+                annotation.query = bound;
+                made.stamp = None;
+                is_changed = true;
+            }
+        }
+        if is_changed {
+            self.known_for = None;
+        }
+        is_changed
     }
 
     fn push(
         &mut self,
         query: Query,
         result: Result<Measurement, MeasureError>,
-        stamp: Stamp,
+        stamp: Option<Stamp>,
     ) -> u64 {
         self.last_id += 1;
         self.made.push(Made {
-            stamp: Some(stamp),
+            stamp,
             is_awaited: false,
         });
         self.all.push(Annotation {
@@ -432,7 +469,7 @@ impl MeasureSession {
         {
             return Err(*problem);
         }
-        let id = stage.dimensions.push(query, result, stamp);
+        let id = stage.dimensions.push(query, result, Some(stamp));
         self.drop_picks();
         Ok(id)
     }

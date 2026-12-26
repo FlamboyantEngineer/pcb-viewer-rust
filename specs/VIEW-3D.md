@@ -48,7 +48,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   says. Nothing is loaded or uploaded again. Build the scene with `show_dnp` so that they are there.
 - **2.8** `state` and `restore` carry the camera, the layers, the switches and the looks of the instances
   (PV-V3D-7) over a reload of its board. With the feature `serde` the state can be saved; what a file lacks has its default.
-
+  A section is saved as a `SectionPlane` or in a `ReviewState`, and dimensions as their queries (PV-MEAS-7.14).
 - **2.9** The instances that `append` adds can be moved, by the host and with handles
   ([ASSEMBLY.md](ASSEMBLY.md)).
 - **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene

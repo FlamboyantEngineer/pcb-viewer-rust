@@ -1050,6 +1050,73 @@ fn what_was_replaced_or_is_not_there_has_no_value() {
     assert_eq!(shown.measure(zero, points), Err(MeasureError::Range));
 }
 
+/// PV-MEAS-7.14
+#[test]
+fn a_saved_dimension_waits_for_its_part_and_has_its_value_once_that_is_there() {
+    let mut first = Shown::new(bench());
+    let face = Subject::Feature(first.face(LEFT, [1.0, 0.0, 0.0]));
+    let gap = Query::new(Quantity::Clearance, [face, first.body(RIGHT)]);
+    let own = Query::new(Quantity::Area, [face]);
+    for query in [&gap, &own] {
+        first.view.annotate(query).unwrap();
+    }
+    let values = |shown: &Shown| {
+        let all = shown.view.annotations().iter();
+        all.map(|a| a.result.clone().map(|m| m.value))
+            .collect::<Vec<_>>()
+    };
+    let saved: Vec<Query> = (first.view.annotations().iter())
+        .map(|a| a.query.clone())
+        .collect();
+    let wanted = values(&first);
+
+    // The parts keep their revisions, and one comes later.
+    let whole = Arc::new(bench());
+    let early = |scene: &Scene3dData| Arc::new(scene.filtered(|m| m.id.instance != RIGHT));
+    let mut shown = Shown::new(Scene3dData::default());
+    shown.view.set_data(early(first.view.data()));
+    let ids: Vec<u64> = (saved.iter())
+        .map(|q| shown.view.restore_annotation(q.clone()))
+        .collect();
+    shown.frame();
+    assert_eq!(
+        values(&shown),
+        [Err(MeasureError::UnknownFeature), wanted[1]]
+    );
+    assert_eq!(shown.view.annotations()[0].query, gap, "to be saved again");
+    shown.view.set_data(Arc::clone(first.view.data()));
+    shown.frame();
+    assert_eq!(values(&shown), wanted);
+    let now: Vec<u64> = shown.view.annotations().iter().map(|a| a.id).collect();
+    assert_eq!(now, ids);
+
+    // They have others, and only the host knows whether they are the same.
+    let mut shown = Shown::new(Scene3dData::default());
+    let mut part = Scene3dData::default();
+    part.append(&block(), &at([-10.0, 0.0, 0.0]), LEFT, 0)
+        .unwrap();
+    shown.view.set_data(Arc::new(part));
+    for query in &saved {
+        shown.view.restore_annotation(query.clone());
+    }
+    shown.frame();
+    assert_eq!(values(&shown)[1], Err(MeasureError::Stale));
+    assert!(shown.view.rebind_annotations(LEFT));
+    assert!(!shown.view.rebind_annotations(LEFT), "it is bound already");
+    assert!(!shown.view.rebind_annotations(RIGHT), "it is not there yet");
+    shown.frame();
+    assert_eq!(values(&shown)[0], Err(MeasureError::UnknownInstance));
+    assert!((values(&shown)[1].unwrap() - wanted[1].unwrap()).abs() < 1e-6);
+    shown.view.set_data(whole);
+    shown.frame();
+    assert_eq!(values(&shown), [Err(MeasureError::Stale); 2]);
+    for instance in [LEFT, RIGHT] {
+        assert!(shown.view.rebind_annotations(instance));
+    }
+    shown.frame();
+    assert_eq!(values(&shown), wanted);
+}
+
 /// PV-MEAS-2.3
 #[test]
 fn moving_a_part_keeps_its_own_dimensions_and_changes_those_to_others() {
