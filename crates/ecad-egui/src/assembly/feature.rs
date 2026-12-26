@@ -249,12 +249,14 @@ const COAT: f64 = 0.4;
 
 type Key = (BufferKey, [u32; 16], [u64; 2]);
 
+#[derive(Clone)]
 struct Known {
     /// Kept so that the address in the key names no other buffer.
     _source: (Arc<[f32]>, Arc<[u32]>),
     topology: Arc<Topology>,
 }
 
+#[derive(Clone)]
 struct Supplied {
     revision: u64,
     /// Shared, so that what is worked out from them can name them by their address.
@@ -265,7 +267,10 @@ struct Supplied {
 
 /// Finds the features of the instances of a scene and keeps them. Copies of a part share the work,
 /// and moving one costs nothing.
-#[derive(Default)]
+///
+/// What it found can be made elsewhere, such as on the thread that loads a part, and be given to a view
+/// with [`Scene3dView::adopt_features`](crate::Scene3dView::adopt_features).
+#[derive(Default, Clone)]
 pub struct Features {
     known: HashMap<Key, Known>,
     supplied: BTreeMap<u32, Supplied>,
@@ -394,6 +399,68 @@ impl Features {
     ) -> Option<Arc<[SuppliedFeature]>> {
         self.supplied(scene, instance)
             .map(|s| Arc::clone(&s.features))
+    }
+
+    /// Whether the faces and edges of a mesh were found before.
+    pub(crate) fn is_known(&self, scene: &Scene3dData, mesh: &CpuMesh) -> bool {
+        let place = scene.place_in_instance(mesh);
+        (self.known).contains_key(&key(mesh, &place, coats(scene, mesh)))
+    }
+
+    /// Takes over the faces and edges that another one found, as far as `scene` has the meshes. What the
+    /// host supplied stays with each.
+    pub(crate) fn absorb(&mut self, scene: &Scene3dData, other: Self) {
+        for (key, known) in other.known {
+            self.known.entry(key).or_insert(known);
+        }
+        self.retain(scene);
+    }
+
+    /// Of how many triangles, or points of a line, a feature is made whose mesh is known.
+    pub(crate) fn size(&mut self, scene: &Scene3dData, id: FeatureId) -> usize {
+        if let FeaturePart::Supplied(number) = id.part {
+            let given = self.given(scene, id.mesh.instance).iter();
+            let found = given.into_iter().find(|f| f.number == number);
+            return found.map_or(0, |f| f.triangles.len() + f.outline.len());
+        }
+        let Some(mesh) = scene.mesh(id.mesh) else {
+            return 0;
+        };
+        let topology = self.topology(scene, mesh);
+        let size = match id.part {
+            FeaturePart::Face(i) => topology.faces.get(i as usize).map(|f| f.triangles.len()),
+            FeaturePart::Edge(i) => topology.edges.get(i as usize).map(|e| e.points.len()),
+            FeaturePart::Supplied(_) => None,
+        };
+        size.unwrap_or_default()
+    }
+
+    /// The meshes whose faces [`Self::face_at`] needs for a triangle: none for one that the host said the
+    /// face of, and for a coating those of the board under it.
+    pub(crate) fn needed_at(
+        &self,
+        scene: &Scene3dData,
+        mesh: MeshId,
+        triangle: u32,
+    ) -> Vec<MeshId> {
+        let key = (mesh.component, mesh.index, triangle);
+        let given = self.supplied(scene, mesh.instance);
+        let Some(hit) = scene.mesh(mesh) else {
+            return Vec::new();
+        };
+        if given.is_some_and(|s| s.faces.contains_key(&key)) {
+            return Vec::new();
+        }
+        if is_body(hit) {
+            return vec![mesh];
+        }
+        let is_under = |m: &&CpuMesh| {
+            m.id.instance == mesh.instance
+                && m.id.component.is_none()
+                && matches!(m.surface, Surface::Laminate | Surface::FlexLaminate)
+        };
+        let under = scene.meshes.iter().filter(is_under);
+        under.map(|m| m.id).collect()
     }
 
     /// The faces and edges of a mesh, found when they are first asked for.

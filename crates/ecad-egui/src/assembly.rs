@@ -68,6 +68,8 @@ pub enum AssemblyError {
     Incompatible,
     /// A source and a target have to be chosen first.
     Incomplete,
+    /// The faces and edges of a large part are being looked for. A later frame has them.
+    Pending,
 }
 
 impl std::fmt::Display for AssemblyError {
@@ -87,6 +89,7 @@ impl std::fmt::Display for AssemblyError {
             Self::Ambiguous => "the triangles fit more than one shape",
             Self::Incompatible => "these two features cannot be aligned with each other",
             Self::Incomplete => "choose a source and a target first",
+            Self::Pending => "its faces and edges are being looked for",
         })
     }
 }

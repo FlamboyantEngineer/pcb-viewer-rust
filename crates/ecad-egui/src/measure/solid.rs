@@ -7,6 +7,7 @@ use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
 use pcb_scene3d::nearest::Soup;
 
+use super::desk::Work;
 use super::{BodyId, MeasureError, Subject};
 use crate::assembly::{
     Feature, FeatureId, FeatureKind, FeaturePart, Features, Shape, SuppliedFeature, Topology,
@@ -415,6 +416,7 @@ enum Key {
     Body(Vec<MeshKey>),
 }
 
+#[derive(Clone)]
 struct Known {
     meshes: Vec<BufferKey>,
     /// Kept so that the addresses in the keys name nothing else.
@@ -428,6 +430,7 @@ struct Known {
 type Buffers = (Arc<[f32]>, Arc<[u32]>);
 
 /// What an address in a [`Key`] belongs to.
+#[derive(Clone)]
 enum Source {
     Feature(#[expect(dead_code, reason = "kept alive, never read")] Arc<Topology>),
     Supplied(#[expect(dead_code, reason = "kept alive, never read")] Arc<[SuppliedFeature]>),
@@ -438,7 +441,13 @@ enum Source {
 /// passes on its way.
 const MOST: usize = 256;
 
+/// What a triangle costs in steps of a search ([`Work`]): to find the faces and edges of its mesh, and
+/// to put it in order.
+const TO_FIND: u64 = 10;
+const TO_ORDER: u64 = 4;
+
 /// How far a mesh may be from what was meant.
+#[derive(Clone)]
 struct Slack {
     grain: f64,
     chord: f64,
@@ -447,7 +456,7 @@ struct Slack {
 }
 
 /// The geometry that was asked for before.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Solids {
     known: HashMap<Key, Known>,
     /// Counts the questions, to tell which solid was not asked for the longest.
@@ -532,6 +541,85 @@ impl Solids {
         }
         let needed = self.known.values().filter(|k| k.used > before).count();
         self.drop_oldest(MOST / 2 + needed);
+    }
+
+    /// Works out what a value of a subject needs, as far as `work` allows. Says whether there is all of
+    /// it. What cannot be worked out is left for the value to tell.
+    pub fn prepare(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        subject: &Subject,
+        work: &mut Work,
+    ) -> bool {
+        let count = |n: usize| 1 + n as u64;
+        let find = |features: &mut Features, mesh: &CpuMesh, work: &mut Work| {
+            let is_there = !crate::assembly::is_body(mesh) || features.is_known(scene, mesh);
+            let may = is_there || work.takes(TO_FIND * count(mesh.indices.len() / 3));
+            if may && !is_there {
+                features.topology(scene, mesh);
+            }
+            may
+        };
+        match subject {
+            Subject::Point(_) => true,
+            Subject::Spot(id, _) | Subject::Feature(id) | Subject::Axis(id) => {
+                let is_given = matches!(id.part, FeaturePart::Supplied(_));
+                let mesh = scene.mesh(id.mesh).filter(|_| !is_given);
+                if !mesh.is_none_or(|mesh| find(features, mesh, work)) {
+                    return false;
+                }
+                let Some((key, _)) = Self::feature_key(scene, features, *id) else {
+                    return true;
+                };
+                let size = features.size(scene, *id);
+                if !self.known.contains_key(&key) {
+                    if !work.takes(TO_ORDER * count(size)) {
+                        return false;
+                    }
+                    // It is kept, or the value says what is wrong.
+                    drop(self.feature(scene, features, *id));
+                }
+                true
+            }
+            Subject::Body(id) => {
+                let Ok(meshes) = Self::meshes(scene, *id) else {
+                    return true;
+                };
+                if self.known.contains_key(&Self::body_key(scene, &meshes)) {
+                    return true;
+                }
+                let mut all = 0;
+                for mesh in &meshes {
+                    let size = count(mesh.indices.len() / 3);
+                    all += size;
+                    if self.slacks.contains_key(&mesh_key(scene, mesh)) {
+                        continue;
+                    }
+                    if !find(features, mesh, work) || !work.takes(TO_ORDER * size) {
+                        return false;
+                    }
+                    self.slack(scene, features, mesh);
+                }
+                if !work.takes(TO_ORDER * all) {
+                    return false;
+                }
+                drop(self.body(scene, features, *id));
+                true
+            }
+        }
+    }
+
+    /// Takes over what others have and these do not.
+    pub fn absorb(&mut self, other: Self) {
+        for (key, mut known) in other.known {
+            // The times of the other are not those of this one.
+            known.used = self.now;
+            self.known.entry(key).or_insert(known);
+        }
+        for (key, slack) in other.slacks {
+            self.slacks.entry(key).or_insert(slack);
+        }
     }
 
     fn get(&mut self, key: &Key) -> Option<Arc<Solid>> {

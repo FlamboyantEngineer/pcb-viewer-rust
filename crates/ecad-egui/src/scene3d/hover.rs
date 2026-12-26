@@ -2,20 +2,23 @@
 
 use std::cell::LazyCell;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use ecad_field::Transform;
-use ecad_field::geometry::{V3, add, scaled, sub};
+use ecad_field::geometry::V3;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Color32, Context, Painter, Pos2, Rect, Response, Shape, Stroke, Vec2};
 
 use super::edit::DARK;
-use super::gizmo::along_segment;
 use super::instance::corners;
-use super::{Filter, MeshId, PickKey, Remembered, Scene3dView};
+use super::{CpuMesh, Filter, MeshId, PickKey, Remembered, Scene3dData, Scene3dView};
 use crate::assembly::{
     AssemblyError, Drawn, Feature, FeatureFilter, FeatureId, FeatureKind, FeaturePart, Features,
     SuppliedFeature, is_body,
 };
+use crate::background::{Background, Progress, Wake};
+use crate::field::pick::Candidate;
+use crate::measure::REST;
 
 /// How near to an edge the pointer finds it, in points: while faces can be found too, and alone.
 const EDGE_REACH: [f32; 2] = [6.0, 11.0];
@@ -53,6 +56,7 @@ const PICTURES: usize = 16;
 pub(super) struct Finder {
     pub features: Features,
     last: LastFound,
+    preparing: Preparing,
     /// Those of the features that are painted, the last used at the end.
     pictures: Vec<Picture>,
 }
@@ -63,12 +67,138 @@ impl Finder {
         self.pictures.clear();
         self.last.forget();
     }
+
+    /// Keeps looking for the faces and edges that the last question lacked.
+    pub(super) fn keep_on(&mut self) {
+        self.preparing.is_asked = true;
+    }
+
+    /// Whether the faces and edges of a mesh are known or found within this frame. Otherwise they are
+    /// looked for in the next ones.
+    fn is_ready(&mut self, data: &Scene3dData, mesh: &CpuMesh) -> bool {
+        if self.features.is_known(data, mesh) {
+            return true;
+        }
+        let size = mesh.indices.len() / 3;
+        let fits = size <= self.preparing.left;
+        if fits {
+            self.preparing.left -= size;
+        } else if !self.preparing.wanted.contains(&mesh.id) {
+            self.preparing.wanted.push(mesh.id);
+        }
+        fits
+    }
+
+    /// Begins a frame: takes what a thread found and starts with the next large mesh. Says whether
+    /// there is something new.
+    fn turn(&mut self, data: &Arc<Scene3dData>, wake: &Wake) -> bool {
+        let preparing = &mut self.preparing;
+        preparing.left = PER_FRAME;
+        if !std::mem::take(&mut preparing.is_asked) {
+            preparing.wanted.clear();
+        }
+        let mut is_new = false;
+        if let Some(thread) = &preparing.thread {
+            match thread.fetch() {
+                Progress::Running => return false,
+                Progress::Ended(Some(found)) => {
+                    self.features.absorb(data, found);
+                    is_new = true;
+                }
+                // It broke off. Here the fault shows as it does in any call.
+                Progress::Ended(None) => preparing.has_threads = false,
+            }
+            preparing.thread = None;
+        }
+        let first = preparing.wanted.first().copied();
+        preparing.wanted.retain(|id| {
+            let mesh = data.mesh(*id);
+            mesh.is_some_and(|mesh| !self.features.is_known(data, mesh))
+        });
+        let next = preparing.wanted.first().copied();
+        let Some(id) = next else {
+            preparing.turns = 0;
+            return is_new;
+        };
+        preparing.turns = if next == first {
+            preparing.turns + 1
+        } else {
+            0
+        };
+        if preparing.has_threads {
+            let data = Arc::clone(data);
+            let find = move |_: &AtomicBool| {
+                let mut features = Features::default();
+                if let Some(mesh) = data.mesh(id) {
+                    features.topology(&data, mesh);
+                }
+                features
+            };
+            preparing.thread = Background::start("features", find, Arc::clone(wake));
+            preparing.has_threads = preparing.thread.is_some();
+        }
+        // Without threads it holds up one frame, but not for a pointer that is on its way elsewhere.
+        if !preparing.has_threads
+            && preparing.turns > REST
+            && let Some(mesh) = data.mesh(id)
+        {
+            self.features.topology(data, mesh);
+            is_new = true;
+        }
+        is_new
+    }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many points [`Scene3dView::nearest_on`] has put on the screen.
-    static SEEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// The faces and edges of parts that are too large to look for them within a frame.
+struct Preparing {
+    /// The meshes that the last search could not look at, the one under the pointer first.
+    wanted: Vec<MeshId>,
+    /// Whether something asked since the last frame.
+    is_asked: bool,
+    /// For how many frames the first of `wanted` was asked for.
+    turns: u32,
+    /// How many triangles may still be looked at in this frame.
+    left: usize,
+    thread: Option<Background<Features>>,
+    has_threads: bool,
+}
+
+/// How many triangles are looked at in a frame at most, unless there is no other way.
+const PER_FRAME: usize = 5000;
+
+impl Default for Preparing {
+    fn default() -> Self {
+        Self {
+            wanted: Vec::new(),
+            is_asked: false,
+            turns: 0,
+            left: PER_FRAME,
+            thread: None,
+            has_threads: true,
+        }
+    }
+}
+
+/// Counts quick clicks at one place as one.
+#[derive(Default)]
+pub(super) struct Clicks {
+    /// Where the last click was.
+    last: Option<Pos2>,
+}
+
+/// How near two clicks are to be at one place, in points.
+const SAME_PLACE: f32 = 6.0;
+
+impl Clicks {
+    /// Where a click was in this frame, but not the second or third one in quick succession at one
+    /// place. Those at different places are each one of their own.
+    pub fn next(&mut self, response: &Response) -> Option<Pos2> {
+        let at = (response.interact_pointer_pos()).filter(|_| response.clicked())?;
+        let before = self.last.replace(at);
+        let is_same = before.is_some_and(|before| before.distance(at) < SAME_PLACE);
+        let is_quick = response.double_clicked() || response.triple_clicked();
+        (!(is_quick && is_same)).then_some(at)
+    }
 }
 
 impl Scene3dView {
@@ -147,18 +277,65 @@ impl Scene3dView {
         at: Pos2,
         filter: FeatureFilter,
     ) -> Found {
+        self.finder.keep_on();
         let key = (self.solid_key(rect, shown, at), filter);
         if let Some(found) = self.finder.last.get(&key) {
             return found;
         }
         let found = self.look_for(rect, shown, at, filter);
+        if found == Err(AssemblyError::Pending) {
+            return found;
+        }
+        // It is forgotten when a part that could not be looked at yet is ready.
         self.finder.last.put(key, found)
     }
 
+    /// Takes the faces and edges of parts that were found elsewhere, such as on the thread that loaded
+    /// them: call [`Features::all`] there for each instance of the same meshes. The view then need not
+    /// look for them when the pointer comes to a large part for the first time. Those of meshes that
+    /// [`Self::data`] does not have are left out, and features that were supplied go with
+    /// [`Self::supply_features`].
+    pub fn adopt_features(&mut self, features: Features) {
+        self.finder.features.absorb(&self.data, features);
+        self.finder.last.forget();
+        self.measuring.forget_last();
+    }
+
+    /// Takes what threads have ready for this frame, and begins with what comes next.
+    pub(super) fn begin_work(&mut self, ctx: &Context) {
+        let ctx = ctx.clone();
+        let wake: Wake = Arc::new(move || ctx.request_repaint());
+        if self.finder.turn(&self.data, &wake) {
+            self.finder.last.forget();
+            self.measuring.forget_last();
+        }
+        let (tool, mut site) = self.measure_site();
+        tool.turn(&mut site, &wake);
+    }
+
+    /// Asks for another frame while there is work that no thread does.
+    pub(super) fn end_work(&self, ctx: &Context) {
+        let preparing = &self.finder.preparing;
+        let is_waiting = preparing.thread.is_none() && !preparing.wanted.is_empty();
+        if is_waiting || self.measuring.tool.wants_frame() {
+            ctx.request_repaint();
+        }
+    }
+
     fn look_for(&mut self, rect: Rect, shown: &Filter, at: Pos2, filter: FeatureFilter) -> Found {
+        self.finder.preparing.wanted.clear();
         if filter != FeatureFilter::Faces {
             let reach = EDGE_REACH[usize::from(filter == FeatureFilter::Edges)];
-            if let Some(id) = self.edge_at(rect, shown, at, reach) {
+            let edge = self.edge_at(rect, shown, at, reach);
+            if !self.finder.preparing.wanted.is_empty() {
+                let hit = self.solid(rect, shown, at).and_then(|hit| hit.mesh);
+                let wanted = &mut self.finder.preparing.wanted;
+                if let Some(first) = wanted.iter().position(|id| Some(*id) == hit) {
+                    wanted.swap(0, first);
+                    return Err(AssemblyError::Pending);
+                }
+            }
+            if let Some(id) = edge {
                 return self.feature(id).map(Some);
             }
         }
@@ -172,41 +349,16 @@ impl Scene3dView {
         let (Some(mesh), false) = (hit.mesh, hit.cut_face) else {
             return Ok(None);
         };
-        let features = &mut self.finder.features;
-        let face = features.face_at(&self.data, mesh, hit.primitive, hit.world)?;
-        Ok(self.is_shown(face.id, shown).then_some(face))
-    }
-
-    /// Screen position of a point and its depth, for a place between two of them.
-    pub(super) fn seen_at(&self, p: V3) -> Option<(Pos2, f32)> {
-        let (_, m) = self.last;
-        let q = p.map(|v| v as f32);
-        let w = m[3] * q[0] + m[7] * q[1] + m[11] * q[2] + m[15];
-        Some((self.project(q)?, w))
-    }
-
-    /// The place of a line, given in the frame that `place` moves, that is nearest to a point of the
-    /// screen, and how far it is from that.
-    pub(super) fn nearest_on(&self, line: &[V3], place: &Transform, at: Pos2) -> Option<(f32, V3)> {
-        let mut best: Option<(f32, V3)> = None;
-        let mut before = None;
-        for p in line {
-            #[cfg(test)]
-            SEEN.set(SEEN.get() + 1);
-            let b = place.point(*p);
-            let here = self.seen_at(b).map(|seen| (b, seen));
-            if let (Some((a, (p, near))), Some((b, (q, far)))) = (before, here) {
-                let (nearest, t) = along_segment(at, p, q);
-                // Even steps on the screen are longer in space where it is farther.
-                let part = t * near / ((1.0 - t) * far + t * near);
-                let off = nearest.distance(at);
-                if best.is_none_or(|(least, _)| off < least) {
-                    best = Some((off, add(a, scaled(sub(b, a), f64::from(part)))));
-                }
-            }
-            before = here;
+        let (finder, data) = (&mut self.finder, &self.data);
+        let mut is_ready = true;
+        for id in finder.features.needed_at(data, mesh, hit.primitive) {
+            is_ready &= data.mesh(id).is_none_or(|m| finder.is_ready(data, m));
         }
-        best
+        if !is_ready {
+            return Err(AssemblyError::Pending);
+        }
+        let face = (finder.features).face_at(data, mesh, hit.primitive, hit.world)?;
+        Ok(self.is_shown(face.id, shown).then_some(face))
     }
 
     /// The nearest edge to a point of the screen that nothing hides.
@@ -219,7 +371,8 @@ impl Scene3dView {
         }
         let mut near: Vec<Near> = Vec::new();
         let data = Arc::clone(&self.data);
-        let mut features = std::mem::take(&mut self.finder.features);
+        // Taken out so that the view can be asked meanwhile.
+        let mut finder = std::mem::take(&mut self.finder);
         let mut look = |id: FeatureId, points: &[V3], place: &Transform, view: &Self| {
             if let Some((off, place)) = view.nearest_on(points, place, at)
                 && off <= reach
@@ -227,13 +380,17 @@ impl Scene3dView {
                 near.push(Near { off, id, place });
             }
         };
+        let rigid = |instance: u32| {
+            data.instance_pose(instance)?;
+            let revision = data.instance_revision(instance)?;
+            Some((data.instance_transform(instance), revision))
+        };
         for instance in data.instances() {
-            if data.instance_pose(instance).is_none() {
+            let mut given = finder.features.given_edges(&data, instance).peekable();
+            let Some((place, revision)) = given.peek().and_then(|_| rigid(instance)) else {
                 continue;
-            }
-            let place = data.instance_transform(instance);
-            let revision = data.instance_revision(instance).unwrap_or_default();
-            for (part, lines) in features.given_edges(&data, instance) {
+            };
+            for (part, lines) in given {
                 let mesh = MeshId {
                     instance,
                     ..MeshId::default()
@@ -247,27 +404,39 @@ impl Scene3dView {
                     look(id, line, &place, self);
                 }
             }
-            let meshes = data.meshes.iter().filter(|m| m.id.instance == instance);
-            for mesh in meshes.filter(|m| is_body(m) && shown.has(m)) {
-                let (low, high) = mesh.bounds;
-                let (low, high) = (low.map(f64::from), high.map(f64::from));
-                if !self.is_near(low, high, &Transform::IDENTITY, at, reach) {
-                    continue;
-                }
-                let topology = features.topology(&data, mesh);
-                let near = |low, high| self.is_near(low, high, &place, at, reach);
-                for i in topology.edges_near(near) {
-                    let edge = &topology.edges[i];
-                    let id = FeatureId {
-                        mesh: mesh.id,
-                        revision,
-                        part: FeaturePart::Edge(i as u32),
-                    };
-                    look(id, &edge.points, &place, self);
-                }
+        }
+        // The meshes of an instance follow each other, so its place is looked up once.
+        let mut last = None;
+        for mesh in data.meshes.iter().filter(|m| is_body(m) && shown.has(m)) {
+            let (low, high) = mesh.bounds;
+            let (low, high) = (low.map(f64::from), high.map(f64::from));
+            if !self.is_near(low, high, &Transform::IDENTITY, at, reach) {
+                continue;
+            }
+            let instance = mesh.id.instance;
+            let (_, found) = match last {
+                Some(known @ (of, _)) if of == instance => known,
+                _ => *last.insert((instance, rigid(instance))),
+            };
+            let Some((place, revision)) = found else {
+                continue;
+            };
+            if !finder.is_ready(&data, mesh) {
+                continue;
+            }
+            let topology = finder.features.topology(&data, mesh);
+            let near = |low, high| self.is_near(low, high, &place, at, reach);
+            for i in topology.edges_near(near) {
+                let edge = &topology.edges[i];
+                let id = FeatureId {
+                    mesh: mesh.id,
+                    revision,
+                    part: FeaturePart::Edge(i as u32),
+                };
+                look(id, &edge.points, &place, self);
             }
         }
-        self.finder.features = features;
+        self.finder = finder;
         // What the host gave stands for the edge found at the same place.
         let rank = |n: &Near| {
             let given = matches!(n.id.part, FeaturePart::Supplied(_));
@@ -277,14 +446,41 @@ impl Scene3dView {
         let frame = self.solid_frame();
         let surfaces = LazyCell::new(|| frame.candidates(&data, shown));
         near.into_iter().take(TRIED).find_map(|n| {
-            let clip = data.mesh(n.id.mesh).and_then(|m| self.cuts.frame.of(m));
-            if clip.is_some_and(|c| c.removes(n.place)) || !self.is_shown(n.id, shown) {
-                return None;
-            }
-            let (grain, _) = self.grain_at(rect, n.place)?;
-            self.sees(&surfaces, n.place, BEHIND + 2.0 * grain)
+            self.sees_feature(rect, shown, n.id, n.place, || &surfaces)
                 .then_some(n.id)
         })
+    }
+
+    /// Whether a place on a feature can be seen, by the rules for surfaces: its part is shown, no cut took
+    /// the place away and nothing opaque of `surfaces` is before it.
+    fn sees_feature<'a>(
+        &mut self,
+        rect: Rect,
+        shown: &Filter,
+        id: FeatureId,
+        place: V3,
+        surfaces: impl FnOnce() -> &'a [Candidate<'a>],
+    ) -> bool {
+        let clip = self.data.mesh(id.mesh);
+        let clip = clip.and_then(|m| self.cuts.frame.of(m));
+        if clip.is_some_and(|c| c.removes(place)) || !self.is_shown(id, shown) {
+            return false;
+        }
+        self.grain_at(rect, place)
+            .is_some_and(|(grain, _)| self.sees(surfaces(), place, BEHIND + 2.0 * grain))
+    }
+
+    /// [`Self::sees_feature`] for one place.
+    pub(super) fn is_place_seen(
+        &mut self,
+        rect: Rect,
+        shown: &Filter,
+        id: FeatureId,
+        place: V3,
+    ) -> bool {
+        let (frame, data) = (self.solid_frame(), Arc::clone(&self.data));
+        let surfaces = LazyCell::new(|| frame.candidates(&data, shown));
+        self.sees_feature(rect, shown, id, place, || &surfaces)
     }
 
     /// Whether a box in the frame that `place` moves comes within reach of a point of the screen.
@@ -360,24 +556,52 @@ impl Scene3dView {
             color: fill,
         };
         let is_seen = |t: &&[u32; 3]| t.iter().all(|i| corners[*i as usize].is_some());
-        let mut shapes = vec![Shape::mesh(Mesh {
+        let mut fill = Mesh {
             indices: (drawn.fill.iter().filter(is_seen).flatten().copied()).collect(),
             vertices: corners.iter().map(vertex).collect(),
             ..Mesh::default()
-        })];
+        };
+        // Of one that reaches behind the eye the part before it.
+        for triangle in drawn.fill.iter().filter(|t| !is_seen(t)) {
+            let whole = triangle.map(|i| place.point(drawn.corners[i as usize]));
+            let part = self.project_polygon(&whole);
+            let first = fill.vertices.len() as u32;
+            (fill.vertices).extend(part.iter().map(|p| vertex(&Some(*p))));
+            for i in 2..part.len() as u32 {
+                fill.add_triangle(first, first + i - 1, first + i);
+            }
+        }
+        let mut shapes = vec![Shape::mesh(fill)];
         let width = match feature.kind {
             FeatureKind::Face => 1.5,
             FeatureKind::Edge => 3.5,
         };
-        for line in &drawn.lines {
-            let points: Vec<Option<Pos2>> = line.iter().map(seen).collect();
-            for part in points.split(Option::is_none).filter(|p| p.len() > 1) {
-                let part: Vec<Pos2> = part.iter().flatten().copied().collect();
-                if feature.kind == FeatureKind::Edge {
-                    shapes.push(Shape::line(part.clone(), Stroke::new(width + 2.0, DARK)));
-                }
-                shapes.push(Shape::line(part, Stroke::new(width, color)));
+        let mut draw = |line: Vec<Pos2>| {
+            if line.len() < 2 {
+                return;
             }
+            if feature.kind == FeatureKind::Edge {
+                shapes.push(Shape::line(line.clone(), Stroke::new(width + 2.0, DARK)));
+            }
+            shapes.push(Shape::line(line, Stroke::new(width, color)));
+        };
+        for line in &drawn.lines {
+            let mut run: Vec<Pos2> = Vec::new();
+            for pair in line.windows(2) {
+                let ends = [pair[0], pair[1]].map(|p| place.point(p));
+                let Some(([from, to], part)) = self.project_part(ends) else {
+                    draw(std::mem::take(&mut run));
+                    continue;
+                };
+                if run.is_empty() {
+                    run.push(from);
+                }
+                run.push(to);
+                if part[1] < 1.0 {
+                    draw(std::mem::take(&mut run));
+                }
+            }
+            draw(run);
         }
         shapes
     }
@@ -386,7 +610,7 @@ impl Scene3dView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene3d::Scene3dData;
+    use crate::scene3d::screen::SEEN;
     use ecad_model::Board;
     use egui::vec2;
     use pcb_scene3d::loaders::NoModels;
@@ -420,7 +644,7 @@ mod tests {
         let mut data = Scene3dData::default();
         (data.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
         let mut view = Scene3dView::new(Arc::new(data));
-        let ctx = egui::Context::default();
+        let ctx = Context::default();
         for _ in 0..2 {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
@@ -454,5 +678,69 @@ mod tests {
             let is_edge = found.unwrap().unwrap().kind == FeatureKind::Edge;
             assert_eq!(is_edge, least <= EDGE_REACH[0], "{least} at {x}, {y}");
         }
+    }
+
+    /// Measure mode over a sheet too large for one frame, where there are no threads.
+    fn over_a_large_sheet() -> (Scene3dView, crate::canvas::fixture::Harness) {
+        let mut grid = Body::new("grid", 0);
+        let n = 60_u32;
+        let p = |i: u32, k: u32| [f64::from(i) - 30.0, f64::from(k) - 30.0, 0.0];
+        for i in 0..n {
+            for k in 0..n {
+                grid.triangle(p(i, k), p(i + 1, k), p(i + 1, k + 1));
+                grid.triangle(p(i, k), p(i + 1, k + 1), p(i, k + 1));
+            }
+        }
+        let metal = Material::from_srgb_f32("metal", [0.7, 0.7, 0.75, 1.0], 0.9, 0.3);
+        let part = Scene3dData::from_meshes([(grid, metal)]);
+        assert!(part.triangle_count() > PER_FRAME);
+        let mut scene = Scene3dData::default();
+        (scene.append(&part, &Transform::IDENTITY, 1, 0)).unwrap();
+        let mut view = Scene3dView::new(Arc::new(scene));
+        view.finder.preparing.has_threads = false;
+        view.set_measuring(true);
+        view.measure.quantity = crate::measure::Quantity::Clearance;
+        let mut harness = crate::canvas::fixture::Harness::new();
+        for _ in 0..2 {
+            harness.frame_only(|ui| drop(view.show(ui, &BTreeSet::new())));
+        }
+        (view, harness)
+    }
+
+    /// PV-ASM-7.8
+    #[test]
+    fn without_threads_a_large_part_waits_for_a_pointer_that_rests() {
+        let (mut view, mut harness) = over_a_large_sheet();
+        let mut frame = |view: &mut Scene3dView, x: f32| {
+            harness.hover(x, 300.0);
+            harness.frame_only(|ui| drop(view.show(ui, &BTreeSet::new())));
+            let state = view.measure_state().unwrap();
+            assert_eq!(
+                state.hovered.is_none(),
+                state.problem == Some(crate::measure::MeasureError::Pending)
+            );
+            state.hovered.is_some()
+        };
+        for i in 0..REST {
+            assert!(!frame(&mut view, 400.0 + i as f32));
+        }
+        let later = (0..5).position(|_| frame(&mut view, 400.0));
+        assert!(later.is_some_and(|n| n > 0));
+        assert_eq!(view.finder.preparing.wanted.len(), 0);
+    }
+
+    /// PV-ASM-7.8
+    #[test]
+    fn a_large_part_beside_the_pointer_is_looked_at_too() {
+        let (mut view, mut harness) = over_a_large_sheet();
+        // Where nothing is hit, and nothing says that something is missing.
+        let at = view.seen([5.0, -30.0, 0.0]).unwrap() + vec2(0.0, 4.0);
+        harness.hover(at.x, at.y);
+        let mut hovered = None;
+        for _ in 0..REST + 5 {
+            harness.frame_only(|ui| drop(view.show(ui, &BTreeSet::new())));
+            hovered = view.measure_state().unwrap().hovered;
+        }
+        assert!(hovered.is_some());
     }
 }

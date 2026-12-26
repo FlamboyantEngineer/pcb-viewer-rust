@@ -603,6 +603,7 @@ impl Scene3dView {
 
         let vp = self.view_proj(aspect);
         self.last = (rect, vp);
+        self.begin_work(ui.ctx());
         if !is_captured && !is_choosing {
             let pointer = response.hover_pos().filter(|_| !response.dragged());
             let click = (response.interact_pointer_pos()).filter(|_| response.clicked());
@@ -616,6 +617,7 @@ impl Scene3dView {
         if !is_captured {
             self.measure_pointer(ui, rect, &filter, &response);
         }
+        self.end_work(ui.ctx());
         ui.painter().rect_filled(rect, 0.0, self.background);
         if response.clicked()
             && !is_captured
@@ -672,7 +674,7 @@ impl Scene3dView {
         self.paint_editing(&ui.painter_at(rect), rect);
         ev.assembly = std::mem::take(&mut self.assembly_events);
         self.paint_measurements(&ui.painter_at(rect), rect);
-        ev.measure = std::mem::take(&mut self.measuring.events);
+        ev.measure = std::mem::take(&mut self.measuring.tool.events);
         self.paint_cube(ui, rect);
         let placed: Vec<_> = overlays.iter().map(|o| self.place_overlay(o)).collect();
         let top_at = |p: Pos2| {

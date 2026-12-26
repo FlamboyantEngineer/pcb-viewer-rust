@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use ecad_field::Transform;
 use ecad_field::geometry::{V3, add, cross, dot, length, scaled, sub, unit};
-use pcb_scene3d::nearest::{Soup, nearest};
+use pcb_scene3d::nearest::Soup;
 
+use super::desk::Work;
 use super::solid::{DIGITS, Solid, Solids, range, rounding, stretch};
 use super::{
     Anchor, BodyId, BodyPart, Detail, Direction, MeasureError, Measurement, Method, Quantity,
@@ -52,9 +53,12 @@ enum Side {
 }
 
 /// Answers queries, and keeps the geometry it had to work out. Moving instances costs no new work.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Measurer {
     solids: Solids,
+    /// How often a value was asked for.
+    #[cfg(test)]
+    pub(super) asked: usize,
 }
 
 impl std::fmt::Debug for Measurer {
@@ -75,13 +79,61 @@ impl Measurer {
     /// count.
     ///
     /// # Errors
-    /// Every [`MeasureError`] but [`MeasureError::Off`]. There is never a value for a subject that
+    /// Every [`MeasureError`] but [`MeasureError::Off`] and [`MeasureError::Pending`]. There is never a value for a subject that
     /// was replaced or that is not known well enough to say what it is.
     pub fn measure(
         &mut self,
         scene: &Scene3dData,
         features: &mut Features,
         query: &Query,
+    ) -> Result<Measurement, MeasureError> {
+        self.answer(scene, features, query, &mut Work::default())
+    }
+
+    /// The same as far as `work` allows, and [`MeasureError::Pending`] when that is not enough. What was
+    /// found until then is kept, and the next call with the same `work` goes on from there.
+    pub(super) fn measure_within(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        query: &Query,
+        work: &mut Work,
+    ) -> Result<Measurement, MeasureError> {
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
+        work.begin();
+        // Two that are one thing have no value, whatever they are made of.
+        let is_one = matches!(query.subjects.as_slice(), [a, b] if overlap(a, b));
+        let direction = match query.quantity {
+            Quantity::Along(Direction::Feature(id)) => Some(Subject::Feature(id)),
+            _ => None,
+        };
+        for subject in query.subjects.iter().chain(&direction) {
+            // What is wrong with a subject the value says.
+            if is_one || !self.solids.prepare(scene, features, subject, work) {
+                break;
+            }
+        }
+        let answer = if work.has_run_out() {
+            Err(MeasureError::Pending)
+        } else {
+            self.answer(scene, features, query, work)
+        };
+        // Where a part of the answer may be missing, it was left out.
+        if work.has_run_out() {
+            return Err(MeasureError::Pending);
+        }
+        answer
+    }
+
+    fn answer(
+        &mut self,
+        scene: &Scene3dData,
+        features: &mut Features,
+        query: &Query,
+        work: &mut Work,
     ) -> Result<Measurement, MeasureError> {
         let (least, most) = query.quantity.subjects();
         if !(least..=most).contains(&query.subjects.len()) {
@@ -91,6 +143,7 @@ impl Measurer {
             solids: &mut self.solids,
             scene,
             features,
+            work,
         };
         let found = match (query.quantity, query.subjects.as_slice()) {
             (Quantity::Area, faces) => ask.area(faces),
@@ -125,6 +178,12 @@ impl Measurer {
         Ok(measurement)
     }
 
+    /// Takes over what another one worked out, as far as `scene` still has it.
+    pub(super) fn absorb(&mut self, scene: &Scene3dData, other: Self) {
+        self.solids.absorb(other.solids);
+        self.solids.retain(scene);
+    }
+
     /// Drops what was not asked for the longest once much is kept, but nothing of the subjects `held`.
     pub(crate) fn trim<'a>(
         &mut self,
@@ -151,6 +210,7 @@ impl Measurer {
             solids: &mut self.solids,
             scene,
             features,
+            work: &mut Work::default(),
         };
         let accepted = match quantity {
             Quantity::Distance => ask.point(subject).map(|_| ()),
@@ -344,6 +404,7 @@ struct Ask<'a> {
     solids: &'a mut Solids,
     scene: &'a Scene3dData,
     features: &'a mut Features,
+    work: &'a mut Work,
 }
 
 impl Ask<'_> {
@@ -536,13 +597,10 @@ impl Ask<'_> {
             _ => {}
         }
         let ((solid_a, at_a), (solid_b, at_b)) = (self.solid(a)?, self.solid(b)?);
-        let found = nearest(
-            &solid_a.soup,
-            at_a.is.matrix(),
-            &solid_b.soup,
-            at_b.is.matrix(),
-        )
-        .ok_or(MeasureError::NoGeometry)?;
+        let found = self.work.nearest(
+            (&solid_a.soup, at_a.is.matrix()),
+            (&solid_b.soup, at_b.is.matrix()),
+        )?;
         let mut between = Gap::new(
             found.distance,
             found.a,
@@ -567,13 +625,11 @@ impl Ask<'_> {
         let (line, tilt) = self.axis(id)?;
         let (solid, at) = self.solid(other)?;
         let bounds = solid.soup.bounds().ok_or(MeasureError::NoGeometry)?;
-        let found = nearest(
-            &stick(line.is, reach, bounds, &at.is),
-            Transform::IDENTITY.matrix(),
-            &solid.soup,
-            at.is.matrix(),
-        )
-        .ok_or(MeasureError::NoGeometry)?;
+        let axis = stick(line.is, reach, bounds, &at.is);
+        let found = self.work.nearest(
+            (&axis, Transform::IDENTITY.matrix()),
+            (&solid.soup, at.is.matrix()),
+        )?;
         let tolerance = line.tolerance + at.tolerance + swing(line.is, found.a, tilt);
         let method = line.method.max(at.method);
         Ok(Gap::new(

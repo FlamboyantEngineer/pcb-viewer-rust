@@ -20,6 +20,8 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
 - **1.4** `nearest_within` gives nothing past a limit and can be stopped; `pairs_within` gives every pair of
   triangles within a distance; `Soup::nearest_to` the place nearest to a point; `Soup::search` the triangles
   in boxes that the caller accepts.
+- **1.5** A `Search` does what `nearest` does in pieces of about as many steps as it is given, and ends with
+  the same pair.
 
 ## PV-MEAS-2 Queries and values
 
@@ -107,15 +109,30 @@ Sources: `crates/pcb-scene3d/src/nearest.rs`, `crates/ecad-egui/src/measure.rs`,
   The triangles of a body or a face are put in order when a value needs them, not when the pointer passes
   over it.
 - **7.3** Escape drops the picks and keeps the dimensions. With nothing picked the key is left to the host.
-- **7.4** For an area each click adds a face or takes it out again. Enter, or `finish_measuring`, ends it.
+- **7.4** For an area each click adds a face or takes it out again (`Dropped`). Enter, or `finish_measuring`, ends it.
 - **7.5** A pick that cannot be measured is refused with its reason, and the picks before it stay.
-- **7.6** Only what is shown can be picked. `measure_now` and dimensions do not depend on layers, the cut
+- **7.6** Only what is shown can be picked. An end or the middle of an edge is taken only where it can be seen
+  itself: not where the cut took it away or something opaque is before it. The edge is picked then. `measure_now` and dimensions do not depend on layers, the cut
   or the camera. A part that the host took out of the scene has no value until it is back.
 - **7.7** Dragging and scrolling move the camera, and a click selects no component. An
-  alignment of assembly editing comes first; the handles of the selected instance are away meanwhile. Two clicks
-  in quick succession pick twice, unless they are at one place.
+  alignment of assembly editing comes first; the handles of the selected instance are away meanwhile. Clicks
+  in quick succession pick once each, but two or three at one place count as one.
 - **7.8** For a clearance the pointer finds the ends of straight edges, edges and faces, and the picture has
-  the distance, its parts along X, Y and Z and the one of 3.6 with its name.
+  the distance, its parts along X, Y and Z and the one of 3.6 with its name. `MeasureState::prompt` says what
+  comes next, in the words of the filter that is set.
+- **7.9** Nothing large holds up a frame. A dimension is measured again only when an instance of its
+  subjects moved or has other geometry. A value that takes more than some milliseconds is worked out on a
+  thread, and on the web, which has one, in pieces: one for each frame, where a step that cannot be divided
+  waits until the same is asked for in more than ten frames. Until then the dimension is `Pending`. Its last value is in
+  `Annotation::earlier` and is drawn faint, as what it was. The value of the place where a part comes to
+  rest always follows. A click that completes a dimension puts it on the picture at once and `Measured`
+  comes with the value; if there is none, the dimension goes and `Refused` says why. `measure_now` and
+  `annotate` wait for the value. A pointer on a part whose faces and edges are not known yet (PV-ASM-7.8)
+  finds `Pending`.
+- **7.10** Lines are cut at the eye and at the border of the picture, for drawing and for picking alike, so
+  an edge with an end behind the eye is found, marked and measured. A dimension has its text at the middle
+  of the part that is in the picture, and none when nothing of it is.
+- **7.11** Texts make room for each other within the picture, first upward and then downward.
 
 `Scene3dEvents::measure` tells the host of picks, refusals, dimensions and cancelling. A host that keeps
 dimensions saves `Annotation::query` in a form of its own and gives it back to `annotate`; revisions
