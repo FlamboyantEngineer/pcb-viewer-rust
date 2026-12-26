@@ -25,7 +25,7 @@ const NO_WAY: f64 = 0.05;
 const BACK: f64 = 1e6;
 
 /// Where a camera shows the points of the scene.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Lens {
     pub eye: V3,
     /// The directions ahead, to the right and up, of length 1.
@@ -247,6 +247,104 @@ impl Hold {
     }
 }
 
+/// What a hold is on. The directions have length 1.
+#[derive(Debug, Clone, Copy)]
+enum Path {
+    Line {
+        pivot: V3,
+        axis: V3,
+    },
+    Circle {
+        pivot: V3,
+        axis: V3,
+        /// The point of it that was taken.
+        on: V3,
+    },
+}
+
+/// Something in the hand, also while the camera changes: it stays where it is then, and goes on from there
+/// with the pointer.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Held {
+    path: Path,
+    hold: Hold,
+    /// The camera of `hold`.
+    lens: Lens,
+    /// How far it was when `hold` was taken, and how far it is.
+    before: f64,
+    travel: f64,
+    /// Where the pointer was last.
+    at: Spot,
+}
+
+impl Held {
+    fn new(lens: &Lens, path: Path, at: Spot) -> Option<Self> {
+        let hold = match path {
+            Path::Line { pivot, axis } => Hold::along(lens, pivot, axis, at),
+            Path::Circle { pivot, axis, on } => Hold::around(lens, pivot, axis, on, at),
+        };
+        Some(Self {
+            path,
+            hold: hold?,
+            lens: *lens,
+            before: 0.0,
+            travel: 0.0,
+            at,
+        })
+    }
+
+    /// [`Hold::along`].
+    pub fn along(lens: &Lens, pivot: V3, axis: V3, at: Spot) -> Option<Self> {
+        Self::new(lens, Path::Line { pivot, axis }, at)
+    }
+
+    /// [`Hold::around`].
+    pub fn around(lens: &Lens, pivot: V3, axis: V3, on: V3, at: Spot) -> Option<Self> {
+        Self::new(lens, Path::Circle { pivot, axis, on }, at)
+    }
+
+    /// [`Hold::travel`]. `None` too while another camera shows nothing of what is held.
+    pub fn travel(&mut self, lens: &Lens, at: Spot) -> Option<f64> {
+        if *lens != self.lens
+            && let Some(again) = self.again(lens)
+        {
+            *self = again;
+        }
+        self.at = at;
+        if *lens != self.lens {
+            return None;
+        }
+        self.travel = self.before + self.hold.travel(lens, at)?;
+        Some(self.travel)
+    }
+
+    /// The same taken anew by another camera, where the pointer was last.
+    fn again(&self, lens: &Lens) -> Option<Self> {
+        let path = match self.path {
+            Path::Line { .. } => self.path,
+            Path::Circle { pivot, axis, on } => {
+                // Handles have the same size on the screen by every camera.
+                let size = lens.grain(pivot)? / self.lens.grain(pivot)?;
+                let arm = turned(sub(on, pivot), axis, self.travel - self.before);
+                let on = add(pivot, scaled(arm, size));
+                Path::Circle { pivot, axis, on }
+            }
+        };
+        Some(Self {
+            before: self.travel,
+            travel: self.travel,
+            ..Self::new(lens, path, self.at)?
+        })
+    }
+}
+
+/// A direction turned about an axis of length 1.
+pub(super) fn turned(v: V3, axis: V3, degrees: f64) -> V3 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let along = scaled(axis, dot(v, axis) * (1.0 - cos));
+    add(along, add(scaled(v, cos), scaled(cross(axis, v), sin)))
+}
+
 /// The angle about an axis, from `zero`, of the point where a ray meets the plane of the circle. `None`
 /// when that is behind the eye.
 fn angle((pivot, axis, zero): (V3, V3, V3), (origin, dir): (V3, V3)) -> Option<f64> {
@@ -310,12 +408,6 @@ mod tests {
 
     fn off(a: Spot, b: Spot) -> f64 {
         (a[0] - b[0]).hypot(a[1] - b[1])
-    }
-
-    fn turned(v: V3, axis: V3, degrees: f64) -> V3 {
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        let on = scaled(axis, dot(v, axis) * (1.0 - cos));
-        add(on, add(scaled(v, cos), scaled(cross(axis, v), sin)))
     }
 
     /// A line that is seen: the point that was taken stays under the pointer as near as the line allows,

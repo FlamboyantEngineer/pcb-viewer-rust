@@ -147,8 +147,8 @@ impl Scene3dView {
         turn.angles.is_some() || turn.framing.is_some()
     }
 
-    /// Goes on with a turn. It waits while a plane or a part is in the hand, for that follows the pointer
-    /// by the camera it was taken with.
+    /// Goes on with a turn. It waits while a plane or a part is in the hand, so that
+    /// the handle does not leave the pointer.
     pub(super) fn follow_turn(&mut self, ui: &Ui) {
         let mut turn = self.tools.turn.left(&self.camera);
         if self.is_holding() {

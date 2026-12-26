@@ -76,6 +76,9 @@ window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egu
   button is let go then means nothing, also when editing is turned off. A pointer that leaves the window with
   the button down and comes back goes on. A drag ends where the button is let go and a click counts where it is
   made, also when the pointer has moved on within the same frame, as it does in a slow one.
+  When the camera changes during a drag, as by the wheel or by the host with `restore_camera` or another
+  projection, what is held stays where it is and goes on from there with the pointer. After a change by the host
+  the handle may lie beside the pointer.
 - **3.7** The view writes how far a drag has gone beside its handle, in the unit chosen. `drag_state` tells
   it to the host. Other instances, copies of the same board too, stay where they are.
 - **3.8** `AssemblySettings::locked` holds instances in place. They can be selected and aligned with, have

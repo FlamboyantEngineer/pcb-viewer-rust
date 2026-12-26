@@ -12,7 +12,7 @@ use egui::{Align2, Painter, Pos2, Rect, Stroke, vec2};
 
 use super::clicks::PickClicks;
 use super::gizmo::{box_lines, spot};
-use super::hold::Hold;
+use super::hold::Held;
 use super::press::{Grip, Press};
 use super::tool::Tool;
 use super::view::Pass;
@@ -27,7 +27,7 @@ pub(super) struct Drag {
     pub(super) handle: Handle,
     pub(super) start: (Transform, Pose),
     pivot: V3,
-    hold: Hold,
+    hold: Held,
     travel: f64,
     /// Where the instance is shown.
     shown: Pose,
@@ -387,7 +387,9 @@ impl Scene3dView {
     }
 
     pub(super) fn drag_instance(&mut self, rect: Rect, mut drag: Drag, at: Pos2) {
-        let Some(raw) = drag.hold.travel(&self.lens(rect), spot(at)) else {
+        let raw = drag.hold.travel(&self.lens(rect), spot(at));
+        self.tools.hand.press = Press::Instance(drag);
+        let Some(raw) = raw else {
             return;
         };
         let (instance, start, snap) = (drag.instance, drag.start, self.assembly.snap);

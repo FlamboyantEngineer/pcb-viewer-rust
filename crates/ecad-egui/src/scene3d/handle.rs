@@ -6,7 +6,7 @@ use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::edit::write;
 use super::gizmo::{pos, spot};
-use super::hold::{Hold, Lens};
+use super::hold::{Held, Lens, turned};
 use super::instance::corners;
 use super::press::{Grip, Press};
 use super::{HandlesOf, PlaneEvent, Scene3dData, Scene3dLook, Scene3dView};
@@ -104,7 +104,7 @@ pub(super) struct Grab {
     anchor: V3,
     /// Where on its circle a handle that turns was taken.
     swing: f64,
-    hold: Hold,
+    hold: Held,
     travel: f64,
     /// Where the hand has it.
     shown: Plane,
@@ -297,8 +297,8 @@ impl Scene3dView {
         };
         let (plane, middle, lens) = (handle.plane, knob.middle, self.lens(rect));
         let hold = match circle(grip, &plane) {
-            None => Hold::along(&lens, middle, plane.normal(), spot(at)),
-            Some((_, axis)) => Hold::around(&lens, middle, axis, knob.at, spot(at)),
+            None => Held::along(&lens, middle, plane.normal(), spot(at)),
+            Some((_, axis)) => Held::around(&lens, middle, axis, knob.at, spot(at)),
         };
         let Some(hold) = hold else {
             return;
@@ -321,7 +321,9 @@ impl Scene3dView {
     pub(super) fn drag_plane(&mut self, rect: Rect, mut grab: Grab, at: Pos2) {
         let lens = self.lens(rect);
         let snap = self.plane_handle.map(|h| h.snap).unwrap_or_default();
-        let Some(raw) = grab.hold.travel(&lens, spot(at)) else {
+        let raw = grab.hold.travel(&lens, spot(at));
+        self.tools.hand.press = Press::Plane(grab);
+        let Some(raw) = raw else {
             return;
         };
         let (travel, moved) = match circle(grab.grip, &grab.from) {
@@ -331,10 +333,10 @@ impl Scene3dView {
             }
             Some((_, axis)) => {
                 let degrees = snap.turn(raw);
-                let turned = turned_by(&grab.from, grab.anchor, axis, degrees);
+                let now = turned_by(&grab.from, grab.anchor, axis, degrees);
                 // Exactly where it was before the first turn, and not nearly.
-                let is_home = turned.is_some_and(|t| is_same(&t, &grab.home));
-                (degrees, if is_home { Some(grab.home) } else { turned })
+                let is_home = now.is_some_and(|t| is_same(&t, &grab.home));
+                (degrees, if is_home { Some(grab.home) } else { now })
             }
         };
         let moved = if travel == 0.0 {
@@ -515,11 +517,7 @@ fn on_circle(
 
 /// A plane turned about an axis through one of its points.
 fn turned_by(plane: &Plane, pivot: V3, axis: V3, degrees: f64) -> Option<Plane> {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let turn = |v: V3| {
-        let along = scaled(axis, dot(v, axis) * (1.0 - cos));
-        add(along, add(scaled(v, cos), scaled(cross(axis, v), sin)))
-    };
+    let turn = |v: V3| turned(v, axis, degrees);
     let origin = add(pivot, turn(sub(plane.origin(), pivot)));
     Plane::with_u(origin, turn(plane.normal()), turn(plane.u())).ok()
 }

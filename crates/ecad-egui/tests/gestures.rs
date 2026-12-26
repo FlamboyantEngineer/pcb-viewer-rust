@@ -834,6 +834,109 @@ fn a_drag_ends_where_the_button_was_let_go() {
     }
 }
 
+/// What the host does to the camera while something is in the hand.
+fn camera_changes() -> [fn(&mut Scene3dView); 4] {
+    [
+        |view| {
+            let mut camera = view.camera;
+            camera.yaw += 50.0;
+            camera.pitch = 30.0;
+            camera.distance *= 1.7;
+            camera.target[0] += 15.0;
+            view.restore_camera(camera);
+        },
+        |view| {
+            view.camera.projection = match view.camera.projection {
+                Projection::Parallel => Projection::Perspective,
+                Projection::Perspective => Projection::Parallel,
+            };
+        },
+        |view| {
+            let mut goal = view.camera;
+            goal.projection = Projection::Parallel;
+            goal.preset(ViewPreset::Top);
+            view.glide_to(goal);
+        },
+        // The line of X points at the eye.
+        |view| {
+            view.camera.look_from(CubePlace::RIGHT);
+        },
+    ]
+}
+
+/// PV-ASM-3.6
+#[test]
+fn a_part_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
+    for (k, change) in camera_changes().into_iter().enumerate() {
+        for handle in Handle::ALL {
+            let mut shown = Shown::editing();
+            shown.view.assembly.snap = FREE;
+            shown.frame();
+            let at = shown.view.handle_position(handle).unwrap();
+            shown.press(at);
+            let to = at + vec2(30.0, -12.0);
+            shown.to(to);
+            let pose = |shown: &Shown| shown.view.data().instance_pose(1).unwrap();
+            let travel = |shown: &Shown| shown.view.drag_state().unwrap().travel;
+            let (there, before) = (pose(&shown), travel(&shown));
+            assert!(before.abs() > 1.0, "{k} {handle:?}: {before}");
+            change(&mut shown.view);
+            for _ in 0..2 {
+                assert_eq!(shown.frame().assembly, [], "{k} {handle:?}");
+                assert_eq!(pose(&shown), there);
+            }
+            // From there on it follows the hand, a little for a little.
+            let (mut last, mut most) = (before, 0.0_f64);
+            for step in 1..=10_u8 {
+                shown.to(to - vec2(1.0, 1.0) * f32::from(step));
+                let now = travel(&shown);
+                assert!((now - last).abs() < 15.0, "{k} {handle:?}: {last} {now}");
+                most = most.max((now - before).abs());
+                last = now;
+            }
+            assert!(most > 0.1, "{k} {handle:?} stands still");
+            shown.escape();
+            assert_eq!(pose(&shown), Pose::at([-30.0, 0.0, 0.0]));
+        }
+    }
+}
+
+/// PV-ASM-3.6, PV-FIELD-26.4
+#[test]
+fn a_plane_in_the_hand_stays_where_it_is_when_the_host_moves_the_camera() {
+    let start = across([0.0, 0.0, 1.0], [0.3, 0.2, 1.0]);
+    for (k, change) in camera_changes().into_iter().enumerate() {
+        for grip in [PlaneGrip::Move, PlaneGrip::TurnU, PlaneGrip::TurnV] {
+            let handle = PlaneHandle {
+                snap: FREE,
+                ..PlaneHandle::turning(start)
+            };
+            let mut shown = Shown::with_plane(block(50.0, 40.0, -1.0, 3.0), handle);
+            let at = shown.grip(grip);
+            shown.press(at);
+            let to = at + vec2(20.0, 20.0);
+            shown.to(to);
+            let there = shown.plane();
+            assert_ne!(there, start);
+            change(&mut shown.view);
+            for _ in 0..2 {
+                assert_eq!(shown.frame().plane, [], "{k} {grip:?}");
+            }
+            let mut last = there;
+            for step in 1..=10_u8 {
+                shown.to(to - vec2(1.0, 1.0) * f32::from(step));
+                let now = shown.plane();
+                let moved = (now.distance(last.origin()))
+                    .abs()
+                    .max(between(&now, &last));
+                assert!(moved < 10.0, "{k} {grip:?}: {moved}");
+                last = now;
+            }
+            assert_ne!(last, there, "{k} {grip:?} stands still");
+        }
+    }
+}
+
 /// PV-ASM-3.6, PV-ASM-3.8
 #[test]
 fn a_part_in_the_hand_goes_back_when_a_plane_takes_the_place_of_its_handles() {

@@ -3,7 +3,7 @@
 use ecad_field::geometry::{V3, add, dot, scaled};
 use egui::{Align2, FontId, Painter, Pos2, Rect, Stroke};
 
-use super::hold::{Hold, Lens, Spot};
+use super::hold::{Held, Lens, Spot};
 use super::instance::corners;
 use super::{Axis, Handle, Projection, Scene3dLook, Scene3dView};
 
@@ -212,10 +212,10 @@ impl Scene3dView {
     }
 
     /// Takes hold of a handle at a point of the screen.
-    pub(super) fn hold(lens: &Lens, gizmo: &Gizmo, handle: Handle, at: Pos2) -> Option<Hold> {
+    pub(super) fn hold(lens: &Lens, gizmo: &Gizmo, handle: Handle, at: Pos2) -> Option<Held> {
         let (pivot, at) = (gizmo.pivot, spot(at));
         match handle {
-            Handle::Move(axis) => Hold::along(lens, pivot, axis.direction(), at),
+            Handle::Move(axis) => Held::along(lens, pivot, axis.direction(), at),
             Handle::Turn(axis) => {
                 // The middle of the arc, which is in the quarter nearest to the eye.
                 let sight = lens.sight(pivot);
@@ -223,7 +223,7 @@ impl Scene3dView {
                     |v: V3| scaled(v, -dot(v, sight).signum() * std::f64::consts::FRAC_1_SQRT_2);
                 let [u, v] = others(axis).map(near);
                 let on = add(pivot, scaled(add(u, v), gizmo.reach * ARC));
-                Hold::around(lens, pivot, axis.direction(), on, at)
+                Held::around(lens, pivot, axis.direction(), on, at)
             }
             _ => None,
         }
