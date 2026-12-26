@@ -1,11 +1,13 @@
 //! STEP (ISO 10303-21, AP203/AP214/AP242) models: B-rep solids tessellated into meshes.
 //!
-//! Geometry is read and tessellated with the `truck` crates. This module adds what ECAD models
-//! need on top: length units, face and solid colours from `STYLED_ITEM`s, and assembly
+//! The text and its curves and surfaces are read here; the `truck` crates evaluate and tessellate
+//! them. This module adds what ECAD models need on top: length units, face and solid colours from `STYLED_ITEM`s, and assembly
 //! placements from `REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION`, so multi-part
 //! manufacturer models land where they belong.
 
+mod convert;
 mod exchange;
+mod geometry;
 mod parts;
 mod repair;
 mod shell;
@@ -16,6 +18,8 @@ pub(crate) mod text;
 
 #[cfg(test)]
 pub(crate) use exchange::READS;
+use exchange::{EntityInstance, Parameter, Record};
+use geometry::{ElementarySurface, StepSurface};
 use parts::Products;
 pub use parts::{StepPart, parts, recolor};
 
@@ -26,10 +30,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 
 use truck_meshalgo::prelude::*;
-use truck_stepio::r#in::Table;
-use truck_stepio::r#in::alias::{ElementarySurface, Surface as StepSurface};
-use truck_stepio::r#in::ruststep::ast::{DataSection, EntityInstance, Name, Parameter, Record};
-use truck_topology::compress::CompressedFace;
+use truck_topology::compress::{CompressedFace, CompressedShell};
 
 use crate::Material;
 use crate::loaders::{LoadedModel, ModelError};
@@ -159,24 +160,24 @@ struct ShellMesh<'a> {
     instances: &'a [Instance],
 }
 
-/// The records of a STEP file in the form the geometry kernel reads.
+/// The records of a STEP file as [`convert`] reads them.
 #[derive(Debug)]
 struct Records {
-    data: DataSection,
+    entities: Vec<EntityInstance>,
     /// The edges whose curve may go on beyond their vertices.
     trimmed: HashSet<u64>,
 }
 
 impl Records {
     fn read(text: &str) -> Result<Self, ModelError> {
-        let mut data = exchange::read(text).ok_or(ModelError::Damaged)?;
-        let trimmed = repair::simplify_curves(&mut data.entities);
-        if !exchange::geometry_is_sound(&data.entities) {
+        let mut entities = exchange::read(text).ok_or(ModelError::Damaged)?;
+        let trimmed = repair::simplify_curves(&mut entities);
+        if !exchange::geometry_is_sound(&entities) {
             return Err(ModelError::Damaged);
         }
-        repair::normalize_cone_angles(&mut data.entities);
-        repair::normalize_directions(&mut data.entities);
-        Ok(Self { data, trimmed })
+        repair::normalize_cone_angles(&mut entities);
+        repair::normalize_directions(&mut entities);
+        Ok(Self { entities, trimmed })
     }
 }
 
@@ -189,12 +190,9 @@ fn mesh_shells(
     if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 {
         return Err(ModelError::Unknown);
     }
-    let Records { data, trimmed } = records;
-    let index = Index::new(&data.entities);
+    let Records { entities, trimmed } = records;
+    let index = Index::new(entities);
     let fallback = index.length_scale();
-    // A second defence behind `geometry_is_sound`: the geometry kernel unwraps what it reads.
-    let table = catch_unwind(AssertUnwindSafe(|| Table::from_data_section(data)))
-        .map_err(|_| ModelError::Damaged)?;
     let colors = index.colors();
     let placements = index
         .shell_placements(fallback)
@@ -202,10 +200,8 @@ fn mesh_shells(
     let mut triangles = 0usize;
     let nothing = PolygonMesh::default();
 
-    let mut shell_ids: Vec<&u64> = table.shell.keys().collect();
-    shell_ids.sort_unstable();
-    for &id in shell_ids {
-        let converted = shell::convert(&table, &index, trimmed, id);
+    for id in shell::all(&index) {
+        let converted = shell::convert(&index, trimmed, id);
         let outlines = flat_outlines(&converted.shell);
         let unplaced = [Instance::new(fallback)];
         let instances = placements.get(&id).map_or(&unplaced[..], Vec::as_slice);
@@ -279,9 +275,7 @@ fn mesh_shells(
 }
 
 /// The edges of each flat face, which has no point beyond them; `None` for a face of another form.
-fn flat_outlines<C>(
-    shell: &truck_topology::compress::CompressedShell<Point3, C, StepSurface>,
-) -> Vec<Option<Vec<usize>>> {
+fn flat_outlines<C>(shell: &CompressedShell<Point3, C, StepSurface>) -> Vec<Option<Vec<usize>>> {
     let is_flat = |surface: &StepSurface| match surface {
         StepSurface::ElementarySurface(e) => matches!(**e, ElementarySurface::Plane(_)),
         _ => false,
@@ -344,11 +338,7 @@ impl Reach {
 /// The box around the vertices and edges of a meshed shell, grown by its diagonal: a face mesh may
 /// bulge past its trim (a dome, a cylinder) but never this far.
 fn shell_reach(
-    shell: &truck_topology::compress::CompressedShell<
-        Point3,
-        PolylineCurve<Point3>,
-        Option<PolygonMesh>,
-    >,
+    shell: &CompressedShell<Point3, PolylineCurve<Point3>, Option<PolygonMesh>>,
 ) -> Option<Reach> {
     let points = shell
         .vertices
@@ -447,15 +437,12 @@ struct Index<'a> {
 }
 
 fn args(r: &Record) -> &[Parameter] {
-    match &r.parameter {
-        Parameter::List(v) => v,
-        p => std::slice::from_ref(p),
-    }
+    &r.args
 }
 
 fn as_ref(p: &Parameter) -> Option<u64> {
     match p {
-        Parameter::Ref(Name::Entity(i)) => Some(*i),
+        Parameter::Ref(i) => Some(*i),
         _ => None,
     }
 }
@@ -464,18 +451,23 @@ fn as_f64(p: &Parameter) -> Option<f64> {
     match p {
         Parameter::Real(v) => Some(*v),
         Parameter::Integer(v) => Some(*v as f64),
-        Parameter::Typed { parameter, .. } => as_f64(parameter),
+        Parameter::Typed(value) => as_f64(value),
         _ => None,
     }
 }
 
 fn refs(p: &Parameter, out: &mut Vec<u64>) {
     match p {
-        Parameter::Ref(Name::Entity(i)) => out.push(*i),
+        Parameter::Ref(i) => out.push(*i),
         Parameter::List(v) => v.iter().for_each(|q| refs(q, out)),
-        Parameter::Typed { parameter, .. } => refs(parameter, out),
+        Parameter::Typed(value) => refs(value, out),
         _ => {}
     }
+}
+
+/// The entities a record names.
+fn all_refs(r: &Record, out: &mut Vec<u64>) {
+    r.args.iter().for_each(|p| refs(p, out));
 }
 
 impl<'a> Index<'a> {
@@ -486,8 +478,8 @@ impl<'a> Index<'a> {
                 EntityInstance::Simple { id, record } => {
                     records.insert(*id, vec![record]);
                 }
-                EntityInstance::Complex { id, subsuper } => {
-                    records.insert(*id, subsuper.0.iter().collect());
+                EntityInstance::Complex { id, records: parts } => {
+                    records.insert(*id, parts.iter().collect());
                 }
             }
         }
@@ -727,7 +719,7 @@ impl<'a> Index<'a> {
 
     /// The coordinates of a `CARTESIAN_POINT` or `DIRECTION` in space.
     fn triple(&self, id: u64) -> Option<[f64; 3]> {
-        self.direction(Some(&Parameter::Ref(Name::Entity(id))))
+        self.direction(Some(&Parameter::Ref(id)))
     }
 
     fn axis(&self, id: u64, mm_per_unit: f64) -> Mat4 {
@@ -1082,8 +1074,7 @@ END-ISO-10303-21;
 ";
 
     fn index_of(text: &str) -> Vec<EntityInstance> {
-        let ex = truck_stepio::r#in::ruststep::parser::parse(text).unwrap();
-        ex.data[0].entities.clone()
+        exchange::read(text).unwrap()
     }
 
     fn part(extra: &str) -> Vec<EntityInstance> {
@@ -1201,7 +1192,7 @@ END-ISO-10303-21;
 
     #[test]
     fn normalizing_a_short_closed_sweep_preserves_the_surface_and_seam() {
-        use truck_modeling::{BSplineSurface, KnotVec, NurbsSurface};
+        use truck_geometry::prelude::{BSplineSurface, KnotVec, NurbsSurface};
         let knots = (
             KnotVec::bezier_knot(3),
             KnotVec::from(vec![0., 0., 0.0004, 0.0004]),

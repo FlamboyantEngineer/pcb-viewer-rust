@@ -1,36 +1,53 @@
-//! From the shells of a STEP file to the geometry kernel's, face by face.
+//! From the shells of a STEP file to the form the mesher takes, face by face.
 //!
-//! The kernel has a conversion of whole shells, but it numbers an edge before it knows whether
-//! its curve converts, so that one such edge shifts all later ones, and it leaves faces out
-//! without saying which. Here a face is taken with all its edges or not at all, and keeps its id.
+//! A face is taken with all its edges or not at all, and keeps its id.
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use truck_meshalgo::prelude::*;
-use truck_stepio::r#in::alias::{Curve3D, Cut};
-use truck_stepio::r#in::ruststep::ast::Name;
-use truck_stepio::r#in::ruststep::tables::{IntoOwned, PlaceHolder};
-use truck_stepio::r#in::{EdgeCurveHolder, FaceSurfaceHolder, Table};
+use truck_geometry::prelude::*;
 use truck_topology::compress::{
     CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell,
 };
 
-use super::{Index, StepSurface};
+use super::convert::{edge_curve, flag, surface, vertex};
+use super::exchange::Parameter;
+use super::geometry::{Curve, StepSurface};
+use super::{Index, args, as_ref};
 
 /// A shell whose faces are all complete, and the `ADVANCED_FACE` of each.
 pub(super) struct Converted {
-    pub shell: CompressedShell<Point3, Curve3D, StepSurface>,
+    pub shell: CompressedShell<Point3, Curve, StepSurface>,
     pub faces: Vec<u64>,
     /// The `EDGE_CURVE` of each edge.
     pub edges: Vec<u64>,
 }
 
-/// Converts what the kernel can of shell `id`. `trimmed` are the edges whose curve may go on
+/// The shells of a file, by id: every `CLOSED_SHELL` and `OPEN_SHELL` with a list of faces.
+pub(super) fn all(index: &Index) -> Vec<u64> {
+    let ids = index.records.keys().copied();
+    ids.filter(|id| faces(index, *id).is_some()).collect()
+}
+
+/// What stands for the faces of a shell.
+fn faces<'a>(index: &Index<'a>, id: u64) -> Option<&'a [Parameter]> {
+    let shell = index
+        .record(id, "CLOSED_SHELL")
+        .or_else(|| index.record(id, "OPEN_SHELL"))?;
+    list(args(shell).get(1))
+}
+
+fn list(p: Option<&Parameter>) -> Option<&[Parameter]> {
+    match p {
+        Some(Parameter::List(list)) => Some(list),
+        _ => None,
+    }
+}
+
+/// Converts what can be converted of shell `id`. `trimmed` are the edges whose curve may go on
 /// beyond their vertices.
-pub(super) fn convert(table: &Table, index: &Index, trimmed: &HashSet<u64>, id: u64) -> Converted {
+pub(super) fn convert(index: &Index, trimmed: &HashSet<u64>, id: u64) -> Converted {
     let mut out = Shell {
-        table,
         index,
         trimmed,
         vertices: HashMap::new(),
@@ -41,58 +58,54 @@ pub(super) fn convert(table: &Table, index: &Index, trimmed: &HashSet<u64>, id: 
             faces: Vec::new(),
         },
     };
-    let mut faces = Vec::new();
-    for face in table.shell.get(&id).into_iter().flat_map(|s| &s.cfs_faces) {
+    let mut ids = Vec::new();
+    for face in faces(index, id).into_iter().flatten().filter_map(as_ref) {
         if let Some((id, face)) = out.face(face) {
             out.made.faces.push(face);
-            faces.push(id);
+            ids.push(id);
         }
     }
     let mut edges = vec![0; out.made.edges.len()];
     for (id, place) in out.edges {
-        if let Some(place) = place {
-            edges[place] = id;
+        if let Some(edge) = place.and_then(|place| edges.get_mut(place)) {
+            *edge = id;
         }
     }
     Converted {
         shell: out.made,
-        faces,
+        faces: ids,
         edges,
     }
 }
 
-/// The kernel unwraps what it reads: where panics unwind, one costs only what is converted.
+/// The geometry library may panic on what a file says: where panics unwind, one costs only what is
+/// converted.
 fn guarded<T>(convert: impl FnOnce() -> Option<T>) -> Option<T> {
     catch_unwind(AssertUnwindSafe(convert)).ok().flatten()
 }
 
-fn reference<T>(p: &PlaceHolder<T>) -> Option<u64> {
-    match p {
-        PlaceHolder::Ref(Name::Entity(id)) => Some(*id),
-        _ => None,
-    }
-}
-
 struct Shell<'a> {
-    table: &'a Table,
     index: &'a Index<'a>,
     trimmed: &'a HashSet<u64>,
     /// Places in `made` by entity; an edge that does not convert has none.
     vertices: HashMap<u64, usize>,
     edges: HashMap<u64, Option<usize>>,
-    made: CompressedShell<Point3, Curve3D, StepSurface>,
+    made: CompressedShell<Point3, Curve, StepSurface>,
 }
 
 impl Shell<'_> {
-    fn face<T>(&mut self, face: &PlaceHolder<T>) -> Option<(u64, CompressedFace<StepSurface>)> {
-        let id = reference(face)?;
-        let (id, orientation) = match self.table.oriented_face.get(&id) {
-            Some(f) => (reference(&f.face_element)?, f.orientation),
-            None => (id, true),
-        };
-        let face = self.table.face_surface.get(&id)?;
-        let surface = guarded(|| surface(self.table, face))?;
-        let boundaries = self.boundaries(face)?;
+    fn face(&mut self, id: u64) -> Option<(u64, CompressedFace<StepSurface>)> {
+        let (id, orientation) = self.oriented(id, "ORIENTED_FACE", 2)?;
+        let face = self
+            .index
+            .record(id, "ADVANCED_FACE")
+            .or_else(|| self.index.record(id, "FACE_SURFACE"))?;
+        let a = args(face);
+        let mut surface = guarded(|| surface(self.index, a.get(2).and_then(as_ref)?))?;
+        if !flag(a.get(3))? {
+            surface.invert();
+        }
+        let boundaries = self.boundaries(list(a.get(1))?)?;
         let face = CompressedFace {
             boundaries,
             orientation,
@@ -101,33 +114,40 @@ impl Shell<'_> {
         Some((id, face))
     }
 
-    fn boundaries(&mut self, face: &FaceSurfaceHolder) -> Option<Vec<Vec<CompressedEdgeIndex>>> {
+    /// The entity that `id` stands for and whether it keeps its direction, where `id` is of the
+    /// oriented `kind` that names the entity at `place`; otherwise `id` itself.
+    fn oriented(&self, id: u64, kind: &str, place: usize) -> Option<(u64, bool)> {
+        match self.index.record(id, kind).map(args) {
+            Some(a) => Some((a.get(place).and_then(as_ref)?, flag(a.get(place + 1))?)),
+            None => Some((id, true)),
+        }
+    }
+
+    fn boundaries(&mut self, bounds: &[Parameter]) -> Option<Vec<Vec<CompressedEdgeIndex>>> {
+        let index = self.index;
         let mut out = Vec::new();
-        for bound in &face.bounds {
-            let bound = self.table.face_bound.get(&reference(bound)?)?;
-            let id = reference(&bound.bound)?;
-            let Some(edges) = self.table.edge_loop.get(&id) else {
+        for bound in bounds {
+            let id = as_ref(bound)?;
+            let bound = index
+                .record(id, "FACE_OUTER_BOUND")
+                .or_else(|| index.record(id, "FACE_BOUND"))
+                .map(args)?;
+            let (id, along) = (bound.get(1).and_then(as_ref)?, flag(bound.get(2))?);
+            let Some(edges) = index.record(id, "EDGE_LOOP") else {
                 // A loop of another kind, such as the vertex at the tip of a cone, trims
-                // nothing.
-                let records = self.index.records.get(&id)?;
-                if records.iter().any(|r| r.name == "EDGE_LOOP") {
-                    return None;
-                }
+                // nothing. One that is missing does not count as that.
+                index.records.get(&id)?;
                 continue;
             };
             let mut wire = Vec::new();
-            for edge in &edges.edge_list {
-                let id = reference(edge)?;
-                let (id, forward) = match self.table.oriented_edge.get(&id) {
-                    Some(e) => (reference(&e.edge_element)?, e.orientation),
-                    None => (id, true),
-                };
+            for edge in list(args(edges).get(1))? {
+                let (id, forward) = self.oriented(as_ref(edge)?, "ORIENTED_EDGE", 3)?;
                 wire.push(CompressedEdgeIndex {
                     index: self.edge(id)?,
-                    orientation: forward == bound.orientation,
+                    orientation: forward == along,
                 });
             }
-            if !bound.orientation {
+            if !along {
                 wire.reverse();
             }
             out.push(wire);
@@ -139,10 +159,17 @@ impl Shell<'_> {
         if let Some(&known) = self.edges.get(&id) {
             return known;
         }
-        let edge = self.table.edge_curve.get(&id).and_then(|e| {
-            let cut = self.trimmed.contains(&id);
-            let (curve, ends) = guarded(|| edge_curve(self.table, e, cut))?;
-            let vertices = [reference(&e.edge_start)?, reference(&e.edge_end)?];
+        let edge = self.index.record(id, "EDGE_CURVE").and_then(|edge| {
+            let a = args(edge);
+            let vertices = [a.get(1).and_then(as_ref)?, a.get(2).and_then(as_ref)?];
+            let ends = [
+                vertex(self.index, vertices[0])?,
+                vertex(self.index, vertices[1])?,
+            ];
+            let mut curve = guarded(|| edge_curve(self.index, edge, ends))?;
+            if self.trimmed.contains(&id) {
+                curve = guarded(|| between(curve, ends))?;
+            }
             Some((curve, vertices, ends))
         });
         let place = edge.map(|(curve, [a, b], [p, q])| {
@@ -162,30 +189,12 @@ impl Shell<'_> {
     }
 }
 
-fn surface(table: &Table, face: &FaceSurfaceHolder) -> Option<StepSurface> {
-    let surface = face.face_geometry.clone().into_owned(table).ok()?;
-    let mut surface = StepSurface::try_from(&surface).ok()?;
-    if !face.same_sense {
-        surface.invert();
-    }
-    Some(surface)
-}
-
-/// The curve of an edge from its start to its end, and these.
-fn edge_curve(table: &Table, edge: &EdgeCurveHolder, cut: bool) -> Option<(Curve3D, [Point3; 2])> {
-    let edge = edge.clone().into_owned(table).ok()?;
-    let ends = [&edge.edge_start, &edge.edge_end].map(|v| Point3::from(&v.vertex_geometry));
-    let curve = edge.parse_curve3d().ok()?;
-    let curve = if cut { between(curve, ends)? } else { curve };
-    Some((curve, ends))
-}
-
-/// The part of a spline between two of its points. The kernel cuts lines and conics at the
-/// vertices of an edge itself, but takes a spline whole.
-fn between(mut curve: Curve3D, [from, to]: [Point3; 2]) -> Option<Curve3D> {
+/// The part of a spline between two of its points. Lines and conics are
+/// cut at the vertices of an edge already, a spline is taken whole.
+fn between(mut curve: Curve, [from, to]: [Point3; 2]) -> Option<Curve> {
     if !matches!(
         curve,
-        Curve3D::BSplineCurve(_) | Curve3D::NurbsCurve(_) | Curve3D::Polyline(_)
+        Curve::BSplineCurve(_) | Curve::NurbsCurve(_) | Curve::Polyline(_)
     ) {
         return Some(curve);
     }

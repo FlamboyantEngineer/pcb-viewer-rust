@@ -59,7 +59,10 @@ Sources: `crates/pcb-scene3d/src/{loaders,kicad,step,vrml,gzip}.rs`. Tests:
 - **3.7** The length of a `DIRECTION` has no meaning. The default reference direction of a placement is
   X, or Y when its axis is X.
 - **3.8** Edges run along lines, conics, polylines and B-splines, also inside a `TRIMMED_CURVE`,
-  `SURFACE_CURVE`, `SEAM_CURVE` or `INTERSECTION_CURVE`. The spatial curve is used where there is one.
+  `SURFACE_CURVE`, `SEAM_CURVE` or `INTERSECTION_CURVE`. The spatial curve is used. An edge that names
+  only a `PCURVE` does not convert (3.5). The parts of a complex spline may stand in any order.
+- **3.9** Faces lie on planes, spheres, cylinders, cones, tori, B-spline surfaces, and curves of 3.8 that are
+  extruded or turned about an axis.
 
 ## PV-MOD-4 VRML
 

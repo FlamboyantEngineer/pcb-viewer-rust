@@ -1,10 +1,10 @@
-//! Records the geometry kernel misreads, put into a form it reads as the standard means them.
+//! Records that need more than their own numbers to be understood, put into the form that
+//! [`super::convert`] reads.
 
 use std::collections::{HashMap, HashSet};
 
-use truck_stepio::r#in::ruststep::ast::{EntityInstance, Name, Parameter, Record};
-
-use super::{Index, args, as_f64, as_ref, refs, usable_direction, usable_reference};
+use super::exchange::{EntityInstance, Parameter, Record};
+use super::{Index, all_refs, args, as_f64, as_ref, usable_direction, usable_reference};
 
 /// Longest chain of curves followed to the one an edge runs along.
 const MAX_CHAIN: usize = 32;
@@ -19,7 +19,7 @@ pub(super) fn is_false(p: Option<&Parameter>) -> bool {
 /// A surface curve carries a spatial curve and alternate representations in the UV systems of
 /// adjacent faces. Meshing operates in XYZ. Following a p-curve instead can require solving for
 /// endpoints on a different seam or extending a periodic spline beyond its valid knots, and one
-/// on a surface the kernel does not know would cost the edge although nothing uses it. An
+/// on a surface of a kind that is not read would cost the edge although nothing uses it. An
 /// intersection curve is a surface curve under another name.
 ///
 /// An edge has its trim in its vertices, so that a trimmed curve stands for its basis curve,
@@ -32,9 +32,7 @@ pub(super) fn simplify_curves(entities: &mut [EntityInstance]) -> HashSet<u64> {
         let EntityInstance::Simple { id, record } = entity else {
             continue;
         };
-        let Parameter::List(a) = &mut record.parameter else {
-            continue;
-        };
+        let a = &mut record.args;
         let Some(curve) = a.get(1).and_then(as_ref) else {
             continue;
         };
@@ -71,9 +69,7 @@ pub(super) fn simplify_curves(entities: &mut [EntityInstance]) -> HashSet<u64> {
         let EntityInstance::Simple { id, record } = entity else {
             continue;
         };
-        let Parameter::List(a) = &mut record.parameter else {
-            continue;
-        };
+        let a = &mut record.args;
         let (place, edge) = match record.name.as_str() {
             "EDGE_CURVE" => (3, true),
             "SURFACE_OF_LINEAR_EXTRUSION" | "SURFACE_OF_REVOLUTION" => (1, false),
@@ -99,13 +95,13 @@ pub(super) fn simplify_curves(entities: &mut [EntityInstance]) -> HashSet<u64> {
             // Its surface would face the other way.
             continue;
         }
-        a[place] = Parameter::Ref(Name::Entity(curve));
+        a[place] = Parameter::Ref(curve);
     }
     trimmed
 }
 
-/// STEP cones use the representation's plane-angle unit. The geometry
-/// kernel always calls `tan()` with radians. Only convert when the assigned
+/// STEP cones use the representation's plane-angle unit. The surface
+/// is made with radians. Only convert when the assigned
 /// 3D contexts agree, since a degree definition also references a radian.
 pub(super) fn normalize_cone_angles(entities: &mut [EntityInstance]) {
     let cone = |record: &Record| record.name == "CONICAL_SURFACE";
@@ -120,10 +116,10 @@ pub(super) fn normalize_cone_angles(entities: &mut [EntityInstance]) {
         for entity in entities {
             if let EntityInstance::Simple { record, .. } = entity
                 && cone(record)
-                && let Parameter::List(a) = &mut record.parameter
-                && let Some(angle) = a.get(3).and_then(as_f64)
+                && let Some(angle) = record.args.get_mut(3)
+                && let Some(degrees) = as_f64(angle)
             {
-                a[3] = Parameter::Real(angle.to_radians());
+                *angle = Parameter::Real(degrees.to_radians());
             }
         }
     }
@@ -143,7 +139,7 @@ pub(super) fn angles_are_degrees(index: &Index) -> bool {
             continue;
         };
         let mut units = Vec::new();
-        refs(&assigned.parameter, &mut units);
+        all_refs(assigned, &mut units);
         for unit in units {
             if index.record(unit, "PLANE_ANGLE_UNIT").is_none() {
                 continue;
@@ -162,7 +158,7 @@ pub(super) fn angles_are_degrees(index: &Index) -> bool {
     degrees
 }
 
-/// Makes the directions of the file usable by the kernel, which takes them as they are written:
+/// Makes the directions of the file usable for geometry, which takes them as they are written:
 /// the length of a `DIRECTION` means nothing in STEP, but would scale the geometry, and a
 /// placement without a usable reference direction gets NaN for a frame, on which the mesher
 /// allocates without end.
@@ -170,13 +166,12 @@ pub(super) fn angles_are_degrees(index: &Index) -> bool {
 /// - Directions become unit vectors.
 /// - An axis or reference direction of an `AXIS2_PLACEMENT_3D` that is zero, not finite or, for
 ///   the reference, parallel to the axis is dropped (`$`), so that its default applies.
-/// - The default reference direction is X, and Y where the axis is X, which the kernel misses.
+/// - The default reference direction is X, and Y where the axis is X.
 pub(super) fn normalize_directions(entities: &mut Vec<EntityInstance>) {
     for entity in entities.iter_mut() {
         if let EntityInstance::Simple { record, .. } = entity
             && record.name == "DIRECTION"
-            && let Parameter::List(a) = &mut record.parameter
-            && let Some(Parameter::List(ratios)) = a.get_mut(1)
+            && let Some(Parameter::List(ratios)) = record.args.get_mut(1)
         {
             make_unit(ratios);
         }
@@ -213,8 +208,8 @@ pub(super) fn normalize_directions(entities: &mut Vec<EntityInstance>) {
         if let EntityInstance::Simple { id, record } = entity
             && let Some(fix) = fixes.get(id)
             && record.name == "AXIS2_PLACEMENT_3D"
-            && let Parameter::List(a) = &mut record.parameter
         {
+            let a = &mut record.args;
             if fix.drop_axis
                 && let Some(p) = a.get_mut(2)
             {
@@ -225,7 +220,7 @@ pub(super) fn normalize_directions(entities: &mut Vec<EntityInstance>) {
             {
                 *p = y
                     .filter(|_| fix.along_y)
-                    .map_or(Parameter::NotProvided, |y| Parameter::Ref(Name::Entity(y)));
+                    .map_or(Parameter::NotProvided, Parameter::Ref);
             }
         }
     }
@@ -267,10 +262,10 @@ fn add_direction(entities: &mut Vec<EntityInstance>, [x, y, z]: [f64; 3]) -> u64
         id,
         record: Record {
             name: "DIRECTION".to_owned(),
-            parameter: Parameter::List(vec![
+            args: vec![
                 Parameter::String(String::new()),
                 Parameter::List([x, y, z].map(Parameter::Real).to_vec()),
-            ]),
+            ],
         },
     });
     id

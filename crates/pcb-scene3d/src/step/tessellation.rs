@@ -4,11 +4,10 @@
 use std::f64::consts::TAU;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::{StepSurface, normalize_spline_domain};
+use super::geometry::{Conic, Curve, ElementarySurface, StepSurface, SweptCurve};
+use super::normalize_spline_domain;
+use truck_geometry::prelude::{Processor, RevolutedCurve};
 use truck_meshalgo::prelude::*;
-use truck_stepio::r#in::alias::{
-    Conic3D, Curve2D, Curve3D, ElementarySurface, Processor, RevolutedCurve, SweptCurve,
-};
 use truck_topology::compress::{CompressedFace, CompressedShell};
 
 type Range = (f64, f64);
@@ -28,13 +27,13 @@ pub(super) type Meshed = CompressedShell<Point3, PolylineCurve<Point3>, Option<P
 /// Makes a shell safe to mesh, and gives the places its remaining faces had. `mm_per_unit` is
 /// the largest scale it is drawn at.
 pub(super) fn prepare(
-    mut shell: CompressedShell<Point3, Curve3D, StepSurface>,
+    mut shell: CompressedShell<Point3, Curve, StepSurface>,
     tol: f64,
     mm_per_unit: f64,
-) -> (CompressedShell<Point3, Curve3D, Surface>, Vec<usize>) {
+) -> (CompressedShell<Point3, Curve, Surface>, Vec<usize>) {
     for edge in &mut shell.edges {
         let range = match &edge.curve {
-            Curve3D::Conic(_) => Some(edge.curve.range_tuple()),
+            Curve::Conic(_) => Some(edge.curve.range_tuple()),
             curve => spline_range(curve),
         };
         if let Some(range) = range {
@@ -42,7 +41,7 @@ pub(super) fn prepare(
             let points: Vec<_> = samples.into_iter().map(|t| edge.curve.subs(t)).collect();
             // Never feed a non-finite spline into recursive subdivision. If a
             // corrupt edge has no valid representation, join its STEP vertices.
-            edge.curve = Curve3D::Polyline(if points.iter().all(|p| p.to_vec().is_finite()) {
+            edge.curve = Curve::Polyline(if points.iter().all(|p| p.to_vec().is_finite()) {
                 points.into()
             } else {
                 let (a, b) = edge.vertices;
@@ -56,7 +55,7 @@ pub(super) fn prepare(
         .edges
         .iter()
         .map(|e| match &e.curve {
-            Curve3D::Polyline(line) => line.iter().all(near),
+            Curve::Polyline(line) => line.iter().all(near),
             curve => near(&curve.front()) && near(&curve.back()),
         })
         .collect();
@@ -102,8 +101,8 @@ pub(super) fn prepare(
 
 /// Meshes a shell from [`prepare`]. The kernel panics on some faces; where panics unwind such a
 /// face gets no mesh and the others keep theirs.
-pub(super) fn mesh(shell: CompressedShell<Point3, Curve3D, Surface>, tol: f64) -> Option<Meshed> {
-    let guarded = |shell: &CompressedShell<Point3, Curve3D, Surface>| {
+pub(super) fn mesh(shell: CompressedShell<Point3, Curve, Surface>, tol: f64) -> Option<Meshed> {
+    let guarded = |shell: &CompressedShell<Point3, Curve, Surface>| {
         catch_unwind(AssertUnwindSafe(|| shell.robust_triangulation(tol))).ok()
     };
     if let Some(meshed) = guarded(&shell) {
@@ -144,7 +143,7 @@ fn has_size(surface: &StepSurface) -> bool {
     match surface {
         StepSurface::ElementarySurface(e) => match e.as_ref() {
             ElementarySurface::Sphere(s) => s.entity().0.radius() > 0.0,
-            ElementarySurface::ToroidalSurface(t) => {
+            ElementarySurface::Torus(t) => {
                 let t = t.entity();
                 t.small_radius() > 0.0 && t.large_radius() + t.small_radius() > 0.0
             }
@@ -167,14 +166,14 @@ fn spline_near(surface: &StepSurface, near: impl Fn(&Point3) -> bool) -> bool {
             return s.control_points().iter().flatten().all(rational);
         }
         StepSurface::SweptCurve(s) => match s.as_ref() {
-            SweptCurve::ExtrudedCurve(c) => c.entity_curve(),
-            SweptCurve::RevolutedCurve(c) => c.entity().entity_curve(),
+            SweptCurve::Extruded(c) => c.entity_curve(),
+            SweptCurve::Revolved(c) => c.entity().entity_curve(),
         },
         StepSurface::ElementarySurface(_) => return true,
     };
     match curve {
-        Curve3D::BSplineCurve(c) => c.control_points().iter().all(near),
-        Curve3D::NurbsCurve(c) => c.control_points().iter().all(rational),
+        Curve::BSplineCurve(c) => c.control_points().iter().all(near),
+        Curve::NurbsCurve(c) => c.control_points().iter().all(rational),
         _ => true,
     }
 }
@@ -188,16 +187,11 @@ fn evaluates(surface: &StepSurface) -> bool {
 
 /// Non-clamped spline knots extend past the drawable interval. Outside that
 /// interval a rational basis can have zero weight and return a non-finite point.
-fn spline_range(curve: &Curve3D) -> Option<Range> {
+fn spline_range(curve: &Curve) -> Option<Range> {
     let active = |k: &[f64], degree| (k[degree], k[k.len() - 1 - degree]);
     Some(match curve {
-        Curve3D::BSplineCurve(c) => active(c.knot_vec(), c.degree()),
-        Curve3D::NurbsCurve(c) => active(c.knot_vec(), c.degree()),
-        Curve3D::PCurve(c) => match c.curve().as_ref() {
-            Curve2D::BSplineCurve(s) => active(s.knot_vec(), s.degree()),
-            Curve2D::NurbsCurve(s) => active(s.knot_vec(), s.degree()),
-            _ => c.range_tuple(),
-        },
+        Curve::BSplineCurve(c) => active(c.knot_vec(), c.degree()),
+        Curve::NurbsCurve(c) => active(c.knot_vec(), c.degree()),
         _ => return None,
     })
 }
@@ -237,10 +231,10 @@ fn divide<const N: usize>(
 }
 
 /// Parameters along a curve that keep its chords within `tol`, in bounded number.
-fn profile(curve: &Curve3D, range: Range, tol: f64) -> Vec<f64> {
+fn profile(curve: &Curve, range: Range, tol: f64) -> Vec<f64> {
     match curve {
-        Curve3D::Line(_) | Curve3D::Polyline(_) => curve.parameter_division(range, tol).0,
-        Curve3D::Conic(Conic3D::Ellipse(e)) => {
+        Curve::Line(_) | Curve::Polyline(_) => curve.parameter_division(range, tol).0,
+        Curve::Conic(Conic::Ellipse(e)) => {
             let m = e.transform();
             let radius = (m[0].truncate().magnitude()).max(m[1].truncate().magnitude());
             let chord = 2.0 * (1.0 - (tol / radius).min(0.8)).acos();
@@ -319,15 +313,14 @@ impl ParameterDivision2D for Surface {
                         let r = s.entity().0.radius();
                         tol.min(0.5 * r).max(MIN_RELATIVE_TOLERANCE * r)
                     }
-                    ElementarySurface::ToroidalSurface(t) => {
+                    ElementarySurface::Torus(t) => {
                         let (r, reach) = (
                             t.entity().small_radius(),
                             t.entity().small_radius() + t.entity().large_radius(),
                         );
                         tol.min(0.5 * r).max(MIN_RELATIVE_TOLERANCE * reach)
                     }
-                    ElementarySurface::CylindricalSurface(s)
-                    | ElementarySurface::ConicalSurface(s) => {
+                    ElementarySurface::Cylinder(s) | ElementarySurface::Cone(s) => {
                         return revolved(s, (u, v), tol, |_, (a, b)| vec![a, b]);
                     }
                 };
@@ -335,10 +328,8 @@ impl ParameterDivision2D for Surface {
             }
             StepSurface::SweptCurve(s) => {
                 return match s.as_ref() {
-                    SweptCurve::ExtrudedCurve(c) => {
-                        (profile(c.entity_curve(), u, tol), vec![v.0, v.1])
-                    }
-                    SweptCurve::RevolutedCurve(c) => {
+                    SweptCurve::Extruded(c) => (profile(c.entity_curve(), u, tol), vec![v.0, v.1]),
+                    SweptCurve::Revolved(c) => {
                         revolved(c, (u, v), tol, |curve, range| profile(curve, range, tol))
                     }
                 };
@@ -426,8 +417,7 @@ impl ParametricSurface3D for Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use truck_modeling::{BSplineCurve, BSplineSurface, KnotVec, NurbsCurve, Plane};
-    use truck_stepio::r#in::alias::PCurve;
+    use truck_geometry::prelude::{BSplineCurve, BSplineSurface, KnotVec, NurbsCurve, Plane};
     use truck_topology::compress::CompressedEdge;
 
     fn plane() -> StepSurface {
@@ -444,16 +434,15 @@ mod tests {
         let knots = KnotVec::from(vec![-1., 0., 0., 1., 1., 2., 2., 3., 3., 4.]);
         let y = 3_f64.sqrt() * 0.5;
         let control = vec![
-            Vector3::new(1., 0., 1.),
-            Vector3::new(0.5, y, 0.5),
-            Vector3::new(-0.5, y, 1.),
-            Vector3::new(-1., 0., 0.5),
-            Vector3::new(-0.5, -y, 1.),
-            Vector3::new(0.5, -y, 0.5),
-            Vector3::new(1., 0., 1.),
+            Vector4::new(1., 0., 0., 1.),
+            Vector4::new(0.5, y, 0., 0.5),
+            Vector4::new(-0.5, y, 0., 1.),
+            Vector4::new(-1., 0., 0., 0.5),
+            Vector4::new(-0.5, -y, 0., 1.),
+            Vector4::new(0.5, -y, 0., 0.5),
+            Vector4::new(1., 0., 0., 1.),
         ];
-        let circle = Curve2D::NurbsCurve(NurbsCurve::new(BSplineCurve::new(knots, control)));
-        let curve = Curve3D::PCurve(PCurve::new(Box::new(circle), Box::new(plane())));
+        let curve = Curve::NurbsCurve(NurbsCurve::new(BSplineCurve::new(knots, control)));
         assert_eq!(spline_range(&curve), Some((0., 3.)));
         let shell = CompressedShell {
             vertices: vec![Point3::new(1., 0., 0.)],
@@ -476,7 +465,7 @@ mod tests {
         };
         let (safe, kept) = prepare(shell, 0.01, 1.0);
         assert_eq!(kept, [1]);
-        let Curve3D::Polyline(line) = &safe.edges[0].curve else {
+        let Curve::Polyline(line) = &safe.edges[0].curve else {
             panic!()
         };
         assert!((16..=257).contains(&line.len()));
