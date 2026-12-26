@@ -10,7 +10,7 @@ use ecad_draw::board::{BoardOptions, board_drawing};
 use ecad_draw::{Bounds, Owner};
 use ecad_egui::{
     Camera2d, DrawingView, FitArea, Highlight, Overlay, OverlayKind, OverlayLook, OwnerKind,
-    OwnerKinds, ViewEvents, ViewPadLabels, ViewState,
+    OwnerKinds, ViewEvents, ViewPadLabels,
 };
 use ecad_model::Board;
 use ecad_model::layer::{Layer, Side};
@@ -398,7 +398,7 @@ fn a_state_restores_the_view_after_a_reload() {
 #[cfg(feature = "serde")]
 #[test]
 fn saved_styles_and_states_are_read() {
-    use ecad_egui::LayerStyle;
+    use ecad_egui::{LayerStyle, ViewState};
     let stored =
         r#"{"copperOpacity":0.25,"othersBrightness":0.5,"othersOpacity":0.75,"netsOnTop":false}"#;
     let style: LayerStyle = serde_json::from_str(stored).unwrap();
