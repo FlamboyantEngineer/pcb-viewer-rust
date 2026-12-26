@@ -236,15 +236,20 @@ fn outline(side: Side) -> [[f32; 3]; 4] {
     [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| on(side, x, y))
 }
 
+/// The place of the cube that lies on this way.
+const fn place_on([x, y, z]: Direction) -> Option<CubePlace> {
+    CubePlace::new(x, y, z)
+}
+
 /// The nine parts of a side: what each stands for, and its corners in turning order.
 fn cells(side: Side) -> impl Iterator<Item = (CubePlace, [[f32; 3]; 4])> {
     const PARTS: [(i8, f32, f32); 3] = [(-1, -1.0, -INNER), (0, -INNER, INNER), (1, INNER, 1.0)];
     let [out, right, up] = side;
     PARTS.into_iter().flat_map(move |(x, x0, x1)| {
-        PARTS.into_iter().map(move |(y, y0, y1)| {
+        PARTS.into_iter().filter_map(move |(y, y0, y1)| {
             let place = [0, 1, 2].map(|k| out[k] + right[k] * x + up[k] * y);
             let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-            (CubePlace(place), corners.map(|(x, y)| on(side, x, y)))
+            Some((place_on(place)?, corners.map(|(x, y)| on(side, x, y))))
         })
     })
 }
@@ -546,8 +551,10 @@ impl Scene3dView {
                 let hot = visuals.selection.bg_fill;
                 painter.add(flat_polygon(seen(corners), hot, Stroke::NONE));
             }
-            let name = cube.names.of(CubePlace(side[0]));
-            frame.paint_name(&painter, side, name, ink.gamma_multiply(facing.sqrt()));
+            if let Some(place) = place_on(side[0]) {
+                let color = ink.gamma_multiply(facing.sqrt());
+                frame.paint_name(&painter, side, cube.names.of(place), color);
+            }
         }
         frame.paint_axes(&painter, &self.look, ends, true);
     }
@@ -595,13 +602,13 @@ mod tests {
         }
         assert_eq!(places.len(), 26);
         for place in places {
-            let [x, y, z] = place.0;
+            let [x, y, z] = place.way();
             assert_eq!(CubePlace::new(x, y, z), Some(place));
             let mut camera = OrbitCamera::default();
             camera.look_from(place);
             let (_, forward, ..) = camera.basis();
-            let size = f32::from(place.0.iter().map(|v| v.abs()).sum::<i8>()).sqrt();
-            let away = place.0.map(|v| f32::from(v) / size);
+            let size = f32::from(place.way().iter().map(|v| v.abs()).sum::<i8>()).sqrt();
+            let away = place.way().map(|v| f32::from(v) / size);
             assert!(dot(away, forward) < -0.99999, "{place:?} {camera:?}");
             assert_eq!(camera.distance, OrbitCamera::default().distance);
         }
@@ -615,7 +622,7 @@ mod tests {
     fn the_names_are_read_from_left_to_right_and_upright() {
         for [out, right, up] in SIDES {
             let mut camera = OrbitCamera::default();
-            camera.look_from(CubePlace(out));
+            camera.look_from(place_on(out).expect("a side"));
             let (_, _, to_right, to_top) = camera.basis();
             assert!(dot(right.map(f32::from), to_right) > 0.99, "{out:?}");
             assert!(dot(up.map(f32::from), to_top) > 0.99, "{out:?}");
@@ -652,7 +659,7 @@ mod tests {
     /// PV-V3D-3.9
     #[test]
     fn an_arrow_brings_the_side_it_stands_at() {
-        let sides = SIDES.map(|[out, ..]| CubePlace(out));
+        let sides = SIDES.map(|[out, ..]| place_on(out).expect("a side"));
         for from in sides {
             for arrow in CubeArrow::ALL {
                 let mut camera = OrbitCamera::default();

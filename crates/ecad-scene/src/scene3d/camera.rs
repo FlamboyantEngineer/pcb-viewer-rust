@@ -417,7 +417,7 @@ pub type Direction = [i8; 3];
 
 /// One of the 26 places of the cube and the view from there: a side, an edge or a corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CubePlace(#[doc(hidden)] pub Direction);
+pub struct CubePlace(Direction);
 
 impl CubePlace {
     /// The side that looks along Z.
@@ -444,6 +444,12 @@ impl CubePlace {
         } else {
             None
         }
+    }
+
+    /// The way from the middle of the cube, as [`Self::new`] takes it.
+    #[doc(hidden)]
+    pub const fn way(self) -> Direction {
+        self.0
     }
 }
 
