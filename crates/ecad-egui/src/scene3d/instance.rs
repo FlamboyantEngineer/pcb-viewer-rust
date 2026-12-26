@@ -305,8 +305,11 @@ impl Scene3dData {
     /// # Errors
     /// [`AssemblyError::UnknownInstance`], [`AssemblyError::Fixed`] for instance 0,
     /// [`AssemblyError::NotRigid`] for one that was added with a scale, and
-    /// [`AssemblyError::Range`] when a number is not finite.
+    /// [`AssemblyError::Range`] when a number is not finite or too large to be drawn.
     pub fn set_instance_pose(&mut self, instance: u32, pose: Pose) -> Result<(), AssemblyError> {
+        if !pose.is_usable() {
+            return Err(AssemblyError::Range);
+        }
         let placement = pose.transform().map_err(|_| AssemblyError::Range)?;
         self.place_instance(instance, placement, pose, true)
     }

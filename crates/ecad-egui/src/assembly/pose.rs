@@ -8,6 +8,9 @@ const RIGID: f64 = 1e-6;
 /// Nearer than this to straight up or down, turning about X and about Z are the same.
 const POLE: f64 = 1e-7;
 
+/// Scenes are drawn in single precision, in which a length above this many millimetres has no square.
+const FARTHEST: f64 = 1e18;
+
 /// The place of an instance: where the origin of its own frame is, in millimetres of the scene, and
 /// how it is turned. The angles are in degrees and counter-clockwise seen from the tip of the axis.
 /// They are applied about the fixed X axis first, then Y, then Z, so the matrix is
@@ -173,6 +176,11 @@ impl Pose {
             position: add(pivot, turn.direction(from_pivot)),
             rotation: angles.map_or(self.rotation, |p| p.rotation),
         }
+    }
+
+    /// Whether every number is finite and what is there can be drawn.
+    pub(crate) fn is_usable(&self) -> bool {
+        self.is_finite() && self.position.iter().all(|v| v.abs() < FARTHEST)
     }
 
     /// Whether every number is finite.

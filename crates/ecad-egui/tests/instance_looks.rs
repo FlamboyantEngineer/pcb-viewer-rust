@@ -6,8 +6,11 @@ mod fixture;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ecad_egui::assembly::{AssemblyEvent, Axis, Handle, Pose};
-use ecad_egui::measure::{BodyId, Quantity, Query, Subject};
+use ecad_egui::assembly::{
+    AlignStep, AssemblyError, AssemblyEvent, Axis, FeatureKind, FeaturePart, Handle, Pose, Shape,
+    SuppliedFeature,
+};
+use ecad_egui::measure::{BodyId, PickFilter, Quantity, Query, Subject};
 use ecad_egui::{
     Clip, Hit, InstanceLook, MeshHighlight, MeshId, Scene3dData, Scene3dEvents, Scene3dView,
     SceneLayer, Surroundings, ViewPreset,
@@ -243,6 +246,76 @@ fn a_faded_part_takes_the_pointer_unless_it_is_a_ghost() {
     let at = shown.at([6.0, 0.0, 28.0]);
     let edge = shown.view.feature_at(at).unwrap();
     assert!(edge.is_none_or(|f| f.id.mesh.instance == 1), "{edge:?}");
+}
+
+/// PV-V3D-7.3, PV-MEAS-7.6, PV-ASM-7.7
+#[test]
+fn only_a_part_that_takes_the_pointer_has_corners_and_edges_to_pick() {
+    let mut shown = Shown::new(pair(&block("steel")));
+    shown.view.camera.preset(ViewPreset::Top);
+    shown.view.measure.quantity = Quantity::Clearance;
+    shown.frame();
+    let of = |subject: Subject| match subject {
+        Subject::Spot(id, _) | Subject::Feature(id) | Subject::Axis(id) => id.mesh.instance,
+        Subject::Point(anchor) => anchor.instance,
+        Subject::Body(id) => id.instance,
+        other => panic!("{other:?}"),
+    };
+    let places = [[26.0, 6.0, 8.0], [26.0, 0.0, 8.0], [20.0, 0.0, 8.0]];
+    let faded = InstanceLook {
+        opacity: 0.3,
+        ..InstanceLook::default()
+    };
+    for (look, is_found) in [(faded, true), (ghost(), false), (hidden(), false)] {
+        shown.view.set_instance_look(2, look.clone());
+        for filter in [PickFilter::Auto, PickFilter::Points] {
+            shown.view.measure.filter = filter;
+            for place in places {
+                let found = shown.view.subject_at(shown.at(place)).unwrap().map(of);
+                let expected = is_found.then_some(2);
+                assert_eq!(found, expected, "{look:?} {filter:?} {place:?}");
+            }
+        }
+    }
+}
+
+/// PV-ASM-7.7
+#[test]
+fn a_hidden_part_offers_no_feature_to_align() {
+    let mut shown = Shown::new(pair(&block("steel")));
+    // Without triangles nothing but its instance says whether it is seen.
+    let line = [[-6.0, -6.0, 8.0], [6.0, -6.0, 8.0]];
+    let given = SuppliedFeature {
+        number: 4,
+        kind: FeatureKind::Edge,
+        shape: Shape::Line {
+            from: line[0],
+            to: line[1],
+        },
+        triangles: Vec::new(),
+        outline: vec![line.to_vec()],
+    };
+    shown.view.supply_features(2, vec![given]).unwrap();
+    let all = shown.view.features(2).unwrap();
+    let id = all
+        .iter()
+        .map(|f| f.id)
+        .find(|id| id.part == FeaturePart::Supplied(4));
+    shown.view.set_aligning(true).unwrap();
+    let mut offered = |look: InstanceLook| {
+        shown.view.set_instance_look(2, look);
+        let all = shown.view.eligible_features().unwrap();
+        let count = all.iter().filter(|f| f.id.mesh.instance == 2).count();
+        let picked = shown.view.align_pick(id.unwrap());
+        shown.view.align_again(AlignStep::Source).unwrap();
+        (count, picked)
+    };
+    assert_eq!(offered(hidden()), (0, Err(AssemblyError::Hidden)));
+    let (count, picked) = offered(ghost());
+    assert!(
+        count > 1 && picked == Ok(AlignStep::Target),
+        "{count} {picked:?}"
+    );
 }
 
 /// PV-V3D-7.4

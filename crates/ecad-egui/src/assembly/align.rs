@@ -11,8 +11,6 @@ const PARALLEL: f64 = 2e-6;
 const TIE: f64 = 1e-6;
 /// Millimetres that rounding leaves of a move, mostly that of the angles of a pose to their last digit.
 const STILL: f64 = 1e-8;
-/// Scenes are drawn in single precision, which ends a little above this many millimetres.
-const FARTHEST: f64 = 1e30;
 
 /// What is meant by aligning two shapes. [`Shape::relations`] tells which ones two shapes can have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -317,8 +315,8 @@ pub fn align(
         position: add(turned.position, step),
         ..turned
     };
-    let is_near = placed.position.iter().all(|v| v.abs() < FARTHEST);
-    (is_near && placed.is_finite())
+    placed
+        .is_usable()
         .then_some(placed)
         .ok_or(AssemblyError::Range)
 }

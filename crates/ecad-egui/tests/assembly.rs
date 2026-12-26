@@ -747,9 +747,12 @@ fn a_typed_pose_is_kept_exactly_and_tells_nothing_back() {
     assert_eq!(other, Err(AssemblyError::Busy));
     shown.view.cancel_gesture();
     assert_eq!(shown.pose(RIGHT), typed);
-    let nowhere = Pose::at([f64::NAN, 0.0, 0.0]);
-    let refused = shown.view.set_instance_pose(RIGHT, nowhere);
-    assert_eq!(refused, Err(AssemblyError::Range));
+    // Also where only double precision has a number for it.
+    for x in [f64::NAN, f64::INFINITY, 1e39, 1e30] {
+        let nowhere = Pose::at([x, 0.0, 0.0]);
+        let refused = shown.view.set_instance_pose(RIGHT, nowhere);
+        assert_eq!(refused, Err(AssemblyError::Range), "{x}");
+    }
     assert_eq!(shown.pose(RIGHT), typed);
 }
 

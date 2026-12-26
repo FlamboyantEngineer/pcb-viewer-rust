@@ -5,7 +5,7 @@ OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASU
 
 Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
 `crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`,
-`instance_looks.rs`, `many_parts.rs`, `idle.rs`, `view_cube.rs`, `gestures.rs`, `painter_calls.rs`,
+`instance_looks.rs`, `many_parts.rs`, `idle.rs`, `view_cube.rs`, `gestures.rs`, `random.rs`, `painter_calls.rs`,
 `scene_pictures.rs`) and the test modules in those files.
 
 ## PV-V3D-1 Set-up
@@ -46,12 +46,6 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **2.8** `state` and `restore` carry the camera, the layers, the switches and the looks of the instances
   (PV-V3D-7) over a reload of its board. With the feature `serde` the state can be saved; what a file lacks has its default.
 
-- **2.5** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
-  scene built again, filtered or loaded in steps gives the same names.
-- **2.6** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
-  steps. A host that knows two builds to be alike says so with `with_revision`.
-- **2.7** `append` puts another scene beside this one, moved and turned, with its own instance number.
-- **2.8** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 - **2.9** The instances that `append` adds can be moved, by the host and with handles
   ([ASSEMBLY.md](ASSEMBLY.md)).
 - **2.10** A move keeps `revision`, the names of the meshes and their buffers. `append` into an empty scene
@@ -66,6 +60,12 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
 - **2.14** `from_meshes` makes a scene of bodies that are no board, each with its material. Its bodies are models
   whatever they are named: `show_components`, `wireframe` and the layer of the models are for them, and they are
   cut as closed bodies.
+- **2.15** `CpuMesh::id` names a mesh: the instance, the component and the number within it. The same
+  scene built again, filtered or loaded in steps gives the same names.
+- **2.16** `Scene3dData::revision` changes with each build and stays through `filtered` and loading in
+  steps. A host that knows two builds to be alike says so with `with_revision`.
+- **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number.
+- **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
 
 ## PV-V3D-3 Camera and input
 

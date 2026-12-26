@@ -13,7 +13,8 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
 ## PV-ASM-1 Instances and poses
 
 - **1.1** `Scene3dData::instances` lists the instances. `instance_pose` and `set_instance_pose` read and
-  set where one is. `Scene3dView::set_instance_pose` does so for the scene that is shown.
+  set where one is. `Scene3dView::set_instance_pose` does so for the scene that is shown. A number that is
+  not finite, or a position too large for single precision, is refused (`Range`).
 - **1.2** A `Pose` is the position of the origin of the instance's frame in millimetres of the scene, and
   three angles in degrees. The frame is that of the added scene: for a board the middle of the board at half
   its thickness, X to the right, Y up and Z out of the top (PV-SCN-1). All frames are right-handed. The
