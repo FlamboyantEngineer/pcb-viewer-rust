@@ -6,9 +6,9 @@ another one with `Scene3dData::append`: a copy of a board, an enclosure, a stand
 The view owns drawing, picking, handles, snapping, previews and the alignment. The host owns the assembly
 document, the property panel, settings, saving and undo.
 
-Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, and `edit.rs`, `align.rs`,
-`hover.rs`, `gizmo.rs` and `instance.rs` in `crates/ecad-egui/src/scene3d/`. Tests:
-`crates/ecad-egui/tests/assembly.rs`, the test modules in those files, and `assembly-viewer --tour` for the picture and the uploads.
+Sources: `assembly.rs`, `assembly/` and `scene3d/instance.rs` in `crates/ecad-scene/src/`, which need no
+window, and `edit.rs`, `align.rs`, `hover.rs` and `gizmo.rs` in `crates/ecad-egui/src/scene3d/`. Tests:
+`crates/ecad-scene/tests/scene.rs`, `crates/ecad-egui/tests/assembly.rs`, the test modules in those files, and `assembly-viewer --tour` for the picture and the uploads.
 
 ## PV-ASM-1 Instances and poses
 
@@ -112,6 +112,16 @@ Sources: `crates/ecad-egui/src/assembly.rs`, `crates/ecad-egui/src/assembly/`, a
   that is replaced in one component (PV-REPAIR-6.1) makes the names of its instance stale.
 - **4.6** `Features` can find the faces and edges of an instance on the thread that loads it.
   `adopt_features` gives them to the view, which then does not look for them itself.
+- **4.7** A `MeshId` and a `FeatureId` are written and read as text, for files and messages: `3/b/0` is instance
+  3, no component (`b`) and mesh 0, and `3/17/0/face12@1f` is face 12 of a mesh of component 17 at revision 1f in
+  base 16. `edge` and `given` stand for an edge and for a feature of the host. Other text is refused. With the
+  feature `serde` they are saved so.
+- **4.8** A saved name is valid while the instance has the same triangles and `Features::VERSION` is the same.
+  That number rises when faces or edges are found or counted in another way. A host saves it, and with it a hash
+  of the source of the geometry or the like, and drops the name when either differs; no name tells by itself. A host that
+  makes the revision from such a hash (`with_revision`) uses the names as they are. Otherwise
+  `FeatureId::rebound` and `Query::rebound` put in the instance and the revision of now. Names of features that the
+  host supplied hold as long as its own numbers do.
 
 ## PV-ASM-5 Features that the host supplies
 

@@ -70,6 +70,11 @@ pub enum MeasureEvent {
 
 /// A dimension on the picture. It follows the instances it measures.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct Annotation {
     /// Names it in this view.

@@ -12,9 +12,14 @@ use pcb_scene3d::mesh::Mesh;
 use pcb_scene3d::{SceneOptions, build_scene};
 
 use super::{SceneLayer, Surface, instance, picking};
+use crate::ParseNameError;
 
 /// Names a mesh of a scene. Filtering, progressive loading and building the same board again with
 /// the same options and models keep it; its place in [`Scene3dData::meshes`] they do not.
+///
+/// As text it is the instance, the component or `b` for none, and the index: `3/b/0`. The feature `serde`
+/// saves it so. A name in a file holds as long as the same boards and models are added under the same
+/// numbers; nothing in it tells when they changed. Keep [`Scene3dData::instance_revision`] with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct MeshId {
     /// Which placement of a scene: 0, or the number given to [`Scene3dData::append`].
@@ -24,6 +29,40 @@ pub struct MeshId {
     /// Counts the meshes of the component, or of the board, from 0 in the order they were built.
     pub index: u32,
 }
+
+impl std::fmt::Display for MeshId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/", self.instance)?;
+        match self.component {
+            Some(component) => write!(f, "{component}")?,
+            None => f.write_str("b")?,
+        }
+        write!(f, "/{}", self.index)
+    }
+}
+
+impl std::str::FromStr for MeshId {
+    type Err = ParseNameError;
+
+    fn from_str(text: &str) -> Result<Self, ParseNameError> {
+        let read = || {
+            let (instance, rest) = text.split_once('/')?;
+            let (component, index) = rest.split_once('/')?;
+            Some(Self {
+                instance: instance.parse().ok()?,
+                component: match component {
+                    "b" => None,
+                    number => Some(number.parse().ok()?),
+                },
+                index: index.parse().ok()?,
+            })
+        };
+        read().ok_or(ParseNameError)
+    }
+}
+
+#[cfg(feature = "serde")]
+crate::name::as_text!(MeshId);
 
 /// One mesh ready for upload: interleaved position and normal, in its own frame.
 #[derive(Debug, Clone)]

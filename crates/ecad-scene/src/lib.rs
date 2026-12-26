@@ -7,8 +7,11 @@
 //! - [`ModelCache`], [`MemoryModels`] and [`ComponentBatches`] load the models of a board.
 //! - [`assembly`] finds faces and edges and places parts by them.
 //! - [`measure`] measures distances, clearances, angles, radii and areas.
-//! - [`contact`] gives the bodies of a scene.
+//! - [`contact`] gives the bodies of a scene and the clearances between its instances.
 //! - [`material`] names the solids of a scene.
+//!
+//! The [README](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/crates/ecad-scene/README.md)
+//! aligns two parts and measures between them.
 //!
 //! Specifications: [assemblies](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/ASSEMBLY.md),
 //! [measurement](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/MEASURE.md),
@@ -31,12 +34,19 @@ pub mod contact;
 pub mod internal;
 pub mod material;
 pub mod measure;
+mod name;
 mod scene3d;
 pub mod section;
 
+pub use name::ParseNameError;
 pub use pcb_scene3d::SceneLayer;
 pub use scene3d::{
     Clip, ComponentBatches, CpuMesh, CubeArrow, CubePlace, InstanceLook, LayerVisibility,
     MemoryModels, MeshId, ModelCache, NetHighlighter, NetOverlay, OrbitCamera, PreparedModel,
     Projection, Scene3dData, SceneState, Surface, ViewPreset, ray_box, triangles_text,
 };
+
+/// The example of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

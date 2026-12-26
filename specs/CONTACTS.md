@@ -4,8 +4,9 @@ Which bodies of an assembly touch, nearly touch or are in the same place, and wh
 follows from geometry. Whether parts are soldered, glued or connected is for the host to say, and
 so are materials, approval and saving.
 
-Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/src/contact.rs` and
-`contact/`. Tests: `crates/pcb-scene3d/tests/contact.rs`, `crates/ecad-egui/tests/contact.rs`,
+Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-scene/src/contact.rs`,
+`crates/ecad-egui/src/contact.rs` and `contact/`. Tests: `crates/pcb-scene3d/tests/contact.rs`,
+`crates/ecad-scene/tests/scene.rs`, `crates/ecad-egui/tests/contact.rs`,
 `examples/contact-viewer/src/`. Lengths are millimetres. Distances come from [MEASURE.md](MEASURE.md).
 
 ## PV-CONTACT-1 The geometry of a body
@@ -126,6 +127,9 @@ Sources: `crates/pcb-scene3d/src/contact.rs` and `contact/`, `crates/ecad-egui/s
 - **6.6** What is drawn has no part in what is checked: a hidden body stays in the report.
 - **6.7** `ContactPanel::unit` and `PairLook::unit` choose what is written in: millimetres, inches or mils.
   Lengths and areas have the digits that count, as in [MEASURE.md](MEASURE.md).
+- **6.8** `ecad_scene::contact::clearances` checks a whole scene in one call, without a window: each body with those
+  of other instances, where they are now. It gives the report and the names of the bodies as for measuring. Bodies
+  without usable geometry are in the report with the reason. Bodies of one instance are not checked with each other.
 
 ## PV-CONTACT-7 Size
 

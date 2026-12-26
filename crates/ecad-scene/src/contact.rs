@@ -1,13 +1,18 @@
-//! The bodies of a scene for [`pcb_scene3d::contact`].
+//! The bodies of a scene for [`pcb_scene3d::contact`], and the clearances between them.
 //!
 //! Specification: [contacts](https://github.com/FlamboyantEngineer/pcb-viewer-rust/blob/main/specs/CONTACTS.md).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use pcb_scene3d::SceneLayer;
-use pcb_scene3d::contact::{Geometry, GeometryError};
+use pcb_scene3d::contact::{
+    Assembly, AssemblyError, Geometry, GeometryError, Progress, Report, Settings,
+};
+use pcb_scene3d::math::IDENTITY;
 
 use crate::MeshId;
+use crate::measure::{BodyId, BodyPart};
 use crate::scene3d::{CpuMesh, Scene3dData};
 
 /// The geometry of the body that some meshes of a scene are together, in the frame of the scene.
@@ -102,4 +107,48 @@ pub fn bodies_of(scene: &Scene3dData) -> Vec<SceneBody> {
         geometry: join(own.into_iter()),
     });
     bodies.collect()
+}
+
+/// What [`clearances`] found.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Clearances {
+    /// The bodies. The numbers in [`Self::report`] are places in this list, from 0.
+    pub bodies: Vec<BodyId>,
+    /// The pairs that come as near as was asked, those without an answer and what was left out.
+    pub report: Report,
+}
+
+/// Checks all bodies of a scene with those of other instances, where they are now. Bodies of one instance are
+/// not checked with each other, as components stand on their own board.
+///
+/// `settings` has the gap up to which a pair is told. `go_on` is asked between pairs and ends the check with
+/// `false`; the report says then what was not looked at. To check some instances only, give the scene
+/// [`filtered`](Scene3dData::filtered). A host that checks again after each move keeps an
+/// [`Assembly`] of [`bodies_of`], which looks only at what moved.
+///
+/// # Errors
+/// [`AssemblyError`] when the settings mean nothing.
+pub fn clearances(
+    scene: &Scene3dData,
+    settings: Settings,
+    go_on: &(dyn Fn(Progress) -> bool + Sync),
+) -> Result<Clearances, AssemblyError> {
+    let mut assembly = Assembly::new(settings)?;
+    let mut bodies = Vec::new();
+    for body in bodies_of(scene) {
+        let part = body.component.map_or(BodyPart::Board, BodyPart::Component);
+        let Some(name) = BodyId::part(scene, body.instance, part) else {
+            continue;
+        };
+        let number = bodies.len() as u64;
+        match body.geometry {
+            Ok(own) => assembly.insert(number, name.revision, Arc::new(own), IDENTITY)?,
+            Err(why) => assembly.insert_unavailable(number, name.revision, why.to_string())?,
+        }
+        assembly.set_group(number, Some(u64::from(body.instance)))?;
+        bodies.push(name);
+    }
+    let report = assembly.check(go_on);
+    Ok(Clearances { bodies, report })
 }

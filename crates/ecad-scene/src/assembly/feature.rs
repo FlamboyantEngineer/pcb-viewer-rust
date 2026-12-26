@@ -9,6 +9,7 @@ use ecad_field::geometry::{V3, add, dot, length, scaled, sub, unit};
 use super::align::{relations, usable};
 use super::infer::{ALIKE, Boxes, Model, NONE, Topology};
 use super::{AssemblyError, Relation};
+use crate::ParseNameError;
 use crate::scene3d::{BufferKey, CpuMesh, MeshId, Scene3dData, Surface};
 
 /// What a feature is, in millimetres. Which frame it is in depends on where it comes from: a
@@ -226,6 +227,16 @@ pub enum FeaturePart {
 /// Names a feature of one instance. It stays the same while instances move, layers are switched and
 /// the same scene is built again with the same revision. When the geometry of the instance is
 /// replaced, the name is refused as [`AssemblyError::Stale`].
+///
+/// As text it is the name of the mesh, what it is with its number, and the revision in base 16:
+/// `3/b/0/face12@1f`, or `edge` and `given` for the others. The feature `serde` saves it so.
+///
+/// A name that was saved is valid while the instance has the same triangles and [`Features::VERSION`] is
+/// the same, for faces and edges are counted by a search. Save both beside it: the version and something
+/// that tells one geometry from another, such as a hash of the file. A host that uses this hash as the
+/// revision ([`Scene3dData::with_revision`]) can use the saved names as they are. With revisions that
+/// count, compare the hashes and take [`FeatureId::rebound`]. Names of features the host gave depend on its
+/// own numbers only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FeatureId {
     /// The mesh, and with it the instance.
@@ -235,6 +246,58 @@ pub struct FeatureId {
     /// Which one.
     pub part: FeaturePart,
 }
+
+impl FeatureId {
+    /// The name of the same feature in `scene`, where its instance has the number `instance` and perhaps
+    /// another revision. `None` when that is not there. That the geometry is the one that the name was made
+    /// for is for the caller to know.
+    #[must_use]
+    pub fn rebound(self, scene: &Scene3dData, instance: u32) -> Option<Self> {
+        Some(Self {
+            mesh: MeshId {
+                instance,
+                ..self.mesh
+            },
+            revision: scene.instance_revision(instance)?,
+            part: self.part,
+        })
+    }
+}
+
+impl std::fmt::Display for FeatureId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, number) = match self.part {
+            FeaturePart::Face(n) => ("face", n),
+            FeaturePart::Edge(n) => ("edge", n),
+            FeaturePart::Supplied(n) => ("given", n),
+        };
+        write!(f, "{}/{kind}{number}@{:x}", self.mesh, self.revision)
+    }
+}
+
+impl std::str::FromStr for FeatureId {
+    type Err = ParseNameError;
+
+    fn from_str(text: &str) -> Result<Self, ParseNameError> {
+        let read = || {
+            let (path, revision) = text.split_once('@')?;
+            let (mesh, part) = path.rsplit_once('/')?;
+            let number = |kind: &str| part.strip_prefix(kind)?.parse().ok();
+            let part = (number("face").map(FeaturePart::Face))
+                .or_else(|| number("edge").map(FeaturePart::Edge))
+                .or_else(|| number("given").map(FeaturePart::Supplied))?;
+            Some(Self {
+                mesh: mesh.parse().ok()?,
+                revision: u64::from_str_radix(revision, 16).ok()?,
+                part,
+            })
+        };
+        read().ok_or(ParseNameError)
+    }
+}
+
+#[cfg(feature = "serde")]
+crate::name::as_text!(FeatureId);
 
 /// Where the numbers of a feature come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -384,6 +447,10 @@ fn numbered(given: &[SuppliedFeature], number: u32) -> Option<&SuppliedFeature> 
 }
 
 impl Features {
+    /// Which search for faces and edges this is. It rises when the same triangles get other faces, edges or
+    /// numbers, and with it every [`FeatureId`] that was saved becomes void.
+    pub const VERSION: u32 = 1;
+
     /// Gives the features the host knows of an instance, in place of those it gave before. They hold
     /// for the geometry that the instance has now.
     ///

@@ -980,3 +980,28 @@ fn a_pan_takes_a_turned_picture_along() {
     let now = s.view.project(point).unwrap();
     assert!(now.distance(from + by) < 1.0, "{from} {now}");
 }
+
+/// PV-V3D-3.15: a host finds what is under a point of the screen with the ray of the view.
+#[test]
+fn the_ray_of_a_point_goes_through_what_is_drawn_there() {
+    for projection in [Projection::Perspective, Projection::Parallel] {
+        let mut view = Scene3dView::new(Arc::new(instance()));
+        view.camera.projection = projection;
+        assert_eq!(view.ray(VIEW.center()), None, "the view was not shown yet");
+        let mut h = Harness::new();
+        h.frame_only(|ui| {
+            view.show(ui, &BTreeSet::new());
+        });
+        let bounds = view.data().instance_bounds(1).unwrap();
+        let place = [9.0, 6.0, 0.8];
+        let at = view.project(place).unwrap();
+        let (from, way) = view.ray(at).unwrap();
+        let along: f32 = (0..3).map(|i| (place[i] - from[i]) * way[i]).sum();
+        for i in 0..3 {
+            assert!((from[i] + along * way[i] - place[i]).abs() < 0.01);
+        }
+        let (near, far) = ecad_scene::ray_box(from, way, &bounds).unwrap();
+        assert!((near - 0.1..far + 0.1).contains(&along));
+        assert_eq!(view.ray(pos2(-5.0, 10.0)), None);
+    }
+}

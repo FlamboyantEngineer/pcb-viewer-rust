@@ -40,6 +40,11 @@ pub enum PlaneEvent {
 
 /// Which way a section lies.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Facing {
     /// Level, seen from above.
     #[default]
@@ -59,6 +64,11 @@ pub enum Facing {
 
 /// Where a section lies. It is plain data for a host to keep with its own state.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(default, rename_all = "camelCase")
+)]
 pub struct SectionPlane {
     /// Which way it lies.
     pub facing: Facing,

@@ -3,8 +3,11 @@
 `ecad_egui::scene3d::Scene3dView` shows the scene of [SCENE.md](SCENE.md) in an egui application, with
 OpenGL natively and WebGL 2 on the web. Measuring in it is in [MEASURE.md](MEASURE.md).
 
-Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. Tests:
-`crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`,
+The scene, the camera, loading and picking of triangles are in `ecad-scene`, which knows of no user interface;
+`ecad-egui` has the same types under its own paths.
+
+Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/ecad-egui/src/`. Tests:
+`crates/ecad-scene/tests/scene.rs`, `crates/ecad-egui/tests/` (`progressive.rs`, `scene_layers.rs`, `model_stream.rs`, `scene_marks.rs`,
 `instance_looks.rs`, `many_parts.rs`, `idle.rs`, `view_cube.rs`, `gestures.rs`, `random.rs`, `painter_calls.rs`,
 `scene_pictures.rs`) and the test modules in those files.
 
@@ -66,6 +69,8 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   steps. A host that knows two builds to be alike says so with `with_revision`.
 - **2.17** `append` puts another scene beside this one, moved and turned, with its own instance number.
 - **2.18** Values on the surfaces of a scene are in [FIELDS.md](FIELDS.md).
+- **2.19** `Scene3dData::instance_bounds` gives the box of an instance in the scene where it is now, and
+  `instance_own_bounds` the one in its own frame, which no move changes. An instance without a mesh has none.
 
 ## PV-V3D-3 Camera and input
 
@@ -122,6 +127,10 @@ Sources: `crates/ecad-egui/src/scene3d.rs` and `crates/ecad-egui/src/scene3d/`. 
   view as elsewhere. Each of several views in one window has its own cube. The Tab key does not stop at it.
 - **3.14** `glide_to` turns and moves the camera to a view of the host in the same way. `settled_camera` is where a
   turn ends and `is_turning` tells of one. Who pans or zooms meanwhile keeps that, and only the direction goes on.
+- **3.15** `OrbitCamera::{eye, direction, basis}` say where the camera is and which way it looks. `fit_aspect` and
+  `fit_points` frame a box or some points in a view of any shape, without a view. `Scene3dView::ray` is the ray under a
+  point of the screen, and `ray_box` tells where it enters and leaves a box. In a parallel projection the ray begins
+  behind the camera, so that nothing lies before its start.
 
 ## PV-V3D-4 Look
 

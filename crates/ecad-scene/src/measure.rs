@@ -39,6 +39,11 @@ use crate::scene3d::{CpuMesh, MeshId, Scene3dData};
 
 /// What is measured.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Quantity {
     /// From one point to another, with its parts along X, Y and Z.
@@ -79,6 +84,11 @@ impl Quantity {
 
 /// The direction of a distance along an axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum Direction {
     /// A direction of the scene, of any length.
     Scene(V3),
@@ -97,6 +107,11 @@ impl Direction {
 
 /// A place that a feature has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Spot {
     /// One end of a straight edge.
@@ -125,6 +140,11 @@ impl Spot {
 
 /// A point fixed to an instance. It goes along when the instance is moved.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Anchor {
     /// The instance.
     pub instance: u32,
@@ -152,6 +172,11 @@ impl Anchor {
 
 /// Which meshes of an instance make a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub enum BodyPart {
     /// All of them.
     Whole,
@@ -176,6 +201,11 @@ impl BodyPart {
 /// Names a body. As with a [`FeatureId`], moving keeps the name and replacing the geometry makes it
 /// [`MeasureError::Stale`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct BodyId {
     /// The instance.
     pub instance: u32,
@@ -212,6 +242,11 @@ impl BodyId {
 
 /// What a measurement is taken of.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Subject {
     /// A point fixed to an instance.
@@ -226,8 +261,30 @@ pub enum Subject {
     Body(BodyId),
 }
 
-/// One thing to measure.
+impl Subject {
+    /// The instance that it is of.
+    #[must_use]
+    pub fn instance(&self) -> u32 {
+        match self {
+            Self::Point(anchor) => anchor.instance,
+            Self::Spot(id, _) | Self::Feature(id) | Self::Axis(id) => id.mesh.instance,
+            Self::Body(body) => body.instance,
+        }
+    }
+}
+
+/// One thing to measure. It names all that it needs, so a host that keeps dimensions saves this, in a form of
+/// its own or with the feature `serde`.
+///
+/// The names in it hold as a [`FeatureId`] does: for the same triangles and the same
+/// [`Features::VERSION`](crate::assembly::Features::VERSION). [`Self::rebound`] brings a saved one into a scene
+/// that was built again.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 pub struct Query {
     /// What is measured.
     pub quantity: Quantity,
@@ -243,10 +300,77 @@ impl Query {
             subjects: subjects.into_iter().collect(),
         }
     }
+
+    /// The instances that it names, each once and in order.
+    #[must_use]
+    pub fn instances(&self) -> Vec<u32> {
+        let along = match self.quantity {
+            Quantity::Along(Direction::Feature(id)) => Some(id.mesh.instance),
+            _ => None,
+        };
+        let subjects = self.subjects.iter().map(Subject::instance);
+        let all: std::collections::BTreeSet<u32> = subjects.chain(along).collect();
+        all.into_iter().collect()
+    }
+
+    /// The same query in a scene that was built again: `instance` gives the number that an instance has there,
+    /// and every name in the query gets the revision that it has there. `None` when an instance is gone.
+    ///
+    /// Only the caller knows whether the geometry is what it was when the query was made. When it is not,
+    /// drop the query, for its names may mean other faces.
+    #[must_use]
+    pub fn rebound(
+        &self,
+        scene: &Scene3dData,
+        instance: impl Fn(u32) -> Option<u32>,
+    ) -> Option<Self> {
+        let feature = |id: FeatureId| id.rebound(scene, instance(id.mesh.instance)?);
+        let current = |of: u32| {
+            let number = instance(of)?;
+            Some((number, scene.instance_revision(number)?))
+        };
+        let subject = |subject: &Subject| {
+            Some(match *subject {
+                Subject::Point(anchor) => {
+                    let (instance, revision) = current(anchor.instance)?;
+                    Subject::Point(Anchor {
+                        instance,
+                        revision,
+                        ..anchor
+                    })
+                }
+                Subject::Spot(id, spot) => Subject::Spot(feature(id)?, spot),
+                Subject::Feature(id) => Subject::Feature(feature(id)?),
+                Subject::Axis(id) => Subject::Axis(feature(id)?),
+                Subject::Body(body) => {
+                    let (instance, revision) = current(body.instance)?;
+                    Subject::Body(BodyId {
+                        instance,
+                        revision,
+                        ..body
+                    })
+                }
+            })
+        };
+        Some(Self {
+            quantity: match self.quantity {
+                Quantity::Along(Direction::Feature(id)) => {
+                    Quantity::Along(Direction::Feature(feature(id)?))
+                }
+                other => other,
+            },
+            subjects: self.subjects.iter().map(subject).collect::<Option<_>>()?,
+        })
+    }
 }
 
 /// The unit of a [`Measurement::value`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Unit {
     /// Millimetres.
@@ -303,6 +427,11 @@ fn first_digit(number: f64, most: usize) -> usize {
 
 /// How a value was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Method {
     /// From shapes and points that the host gave. Exact but for the last digits of `f64`.
@@ -316,6 +445,11 @@ pub enum Method {
 
 /// Between which middles a [`RoundLength`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum RoundKind {
     /// Between the axes of two holes or shafts. For parallel ones it is square to both, at whatever
@@ -347,6 +481,11 @@ impl RoundKind {
 
 /// What a clearance is from the middle of what is round, instead of from its surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct RoundLength {
     /// Between which middles.
@@ -380,6 +519,11 @@ impl RoundLength {
 
 /// Where a value was measured, in the scene, and what else belongs to its quantity.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
 #[non_exhaustive]
 pub enum Detail {
     /// A length between two subjects.
@@ -425,6 +569,11 @@ pub enum Detail {
 
 /// What was measured.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub struct Measurement {
     /// What was asked, with the names of all that was measured.
@@ -565,6 +714,11 @@ impl Measurement {
 
 /// Why there is no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
 #[non_exhaustive]
 pub enum MeasureError {
     /// Measure mode is off.
