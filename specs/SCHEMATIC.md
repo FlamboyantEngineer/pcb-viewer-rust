@@ -76,6 +76,11 @@ Sources: `crates/ecad-model/src/schematic.rs`. Tests: the test module in that fi
   clock, clock low and non-logic.
 - **4.6** Every name that is not empty is drawn, `~` too: a reader empties the placeholder of older
   files.
+- **4.7** A KiCad stacked pin is one drawn pin for several numbers. The model has a pin for each number,
+  one after the other in one place, and `Pin::stack` of the first says what the sheet writes: the items of
+  the list as written, how many numbers they are, and how much of it is shown (`StackDisplay`).
+- **4.8** `SchSymbol::pads_label` gives the pads of a pin that has several as a text to read (`1, 2, 5-6`),
+  from its mapping or from the stack it is in, and nothing for a pin with one pad.
 
 ## PV-SCH-5 Wires, buses and labels
 
