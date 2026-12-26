@@ -175,7 +175,13 @@ fn append(data: &mut Scene3dData, part: Scene3dData) {
         grow(&mut data.bounds, part.bounds.0);
         grow(&mut data.bounds, part.bounds.1);
     }
-    data.meshes.extend(part.meshes);
+    // Each part counts its meshes from 0, and is all copper of the board. Here each needs a name of
+    // its own.
+    let start = data.meshes.len() as u32;
+    data.meshes.extend(part.meshes.into_iter().map(|mut mesh| {
+        mesh.id.index += start;
+        mesh
+    }));
 }
 
 /// Several nets' overlays as one. The meshes share their buffers with the per-net
@@ -346,6 +352,8 @@ mod tests {
         let NetOverlay::Ready(again) = h.update(&b, &set(&[0, 1])) else {
             panic!("{h:?}");
         };
+        let names: BTreeSet<_> = both.meshes.iter().map(|m| m.id).collect();
+        assert_eq!(names.len(), both.meshes.len(), "each mesh has its own name");
         assert_ne!(again.generation, zero.generation);
         assert_eq!(again.meshes.len(), both.meshes.len());
     }
