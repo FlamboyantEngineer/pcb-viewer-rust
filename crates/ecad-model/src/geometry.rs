@@ -97,6 +97,15 @@ impl Point {
             .to_degrees();
         normalize_degrees(a)
     }
+
+    /// The point at `t` of the way from here to `to`: 0 is this point, 1 is `to`.
+    #[must_use]
+    pub fn lerp(self, to: Point, t: f64) -> Point {
+        Point::from_f64(
+            self.x as f64 + span(self.x, to.x) * t,
+            self.y as f64 + span(self.y, to.y) * t,
+        )
+    }
 }
 
 // Point arithmetic stops at the ends of the `Coord` range instead of overflowing: a saved

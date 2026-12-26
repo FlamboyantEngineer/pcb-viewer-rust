@@ -640,6 +640,17 @@ mod tests {
         assert!((f.advance('H') - 22.0 / 21.0).abs() < 1e-6);
     }
 
+    /// PV-FONT-1.8: the readers' advances are those of the glyphs.
+    #[test]
+    fn the_model_knows_the_advances_of_the_glyphs() {
+        let font = StrokeFont::get();
+        for c in (' '..='~').chain('\u{a0}'..='ÿ') {
+            let model = ecad_model::lettering::stroke_advance(c);
+            let glyph = f64::from(font.advance(c));
+            assert!((model - glyph).abs() < 1e-6, "{c:?}: {model} {glyph}");
+        }
+    }
+
     // Reference values come from KiCad 7's SVG plotter for an "H" 1 mm tall with a 0.1 mm pen
     // at (20, 20); the plotter's Y points down.
     #[test]

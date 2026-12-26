@@ -62,6 +62,7 @@ pub mod files;
 pub mod geometry;
 pub mod layer;
 pub mod length;
+pub mod lettering;
 mod names;
 pub mod outline;
 pub mod owner;
