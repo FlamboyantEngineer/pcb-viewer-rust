@@ -12,7 +12,7 @@ use std::sync::Arc;
 use egui_glow::glow::{self, HasContext as _};
 
 use crate::field::gpu::Surface;
-use crate::glsl::ContextId;
+use crate::glsl::{ContextId, Once, Program, uniforms};
 use crate::scene3d::cut::muted;
 use crate::scene3d::{BufferKey, CpuMesh, Orphan, abandon};
 
@@ -28,20 +28,13 @@ out vec4 o_color;
 void main() { o_color = vec4(u_color, 1.0); }
 ";
 
-struct Program {
-    handle: glow::Program,
-    view: Option<glow::UniformLocation>,
-    place: Option<glow::UniformLocation>,
-    color: Option<glow::UniformLocation>,
-}
+uniforms!(FaceUniforms { vp, place, color });
 
 /// The GL objects of the cut faces of one view.
 #[derive(Default)]
 pub(super) struct FaceGpu {
     context: Option<ContextId>,
-    program: Option<Program>,
-    /// The shaders do not build here.
-    pub failed: bool,
+    program: Once<Program<FaceUniforms>>,
     faces: HashMap<BufferKey, Surface>,
 }
 
@@ -59,15 +52,9 @@ impl Drop for FaceGpu {
 }
 
 impl FaceGpu {
-    fn build(gl: &glow::Context) -> Option<Program> {
-        let handle = crate::glsl::compile(gl, "section", VERTEX, FRAGMENT, &["a_pos"])?;
-        let at = |name| unsafe { gl.get_uniform_location(handle, name) };
-        Some(Program {
-            handle,
-            view: at("u_vp"),
-            place: at("u_place"),
-            color: at("u_color"),
-        })
+    /// The shaders do not build here.
+    pub fn is_refused(&self) -> bool {
+        self.program.is_refused()
     }
 
     /// Draws the faces in order, each in one colour. What the driver refuses is left out.
@@ -86,20 +73,18 @@ impl FaceGpu {
         for (_, unused) in self.faces.extract_if(|key, _| !used.contains(key)) {
             unused.free(gl);
         }
-        if used.is_empty() || self.failed {
+        if used.is_empty() {
             return;
         }
-        if self.program.is_none() {
-            self.program = Self::build(gl);
-        }
-        let Some(program) = &self.program else {
-            self.failed = true;
+        let made =
+            (self.program).get_or(|| Program::new(gl, "section", [VERTEX, FRAGMENT], &["a_pos"]));
+        let Some(Program { handle, at }) = made else {
             return;
         };
         unsafe {
-            gl.use_program(Some(program.handle));
+            gl.use_program(Some(*handle));
             gl.disable(glow::CULL_FACE);
-            gl.uniform_matrix_4_f32_slice(program.view.as_ref(), false, vp);
+            gl.uniform_matrix_4_f32_slice(at.vp.as_ref(), false, vp);
         }
         for mesh in faces {
             let key = BufferKey::of(mesh);
@@ -113,8 +98,8 @@ impl FaceGpu {
             };
             let [r, g, b, _] = muted(mesh.color);
             unsafe {
-                gl.uniform_matrix_4_f32_slice(program.place.as_ref(), false, &mesh.transform);
-                gl.uniform_3_f32(program.color.as_ref(), r, g, b);
+                gl.uniform_matrix_4_f32_slice(at.place.as_ref(), false, &mesh.transform);
+                gl.uniform_3_f32(at.color.as_ref(), r, g, b);
                 gl.bind_vertex_array(Some(face.vao));
                 gl.draw_elements(glow::TRIANGLES, face.count, glow::UNSIGNED_INT, 0);
             }

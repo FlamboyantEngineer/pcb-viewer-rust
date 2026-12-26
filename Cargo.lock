@@ -611,6 +611,7 @@ dependencies = [
  "ecad-draw",
  "ecad-field",
  "ecad-model",
+ "ecad-scene",
  "egui",
  "egui_glow",
  "image",
@@ -653,6 +654,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia",
+]
+
+[[package]]
+name = "ecad-scene"
+version = "0.1.0"
+dependencies = [
+ "ecad-draw",
+ "ecad-field",
+ "ecad-model",
+ "pcb-scene3d",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

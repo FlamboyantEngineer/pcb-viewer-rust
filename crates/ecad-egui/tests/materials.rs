@@ -580,7 +580,8 @@ fn clicks_select_regions_and_never_assign() {
 
     let (events, change) = shown.click(a, Modifiers::NONE);
     assert_eq!(events.region_clicked, Some(Some(first)));
-    assert_eq!(events.clicked, Some(Some(0)), "the component of it");
+    let hit = events.clicked.flatten().unwrap();
+    assert_eq!(hit.component, Some(0), "the component of it");
     assert_eq!(change, Some(MaterialEvent::Selected));
     let (_, change) = shown.click(b, Modifiers::COMMAND);
     assert_eq!(change, Some(MaterialEvent::Selected));
@@ -876,4 +877,44 @@ fn a_long_group_lays_out_the_rows_in_view() {
     let rows = rows.count();
     assert!((10..20).contains(&rows), "{rows} rows");
     expect_text(&host, "Does not fit the scene (300)");
+}
+
+/// PV-V3D-3.10
+#[test]
+fn a_contact_seen_from_its_edge_stays_in_its_place() {
+    let scene = scene(1.0);
+    let map = map(&scene);
+    let mut shown = Shown::new(scene, map);
+    (shown.view.camera.pitch, shown.view.camera.yaw) = (0.05, -70.0);
+    let mut picture = |interfaces| {
+        shown.view.material_view.interfaces = interfaces;
+        let view = &mut shown.view;
+        let draw = |ui: &mut egui::Ui| {
+            view.show(ui, &BTreeSet::new());
+        };
+        shown.host.h.output(draw).shapes
+    };
+    let (without, mut patch) = (picture(false), picture(true));
+    let ink = shown.view.look.ink;
+    let is_new = |s: &egui::epaint::ClippedShape| {
+        let is_other = matches!(s.shape, egui::Shape::Callback(_) | egui::Shape::Text(_));
+        !is_other && !without.contains(s)
+    };
+    patch.retain(is_new);
+    // The text of the link has a plate of its own and a line down to the patch.
+    patch.retain(|s| match &s.shape {
+        egui::Shape::Rect(_) => false,
+        egui::Shape::LineSegment { stroke, .. } => stroke.color != ink,
+        _ => true,
+    });
+    assert!(patch.len() > 2, "{}", patch.len());
+    let corners = [[-4.0, 13.0], [-1.0, 13.0], [-1.0, 17.0], [-4.0, 17.0]];
+    let corners = corners.map(|[x, y]| shown.at(x, y, 2.0));
+    let place = egui::Rect::from_points(&corners).expand(6.0);
+    for drawn in shown.host.h.ctx.tessellate(patch, 1.0) {
+        if let egui::epaint::Primitive::Mesh(mesh) = drawn.primitive {
+            let area = mesh.calc_bounds();
+            assert!(place.contains_rect(area), "{area} {place}");
+        }
+    }
 }

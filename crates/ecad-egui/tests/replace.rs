@@ -150,7 +150,8 @@ fn one_of_two_parts_with_a_model_is_repaired_where_it_stands() {
     let place = part.transform.map(f64::from);
     let below = pcb_scene3d::math::apply(&place, [6.0, 7.0, 6.0]).map(|v| v as f32);
     let at = view.project(below).expect("in view");
-    assert_eq!(frame(&ctx, &mut view, Some(at)).clicked, Some(Some(1)));
+    let clicked = frame(&ctx, &mut view, Some(at)).clicked.flatten();
+    assert_eq!(clicked.unwrap().component, Some(1));
 
     // Discarding shows the scene from before; accepting changes the model, not the first file.
     view.set_data(Arc::new(whole.clone()));

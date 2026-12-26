@@ -18,6 +18,8 @@ pub(crate) struct ContextId(Weak<dyn Any>);
 // SAFETY: only the identity and the reference counts are used, never the context, which is dropped
 // by its last `Arc` and not here.
 unsafe impl Send for ContextId {}
+// SAFETY: as above; the counts are atomic.
+unsafe impl Sync for ContextId {}
 
 impl ContextId {
     /// The identity of `context`.

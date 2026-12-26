@@ -34,17 +34,16 @@ mod check;
 mod interface;
 mod legend;
 mod look;
-mod region;
 mod view;
 
 pub use check::{Checked, CheckedInterface, CheckedRegion, Group, Problem, RegionState};
 pub(crate) use check::{Cover, Memory, interface_of};
+pub(crate) use ecad_scene::internal::area_in_scene;
+pub use ecad_scene::material::*;
 pub(crate) use interface::Mark;
 pub use interface::{ContactPatch, Interface, InterfaceSide, Link};
 pub use legend::material_legend;
 pub(crate) use look::{Sign, colors, paint_sign, period};
-pub(crate) use region::area_in_scene;
-pub use region::{Feature, GeometryRevision, Part, Region, RegionId};
 pub use view::{Channel, Coloring, MaterialEvent, MaterialView, Others};
 
 use std::sync::Arc;

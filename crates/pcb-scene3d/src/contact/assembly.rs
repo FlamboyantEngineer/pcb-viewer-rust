@@ -13,7 +13,7 @@ use crate::sweep::{Flat, sweep};
 use super::overlap::is_rigid;
 use super::pair::{check, class_of};
 use super::patch::Placed;
-use super::{BodyId, Class, Geometry, PairResult, Settings, SurfaceRef, Validity};
+use super::{BodyId, Class, Geometry, GroupId, PairResult, Settings, SurfaceRef, Validity};
 
 /// Most threads a check uses.
 const THREADS: usize = 8;
@@ -84,11 +84,60 @@ pub struct Progress {
     pub total: usize,
 }
 
+/// Which pairs a check looks at. Two bodies of one group are never among them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Scope {
+    /// All others.
+    #[default]
+    All,
+    /// Those of a body in this group with one outside it. There are none when no body is in it.
+    Group(GroupId),
+}
+
+impl Scope {
+    fn has(self, [a, b]: [Option<GroupId>; 2]) -> bool {
+        let is_within = a.is_some() && a == b;
+        !is_within
+            && match self {
+                Self::All => true,
+                Self::Group(group) => a == Some(group) || b == Some(group),
+            }
+    }
+
+    /// How many pairs it has among bodies of these groups.
+    fn count(self, groups: impl Iterator<Item = Option<GroupId>>) -> usize {
+        let mut sizes: BTreeMap<GroupId, usize> = BTreeMap::new();
+        let mut all = 0;
+        for group in groups {
+            all += 1;
+            if let Some(group) = group {
+                *sizes.entry(group).or_default() += 1;
+            }
+        }
+        match self {
+            Self::All => pairs_of(all) - sizes.into_values().map(pairs_of).sum::<usize>(),
+            Self::Group(group) => {
+                let own = sizes.get(&group).copied().unwrap_or(0);
+                own * (all - own)
+            }
+        }
+    }
+}
+
+/// How many pairs so many bodies make.
+fn pairs_of(bodies: usize) -> usize {
+    bodies * bodies.saturating_sub(1) / 2
+}
+
 /// What a check knew about a body.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Coverage {
     /// The body.
     pub body: BodyId,
+    /// The group it was in.
+    pub group: Option<GroupId>,
     /// The revision of the geometry looked at.
     pub revision: u64,
     /// Whether it is closed; or why there is no geometry, for a body that was not checked at all.
@@ -97,17 +146,23 @@ pub struct Coverage {
 
 /// The answer for a whole assembly.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Report {
     /// The distances it was made with.
     pub settings: Settings,
+    /// Which pairs were asked for.
+    pub scope: Scope,
     /// Every body, in the order of their numbers.
     pub bodies: Vec<Coverage>,
-    /// The pairs whose boxes come within [`Settings::gap`] of each other, in the order of their
-    /// numbers. All others are [`Class::Separated`]. A result that stays is shared with the
-    /// assembly and with its later reports.
+    /// The pairs asked for whose boxes come within [`Settings::gap`] of each other, in the order of
+    /// their numbers. The others asked for are [`Class::Separated`]. A result that stays is shared
+    /// with the assembly and with its later reports.
     pub pairs: Vec<Arc<PairResult>>,
-    /// Pairs separated by their boxes alone.
+    /// Pairs asked for that are separated by their boxes alone.
     pub separated_by_box: usize,
+    /// Pairs of bodies with geometry that were not asked for: within one group, or outside
+    /// [`Self::scope`]. Nothing is said about them.
+    pub left_out: usize,
     /// Pairs computed for this report; the rest of [`Self::pairs`] was kept from an earlier one.
     pub computed: usize,
     /// Pairs not looked at because the check was stopped. The next check goes on with them.
@@ -129,8 +184,18 @@ impl Report {
         }
     }
 
+    /// Whether two bodies are both there and their pair was not asked for.
+    pub fn is_left_out(&self, a: BodyId, b: BodyId) -> bool {
+        let group_of = |id| {
+            let place = self.bodies.binary_search_by_key(&id, |c| c.body).ok()?;
+            self.bodies.get(place).map(|c| c.group)
+        };
+        let groups = group_of(a).zip(group_of(b));
+        a != b && groups.is_some_and(|(a, b)| !self.scope.has([a, b]))
+    }
+
     /// The result for two bodies, in either order. `None` when their boxes are apart, when the pair
-    /// is pending and when either body is not there.
+    /// is pending or was left out, and when either body is not there.
     pub fn pair(&self, a: BodyId, b: BodyId) -> Option<&PairResult> {
         let key = [a.min(b), a.max(b)];
         let place = self.pairs.binary_search_by_key(&key, |p| p.bodies).ok()?;
@@ -140,6 +205,7 @@ impl Report {
 
 #[derive(Debug)]
 struct Body {
+    group: Option<GroupId>,
     revision: u64,
     geometry: Result<Arc<Geometry>, String>,
     pose: Mat4,
@@ -153,6 +219,7 @@ struct Body {
 #[derive(Debug)]
 pub struct Assembly {
     settings: Settings,
+    scope: Scope,
     bodies: BTreeMap<BodyId, Body>,
     stamps: u64,
     /// How many times the share of [`Self::check_some`] the next one gets.
@@ -171,6 +238,7 @@ impl Assembly {
         }
         Ok(Self {
             settings,
+            scope: Scope::default(),
             bodies: BTreeMap::new(),
             stamps: 0,
             patience: 1,
@@ -228,6 +296,7 @@ impl Assembly {
         }
         let stamp = self.stamp();
         let mut body = Body {
+            group: None,
             revision,
             geometry,
             pose,
@@ -291,6 +360,34 @@ impl Assembly {
         body.stamp = stamp;
         body.settle();
         Ok(())
+    }
+
+    /// Puts a body in a group, or in none. Pairs of two bodies in one group are not looked at: the
+    /// components of one board, the bodies of one subassembly. A body in no group, as each is at
+    /// first, is checked with all others. Known results stay, also those of pairs left out from now.
+    ///
+    /// # Errors
+    /// [`AssemblyError::Unknown`].
+    pub fn set_group(&mut self, id: BodyId, group: Option<GroupId>) -> Result<(), AssemblyError> {
+        let body = (self.bodies.get_mut(&id)).ok_or(AssemblyError::Unknown(id))?;
+        body.group = group;
+        Ok(())
+    }
+
+    /// The group of a body.
+    pub fn group(&self, id: BodyId) -> Option<GroupId> {
+        self.bodies.get(&id)?.group
+    }
+
+    /// Which pairs the next check looks at.
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    /// Chooses which pairs the next checks look at. Known results stay for when they are asked for
+    /// again.
+    pub fn set_scope(&mut self, scope: Scope) {
+        self.scope = scope;
     }
 
     /// The distances in use.
@@ -361,8 +458,8 @@ impl Assembly {
         Some([self.bodies.get(&a)?.stamp, self.bodies.get(&b)?.stamp])
     }
 
-    /// Checks one pair, whatever the distance, and leaves the results of [`Self::check`] alone.
-    /// `None` when a body is not there or has no geometry, and when both are the same.
+    /// Checks one pair, whatever the distance, the groups and the scope, and leaves the results of
+    /// [`Self::check`] alone. `None` when a body is not there or has no geometry, and when both are the same.
     pub fn check_pair(&self, a: BodyId, b: BodyId) -> Option<PairResult> {
         if a == b {
             return None;
@@ -382,37 +479,45 @@ impl Assembly {
         })
     }
 
-    /// Pairs whose boxes are no farther apart than the gap, and how many others there are.
-    fn candidates(&self) -> (Vec<[BodyId; 2]>, usize) {
-        let bodies: Vec<(BodyId, Box3)> = (self.bodies.iter())
-            .filter(|(_, b)| b.geometry.is_ok())
-            .map(|(id, b)| (*id, b.bounds))
-            .collect();
+    /// The pairs asked for whose boxes are no farther apart than the gap.
+    fn candidates(&self) -> Vec<[BodyId; 2]> {
+        let bodies: Vec<(BodyId, &Body)> = self.usable().collect();
         let flat: Vec<Flat> = (bodies.iter())
-            .map(|(_, (low, high))| [low[0], low[1], high[0], high[1]])
+            .map(|(_, body)| {
+                let (low, high) = body.bounds;
+                [low[0], low[1], high[0], high[1]]
+            })
             .collect();
         // Boxes are rounded otherwise than the triangles in them.
         let reach = self.settings.gap + 1e-6;
         let mut near = Vec::new();
         sweep(&flat, reach, |i, j| {
-            let ((a, box_a), (b, box_b)) = (&bodies[i], &bodies[j]);
-            if apart(box_a, box_b) <= reach * reach {
-                near.push([*a.min(b), *a.max(b)]);
+            let ((a, of_a), (b, of_b)) = (bodies[i], bodies[j]);
+            if self.scope.has([of_a.group, of_b.group])
+                && apart(&of_a.bounds, &of_b.bounds) <= reach * reach
+            {
+                near.push([a.min(b), a.max(b)]);
             }
         });
         near.sort_unstable();
-        let all = bodies.len() * bodies.len().saturating_sub(1) / 2;
-        let others = all - near.len();
-        (near, others)
+        near
     }
 
-    /// Checks all pairs, on several threads where there are any. Pairs of which neither body changed
-    /// since the last check are taken from it.
+    /// The bodies that have a geometry.
+    fn usable(&self) -> impl Iterator<Item = (BodyId, &Body)> {
+        let all = self.bodies.iter().map(|(id, body)| (*id, body));
+        all.filter(|(_, body)| body.geometry.is_ok())
+    }
+
+    /// Checks all pairs of the [`Scope`], on several threads where there are any. Pairs of which
+    /// neither body changed since they were last checked keep their result.
     ///
     /// `keep_going` is asked again and again, from these threads; when it says no the check ends soon
     /// with what it has. Results are the same whatever the number of threads.
     pub fn check(&mut self, keep_going: &(dyn Fn(Progress) -> bool + Sync)) -> Report {
-        let (near, separated_by_box) = self.candidates();
+        let near = self.candidates();
+        let asked = self.scope.count(self.usable().map(|(_, body)| body.group));
+        let left_out = pairs_of(self.usable().count()) - asked;
         let bodies = &self.bodies;
         self.known.retain(|[a, b], (stamps, _)| {
             let stamp = |id| bodies.get(id).map(|b| b.stamp);
@@ -466,9 +571,11 @@ impl Assembly {
         let known = near.iter().filter_map(|pair| self.known.get(pair));
         Report {
             settings: self.settings,
+            scope: self.scope,
             bodies: (self.bodies.iter())
                 .map(|(id, body)| Coverage {
                     body: *id,
+                    group: body.group,
                     revision: body.revision,
                     geometry: match &body.geometry {
                         Ok(geometry) => Ok(geometry.validity()),
@@ -477,7 +584,8 @@ impl Assembly {
                 })
                 .collect(),
             pairs: known.map(|(_, result)| Arc::clone(result)).collect(),
-            separated_by_box,
+            separated_by_box: asked - near.len(),
+            left_out,
             computed,
             pending,
         }

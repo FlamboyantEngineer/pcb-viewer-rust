@@ -28,6 +28,7 @@ pub struct ListedLayer {
 
 /// What a person asked of a [`LayerList`]. The numbers are row indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LayerAction {
     /// Shows a hidden layer or hides a shown one.
     Toggle(usize),

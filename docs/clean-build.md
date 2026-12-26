@@ -67,7 +67,7 @@ editing the expected values. The table is evidence, never a cleanup input.
 ## Workspace ownership
 
 The root manifest and lockfile cover `ecad-model`, `ecad-project`, `ecad-edit`, `ecad-field`, `ecad-draw`,
-`ecad-svg`, `ecad-raster`, `ecad-egui`, `pcb-scene3d`, the examples package and the runnable examples
+`ecad-svg`, `ecad-raster`, `ecad-scene`, `ecad-egui`, `pcb-scene3d`, the examples package and the runnable examples
 `analysis-viewer`, `assembly-viewer`, `contact-viewer`, `field-viewer`, `material-viewer` and
 `measure-viewer`, with `examples/shell` for the window, the pictures and the web start they share. For standalone builds both Cargo target and build directories resolve to the workspace's own `target/`. This project has no checked-in Cargo
 output overrides, IDE tasks, separate native launch script or packaging pipeline.

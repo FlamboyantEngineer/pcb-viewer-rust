@@ -1,0 +1,34 @@
+[package]
+name = "ecad-scene"
+description = "3D scenes of boards and models without a window: instances, camera, alignment, measuring, sections and clearances"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+readme = "README.md"
+keywords = ["pcb", "cad", "assembly", "measurement", "geometry"]
+categories = ["science", "graphics"]
+
+[dependencies]
+ecad-model = { workspace = true }
+ecad-draw = { workspace = true }
+ecad-field = { workspace = true }
+pcb-scene3d = { workspace = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default = []
+## Outline text of a board in Liberation Sans and Serif (0.8 MB), as in `pcb-scene3d`.
+liberation-fonts = ["ecad-draw/liberation-fonts", "pcb-scene3d/liberation-fonts"]
+## Loads STEP component models (pcb-scene3d's truck-based reader).
+step = ["pcb-scene3d/step"]
+## Saves and reads cameras, layers, poses, sections, dimensions and the names in them.
+serde = ["dep:serde", "pcb-scene3d/serde"]
+
+[lints]
+workspace = true

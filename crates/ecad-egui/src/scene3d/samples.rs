@@ -73,20 +73,20 @@ impl Scene3dView {
     /// that no layer and no plane of the view has, also when switched off, are not shown. Buffers of
     /// marks given again stay on the GPU.
     pub fn set_sample_marks(&mut self, marks: Vec<Arc<SampleMarks>>) {
-        if !same_layers(&marks, &self.vectors.marks.list) {
-            self.vectors.marks.list = marks;
-            self.vectors.changed();
+        if !same_layers(&marks, &self.values.vectors.marks.list) {
+            self.values.vectors.marks.list = marks;
+            self.values.vectors.changed();
         }
     }
 
     /// The marks given.
     pub fn sample_marks(&self) -> &[Arc<SampleMarks>] {
-        &self.vectors.marks.list
+        &self.values.vectors.marks.list
     }
 
     /// The mark at a screen position of the last frame, also without the pointer there.
     pub fn mark_at(&mut self, at: Pos2) -> Option<MarkProbe> {
-        let (rect, _) = self.last;
+        let (rect, _) = self.picture.last;
         let shown = self.filter();
         rect.contains(at).then(|| self.mark(rect, &shown, at))?
     }
@@ -105,12 +105,12 @@ impl Scene3dView {
             ..*sight
         };
         let mut frame = MarkFrame {
-            list: self.vectors.marks.list.clone(),
+            list: self.values.vectors.marks.list.clone(),
             whole: Vec::new(),
             cut: Vec::new(),
             sights: [with(None), with(clip)],
         };
-        for (i, marks) in self.vectors.marks.list.iter().enumerate() {
+        for (i, marks) in self.values.vectors.marks.list.iter().enumerate() {
             if self.shows_materials() || !marks.visible || !self.is_of_a_field(marks) {
                 continue;
             }
@@ -143,11 +143,11 @@ impl Scene3dView {
     }
 
     pub(super) fn mark(&mut self, rect: Rect, shown: &Filter, at: Pos2) -> Option<MarkProbe> {
-        if self.shows_materials() || self.vectors.marks.list.is_empty() {
+        if self.shows_materials() || self.values.vectors.marks.list.is_empty() {
             return None;
         }
         let key = self.pick_key(rect, shown, at);
-        if let Some(probe) = self.vectors.marks.last.get(&key) {
+        if let Some(probe) = self.values.vectors.marks.last.get(&key) {
             return probe;
         }
         let marks = self.vector_frame(rect, shown).marks;
@@ -179,7 +179,7 @@ impl Scene3dView {
             }
         }
         let probe = best.map(|(_, probe)| probe);
-        self.vectors.marks.last.put(key, probe)
+        self.values.vectors.marks.last.put(key, probe)
     }
 }
 

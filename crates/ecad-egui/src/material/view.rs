@@ -7,6 +7,7 @@ use crate::scene3d::Scene3dEvents;
 
 /// Where the colours of the materials come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Coloring {
     /// From the material's id: colours that are easy to tell apart. A material keeps its colour when
     /// others are appended.
@@ -18,6 +19,7 @@ pub enum Coloring {
 
 /// How regions are shown that are not isolated, or not part of the interface looked at.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Others {
     /// See-through, with this opacity from 0 to 1. Clicks go through them.
     Ghost(f32),
@@ -67,6 +69,7 @@ pub struct MaterialView {
 
 /// A change that a person made in the view or in its legend.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MaterialEvent {
     /// [`MaterialView::selected`] is another set.
     Selected,
