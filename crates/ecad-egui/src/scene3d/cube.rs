@@ -16,6 +16,7 @@ use super::camera::Direction;
 use super::flat::{contains, flat_polygon};
 use super::press::pressed_at;
 use super::{Axis, CubeArrow, CubePlace, Scene3dLook, Scene3dView};
+use crate::navigation::let_go_at;
 
 /// The size at first: the side of the square that the cube turns in, in points. What has a length in
 /// points here has it at this size.
@@ -457,15 +458,10 @@ impl Scene3dView {
             self.tools.cube = Pointing::default();
             return response;
         };
-        let (is_pressed, is_down, pressed_at) = (whole.ctx).input(|i| {
-            (
-                i.pointer.any_pressed(),
-                i.pointer.any_down(),
-                pressed_at(&i.pointer),
-            )
-        });
+        let (is_pressed, is_down, pressed_at) =
+            (whole.ctx).input(|i| (i.pointer.any_pressed(), i.pointer.any_down(), pressed_at(i)));
         let is_ours = whole.is_pointer_button_down_on() || whole.flags.contains(Flags::CLICKED);
-        let at = whole.interact_pointer_pos();
+        let at = let_go_at(whole, PointerButton::Primary);
         if is_pressed {
             self.tools.cube.pressed = pressed_at.filter(|_| is_ours).and_then(|at| frame.hit(at));
         }

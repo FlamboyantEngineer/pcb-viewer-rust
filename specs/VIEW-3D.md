@@ -104,6 +104,7 @@ Sources: `scene3d.rs` and `scene3d/` in `crates/ecad-scene/src/` and in `crates/
   on one of its sides looks straight at that side, on an edge at 45 degrees over it, and on a corner
   along the diagonal, as `OrbitCamera::look_from` does with a `CubePlace`. The front is −Y. The view keeps its
   target and its distance and gets nothing of the click. A double click goes where the first of the two asked.
+  A click counts where it is made, also when the pointer has moved on within the same frame.
   A view that is too small for it (`ViewCube::least_view`, 200 points at first) has no cube. Off by default.
 - **3.9** Beside the cube are the axes X (red), Y (green) and Z (blue), in the colours that the handles of an instance have too, each on the way to its name. They always
   leave from the same corner, front left and below. One behind the cube goes on until its name comes out. Where

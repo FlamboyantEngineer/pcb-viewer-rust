@@ -100,6 +100,53 @@ fn a_selection_box_leaves_out_what_may_not_be_picked() {
     );
 }
 
+/// PV-V2D-1.5: in a slow frame the hand is on its way to the next thing before the frame is over.
+#[test]
+fn a_click_counts_where_it_was_made_and_a_box_ends_where_the_button_was_let_go() {
+    let mut h = Harness::new();
+    let mut v = board_view(&board(4, 3));
+    v.navigation = ecad_egui::NavigationScheme::KiCad;
+    show(&mut h, &mut v, &[]);
+    v.camera = Camera2d {
+        center: [11.0, 3.0],
+        scale: 60.0,
+        mirrored: false,
+    };
+    show(&mut h, &mut v, &[]);
+    let at = WINDOW.center();
+    let world = |v: &DrawingView, at: Pos2| v.camera.to_world(WINDOW, at);
+    let away = pos2(5.0, 590.0);
+    let mut click = |v: &mut DrawingView, button: PointerButton, then: Pos2| {
+        press(&mut h, at, button);
+        h.hover(then.x, then.y);
+        show(&mut h, v, &[])
+    };
+    let there = click(&mut v, PointerButton::Primary, at).clicked;
+    assert!(there.as_ref().is_some_and(|found| !found.is_empty()));
+    let hurried = click(&mut v, PointerButton::Primary, away);
+    assert_eq!(hurried.clicked, there);
+    assert_eq!(hurried.double_clicked, there);
+    let (place, found) = click(&mut v, PointerButton::Secondary, away)
+        .context
+        .unwrap();
+    assert_eq!((place, Some(found)), (world(&v, at), there));
+
+    let mut boxed = |then: Pos2| {
+        let (from, to) = (pos2(340.0, 240.0), pos2(460.0, 360.0));
+        h.hover(from.x, from.y);
+        h.primary(from.x, from.y, true);
+        show(&mut h, &mut v, &[]);
+        h.hover(to.x, to.y);
+        show(&mut h, &mut v, &[]);
+        h.primary(to.x, to.y, false);
+        h.hover(then.x, then.y);
+        show(&mut h, &mut v, &[]).boxed.unwrap()
+    };
+    let there = boxed(pos2(460.0, 360.0));
+    assert_ne!(there, []);
+    assert_eq!(boxed(pos2(790.0, 590.0)), there);
+}
+
 /// PV-V2D-1.8: the response is that of the canvas, with its clicks.
 #[test]
 fn the_events_carry_the_response_of_the_view() {

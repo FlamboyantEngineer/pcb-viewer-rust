@@ -10,13 +10,13 @@
 //! gone, locked or without handles. What the pointer does then until the button is up belongs to nobody.
 
 use egui::{
-    CursorIcon, Event, InputState, Key, Modifiers, PointerButton, PointerState, Pos2, Rect,
-    Response, Ui,
+    CursorIcon, Event, InputState, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui,
 };
 
 use super::edit::Drag;
 use super::handle::Grab;
 use super::{Handle, PlaneGrip, Scene3dView};
+use crate::navigation::releases;
 
 /// A handle of any kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,22 +49,15 @@ pub(super) struct Hand {
 
 /// Where a button went down, in the frame in which one did. The pointer can be elsewhere at the end of it, and
 /// the button up again.
-pub(super) fn pressed_at(pointer: &PointerState) -> Option<Pos2> {
-    pointer.press_origin().or(pointer.interact_pos())
-}
-
-/// Where a button was let go in this frame, each time that it was. The pointer can be elsewhere at the end of
-/// it: in a slow frame the hand is on its way to the next thing.
-pub(super) fn releases(input: &InputState, of: PointerButton) -> impl Iterator<Item = Pos2> {
-    input.events.iter().filter_map(move |event| match event {
+pub(super) fn pressed_at(input: &InputState) -> Option<Pos2> {
+    let mut presses = input.events.iter().filter_map(|event| match event {
         Event::PointerButton {
-            pos,
-            button,
-            pressed: false,
-            ..
-        } if *button == of => Some(*pos),
+            pos, pressed: true, ..
+        } => Some(*pos),
         _ => None,
-    })
+    });
+    let origin = input.pointer.press_origin();
+    origin.or_else(|| presses.next_back().or(input.pointer.interact_pos()))
 }
 
 /// The primary button in this frame.
@@ -86,7 +79,7 @@ impl Button {
             let p = &i.pointer;
             let others = [PointerButton::Secondary, PointerButton::Middle];
             let is_alone = !others.into_iter().any(|b| p.button_down(b));
-            let pressed_at = pressed_at(p);
+            let pressed_at = pressed_at(i);
             let released_at = releases(i, PointerButton::Primary).last();
             Self {
                 is_pressed: p.primary_pressed(),

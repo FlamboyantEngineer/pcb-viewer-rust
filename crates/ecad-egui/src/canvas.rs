@@ -12,8 +12,8 @@ use ecad_draw::{
 use ecad_model::geometry::{HAlign, VAlign};
 use egui::epaint::{Mesh, TextShape, Vertex};
 use egui::{
-    Align2, Color32, FontId, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
-    Ui, pos2, vec2,
+    Align2, Color32, FontId, InputState, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, Ui, pos2, vec2,
 };
 
 use crate::camera::Camera2d;
@@ -850,7 +850,7 @@ impl DrawingView {
         let additive = modifiers.command || modifiers.ctrl || modifiers.shift;
         if response.clicked() {
             response.request_focus();
-            if let Some(p) = response.interact_pointer_pos() {
+            if let Some(p) = navigation::let_go_at(&response, PointerButton::Primary) {
                 ev.clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
                 ev.probe_clicked = self.probe_at(self.camera.to_world(rect, p));
                 ev.vector_clicked = self.vector_at(p);
@@ -859,12 +859,12 @@ impl DrawingView {
             }
         }
         if response.double_clicked()
-            && let Some(p) = response.interact_pointer_pos()
+            && let Some(p) = navigation::let_go_at(&response, PointerButton::Primary)
         {
             ev.double_clicked = Some(self.hit_at(self.camera.to_world(rect, p), tol));
         }
         if response.secondary_clicked()
-            && let Some(p) = response.interact_pointer_pos()
+            && let Some(p) = navigation::let_go_at(&response, PointerButton::Secondary)
         {
             let w = self.camera.to_world(rect, p);
             ev.context = Some((w, self.hit_at(w, tol)));
@@ -872,7 +872,8 @@ impl DrawingView {
         }
         let mut box_rect = None;
         if let Some(start) = self.drag_box {
-            if let Some(cur) = ui.input(|i| i.pointer.latest_pos()) {
+            let let_go = |i: &InputState| navigation::releases(i, PointerButton::Primary).next();
+            if let Some(cur) = ui.input(|i| let_go(i).or(i.pointer.latest_pos())) {
                 box_rect = Some(Rect::from_two_pos(start, cur));
             }
             if response.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {

@@ -5,7 +5,9 @@
 //! on it and [`NavigationScheme::bindings`] reads the legend from it, so a legend cannot name a
 //! gesture that a view does not have.
 
-use egui::{Event, EventFilter, InputState, Key, Modifiers, PointerButton, Response, Vec2, vec2};
+use egui::{
+    Event, EventFilter, InputState, Key, Modifiers, PointerButton, Pos2, Response, Vec2, vec2,
+};
 
 /// How the pointer pans, zooms, turns and selects. A host picks one per view
 /// ([`DrawingView::navigation`](crate::DrawingView::navigation),
@@ -242,6 +244,29 @@ impl NavigationScheme {
             Some(format!("{key}{button} drag"))
         })
     }
+}
+
+/// Where a button was let go in this frame, each time that it was. The pointer can be elsewhere at the end of
+/// it: in a slow frame the hand is on its way to the next thing.
+pub(crate) fn releases(input: &InputState, of: PointerButton) -> impl Iterator<Item = Pos2> {
+    input.events.iter().filter_map(move |event| match event {
+        Event::PointerButton {
+            pos,
+            button,
+            pressed: false,
+            ..
+        } if *button == of => Some(*pos),
+        _ => None,
+    })
+}
+
+/// Where the button of a click on `response` was let go. The pointer may be elsewhere since.
+pub(crate) fn let_go_at(response: &Response, button: PointerButton) -> Option<Pos2> {
+    let at = response.ctx.input(|i| releases(i, button).last());
+    let to_layer = response.ctx.layer_transform_from_global(response.layer_id);
+    // A click by a key or a program has no place of its own.
+    at.map(|at| to_layer.map_or(at, |to_layer| to_layer * at))
+        .or(response.interact_pointer_pos())
 }
 
 /// The camera motion of the drag in progress on `response`, and how far it went this frame.

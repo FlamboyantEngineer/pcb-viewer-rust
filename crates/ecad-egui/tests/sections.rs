@@ -994,6 +994,32 @@ fn a_click_on_the_cube_turns_the_view_and_does_nothing_else() {
     assert_eq!(shown.view.view_cube_position(CubePlace::BACK), None);
 }
 
+/// PV-V3D-3.8
+#[test]
+fn a_click_on_the_cube_counts_where_it_was_made() {
+    let mut shown = Shown::new(Arc::new(scene()));
+    shown.view.view_cube = Some(ViewCube::default());
+    shown.view.turn_seconds = 0.0;
+    shown.frame();
+    let place = |shown: &Shown, [x, y, z]: [i8; 3]| {
+        let place = CubePlace::new(x, y, z).unwrap();
+        shown.view.view_cube_position(place).unwrap()
+    };
+    let at = place(&shown, [0, 0, 1]);
+    shown.harness.click(at.x, at.y);
+    // In a slow frame the hand is on its way out of the cube, and comes back for a click elsewhere on it.
+    shown.harness.hover(400.0, 300.0);
+    shown.frame();
+    let top = shown.view.camera;
+    assert!((top.pitch - 89.9).abs() < 1e-3, "{top:?}");
+    let edge = place(&shown, [0, -1, 1]);
+    shown.harness.click(edge.x, edge.y);
+    shown.harness.hover(at.x, at.y);
+    shown.frame();
+    let now = shown.view.camera;
+    assert!((now.pitch - 45.0).abs() < 1e-3, "{now:?}");
+}
+
 /// PV-V3D-3.9
 #[test]
 fn the_arrows_beside_the_cube_turn_by_a_quarter_and_are_there_only_square_on() {
@@ -1069,6 +1095,43 @@ fn a_cut_changes_no_scene_and_is_idle_when_it_is_done() {
         waits = shown.harness.ctx.has_requested_repaint();
     }
     assert!(!waits, "idle frames ask for more");
+}
+
+/// PV-FIELD-27.10
+#[test]
+fn a_click_in_a_section_counts_where_it_was_made() {
+    let data = Arc::new(scene());
+    let plane = Plane::across([0.0; 3], [0.0, -1.0, 0.0]).unwrap();
+    let (mut flat, mut harness) = (SectionView::default(), Harness::new());
+    let frame = |harness: &mut Harness, flat: &mut SectionView| {
+        let mut events = None;
+        harness.frame_only(|ui| {
+            let content = Section {
+                scene: &data,
+                plane: &plane,
+                field: None,
+                pins: &[],
+            };
+            events = Some(flat.show(ui, &content));
+        });
+        events.unwrap()
+    };
+    frame(&mut harness, &mut flat);
+    // The laminate, and a corner of the view with nothing in it.
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let body = plane.project([9.0, 0.0, 0.5]).map(|v| v as f32);
+    let body = flat.camera.to_screen(window, body);
+    let mut click = |at: egui::Pos2, then: egui::Pos2| {
+        harness.click(at.x, at.y);
+        harness.hover(then.x, then.y);
+        frame(&mut harness, &mut flat).probe_clicked.map(|p| p.name)
+    };
+    let empty = egui::pos2(5.0, 5.0);
+    let there = click(body, body);
+    assert!(there.is_some());
+    assert_eq!(click(empty, empty), None);
+    assert_eq!(click(body, empty), there);
+    assert_eq!(click(empty, body), None);
 }
 
 #[test]

@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use ecad_field::geometry::{V3, add, dot, scaled};
 use ecad_field::{ColorScale, Ink, Plane, Reading, number, plane_box};
 use egui::{
-    Align2, Color32, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke,
-    TextureHandle, TextureOptions, Ui, pos2, vec2,
+    Align2, Color32, FontId, Galley, Mesh, Painter, PointerButton, Pos2, Rect, Response, Sense,
+    Shape, Stroke, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 
 use super::faces::FaceGpu;
@@ -16,6 +16,7 @@ use crate::camera::Camera2d;
 use crate::field::gpu::{FieldGpu, paint_flat};
 use crate::field::pick::{Bound, Candidate, Picker, bind_planes, probe};
 use crate::field::{FieldPlane, Pin, Probe, pins};
+use crate::navigation::let_go_at;
 use crate::scene3d::cut::{Cutter, Placed, Rank, muted};
 use crate::scene3d::{CpuMesh, MeshId, Scene3dData, english};
 
@@ -289,7 +290,7 @@ impl SectionView {
         }
         let pins = self.pins(rect, section);
         if response.clicked()
-            && let Some(p) = response.interact_pointer_pos()
+            && let Some(p) = let_go_at(&response, PointerButton::Primary)
         {
             response.request_focus();
             events.clicked = true;

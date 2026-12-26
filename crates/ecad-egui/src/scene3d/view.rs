@@ -9,7 +9,6 @@ use egui::{Color32, PointerButton, Pos2, Rect, Response, Sense, Ui, pos2};
 use super::draw::{Eye, Frame};
 use super::layers::Filter;
 use super::look::{Look, NET_COLOR};
-use super::press::releases;
 use super::tool::Tools;
 use super::{
     AssemblyEvent, AssemblySettings, Clip, CpuMesh, Hit, LayerVisibility, Looks, MeasureEvent,
@@ -20,6 +19,7 @@ use super::{
 use crate::assembly::LengthUnit;
 use crate::field::vectors::VectorProbe;
 use crate::field::{MarkProbe, Pin, Probe, ProfileMark, Surroundings};
+use crate::navigation::let_go_at;
 
 /// What happened in the 3D view this frame.
 #[derive(Debug, Clone, Default)]
@@ -232,17 +232,7 @@ impl Pass<'_> {
     /// Where the view was clicked in this frame. A finger is gone from it when its tap ends.
     pub fn clicked_at(&self) -> Option<Pos2> {
         let clicked = self.response.clicked();
-        clicked.then(|| self.let_go_at(PointerButton::Primary))?
-    }
-
-    /// Where the button of a click was let go. The pointer may be elsewhere since.
-    fn let_go_at(&self, button: PointerButton) -> Option<Pos2> {
-        let ctx = self.ui.ctx();
-        let at = self.ui.input(|i| releases(i, button).last());
-        let to_layer = ctx.layer_transform_from_global(self.response.layer_id);
-        // A click by a key or a program has no place of its own.
-        at.map(|at| to_layer.map_or(at, |to_layer| to_layer * at))
-            .or(self.response.interact_pointer_pos())
+        clicked.then(|| let_go_at(&self.response, PointerButton::Primary))?
     }
 }
 
@@ -727,7 +717,7 @@ impl Scene3dView {
             ev.pointer = self.board_point_at(p);
         }
         if response.secondary_clicked()
-            && let Some(p) = pass.let_go_at(PointerButton::Secondary)
+            && let Some(p) = let_go_at(&pass.response, PointerButton::Secondary)
         {
             ev.context = Some(SceneContext {
                 point: self.board_point_at(p),

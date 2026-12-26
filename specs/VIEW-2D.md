@@ -18,6 +18,8 @@ Tests: `crates/ecad-egui/tests/{view_output,origin,covered_view,idle,view_speed,
 - **1.4** An idle view asks for no repaint.
 - **1.5** `ViewEvents` reports what was clicked, double-clicked, boxed, hovered or right-clicked, the
   pointer in millimetres, and whether the selection should grow (`additive`). The host decides what is selected.
+  A click counts where it is made and a box ends where the button is let go, also when the pointer has moved on within
+  the same frame.
 - **1.6** A selection box ends without a result when the view is not shown for a pass.
 - **1.7** `pickable` (`ecad_draw::OwnerKinds`) holds the kinds of owners that can be hovered, clicked and boxed, all by default. The
   pointer goes through the others to what lies under them, so that hover names what a click selects.
